@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -99,6 +100,7 @@ type claimChange struct {
 type claimApplied struct {
 	issue               model.Issue
 	legionManagedStatus *bool
+	advice              *displaymodel.WriteAdvice
 	event               model.Event
 	checkInEvents       []model.Event
 }
@@ -128,6 +130,7 @@ func (s *Server) claimWrite(
 	ctx context.Context,
 	key string,
 	actor model.Actor,
+	form claimForm,
 	decide func(before model.Issue) (claimChange, error),
 ) (claimApplied, error) {
 	mutation := core.GoingMutation(ctx)
@@ -157,6 +160,9 @@ func (s *Server) claimWrite(
 	}
 	managed := s.claimLegionManagedStatus(ctx, tx, key)
 	applied := claimApplied{issue: before, legionManagedStatus: managed}
+	if form.advises {
+		applied.advice = s.claimAdvice(ctx, tx, before, actor, managed)
+	}
 	if change.changed {
 		var now time.Time
 		if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
@@ -195,7 +201,7 @@ func (s *Server) claimWrite(
 		if last.CreatedAt.After(after.UpdatedAt) {
 			after.UpdatedAt = last.CreatedAt
 		}
-		applied = claimApplied{issue: after, legionManagedStatus: managed, event: *appended, checkInEvents: moved}
+		applied.issue, applied.event, applied.checkInEvents = after, *appended, moved
 	}
 	if err := mutation.KeepIssue(ctx, tx, "claim", before, applied.issue, http.StatusOK); err != nil {
 		return claimApplied{}, err
@@ -230,13 +236,14 @@ func (s *Server) claimCycle(
 	actor model.Actor,
 	rule issuekit.PersonRule,
 	decide func(before model.Issue, judged issuekit.Judgement) (claimChange, error),
+	form claimForm,
 ) {
 	applied, err := core.ResolveThenLock(r.Context(),
 		func(ctx context.Context) (issuekit.Judgement, error) {
 			return s.judgeHolder(ctx, key, actor, rule)
 		},
 		func(ctx context.Context, judged issuekit.Judgement) (claimApplied, error) {
-			return s.claimWrite(ctx, key, actor, func(before model.Issue) (claimChange, error) {
+			return s.claimWrite(ctx, key, actor, form, func(before model.Issue) (claimChange, error) {
 				return decide(before, judged)
 			})
 		},
@@ -254,8 +261,17 @@ func (s *Server) claimCycle(
 		s.Publish(r.Context(), append([]model.Event{applied.event}, applied.checkInEvents...)...)
 	}
 	issuekit.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &applied.issue)
-	routing.WriteJSON(w, http.StatusOK, core.ClaimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
+	routing.WriteJSON(w, http.StatusOK, form.answer(applied))
 }
+
+type claimForm struct {
+	advises bool
+	answer  func(claimApplied) any
+}
+
+var claimAddressForm = claimForm{answer: func(applied claimApplied) any {
+	return core.ClaimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus}
+}}
 
 type ClaimIssueInput struct {
 	Actor *model.Actor `json:"actor"`
@@ -268,10 +284,10 @@ func (s *Server) claimIssue(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.claimIssueAs(w, r, input)
+	s.claimIssueAs(w, r, input, claimAddressForm)
 }
 
-func (s *Server) claimIssueAs(w http.ResponseWriter, r *http.Request, input ClaimIssueInput) {
+func (s *Server) claimIssueAs(w http.ResponseWriter, r *http.Request, input ClaimIssueInput, form claimForm) {
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -303,7 +319,7 @@ func (s *Server) claimIssueAs(w http.ResponseWriter, r *http.Request, input Clai
 			reason:   reason,
 			changed:  true,
 		}, nil
-	})
+	}, form)
 }
 
 func ClaimTakeRefusal(before model.Issue, actor model.Actor, rule issuekit.PersonRule, judged issuekit.Judgement, now time.Time) error {
@@ -350,10 +366,10 @@ func (s *Server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.releaseIssueClaimAs(w, r, actor)
+	s.releaseIssueClaimAs(w, r, actor, claimAddressForm)
 }
 
-func (s *Server) releaseIssueClaimAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+func (s *Server) releaseIssueClaimAs(w http.ResponseWriter, r *http.Request, actor model.Actor, form claimForm) {
 	key := r.PathValue("key")
 	rule := ReleaseRule(s.CallerHoldsScope(r, model.ScopePerson))
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged issuekit.Judgement) (claimChange, error) {
@@ -369,5 +385,5 @@ func (s *Server) releaseIssueClaimAs(w http.ResponseWriter, r *http.Request, act
 			reason:   "released",
 			changed:  true,
 		}, nil
-	})
+	}, form)
 }

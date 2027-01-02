@@ -163,6 +163,11 @@ func (write issuePatchCase) atPatch(old map[string]any) map[string]any {
 		return want
 	case "close":
 		return map[string]any{"close": map[string]any{"request": old}}
+	case "claim":
+		want := maps.Clone(old)
+		delete(want, "legion_managed_status")
+		want["advice"] = map[string]any{"legion_managed_status": old["legion_managed_status"]}
+		return want
 	}
 	return old
 }
