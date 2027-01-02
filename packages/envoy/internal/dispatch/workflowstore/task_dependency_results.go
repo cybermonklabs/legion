@@ -237,12 +237,16 @@ func (w *TaskWorkflow) ResolveDependencies(ctx context.Context, q store.Queryer)
 	}
 	w.dependencies = make(map[string]resolvedTaskDependencies)
 	w.retainedDependencies = nil
+	var openChild bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from issues where parent_key = $1 and status <> 'done')`, w.Issue).Scan(&openChild); err != nil {
+		return err
+	}
 	for _, task := range w.Plan.Tasks {
 		inputs, ready, err := r.inputs(ctx, w, task)
 		if err != nil {
 			return err
 		}
-		result := resolvedTaskDependencies{inputs: inputs, ready: ready, legacy: legacy}
+		result := resolvedTaskDependencies{inputs: inputs, ready: ready && !openChild, legacy: legacy}
 		if task.ChildIssue != "" {
 			result.delegated, err = r.verifiedClose(ctx, task.ChildIssue)
 			if err != nil {
