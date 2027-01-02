@@ -197,9 +197,10 @@ func stampTables(functions []string) []string {
 
 func markOnePlan(classes RowSecurityList, marked bool) {
 	for _, name := range stampTables(onePlanFunctions) {
-		table := classes[name]
-		table.onePlan = marked
-		classes[name] = table
+		if table, found := classes[name]; found {
+			table.onePlan = marked
+			classes[name] = table
+		}
 	}
 }
 
@@ -207,9 +208,10 @@ const olderThanPrimaryKeyRead = "check_result_supersessions"
 
 func markPrimaryKeyRead(classes RowSecurityList) {
 	for _, name := range stampTables(onePlanFunctions) {
-		table := classes[name]
-		table.primaryKeyRead = name != olderThanPrimaryKeyRead
-		classes[name] = table
+		if table, found := classes[name]; found {
+			table.primaryKeyRead = name != olderThanPrimaryKeyRead
+			classes[name] = table
+		}
 	}
 }
 

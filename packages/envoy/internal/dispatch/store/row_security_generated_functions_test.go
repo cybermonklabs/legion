@@ -314,9 +314,15 @@ func generatedStatements(t *testing.T) []string {
 			return stamp + asks + artifacts, err
 		},
 		RowSecurityMilestoneEventsSQL,
-		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
 	} {
 		text, err := render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		texts = append(texts, text)
+	}
+	for _, migration := range leavingMigrations(RowSecurityClasses) {
+		text, err := RowSecurityLeavingSQL(migration)
 		if err != nil {
 			t.Fatal(err)
 		}

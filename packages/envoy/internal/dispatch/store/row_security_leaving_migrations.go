@@ -8,9 +8,19 @@ import (
 	"strings"
 )
 
+func withLeftTables(source, dropped RowSecurityList) RowSecurityList {
+	classes := cloneRowSecurityClasses(source)
+	for name, table := range dropped {
+		if table.Leaving != "" {
+			classes[name] = table
+		}
+	}
+	return classes
+}
+
 // leftThrough gives each table that leaves the key fill with a later migration than this one its place in it back.
 func leftThrough(source RowSecurityList, migration string) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
+	classes := withLeftTables(source, droppedTables)
 	for name, table := range classes {
 		if table.Leaving > migration {
 			table.Leaving = ""
@@ -20,13 +30,28 @@ func leftThrough(source RowSecurityList, migration string) RowSecurityList {
 	return classes
 }
 
-func contentLeftThrough(migration string) RowSecurityList {
-	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(leftThrough(RowSecurityClasses, migration))))
+func contentLeftThrough(source RowSecurityList, migration string) RowSecurityList {
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(leftThrough(source, migration))))
+}
+
+func leavingMigrations(source RowSecurityList) []string {
+	var migrations []string
+	for _, table := range withLeftTables(source, droppedTables) {
+		if table.Leaving != "" {
+			migrations = append(migrations, table.Leaving)
+		}
+	}
+	slices.Sort(migrations)
+	return slices.Compact(migrations)
 }
 
 // RowSecurityLeavingSQL renders the migration with which the tables that name it in Leaving leave the key fill.
 func RowSecurityLeavingSQL(migration string) (string, error) {
-	earlier, later := contentLeftThrough(migration), contentLeftThrough(migration)
+	return leavingSQL(RowSecurityClasses, migration)
+}
+
+func leavingSQL(source RowSecurityList, migration string) (string, error) {
+	earlier, later := contentLeftThrough(source, migration), contentLeftThrough(source, migration)
 	var leaving, ends []string
 	for _, name := range slices.Sorted(maps.Keys(later)) {
 		if table := earlier[name]; table.Leaving == migration {
