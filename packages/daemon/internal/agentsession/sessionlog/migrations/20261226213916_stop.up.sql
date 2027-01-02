@@ -1378,6 +1378,10 @@ create function public.agentsession_close_launch_ticket(
 declare
     held public.launch_tickets%rowtype;
 begin
+    if p_sid is null or p_id is null or p_reporter is null or p_token is null or p_attempt is null
+        or p_launcher is null or p_reason is null then
+        raise sqlstate 'P1001' using message = 'a launch ticket close names its session, executor, incarnation, credential, attempt, launcher and reason';
+    end if;
     if p_reason not in ('abort', 'handoff', 'exec_failed')
         or (p_reason in ('handoff', 'exec_failed') and coalesce(p_detail, '') = '') then
         raise sqlstate 'P1001' using message = 'a launch ticket closes with a proven abort, a tracked child or an empty call leaf';
@@ -1391,6 +1395,17 @@ begin
                 is distinct from row(0::bigint, 0::bigint, ''::text, 0::bigint, 0::bigint))) then
         raise sqlstate 'P1001' using message = 'only a failed exec closes on a call leaf, and it names no child';
     end if;
+    -- A handoff names the real child the right became, read from that child itself. An abort
+    -- proves that no clone was made, so it names no child.
+    if p_reason = 'handoff' and not coalesce(p_child_pid > 0 and p_child_start > 0
+        and coalesce(p_child_boot, '') <> '' and p_child_pid_ns > 0 and p_child_cgroup_ns > 0, false) then
+        raise sqlstate 'P1001' using message = 'a handoff names the child it became: its pid, start, boot and both namespaces';
+    end if;
+    if p_reason = 'abort' and row(coalesce(p_child_pid, 0), coalesce(p_child_start, 0), coalesce(p_child_boot, ''),
+        coalesce(p_child_pid_ns, 0), coalesce(p_child_cgroup_ns, 0))
+        is distinct from row(0::bigint, 0::bigint, ''::text, 0::bigint, 0::bigint) then
+        raise sqlstate 'P1001' using message = 'an abort proves no clone was made, so it names no child';
+    end if;
     if not public.agentsession_authorize_executor(p_id, p_reporter, p_token, p_reporter) then
         raise sqlstate 'P1007' using message = 'executor credential is not current';
     end if;
@@ -1398,8 +1413,10 @@ begin
     -- so a close that meets a discharge waits for it rather than deadlocking with it.
     perform 1 from public.sessions where id = p_sid for no key update;
     select * into held from public.launch_tickets where attempt_id = p_attempt for update;
-    if not found or held.session_id <> p_sid or held.launcher_id <> p_launcher
-        or held.executor_id <> p_id or held.incarnation <> p_reporter then
+    -- Every identity term is compared with is distinct from, so no term can read as unknown and
+    -- let a close through that names nothing the row holds.
+    if not found or held.session_id is distinct from p_sid or held.launcher_id is distinct from p_launcher
+        or held.executor_id is distinct from p_id or held.incarnation is distinct from p_reporter then
         return false;
     end if;
     -- The leaf is one the generation's reaper made for a call or helper it forks itself, under a
@@ -1409,9 +1426,17 @@ begin
         or held.consumed_at is null or p_leaf_cgroup = held.cgroup_id) then
         return false;
     end if;
+    -- A replay is taken only when it is the same close: its reason, detail, child and leaf.
     if held.state = 'closed' then
         return held.closed_reason = p_reason and held.closed_detail is not distinct from nullif(p_detail, '')
+            and row(held.child_pid, held.child_start_ticks, held.child_boot_id, held.child_pid_ns, held.child_cgroup_ns)
+                is not distinct from row(nullif(p_child_pid, 0), nullif(p_child_start, 0), nullif(p_child_boot, ''),
+                    nullif(p_child_pid_ns, 0), nullif(p_child_cgroup_ns, 0))
             and held.leaf_cgroup_id is not distinct from nullif(p_leaf_cgroup, 0);
+    end if;
+    -- Only a consumed right became a child: a right never consumed was never granted to a forker.
+    if p_reason = 'handoff' and (held.state <> 'consumed' or held.consumed_at is null) then
+        return false;
     end if;
     update public.launch_tickets set state = 'closed', closed_reason = p_reason,
         closed_detail = nullif(p_detail, ''), child_pid = nullif(p_child_pid, 0),
