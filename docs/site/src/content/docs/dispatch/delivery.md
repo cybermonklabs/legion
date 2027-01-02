@@ -159,7 +159,7 @@ closes every socket with code 1012 when it restarts, and the page reconnects aft
 under two seconds, so the pages one restart closed do not all reach the next server at the same
 moment, and resumes; the `events_start` that follows decides what the page refreshes, as above. A
 1008 close means the caller no longer resolves; re-check sign-in before retrying. Dispatch checks the
-caller of every open socket again about every 5 seconds, and a check that gets no answer closes the
+caller of every open socket again every second, and a check that gets no answer closes the
 socket with 1013: it does not say that the caller may no longer read. A 1013 for that or for a full
 queue, 1009 oversized frame, 1011 internal error, or an ordinary connection loss backs off and
 resumes. The page may close a silent socket with 4000 before it opens its replacement.
