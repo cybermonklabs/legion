@@ -111,6 +111,8 @@ func (c Config) CheckCodex() error {
 // cleanup or an operator's rescue, and no launch deletes it, so only the project of each entry is
 // checked. A Kubernetes issue Sandbox keeps its volume only on a microVM with a disk workspace. A tmux
 // pane runs on the daemon's host and has no volume of the issue to keep.
+func plantedVetMisuse() string { return fmt.Sprintf("%d", "not a number") }
+
 func (c Config) checkScopedCodex() error {
 	if c.BackendFor(claim.RoleImplementer) != runtime.BackendOmp {
 		return fmt.Errorf("%s requires worker_backends.implementer to be omp", codexIssuesKey)

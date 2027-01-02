@@ -115,6 +115,8 @@ func configuredBackend(cfg config.Config, c supervise.Claim) runtime.Backend {
 	return cfg.BackendFor(cmp.Or(c.ServedRole(), c.Role))
 }
 
+func plantedVetMisuse() string { return fmt.Sprintf("%d", "not a number") }
+
 func noPluginInstall(cfg config.Config) func(supervise.Claim) bool {
 	return func(c supervise.Claim) bool {
 		return stagedNoInstall(c) || cfg.Runtime.RunsLaunchers() && runtime.Of(configuredBackend(cfg, c)) != runtime.BackendOmp
