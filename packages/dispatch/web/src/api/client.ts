@@ -390,14 +390,6 @@ export function isArtifactNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "ARTIFACT_NOT_FOUND";
 }
 
-export function isDocumentRemoved(error: unknown): boolean {
-  return (
-    error instanceof ApiError &&
-    error.status === 404 &&
-    (error.code === "ARTIFACT_TEXT_NOT_FOUND" || error.code === "ARTIFACT_NOT_FOUND")
-  );
-}
-
 export function isArtifactDeleted(error: unknown): boolean {
   return error instanceof ApiError && error.status === 410 && error.code === "ARTIFACT_DELETED";
 }
@@ -2532,8 +2524,10 @@ export class DispatchApiClient {
     return documentAt(items ?? [], slug, session);
   }
 
-  getArtifactText(id: string) {
-    return this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
+  async getArtifactText(id: string): Promise<ArtifactText> {
+    return textOf(
+      await this.read("/api/v2/artifacts/{id}", { id }, { include: ["text"] }, readsAsks)
+    );
   }
 
   async getIssueArtifactTextWithBlocks(key: string, slug: string): Promise<ArtifactText> {

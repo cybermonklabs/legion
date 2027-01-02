@@ -17,6 +17,10 @@ export function readsBlocks(url: URL, id?: string): boolean {
   return reads(url, "include=blocks", id);
 }
 
+export function readsText(url: URL, id?: string): boolean {
+  return reads(url, "include=text", id);
+}
+
 export function readsTextWithBlocks(url: URL, id?: string): boolean {
   return reads(url, "include=text&include=blocks", id);
 }

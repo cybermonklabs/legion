@@ -38,7 +38,7 @@ import {
   seedSurface,
 } from "./ask-card";
 import { CARD_PARTS, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
-import { readsTextWithBlocks } from "./document-reads";
+import { readsText, readsTextWithBlocks } from "./document-reads";
 import { indexedBlockAsk } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
 import { drawer } from "./inbox-drawer";
@@ -1878,15 +1878,13 @@ async function expectStill(
   }
 }
 
-const DOCUMENT_TEXT = /^\/api\/v1\/artifacts\/[^/]+\/text$/u;
-
 async function holdBlockWording(page: Page): Promise<WordingHold> {
   let gate = Promise.withResolvers<void>();
   gate.resolve();
   let held = 0;
   let textLanded = 0;
   page.on("requestfinished", (request) => {
-    if (DOCUMENT_TEXT.test(new URL(request.url()).pathname)) textLanded += 1;
+    if (readsText(new URL(request.url()))) textLanded += 1;
   });
   await page.route(
     (url) => readsTextWithBlocks(url),

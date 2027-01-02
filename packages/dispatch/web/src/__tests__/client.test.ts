@@ -14,9 +14,9 @@ import {
   errorWorthRetry,
   type FetchImplementation,
   isArtifactDeleted,
+  isArtifactNotFound,
   isCredentialFeatureOff,
   isDocumentNewerContent,
-  isDocumentRemoved,
   isDocumentSchemaError,
   isPreconditionFailed,
   isReadRefusal,
@@ -2189,7 +2189,7 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
   const readsNoAsks: [string, string][] = [["Dispatch-Trees", "1"], capabilities];
   const readsAsks: [string, string][] = [["Dispatch-Asks", "1"], ...readsNoAsks];
   expect(stub.requests.map(({ init, path }) => [path, headersBesideThePages(init)])).toEqual([
-    ["/api/v1/artifacts/artifact-1/text", readsAsks],
+    ["/api/v2/artifacts/artifact-1?include=text", readsAsks],
     ["/api/v2/issues/CORE-1/artifacts?include_deleted=true&slug=spec", readsNoAsks],
     ["/api/v2/artifacts/id-of-spec?include=text", readsAsks],
     ["/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&slug=guide-md", readsNoAsks],
@@ -2779,16 +2779,15 @@ test("isRetryableQueryError does not retry a deleted document's 410", async () =
   expect(isRetryableQueryError(other)).toBe(true);
 });
 
-test("a removed document is the by-id text read's 404 of either build's code, and no other 404", async () => {
+test("a removed document is the text read's 404 of its own code, and no other 404", async () => {
   const answered = (code: string) =>
     createApiClient(stubFetch(() => Response.json({ code, error: "gone" }, { status: 404 })).fetch)
       .getArtifactText("artifact-1")
       .catch((error: unknown) => error);
 
-  expect(isDocumentRemoved(await answered("ARTIFACT_TEXT_NOT_FOUND"))).toBe(true);
-  expect(isDocumentRemoved(await answered("ARTIFACT_NOT_FOUND"))).toBe(true);
+  expect(isArtifactNotFound(await answered("ARTIFACT_NOT_FOUND"))).toBe(true);
   for (const code of ["PROXY_NOT_FOUND", "NOT_FOUND", "SOURCE_NOT_FOUND"]) {
-    expect(isDocumentRemoved(await answered(code))).toBe(false);
+    expect(isArtifactNotFound(await answered(code))).toBe(false);
   }
 });
 
@@ -2900,7 +2899,7 @@ test("API client reaches every remaining documented endpoint", async () => {
       });
     }
     if (request.path.startsWith("/api/v2/artifacts/artifact-1?")) {
-      return Response.json({ selected_version: { number: 3 } });
+      return Response.json({ markdown: "", selected_version: { number: 3 }, token: "t" });
     }
     return Response.json({});
   });
@@ -3024,7 +3023,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v2/issues/CORE-1/artifacts"],
     ["GET", "/api/v2/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1"],
-    ["GET", "/api/v1/artifacts/artifact-1/text"],
+    ["GET", "/api/v2/artifacts/artifact-1?include=text"],
     ["GET", "/api/v2/artifacts/artifact-1?include=text&version=3"],
     ["GET", "/api/v2/artifacts/artifact-1/versions/3"],
     ["POST", "/api/v2/artifacts/artifact-1/versions"],
