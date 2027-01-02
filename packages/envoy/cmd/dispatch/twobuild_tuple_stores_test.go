@@ -50,9 +50,21 @@ func TestTwoBuildsAnswerOneHistoryFromStoresOfTheirOwnAlike(t *testing.T) {
 
 // Each store answers the same where a reader loses a block, gets it back or loses the whole document, and where a
 // comment and a finding point at one.
+var tbStart time.Time
+
+func tbT(t *testing.T, what string) {
+	if !tbStart.IsZero() {
+		t.Logf("TBTIME %7.3fs %s", time.Since(tbStart).Seconds(), what)
+	}
+}
+
+func tbSince(began time.Time) string { return fmt.Sprintf("%.3fs", time.Since(began).Seconds()) }
+
 func TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks(t *testing.T) {
 	t.Parallel()
+	tbStart = time.Now()
 	stores := openTupleStores(t)
+	tbT(t, "open")
 	stores.writeDocuments(t, uploadsHistory(t, holdingBlocks()+tupleSubject+tupleBack+tupleLeaver+tupleTyped))
 	stores.settledStep(t, "a block moves into another and two go", uploadsHistory(t, holdingBlocks(tupleSubject)+tupleTyped))
 	stores.settledStep(t, "one of them comes back to another place", uploadsHistory(t, holdingBlocks(tupleSubject, tupleBack)+tupleTyped))
@@ -64,7 +76,9 @@ func TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks(t *testing.T) {
 			jsonBody(t, map[string]any{"on": target, "kind": "trade-off", "findings": []string{"One store halves the writes."}}), http.StatusCreated)
 	})
 	stores[1].requireEachWriterIsHeldOrItsEvents(t)
+	tbT(t, "writers held")
 	requireBlockValuesLine(t, runTwoBuildStoreCensus(t, stores[1].builds), "rows_without_a_node=0", "nodes_without_a_row=0")
+	tbT(t, "census")
 
 	holderRow := func(held *tupleStore) string { return held.document(t, "history.md").refKey + "#holder" }
 	stores.step(t, "its author alone may see the block that holds others", func(held *tupleStore) {
@@ -79,7 +93,9 @@ func TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks(t *testing.T) {
 			update graph_nodes set project_key = $2
 			where kind = 'artifact' and id = $1 or kind = 'block' and split_part(id, '#', 1) = $1`, held.document(t, "history.md").refKey, held.closed)
 	})
+	tbT(t, "steps done")
 	stores.requireOnePast(t)
+	tbT(t, "one past")
 }
 
 // The blocks of a document longer than one request indexes reach the store after their document's version, and are
@@ -154,17 +170,22 @@ func openTupleStores(t *testing.T) tupleStores {
 	t.Helper()
 	build := openPreviousBuild(t)
 	current := twoBuildCurrentBeside(t, build)
+	tbT(t, "open: builds")
 	dispatchSlots.reserve(t, 2)
+	tbT(t, "open: reserve")
 	open, closed := uniqueProjectKey(t, "TUP"), uniqueProjectKey(t, "TUQ")
 	var stores tupleStores
 	for index, binary := range []twoBuildExecutable{build.executable(), current} {
 		builds := twoBuildsOn(t, build, binary, laneDatabaseAfter(t, build, current))
 		requireEarlierBuildFirst(t, builds.database, build.commit)
 		stores[index] = &tupleStore{builds: builds, open: open, closed: closed}
+		tbT(t, fmt.Sprintf("open: database %d", index))
 	}
 	settings := map[string]string{blockIndexWakeSetting: "1", "DISPATCH_TEST_SETTLE_DELAY": "100ms"}
 	stores[0].process = stores[0].builds.startPrevious(t, maps.Clone(settings))
+	tbT(t, "open: start previous")
 	stores[1].process = stores[1].builds.startCurrent(t, maps.Clone(settings))
+	tbT(t, "open: start current")
 	for _, held := range stores {
 		held.name = held.builds.buildName(held.process)
 		held.process.createProject(t, open, "Two stores' open project")
@@ -199,7 +220,9 @@ func (s tupleStores) step(t *testing.T, what string, write func(*tupleStore)) {
 	for _, held := range s {
 		write(held)
 	}
+	tbT(t, "step write: "+what)
 	s.compare(t, what)
+	tbT(t, "step compare: "+what)
 }
 
 func (s tupleStores) settledStep(t *testing.T, what string, write func(*tupleStore)) {
@@ -207,10 +230,13 @@ func (s tupleStores) settledStep(t *testing.T, what string, write func(*tupleSto
 	for _, held := range s {
 		write(held)
 	}
+	tbT(t, "settled write: "+what)
 	for _, held := range s {
 		held.settle(t)
 	}
+	tbT(t, "settled settle: "+what)
 	s.compare(t, what)
+	tbT(t, "settled compare: "+what)
 }
 
 func (s tupleStores) compare(t *testing.T, what string) {
@@ -230,6 +256,7 @@ func (s tupleStores) requireOnePast(t *testing.T) {
 		for cut := range held.cuts {
 			past[index] = append(past[index], held.served(t, held.labels(t), cut)...)
 		}
+		tbT(t, fmt.Sprintf("one past: store %d, %d cuts", index, len(held.cuts)))
 	}
 	requireTheSameLines(t, "at the end of each step, read after the last", s, past)
 }
@@ -291,34 +318,59 @@ func (s *tupleStore) document(t *testing.T, name string) tupleDocument {
 
 func (s *tupleStore) settle(t *testing.T) {
 	t.Helper()
+	began := time.Now()
 	for _, document := range s.documents {
 		waitForSettlementOwed(t, s.builds.database, document.id, false)
 	}
+	settled := tbSince(began)
+	began = time.Now()
 	wakeTwoBuildBlockIndex(t, s.builds.database)
 	for _, document := range s.documents {
 		awaitReferencesSettled(t, s.builds, document.id)
 	}
+	referenced := tbSince(began)
+	began = time.Now()
 	waitForNoOwnerOwedWindows(t, s.builds.database)
+	t.Logf("TBPART settle %s: settlements %s, references %s, windows %s", s.name, settled, referenced, tbSince(began))
 }
 
 func (s *tupleStore) endStep(t *testing.T) {
 	t.Helper()
+	began := time.Now()
 	cut := databaseCutNow(t, s.builds.database)
 	awaitDatabaseClockPast(t, s.builds.database, cut.Time())
 	s.cuts = append(s.cuts, cut)
+	t.Logf("TBPART endStep %s %s", s.name, tbSince(began))
 }
 
 func (s *tupleStore) answers(t *testing.T, earlier int) []string {
 	t.Helper()
+	b := time.Now()
 	labels := s.labels(t)
+	tLabels := tbSince(b)
+	b = time.Now()
 	tuples := labels.lines(s.tuples(t, s.builds.database.Pool, storetest.StatedRowsSQL))
+	tTuples := tbSince(b)
+	b = time.Now()
 	apart := labels.lines(s.tuplesApartFromTheirEvents(t))
+	tApart := tbSince(b)
 	requireTheSameLines(t, "to a reader of the open project's events alone", [2]*tupleStore{s, s}, [2][]string{tuples, apart})
+	b = time.Now()
 	unheld := labels.lines(s.tuplesApartFromTheHolder(t, storetest.SeenStatedRowsSQL))
+	tUnheld := tbSince(b)
 	for index := range unheld {
 		unheld[index] = "to one who may not see the block that holds others: " + unheld[index]
 	}
-	return slices.Concat(tuples, unheld, s.edges(t, labels), s.served(t, labels, -1), s.served(t, labels, earlier))
+	b = time.Now()
+	edges := s.edges(t, labels)
+	tEdges := tbSince(b)
+	b = time.Now()
+	now := s.served(t, labels, -1)
+	tNow := tbSince(b)
+	b = time.Now()
+	then := s.served(t, labels, earlier)
+	t.Logf("TBPART answers %s: labels %s, tuples %d %s, apart %s, unheld %s, edges %d %s, served now %d %s, served earlier %s", s.name, tLabels, len(tuples), tTuples, tApart, tUnheld, len(edges), tEdges, len(now), tNow, tbSince(b))
+	return slices.Concat(tuples, unheld, edges, now, then)
 }
 
 type heldTuple struct {
