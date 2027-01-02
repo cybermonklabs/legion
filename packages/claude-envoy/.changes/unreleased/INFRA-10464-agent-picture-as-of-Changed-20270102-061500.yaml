@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The bundled `dispatch` command reads a picture of an agent's conversation at a past time (`--as-of`) at Dispatch's `GET /api/v2/agents/{session_id}/artifacts`. Before, it read it at an address under `/api/v1`. What the command prints stays the same. It needs a Dispatch that answers a past time at this address.
+time: 2027-01-02T06:15:00Z
+custom:
+  Issue: INFRA-10464

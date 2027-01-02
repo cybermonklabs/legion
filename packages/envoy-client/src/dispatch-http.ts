@@ -2078,9 +2078,7 @@ export class DispatchClient {
     sessionId: string,
     slug: string,
     read: AsOfRead = {}
-  ): Promise<DocumentArtifact> {
-    if (read.asOf !== undefined)
-      return this.#read(["api", "v1", "agents", sessionId, "artifacts", slug], undefined, read);
+  ): Promise<ArtifactV2> {
     const { items } = await this.#artifactPage({ agent: sessionId }, { slug }, read);
     const artifact = items?.[0];
     if (artifact === undefined) {
