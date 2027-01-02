@@ -7,15 +7,13 @@ import { bgTransparent, lineBoxFlush } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
 import { ROW_ATTRIBUTE } from "./row-name";
+import { TreeOptions } from "./TreeAnswer";
+import type { BulletAct, BulletItem } from "./TreeBulletMenu";
+import { TreeLineBullet } from "./TreeLineBullet";
 import { BULLET, depthStyle, ROW_GRID, ROW_SPACE, rowDomId, SELECTED_FILL } from "./TreeRow";
 import { TreeLineLabel } from "./TreeRowLabel";
-import {
-  holdsNoWords,
-  kindsTyped,
-  type Line,
-  type LineKind,
-  saysNeedsFailsWhen,
-} from "./tree-lines";
+import { kindsTyped, optionTyped } from "./tree-line-kinds";
+import { holdsNoWords, type Line, type LineKind, saysNeedsFailsWhen } from "./tree-lines";
 import { type PointMark, pointLook } from "./tree-point";
 import { UnsavedOptions } from "./tree-unsaved-options";
 import { TREE_WORDS } from "./tree-words";
@@ -51,6 +49,11 @@ export interface LineHands {
   keyDown(key: string, event: KeyboardEvent<HTMLTextAreaElement>): void;
   leave(key: string): void;
   pickKind(key: string, kind: LineKind): void;
+  takesOption(key: string): boolean;
+  pickOption(key: string): void;
+  menuItems(key: string): readonly BulletItem[];
+  menuAct(key: string, act: BulletAct): void;
+  closeMenu(key: string): void;
 }
 
 export interface TreeLineProps {
@@ -68,6 +71,8 @@ export interface TreeLineProps {
   readonly issueKey: string;
   readonly hands: LineHands;
   readonly pickRows: readonly RefPickerRow[];
+  readonly menuItems: readonly BulletItem[];
+  readonly menuOpen: boolean;
 }
 
 function TreeLineView({
@@ -85,6 +90,8 @@ function TreeLineView({
   issueKey,
   hands,
   pickRows,
+  menuItems,
+  menuOpen,
 }: TreeLineProps): ReactNode {
   const waits = line.failed === TREE_WORDS.notes.waitsForReopening;
   const live = chosen && !waits;
@@ -116,6 +123,11 @@ function TreeLineView({
   }, [live]);
   const point = pointLook(here);
   const typed = live && line.stored === undefined ? kindsTyped(line.text, kinds) : [];
+  const option =
+    live &&
+    line.stored === undefined &&
+    optionTyped(line.text) !== undefined &&
+    hands.takesOption(line.key);
   return (
     <div
       aria-level={depth + 1}
@@ -134,17 +146,14 @@ function TreeLineView({
       {...point.row}
     >
       <span className="col-start-1 row-start-1" />
-      <span
-        aria-hidden
-        className="col-start-2 row-start-1 grid h-[22px] w-5 place-items-center max-md:h-6"
-      >
+      <TreeLineBullet hands={hands} items={menuItems} line={line} open={menuOpen}>
         <span
           className={`grid size-4 place-items-center rounded-full ${point.ring}`}
           {...point.bullet}
         >
           <span className={`block size-[7px] ${BULLET[line.kind]} ${LINE_FILL[line.kind]}`} />
         </span>
-      </span>
+      </TreeLineBullet>
       <div
         // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css), and the words of a row are drawn at that size there too
         className={`col-start-3 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-xl:text-base max-xl:leading-6`}
@@ -184,7 +193,14 @@ function TreeLineView({
               : line.text}
           </span>
         )}
-        {typed.length === 0 ? null : (
+        {line.kind === "question" ? (
+          <TreeOptions
+            answer={undefined}
+            askId={line.stored?.kind === "ask" ? line.stored.id : line.key}
+            issueKey={issueKey}
+          />
+        ) : null}
+        {typed.length === 0 && !option ? null : (
           <span className="flex basis-full gap-1 pt-1" data-tree-kinds="">
             {typed.map((kind) => (
               <Button
@@ -197,6 +213,16 @@ function TreeLineView({
                 {`#${kind}`}
               </Button>
             ))}
+            {option ? (
+              <Button
+                onClick={() => hands.pickOption(line.key)}
+                onMouseDown={(event) => event.preventDefault()}
+                tabIndex={-1}
+                variant="ghost"
+              >
+                {TREE_WORDS.optionTag}
+              </Button>
+            ) : null}
           </span>
         )}
         {line.kind !== "check" || !live ? null : (

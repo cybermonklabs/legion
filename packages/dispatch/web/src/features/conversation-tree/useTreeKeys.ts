@@ -1,3 +1,4 @@
+import { moveKeys } from "@legion/proof-editor/outliner-keys";
 import { useEffect, useRef } from "react";
 
 import { focusableIn } from "../../components/focus-place";
@@ -7,8 +8,10 @@ import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
 import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { IN_ANSWER } from "./TreeAnswer";
+import type { MoveWay } from "./tree-move-places";
+import type { NodeActs } from "./tree-node-acts";
+import type { OptionEdits } from "./tree-option-context";
 import { zoomAbove } from "./tree-zoom";
-import type { NodeActs } from "./useNodeActs";
 
 export const TREE_SCOPE = "tree";
 
@@ -19,14 +22,18 @@ const LETTERS: readonly string[] = [..."abcdefghijklmnopqrstuvwxyz"].flatMap((le
 
 export interface TreeKeys {
   readonly acts: Pick<NodeActs, "accept" | "reject" | "say" | "undo" | "undoSteps">;
+  readonly cut: (event: KeyboardEvent) => boolean;
   readonly unsaved: ReadonlySet<string>;
   readonly editing: false | "proposal" | "own";
+  readonly edited: string | undefined;
+  readonly mayMove: (id: string, way: MoveWay) => boolean;
   readonly enter: () => void;
   readonly folded: ReadonlySet<string>;
   readonly leave: () => void;
   readonly next: () => void;
   readonly list: HTMLElement | null;
   readonly option: (key: string) => boolean;
+  readonly options: Pick<OptionEdits, "into" | "reaches">;
   readonly maySettle: boolean;
   readonly mayWrite: boolean;
   readonly openUnder: (id: string) => void;
@@ -37,7 +44,14 @@ export interface TreeKeys {
   readonly startEdit: (row: TreeRow) => void;
   readonly toggleFold: (id: string, open?: boolean) => void;
   readonly tree: AssembledTree;
-  readonly moveRow: (id: string, way: "indent" | "outdent") => void;
+  readonly moveRow: (id: string, way: MoveWay) => void;
+  readonly several: boolean;
+  readonly taken: {
+    readonly delete: () => void;
+    readonly drop: () => void;
+    readonly move: (way: MoveWay) => void;
+    readonly takeIn: (by: 1 | -1) => void;
+  };
   readonly zoom: string | null;
   readonly zoomTo: (id: string | null) => void;
 }
@@ -56,7 +70,9 @@ function inAnswer(): boolean {
 
 const ROW = `[${ROW_ATTRIBUTE}]`;
 
-const BODY_LINKS = '[data-tree-words] a[href], [data-tree-words] [role="link"]';
+const BODY_LINKS = ["words", "choices", "fields"]
+  .flatMap((part) => [`[data-tree-${part}] a[href]`, `[data-tree-${part}] [role="link"]`])
+  .join(", ");
 
 function rowHolding(list: HTMLElement | null): HTMLElement | null {
   const row = document.activeElement?.closest<HTMLElement>(ROW) ?? null;
@@ -71,6 +87,18 @@ function leaveTree(list: HTMLElement, row: HTMLElement): void {
     if (document.activeElement === stop) return;
   }
   row.blur();
+}
+
+function caretAtStart(): boolean {
+  const box = document.activeElement;
+  return box instanceof HTMLTextAreaElement && box.selectionStart === 0 && box.selectionEnd === 0;
+}
+
+function caretOnLastLine(): boolean {
+  const box = document.activeElement;
+  if (!(box instanceof HTMLTextAreaElement) || box.selectionStart !== box.selectionEnd)
+    return false;
+  return !box.value.slice(box.selectionEnd).includes("\n");
 }
 
 export function treeBindings(keys: () => TreeKeys): KeyBinding[] {
@@ -158,9 +186,9 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       label: "Put the row under the one above it",
       palette: false,
       run: () => {
-        const { moveRow, selected, tree } = keys();
+        const { selected, taken, tree } = keys();
         if (selected === null || !tree.rows.has(selected)) return;
-        moveRow(selected, "indent");
+        taken.move("indent");
       },
     },
     {
@@ -170,10 +198,51 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       label: "Put the row out, under its parent's parent",
       palette: false,
       run: () => {
-        const { moveRow, selected, tree } = keys();
+        const { selected, taken, tree } = keys();
         if (selected === null || !tree.rows.has(selected)) return;
-        moveRow(selected, "outdent");
+        taken.move("outdent");
       },
+    },
+    ...(["up", "down"] as const).map(
+      (way): KeyBinding => ({
+        effect: "moves nothing",
+        id: `tree-move-${way}`,
+        keys: moveKeys()[way],
+        label:
+          way === "up"
+            ? "Move the row up past the row above it"
+            : "Move the row down past the row below it",
+        palette: false,
+        run: () => {
+          const { selected, taken, tree } = keys();
+          if (selected === null || !tree.rows.has(selected)) return;
+          taken.move(way);
+        },
+      })
+    ),
+    ...([1, -1] as const).map(
+      (by): KeyBinding => ({
+        effect: "moves nothing",
+        id: by === 1 ? "tree-take-next" : "tree-take-above",
+        keys: by === 1 ? "Shift+ArrowDown" : "Shift+ArrowUp",
+        label: by === 1 ? "Take in the row below as well" : "Take in the row above as well",
+        palette: false,
+        run: () => keys().taken.takeIn(by),
+        when: () => keys().selected !== null,
+      })
+    ),
+    {
+      effect: "moves nothing",
+      id: "tree-delete",
+      keys: ["Delete", "Backspace"],
+      label: "Delete the row, or all the rows taken in",
+      palette: false,
+      run: () => {
+        const { selected, taken, tree } = keys();
+        if (selected === null || !tree.rows.has(selected)) return;
+        taken.delete();
+      },
+      when: () => !onOwnControl(),
     },
     {
       effect: "moves the reader",
@@ -278,7 +347,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       effect: "moves the reader",
       id: "tree-next-link",
       keys: "f",
-      label: "Next link in the row's words",
+      label: "Next link in the row",
       palette: false,
       run: () => {
         const row = rowHolding(keys().list);
@@ -366,16 +435,21 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       effect: "moves the reader",
       id: "tree-leave",
       keys: "Escape",
-      label: "Back to the row from a link or control in it; from the row, out of the tree",
+      label:
+        "Keep only the first of the rows taken in; else back to the row from a link or control in it, and from the row out of the tree",
       palette: false,
       run: () => {
-        const { list } = keys();
+        const { list, several, taken } = keys();
+        if (several) {
+          taken.drop();
+          return;
+        }
         const row = rowHolding(list);
         if (row === null || list === null) return;
         if (document.activeElement === row) leaveTree(list, row);
         else row.focus();
       },
-      when: () => keys().editing === false && rowHolding(keys().list) !== null,
+      when: () => keys().editing === false && (keys().several || rowHolding(keys().list) !== null),
     },
     {
       effect: "moves nothing",
@@ -391,10 +465,63 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       id: "tree-save-enter",
       inEditable: true,
       keys: "Enter",
-      label: "Save the words; after your own row, start the next row",
-      run: () => (keys().editing === "proposal" ? keys().leave() : keys().next()),
+      label:
+        "Save the words, or cut them in two at the caret; after your own row, start the next row",
+      run: (event) => {
+        if (keys().cut(event)) return;
+        if (keys().editing === "proposal") keys().leave();
+        else keys().next();
+      },
       when: () => keys().editing !== false,
     },
+    {
+      effect: "moves nothing",
+      id: "tree-join-up",
+      inEditable: true,
+      keys: "Backspace",
+      label: "At the start of the words, give them to the row above",
+      run: (event) => {
+        keys().cut(event);
+      },
+      when: () => keys().editing !== false && caretAtStart(),
+    },
+    {
+      effect: "moves nothing",
+      help: false,
+      id: "tree-into-options",
+      inEditable: true,
+      keys: "ArrowDown",
+      label: "From the last line of your open question's words, into its options",
+      palette: false,
+      run: () => {
+        const { edited, options } = keys();
+        if (edited !== undefined) options.into(edited);
+      },
+      when: () => {
+        const { edited, options } = keys();
+        return edited !== undefined && caretOnLastLine() && options.reaches(edited);
+      },
+    },
+    ...(["up", "down"] as const).map(
+      (way): KeyBinding => ({
+        effect: "moves nothing",
+        help: false,
+        id: `tree-move-${way}-editing`,
+        inEditable: true,
+        keys: moveKeys()[way],
+        label:
+          "Move the row whose words are being edited; where it cannot move, the key is the field's",
+        palette: false,
+        run: () => {
+          const { edited, moveRow } = keys();
+          if (edited !== undefined) moveRow(edited, way);
+        },
+        when: () => {
+          const { edited, mayMove } = keys();
+          return edited !== undefined && mayMove(edited, way);
+        },
+      })
+    ),
   ];
 }
 

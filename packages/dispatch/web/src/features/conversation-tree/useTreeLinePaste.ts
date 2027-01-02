@@ -7,7 +7,7 @@ import { ROW_ATTRIBUTE } from "./row-name";
 import type { MadeRow } from "./take-back";
 import type { LinePlace } from "./tree-line-store";
 import { holdsNoWords, type Line, type LineKind, newLineKey, type StoredNode } from "./tree-lines";
-import type { NodeActs } from "./useNodeActs";
+import type { NodeActs } from "./tree-node-acts";
 import type { TreeLines } from "./useTreeLines";
 
 interface Paste {

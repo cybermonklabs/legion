@@ -3,23 +3,19 @@ import { expect, test } from "bun:test";
 import { answerRowId, assembleTree } from "./assemble";
 import { rowIdOf } from "./row-id";
 import { answered, IDS, KEY, READER, treeNode } from "./tree-fixtures";
+import { kindsReachable, kindsTyped, placeOfKind, readKindTag } from "./tree-line-kinds";
+import { placedFirst, withOpened } from "./tree-line-order";
 import {
   afterAddress,
   createRequest,
   drawnItems,
   isLineKey,
-  kindsReachable,
-  kindsTyped,
   kindsUnder,
   type Line,
-  placedFirst,
-  placeOfKind,
-  readKindTag,
   respondsToAddress,
   siblingPlaces,
   storedFrom,
   underAddress,
-  withOpened,
 } from "./tree-lines";
 
 const POST = rowIdOf("comment", IDS.post);

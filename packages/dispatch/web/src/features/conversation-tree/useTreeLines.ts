@@ -64,6 +64,7 @@ export function useTreeLines({
   readAgain,
   onCreated,
   onEdited,
+  optionsOf,
 }: {
   readonly issueKey: string;
   readonly login: string;
@@ -72,6 +73,7 @@ export function useTreeLines({
   readonly readAgain: () => void;
   readonly onCreated?: (key: string, stored: StoredNode) => void;
   readonly onEdited?: (line: Line, edit: FrozenEdit, answer: unknown) => void;
+  readonly optionsOf?: (key: string) => readonly string[] | undefined;
 }): TreeLines {
   const client = useQueryClient();
   const store = treeLineStore(login, issueKey);
@@ -99,6 +101,7 @@ export function useTreeLines({
     live,
     onCreated,
     onEdited,
+    optionsOf,
     readAgain,
     readAt,
     treeNow,

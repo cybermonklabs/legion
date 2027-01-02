@@ -196,7 +196,13 @@ func TestALeakCheckInstallRunThatGVisorRefusesAGroupIsStartedAgainFromAFreshChil
 		for len(pool) > 0 {
 			n := pool[0]
 			pool = pool[1:]
-			if reply, started, retries := install(t, n, arg, mode); !reply.Passed {
+			reply, started, retries := install(t, n, arg, mode)
+			for _, pid := range started[arg] {
+				if slices.Contains(ready.Planted, pid) {
+					t.Fatalf("an install aimed at %s's planted number %d (%s) started a child at planted number %d, which a role's process group holds\n%s", arg, n, mode, pid, reply.Log)
+				}
+			}
+			if !reply.Passed {
 				return n, reply, started, retries
 			}
 		}

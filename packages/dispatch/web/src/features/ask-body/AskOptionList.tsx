@@ -7,6 +7,7 @@ import { type AskPalette, type AskTextRenderer, markdownText } from "./ask-text"
 
 export function AskOptionList({
   bare = false,
+  children,
   heading,
   label = ASK_RECORD_WORDS.options,
   options,
@@ -19,6 +20,7 @@ export function AskOptionList({
   spaced = true,
 }: {
   bare?: boolean;
+  children?: ((at: number, label: ReactNode) => ReactNode) | undefined;
   heading?: string;
   label?: string;
   options: AskOptionWithTrees[];
@@ -46,18 +48,20 @@ export function AskOptionList({
             : "mt-2 space-y-1"
       }
     >
-      {options.map((option) => (
+      {options.map((option, at) => (
         <AskRecordRow
           bare={bare}
           className={rowClassName}
-          key={option.label}
+          key={children === undefined ? option.label : (option.id ?? option.label)}
           option={option}
           palette={palette}
           quiet={quiet}
           renderText={renderText}
           selected={selected.includes(option.label)}
           source={source}
-        />
+        >
+          {children === undefined ? undefined : (label) => children(at, label)}
+        </AskRecordRow>
       ))}
     </ul>
   );

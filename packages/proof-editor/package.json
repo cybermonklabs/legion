@@ -78,6 +78,11 @@
       "bun": "./src/pending-edits.ts",
       "default": "./src/pending-edits.ts"
     },
+    "./table-rows": {
+      "types": "./src/table-rows.ts",
+      "bun": "./src/table-rows.ts",
+      "default": "./src/table-rows.ts"
+    },
     "./pending-rows": {
       "types": "./src/pending-rows.ts",
       "bun": "./src/pending-rows.ts",
@@ -106,6 +111,7 @@
     "./block-nesting": "./src/block-nesting.ts",
     "./list-tab-exit": "./src/list-tab-exit.ts",
     "./markdown-directives": "./src/lib-remark-directive-plugin.ts",
+    "./outliner-keys": "./src/outliner-keys.ts",
     "./task-check-outside-item": "./src/task-check-outside-item.ts",
     "./task-form-comment": "./src/task-form-comment.ts",
     "./textarea-history": "./src/textarea-history.ts",

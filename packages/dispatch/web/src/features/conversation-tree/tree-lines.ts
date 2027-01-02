@@ -74,6 +74,7 @@ export interface Line {
   readonly respondsTo?: string;
   readonly refusedOver?: readonly LineWords[];
   readonly secondTry?: true;
+  readonly takenFrom?: string;
 }
 
 export function isLineKey(id: string): boolean {
@@ -155,28 +156,6 @@ export function kindsUnder(parent: TreeRow | undefined, parentLine?: Line): read
       if (parent.node.kind === "message") return [];
       return parent.person ? ["post", "question", "requirement"] : ["post", "question"];
   }
-}
-
-const KIND_TAGS = [
-  /^#(question|requirement|check)(?:[ \t]+|$)/u,
-  /\s#(question|requirement|check)[ \t]?$/u,
-];
-
-const KIND_TYPING = /(^|\s)#([a-z]*)$/u;
-
-export function readKindTag(
-  text: string,
-  allowed: readonly LineKind[]
-): { readonly kind: LineKind; readonly rest: string } | undefined {
-  for (const pattern of KIND_TAGS) {
-    const found = pattern.exec(text);
-    if (found === null) continue;
-    const kind = found[1] as LineKind;
-    if (!allowed.includes(kind)) continue;
-    const at = found.index + found[0].indexOf("#");
-    return { kind, rest: text.slice(0, at) + text.slice(found.index + found[0].length) };
-  }
-  return undefined;
 }
 
 export function needsFailsWhen(line: Line): boolean {
@@ -303,61 +282,6 @@ export function onlyAKind(text: string): boolean {
   return /^#[a-z]*$/u.test(text.trim());
 }
 
-export function kindsTyped(text: string, allowed: readonly LineKind[]): readonly LineKind[] {
-  const typing = KIND_TYPING.exec(text);
-  if (typing === null) return [];
-  const start = typing[2] ?? "";
-  return allowed.filter((kind) => kind !== "post" && kind.startsWith(start));
-}
-
-export function placeOfKind(
-  key: string,
-  kind: LineKind,
-  parentOf: (id: string) => string | null | undefined,
-  kindsAt: (parent: string | null) => readonly LineKind[]
-): "here" | { readonly parent: string | null; readonly after: string } | undefined {
-  let parent = parentOf(key);
-  if (parent === undefined) return undefined;
-  if (kindsAt(parent).includes(kind)) return "here";
-  const seen = new Set([key]);
-  while (parent !== null && !seen.has(parent)) {
-    seen.add(parent);
-    const child: string = parent;
-    parent = parentOf(child);
-    if (parent === undefined) return undefined;
-    if (kindsAt(parent).includes(kind)) return { after: child, parent };
-  }
-  return undefined;
-}
-
-export function kindsReachable(
-  key: string,
-  parentOf: (id: string) => string | null | undefined,
-  kindsAt: (parent: string | null) => readonly LineKind[]
-): readonly LineKind[] {
-  return LINE_KINDS.filter((kind) => placeOfKind(key, kind, parentOf, kindsAt) !== undefined);
-}
-
-export function placedFirst(
-  lines: readonly Line[],
-  key: string,
-  place: { readonly parent: string | null; readonly after: string },
-  change: Partial<Line>
-): readonly Line[] {
-  const line = lines.find((each) => each.key === key);
-  if (line === undefined) return lines;
-  const moved: Line = { ...line, ...change, after: place.after, parent: place.parent };
-  const rest = lines.filter((each) => each.key !== key);
-  const at = rest.findIndex((each) => each.after === place.after);
-  if (at === -1) return lines.map((each) => (each.key === key ? moved : each));
-  return [...rest.slice(0, at), moved, ...rest.slice(at)];
-}
-
-export function withOpened(lines: readonly Line[], line: Line): readonly Line[] {
-  const at = line.after === null ? -1 : lines.findIndex((each) => each.after === line.after);
-  return at === -1 ? [...lines, line] : [...lines.slice(0, at), line, ...lines.slice(at)];
-}
-
 export function asStoredRow(line: Line, { id, kind }: StoredNode, guess: LineWords): Line {
   const { after, key, negative, parent, savedNegative, savedText = "", text, typed } = line;
   const revision = line.stored?.revision;
@@ -388,18 +312,6 @@ export function inPlace(
     lines.splice(at === -1 ? lines.length : at, 0, line);
   }
   return lines;
-}
-
-export function withoutLine(lines: readonly Line[], key: string): readonly Line[] {
-  const gone = lines.find((each) => each.key === key);
-  if (gone === undefined) return lines;
-  return lines
-    .filter((each) => each.key !== key)
-    .map((each) => {
-      if (each.after === key) return { ...each, after: gone.after, parent: gone.parent };
-      if (each.parent !== key) return each;
-      return { ...each, after: each.after ?? gone.after, parent: gone.parent };
-    });
 }
 
 export function underAddress(
@@ -501,7 +413,8 @@ export function createRequest(
   line: Line,
   under: string,
   after?: string,
-  respondsTo?: string
+  respondsTo?: string,
+  options: readonly string[] = []
 ): WriteRequest | undefined {
   const text = line.text.trim();
   const issue = encodeURIComponent(issueKey);
@@ -514,18 +427,21 @@ export function createRequest(
         method: "POST",
         path: `/api/v2/issues/${issue}/comments`,
       };
-    case "question":
+    case "question": {
+      const typed = options.length === 0 ? {} : { options: options.map((label) => ({ label })) };
+      const listed = line.options === undefined ? typed : { options: line.options };
       return {
         body: {
           question: text,
+          ...listed,
           ...place,
           ...responds,
-          ...(line.options === undefined ? {} : { options: line.options }),
           ...(line.multiple === true ? { multiple: true } : {}),
         },
         method: "POST",
         path: `/api/v2/issues/${issue}/asks`,
       };
+    }
     case "requirement":
       return nodeOperationsRequest(issueKey, [
         { kind: "requirement", op: "create", text, ...place },

@@ -109,6 +109,12 @@ _TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.te
 
 _TREE_FIRST_PAINT_TEST = "web/src/features/conversation-tree/tree-first-paint.test.tsx"
 
+_TREE_KEYS_CUT_TEST = "web/src/features/conversation-tree/tree-keys-cut.test.tsx"
+
+_TREE_KEYS_SEVERAL_TEST = "web/src/features/conversation-tree/tree-keys-several.test.tsx"
+
+_TREE_OPTIONS_TEST = "web/src/features/conversation-tree/tree-options.test.tsx"
+
 filegroup(
     name = "design_lint_sources",
     srcs = glob(
@@ -177,6 +183,9 @@ web_test_shards(
             _TREE_ROW_EDITS_TEST,
             _TREE_ROW_EDITS_2_TEST,
             _TREE_FIRST_PAINT_TEST,
+            _TREE_KEYS_CUT_TEST,
+            _TREE_KEYS_SEVERAL_TEST,
+            _TREE_OPTIONS_TEST,
         ],
     ),
     small = [
@@ -272,7 +281,10 @@ test_suite(
         ":bun_test_web_main",
         ":bun_test_web_paste_rows",
         ":bun_test_web_tree_first_paint",
+        ":bun_test_web_tree_keys_cut",
+        ":bun_test_web_tree_keys_several",
         ":bun_test_web_tree_lines_person",
+        ":bun_test_web_tree_options",
         ":bun_test_web_tree_row_edits",
         ":bun_test_web_tree_row_edits_2",
     ],
@@ -301,10 +313,43 @@ web_test_shard(
 )
 
 web_test_shard(
+    name = "bun_test_web_tree_keys_cut",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_KEYS_CUT_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_keys_several",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_KEYS_SEVERAL_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
+    ],
+)
+
+web_test_shard(
     name = "bun_test_web_tree_lines_person",
     size = "small",
     srcs = [":web_unit_closure_srcs"],
     files = [_TREE_LINES_PERSON_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_options",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_OPTIONS_TEST],
     tags = [
         "cpu:2",
         "resources:memory:2800",

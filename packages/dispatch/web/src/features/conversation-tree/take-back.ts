@@ -11,11 +11,15 @@ export type MadeRow = StoredNode & { readonly line: string };
 
 interface PlacedStep {
   readonly created?: MadeRow;
+  readonly group?: string;
   readonly leaves?: string;
+  readonly open?: true;
   readonly rows: readonly string[];
 }
 
 export function withStep<Step extends PlacedStep>(steps: readonly Step[], step: Step): Step[] {
+  const open = steps.findIndex((each) => each.open === true && each.group === step.group);
+  if (open >= 0) return [...steps.slice(0, open + 1), step, ...steps.slice(open + 1)];
   const at = steps.findIndex(
     ({ leaves }) =>
       leaves !== undefined && (leaves === step.created?.line || step.rows.includes(leaves))
