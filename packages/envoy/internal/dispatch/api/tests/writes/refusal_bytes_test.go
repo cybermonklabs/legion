@@ -14,12 +14,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -202,7 +204,7 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+		if err := os.WriteFile(path, append(formattedLists(data), '\n'), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return
@@ -216,6 +218,19 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	compareRefusalRows(t, rows, want)
+}
+
+var listOfOneText = regexp.MustCompile(`(?m)^(.*)\[\n +(".*")\n +\](,?)$`)
+
+// formattedLists puts each list of one text on one line where it fits the 100 columns of biome.json, as the check of the
+// repository's format wants it.
+func formattedLists(data []byte) []byte {
+	return listOfOneText.ReplaceAllFunc(data, func(list []byte) []byte {
+		if line := listOfOneText.ReplaceAll(list, []byte("$1[$2]$3")); utf8.RuneCount(line) <= 100 {
+			return line
+		}
+		return list
+	})
 }
 
 func onOneRefusalDatabase(groups ...func(*testing.T, apiRefusalRows, *store.Store)) func(*testing.T, apiRefusalRows) {
