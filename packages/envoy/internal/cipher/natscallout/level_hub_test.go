@@ -28,8 +28,8 @@ import (
 
 func hubConn(t *testing.T, service *Service) *nats.Conn {
 	t.Helper()
-	testwait.Receive(t, "the service's first try of its hub to end", service.hub.dialled)
-	return service.hub.conn
+	testwait.Receive(t, "the service's first try of its hub to end", service.logins[0].hub.dialled)
+	return service.logins[0].hub.conn
 }
 
 func following(hub *natsHub) nats.Option {
@@ -75,8 +75,8 @@ func TestLoginLevelLoopNamesTheLevelsUnderItsSettings(t *testing.T) {
 	t.Parallel()
 	rule := loginRule{name: "hold", setting: "BROKER_HOLD", on: func(s Settings) bool { return s.Account == "held" }}
 	levels := []answerableLevel{{level: 0}, {level: 1}, {level: 2, rules: []loginRule{rule}}}
-	require.Equal(t, "envoy-broker-callout levels=0-1", loginName(offered(levels, Settings{})))
-	require.Equal(t, "envoy-broker-callout levels=0-2", loginName(offered(levels, Settings{Account: "held"})))
+	require.Equal(t, "envoy-broker-callout keys=AAAAAAAA levels=0-1", loginName([]string{"AAAAAAAA"}, offered(levels, Settings{})))
+	require.Equal(t, "envoy-broker-callout keys=AAAAAAAA,BBBBBBBB levels=0-2", loginName([]string{"AAAAAAAA", "BBBBBBBB"}, offered(levels, Settings{Account: "held"})))
 }
 
 // TestLoginLevelLoopReadsTheHubsRefusals holds the adapter to a real server that accepts one queue.
@@ -584,7 +584,7 @@ func TestLoginLevelLoopStartsBesideASilentHub(t *testing.T) {
 	fake := clocktest.New(time.Unix(1_000_000, 0))
 	service, err := start(t.Context(), settings, Deps{Clock: fake}, Decide)
 	require.NoError(t, err)
-	waited, _ := service.hub.firstTry()
+	waited, _ := service.logins[0].hub.firstTry()
 	require.False(t, waited, "the start waited for the end of the service's first try, which a silent address holds for the connect timeout")
 	require.ErrorIs(t, service.LoginReady(), ErrLoginPending)
 	fake.Advance(loginPendingBound)
@@ -601,7 +601,7 @@ func TestLoginLevelLoopIsReadyOnlyForTheConnectionThatItWaitedOn(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	hub, conn := hubOver(t, 1, func(*nats.Msg) {}, url)
-	service := &Service{clock: clock.Real(), answer: &answerer{}, login: newLoginStatus(time.Now()), hub: hub}
+	service := &Service{clock: clock.Real(), answer: &answerer{}, logins: []*hubLogin{{hub: hub, status: newLoginStatus(time.Now())}}}
 	leaves := func(count int) []chan struct{} {
 		hub.mu.Lock()
 		defer hub.mu.Unlock()
@@ -632,7 +632,7 @@ func TestLoginLevelLoopIsReadyOnlyForTheConnectionThatItWaitedOn(t *testing.T) {
 
 	epoch := awaitConnected(t, hub)
 	first := leaves(2)
-	service.login.take(loginAnswer{epoch: epoch, level: 1})
+	service.logins[0].status.take(loginAnswer{epoch: epoch, level: 1})
 	go func() {
 		level, _ := service.Answering(testwait.Context(t))
 		answered <- level
@@ -641,7 +641,7 @@ func TestLoginLevelLoopIsReadyOnlyForTheConnectionThatItWaitedOn(t *testing.T) {
 	reconnect(t, conn)
 	epoch = awaitConnected(t, hub)
 	second := leaves(1)
-	service.login.take(loginAnswer{epoch: epoch, level: 0})
+	service.logins[0].status.take(loginAnswer{epoch: epoch, level: 0})
 	close(other)
 	taken("the second connection's queue had ended", second...)
 	require.Equal(t, 0, testwait.Receive(t, "the level", answered))
@@ -650,13 +650,13 @@ func TestLoginLevelLoopIsReadyOnlyForTheConnectionThatItWaitedOn(t *testing.T) {
 func TestLoginLevelLoopReportsAConnectionThatCannotBeSetUp(t *testing.T) {
 	t.Parallel()
 	fault := errors.New("no such option")
-	service := &Service{clock: clock.Real(), answer: &answerer{}, login: newLoginStatus(time.Now()), hub: newNATSHub(1, clock.Real())}
-	service.hub.start(func() (*nats.Conn, error) { return nil, fault }, func(*nats.Msg) {})
+	service := &Service{clock: clock.Real(), answer: &answerer{}, logins: []*hubLogin{{hub: newNATSHub(1, clock.Real()), status: newLoginStatus(time.Now())}}}
+	service.logins[0].hub.start(func() (*nats.Conn, error) { return nil, fault }, func(*nats.Msg) {})
 	ctx, stop := context.WithCancel(t.Context())
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		(&loginLoop{hub: service.hub, offered: []int{0}, now: time.Now, report: service.takeLoginAnswer}).run(ctx)
+		(&loginLoop{hub: service.logins[0].hub, offered: []int{0}, now: time.Now, report: func(answer loginAnswer) { service.takeLoginAnswer(service.logins[0], answer) }}).run(ctx)
 	}()
 	require.ErrorIs(t, service.Ready(testwait.Context(t)), fault)
 	stop()

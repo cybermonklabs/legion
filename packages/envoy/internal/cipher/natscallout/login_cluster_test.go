@@ -803,7 +803,7 @@ func followAHubWithoutALevel(t *testing.T, unleveled string) {
 		t.Helper()
 		requireLoginLevel(t, service, 0)
 		var queues []string
-		for _, sub := range service.hub.left() {
+		for _, sub := range service.logins[0].hub.left() {
 			queues = append(queues, sub.sub.Queue)
 		}
 		require.Equal(t, []string{natslevel.Queue(0)}, queues, "%s: the queues that a ready service holds", when)
@@ -811,7 +811,7 @@ func followAHubWithoutALevel(t *testing.T, unleveled string) {
 	held("at first")
 	require.NoError(t, hubConn(t, service).ForceReconnect())
 	testwait.Until(t, "the service to connect again", func() (uint64, bool) {
-		epoch, connected, _ := service.hub.Connection()
+		epoch, connected, _ := service.logins[0].hub.Connection()
 		return epoch, connected && epoch > 0
 	})
 	held("after a reconnect")
@@ -835,7 +835,7 @@ func TestLoginLevelFollowShowsTheTag(t *testing.T) {
 
 	services := 0
 	for _, connection := range server.Connections(t) {
-		if name := fmt.Sprintf("envoy-broker-callout levels=0-%d", natslevel.Newest()); connection.Name == name || strings.HasPrefix(connection.Name, name+" ") {
+		if name := fmt.Sprintf("envoy-broker-callout keys=%s levels=0-%d", files.keys.IssuerPublic[:8], natslevel.Newest()); connection.Name == name || strings.HasPrefix(connection.Name, name+" ") {
 			services++
 		}
 	}
