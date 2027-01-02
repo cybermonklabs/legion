@@ -94,7 +94,7 @@ func (r *renderer) misflanked(from int) bool {
 		if run.end < len(written) {
 			after, _ = utf8.DecodeRune(written[run.end:])
 		}
-		left, right := flanks(before, after)
+		left, right := letterMarkRules.flanks(before, after)
 		if run.opens && !left || run.closes && !right {
 			return true
 		}
@@ -367,16 +367,16 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 					fused = true
 					r.segments.fuse(textSegment)
 				}
-				afterRun := len(active) != common && len(next) == common && (first.flanking || firstRune(n.Text) == byteOrderMark) ||
+				afterRun := len(active) != common && len(next) == common && first.flanking ||
 					fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) && first.flankingFused
-				flankFirst = afterRun && r.closesAfterPunctuation() && codedOutsideMark(firstRune(n.Text))
+				flankFirst = afterRun && r.closesAfterPunctuation() && !letterMarkRules.neutral(firstRune(n.Text))
 				for _, mark := range next[common:] {
 					opensLine := position.atLineStart && r.b.Len() == marksFrom && (marksFrom == 0 || marksFrom != r.checkboxEnd)
 					r.openInlineMark(mark, nodes, index, spelling.codeAlone, opensLine)
 				}
 				r.recordMarkRuns(marksFrom, closed)
 				wroteRun := r.b.Len() > marksFrom && (r.endsWith('*') || r.endsWith('~'))
-				flankFirst = flankFirst || first.flankingAll && wroteRun && codedOutsideMark(firstRune(n.Text))
+				flankFirst = flankFirst || first.flankingAll && wroteRun && !letterMarkRules.neutral(firstRune(n.Text))
 				if position.atLineStart && (len(active) != common || len(next) != common) {
 					position.afterMarker = true
 				}
@@ -398,10 +398,10 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
 			}
-			beforeRun := (spelling.flanking || lastRune(n.Text) == byteOrderMark) && opensBeforePunctuation(nodes, index, next, following) ||
+			beforeRun := spelling.flanking && opensBeforePunctuation(nodes, index, next, following) ||
 				spelling.flankingFused && fusesBeforePunctuation(nodes, index, next, following) ||
 				spelling.flankingAll && delimiterRunAfter(nodes, index, next, following)
-			flankLast := beforeRun && codedOutsideMark(lastRune(n.Text))
+			flankLast := beforeRun && !letterMarkRules.neutral(lastRune(n.Text))
 			label := labelBracketsNone
 			if containsMark(next, "link") {
 				label = r.labelBrackets
@@ -855,7 +855,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			segmentStart = byteOffset + width
 		} else {
 			switch char {
-			case '\ufeff':
+			case byteOrderMark:
 				if r.b.Len()+byteOffset-segmentStart == 0 {
 					r.writeSyntax(leadingMarkReference)
 					segmentStart = byteOffset + width

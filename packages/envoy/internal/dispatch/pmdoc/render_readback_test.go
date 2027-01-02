@@ -201,7 +201,7 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 	}
 }
 
-func TestAByteOrderMarkRightOutsideAMarkIsWrittenAsItsCode(t *testing.T) {
+func TestAByteOrderMarkRightOutsideAMarkIsWrittenForBothRules(t *testing.T) {
 	t.Parallel()
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
 	marks := map[string]Mark{
@@ -213,12 +213,15 @@ func TestAByteOrderMarkRightOutsideAMarkIsWrittenAsItsCode(t *testing.T) {
 		inline []*Node
 		want   string
 	}
-	var rows []row
+	struck := &Node{Type: "text", Text: "!b", Marks: []Mark{marks["**"], marks["~~"]}}
+	sortMarks(struck.Marks)
+	rows := []row{{[]*Node{text("a"), struck, text("\ufeff!")}, "a**~~!b~~**\ufeff!\n"}}
 	for delimiter, mark := range marks {
 		marked := func(value string) *Node { return &Node{Type: "text", Text: value, Marks: []Mark{mark}} }
 		code := &Node{Type: "text", Text: "b", Marks: []Mark{mark, {Type: "inlineCode"}}}
 		sortMarks(code.Marks)
 		rows = append(rows,
+			row{[]*Node{text("\ufeff"), marked("!b")}, "&#xFEFF;" + delimiter + "!b" + delimiter + "\n"},
 			row{[]*Node{text("a\ufeff"), marked("!b")}, "a&#65279;" + delimiter + "!b" + delimiter + "\n"},
 			row{[]*Node{marked("b!"), text("\ufeffa")}, delimiter + "b!" + delimiter + "&#65279;a\n"},
 			row{[]*Node{text("a\\\ufeff"), marked("!b")}, `a\\&#65279;` + delimiter + "!b" + delimiter + "\n"},

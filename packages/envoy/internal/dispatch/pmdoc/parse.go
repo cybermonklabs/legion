@@ -533,7 +533,12 @@ func newInlineReader(rules delimiterRules) inlineReader {
 	}
 }
 
-var inlineMarkdown, storedMarkdown, flankingMarkdown = newInlineReader(editorRules), newInlineReader(storedRules), newInlineReader(flankingRules)
+var (
+	inlineMarkdown     = newInlineReader(editorRules)
+	letterMarkMarkdown = newInlineReader(letterMarkRules)
+	storedMarkdown     = newInlineReader(storedRules)
+	flankingMarkdown   = newInlineReader(flankingRules)
+)
 
 func parseInlineWithDefinitions(markdown string, labels []string, reader inlineReader) (nodes []*Node, diverged bool, err error) {
 	context := parser.NewContext()
