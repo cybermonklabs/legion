@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -147,6 +149,29 @@ func (r *defaultPlanRig) turnEnds() {
 func (r *defaultPlanRig) sendsNotices() {
 	r.t.Helper()
 	runDue(r.t, r.outbox, r.passes(time.Second))
+}
+
+func (r *defaultPlanRig) leasesNotice() record.OutboxRow {
+	r.t.Helper()
+	now := r.passes(outboxLease + time.Second)
+	rows, err := r.outbox.listDue(r.t.Context(), "", nil, now)
+	if err != nil || len(rows) != 1 {
+		r.t.Fatalf("the outbox holds the due rows %+v, %v, want the question about the default plan alone", rows, err)
+	}
+	var row record.OutboxRow
+	var claimed bool
+	if err := store.Transact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		row, claimed, err = r.outbox.records.ClaimRow(ctx, tx, rows[0].ID, now, outboxLease)
+		return err
+	}); err != nil || !claimed {
+		r.t.Fatalf("lease the question about the default plan: %t, %v", claimed, err)
+	}
+	return row
+}
+
+func (r *defaultPlanRig) runs(row record.OutboxRow) {
+	r.t.Helper()
+	r.outbox.settle(r.t.Context(), row, r.outbox.execute(r.t.Context(), row))
 }
 
 func (r *defaultPlanRig) wantTold(times int) {
@@ -361,6 +386,7 @@ func TestTheArchitectDecidesOnTheDefaultPlanInATurnThatHadTheNotice(t *testing.T
 	t.Run("the daemon stops between the delivery and its record", func(t *testing.T) {
 		t.Parallel()
 		r := offered(t)
+		r.queueReads()
 		r.outbox.failFinish = func(record.OutboxRow) error { return errors.New("the daemon stopped before the record") }
 		r.sendsNotices()
 		r.outbox.failFinish = nil
@@ -371,9 +397,31 @@ func TestTheArchitectDecidesOnTheDefaultPlanInATurnThatHadTheNotice(t *testing.T
 		r.sendsNotices()
 		r.wantTold(2)
 		r.wantTaken("once the next daemon had recorded the delivery")
+		if !r.w.taskIssues.owesRetry() {
+			t.Fatal("the daemon owes no further read of the issue, and the architect has had its turn")
+		}
+		r.passes(defaultPlanTurnWait)
+		r.apply()
+		r.wantTaken("with no turn of the architect for that time", "default/implementer")
+	})
+	t.Run("another attempt takes the notice before it is sent", func(t *testing.T) {
+		t.Parallel()
+		r := newDefaultPlanRig(t)
+		r.turnStarts()
+		r.showPlannerReported()
+		r.apply()
+		late, next := r.leasesNotice(), r.leasesNotice()
+		r.runs(late)
+		r.turnEnds()
+		r.apply()
+		r.wantTold(0)
+		r.wantTaken("after the turn that had no notice")
+		r.runs(next)
+		r.wantTold(1)
+		r.wantTaken("before the turn that the notice starts")
 		ownTurn(r)
 		r.apply()
-		r.wantTaken("after the architect's next turn", "default/implementer")
+		r.wantTaken("after the turn that the notice started", "default/implementer")
 	})
 	t.Run("the first send finds no session", func(t *testing.T) {
 		t.Parallel()

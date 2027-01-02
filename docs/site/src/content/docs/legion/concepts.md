@@ -159,7 +159,7 @@ The project default runs a planner, then an implementer, then a tester and revie
 A custom plan runs the tasks it names.
 When the default planner is done, the daemon asks the architect with a `plan-not-taken` notice whether it has a plan of its own, and holds the tasks after the planner.
 If the architect registers a plan, those default tasks never start.
-They start if its turn ends without one and no helper or background job of it is still at work, or if the issue has no architect at work.
+They start if its turn ends without one and no helper or background job of it is still at work, if no turn of it follows the notice within ten minutes, or if the issue has no architect at work.
 
 Under Kubernetes, the pod and the role's session have separate lifetimes.
 The daemon keeps an admitted issue's pod between turns and does not release it for idle time.

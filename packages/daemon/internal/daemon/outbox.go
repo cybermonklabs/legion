@@ -684,9 +684,6 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		if err := r.recordDefaultPlanOffer(ctx, tx, row); err != nil {
-			return err
-		}
 		if step != nil {
 			err := r.finishOwnerStep(ctx, tx, row, *step)
 			if errors.Is(err, record.ErrOutboxLeaseLost) {
@@ -712,10 +709,14 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 			}
 		}
 		finish := r.records.FinishOutbox
-		if finished != nil && (finished.settleTaskNotice != nil || finished.keepTaskNotice != nil) {
+		_, offersPlan := defaultPlanOfferOf(row)
+		if offersPlan || finished != nil && (finished.settleTaskNotice != nil || finished.keepTaskNotice != nil) {
 			finish = r.records.FinishLeasedOutbox
 		}
 		if err := finish(ctx, tx, row.ID, row.LeaseToken); err != nil {
+			return err
+		}
+		if err := r.recordDefaultPlanOffer(ctx, tx, row); err != nil {
 			return err
 		}
 		if finished != nil && !keepsOtherCloses && finished.stopped == "" {
@@ -936,14 +937,14 @@ func (r *outbox) finishRefusedRow(ctx context.Context, tx pgx.Tx, row record.Out
 	if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 		return err
 	}
-	if err := r.recordDefaultPlanOffer(ctx, tx, row); err != nil {
-		return err
-	}
 	if step := ownerStepOfRow(row); step != nil {
 		if err := r.finishOwnerStep(ctx, tx, row, *step); err != nil {
 			return err
 		}
 	} else if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+		return err
+	}
+	if err := r.recordDefaultPlanOffer(ctx, tx, row); err != nil {
 		return err
 	}
 	if told != nil {

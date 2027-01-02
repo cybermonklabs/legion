@@ -25,6 +25,7 @@ import (
 const (
 	defaultPlanOfferedSource = "task-default-plan-offered"
 	defaultPlanToldSource    = "task-default-plan-told"
+	defaultPlanTurnWait      = 10 * time.Minute
 	defaultTasksWaitLine     = "legion daemon holds the tasks after the default planner until the architect registers a plan or ends its turn"
 	defaultTasksStartLine    = "legion daemon starts the tasks after the default planner: no architect is still deciding on a plan of its own"
 )
@@ -43,11 +44,11 @@ func (w *workflowRuntime) defaultTasksWaiting(ctx context.Context, snapshot disp
 	}
 	w.defaultPlanWaits.Store(issue, true)
 	slices.Sort(ready)
-	var waits, offered bool
+	var waits, offered, unheard bool
 	var architects []record.HolderClaim
 	var reported map[claim.Token]bool
 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		waits, offered, architects = false, false, nil
+		waits, offered, unheard, architects = false, false, false, nil
 		claims, err := w.records.HolderClaimsOfIssue(ctx, tx, w.projectID, w.dispatchProject, issue)
 		if err != nil {
 			return err
@@ -78,8 +79,13 @@ func (w *workflowRuntime) defaultTasksWaiting(ctx context.Context, snapshot disp
 		if err != nil {
 			return fmt.Errorf("read when the architect of %s was asked about its default plan: %w", issue, err)
 		}
-		waits = slices.ContainsFunc(architects, func(c record.HolderClaim) bool { return stillDecides(c, told) })
-		if !waits {
+		for _, c := range architects {
+			ended, atWork := lastTurnOf(c)
+			waits = waits || atWork
+			unheard = unheard || !atWork && !ended.After(told)
+		}
+		unheard = unheard && w.clockNow().Before(told.Add(defaultPlanTurnWait))
+		if waits = waits || unheard; !waits {
 			reported, err = reportedBackgroundWork(ctx, tx, architects)
 		}
 		return err
@@ -90,6 +96,9 @@ func (w *workflowRuntime) defaultTasksWaiting(ctx context.Context, snapshot disp
 	if offered {
 		w.wakeOutbox(issue, record.OutboxKindNotice)
 		w.log.Info(defaultTasksWaitLine, "issue", issue, "tasks", ready)
+	}
+	if unheard {
+		w.readLater(snapshot)
 	}
 	if !waits && !w.helperWorks(ctx, snapshot, architects, reported) {
 		w.defaultPlanWaits.Delete(issue)
@@ -107,16 +116,18 @@ func isDefaultPlanOffer(notice record.Notice) bool {
 	return notice.Kind == "plan-not-taken" && notice.Version != 0
 }
 
-func (r *outbox) recordDefaultPlanOffer(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+func defaultPlanOfferOf(row record.OutboxRow) (record.Notice, bool) {
 	if row.Kind != record.OutboxKindNotice {
-		return nil
+		return record.Notice{}, false
 	}
 	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-	}
 	notice, ok := payload.(record.Notice)
-	if !ok || !isDefaultPlanOffer(notice) {
+	return notice, err == nil && ok && isDefaultPlanOffer(notice)
+}
+
+func (r *outbox) recordDefaultPlanOffer(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+	notice, offers := defaultPlanOfferOf(row)
+	if !offers {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3) on conflict do nothing`,
@@ -158,19 +169,21 @@ func tasksAfterDefaultPlanner(snapshot dispatch.WorkflowSnapshot) map[string]boo
 	return after
 }
 
-func stillDecides(c record.HolderClaim, since time.Time) bool {
+func lastTurnOf(c record.HolderClaim) (ended time.Time, atWork bool) {
 	starts := c.State != supervise.StateQueued && supervise.IsStarting(c.State)
 	if starts || c.Pending || !c.StartQueuedAt.IsZero() || !c.StartOwedSince.IsZero() {
-		return true
+		return time.Time{}, true
 	}
-	ended := c.LastTurnEnd
 	if _, open := supervise.OpenTurnOf(c.LastTurnStart, c.LastTurnEnd); open && c.State == supervise.StateWorking {
-		if c.ProcessEndedAt.IsZero() {
-			return true
-		}
-		ended = c.ProcessEndedAt
+		return c.ProcessEndedAt, c.ProcessEndedAt.IsZero()
 	}
-	return !ended.After(since)
+	return c.LastTurnEnd, false
+}
+
+func (w *workflowRuntime) readLater(snapshot dispatch.WorkflowSnapshot) {
+	if w.taskIssues != nil {
+		w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+	}
 }
 
 func reportedBackgroundWork(ctx context.Context, tx pgx.Tx, architects []record.HolderClaim) (map[claim.Token]bool, error) {
@@ -205,9 +218,7 @@ func (w *workflowRuntime) helperWorks(ctx context.Context, snapshot dispatch.Wor
 			continue
 		}
 		if w.launcherSaysWork(ctx, launcherAgent{token: c.Token, run: run}) != claim.WorkSettled {
-			if w.taskIssues != nil {
-				w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
-			}
+			w.readLater(snapshot)
 			return true
 		}
 	}
