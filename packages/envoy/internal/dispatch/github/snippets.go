@@ -41,10 +41,9 @@ func Authority(ctx context.Context, q store.Queryer, repository string, reader R
 	var granted *bool
 	err := store.AsOwnerIn(ctx, q, OwnerReadsSnippetAuthority, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `select clock_timestamp(), coalesce(g.generation, 0),
-			coalesce(v.repository_id, 0), v.visibility, v.generation, v.validated_at, p.granted, p.validated_at
+			coalesce(g.repository_id, 0), g.visibility, g.visibility_generation, g.visibility_checked_at, p.granted, p.validated_at
 			from (select $1::text as repository) r
 			left join github_repository_generations g using (repository)
-			left join github_repository_visibility v using (repository)
 			left join github_reader_proofs p on p.repository = r.repository and p.issuer = $2 and p.subject = $3
 			and p.github_user_id = $4 and p.connection_generation = $5 and p.token_generation = $6
 			and p.repository_generation = coalesce(g.generation, 0)`, repository, reader.Key.Issuer, reader.Key.Subject,
@@ -178,16 +177,11 @@ func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publicat
 		}
 		if generation == result.Generation {
 			if result.Decision != nil {
-				_, err = tx.Exec(ctx, `insert into github_repository_visibility as v
-					(repository, repository_id, visibility, generation, validated_at) values ($1, $2, $3, $4, $5)
-					on conflict (repository) do update set repository_id = excluded.repository_id, visibility = excluded.visibility,
-					generation = excluded.generation, validated_at = excluded.validated_at
-					where v.generation < excluded.generation or (v.generation = excluded.generation and v.validated_at <= excluded.validated_at)`,
+				_, err = tx.Exec(ctx, `update github_repository_generations
+					set repository_id = nullif($2::bigint, 0), visibility = $3, visibility_generation = $4, visibility_checked_at = $5
+					where repository = $1 and (visibility_generation is null or visibility_generation < $4
+						or visibility_generation = $4 and visibility_checked_at <= $5)`,
 					c.Repository, result.RepositoryID, string(result.Decision.Visibility), generation, result.Decision.DecidedAt)
-				if err != nil {
-					return err
-				}
-				_, err = tx.Exec(ctx, `update github_repository_generations set repository_id = nullif($2::bigint, 0) where repository = $1`, c.Repository, result.RepositoryID)
 				if err != nil {
 					return err
 				}

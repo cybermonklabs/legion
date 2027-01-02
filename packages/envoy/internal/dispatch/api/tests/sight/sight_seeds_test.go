@@ -373,7 +373,7 @@ func seedHiddenSnippet(t *testing.T, tour *testserver.RouteTour, f *testserver.S
 	apitest.SeedExec(t, tour.Database, "name the snippet's repository as HIDDEN's default",
 		`update projects set default_repo = $1 where key = $2`, sightSnippetRepository, apitest.SightHidden)
 	apitest.SeedExec(t, tour.Database, "record GitHub's decision that the snippet's repository is PUBLIC", `
-		insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)
+		insert into github_repository_generations (repository, repository_id, visibility, visibility_generation, visibility_checked_at)
 		values ($1, 4242, 'PUBLIC', 0, now())`, sightSnippetRepository)
 	content := "Notes." + f.Plant("planted39snippet", "the text of a file of HIDDEN's repository", "github_snippet_files") + "\n"
 	apitest.SeedExec(t, tour.Database, "keep the snippet's file in the shared cache", `

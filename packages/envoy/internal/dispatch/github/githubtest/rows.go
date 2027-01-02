@@ -41,7 +41,7 @@ func Generation(t testing.TB, pool *store.Pool, repository string) int64 {
 // reader's access.
 func CountGrants(t testing.TB, pool *store.Pool) int {
 	t.Helper()
-	return read[int](t, pool, `select (select count(*) from github_repository_visibility) + (select count(*) from github_reader_proofs)`)
+	return read[int](t, pool, `select (select count(*) from github_repository_generations where visibility is not null) + (select count(*) from github_reader_proofs)`)
 }
 
 // StoredAuthority is repository's stored visibility and then, in the order of the subjects, each
@@ -49,7 +49,7 @@ func CountGrants(t testing.TB, pool *store.Pool) int {
 func StoredAuthority(t testing.TB, pool *store.Pool, repository string) string {
 	t.Helper()
 	return read[string](t, pool, `select concat_ws(', ',
-		(select visibility from github_repository_visibility where repository = $1),
+		(select visibility from github_repository_generations where repository = $1),
 		(select string_agg(subject || ' ' || granted, ', ' order by subject) from github_reader_proofs where repository = $1))`, repository)
 }
 
