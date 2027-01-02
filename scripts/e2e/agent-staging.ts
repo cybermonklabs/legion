@@ -2197,12 +2197,9 @@ async function writeConfig(edit: (text: string) => string) {
     exclude=\${original##*/}
     mkdir -p -- "$scratch$parent"
     while :; do
-      set --
-      for file in "$parent"/* "$parent"/.[!.]* "$parent"/..?*; do
-        [ -e "$file" ] || [ -L "$file" ] || continue
-        [ "\${file##*/}" = "$exclude" ] || set -- "$@" "$file"
-      done
-      [ "$#" -eq 0 ] || ln -s --target-directory="$scratch$parent" -- "$@"
+      pattern=$(printf '%s' "$exclude" | sed 's/[][?*\\\\]/\\\\&/g')
+      find -H "\${parent:-/}" -mindepth 1 -maxdepth 1 ! -name "$pattern" \\
+        -exec ln -s --target-directory="$scratch$parent" -- {} +
       [ -n "$parent" ] || break
       exclude=\${parent##*/}
       parent=\${parent%/*}
