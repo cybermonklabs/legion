@@ -14,7 +14,12 @@ afterEach(() => {
   localStorage.clear();
 });
 
-const piece = (key: string, text: string, after = "above") => ({ key, place: { after }, text });
+const piece = (key: string, text: string, after = "above") => ({
+  key,
+  letters: [],
+  place: { after },
+  text,
+});
 
 const keep = (artifactId: string, ...pieces: ReturnType<typeof piece>[]) =>
   act(() => keepLostWords(artifactId, LOGIN, pieces));

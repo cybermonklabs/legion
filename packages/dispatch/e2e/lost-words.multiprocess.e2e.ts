@@ -30,11 +30,9 @@ for (const { editor, where } of [
   }) => {
     await withAlice(browser, async (alicePage) => {
       const page = await onProcessB(alicePage);
-      await wordsTypedBesideADeletion(
-        page,
-        await openDocument(page, "Words beside an edit"),
-        editor
-      );
+      await wordsTypedBesideADeletion(page, await openDocument(page, "Words beside an edit"), {
+        process: editor,
+      });
     });
   });
 

@@ -3,6 +3,7 @@
 import {
   lostWords,
   openDocument,
+  removedLine,
   wordsTypedBesideADeletion,
   wordsTypedWhileOffline,
 } from "./lost-words-checks";
@@ -31,9 +32,12 @@ test("words typed offline in a paragraph that an agent deletes are shown after a
 test("on a phone the removed words take one line, their actions the next, and a finger finds Dismiss @phone @phone-only", async ({
   page,
 }) => {
-  await wordsTypedBesideADeletion(page, await openDocument(page, "Words on a phone"));
+  await wordsTypedBesideADeletion(page, await openDocument(page, "Words on a phone"), {
+    shown: /^Your words were removed: “Carry a .+…”$/u,
+    typed: "Carry a second rope because the rail of the red bridge is loose on the left side.",
+  });
   const notice = lostWords(page);
-  const line = await notice.getByRole("button", { name: /Your words were removed/u }).boundingBox();
+  const line = await removedLine(page).boundingBox();
   const dismiss = notice.getByRole("button", { name: "Dismiss" });
   const close = await dismiss.boundingBox();
   const box = await notice.boundingBox();

@@ -123,6 +123,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   The page shows whole words, also where the edit had seen some of their letters, and shows nothing where the same change writes the same words again.
   A row of an unsent edit holds the block, the neighbours and the rest of the word beside it, because the document no longer holds them after a load.
   An entry is in `localStorage` under the document's id until its person puts it back or dismisses it, and only that login sees it.
+  An entry names the letters that it holds, and no later load shows those again: by then the server can have confirmed some of them, so the unsent edits start at another letter.
+  A later loss in the same block is an entry of its own.
   An answered entry leaves a mark without its text until the document has no unsent edit, so that a load before the server's confirmation does not show it again.
   Words put back are a paragraph of their own, in one Undo step: after their own block, else after the block above it, else before the block below it, else at the end (`src/put-back.ts`).
   The page cannot tell a loss where the server sends only its own record of a change, which names every letter: where the change is another page's on the same process, and where the open document holds back a part of the update.

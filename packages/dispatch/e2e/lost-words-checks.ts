@@ -18,6 +18,9 @@ declare global {
 export const lostWords = (page: Page) =>
   page.getByRole("region", { name: "Your words that were removed" });
 
+export const removedLine = (page: Page) =>
+  lostWords(page).getByText("Your words were removed: ");
+
 export async function openDocument(page: Page, title: string) {
   await createProject({ key: "LOST", name: "Lost words" });
   const issue = await createIssue({ project: "LOST", spec: SPEC, title });
@@ -26,21 +29,21 @@ export async function openDocument(page: Page, title: string) {
   await expect(connectedDot(page)).toHaveText("connected");
   await expect(documentEditor(page)).toContainText(PARAGRAPH);
   const artifactId = issue.primary_artifact_id;
-  const markdown = async () => (await getArtifactText(artifactId)).markdown;
+  const on = (process?: DispatchProcess) => (process === undefined ? {} : { process });
   return {
     artifactId,
-    markdown,
+    next: await blockId(artifactId, NEXT),
+    paragraph: await blockId(artifactId, PARAGRAPH),
     transport,
-    async agentDeletes(text: string, process?: DispatchProcess) {
-      const block = await blockId(artifactId, text);
+    async agentDeletes(block: string, process?: DispatchProcess) {
       await editArtifact(
         artifactId,
         { ops: [{ block, op: "delete" }] },
-        {
-          as: "agent",
-          ...(process === undefined ? {} : { process }),
-        }
+        { as: "agent", ...on(process) }
       );
+    },
+    async markdown(process?: DispatchProcess) {
+      return (await getArtifactText(artifactId, on(process))).markdown;
     },
   };
 }
@@ -50,12 +53,18 @@ type OpenDocument = Awaited<ReturnType<typeof openDocument>>;
 export async function wordsTypedBesideADeletion(
   page: Page,
   document: OpenDocument,
-  process?: DispatchProcess
+  {
+    process,
+    typed = "Carry a rope.",
+    shown = `Your words were removed: “${typed}”`,
+  }: { process?: DispatchProcess; typed?: string; shown?: string | RegExp } = {}
 ): Promise<void> {
   await placeCaret(page, "after", NEXT);
   await page.keyboard.type(" The agent reads this.");
-  await expect.poll(document.markdown, PROBE).toContain("The agent reads this.");
-  await document.agentDeletes(`${NEXT} The agent reads this.`, process);
+  await expect
+    .poll(() => document.markdown(process), PROBE)
+    .toContain("The agent reads this.");
+  await document.agentDeletes(document.next, process);
   await expect(documentEditor(page)).not.toContainText("The agent reads this.");
   await expect(lostWords(page)).toHaveCount(0);
 
@@ -63,10 +72,10 @@ export async function wordsTypedBesideADeletion(
     window.__dispatchHoldSocketSends = true;
   });
   await placeCaret(page, "after", PARAGRAPH);
-  await page.keyboard.type(" Carry a rope.");
-  await document.agentDeletes(PARAGRAPH, process);
-  await expect(documentEditor(page)).not.toContainText("Carry a rope.");
-  await expect(lostWords(page)).toContainText("Your words were removed: “Carry a rope.”");
+  await page.keyboard.type(` ${typed}`);
+  await document.agentDeletes(document.paragraph, process);
+  await expect(documentEditor(page)).not.toContainText(typed);
+  await expect(removedLine(page)).toHaveText(shown);
   await page.evaluate(() => {
     window.__dispatchHoldSocketSends = undefined;
   });
@@ -74,7 +83,7 @@ export async function wordsTypedBesideADeletion(
 
 export async function wordsTypedWhileOffline(
   page: Page,
-  { agentDeletes, artifactId, markdown, transport }: OpenDocument,
+  { agentDeletes, artifactId, markdown, paragraph, transport }: OpenDocument,
   process?: DispatchProcess
 ): Promise<void> {
   transport.hold();
@@ -85,11 +94,11 @@ export async function wordsTypedWhileOffline(
   await expect
     .poll(async () => (await pendingEditRows(page, artifactId)).length, PROBE)
     .toBeGreaterThanOrEqual(typed.length);
-  await agentDeletes(PARAGRAPH, process);
+  await agentDeletes(paragraph, process);
   await page.reload();
   await transport.release();
 
-  const line = lostWords(page).getByRole("button", { name: /Your words were removed/u });
+  const line = removedLine(page);
   await expect(line).toHaveText("Your words were removed: “Carry a second rope.”");
   expect(await markdown()).not.toContain("Carry a second rope.");
 
@@ -99,6 +108,6 @@ export async function wordsTypedWhileOffline(
   await lostWords(page).getByRole("button", { name: "Put back" }).click();
   await expect(lostWords(page)).toHaveCount(0);
   await expect
-    .poll(markdown, PROBE)
+    .poll(() => markdown(process), PROBE)
     .toBe(`The first paragraph stays.\n\nCarry a second rope.\n\n${NEXT}\n`);
 }

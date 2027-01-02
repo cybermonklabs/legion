@@ -3,7 +3,7 @@ import { createDecoder, readVarUint } from "lib0/decoding";
 import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
-import type { LostWords, WordContext, WordPlace } from "./lost-words-store";
+import type { LetterRange, LostWords, WordContext, WordPlace } from "./lost-words-store";
 import { readField } from "./sync-wire";
 
 const BLOCK_ID = "blockId";
@@ -19,6 +19,12 @@ const isText = (struct: Y.Item | Y.GC | Y.Skip | null): struct is TextItem =>
   struct instanceof Y.Item && struct.content instanceof Y.ContentString;
 
 const idText = (client: number, clock: number): string => `${client}:${clock}`;
+
+function addLetter(letters: LetterRange[], client: number, clock: number): void {
+  const last = letters.at(-1);
+  if (last?.client === client && last.clock + last.len === clock) last.len += 1;
+  else letters.push({ client, clock, len: 1 });
+}
 
 function inRanges(ranges: Ranges, client: number, clock: number): boolean {
   return (ranges.get(client) ?? []).some(
@@ -119,9 +125,10 @@ function lostWordsIn(
   text: Y.XmlText,
   transaction: Y.Transaction,
   lost: LetterTest
-): { first: string; words: string } | undefined {
+): { first: string; letters: LetterRange[]; words: string } | undefined {
   let before = "";
   let first: string | undefined;
+  const letters: LetterRange[] = [];
   const lostAt = new Set<number>();
   for (let item = text._start; item !== null; item = item.right) {
     if (!isText(item)) continue;
@@ -130,6 +137,7 @@ function lostWordsIn(
       if (!lost(item.id.client, item.id.clock + offset)) continue;
       lostAt.add(before.length + offset);
       first ??= idText(item.id.client, item.id.clock + offset);
+      addLetter(letters, item.id.client, item.id.clock + offset);
     }
     before += item.content.str;
   }
@@ -145,11 +153,12 @@ function lostWordsIn(
     touches = isLost;
   }
   if (first === undefined || pieces.length === 0) return undefined;
-  return { first, words: pieces.map(({ from, to }) => before.slice(from, to)).join(GAP) };
+  return { first, letters, words: pieces.map(({ from, to }) => before.slice(from, to)).join(GAP) };
 }
 
 interface Letter {
-  id: string;
+  client: number;
+  clock: number;
   character: string;
   lost: boolean;
   context: WordContext | undefined;
@@ -181,11 +190,13 @@ export interface LostWordsWatch {
 export function watchLostWords({
   doc,
   remoteOrigin,
+  isKept,
   unconfirmed,
   onLost,
 }: {
   doc: Y.Doc;
   remoteOrigin: unknown;
+  isKept: LetterTest;
   unconfirmed(): readonly Uint8Array[];
   onLost(lost: readonly LostWords[]): void;
 }): LostWordsWatch {
@@ -223,9 +234,10 @@ export function watchLostWords({
     lostBy = undefined;
     const { lost, texts } = textsLosing(transaction, test);
     if (lost === undefined || texts.size === 0) return;
-    const isLost: LetterTest = (client, clock) => isOwn(client) && lost(client, clock);
+    const isLost: LetterTest = (client, clock) =>
+      isOwn(client) && lost(client, clock) && !isKept(client, clock);
     const inserted = insertedWords(doc, transaction);
-    const blocks = new Map<Y.Item, LostWords>();
+    const blocks = new Map<Y.Item, LostWords & { letters: LetterRange[] }>();
     const parents = new Map<Y.Item, Y.Item | null>();
     for (const text of texts) {
       const item = text._item;
@@ -235,8 +247,10 @@ export function watchLostWords({
       const parent = parentItem(item);
       const held = blocks.get(top);
       if (held === undefined) {
-        blocks.set(top, { key: found.first, place: placeOf(top), text: found.words });
+        const { first: key, letters, words } = found;
+        blocks.set(top, { key, letters, place: placeOf(top), text: words });
       } else {
+        held.letters.push(...found.letters);
         held.text += `${parents.get(top) === parent ? GAP : "\n"}${found.words}`;
       }
       parents.set(top, parent);
@@ -319,28 +333,35 @@ export function watchLostWords({
             return {
               character: struct.content.str.charAt(offset),
               context,
-              id: idText(client, clock + offset),
+              client,
+              clock: clock + offset,
               lost:
                 clock + offset < Y.getState(doc.store, client) &&
+                !isKept(client, clock + offset) &&
                 !Y.isDeleted(deletedByPerson, id) &&
                 Y.getItem(doc.store, id).deleted,
             };
           });
           const origin = struct.origin;
-          const after = origin === null ? undefined : idText(origin.client, origin.clock);
-          const run = runs.find((candidate) => candidate.some((letter) => letter.id === after));
+          const isOrigin = (letter: Letter): boolean =>
+            letter.client === origin?.client && letter.clock === origin.clock;
+          const run = runs.find((candidate) => candidate.some(isOrigin));
           if (run === undefined) runs.push(letters);
-          else run.splice(run.findIndex((letter) => letter.id === after) + 1, 0, ...letters);
+          else run.splice(run.findIndex(isOrigin) + 1, 0, ...letters);
         }
       }
       const found: LostWords[] = [];
       for (const { context, texts } of blocks.values()) {
         const lines = [...texts.values()].map(wordsOfRuns).filter((line) => line !== "");
-        const first = [...texts.values()].flat(2).find((letter) => letter.lost);
+        const lost = [...texts.values()].flat(2).filter((letter) => letter.lost);
+        const [first] = lost;
         if (lines.length === 0 || first === undefined) continue;
+        const letters: LetterRange[] = [];
+        for (const { client, clock } of lost) addLetter(letters, client, clock);
         const { own, after, before } = context ?? {};
         found.push({
-          key: first.id,
+          key: idText(first.client, first.clock),
+          letters,
           place: {
             ...(own === undefined ? {} : { own }),
             ...(after === undefined ? {} : { after }),

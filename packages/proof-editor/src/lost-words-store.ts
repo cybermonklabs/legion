@@ -11,8 +11,15 @@ export interface WordContext extends WordPlace {
   right: string;
 }
 
+export interface LetterRange {
+  client: number;
+  clock: number;
+  len: number;
+}
+
 export interface LostWords {
   key: string;
+  letters: readonly LetterRange[];
   text: string;
   place: WordPlace;
 }
@@ -52,6 +59,16 @@ function isPlace(value: unknown): value is WordPlace {
   );
 }
 
+function isLetterRange(value: unknown): value is LetterRange {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    ["client", "clock", "len"].every(
+      (name) => typeof (value as Record<string, unknown>)[name] === "number"
+    )
+  );
+}
+
 function wordsOf(value: string | null): KeptWords | undefined {
   try {
     const words = JSON.parse(value ?? "") as Record<string, unknown> | null;
@@ -59,6 +76,8 @@ function wordsOf(value: string | null): KeptWords | undefined {
       typeof words.text === "string" &&
       typeof words.order === "number" &&
       (words.login === undefined || typeof words.login === "string") &&
+      Array.isArray(words.letters) &&
+      words.letters.every(isLetterRange) &&
       isPlace(words.place)
       ? (words as unknown as KeptWords)
       : undefined;
@@ -130,15 +149,20 @@ export function keepLostWords(
   login: string | undefined,
   lost: readonly LostWords[]
 ): void {
-  const held = keptOf(artifactId);
-  const fresh = lost.filter((words) => held.every((entry) => entry.key !== words.key));
-  if (fresh.length === 0) return;
-  let order = held.at(-1)?.order ?? 0;
-  for (const words of fresh) {
+  let order = keptOf(artifactId).at(-1)?.order ?? 0;
+  for (const words of lost) {
     order += 1;
     write(artifactId, { ...words, order, ...(login === undefined ? {} : { login }) });
   }
   changed(artifactId);
+}
+
+export function keepsLetter(artifactId: string, client: number, clock: number): boolean {
+  return keptOf(artifactId).some(({ letters }) =>
+    letters.some(
+      (range) => range.client === client && range.clock <= clock && clock < range.clock + range.len
+    )
+  );
 }
 
 export function lostWordsOf(artifactId: string, login: string | undefined): readonly LostWords[] {

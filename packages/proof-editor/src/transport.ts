@@ -16,7 +16,7 @@ import type { Doc } from "yjs";
 
 import { showUnsavedInput } from "./editing-session";
 import { type LostWordsWatch, watchLostWords } from "./lost-words";
-import { forgetAnsweredWords, keepLostWords } from "./lost-words-store";
+import { forgetAnsweredWords, keepLostWords, keepsLetter } from "./lost-words-store";
 import { openPendingEdits } from "./pending-edits";
 import type { RowWriter } from "./pending-rows";
 import {
@@ -402,6 +402,7 @@ export function createDocumentConnection({
   const unsavedListeners = new Set<() => void>();
   lostWords = watchLostWords({
     doc,
+    isKept: (client, clock) => keepsLetter(artifactId, client, clock),
     onLost: (lost) => keepLostWords(artifactId, callbacks.writer.login, lost),
     remoteOrigin: provider,
     unconfirmed: () => sync?.unanswered() ?? [],

@@ -145,8 +145,11 @@ class DocumentServer {
     this.socket?.dispatchEvent(new MessageEvent("message", { data }));
   }
 
-  takeFrames(): void {
-    for (let frame = this.socket?.written.shift(); frame; frame = this.socket?.written.shift()) {
+  takeFrames(most = Number.POSITIVE_INFINITY): void {
+    const last = this.updates + most;
+    while (this.updates < last) {
+      const frame = this.socket?.written.shift();
+      if (frame === undefined) return;
       const decoder = createDecoder(frame);
       readVarString(decoder);
       const tag = readVarUint(decoder);
@@ -432,6 +435,42 @@ test("a page loaded again shows words that a later edit removes before it has se
   expect(textsShown(server)).toEqual(["wooden"]);
 });
 
+test("a page loaded again once the server had half a word shows the word one time", async () => {
+  const server = new DocumentServer();
+  const first = await pageOn(server);
+  first.type(8, "wooden ");
+  server.publish(removeTheMiddle);
+  server.takeFrames(3);
+  await first.closes();
+  await until("the confirmed letters leave the browser", async () => {
+    return (await rowsOf(server.artifact)).length === 4;
+  });
+  await loadsAgain(server);
+
+  expect(textsShown(server)).toEqual(["wooden"]);
+});
+
+test("a second loss in a list is shown beside the first, which the page had shown before", async () => {
+  const server = new DocumentServer();
+  const list = new Y.XmlElement("bullet_list");
+  list.setAttribute("blockId", "list");
+  list.insert(0, [paragraph("bread", "Bread."), paragraph("salt", "Salt.")]);
+  fragmentOf(server.doc).insert(1, [list]);
+  const listOf = (doc: Y.Doc) => fragmentOf(doc).get(1) as Y.XmlElement;
+  const first = await pageOn(server);
+  for (const [index, typed] of ["rye ", "sea "].entries()) {
+    ((listOf(first.doc).get(index) as Y.XmlElement).get(0) as Y.XmlText).insert(0, typed);
+  }
+  server.publish((doc) => listOf(doc).delete(0, 1));
+  expect(textsShown(server)).toEqual(["rye"]);
+  server.close();
+  await first.closes();
+  server.publish((doc) => listOf(doc).delete(0, 1));
+  await loadsAgain(server);
+
+  expect(textsShown(server)).toEqual(["rye", "sea"]);
+});
+
 test("a page loaded again shows no word that the person had removed again", async () => {
   const server = new DocumentServer();
   const first = await pageOn(server);
@@ -451,6 +490,7 @@ const otherTabWrites = (key: string | null) => {
 
 const piece = (key: string, place: LostWords["place"] = {}): LostWords => ({
   key,
+  letters: [],
   place,
   text: `text of ${key}`,
 });
