@@ -105,6 +105,7 @@ type issueStateRun struct {
 	adviceRoute string
 	recovery    core.RecoveryHandle[core.IssueStateRecovery]
 	facts       checkkit.IssueGitHubFacts
+	closing     []string
 }
 
 type issueStatePreparation struct {
@@ -143,8 +144,13 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		reading:  run.change.Status == "done",
 		failures: make(map[string]int), deadline: make(map[string]time.Time), checks: make(map[string]requestkit.IssueStateCheck),
 	}
-	reads := store.WithBackgroundPass(ctx)
 	rounds, contentions, lookups, stale := 0, 0, 0, false
+	if len(run.closing) != 0 {
+		if err := run.readChecks(ctx, preparation, &requestkit.IssueStateDiscovery{Keys: run.closing}); err != nil {
+			return core.StatusChangeAnswer{}, err
+		}
+		lookups = 1
+	}
 	for {
 		answer, discovery, err := run.attempt(ctx, preparation)
 		if err == nil && discovery == nil {
@@ -198,19 +204,27 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 			return core.StatusChangeAnswer{}, run.planContended()
 		}
 		lookups, stale = lookups+1, false
-		for _, key := range discovery.Keys {
-			projection := discovery.Projections[key]
-			if preparation.checks[key].Read != nil {
-				delete(run.facts, key)
-			}
-			read, err := issuekit.Of(run.server).ReadProjectedCloseChecks(run.facts.Under(reads, key), key, nil, run.change.DryRun, projection)
-			if err != nil {
-				return core.StatusChangeAnswer{}, err
-			}
-			preparation.checks[key] = requestkit.IssueStateCheck{Read: read, Projection: projection}
+		if err := run.readChecks(ctx, preparation, discovery); err != nil {
+			return core.StatusChangeAnswer{}, err
 		}
-		preparation.reading = false
 	}
+}
+
+func (run *issueStateRun) readChecks(ctx context.Context, preparation *issueStatePreparation, discovery *requestkit.IssueStateDiscovery) error {
+	reads := store.WithBackgroundPass(ctx)
+	for _, key := range discovery.Keys {
+		projection := discovery.Projections[key]
+		if preparation.checks[key].Read != nil {
+			delete(run.facts, key)
+		}
+		read, err := issuekit.Of(run.server).ReadProjectedCloseChecks(run.facts.Under(reads, key), key, nil, run.change.DryRun, projection)
+		if err != nil {
+			return err
+		}
+		preparation.checks[key] = requestkit.IssueStateCheck{Read: read, Projection: projection}
+	}
+	preparation.reading = false
+	return nil
 }
 
 type issueStatePlan struct {

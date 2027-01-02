@@ -98,7 +98,6 @@ delivery_owed_envelopes
 delivery_pull_requests
 delivery_rank_issue_revisions
 delivery_rank_order_wakes
-delivery_rank_order_writes
 delivery_rank_project_revisions
 delivery_reconcile_progress
 delivery_run_jobs

@@ -2,10 +2,14 @@ kind: Fixed
 body: |-
   A close through `PUT /api/v2/issues/{key}/state` waits at most 3 s in all, however many issues it
   closes, until the settlements of their documents can start, as every other close does, and it does
-  not hold its issues meanwhile. After that it waits for its issues as any other write does. Before,
+  not hold its issues meanwhile. After that it reads their checks, and waits once for its issues, as
+  any other write does. Before,
   it held the locks of all the issues that it closes for as long as another write held one of their
   documents, so their comments and asks waited too. A document that is still busy settles after the
   close. A refused close can have stored a pending edit as a version, as a refused `PATCH` can.
+  Such a close now judges the Verification as it is stored, as every other close does. So it refuses
+  in a rare case where it closed before: a check changed after its pass, and an earlier release of
+  Dispatch stored the document's text in another spelling.
 time: 2027-01-02T12:15:00Z
 custom:
   Issue: INFRA-7423

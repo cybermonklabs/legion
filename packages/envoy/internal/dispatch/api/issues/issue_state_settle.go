@@ -9,7 +9,8 @@ import (
 )
 
 func (run *issueStateRun) settleWhatItCloses(ctx context.Context) error {
-	for _, key := range run.closes(ctx) {
+	run.closing = run.closes(ctx)
+	for _, key := range run.closing {
 		if err := issuekit.Of(run.server).SettleIssueBeforeClose(run.outliving, key); err != nil {
 			return err
 		}

@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+type otherClose struct{}
+
 // TestACloseWhoseSettlementTheFenceRefusedAnswersThatRefusal: a keyed close by FENCEA's daemon at
 // FENCEA/2 settles the issue's document in a transaction of its own before the transaction that
 // closes the issue. A raise to 3 overtakes that settlement, whose refusal the close does not get as
@@ -78,7 +80,11 @@ func TestACloseWhoseSettlementTheFenceRefusedAnswersThatRefusal(t *testing.T) {
 			switch {
 			case row.closed:
 				rig.watched.Store(&notes)
-				rig.Served.Hooks.AfterCloseSettlement = func(context.Context, string) { <-otherDone }
+				rig.Served.Hooks.AfterCloseSettlement = func(ctx context.Context, _ string) {
+					if ctx.Value(otherClose{}) == nil {
+						<-otherDone
+					}
+				}
 			case row.full:
 				rig.documents.LimitRoomItemsForTest(1)
 				release = holdTriggerLock(t, rig.Database, 2)
@@ -121,7 +127,8 @@ func TestACloseWhoseSettlementTheFenceRefusedAnswersThatRefusal(t *testing.T) {
 			}
 			requireFenceAnswer(t, "the raise to 3 while the settlement is held", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 			if row.closed {
-				other := rig.sent(rig.daemonWrite(t, http.MethodPut, "/api/v2/issues/"+issue+"/state", 3, map[string]any{"state": "done"}))
+				closes := rig.daemonWrite(t, http.MethodPut, "/api/v2/issues/"+issue+"/state", 3, map[string]any{"state": "done"})
+				other := rig.sent(closes.WithContext(context.WithValue(closes.Context(), otherClose{}, true)))
 				rig.resume()
 				apitest.WantStatus(t, "the close by the daemon at FENCEA/3", testwait.Receive(t, "the close at FENCEA/3", other), http.StatusOK)
 				close(otherDone)

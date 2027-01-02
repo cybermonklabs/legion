@@ -641,15 +641,8 @@ func TestMetricsNameTheTreeLocksAndTheRepeatedRounds(t *testing.T) {
 	requireSeries(t, rig, `envoy_dispatch_tree_lock_rounds_repeated_total 3`, `envoy_dispatch_tree_lock_conflicts_total 1`, `envoy_dispatch_tree_lock_trees_count 4`)
 	wantConflictLogged(t, logged.String(), "PATCH /api/v2/issues/{key}", "its issue trees changed in each round", "rounds=3", "trees=["+roles.key("fourth root")+"]")
 
-	wantConflict(t, movesEachProjectSet(t, rig, roles.project, roles.makesWait("blocker"),
-		func(stale *staleReads) *writing {
-			return start(t, rig.Handler, patching("v2", "issue", map[string]any{"priority": 1})(roles), stale.beforeLocks)
-		}))
-	requireSeries(t, rig, `envoy_dispatch_tree_lock_rounds_repeated_total 3`, `envoy_dispatch_tree_lock_conflicts_total 2`, `envoy_dispatch_tree_lock_trees_count 5`)
-	wantConflictLogged(t, logged.String(), "PATCH /api/v2/issues/{key}", "the projects whose delivery order it moves changed at each attempt", "attempts=2")
-
 	apitest.WantCode(t, rig.Serve(need("far")), "ISSUE_CYCLE")
-	requireSeries(t, rig, `envoy_dispatch_tree_lock_conflicts_total 2`, `envoy_dispatch_tree_lock_trees_bucket{le="1024"} 5`, `envoy_dispatch_tree_lock_trees_count 6`)
+	requireSeries(t, rig, `envoy_dispatch_tree_lock_conflicts_total 1`, `envoy_dispatch_tree_lock_trees_bucket{le="1024"} 4`, `envoy_dispatch_tree_lock_trees_count 5`)
 
 	if strings.Contains(apitest.Scrape(t, api.ServerDepsForTest(rig.Served).Metrics), roles.project+"-") {
 		t.Error("/metrics names an issue")

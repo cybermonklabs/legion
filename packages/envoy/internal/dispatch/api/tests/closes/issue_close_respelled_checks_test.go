@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -154,7 +155,6 @@ var closeWordsRoutes = []closeWordsRoute{
 var (
 	closeWordsEveryRoute = []string{"PUT state", "PUT state, a dry run", "PATCH", "POST close"}
 	closeWordsReadsAsIs  = []string{"PUT state, a dry run", "PATCH"}
-	closeWordsAllButPut  = []string{"PUT state, a dry run", "PATCH", "POST close"}
 )
 
 func (rig *closeWordsRig) close(t *testing.T, route closeWordsRoute, issue string) *httptest.ResponseRecorder {
@@ -259,9 +259,9 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 		{name: "other words since the pass, uploaded back in another spelling, an edit of another block", verification: recorded,
 			change: rig.uploadBackRespelled, open: true, edits: closeWordsAnotherBlock, refuses: closeWordsReadsAsIs},
 		{name: "other words since the pass, uploaded back in another spelling, an open room", verification: recorded,
-			change: rig.uploadBackRespelled, open: true, refuses: closeWordsAllButPut},
+			change: rig.uploadBackRespelled, open: true, refuses: closeWordsEveryRoute},
 		{name: "other branches since the pass, in another spelling, an edit of another block", verification: recorded,
-			change: otherBranches, open: true, edits: closeWordsAnotherBlock, refuses: closeWordsAllButPut},
+			change: otherBranches, open: true, edits: closeWordsAnotherBlock, refuses: closeWordsEveryRoute},
 	} {
 		for _, route := range closeWordsRoutes {
 			number++
@@ -311,6 +311,37 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A close by PUT reads the checks of its issue before it waits for the issue, so it waits once for its
+// turn, with a check to read or without one.
+func TestACloseByPutWaitsOnceForItsIssue(t *testing.T) {
+	t.Parallel()
+	rig := newCloseWordsRig(t)
+	registry := metrics.New()
+	rig.Database.Pool.RegisterTurnMetrics(registry)
+	checked, _ := rig.passedIssue(t, 30, closeWordsVerification(apitest.CiCheckOrdinary, closeWordsSentence), "", "")
+	project, _, _ := strings.Cut(checked, "-")
+	for _, test := range []struct{ name, issue string }{
+		{"an issue with two checks that passed", checked},
+		{"an issue with no check", testserver.CreateTestIssue(t, rig.Handler, project, "Close without a check")},
+	} {
+		testserver.AwaitBackgroundWrites(t, rig.Served)
+		before := turnsOfRequests(t, registry)
+		rig.requireClose(t, closeWordsPut, test.issue, true)
+		if turns := turnsOfRequests(t, registry) - before; turns != 1 {
+			t.Errorf("the close of %s waited for its turn %d times, want once", test.name, turns)
+		}
+	}
+}
+
+func turnsOfRequests(t *testing.T, registry *metrics.Registry) (turns int) {
+	t.Helper()
+	const name = "envoy_dispatch_owner_turn_wait_seconds"
+	for line := range strings.Lines(string(registry.Text(name))) {
+		_, _ = fmt.Sscanf(line, name+`_count{writer="request",outcome="granted"} %d`, &turns)
+	}
+	return turns
 }
 
 func TestAPutComparesTheWordsOfASettledOpenDocumentThroughTheIndex(t *testing.T) {

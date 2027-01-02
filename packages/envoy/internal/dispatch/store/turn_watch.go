@@ -52,9 +52,17 @@ func WatchOwnerLocksForTest(report func(TurnSighting)) {
 
 func watchOpened(ctx context.Context, conn *pgx.Conn, readOnly bool) (forget func()) {
 	if watch := watchedTurns.Load(); watch != nil {
-		return watch.opened(conn, turnRepeatOf(ctx) != nil && !readOnly)
+		return watch.opened(conn, inRepeatedStep(ctx) && !readOnly)
 	}
 	return nil
+}
+
+func inRepeatedStep(ctx context.Context) bool {
+	repeat := turnRepeatOf(ctx)
+	for repeat != nil && repeat.isCall() {
+		repeat = repeat.outer
+	}
+	return repeat != nil
 }
 
 func watchUnchecked(tx pgx.Tx) {
