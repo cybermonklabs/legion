@@ -520,6 +520,19 @@ func TestShapesReportKeepsTheVerdictOfARunWhoseJobEndedAfterIt(t *testing.T) {
 	}
 }
 
+// A run that somebody ends after its restart leaves no shape.json and nothing of the steps that were still to come.
+func TestShapesReportCountsTheJudgedHourOfARunEndedAfterItsRestart(t *testing.T) {
+	ended := shipping(specRun(t, "prod-32", 7176.50, passingLines()), "prewarm-stop.json", "prewarm-restart.json", "prewarm-restart-2.json")
+	ended.files[shapeRecordFile] = nil
+	ended.files[copyRecordFile] = map[string]any{"ready_at": testDump1, "source": map[string]any{"kind": copySourceDump}}
+	root := t.TempDir()
+	sum, _ := runShapesReportIn(t, root, []string{"-table", lostTable(t, root), "-job-ended", filepath.Join(root, "prod-32-0") + "=its instance was deleted"}, ended)
+	p := shapeNamed(t, sum, "prod-32")
+	if r := p.Runs[0]; !r.Counted || r.Void || p.CountedPasses != 1 || p.Stopped != "" {
+		t.Errorf("the ended run: counted=%v void %q passes %d stopped %q, want its judged hour counted as a pass", r.Counted, r.VoidReasons, p.CountedPasses, p.Stopped)
+	}
+}
+
 func TestShapesReportOfADryRunNamesEachPlannedStepWithNoRecord(t *testing.T) {
 	restarts := []string{"prewarm-stop.json", "prewarm-restart.json", "prewarm-restart-2.json"}
 	for name, c := range map[string]struct {

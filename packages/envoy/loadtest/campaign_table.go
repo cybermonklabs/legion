@@ -373,8 +373,8 @@ func readTableShape(raw json.RawMessage) (tableShape, error) {
 			return s, fmt.Errorf("%s's dispatch_env sets %s, which the campaign sets for the shape as production's deployment does", who, name)
 		}
 	}
-	if s.DispatchEnv[tableVectorArmsEnv] != "on" {
-		return s, fmt.Errorf("%s's dispatch_env does not set %s to on, without which the server's searches read none of the meaning_vectors tables that the run measures", who, tableVectorArmsEnv)
+	if arms := s.DispatchEnv[tableVectorArmsEnv]; arms != "on" && arms != "off" {
+		return s, fmt.Errorf("%s's dispatch_env sets %s to %q, and not to on or off: it decides which graphs the server's searches read, so each shape names it", who, tableVectorArmsEnv, arms)
 	}
 	seen := map[string]bool{}
 	for _, r := range s.Restarts {

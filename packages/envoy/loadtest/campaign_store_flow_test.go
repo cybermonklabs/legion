@@ -88,6 +88,7 @@ func TestCampaignMovesForARunOnAWordOnlyOnceTheWordCame(t *testing.T) {
 	table := testShapeTable()
 	alone, n4 := testTableShapeAt(table, 2), testTableShapeAt(table, 3)
 	n4["on_word"] = true
+	n4["dispatch_env"].(map[string]any)[tableVectorArmsEnv] = "off"
 	table["shapes"] = []any{alone, n4}
 	table["ladders"] = map[string]any{"alone": []any{}}
 	delete(table, "ladder_disk_limits")
@@ -117,8 +118,12 @@ func TestCampaignMovesForARunOnAWordOnlyOnceTheWordCame(t *testing.T) {
 	if before {
 		t.Error("the move was made before the word")
 	}
-	if made(campaignRoleDerive) == nil || made(campaignRoleShape) == nil {
-		t.Errorf("after the word the campaign made %v, want the move and n4-48's run", tc.cluster.creates)
+	run := made(campaignRoleShape)
+	if made(campaignRoleDerive) == nil || run == nil {
+		t.Fatalf("after the word the campaign made %v, want the move and n4-48's run", tc.cluster.creates)
+	}
+	if !slices.Contains(run.args, tableVectorArmsEnv+"=off") {
+		t.Errorf("n4-48's run takes %v, want the arms off as its table row says", run.args)
 	}
 }
 
