@@ -72,9 +72,9 @@ func (flow *goFlow) environmentResult(importPath, name string, call *ast.CallExp
 // input's; a split of any other value the check does not read.
 func splitOutside(values originSet, why string, pos token.Pos) originSet {
 	parts := originSet{}
-	for o := range values {
+	for o := range values.all() {
 		if o.kind == outsideOrigin {
-			parts[o] = struct{}{}
+			parts.put(o)
 			continue
 		}
 		parts.add(unknownAt(why, pos))
@@ -116,11 +116,11 @@ func (flow *goFlow) listResult(name string, call *ast.CallExpr, env flowEnv) (or
 // members of an iterator become those of a list slices.Collect makes of them.
 func loosen(values originSet) originSet {
 	found := originSet{}
-	for o := range values {
+	for o := range values.all() {
 		if o.kind == listOrigin || o.kind == seqOrigin {
 			o.loose = true
 		}
-		found[o] = struct{}{}
+		found.put(o)
 	}
 	return found
 }
@@ -156,7 +156,7 @@ func (flow *goFlow) methodResult(f *ast.SelectorExpr, call *ast.CallExpr, env fl
 		return nil, false
 	}
 	if regexpMatches[f.Sel.Name] && len(call.Args) >= 1 {
-		for o := range receivers {
+		for o := range receivers.all() {
 			if o.kind != unknownOrigin || !regexpConstructors[o.text] {
 				return nil, false
 			}
@@ -166,7 +166,7 @@ func (flow *goFlow) methodResult(f *ast.SelectorExpr, call *ast.CallExpr, env fl
 	if len(call.Args) != 0 {
 		return nil, false
 	}
-	for o := range receivers {
+	for o := range receivers.all() {
 		if o.kind != outsideOrigin {
 			return nil, false
 		}

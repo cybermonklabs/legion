@@ -680,14 +680,15 @@ func (flow *goFlow) callEffects(info *types.Info, call *ast.CallExpr, stack []as
 
 // outsideMethod classifies a method of a value whose type the check cannot resolve: pgx's and
 // database/sql's methods that send SQL read their arguments, as do pgx.Identifier's Sanitize on a
-// literal and os/exec's methods that run a command; any other can change what it is given.
+// literal and os/exec's methods that run a command, on an exec.Cmd literal or on what os/exec's
+// Command or CommandContext gives; any other can change what it is given.
 func (flow *goFlow) outsideMethod(info *types.Info, f *ast.SelectorExpr) listEffect {
 	switch {
 	case sinkMethods[f.Sel.Name]:
 		return effectReads
-	case f.Sel.Name == "Sanitize" && flow.literalOf(info, f.X, flow.pgxIdentifier, 0):
+	case f.Sel.Name == "Sanitize" && flow.madeBy(info, f.X, literal(flow.pgxIdentifier), 0):
 		return effectReads
-	case execReads[f.Sel.Name] && flow.literalOf(info, f.X, flow.execCmdLiteral, 0):
+	case execReads[f.Sel.Name] && flow.madeBy(info, f.X, flow.execCommand, 0):
 		return effectReads
 	}
 	return effectChanges
@@ -702,17 +703,40 @@ func (flow *goFlow) execCmdLiteral(lit *ast.CompositeLit) bool {
 	return pkg != nil && pkg.Imported().Path() == "os/exec"
 }
 
-// literalOf says whether expr is a composite literal is accepts, its address, or a local variable
-// the source assigns only such values.
-func (flow *goFlow) literalOf(info *types.Info, expr ast.Expr, is func(*ast.CompositeLit) bool, depth int) bool {
+// execCommand says whether expr is an exec.Cmd literal or a call of os/exec's Command or
+// CommandContext, each of which gives a new exec.Cmd.
+func (flow *goFlow) execCommand(info *types.Info, expr ast.Expr) bool {
+	switch e := expr.(type) {
+	case *ast.CompositeLit:
+		return flow.execCmdLiteral(e)
+	case *ast.CallExpr:
+		selector, ok := e.Fun.(*ast.SelectorExpr)
+		if !ok || selector.Sel.Name != "Command" && selector.Sel.Name != "CommandContext" {
+			return false
+		}
+		pkg := packageName(info, selector.X)
+		return pkg != nil && pkg.Imported().Path() == "os/exec"
+	}
+	return false
+}
+
+// literal gives the test madeBy reads for a composite literal is accepts.
+func literal(is func(*ast.CompositeLit) bool) func(*types.Info, ast.Expr) bool {
+	return func(_ *types.Info, e ast.Expr) bool {
+		lit, ok := e.(*ast.CompositeLit)
+		return ok && is(lit)
+	}
+}
+
+// madeBy says whether expr is a value is accepts, its address, or a local variable the source
+// assigns only such values.
+func (flow *goFlow) madeBy(info *types.Info, expr ast.Expr, is func(*types.Info, ast.Expr) bool, depth int) bool {
 	if depth > 8 {
 		return false
 	}
 	switch e := ast.Unparen(expr).(type) {
-	case *ast.CompositeLit:
-		return is(e)
 	case *ast.UnaryExpr:
-		return e.Op == token.AND && flow.literalOf(info, e.X, is, depth+1)
+		return e.Op == token.AND && flow.madeBy(info, e.X, is, depth+1)
 	case *ast.Ident:
 		v, ok := info.Uses[e].(*types.Var)
 		if !ok || v.IsField() || packageLevel(v) || len(flow.assigns[v.Origin()]) == 0 {
@@ -722,13 +746,13 @@ func (flow *goFlow) literalOf(info *types.Info, expr ast.Expr, is func(*ast.Comp
 			return false
 		}
 		for _, a := range flow.assigns[v.Origin()] {
-			if a.how != assignValue || !flow.literalOf(flow.program.infoAt(a.expr.Pos()), a.expr, is, depth+1) {
+			if a.how != assignValue || !flow.madeBy(flow.program.infoAt(a.expr.Pos()), a.expr, is, depth+1) {
 				return false
 			}
 		}
 		return true
 	}
-	return false
+	return is(info, ast.Unparen(expr))
 }
 
 // outsideCall records a call of code the check cannot see, with its receiver if it has one.
@@ -1170,24 +1194,33 @@ func (flow *goFlow) writtenBy(other bool) originSet {
 	return flow.node(flowNode{what: nodeWritten, index: index}, func() originSet {
 		found := originSet{}
 		mark := func(values originSet, at token.Pos, deep bool) {
-			for o := range values {
+			for o := range values.all() {
 				if (o.kind == listOrigin || o.kind == seqOrigin) && o.node != nil && !flow.synthetic(o.node) {
-					found[origin{kind: listOrigin, node: o.node, pos: at, loose: deep}] = struct{}{}
+					found.put(origin{kind: listOrigin, node: o.node, pos: at, loose: deep})
 				}
 			}
 		}
 		bases := make([]originSet, len(flow.writes))
 		unknown := token.NoPos
 		for i, w := range flow.writes {
+			// A write through a value whose type can reach no list or map changes none.
+			if !holdsContainer(exprType(w.info, w.base)) {
+				continue
+			}
 			bases[i] = flow.eval(w.base, nil)
 			if w.fresh || unknown != token.NoPos {
 				continue
 			}
-			for o := range bases[i] {
+			for o := range bases[i].all() {
 				// A field that code the check cannot follow sets can hold any value the release
 				// holds, as an unresolved value can; the marker of an element store is no base. A
-				// deep write through such a value can reach any literal, as a shallow one can.
-				if o.kind == unknownOrigin && !softUnknown(o) || o.kind == outsideOrigin && o.loose {
+				// deep write through such a value can reach any literal, as a shallow one can. The
+				// marker the write's own & gives its variable stands for what this write stores
+				// there, which its walk reads; a marker another & gives counts.
+				if ownAddress(w, o) {
+					continue
+				}
+				if o.kind == unknownOrigin && !softUnknown(o) && !stringsOnly(o) || o.kind == outsideOrigin && o.loose {
 					unknown = w.pos
 					break
 				}
@@ -1215,7 +1248,9 @@ func (flow *goFlow) writtenBy(other bool) originSet {
 			// from each would.
 			escaped := originSet{}
 			for _, e := range flow.escaping {
-				escaped.add(flow.eval(e, nil))
+				if holdsContainer(exprType(flow.program.infoAt(e.Pos()), e)) {
+					escaped.add(flow.eval(e, nil))
+				}
 			}
 			mark(flow.reachable(escaped), unknown, true)
 		}
@@ -1243,7 +1278,7 @@ func (flow *goFlow) reachFrom(values originSet, seen map[ast.Node]bool) originSe
 			continue
 		}
 		seen[o.node] = true
-		found[origin{kind: listOrigin, node: o.node, pos: o.node.Pos()}] = struct{}{}
+		found.put(origin{kind: listOrigin, node: o.node, pos: o.node.Pos()})
 		// A map's keys are comparable, so they hold no list or map.
 		queue = append(queue, listsOf(flow.storedValues(o, false))...)
 		if o.kind == seqOrigin {
@@ -1272,12 +1307,12 @@ func (flow *goFlow) reachFrom(values originSet, seen map[ast.Node]bool) originSe
 // maps.Keys, maps.Values and slices.Values give, in the order sorted gives them.
 func listsOf(values originSet) []origin {
 	var found originSet
-	for o := range values {
+	for o := range values.all() {
 		if (o.kind == listOrigin || o.kind == seqOrigin) && o.node != nil {
 			if found == nil {
 				found = originSet{}
 			}
-			found[o] = struct{}{}
+			found.put(o)
 		}
 	}
 	return found.sorted()
@@ -1293,7 +1328,7 @@ func (flow *goFlow) changed(o origin, pos token.Pos) originSet {
 	set := flow.writtenLists()
 	if len(set) != flow.writtenSize {
 		flow.writtenAt = map[ast.Node]token.Pos{}
-		for w := range set {
+		for w := range set.all() {
 			if at, ok := flow.writtenAt[w.node]; !ok || w.pos < at {
 				flow.writtenAt[w.node] = w.pos
 			}
@@ -1316,7 +1351,7 @@ func (flow *goFlow) changedOther(o origin) bool {
 	set := flow.writtenBy(true)
 	if len(set) != flow.otherSize {
 		flow.otherNodes = map[ast.Node]bool{}
-		for w := range set {
+		for w := range set.all() {
 			flow.otherNodes[w.node] = true
 		}
 		flow.otherSize = len(set)
@@ -1348,6 +1383,33 @@ func softUnknown(o origin) bool {
 	return o.kind == unknownOrigin && o.loose && o.text == elementSet
 }
 
+// holdsContainer says whether a value of type t can hold or reach a list, map, array or channel: an
+// interface, a type parameter, a function or a type the check does not know can.
+func holdsContainer(t types.Type) bool {
+	return reachesType(t, func(t types.Type) bool {
+		switch t.Underlying().(type) {
+		case *types.Slice, *types.Array, *types.Chan, *types.Map:
+			return true
+		}
+		return false
+	}, map[types.Type]bool{})
+}
+
+// exprType gives the type info records for expr, nil when it records none.
+func exprType(info *types.Info, expr ast.Expr) types.Type {
+	if typed, ok := info.Types[expr]; ok {
+		return typed.Type
+	}
+	return nil
+}
+
+// ownAddress says whether o is the marker the & that is w's base gives its variable: a deep write
+// through &x stores into x only what the walk from x's values reads.
+func ownAddress(w listWrite, o origin) bool {
+	base, ok := ast.Unparen(w.base).(*ast.UnaryExpr)
+	return w.deep && ok && base.Op == token.AND && o.kind == unknownOrigin && o.text == addressTaken && o.pos == base.Pos()
+}
+
 // storedValues gives what element writes can put into o: each value a store gives an element, or
 // with keys each key it stores at, the elements of each list a copy copies in, and the zero value a
 // delete or clear can leave.
@@ -1356,7 +1418,7 @@ func (flow *goFlow) storedValues(o origin, keys bool) originSet {
 	if !ok {
 		return nil
 	}
-	if _, stored := flow.storedBases()[storeKey(base)]; !stored {
+	if !flow.storedBases().has(storeKey(base)) {
 		return nil
 	}
 	index := 0
@@ -1392,12 +1454,12 @@ func (flow *goFlow) storedBases() originSet {
 			if !w.elem {
 				continue
 			}
-			for b := range flow.eval(w.base, nil) {
+			for b := range flow.eval(w.base, nil).all() {
 				if key, _, ok := storeBase(b); ok {
 					stored := storeKey(key)
-					bases[stored] = struct{}{}
+					bases.put(stored)
 					stored.offset = i + 1
-					bases[stored] = struct{}{}
+					bases.put(stored)
 				}
 			}
 		}
@@ -1412,7 +1474,7 @@ func (flow *goFlow) storedWrites(stored origin) []int {
 	set := flow.storedBases()
 	if len(set) != flow.storedSize {
 		flow.storedBy = map[origin][]int{}
-		for o := range set {
+		for o := range set.all() {
 			if o.offset > 0 {
 				key := o
 				key.offset = 0
@@ -1438,7 +1500,7 @@ func storeKey(key any) origin {
 // holdsBase says whether values hold a list, map or outside input that the marker of an element
 // store can stand beside.
 func holdsBase(values originSet) bool {
-	for o := range values {
+	for o := range values.all() {
 		if o.kind == listOrigin || o.kind == seqOrigin || o.kind == outsideOrigin {
 			return true
 		}

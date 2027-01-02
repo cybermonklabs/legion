@@ -419,7 +419,7 @@ func (flow *goFlow) boundList(v *types.Var, env flowEnv) *ast.CompositeLit {
 	if len(set) != 1 {
 		return nil
 	}
-	for o := range set {
+	for o := range set.all() {
 		lit, ok := o.node.(*ast.CompositeLit)
 		if o.kind == listOrigin && ok && !o.loose && o.offset == 0 && o.text == "" && !flow.synthetic(lit) {
 			return lit
@@ -564,7 +564,7 @@ func (flow *goFlow) appendSequence(call *ast.CallExpr, env flowEnv) (originSet, 
 		if !ok || values == nil || !flow.ownAppends(v) {
 			return nil, false
 		}
-		for o := range values {
+		for o := range values.all() {
 			switch {
 			case o.kind == listOrigin && flow.synthetic(o.node):
 				bases = append(bases, []string{})
@@ -580,7 +580,7 @@ func (flow *goFlow) appendSequence(call *ast.CallExpr, env flowEnv) (originSet, 
 		if len(call.Args) != 2 {
 			return nil, false
 		}
-		for o := range flow.eval(call.Args[1], env) {
+		for o := range flow.eval(call.Args[1], env).all() {
 			texts, ok := flow.listTexts(o, call.Pos())
 			if !ok {
 				return nil, false
@@ -604,7 +604,7 @@ func (flow *goFlow) appendSequence(call *ast.CallExpr, env flowEnv) (originSet, 
 			if !ok {
 				return nil, false
 			}
-			found[o] = struct{}{}
+			found.put(o)
 		}
 	}
 	return found, true
@@ -684,11 +684,11 @@ func (flow *goFlow) looseList(v *types.Var) originSet {
 	return flow.node(flowNode{what: nodeVariable, key: v, index: 1, pos: v.Pos()}, func() originSet {
 		values := originSet{}
 		for _, a := range flow.assigns[v] {
-			for o := range flow.assignedIn(a, nil) {
+			for o := range flow.assignedIn(a, nil).all() {
 				if o.kind == listOrigin {
 					o.loose = true
 				}
-				values[o] = struct{}{}
+				values.put(o)
 			}
 		}
 		return values
@@ -711,9 +711,9 @@ func (flow *goFlow) appendedInto() map[token.Pos][]*ast.CallExpr {
 	set := flow.node(flowNode{what: nodeAppended}, func() originSet {
 		found := originSet{}
 		for _, call := range flow.appendCalls {
-			for o := range flow.eval(call.Args[0], nil) {
+			for o := range flow.eval(call.Args[0], nil).all() {
 				if o.kind == listOrigin && o.node != nil && flow.roomy(o.node) {
-					found[origin{kind: listOrigin, node: call, pos: o.node.Pos()}] = struct{}{}
+					found.put(origin{kind: listOrigin, node: call, pos: o.node.Pos()})
 				}
 			}
 		}
@@ -721,7 +721,7 @@ func (flow *goFlow) appendedInto() map[token.Pos][]*ast.CallExpr {
 	})
 	if len(set) != flow.appendedSize {
 		flow.appended = map[token.Pos][]*ast.CallExpr{}
-		for o := range set {
+		for o := range set.all() {
 			flow.appended[o.pos] = append(flow.appended[o.pos], o.node.(*ast.CallExpr))
 		}
 		flow.appendedSize = len(set)
@@ -875,7 +875,7 @@ func (flow *goFlow) filled(o origin, pos token.Pos) ([]originSet, bool) {
 			}
 		}
 	}
-	for w := range flow.writtenLists() {
+	for w := range flow.writtenLists().all() {
 		// Code the check cannot see that reaches the list can change it anywhere.
 		if w.node == ast.Node(call) && (w.loose || !within(w.pos, fill.stmt)) {
 			return nil, false
@@ -936,7 +936,7 @@ func (flow *goFlow) looseElements(o origin, pos token.Pos) originSet {
 	found := flow.roomValues(o)
 	if isSequence(o) {
 		for _, text := range sequenceTexts(o) {
-			found[textAt(text, o.pos)] = struct{}{}
+			found.put(textAt(text, o.pos))
 		}
 		return found
 	}
