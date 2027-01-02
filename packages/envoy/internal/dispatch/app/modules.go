@@ -66,6 +66,8 @@ type Built struct {
 var modules = []Module{
 	{Name: core.ModuleAPI, Build: rowsOf(api.Bindings)},
 	{Name: core.ModuleV1Legacy, Build: rowsOf(api.V1LegacyBindings)},
+	{Name: "base-merges", Build: baseMerges},
+	{Name: "unsubscribe-requests", Build: unsubscribeRequests},
 }
 
 func rowsOf(bindings func(core.Deps) []core.Route) func(core.Deps) Built {
