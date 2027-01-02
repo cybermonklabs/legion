@@ -3,6 +3,7 @@ package core
 import (
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -119,8 +120,9 @@ func union(first, second []string) []string {
 
 func heldSession(u User) natsgrant.Permissions {
 	held, full := natsgrant.HeldSession(), natsgrant.SessionPattern()
+	cut := slices.DeleteFunc(slices.Clone(full.Publish), func(entry string) bool { return slices.Contains(held.Publish, entry) })
 	kept := slices.DeleteFunc(slices.Clone(u.Publish.Allow), func(entry string) bool {
-		return slices.Contains(full.Publish, entry) && !slices.Contains(held.Publish, entry)
+		return slices.ContainsFunc(cut, func(pattern string) bool { return bus.SubjectContains(pattern, entry) })
 	})
 	if len(kept) == 0 {
 		kept = []string{natsgrant.HeldNoPublish}

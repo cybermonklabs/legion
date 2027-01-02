@@ -36,7 +36,7 @@ type HubUserInventory struct {
 
 // HubAuthorization builds static grants before the component adds its transport settings.
 // Names spells, in the component's own schema, the inputs that a refusal names. SessionAllow, with a
-// Session, replaces the allow lists of the session user's grant.
+// Session, narrows the allow lists of the session user's grant.
 type HubAuthorization struct {
 	Users              []HubUser
 	Listener           *HubListenerUser
@@ -52,11 +52,37 @@ type HubAuthorization struct {
 }
 
 // SessionAllow is the session user's publish and subscribe allow lists in place of those of its
-// grant (SessionPermissions). The grant's denies stay as the hub builds them from its own allow
-// lists, so a change of SessionAllow alone leaves the render's deny digest (DenyRenderDigestOf) as
-// it was.
+// grant (SessionPermissions). Each entry lies within an entry of the grant's allow list in its
+// direction, or is natsgrant.HeldNoPublish, a subject nothing uses, so a list admits nothing the
+// grant does not. The grant's denies stay as the hub builds them from its own allow lists, so a
+// change of SessionAllow alone leaves the render's deny digest (DenyRenderDigestOf) as it was.
 type SessionAllow struct {
 	Publish, Subscribe []string
+}
+
+func (a SessionAllow) within(user User) error {
+	for _, d := range []struct {
+		field        string
+		given, grant []string
+	}{{"publish", a.Publish, user.Publish.Allow}, {"subscribe", a.Subscribe, user.Subscribe.Allow}} {
+		for i, entry := range d.given {
+			where := fmt.Sprintf("%s.allow[%d]", d.field, i)
+			if bus.HoldsSeed(entry) {
+				return InputErrorf("sessionUser", "sessionUser %q: %w", user.Name, SeedRefusal(where))
+			}
+			if entry != natsgrant.HeldNoPublish && !slices.ContainsFunc(d.grant, func(allow string) bool { return admits(allow, entry) }) {
+				return InputErrorf("sessionUser", "sessionUser %q: %s %q is outside the session user's grant, whose allow lists sessionUser.allow may only narrow",
+					user.Name, where, entry)
+			}
+		}
+	}
+	return nil
+}
+
+func admits(allow, entry string) bool {
+	subject, queue, _ := strings.Cut(entry, " ")
+	allowSubject, allowQueue, queued := strings.Cut(allow, " ")
+	return bus.SubjectContains(allowSubject, subject) && (!queued || allowQueue == queue)
 }
 
 // HubInputNames spells the inputs that Build's refusals name where a component's schema differs
@@ -146,6 +172,9 @@ func (args HubAuthorization) Build() (Authorization, error) {
 		}
 		user := topologyUser(User{Name: session.Name, NKey: session.NKey, Label: "sessionUser", Kind: KindSession}, "", false, protected)
 		if allow := args.SessionAllow; allow != nil {
+			if err := allow.within(user); err != nil {
+				return Authorization{}, err
+			}
 			user.Publish.Allow, user.Subscribe.Allow = slices.Clone(allow.Publish), slices.Clone(allow.Subscribe)
 		}
 		auth.Users = append(auth.Users, user)

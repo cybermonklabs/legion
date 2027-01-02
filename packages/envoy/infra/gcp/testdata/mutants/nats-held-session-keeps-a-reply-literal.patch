@@ -1,0 +1,15 @@
+# nats-held-session-keeps-a-reply-literal: the held render cuts an entry of sessionUser.allow's publish only when the entry covers one it cuts from the grant, so a reply literal under the cut wildcard stays.
+# package: ./infra/gcp/
+# must fail: TestTheSessionUsersAllowListsStandInItsEntryAlone/the_held_render_of_a_reply_literal
+# must fail: TestTheSessionUsersAllowListsStandInItsEntryAlone/the_held_render_of_a_reply_literal_alone
+--- a/packages/envoy/infra/core/permissions.go
++++ b/packages/envoy/infra/core/permissions.go
+@@ -122,7 +122,7 @@
+ 	held, full := natsgrant.HeldSession(), natsgrant.SessionPattern()
+ 	cut := slices.DeleteFunc(slices.Clone(full.Publish), func(entry string) bool { return slices.Contains(held.Publish, entry) })
+ 	kept := slices.DeleteFunc(slices.Clone(u.Publish.Allow), func(entry string) bool {
+-		return slices.ContainsFunc(cut, func(pattern string) bool { return bus.SubjectContains(pattern, entry) })
++		return slices.ContainsFunc(cut, func(pattern string) bool { return bus.SubjectContains(entry, pattern) })
+ 	})
+ 	if len(kept) == 0 {
+ 		kept = []string{natsgrant.HeldNoPublish}
