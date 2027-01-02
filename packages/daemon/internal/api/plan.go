@@ -180,7 +180,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if given.TaskForm() {
+	if given.TaskForm() || len(given.Tasks) == 0 && len(req.Cancellations) != 0 {
 		s.registerTaskPlan(w, r, req, generation, grant, given, outside)
 		return
 	}
@@ -278,7 +278,7 @@ type TaskStopRequest struct {
 
 func (s *server) removedTaskStopRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "The stop_task operation is removed. "+
-		"To cancel a task in a task-form plan, remove it from the next plan version while keeping at least one authored task in that version. "+
+		"To cancel a task in a task-form plan, remove it from the next plan version. The new version can have no tasks. "+
 		"Register the new version with the removed task's ID and the reason as a cancellation. "+
 		"A plan with ordered steps takes no cancellations. "+
 		"To stop work in a plan with ordered steps, or all work by the issue's local team, ask an authorized person to move the issue to Backlog in Dispatch. The tasks stay in the plan.")
