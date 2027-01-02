@@ -103,6 +103,16 @@ func (d *Database) LabelKey(ctx context.Context) ([]byte, error) {
 	return key, nil
 }
 
+// ID reads the id of the login's database, which Migrate gives each new one. Two programs that read the same id
+// use one database.
+func (d *Database) ID(ctx context.Context) (string, error) {
+	var id string
+	if err := d.Pool.QueryRow(ctx, `select id::text from `+pgx.Identifier{d.Schema, "login_database"}.Sanitize()).Scan(&id); err != nil {
+		return "", fmt.Errorf("read the id of the NATS login's database: %w", err)
+	}
+	return id, nil
+}
+
 const (
 	readyingLimit  = 5 * time.Second
 	preparingLimit = 5 * time.Second
