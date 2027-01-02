@@ -135,3 +135,53 @@ test("publish skips at compare-and-swap time when the newest usable entry alread
   const rebuilt = built(dir, backend, 4000, first.tip.commit);
   assert.deepEqual(await publish(rebuilt), { result: "published", entry: rebuilt.generation });
 });
+
+// Deletes the object generation of part ("manifest" or "database") of the index entry of built, as a lifecycle rule or
+// a lost write leaves it.
+async function deleteObject(backend, built, part) {
+  const index = (await readJson(backend, "west", built.names.index)).value;
+  const entry = index.entries.find((e) => e.generation === built.generation);
+  await backend.remove("west", entry[part].object, { generation: entry[part].objectGeneration });
+}
+
+test("publish at compare-and-swap time passes over a newest entry whose object is gone: the same commit publishes, and the dead entry moves to retired", async () => {
+  const dir = tmpdir();
+  const backend = createFileBackend(path.join(dir, "buckets"));
+  const first = built(dir, backend, 2000);
+  assert.equal((await publish(first)).result, "published", "CONTROL: the first base publishes");
+  await deleteObject(backend, first, "database");
+  // No push: a later Job for the same tip.
+  const again = built(dir, backend, 3000, first.tip.commit);
+  const before = Date.now();
+  assert.deepEqual(await publish(again), { result: "published", entry: again.generation });
+  const index = (await readJson(backend, "west", first.names.index)).value;
+  assert.deepEqual(
+    index.entries.map((e) => e.generation),
+    [again.generation],
+    "one usable entry of the commit"
+  );
+  assert.deepEqual(
+    index.retired.map((r) => [r.generation, r.runSequence]),
+    [[first.generation, 2000]]
+  );
+  assert.ok(Date.parse(index.retired[0].leftAt) >= before - 1000);
+  // CONTROL: an entry whose objects live is still the newest usable one.
+  const third = built(dir, backend, 4000, first.tip.commit);
+  assert.deepEqual(await publish(third), { result: "skipped", entry: again.generation });
+});
+
+test("publish orders against the newest entry whose objects live: a dead later entry supersedes nothing", async () => {
+  const dir = tmpdir();
+  const backend = createFileBackend(path.join(dir, "buckets"));
+  const usable = built(dir, backend, 2000);
+  assert.equal((await publish(usable)).result, "published");
+  const late = built(dir, backend, 9000);
+  assert.equal((await publish(late)).result, "published");
+  await deleteObject(backend, late, "manifest");
+  const next = built(dir, backend, 5000);
+  assert.deepEqual(await publish(next), { result: "published", entry: next.generation });
+  // CONTROL: against a usable entry from a later fetch, the same build is superseded.
+  const alive = built(dir, backend, 9500);
+  assert.equal((await publish(alive)).result, "published");
+  assert.deepEqual(await publish(built(dir, backend, 7000)), { result: "superseded" });
+});

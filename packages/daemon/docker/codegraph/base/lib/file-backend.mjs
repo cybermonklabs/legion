@@ -94,9 +94,15 @@ export function createFileBackend(root) {
   return {
     kind: "file",
     root,
-    async stat(bucket, name) {
-      const generation = live(bucket, name);
-      return generation ? describe(bucket, name, generation) : null;
+    async stat(bucket, name, { generation } = {}) {
+      const want = generation ?? live(bucket, name);
+      if (!want || !fs.existsSync(versionPath(bucket, name, want))) return null;
+      try {
+        return describe(bucket, name, want);
+      } catch (error) {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+        throw error;
+      }
     },
     async read(bucket, name, { generation } = {}) {
       const want = generation ?? live(bucket, name);

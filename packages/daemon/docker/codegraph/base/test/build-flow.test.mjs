@@ -236,6 +236,39 @@ test("a build whose tip fetch is older than the newest entry's is recorded as su
   }
 });
 
+test("a later Job for the same tip publishes when an object of the newest entry was deleted with no push", async () => {
+  const e = env();
+  const { dir, commits } = repo(HISTORY);
+  assert.equal(publish(e, dir, commits[1]).code, 0);
+  const backend = createFileBackend(bucketsOf(e));
+  // The database goes in one bucket and the manifest in the other, as a lifecycle rule or a lost write leaves them.
+  for (const [bucket, part] of [
+    ["west", "database"],
+    ["central", "manifest"],
+  ]) {
+    const dead = (await index(e, bucket)).entries.at(-1);
+    await backend.remove(bucket, dead[part].object, { generation: dead[part].objectGeneration });
+  }
+  const again = publish(e, dir, commits[1]);
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(again.json.buckets["us-west1"].result, "published");
+  assert.equal(again.json.buckets["us-central1"].result, "published");
+  for (const bucket of ["west", "central"]) {
+    const idx = await index(e, bucket);
+    assert.equal(idx.entries.length, 1, `${bucket}: one entry of the commit`);
+    const [entry] = idx.entries;
+    assert.equal(entry.generation, again.json.generation);
+    for (const part of ["manifest", "database"])
+      assert.ok(
+        await backend.stat(bucket, entry[part].object, {
+          generation: entry[part].objectGeneration,
+        }),
+        `${bucket}: the new entry's ${part} lives`
+      );
+    assert.equal(idx.retired.length, 1, `${bucket}: the dead entry is retired`);
+  }
+});
+
 test("a failure in one bucket does not hold the other", async () => {
   const e = env();
   const { dir, commits } = repo(HISTORY);

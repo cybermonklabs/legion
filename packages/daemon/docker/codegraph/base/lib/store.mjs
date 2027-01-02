@@ -2,7 +2,7 @@
 // compare-and-swap updates.
 //
 // A backend has:
-//   stat(bucket, name) -> { generation, size, crc32c } | null
+//   stat(bucket, name, { generation }) -> { generation, size, crc32c } | null      (the live object without generation)
 //   read(bucket, name, { generation }) -> { data: Buffer, generation } | null      (the live object without generation)
 //   download(bucket, name, generation, dest) -> { size, sha256 }                  (exactly that generation)
 //   upload(bucket, name, { data } | { file }, { ifGenerationMatch }) -> { generation, size, crc32c }

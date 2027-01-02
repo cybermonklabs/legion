@@ -23,11 +23,11 @@ import {
 import {
   applyRetention,
   emptyIndex,
-  newestEntry,
   objectNames,
   ROLE_NAME,
   runReceiptName,
   SOURCES_NAME,
+  usableEntries,
   validRepo,
 } from "./model.mjs";
 import { indexDirName } from "./origin.mjs";
@@ -484,13 +484,15 @@ export async function build(args, env = process.env) {
       "00000000-0000-4000-8000-000000000000"
     ).index;
     // The same decision publish makes again at the compare-and-swap: a bucket whose newest usable entry names this
-    // commit is done; one whose newest usable entry came from a later tip fetch gets nothing from this one.
+    // commit is done; one whose newest usable entry came from a later tip fetch gets nothing from this one. A usable
+    // entry's manifest and database live at the generations it names.
     const todo = [];
     for (const region of regions) {
       const bucket = opts.buckets[region];
       try {
         const current = await readJson(backend, bucket, indexName);
-        const decided = ordering(current?.value, tip.commit, tip.observedAt);
+        const gone = await goneEntries(backend, bucket, current?.value, tip.commit);
+        const decided = ordering(current?.value, tip.commit, tip.observedAt, gone);
         if (decided) result.buckets[region] = decided;
         else todo.push(region);
       } catch (error) {
@@ -609,13 +611,43 @@ export async function build(args, env = process.env) {
 
 // The place of a build of commit whose tip fetch began at runSequence, against the index: { result: "skipped", entry }
 // when the newest usable entry already names the commit, { result: "superseded" } when it came from a tip fetch at or
-// after this one, else null (append).
-export function ordering(index, commit, runSequence) {
-  const newest = index ? newestEntry(index) : null;
+// after this one, else null (append). An entry is usable when it is not withdrawn and its generation is not in gone, the
+// entries whose objects are gone (goneEntries).
+export function ordering(index, commit, runSequence, gone = new Set()) {
+  const newest = index
+    ? (usableEntries(index)
+        .filter((entry) => !gone.has(entry.generation))
+        .at(-1) ?? null)
+    : null;
   if (!newest) return null;
   if (newest.commit === commit) return { result: "skipped", entry: newest.generation };
   if (newest.runSequence >= runSequence) return { result: "superseded" };
   return null;
+}
+
+// Whether the manifest and the database of entry both live in bucket at the generations the entry names.
+async function objectsLive(backend, bucket, entry) {
+  for (const part of [entry.manifest, entry.database]) {
+    if (!part?.object || !part.objectGeneration) return false;
+    if (!(await backend.stat(bucket, part.object, { generation: part.objectGeneration })))
+      return false;
+  }
+  return true;
+}
+
+// The generations of the index's entries whose objects are gone: each not-withdrawn entry from the newest back to the
+// newest one whose objects live, and each entry of commit (when given).
+async function goneEntries(backend, bucket, index, commit) {
+  const gone = new Set();
+  if (!index) return gone;
+  for (const entry of [...usableEntries(index)].reverse()) {
+    if (await objectsLive(backend, bucket, entry)) break;
+    gone.add(entry.generation);
+  }
+  for (const entry of index.entries ?? [])
+    if (entry.commit === commit && !gone.has(entry.generation))
+      if (!(await objectsLive(backend, bucket, entry))) gone.add(entry.generation);
+  return gone;
 }
 
 // Publishes one built base to one bucket: both objects with ifGenerationMatch=0, then the index entry under a
@@ -681,18 +713,31 @@ export async function publish({
   };
   let decided = null;
   let expired = [];
-  await updateJson(backend, bucket, names.index, (current) => {
+  await updateJson(backend, bucket, names.index, async (current) => {
     const index = current ?? emptyIndex(null);
-    decided = ordering(index, entry.commit, entry.runSequence);
+    const gone = await goneEntries(backend, bucket, index, entry.commit);
+    decided = ordering(index, entry.commit, entry.runSequence, gone);
     if (decided) return undefined;
     const now = Date.now();
+    // The entries of this commit whose objects are gone leave for retired, so the index lists one usable entry of it.
+    const dead = index.entries.filter((e) => e.commit === entry.commit && gone.has(e.generation));
     const next = {
       ...index,
       engine: { hash, release: engine.cli, settings: engine.settings },
-      entries: [...index.entries, { ...entry, publishedAt: new Date(now).toISOString() }],
+      entries: [
+        ...index.entries.filter((e) => !dead.includes(e)),
+        { ...entry, publishedAt: new Date(now).toISOString() },
+      ],
     };
     next.withdrawn = next.withdrawn ?? [];
-    next.retired = next.retired ?? [];
+    next.retired = [
+      ...(next.retired ?? []),
+      ...dead.map((e) => ({
+        generation: e.generation,
+        runSequence: e.runSequence,
+        leftAt: new Date(now).toISOString(),
+      })),
+    ];
     const retained = applyRetention(next, now);
     expired = retained.expired;
     return retained.index;

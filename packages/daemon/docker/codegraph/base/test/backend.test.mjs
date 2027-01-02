@@ -223,6 +223,37 @@ function backendContract(label, make) {
       assert.equal(await backend.stat("b1", "v1/d.json"), null);
     });
 
+    test("stats the generation it names: an older one while a newer one is live, and null once that one is deleted", async () => {
+      const first = await backend.upload(
+        "b1",
+        "v1/g.json",
+        { data: Buffer.from("one") },
+        { ifGenerationMatch: 0 }
+      );
+      const second = await backend.upload(
+        "b1",
+        "v1/g.json",
+        { data: Buffer.from("three") },
+        { ifGenerationMatch: first.generation }
+      );
+      assert.deepEqual(await backend.stat("b1", "v1/g.json", { generation: first.generation }), {
+        generation: first.generation,
+        size: 3,
+        crc32c: first.crc32c,
+      });
+      assert.equal((await backend.stat("b1", "v1/g.json")).generation, second.generation);
+      await backend.remove("b1", "v1/g.json", { generation: first.generation });
+      assert.equal(await backend.stat("b1", "v1/g.json", { generation: first.generation }), null);
+      assert.equal(
+        (await backend.stat("b1", "v1/g.json", { generation: second.generation })).generation,
+        second.generation
+      );
+      assert.equal(
+        await backend.stat("b1", "v1/none.json", { generation: first.generation }),
+        null
+      );
+    });
+
     test("updateJson appends under a compare-and-swap and retries a write that lost the race", async () => {
       await updateJson(backend, "b1", "v1/index.json", (old) => ({
         entries: [...(old?.entries ?? []), "a"],

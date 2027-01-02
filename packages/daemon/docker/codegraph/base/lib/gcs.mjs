@@ -233,8 +233,15 @@ export function createGcsBackend({ endpoint, token, env = process.env } = {}) {
 
   return {
     kind: "gcs",
-    async stat(bucket, name) {
-      const res = await call(objectUrl(bucket, name), {}, `stat gs://${bucket}/${name}`);
+    async stat(bucket, name, { generation } = {}) {
+      generation ??= undefined;
+      if (generation !== undefined && generationOf(generation) === null)
+        throw new Error(`stat of gs://${bucket}/${name} names generation ${generation}`);
+      const res = await call(
+        objectUrl(bucket, name, { generation }),
+        {},
+        `stat gs://${bucket}/${name}`
+      );
       if (res.status === 404) return null;
       if (res.status !== 200) throw new HttpError(res.status, "GET", `gs://${bucket}/${name}`);
       return describe(JSON.parse(res.body), `gs://${bucket}/${name}`);
