@@ -86,7 +86,7 @@ func TestTheCensusHoldsAnAgentWhoseOnlyActsAreADecisionAndAReading(t *testing.T)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-token-for-the-deciding-agent"
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
-	if response := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", token, map[string]any{
+	if response := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/artifacts?issue="+issue, token, map[string]any{
 		"name": "agent.md",
 		"content": "::::decision{#d1 shaped=\"dispatch://" + issue + "/spec#b-r1\"}\nThe agent decides.\n\n" +
 			":::reading{#g1}\nThe agent reads it so.\n:::\n::::\n",

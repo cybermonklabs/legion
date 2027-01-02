@@ -248,7 +248,7 @@ func TestDocumentUploadRollbackNeverReachesTheRoom(t *testing.T) {
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	base := apitest.UploadBaseField(t, f.handler, f.issue.PrimaryArtifactID)
 	go func() {
-		responses <- apitest.MultipartRequest(t, f.handler, "/api/v1/issues/"+f.issue.Key+"/artifacts", map[string]string{
+		responses <- apitest.MultipartRequest(t, f.handler, "/api/v2/artifacts?issue="+f.issue.Key, map[string]string{
 			"name": "spec.md", "precondition": base,
 		}, "spec.md", "text/markdown", []byte("after"), "alice")
 	}()

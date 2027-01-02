@@ -1393,7 +1393,7 @@ func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			issue := apitest.CreateInteractionIssue(t, handler, test.project, "Overwritten author", "before")
-			path := "/api/v1/issues/" + issue.Key + "/artifacts"
+			path := "/api/v2/artifacts?issue=" + issue.Key
 			upload := func(content string, precondition map[string]string) model.Artifact {
 				t.Helper()
 				response := apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]any{
@@ -1892,7 +1892,7 @@ func TestDoneIssueRejectsEveryMutation(t *testing.T) {
 	}); later.Code != http.StatusCreated {
 		t.Fatalf("message after done: status=%d body=%s, want 201", later.Code, later.Body.String())
 	}
-	assertClosed("upload", apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	assertClosed("upload", apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "later.md",
 	}, "later.md", "text/markdown", []byte("later"), "alice"))
 	assertClosed("document edit", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{

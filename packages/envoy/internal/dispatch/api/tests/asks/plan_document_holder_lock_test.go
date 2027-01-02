@@ -125,7 +125,7 @@ func (rig planHolderRig) send(t *testing.T, method, path string, body any) <-cha
 
 func (rig planHolderRig) upload(t *testing.T, text string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	return rig.send(t, http.MethodPost, "/api/v1/issues/"+rig.Issue.Key+"/artifacts", map[string]any{
+	return rig.send(t, http.MethodPost, "/api/v2/artifacts?issue="+rig.Issue.Key, map[string]any{
 		"name": "plan.md", "content": text + "\n", "precondition": apitest.UploadBase(t, rig.Handler, rig.plan.ID),
 	})
 }
@@ -182,7 +182,7 @@ func TestAPlanHoldersWritesWaitForTheHoldersIssueWithNoConnection(t *testing.T) 
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "An edit."}},
 		}, http.StatusOK, "An edit.", ""},
 		{"a named version", http.MethodPost, document + "/versions", map[string]any{"summary": "A version"}, http.StatusCreated, "", ""},
-		{"an upload", http.MethodPost, "/api/v1/issues/" + rig.Issue.Key + "/artifacts", map[string]any{
+		{"an upload", http.MethodPost, "/api/v2/artifacts?issue=" + rig.Issue.Key, map[string]any{
 			"name": "plan.md", "content": "An uploaded plan.\n",
 		}, http.StatusCreated, "An uploaded plan.", ""},
 	} {

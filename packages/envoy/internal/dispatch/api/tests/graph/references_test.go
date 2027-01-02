@@ -83,7 +83,7 @@ func TestIssueReferencesClosureDepthViaAndETag(t *testing.T) {
 		t.Fatalf("conditional issue references: status=%d etag=%q body=%q", notModified.Code, notModified.Header().Get("ETag"), notModified.Body.String())
 	}
 
-	updated := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/artifacts", map[string]any{
+	updated := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=CORE", map[string]any{
 		"name": "Design notes", "content": "# Design\nNo references\n",
 		"precondition": apitest.UploadBase(t, handler, design.ID),
 	}, "alice")

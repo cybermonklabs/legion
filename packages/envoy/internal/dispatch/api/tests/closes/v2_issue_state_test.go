@@ -1040,7 +1040,7 @@ func TestIssueStateCloseDefersARealUnloadableDocument(t *testing.T) {
 	t.Parallel()
 	fixture := newRepairFixtureSettlingAfter(t, apitest.PastTheRun)
 	issue := apitest.CreateInteractionIssue(t, fixture.Handler, "TEST", "Atomic close beside unreadable history", "Context\n")
-	uploaded := apitest.DispatchRequest(t, fixture.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+	uploaded := apitest.DispatchRequest(t, fixture.Handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key,
 		map[string]string{"name": "notes.md", "content": "Notes\n"}, "alice")
 	apitest.RequireTaken(t, "upload the document whose history will not load", uploaded, http.StatusCreated)
 	document := apitest.DecodeBody[struct {
@@ -1179,7 +1179,7 @@ func TestIssueStateCloseSettlesTypedBlocksThatHaveNoIDYet(t *testing.T) {
 		map[string]any{"project": "BARE", "title": "A child closed with it", "spec": "Context\n", "parent": parent.Key, "force": true}, "alice")
 	apitest.RequireTaken(t, "file the child", filed, http.StatusCreated)
 	child := apitest.DecodeBody[model.Issue](t, filed)
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+parent.Key+"/artifacts",
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+parent.Key,
 		map[string]string{"name": "plan.md", "content": "# Plan\n"}, "alice")
 	apitest.RequireTaken(t, "upload the plan", uploaded, http.StatusCreated)
 	plan := apitest.DecodeBody[struct {
@@ -1226,7 +1226,7 @@ func TestIssueStateCloseSharesMatchingPendingSiblingAsks(t *testing.T) {
 	t.Parallel()
 	handler, database, documents := testserver.ClosedSettlementHandlerSettlingAfter(t, time.Hour)
 	issue := apitest.CreateInteractionIssue(t, handler, "SIB", "Two pending matching blocks", "Context\n")
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key,
 		map[string]any{"name": "sibling.md", "content": "Sibling context\n", "actor": apitest.SessionActor()})
 	apitest.RequireTaken(t, "create the sibling document", uploaded, http.StatusCreated)
 	sibling := apitest.DecodeBody[struct {
@@ -1365,7 +1365,7 @@ func TestIssueStateCloseWithholdsAnswerWordsFromCopies(t *testing.T) {
 		{"roomy.md", "Notes\n\n" + block},
 		{"crowded.md", strings.Repeat("word ", (pmdoc.MaxDocumentBytes-apitest.AnswerRoomHeadroom)/len("word ")) + "\n\n" + block},
 	} {
-		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key,
 			map[string]any{"name": upload.name, "content": upload.content, "actor": apitest.SessionActor()})
 		apitest.RequireTaken(t, "upload the matching copy", uploaded, http.StatusCreated)
 		copies = append(copies, apitest.DecodeBody[struct {

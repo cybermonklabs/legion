@@ -28,7 +28,7 @@ func TestACheckBlockServesItsSubjectAndProgram(t *testing.T) {
 	owner := "/api/v1/issues/" + issue.Key
 
 	apitest.UploadDocument(t, handler, owner, "verification.md", subjectChecks)
-	staging := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{
+	staging := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "staging.md", "content": ":::check{#k7 subject=\"staging\"}\nA subject outside the three.\n:::\n",
 	}, "alice")
 	requireMarkdownRefused(t, staging, "a subject outside the three")

@@ -88,7 +88,7 @@ func TestApprovalOfAnImageOrAFileIsRefusedAndOpensNoRequest(t *testing.T) {
 	rig := newOutsideRig(t)
 	issue := apitest.CreateOutsideIssue(t, rig.handler, "FILES", "Files beside the spec", "A spec.\n")
 	image := apitest.UploadImage(t, rig.handler, issue.Key, "shot.png", "pixels").Artifact
-	stored := apitest.MultipartRequest(t, rig.handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.txt"},
+	stored := apitest.MultipartRequest(t, rig.handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": "notes.txt"},
 		"notes.txt", "text/plain", []byte("Plain notes.\n"), "alice")
 	if stored.Code != http.StatusCreated {
 		t.Fatalf("upload the file: status=%d body=%s", stored.Code, stored.Body.String())

@@ -232,7 +232,7 @@ func TestUploadsHoldAskBlocksToTheirContentRule(t *testing.T) {
 		return "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n" + body + "\n:::\n\nAfter.\n"
 	}
 	issue := apitest.CreateInteractionIssue(t, handler, "UP", "Uploads", "Intro.\n")
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "notes.md", "content": "Notes.\n",
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
@@ -247,7 +247,7 @@ func TestUploadsHoldAskBlocksToTheirContentRule(t *testing.T) {
 				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "UP", "title": fmt.Sprintf("Decision %d: %s", index, strings.Repeat("x", index+1)), "spec": content, "force": true}, "alice")
 			},
 			"upload a document": func() *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{"name": fmt.Sprintf("doc-%d.md", index), "content": content}, "alice")
+				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{"name": fmt.Sprintf("doc-%d.md", index), "content": content}, "alice")
 			},
 		}
 	}
@@ -262,7 +262,7 @@ func TestUploadsHoldAskBlocksToTheirContentRule(t *testing.T) {
 				t.Fatalf("%s with %q: status=%d body=%s", route, body, response.Code, response.Body.String())
 			}
 		}
-		version := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{"name": "notes.md", "content": ask(body), "precondition": apitest.UploadBase(t, handler, notes.ID)}, "alice")
+		version := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{"name": "notes.md", "content": ask(body), "precondition": apitest.UploadBase(t, handler, notes.ID)}, "alice")
 		if version.Code != http.StatusBadRequest || !strings.Contains(version.Body.String(), `"code":"INVALID_ASK_BLOCK"`) {
 			t.Fatalf("upload a version with %q: status=%d body=%s", body, version.Code, version.Body.String())
 		}
@@ -394,7 +394,7 @@ func TestAskBlocksInUploadedSpecVersionAreIndexed(t *testing.T) {
 		return documentService
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Uploaded decisions", "Before\n")
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor":        apitest.SessionActor(),
 		"name":         "spec.md",
 		"content":      "Before\n\n:::ask{#uploaded-ask urgency=\"high\" multiple=\"false\"}\nShip the uploaded decision?\n\n- Ship: Now.\n- Hold: Later.\n:::\n",
@@ -446,7 +446,7 @@ func TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks(t *testing.T) {
 	}
 	record, _ := testserver.DocumentTexts(t, handler, issue.PrimaryArtifactID)
 
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec-record.md", "content": record,
 	})
 	if uploaded.Code != http.StatusCreated {
@@ -508,7 +508,7 @@ func TestAnsweringOrResolvingACopysSourceSettlesTheCopy(t *testing.T) {
 			asks[*ask.BlockID] = ask.ID
 		}
 	}
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec-record.md", "content": spec,
 	})
 	if uploaded.Code != http.StatusCreated {
@@ -569,7 +569,7 @@ func TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk(t *testing.T
 			source = ask.ID
 		}
 	}
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec-record.md", "content": spec,
 	})
 	if uploaded.Code != http.StatusCreated {
@@ -637,7 +637,7 @@ func TestAnUploadRewordingAnAnsweredAskLeavesItDecidedAndItsCopyOpensItsOwnAsk(t
 	}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("answer the ask: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	if uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	if uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec.md", "content": tuesday,
 		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}); uploaded.Code != http.StatusCreated {
@@ -652,7 +652,7 @@ func TestAnUploadRewordingAnAnsweredAskLeavesItDecidedAndItsCopyOpensItsOwnAsk(t
 		t.Fatalf("the answered ask reads %s %q %v edited %v after the upload, want it as it was answered", ask.State, ask.Question, ask.Options, ask.EditedAt)
 	}
 
-	copied := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	copied := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec-record.md", "content": tuesday,
 	})
 	if copied.Code != http.StatusCreated {
@@ -816,7 +816,7 @@ func TestUploadsRefuseAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 				}, "alice")
 			},
 			"upload a document": func() *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 					"name": fmt.Sprintf("ask-%d.md", index), "content": content,
 				}, "alice")
 			},

@@ -48,7 +48,7 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 		},
 		{
 			name:    "a whole-document replacement that leaves the block out",
-			path:    func(issueKey, _ string) string { return "/api/v1/issues/" + issueKey + "/artifacts" },
+			path:    func(issueKey, _ string) string { return "/api/v2/artifacts?issue=" + issueKey },
 			body:    map[string]any{"name": "spec.md", "content": keptAskContext},
 			named:   true,
 			refusal: "an agent cannot remove its ask block %s from this document",
@@ -139,7 +139,7 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 					t.Fatalf("the person's %s %s left the removals %+v on the ask's node, want one asserted to alice", write.name, person.name, held)
 				}
 
-				back := person.send(t, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+				back := person.send(t, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 					"actor": apitest.SessionActor(), "name": "spec.md", "content": original,
 					"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 				})

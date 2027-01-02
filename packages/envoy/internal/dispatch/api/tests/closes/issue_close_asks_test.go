@@ -349,7 +349,7 @@ func TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWords(t *testing.T) {
 	block := strings.TrimPrefix(apitest.CloseDecision, "Context\n\n")
 	upload := func(name, content string) string {
 		t.Helper()
-		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 			"actor": apitest.SessionActor(), "name": name, "content": content,
 		})
 		if uploaded.Code != http.StatusCreated {

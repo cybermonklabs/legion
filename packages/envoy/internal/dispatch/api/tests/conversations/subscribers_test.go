@@ -2440,7 +2440,7 @@ func TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts(t *testing.T) {
 	database := storetest.Open(t)
 	bootstrap := testserver.NewSubscribersHandler(t, database, "")
 	key := testserver.CreateTestIssue(t, bootstrap, "TEST", "Issue")
-	uploaded := apitest.DispatchRequest(t, bootstrap, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]string{
+	uploaded := apitest.DispatchRequest(t, bootstrap, http.MethodPost, "/api/v2/artifacts?issue="+key, map[string]string{
 		"name": "notes.md", "content": "# Notes\n",
 	}, "alice")
 	artifactID := apitest.DecodeBody[struct {
@@ -2556,7 +2556,7 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 		}
 	})
 
-	agentFile := apitest.MultipartRequest(t, rig.Handler, "/api/v1/agents/"+sessionA+"/artifacts",
+	agentFile := apitest.MultipartRequest(t, rig.Handler, "/api/v2/artifacts?agent="+sessionA,
 		map[string]string{"name": "subscriber-control.png"}, "subscriber-control.png", "image/png", apitest.PngBytes("subscriber control"), apitest.BrokerTestPerson)
 	if agentFile.Code != http.StatusCreated {
 		t.Fatalf("create agent-owned control: status=%d body=%s", agentFile.Code, agentFile.Body.String())

@@ -37,7 +37,7 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An ask past the store's bound", "Context\n")
 	upload := func(name string) model.Artifact {
 		t.Helper()
-		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 			"actor": apitest.SessionActor(), "name": name, "content": content,
 		})
 		if uploaded.Code != http.StatusCreated {
@@ -153,8 +153,8 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 			want := served("/api/v1/artifacts/"+document.artifact.ID+"/text", readsAsks)
 			for _, path := range []string{
 				"/api/v2/artifacts/" + document.artifact.ID + "?include=text",
-				"/api/v2/issues/" + issue.Key + "/artifacts?include=text&slug=" + document.artifact.Slug,
-				"/api/v2/projects/" + document.artifact.Project + "/artifacts?include=text&slug=" + document.artifact.Slug,
+				"/api/v2/artifacts?issue=" + issue.Key + "&include=text&slug=" + document.artifact.Slug,
+				"/api/v2/artifacts?project=" + document.artifact.Project + "&include=text&slug=" + document.artifact.Slug,
 			} {
 				got := served(path, readsAsks)
 				if got.Markdown != want.Markdown || apitest.AskLines(got.Asks) != apitest.AskLines(want.Asks) {

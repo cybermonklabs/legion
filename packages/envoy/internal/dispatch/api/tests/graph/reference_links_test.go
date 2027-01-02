@@ -28,7 +28,7 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 	type markdownAnswer struct {
 		Markdown string `json:"markdown"`
 	}
-	artifacts := "/api/v1/issues/" + issue.Key + "/artifacts"
+	artifacts := "/api/v2/artifacts?issue=" + issue.Key
 
 	upload := apitest.DispatchRequest(t, handler, http.MethodPost, artifacts, map[string]string{"name": "links.md", "content": content}, "alice")
 	if upload.Code != http.StatusCreated {

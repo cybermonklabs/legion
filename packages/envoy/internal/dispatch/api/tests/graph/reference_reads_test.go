@@ -81,7 +81,7 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("add the architecture source: %v", err)
 	}
-	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AgentSession+"/artifacts", map[string]string{"name": "report.txt"},
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?agent="+apitest.AgentSession, map[string]string{"name": "report.txt"},
 		"report.txt", "text/plain", []byte("A report of the agent.\n"), "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload the agent's file: status=%d body=%s", uploaded.Code, uploaded.Body.String())

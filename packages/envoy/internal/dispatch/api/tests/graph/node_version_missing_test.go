@@ -156,7 +156,7 @@ func requireConvertedPlan(t *testing.T, converted *httptest.ResponseRecorder, pl
 
 func convertThePlan(t *testing.T, handler http.Handler, issueKey, plan, markdown string) {
 	t.Helper()
-	requireConvertedPlan(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]string{
+	requireConvertedPlan(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issueKey, map[string]string{
 		"name": "plan.md", "content": markdown, "summary": "The plan as Markdown",
 	}, "alice"), plan)
 }
@@ -187,7 +187,7 @@ func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 		t.Errorf("read footnotes' Markdown from the byte version: error=%v; want an error naming version 1", err)
 	}
 	third := "# Plan\n\n## Goal\n\nShip the service behind a flag.\n\n## Rollout\n\nOne region a day.\n"
-	if later := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	if later := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "plan.md", "content": third, "precondition": apitest.UploadBase(t, handler, plan),
 	}, "alice"); later.Code != http.StatusCreated || apitest.DecodeBody[apitest.UploadedArtifact](t, later).Version.Number != 3 {
 		t.Fatalf("a later Markdown upload under plan.md: status=%d body=%s; want 201 version 3", later.Code, later.Body.String())
@@ -214,7 +214,7 @@ func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 	requireVersionRefused(t, handler, plan, 9, apicode.NotFound, apicode.VersionNotFound)
 
 	report := []byte("a report's bytes")
-	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "report.bin"},
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": "report.bin"},
 		"report.bin", "application/octet-stream", report, "alice")
 	file := apitest.DecodeBody[apitest.UploadedArtifact](t, uploaded)
 	if uploaded.Code != http.StatusCreated || file.Artifact.Kind != "file" {
@@ -296,7 +296,7 @@ func TestMissingVersionIsNotEmptyPlan(t *testing.T) {
 			plan := apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", planFileType, []byte("The plan's lost bytes.\n"))
 			apitest.SeedExec(t, database, "plan.md's version 1 with no bytes and no hash", `
 				update artifact_versions set content = null, sha256 = null where artifact_id = $1 and number = 1`, plan)
-			requireConvertedPlan(t, apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "plan.md"},
+			requireConvertedPlan(t, apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": "plan.md"},
 				"plan.md", "text/markdown", nil, "alice"), plan)
 			requireVersionMarkdown(t, handler, plan, 2, "")
 			requireVersionRefused(t, handler, plan, 1, row.read, row.read)
@@ -343,7 +343,7 @@ func TestRecordedEmptyMarkdownRemainsValid(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
 	owner := "/api/v1/issues/" + issue.Key
-	made := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{"name": "Launch notes"}, "alice")
+	made := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{"name": "Launch notes"}, "alice")
 	document := apitest.DecodeBody[apitest.UploadedArtifact](t, made)
 	if made.Code != http.StatusCreated || document.Version.Number != 1 {
 		t.Fatalf("create Launch notes with no content: status=%d body=%s; want 201 version 1", made.Code, made.Body.String())
@@ -352,7 +352,7 @@ func TestRecordedEmptyMarkdownRemainsValid(t *testing.T) {
 	if second := apitest.UploadDocument(t, handler, owner, "Launch notes", written); second.Version.Number != 2 {
 		t.Fatalf("write Launch notes: version %d, want 2", second.Version.Number)
 	}
-	emptied := apitest.MultipartRequest(t, handler, owner+"/artifacts", map[string]string{
+	emptied := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "Launch notes", "precondition": apitest.UploadBaseField(t, handler, document.Artifact.ID),
 	}, "launch-notes.md", "text/markdown", nil, "alice")
 	if emptied.Code != http.StatusCreated || apitest.DecodeBody[apitest.UploadedArtifact](t, emptied).Version.Number != 3 {
