@@ -56,12 +56,14 @@ export interface NativeSession {
     readonly goesTo: (command: string) => Promise<{ readonly session: string; readonly source: string }>;
     /** As `goesTo`, where something else than the person's keys opens the conversation. */
     readonly goesBy: (what: string, by: () => Promise<void>) => Promise<{ readonly session: string; readonly source: string }>;
-    /** Whether the plugin's own note says which conversation this one came from. */
-    readonly isNoted: (session: string) => boolean;
+    /** Whether the plugin's own note says which conversation this one came from, on a host that keeps one in a file. */
+    readonly isNoted: (session: string) => boolean | undefined;
     /** The pod's watch registers the session at the broker. */
     readonly registers: (session: string) => Promise<number>;
     /** The plugin's server stands still until the answer is called, so what Envoy has for the session stays there. */
-    readonly silencesTheServer: () => () => boolean;
+    readonly silencesTheServer?: () => () => boolean;
+    /** Another program opens the conversation, once no program runs. */
+    readonly opensAnew?: (session: string) => Promise<void>;
   };
   /** Starts the program again in the conversation that the person left at the clear. */
   readonly resumeLeft?: () => Promise<void>;

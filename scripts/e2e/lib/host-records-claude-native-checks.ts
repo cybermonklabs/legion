@@ -207,6 +207,17 @@ function claudeNative(scenarios: Scenarios, dir: string, environment: Readonly<R
           return now.length === stopped.length && stopped.every((pid) => now.includes(pid));
         };
       },
+      opensAnew: async (session) => {
+        const open = of(session);
+        if (open.id !== session) throw new Refusal("No program ran in that conversation before");
+        now = open;
+        program = open;
+        if (open !== host) {
+          open.isInThePodOf(host);
+          open.environment = host.environment;
+        }
+        await open.start(true, undefined, false);
+      },
     },
     resumeLeft: async () => {
       now = host;
@@ -238,7 +249,8 @@ export const claudeLosesAProject = (scenarios: Scenarios, dir: string): Promise<
 export const claudeStopsOnNative = (movesBack: boolean, sendsAgain: boolean, isOnTheRelay = false, asideFirst = false) => (scenarios: Scenarios, dir: string): Promise<void> => stopsOnNative(claudeNative(scenarios, dir), { movesBack, sendsAgain, isOnTheRelay, asideFirst });
 export const claudeQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios: Scenarios, dir: string): Promise<void> => quietCardsOnNative(claudeNative(scenarios, dir), then);
 export const claudeDiesInTheClear = (how: "server" | "all") => (scenarios: Scenarios, dir: string): Promise<void> => diesInTheClear(claudeNative(scenarios, dir), how);
-export const claudeGoesBackToTheLeft = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir));
+export const claudeGoesBackToTheLeft = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in the same program");
+export const claudeGoesBackInNewPrograms = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in new programs");
 
 const SETTLES_MS = 10_000;
 

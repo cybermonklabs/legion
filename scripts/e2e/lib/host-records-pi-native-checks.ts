@@ -1,9 +1,10 @@
+import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
 import { quietCardsOnNative } from "./host-records-native-quiet";
-import { clearsTwice, deletesOnNative } from "./host-records-native-death";
+import { clearsTwice, deletesOnNative, goesBackToTheLeft } from "./host-records-native-death";
 import { losesMailboxes, neverSeesAProject } from "./host-records-native-loss";
 import { clearsInPlace, printsWithUnreadMail, wakesOnce } from "./host-records-native-wake";
 import { savedOnTheRelay } from "./host-records-native-saved";
@@ -49,6 +50,13 @@ function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Re
   const host = scenarios.pi(dir, environment === undefined ? undefined : { environment, ...(tools === undefined ? {} : { tools }) });
   let now = host.id;
   const earlier: string[] = [];
+  const paths = new Map<string, string>();
+  const conversation = async (): Promise<string> => {
+    const { session, transcript } = await host.state();
+    assert(typeof session === "string" && typeof transcript === "string", "The program does not name its conversation");
+    paths.set(session, transcript);
+    return session;
+  };
   const log = (): string => host.programLog().slice(-3_000);
   const journalOf = (session: string): Promise<string> => (session === host.id ? host.journal() : host.journal(session).catch(() => ""));
   const prompt = async (words: string): Promise<void> => {
@@ -120,6 +128,23 @@ function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Re
       const answeredAfterMs = await second.answered;
       return { between: first.session, secondAfterMs, registeredAt: await second.registered, answeredAfterMs, ofTheOneBetween: await Promise.race([between, Bun.sleep(30_000).then(() => "open")]) };
     },
+    terminal: {
+      goesBy: () => Promise.reject(new Refusal("Nothing but the person's own commands changes the conversation here")),
+      goesTo: async (command) => {
+        const left = await conversation();
+        const [word, id] = command.split(" ");
+        const sessionPath = id === undefined ? undefined : paths.get(id);
+        if (word === "/resume" && sessionPath === undefined) throw new Refusal(`The program was never in the conversation ${id}`);
+        assert.notEqual((await host.omp(word === "/clear" ? { type: "new_session" } : { type: "switch_session", sessionPath })).cancelled, true, `The program did not do ${command}`);
+        const session = await conversation();
+        if (session === left) throw new Refusal(`The program stayed in its conversation at ${command}`);
+        if (!earlier.includes(left)) earlier.push(left);
+        now = session;
+        return { session, source: word === "/clear" ? "clear" : "resume" };
+      },
+      isNoted: () => undefined,
+      registers: (session) => registersForThePodOf(rig.realServices!, host, session),
+    },
     resumeLeft: async () => {
       now = host.id;
       await host.start(true, undefined, false);
@@ -151,6 +176,7 @@ async function savesItsLog(session: NativeSession, run: (session: NativeSession)
   }
 }
 
+export const piGoesBackToTheLeft = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => goesBackToTheLeft(session, "in the same program"));
 export const piGapsOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => gapsOnNative(piNative(scenarios, dir), () => piNative(scenarios, join(dir, "another-new-session")));
 export const piEndsWithUnreadMail = (scenarios: PiScenarios, dir: string): Promise<void> => endsUnreadOnNative(piNative(scenarios, dir));
 export const piOriginOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => originOnNative(piNative(scenarios, dir));
