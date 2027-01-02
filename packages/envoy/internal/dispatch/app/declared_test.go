@@ -25,8 +25,8 @@ func TestEachListReadFromTheRoutesNamesThePriorities(t *testing.T) {
 	words, timed := background.DeclaredRoutes, app.DeclaredRoutes()
 	declarations, refusals := app.RouteDeclarations(), app.V2RowRefusals()
 	operations := priorities.Operations.Operations()
-	if len(operations) != 4 {
-		t.Fatalf("the priorities are %d operations, want 4", len(operations))
+	if len(operations) != 5 {
+		t.Fatalf("the priorities are %d operations, want 5", len(operations))
 	}
 	for _, operation := range operations {
 		route := api.MountedRoute{Method: operation.Ref.Method, Pattern: core.VersionPrefix(core.ApiV2) + operation.Ref.Path}
