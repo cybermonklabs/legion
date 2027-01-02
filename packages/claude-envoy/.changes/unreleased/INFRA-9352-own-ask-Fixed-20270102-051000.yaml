@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Where both processes of one Claude Code or Codex session are asked for the same topic, a message from between the two asks is now shown in the one that was asked first. Until now it could be answered and not shown.'
+time: 2027-01-02T05:10:00.000000000Z
+custom:
+    Issue: INFRA-9352

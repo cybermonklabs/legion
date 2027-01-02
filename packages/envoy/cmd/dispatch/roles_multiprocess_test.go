@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -36,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -164,6 +164,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "search-pages-warm", otherTest: "TestAPassOverTheSearchPagesCutShortIsLeftToTheNext"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
+	{name: "rewrite-links", otherTest: bootRepairTakeoverTest},
 }
 
 func (row workerTakeover) passRan() lineWant {
@@ -604,7 +605,6 @@ var workerAloneWork = []workerAloneRow{
 		"TestReconcileFindsALostEvent",
 	}},
 	{job: jobMergeBot, unitTests: []string{"TestMergeBotStagingRuntime"}},
-	{job: jobMergeGroupCancel, unitTests: []string{"TestMergeGroupCancelInTwoDispatchProcesses"}},
 	{job: jobPushSender, seed: (*workerAloneRig).seedPush, check: (*workerAloneRig).checkPush},
 	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
 	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},

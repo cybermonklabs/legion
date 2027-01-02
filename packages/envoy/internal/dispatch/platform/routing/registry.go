@@ -3,6 +3,7 @@ package routing
 import (
 	"cmp"
 	"encoding"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
@@ -144,6 +145,8 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //     server never leaves the field nil, and nullable:"true" that a field is null at times though it
 //     is left out when it is nil. Huma refuses that tag on a pointer to an object, which says the
 //     same by ornull:"true".
+//   - The members of a struct that is embedded by a pointer are not required, since encoding/json
+//     leaves them out where it is nil.
 //   - A pointer to a number has no format but the one that its format tag gives, since oasdiff
 //     counts a new format in a request as a break.
 //   - An enum that can be null lists null, since a value has to be one that its enum lists.
@@ -151,6 +154,9 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //     option v1, and takes no null where the field is required.
 //   - Bytes have the format base64, or the one of their format tag, where Huma states a
 //     contentEncoding.
+//   - A type that states its schema in place (JSONSchemaBytes and InlineJSONSchema, which the route
+//     table's emitter reads) has that schema as a field, and as what a field lists or maps to.
+//   - The tag description is a field's text where it has no doc, the one tag that Huma reads.
 func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 	requests := typeSet(sets.Requests)
 	components := r.Map()
@@ -238,9 +244,18 @@ func followFields(schema *huma.Schema, t reflect.Type, version int) {
 		if name == "" && !field.Anonymous {
 			name = field.Name
 		}
+		if embeddedByPointer(t, field) {
+			schema.Required = slices.DeleteFunc(schema.Required, func(required string) bool { return required == name })
+		}
 		member := schema.Properties[name]
 		if member == nil {
 			continue
+		}
+		member = statedInPlace(member, field.Type)
+		if text := cmp.Or(field.Tag.Get("doc"), field.Tag.Get("description")); text != "" {
+			described := *member
+			described.Description = text
+			member = &described
 		}
 		if _, given := field.Tag.Lookup("format"); !given && pointsToNumber(field.Type) {
 			plain := *member
@@ -262,11 +277,20 @@ func followFields(schema *huma.Schema, t reflect.Type, version int) {
 			written.Nullable = false
 			member = &written
 		case (kind == reflect.Pointer || kind == reflect.Map) && (!omitsNil(options) || orNil) && field.Tag.Get("nullable") != "false":
-			member = orNull(member)
+			member = orNull(member, inlineSchemaType(field.Type) && field.Tag.Get("doc") == "" && field.Tag.Get("description") == "")
 		}
 		listNull(member)
 		schema.Properties[name] = member
 	}
+}
+
+func embeddedByPointer(t reflect.Type, field reflect.StructField) bool {
+	for _, index := range field.Index[:len(field.Index)-1] {
+		if t = t.Field(index).Type; t.Kind() == reflect.Pointer {
+			return true
+		}
+	}
+	return false
 }
 
 // listClosedSets gives each member with a closedset tag of a component of r the values of its set, for
@@ -286,6 +310,43 @@ func listClosedSets(r huma.Registry) {
 		}
 		schema.PrecomputeMessages()
 	}
+}
+
+type inlineSchemaValue interface {
+	JSONSchemaBytes() ([]byte, error)
+	InlineJSONSchema()
+}
+
+func inlineSchemaType(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t.Implements(reflect.TypeFor[inlineSchemaValue]())
+}
+
+func statedInPlace(member *huma.Schema, t reflect.Type) *huma.Schema {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	stated, ok := reflect.Zero(t).Interface().(inlineSchemaValue)
+	if !ok {
+		switch values, mapped := member.AdditionalProperties.(*huma.Schema); {
+		case t.Kind() == reflect.Map && mapped:
+			member.AdditionalProperties = statedInPlace(values, t.Elem())
+		case (t.Kind() == reflect.Slice || t.Kind() == reflect.Array) && member.Items != nil:
+			member.Items = statedInPlace(member.Items, t.Elem())
+		}
+		return member
+	}
+	schema := &huma.Schema{}
+	encoded, err := stated.JSONSchemaBytes()
+	if err == nil {
+		err = json.Unmarshal(encoded, schema)
+	}
+	if err != nil {
+		panic(fmt.Sprintf("the schema that %s states: %v", GoTypeName(t), err))
+	}
+	return schema
 }
 
 func listedSet(field reflect.StructField, version int) (values []string, listed bool) {
@@ -334,7 +395,7 @@ func pointsToNumber(t reflect.Type) bool {
 	return false
 }
 
-func orNull(member *huma.Schema) *huma.Schema {
+func orNull(member *huma.Schema, typeDescription bool) *huma.Schema {
 	value := *member
 	if value.Type != "" {
 		value.Nullable = true
@@ -343,8 +404,13 @@ func orNull(member *huma.Schema) *huma.Schema {
 	if value.Ref == "" && len(value.AnyOf)+len(value.OneOf)+len(value.AllOf) == 0 {
 		return member
 	}
-	value.Description = ""
-	return &huma.Schema{Description: member.Description, AnyOf: []*huma.Schema{&value, {Type: huma.TypeNull}}}
+	description := member.Description
+	if typeDescription {
+		description = ""
+	} else {
+		value.Description = ""
+	}
+	return &huma.Schema{Description: description, AnyOf: []*huma.Schema{&value, {Type: huma.TypeNull}}}
 }
 
 func omitsNil(options string) bool {

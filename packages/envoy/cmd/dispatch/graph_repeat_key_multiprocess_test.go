@@ -93,10 +93,10 @@ func statedAt(event int64) (statedAtOnce, error) {
 		return statedAtOnce{file: file, sql: "with " + written + "\nselect 1", params: params, facts: facts}, err
 	}
 	link := func(kind graphstore.LinkKind) graphstore.Tuple {
-		return graphstore.Tuple{FromKind: "ab", FromID: id, Kind: kind, ToKind: "gh", ToID: "ij", At: at, Who: who, SourceEvent: event, Asserted: true}
+		return graphstore.Tuple{FromKind: "invented_ab", FromID: id, Kind: kind, ToKind: "invented_gh", ToID: "ij", At: at, Who: who, SourceEvent: event, Asserted: true}
 	}
 	value := func(attribute, stated string) graphstore.Tuple {
-		return graphstore.Tuple{FromKind: "ab", FromID: id, Attribute: attribute, ToKind: graphstore.KindValue, ToID: stated, At: at, Who: who, SourceEvent: event, Asserted: true}
+		return graphstore.Tuple{FromKind: "invented_ab", FromID: id, Attribute: attribute, ToKind: graphstore.KindValue, ToID: stated, At: at, Who: who, SourceEvent: event, Asserted: true}
 	}
 	switch event % 3 {
 	case 0:
@@ -274,7 +274,7 @@ func putTheOlderRepeatKeysBack(t *testing.T, database *store.Store) {
 		fmt.Sprintf(`delete from schema_migrations where version = %d`, smallRepeatKeyVersion),
 		`begin; set local session_replication_role = replica;
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select 'ab', 'planted-' || n, 'cd', case n % 2 when 0 then 'value' else 'gh' end, 'ij', now(), '{"kind": "user", "id": "planted"}', 1 + n % 1000, true
+		select 'invented_ab', 'planted-' || n, 'invented_cd', case n % 2 when 0 then 'value' else 'invented_gh' end, 'ij', now(), '{"kind": "user", "id": "planted"}', 1 + n % 1000, true
 		from generate_series(1, 100000) n;
 		commit`,
 	}

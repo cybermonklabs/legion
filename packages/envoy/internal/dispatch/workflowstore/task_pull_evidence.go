@@ -1,11 +1,13 @@
 package workflowstore
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -19,6 +21,13 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		return w.readLegacyTaskPulls(ctx, q)
 	}
 	if err := w.readTaskLaunchPulls(ctx, q); err != nil {
+		return err
+	}
+	attempts := make([]*TaskAttempt, len(w.Attempts))
+	for i := range w.Attempts {
+		attempts[i] = &w.Attempts[i]
+	}
+	if err := w.bindBranchPulls(ctx, q, attempts); err != nil {
 		return err
 	}
 	var repositories []string
@@ -139,6 +148,309 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	}
 	rows.Close()
 	return w.readOtherPullObservations(ctx, q)
+}
+
+// branchPullsQuery reads, for each place in $2 to $8 where a report's pull request can stand, the
+// pull requests of the issue $1 there: on the task branch $6, or the pull request $7 that an earlier
+// attempt of the task reported. The pull request is in the report's repository: GitHub's id $4 of it
+// where the launch recorded one and the observation has one, so a renamed repository still matches
+// and a reused name does not, else its name $3. Its head is the reported commit $5, or was it before
+// a later push, while it is open or merged (rank 0). Where none is, a pull request whose head is the
+// reported commit and that closed later than the report ($8) stands for it (rank 1), and else one of
+// the task branch that closed later than the report (rank 2), as closing a pull request drops what
+// its pushes replaced: a tester of the work then settles on the closure as it does for a named pull request.
+// Its head is not known to be in another repository, and its attribution to the issue is complete.
+// The newest observation comes first.
+var branchPullsQuery = `
+	select r.attempt, h.repo, h.number, coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
+		case when h.state <> 'closed' then 0 when h.head_sha = r.head then 1 else 2 end as tier
+	from unnest($2::text[], $3::text[], $4::bigint[], $5::text[], $6::text[], $7::int[], $8::timestamptz[])
+		r(attempt, repo, repository_id, head, branch, number, reported_at)
+	join pull_request_heads h on h.issue_key = $1
+		and case when r.repository_id > 0 and coalesce(h.pull_repository_id, 0) > 0 then h.pull_repository_id = r.repository_id
+			else lower(h.repo) = r.repo end
+		and (r.number = 0 and h.head_ref = r.branch or r.number > 0 and h.number = r.number)` +
+	store.PullRequestRepositoryProofJoins + `
+	where h.attribution_complete
+	  and (h.state in ('open', 'merged') and (h.head_sha = r.head or public.pull_request_left_commit(h.repo, h.number, r.head))
+	    or h.state = 'closed' and h.closed_at > r.reported_at and (h.head_sha = r.head or r.number = 0))
+	  and pull_request_head_in_repo(h.repo, h.number) and (` + store.PullRequestRepositoryProof + `) is not false
+	order by r.attempt, h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C", h.number`
+
+// bindBranchPulls gives each producing task's report among attempts that names no pull request,
+// from a launch that names none, the pull request of the issue that the task's branch holds at the
+// reported commit (BranchPull), where exactly one pull request does; where more than one does, none
+// binds, and BranchPullChoices names them. ResultPullRequest then answers it, so the tester that
+// attests the work and the work's merger read that pull request as they read a named one. Dispatch
+// binds it each time it reads the workflow, so a pull request that it records after the report
+// binds at the next read. The task's branch is the one the daemon gives the task (branchPullPlaces). A pull request of another task's branch at the same commit never binds: a
+// revision-only tester still takes pull authority only from the work it attests.
+func (w *TaskWorkflow) bindBranchPulls(ctx context.Context, q store.Queryer, attempts []*TaskAttempt) error {
+	subjects := slices.DeleteFunc(slices.Clone(attempts), func(a *TaskAttempt) bool { return !w.branchPullSubject(a) })
+	if len(subjects) == 0 {
+		return nil
+	}
+	generations, err := w.planGenerations(ctx, q)
+	if err != nil {
+		return err
+	}
+	var ids, repositories, heads, branches []string
+	var repositoryIDs []int64
+	var numbers []int
+	var reportedAt []*time.Time
+	for _, a := range subjects {
+		repository, repositoryID := w.branchPullRepository(a)
+		if repository == "" {
+			continue
+		}
+		taskBranches, taskPulls := w.branchPullPlaces(a, repository, generations)
+		add := func(branch string, number int) {
+			ids, repositories, repositoryIDs = append(ids, a.ID), append(repositories, strings.ToLower(repository)), append(repositoryIDs, repositoryID)
+			heads, branches, numbers = append(heads, a.Report.Commit), append(branches, branch), append(numbers, number)
+			reportedAt = append(reportedAt, a.Report.ReceivedAt)
+		}
+		for _, branch := range taskBranches {
+			add(branch, 0)
+		}
+		for _, number := range taskPulls {
+			add("", number)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, branchPullsQuery, w.Issue, ids, repositories, repositoryIDs, heads, branches, numbers, reportedAt)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	// One pull request can have several observations, as under a former name of its repository:
+	// the same GitHub ids, or the same name without other known ids, make them one. Only the pull
+	// requests of the best rank that an attempt has count.
+	found := make(map[string][]report.ResultPullRequest)
+	best := make(map[string]int)
+	for rows.Next() {
+		var id string
+		var pull report.ResultPullRequest
+		var rank int
+		if err := rows.Scan(&id, &pull.Repository, &pull.Number, &pull.RepositoryID, &pull.PullID, &rank); err != nil {
+			return err
+		}
+		if kept, seen := best[id]; seen && rank > kept {
+			continue
+		} else if !seen || rank < kept {
+			best[id], found[id] = rank, nil
+		}
+		if !slices.ContainsFunc(found[id], func(kept report.ResultPullRequest) bool {
+			if kept.RepositoryID > 0 && kept.PullID > 0 && pull.RepositoryID > 0 && pull.PullID > 0 {
+				return kept.RepositoryID == pull.RepositoryID && kept.PullID == pull.PullID
+			}
+			return kept.Number == pull.Number && strings.EqualFold(kept.Repository, pull.Repository)
+		}) {
+			found[id] = append(found[id], pull)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id, pulls := range found {
+		a := w.Attempt(id)
+		if a == nil {
+			continue
+		}
+		if len(pulls) > 1 {
+			slices.SortFunc(pulls, func(x, y report.ResultPullRequest) int {
+				return cmp.Or(cmp.Compare(strings.ToLower(x.Repository), strings.ToLower(y.Repository)), cmp.Compare(x.Number, y.Number))
+			})
+			if w.branchPullChoices == nil {
+				w.branchPullChoices = make(map[string][]report.ResultPullRequest)
+			}
+			w.branchPullChoices[id] = pulls
+			continue
+		}
+		pull := pulls[0]
+		a.BranchPull = &pull
+		if pull.RepositoryID > 0 && pull.PullID > 0 {
+			// GitHub's ids of the pull request stand for the ids that a named report records, so
+			// DeliveryPull finds its observations and a renamed repository keeps the binding. The
+			// report recorded no pull request to check, so DeliveryPull checks that the name of
+			// the pull request is not ambiguous (identityChecked).
+			state := w.byAttempt[id]
+			state.pullRepositoryID, state.pullRequestID, state.identityChecked = pull.RepositoryID, pull.PullID, false
+			w.byAttempt[id] = state
+		}
+	}
+	return nil
+}
+
+// rebindBranchPull binds a's pull request again after a's report changed in this read
+// (bindBranchPulls): RecordTaskDecision calls it, so the rest of the write reads the pull request
+// of the report it recorded.
+func (w *TaskWorkflow) rebindBranchPull(ctx context.Context, q store.Queryer, a *TaskAttempt) error {
+	delete(w.branchPullChoices, a.ID)
+	if a.BranchPull != nil {
+		a.BranchPull = nil
+		state := w.byAttempt[a.ID]
+		state.pullRepositoryID, state.pullRequestID, state.identityChecked = 0, 0, true
+		w.byAttempt[a.ID] = state
+	}
+	return w.bindBranchPulls(ctx, q, []*TaskAttempt{a})
+}
+
+// BranchPullChoices names the pull requests that the branch of a's task holds at a's reported commit
+// where more than one does, so none of them binds a's report (bindBranchPulls). The architect has to
+// choose one; the notice of a waiting tester names them.
+func (w *TaskWorkflow) BranchPullChoices(a *TaskAttempt) []report.ResultPullRequest {
+	return w.branchPullChoices[a.ID]
+}
+
+// resultFromBranch reports whether a's result pull request (ResultPullRequest) is the one that
+// Dispatch reads from a's task branch (bindBranchPulls): neither a's report nor the launch that
+// filed it names a pull request, and the branch holds one at the reported commit.
+func resultFromBranch(a *TaskAttempt) bool {
+	if a.BranchPull == nil || a.Report == nil || a.Report.PullRequest != nil {
+		return false
+	}
+	placement := reportPlacement(a)
+	return placement == nil || placement.PullRequest <= 0
+}
+
+// branchPullSubject reports whether a pull request can bind a's report (bindBranchPulls): a producing
+// task's report at an exact commit, where neither the report nor its launch names a pull request.
+func (w *TaskWorkflow) branchPullSubject(a *TaskAttempt) bool {
+	receipt := a.Report
+	if receipt == nil || receipt.PullRequest != nil || !PlanTask(a.Definition).ProducesWork() ||
+		!commitid.Valid(receipt.Commit) || commitid.Zero(receipt.Commit) {
+		return false
+	}
+	placement := reportPlacement(a)
+	return placement == nil || placement.PullRequest <= 0
+}
+
+// reportPlacement is the placement of the launch that filed a's report, as ResultPullRequest reads it.
+func reportPlacement(a *TaskAttempt) *report.Placement {
+	for _, launch := range slices.Backward(a.Launches) {
+		if uint64(launch.Number) == a.Report.Launch && launch.Placement != nil {
+			return launch.Placement
+		}
+	}
+	return nil
+}
+
+// branchPullRepository names the repository of a's report: its launch's, else its task's, else the
+// issue's, with GitHub's id of it where the launch recorded one.
+func (w *TaskWorkflow) branchPullRepository(a *TaskAttempt) (string, int64) {
+	var repository string
+	var repositoryID int64
+	if placement := reportPlacement(a); placement != nil {
+		repository, repositoryID = placement.Repository, placement.RepositoryID
+	}
+	repository = cmp.Or(repository, a.Definition.Repository)
+	if repository == "" && w.Repository != nil {
+		repository = *w.Repository
+	}
+	return repository, repositoryID
+}
+
+// branchPullPlaces names where the pull request of a's report can stand, as the daemon chooses a
+// task's branch (packages/daemon/internal/taskbranch.Choose) from what Dispatch holds. A branch of
+// the issue (report.IsIssueBranch) that the reporting launch was placed on is the task's branch
+// alone. Else it is the branch that the launches of the issue's tasks, in the order they started,
+// give a's task in its plan (report.TaskBranches): the one that the task's first launch got, which
+// a rename, a later launch and a task added later do not move. A launch started when Dispatch
+// confirmed it (ConfirmedAt), as an attempt can be taken long before its first launch; a launch
+// with no time, confirmed before Dispatch kept one or brought by an import, came before each launch
+// with one, in the order of the attempts. And a pull request that an earlier attempt of the task in
+// its plan reported can hold the work, as the daemon places a later attempt on the newest one still
+// open.
+func (w *TaskWorkflow) branchPullPlaces(a *TaskAttempt, repository string, generations map[string]int64) (branches []string, pulls []int) {
+	if placement := reportPlacement(a); placement != nil && report.IsIssueBranch(w.Issue, placement.PlaceKey) {
+		return []string{placement.PlaceKey}, nil
+	}
+	type timedStart struct {
+		start report.TaskBranchStart
+		at    *time.Time
+	}
+	var timed []timedStart
+	var earlier []*TaskAttempt
+	before := true
+	for i := range w.Attempts {
+		other := &w.Attempts[i]
+		if other.ID == a.ID {
+			before = false
+		} else if before && other.TaskKey == a.TaskKey && other.PlanID == a.PlanID {
+			earlier = append(earlier, other)
+		}
+		for _, launch := range other.Launches {
+			start := report.TaskBranchStart{TaskKey: other.TaskKey, Plan: other.PlanID, ID: cmp.Or(other.Definition.ID, other.Task),
+				Generation: generations[other.PlanID], Produces: PlanTask(other.Definition).ProducesWork()}
+			if placement := launch.Placement; placement != nil {
+				start.Place, start.PullRequest = placement.PlaceKey, placement.PullRequest > 0
+			}
+			timed = append(timed, timedStart{start, launch.ConfirmedAt})
+		}
+	}
+	slices.SortStableFunc(timed, func(x, y timedStart) int {
+		switch {
+		case x.at == nil || y.at == nil:
+			return cmp.Compare(timeKnown(x.at), timeKnown(y.at))
+		default:
+			return x.at.Compare(*y.at)
+		}
+	})
+	starts := make([]report.TaskBranchStart, len(timed))
+	for i, t := range timed {
+		starts[i] = t.start
+	}
+	for _, attempt := range slices.Backward(earlier) {
+		if r := attempt.Report; r != nil && r.PullRequest != nil && strings.EqualFold(r.PullRequest.Repository, repository) &&
+			!slices.Contains(pulls, r.PullRequest.Number) {
+			pulls = append(pulls, r.PullRequest.Number)
+		}
+	}
+	branch, named := report.TaskBranches(w.Issue, starts)[report.TaskBranchOwner{TaskKey: a.TaskKey, Plan: a.PlanID}]
+	if !named {
+		branch = report.TaskBranch(w.Issue, cmp.Or(a.Definition.ID, a.Task), generations[a.PlanID])
+	}
+	return []string{branch}, pulls
+}
+
+// timeKnown is 1 for a time and 0 for none, so a launch with no time sorts first (branchPullPlaces).
+func timeKnown(at *time.Time) int {
+	if at == nil {
+		return 0
+	}
+	return 1
+}
+
+// planGenerations reads the generation of each plan that an attempt of the issue belongs to.
+func (w *TaskWorkflow) planGenerations(ctx context.Context, q store.Queryer) (map[string]int64, error) {
+	var plans []string
+	for i := range w.Attempts {
+		if id := w.Attempts[i].PlanID; id != "" && !slices.Contains(plans, id) {
+			plans = append(plans, id)
+		}
+	}
+	generations := make(map[string]int64, len(plans))
+	if len(plans) == 0 {
+		return generations, nil
+	}
+	rows, err := q.Query(ctx, `
+		select id, (attributes->>'`+AttributeGeneration+`')::bigint from workflow_nodes
+		where kind = '`+KindPlan+`' and id = any($1) and attributes->>'`+AttributeGeneration+`' ~ '^[0-9]{1,18}$'`, plans)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var generation int64
+		if err := rows.Scan(&id, &generation); err != nil {
+			return nil, err
+		}
+		generations[id] = generation
+	}
+	return generations, rows.Err()
 }
 
 // readOtherPullObservations reads the issue's attributed occurrences of its pulls that

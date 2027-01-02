@@ -94,6 +94,13 @@ order by picked.n, picked.key collate "C"
 limit 1
 $$;
 
+create or replace function public.pull_request_item_named_keys(p_head_ref text, p_title text, out title_keys text[], out branch_keys text[])
+language sql immutable parallel safe set search_path = pg_catalog as $$
+-- The keys of issues that a pull request's title and the name of its branch write, each once and in their order.
+select ` + namedKeysSQL(`coalesce(p_title, '') collate "C"`) + `,
+    ` + namedKeysSQL(`translate(coalesce(p_head_ref, '') collate "C", 'abcdefghijklmnopqrstuvwxyzıſ', 'ABCDEFGHIJKLMNOPQRSTUVWXYZIS')`) + `
+$$;
+
 create or replace function public.pull_request_item_cited_keys(text, text[]) returns text[]
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 -- Every issue that links a cited GitHub issue counts: whatever repository its project uses, whether GitHub's id of that
@@ -180,7 +187,7 @@ begin
             union all
             select pulls.repo, pulls.number, key
             from pulls join public.delivery_pull_requests d on regexp_replace(lower(d.repo), '\.git$', '') = pulls.repo and d.number = pulls.number
-            cross join lateral public.attribution_keys(d.repo, '', d.title, '', array[]::text[]) ak
+            cross join lateral public.pull_request_item_named_keys('', d.title) ak
             cross join lateral unnest(coalesce(ak.title_keys, '{}'::text[])
                     || ` + itemClaimDeliveryKeys + `) key
         ) stored
@@ -267,6 +274,7 @@ $$;
 revoke all on function
     public.pull_request_item_pick(text, text[], text[], text[], text[], text, text[], text[], text[]),
     public.pull_request_item_cited_keys(text, text[]),
+    public.pull_request_item_named_keys(text, text),
     public.pull_request_item_claims(text, integer),
     public.settled_pull_request_item_claims(text, integer),
     public.lock_unfound_item_sources(text[], bigint[], text[], text[]),
@@ -285,6 +293,15 @@ from public, dispatch_app, dispatch_row_limited;
 `)
 	b.WriteString(pullRequestItemAdmissionSQL())
 	return b.String()
+}
+
+// namedKeysSQL renders the keys of issues that words write, each once and in their order.
+func namedKeysSQL(words string) string {
+	return `(select coalesce(array_agg(t.key order by t.n), '{}'::text[])
+        from (select r.m[1] as key, min(r.n) as n
+            from regexp_matches(` + words + `,
+                '(?<![A-Za-z0-9_])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?![A-Za-z0-9_])', 'g') with ordinality r(m, n)
+            where octet_length(r.m[1]) <= 1024 group by r.m[1]) t)`
 }
 
 func itemClaimPickColumns() attributionColumns {

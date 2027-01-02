@@ -47,16 +47,16 @@ func (r *ownerStepsRig) wantOneNextChangeOnItsKeptGate(issue string, generation 
 func (r *ownerStepsRig) childInBacklog() string {
 	r.t.Helper()
 	var created createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": "A child released after its root runs again",
+	r.person(http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": r.cfg.Project, "title": "A child released after its root runs again",
 		"parent": r.key}, http.StatusCreated, &created)
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "backlog"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"status": "backlog"}, http.StatusOK, nil)
 	return created.Key
 }
 
 func (r *ownerStepsRig) moveChildToTodo(child string) {
 	r.t.Helper()
 	var moved createdIssue
-	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"}, http.StatusOK, &moved)
+	r.person(http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "todo"}, http.StatusOK, &moved)
 	r.relayIssueEvent(child, "todo", "issue.updated", moved)
 }
 

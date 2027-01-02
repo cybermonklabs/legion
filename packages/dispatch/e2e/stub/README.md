@@ -24,10 +24,10 @@ a clock. A stubbed row skips only inside its own body: a `describe`-level skip w
 reads a worker fixture is seen by neither the row map nor the replay (`e2e/tools/row-map.ts`).
 
 The replay answers a bounded set of URLs, `REPLAYED_ROUTES` (`e2e/stub/recording.ts`): every
-`/api/v1`, `/api/v2`, `/api/github` and `/auth/whoami` request. Within that set `capturable()`
-keeps every request but the writes that carry a secret, in the body or in the answer, because a
-recording is committed to a public repository. A row that sends such a write stays on the real
-stack. A request the replay takes and the recording does not answer is aborted, and the row fails
+`/api/v1`, `/api/v2`, `/api/internal`, `/api/github` and `/auth/whoami` request. Within that set
+`capturable()` keeps every request but the writes that carry a secret, in the body or in the
+answer, because a recording is committed to a public repository. A row that sends such a write
+stays on the real stack. A request the replay takes and the recording does not answer is aborted, and the row fails
 at teardown in every stub project, naming each such request in `requestKey`'s form
 (`e2e/stub/known-misses.ts`): the method, the path, the query with
 its names sorted and each repeated name in the order the page sent it, and, for a write, `body:`
@@ -50,7 +50,7 @@ write that adds an event: the server then holds the mark already, and the page s
 about unread state, or about a page marking an issue as read, seeds no such mark.
 A recording answers only what one run sent, so a request the page sends only at
 some speeds has no recorded answer. The replay answers two kinds of such reads from the
-`/api/v1/reference-reads` answers the recording holds. When the page asks for reads in batches other
+`/api/v2/reference-reads` answers the recording holds. When the page asks for reads in batches other
 than the recorded ones, it builds the batch from the recorded members, if they hold one answer for
 each read. When the page sends alone a read that the recording holds only in batches, it answers
 with the member's body, if every batch that names the read answers it with status 200 and the same

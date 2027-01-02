@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The auth service takes over revoked tokens, credentials and sign-ins whose connections it has to cut at
+  the NATS hub in portions, the newest first, and one copy of the broker alone takes each of them.
+  A pod whose end is stored while its lease runs out hands none of its grants on, also where another request
+  holds a grant of it that was revoked before.
+time: 2027-01-02T08:00:00Z
+custom:
+  Issue: INFRA-9351

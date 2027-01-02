@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -124,15 +125,17 @@ func (p *Pool) TakeGraphQLSlot(ctx context.Context, installation int64, bulk boo
 		return nil, err
 	}
 	index := p.trackGraphQLConnection(lane, installation)
-	if err := ExecSessionLockWait(ctx, conn.Conn(), `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
+	slot := advisorystore.LockGitHubGraphQLSlot(installation, bulk)
+	if _, err := slot.Exec(ctx, conn); err != nil {
 		p.forgetGraphQLConnection(lane, index)
+		err = duty.CloseSession(conn.Conn(), err)
 		conn.Release()
 		return nil, err
 	}
 	return func() {
 		defer func() { <-local }()
 		p.forgetGraphQLConnection(lane, index)
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+		if err := duty.FreeSessionUnlock(conn, slot.Unlock()); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 			slog.Warn("dispatch: release the GitHub GraphQL slot", "installation", installation, "bulk", bulk, "error", err)
 		}
 	}, nil
