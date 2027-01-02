@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  A second ready fact of the same child architect launch no longer queues a catch-up that the
+  architect was told already. The outbox records the generation, launch, tree and text of the last
+  catch-up it published for each issue, and a ready without a notice key whose catch-up tells the
+  same writes none. A changed
+  tree, a new launch, a new generation and a catch-up that names kept decisions are still told. A
+  catch-up whose publish sent an earlier attempt's text, or that Envoy reports unread, leaves no
+  record, so the next ready tells it again.
+time: 2027-01-02T07:16:03Z
+custom:
+    Issue: catch-up-told-once

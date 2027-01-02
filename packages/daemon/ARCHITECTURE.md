@@ -1190,6 +1190,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that the daemon forgot for it when it recorded them as told.
   A decision stays away while the approval that replaced it stands in its gate.
 
+- A ready that carries no notice key queues no catch-up that tells the architect what it was told already.
+  Such readies are a child architect's, and a root architect's start row that holds a wait but no entry.
+  The outbox records what the last catch-up that it published for an issue told: its generation, its launch, its tree and its text (`record.KeepPublishedCatchUp`).
+  A ready fact without a notice key whose catch-up would tell the same queues none (`claimReady` in `internal/workflow/catch_up.go`), so the ready that a child architect's launch reports and the ready that a start row finds do not both tell one launch the same tree.
+  A catch-up that names kept decisions is always queued.
+  A publish that sent the text of an earlier attempt, and a stored notice that says nobody read a catch-up, forget the record, so the next ready tells the tree again.
+
 - One side serves the roles of a stack for the daemon: the Envoy role service where `role_service` is set, else the Envoy listener.
   Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes to that side through `notify.Roles`.
   One place chooses the side, for the outbox and for the clear of a session alike (`roles` in `internal/daemon/daemon_credentials.go`).

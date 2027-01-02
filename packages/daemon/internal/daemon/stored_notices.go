@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func (r *outbox) settleStoredNotice(ctx context.Context, stored intake.KeptNotice) error {
@@ -37,6 +38,13 @@ func (r *outbox) settleStoredNotice(ctx context.Context, stored intake.KeptNotic
 		r.log.Warn("outbox notice ended undelivered: Envoy reported it "+exception.Reason, "issue", reported.issue, "kind", reported.notice.Kind,
 			"topic", exception.OriginalTopic, "key", exception.DedupeKey, "reason", exception.Reason, "resends", reported.notice.Resends, "notice", stored.ID)
 	})
+	if reported.notice.CatchUp != nil {
+		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.ForgetPublishedCatchUp(ctx, tx, reported.issue)
+		}); err != nil {
+			return fmt.Errorf("forget the catch-up of %s that Envoy reported %s: %w", reported.issue, exception.Reason, err)
+		}
+	}
 	if reported.notice.NamesKept() {
 		return r.unreadKept(ctx, reported, exception.Reason)
 	}

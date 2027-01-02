@@ -67,46 +67,61 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		if fact.Paced {
 			hold = e.cfg.HoldCatchUp
 		}
-		if err := queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold); err != nil {
+		queued, err := queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold, input == "")
+		if err != nil {
 			return intake.Result{}, err
+		}
+		if !queued {
+			e.logOnCommit(ctx, CatchUpToldLine, "issue", issue.Key, "generation", issue.Generation, "launch", fact.Launch)
 		}
 	}
 	return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, fact.Launch, toldByCatchUp)
 }
 
+// CatchUpToldLine is logged when a ready architect whose ready carries no notice key is queued no catch-up:
+// the last catch-up published for its issue told the same generation, launch, tree and text.
+const CatchUpToldLine = "workflow: the architect was told this catch-up of its launch already; none is queued again"
+
 func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, launch uint64, relaunch string, now time.Time) error {
-	return queueCatchUp(ctx, tx, store, steps, issue, launch, relaunch, now, nil)
+	_, err := queueCatchUp(ctx, tx, store, steps, issue, launch, relaunch, now, nil, false)
+	return err
 }
 
 func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, issue record.Issue, launch uint64,
-	relaunch string, now time.Time, hold func(id int64, issue string)) error {
+	relaunch string, now time.Time, hold func(id int64, issue string), once bool) (bool, error) {
 	tree, reason, err := TreeCatchUp(ctx, tx, records, steps, issue)
 	if err != nil {
-		return err
+		return false, err
 	}
 	catchUp := record.CatchUp{Generation: issue.Generation, Launch: launch, Relaunch: relaunch, CatchUpTree: tree}
 	if _, err := records.DropCatchUps(ctx, tx, issue.Key); err != nil {
-		return err
+		return false, err
 	}
 	var kept *record.KeptDecisions
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		var decided string
 		if decided, kept, err = ParkedDecisionTask(ctx, tx, records, steps, issue); err != nil {
-			return err
+			return false, err
 		}
 		catchUp.Decided, catchUp.Kept = decided, kept
 	}
 	notice := record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: CatchUpReason(relaunch, reason), CatchUp: &catchUp}
+	if once && kept == nil && catchUp.Decided == "" {
+		told, err := record.CatchUpPublished(ctx, tx, issue.Key, notice)
+		if err != nil || told {
+			return false, err
+		}
+	}
 	if hold == nil {
-		return EnqueueNaming(ctx, tx, records, issue.Key, issue.Tree, notice, kept, now)
+		return true, EnqueueNaming(ctx, tx, records, issue.Key, issue.Tree, notice, kept, now)
 	}
 	notice.PacedAt, notice.PacedFrom = record.CatchUpHeldAt, now
 	id, err := enqueueNamingID(ctx, tx, records, issue.Key, issue.Tree, notice, kept, record.CatchUpHeldAt)
 	if err != nil {
-		return err
+		return false, err
 	}
 	pg.OnCommit(ctx, func() { hold(id, issue.Key) })
-	return nil
+	return true, nil
 }
 
 func CatchUpReason(relaunch, tree string) string {
