@@ -526,7 +526,8 @@ function claimDue(lease: Lease, now: number): Due | undefined {
   if (!mayClaim(lease) || (word.isAnswered && claim === undefined)) return undefined;
   const last = previous === undefined || wasHeld ? {} : { previous };
   const at = claim?.at ?? now;
-  if (word.isAnswered || word.kind === "want") {
+  const isOwn = word.seen !== undefined && word.seen === epochOf(lease);
+  if (word.isAnswered || word.kind === "want" || isOwn) {
     return { call: { verb: "claim", mode: "soft", ...last }, at };
   }
   if (word.seen !== undefined) {
@@ -708,9 +709,10 @@ export function putOff(
   const isReplied = question !== undefined && call > question;
   const lease = isReplied ? { ...next, looks: { ...next.looks, question: undefined } } : next;
   const { word } = lease;
-  const isOfWish = !word.isAnswered && !word.isLeftToKnown && call > word.after;
+  const isOfWish = !word.isAnswered && call > word.after;
   if (!isOfWish || epoch < lease.newest) return lease;
   const wish = { ...lease, word: { ...word, isByForce: false } };
+  if (word.isLeftToKnown) return { ...wish, word: { ...wish.word, isForced: false } };
   if (word.kind === "want" && word.isForced) return softly(wish);
   if (!isBlind(lease)) return wish;
   const hasClaimed = lease.claims.some((claim) => claim.call > word.after);

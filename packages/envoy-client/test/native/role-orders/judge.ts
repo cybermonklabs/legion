@@ -529,13 +529,13 @@ export class RoleJudge {
   putOffWith(flight: Flight, epoch: bigint, now: number): () => void {
     const { word, words, newest } = this;
     const isOpen = word?.isEnded === false && flight.word === words;
-    if (!isOpen || word.isLeftToKnown || word.isHeldOpen || epoch < newest.epoch) return () => {};
+    if (!isOpen || epoch < newest.epoch) return () => {};
     word.isForced = false;
     const isOut = (claim: Flight) => claim.word === words && (claim.isPutOff || !claim.isSettled);
     const isOwn = newest.who === OURS && newest.epoch === epoch;
     const { claims } = word;
     word.isByForce = false;
-    if (!this.isBlind) return () => {};
+    if (!this.isBlind || word.isLeftToKnown || word.isHeldOpen) return () => {};
     word.mustLook = false;
     if (isOwn || this.#calls.of("claim").some(isOut)) word.kind = "want";
     else word.seen = epoch;
@@ -564,7 +564,7 @@ export class RoleJudge {
     const isForced = request.verb === "claim" && request.request.mode === "hard";
     if (isForced && isOwnName && !isEarlierTry && isOfWord && word !== undefined) {
       word.mustWin &&= this.#isFree(now);
-      if (request.request.if_epoch === undefined) this.#goesSoftly(word);
+      if (request.request.if_epoch === undefined && word.isByForce) this.#goesSoftly(word);
     }
     const isOfHolder = (verb === "claim" || verb === "read") && !isRefusal;
     const own = ownEpochIn(answer);

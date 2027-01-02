@@ -1335,6 +1335,57 @@
       "events": ["take blind", "read served", "claim served", "other takes", "other releases"]
     },
     {
+      "name": "K25: the look comes while an older claim keeps a claim by force without an epoch open, and a session that the caller may not see takes the role",
+      "events": [
+        "other takes",
+        "other releases",
+        "take blind",
+        "read served",
+        "claim lost",
+        "time",
+        "read served",
+        "claim lost",
+        "connection",
+        "hidden session holds",
+        "claim served",
+        "time",
+        "other takes",
+        "read told to wait for a holder in doubt",
+        "hidden session holds",
+        "time",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25: the look names the session's own hold, which a late answer gives it, and the connection comes back",
+      "events": [
+        "want",
+        "claim arrives",
+        "take blind",
+        "time",
+        "read told to wait for a holder in doubt",
+        "claim served",
+        "connection"
+      ]
+    },
+    {
+      "name": "K25: a claim by force without an epoch is refused in the session's own name after the look",
+      "events": [
+        "hidden session holds",
+        "take blind",
+        "read served",
+        "time",
+        "claim newest served",
+        "time",
+        "claim told to wait",
+        "read told to wait for a holder in doubt",
+        "claim refused in its own name",
+        "time",
+        "claim served"
+      ]
+    },
+    {
       "name": "K13, eleventh run: a claim is refused in a third name after a look, and before its answer",
       "events": [
         "want",
