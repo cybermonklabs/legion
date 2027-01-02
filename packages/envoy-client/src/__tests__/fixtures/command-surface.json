@@ -4323,12 +4323,13 @@
       "call": "valid",
       "args": {
         "pr": 12,
-        "repo": "acme/widgets"
+        "repo": "acme/widgets",
+        "revision": 7
       },
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/verification?number=12&repo=acme/widgets",
+          "path": "/api/v2/verification?number=12&repo=acme/widgets&revision=7",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

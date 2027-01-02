@@ -16,7 +16,6 @@ const (
 	textOrigin = "https://dispatch.example.test"
 )
 
-// textRecords is n counted records of kind.
 func textRecords(kind string, n int) []Record {
 	records := make([]Record, n)
 	for i := range records {
@@ -25,8 +24,6 @@ func textRecords(kind string, n int) []Record {
 	return records
 }
 
-// textCounted is a decision's counted records: checks check results, attestations attestations and
-// acceptances acceptance records.
 func textCounted(checks, attestations, acceptances int) []Record {
 	return slices.Concat(textRecords(KindCheck, checks), textRecords(KindAttestation, attestations), textRecords(KindAcceptance, acceptances))
 }
@@ -43,13 +40,11 @@ func textFail(legion bool, counted []Record, missing ...Missing) Decision {
 	return Decision{LegionPR: legion, Counted: counted, Missing: missing}
 }
 
-// textRead is the line that reads number's stored decision of revision, on textOrigin.
 func textRead(number int, revision int64) string {
 	return fmt.Sprintf("Read the decision: [%[1]s#%[2]d at revision %[3]d](%[4]s/api/v2/verification?repo=acme%%2Fapp&number=%[2]d&revision=%[3]d), "+
 		"or dispatch verification --repo %[1]s --pr %[2]d --revision %[3]d", textRepo, number, revision, textOrigin)
 }
 
-// textLines is the summary's lines, blank lines left out.
 func textLines(summary string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(summary, "\n") {
@@ -236,8 +231,6 @@ func TestTheCheckRunClipsAFailureTitleTo255Bytes(t *testing.T) {
 
 func TestTheCheckRunOfAPullRequestWithNoIssueIsNeverASuccess(t *testing.T) {
 	t.Parallel()
-	// No issue owns #12, so no decision of it is stored; its Decision says it passes, and the run
-	// still gets no success.
 	orphan := DecidedPR{Repo: textRepo, Number: 12, Decision: Decision{Pass: true, Counted: []Record{}, Missing: []Missing{}}}
 	passing := textPR(13, "ACME-1", 42, textPass(false, textCounted(1, 0, 1)))
 	for _, row := range []struct {
@@ -303,8 +296,6 @@ func TestTheCheckRunOfTwoPullRequestsAtOneHeadPassesOnlyWhenBothPass(t *testing.
 
 func TestTheCheckRunSummaryStaysWithinItsBoundAndKeepsItsReadLines(t *testing.T) {
 	t.Parallel()
-	// #1 misses one item longer than the whole bound, and each of the 99 others misses 1,000 bytes,
-	// so no summary holds every line.
 	var prs []DecidedPR
 	var reads []string
 	whole := map[string]bool{}
