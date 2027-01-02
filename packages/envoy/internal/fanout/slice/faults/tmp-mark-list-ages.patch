@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/oldlog/history.go
++++ b/packages/envoy/internal/fanout/oldlog/history.go
+@@ -123,7 +123,7 @@
+ 			if err != nil {
+ 				return nil, err
+ 			}
+-			if entry.Kind != route.EntryList {
++			if entry.Kind != "" {
+ 				if err := v.readKnown(ctx); err != nil && !errors.Is(err, ErrListUnreadable) {
+ 					return nil, err
+ 				}

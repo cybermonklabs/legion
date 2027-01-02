@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -89,6 +90,41 @@ func TestASearchFindsTheMailThatTheCountsCover(t *testing.T) {
 		if err != nil || !slices.Equal(found[0], c.want[0]) || !slices.Equal(found[1], c.want[1]) {
 			t.Errorf("%s: the search found %v, %v, want %v", c.name, found, err, c.want)
 		}
+	}
+}
+
+func TestACountCoversNoMailAboveItsNumber(t *testing.T) {
+	rig := newRig(t)
+	session := rig.name(0)
+	list := rig.mail(rig.foreign(), "stands where the list does")
+	var mail atomic.Uint64
+	js := rig.intercepted("counting", func(target string, req *nats.Msg) bool {
+		if target != "$JS.API.STREAM.INFO."+bus.Stream || !bytes.Contains(req.Data, []byte(contracts.LegacyAgentSubject(session))) || mail.Load() != 0 {
+			return false
+		}
+		before, err := rig.js.Stream(rig.ctx, bus.Stream)
+		if err != nil {
+			t.Error(err)
+			return false
+		}
+		mail.Store(rig.mail(session, "while the log's leader counts"))
+		answer, err := rig.conn.RequestWithContext(rig.ctx, target, req.Data)
+		if err != nil {
+			t.Error(err)
+			return false
+		}
+		last := before.CachedInfo().State.LastSeq
+		_ = req.Respond(bytes.Replace(answer.Data, []byte(`"last_seq":`+jsonNumber(last+1)+`,`), []byte(`"last_seq":`+jsonNumber(last)+`,`), 1))
+		return true
+	})
+	search := newOwnSearch(js, session)
+	counts, err := search.count(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := search.run(rig.ctx, counts, list)
+	if err != nil || mail.Load() == 0 || fewerThan(counts, found) || !slices.Equal(found[0], []uint64{mail.Load()}) {
+		t.Errorf("mail %d came between the log's last number and the count: the counts are %+v, and the search found %v, %v", mail.Load(), counts, found, err)
 	}
 }
 

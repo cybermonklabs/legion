@@ -121,6 +121,7 @@ If the log does not know the identity in `from`, the start is the log's first me
 
 A session has a first list also when it comes back after its last one has ended by age, whether or not it ever moved.
 For a first list the slice counts the direct mail on the session's five names, and keeps the counts in the mark.
+The log's leader reads its last number before it counts, so the slice asks until two answers in a row count the same, and the number of the second is the last one that the counts cover.
 They never change, and while a mark holds them the session is owed only its own direct mail from before the list.
 What waits lies above the last message that the session's row names, and behind the end of the list entry that the row named before, 72 hours after the log stored that one.
 The first list counts from there, but only for the mail on those names.
@@ -128,7 +129,7 @@ Its topics count from its own number.
 A session for which nothing waits gets no mark.
 
 The mark is stored before the slice searches for these messages, so the place goes on meanwhile.
-The row names the list only after that: the next owner reads a start without a mark again, and from a row that names the new list it could not tell where the last one had ended.
+Until then the row names no later list: the next owner reads a start without a mark again, and the row has to tell it where the session's last list before this one had ended.
 Until the search has its answer, the age of what the slice owes counts from the list. The number in the mark is only the lowest one that can be owed, so it is as old as the log.
 A mark that stands already spares the count only where it owes the same stay's mail from below the list.
 Each owner that holds such a mark searches once, and compares what it finds with the counts before the pass hears of the mark.
@@ -149,8 +150,9 @@ A name's newest message comes from an index, and up to 100 messages from the lis
 Those need no search.
 
 A return can find older mail still in line, because the mailboxes refused it from before the end of the list.
-Then its mark stays as it is, and the session gets what was in line.
-The direct mail from between the end of the list and the return is not copied, and the gap `list_chain_broken` tells of it.
+Then its mark stays as it is, and the list in it does not end by its age while that mail is owed.
+So the session gets what was in line, then all that came by that list until it returned, also on its topics, and after the gap `list_chain_broken` what comes by the new one.
+Once a pass has caught up, the list ends by its age as any other, so a session that stays away gets nothing more on its topics.
 Where such copies wait without a mark, the start waits until they are stored, and then finds that mail too.
 
 A subagent's message that is read before its parent's first list is only noted in the row, with its number and time.
