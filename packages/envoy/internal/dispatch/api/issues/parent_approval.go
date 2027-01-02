@@ -147,8 +147,11 @@ func (s *Server) judgeParentApproval(ctx context.Context, tx pgx.Tx, key, parent
 			return nil, err
 		}
 		documents = append(documents, document)
-		reasons = append(reasons, fmt.Sprintf("Dispatch found nothing against %s (document %s) version %d.",
-			document.artifact.Name, document.artifact.ID, document.version))
+		sound := "%s (document %s) is at version %d, and Dispatch can read that version."
+		if document.existing != nil {
+			sound = "%s (document %s) is at version %d, which is approved already."
+		}
+		reasons = append(reasons, fmt.Sprintf(sound, document.artifact.Name, document.artifact.ID, document.version))
 	}
 	if blocked.reason != "" {
 		return nil, core.Errorf(blocked.code, "No approval recorded. %s", strings.Join(reasons, " "))

@@ -302,13 +302,16 @@ func TestParentApprovalReportsAnOldVersionAndTakesTheCurrentOne(t *testing.T) {
 	requireUnrecordedParentApproval(t, old, apicode.ReviewVersionMoved, first.Artifact.ID, "version 2", "Review that version first.")
 	both := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"spec_version": 9, "verification_version": 2})
 	requireUnrecordedParentApproval(t, both, apicode.ReviewVersionMoved, "spec.md (document "+child.PrimaryArtifactID+") is at version 1.",
-		"Dispatch found nothing against verification.md (document "+first.Artifact.ID+") version 2.")
+		"verification.md (document "+first.Artifact.ID+") is at version 2, and Dispatch can read that version.")
 	if reviews := apitest.ListReviews(t, f.Rig.Handler, first.Artifact.ID); len(reviews) != 0 {
 		t.Fatalf("the old version received a review: %+v", reviews)
 	}
 	apitest.RequireTaken(t, "approve the current version", f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken,
 		map[string]any{"verification_version": 2}), http.StatusCreated)
 	f.RequireReview(t, first.Artifact.ID, 2)
+	again := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"spec_version": 9, "verification_version": 2})
+	requireUnrecordedParentApproval(t, again, apicode.ReviewVersionMoved, "spec.md (document "+child.PrimaryArtifactID+") is at version 1.",
+		"verification.md (document "+first.Artifact.ID+") is at version 2, which is approved already.")
 }
 
 func TestParentApprovalReportsAMissingDocumentAndTakesItWhenPublished(t *testing.T) {
@@ -321,7 +324,7 @@ func TestParentApprovalReportsAMissingDocumentAndTakesItWhenPublished(t *testing
 	}
 	requireUnrecordedParentApproval(t, f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input), apicode.NoVerificationDocument,
 		child.Key, "Write verification.md and review it first, or leave out verification_version.",
-		"Dispatch found nothing against spec.md (document "+child.PrimaryArtifactID+") version 1.")
+		"spec.md (document "+child.PrimaryArtifactID+") is at version 1, and Dispatch can read that version.")
 	moved := maps.Clone(input)
 	moved["spec_version"] = 9
 	requireUnrecordedParentApproval(t, f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, moved), apicode.ReviewVersionMoved,

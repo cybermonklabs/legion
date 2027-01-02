@@ -21,6 +21,7 @@ import (
 func TestTheApprovalWritesOfADocumentAreCalledWithTheirOwnTypes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	apitest.SeedPeople(t, database, "bob")
 	served := apptest.New(t, apptest.WithDatabase(database)).Mux
 	client, address := calledAs(t, "alice", served)
 	apitest.CreateTestProject(t, served, "ACME")

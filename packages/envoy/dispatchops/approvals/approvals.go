@@ -108,7 +108,8 @@ var ApproveChild = routing.Declare(Operations, routing.Operation[ApproveChildInp
 			"When Dispatch accepts your approval, it answers 201 with the approved versions, or 200 if each one stood approved already. " +
 			"If a requested document is missing, unreadable, or at a different version, Dispatch approves neither document. " +
 			"It refuses the request, unless the other document needs a person's approval. " +
-			"The refusal says for each document you named what stands in the way and your next step, or that Dispatch found nothing against it. " +
+			"The refusal says for each document you named what stands in the way and your next step. " +
+			"Of a document that could be approved, it says that Dispatch can read the version you gave, or that this version is approved already. " +
 			"If Dispatch can approve neither document, the code is the spec's: " +
 			"409 REVIEW_VERSION_MOVED for a different version, 409 NO_VERSION for a document with no stored version, " +
 			"404 ARTIFACT_NOT_FOUND for a missing spec and 409 NO_VERIFICATION_DOCUMENT for a missing test plan. " +
