@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The table `route_roster_session_projects` is gone, and with it the trigger `projects_made_private_reached` on `projects` and its function `record_project_made_private`. Nothing has read or written them since `legion-envoy-v98.1.0`. Dispatch's rollback floor rises to that release (`b9da5401e838`), because an earlier one reads the table when it lists agents: deploy it or a later release to every serving Dispatch process before you deploy this version, and do not roll back past it.
+time: 2027-01-02T03:30:00Z
+custom:
+  Issue: INFRA-10022

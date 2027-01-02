@@ -177,7 +177,7 @@ if [[ -n "$readers_case$upgrade_case" && -n "${LEGION_E2E_COVERED_MIGRATIONS_DIS
 elif [[ -n "$readers_case$upgrade_case" ]]; then
   # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
   . "$root/scripts/e2e/lib/merge-base.sh"
-  covered_commit=9e0815693078eba7e6fe1b0866ff832db26866f0
+  covered_commit=b9da5401e8382ad02b64c423ffa7b825fe1b7d23
   fetch_base_commit "$root" "$covered_commit"
   mkdir "$scratch/covered"
   git -C "$root" archive "$covered_commit" | tar -xf - -C "$scratch/covered"

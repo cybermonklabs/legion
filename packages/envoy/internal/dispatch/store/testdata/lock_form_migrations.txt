@@ -82,4 +82,4 @@
 20270102030003_drop_merge_bot_copies.up.sql
 20270102030004_drop_merge_bot_staging_prefixes.up.sql
 20270102030005_drop_pull_request_texts.up.sql
-20270101195000_drop_projects_made_private_trigger.up.sql
+20270102033000_drop_projects_made_private_trigger.up.sql

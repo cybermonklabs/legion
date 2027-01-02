@@ -211,6 +211,7 @@ No test looks for a constraint that has no such rows.
 
 **To go back to an earlier release that the [rollback floor](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#running-more-than-one-process) allows, run no down file, unless an index of the newer release refuses writes ([Migration guardrails](#migration-guardrails)).**
 No rollback goes below that floor, so none needs the down file of a migration that the release at the floor holds.
+The down file of `20270101080200_listed_projects_unused` fails and changes nothing once `20270102033001_drop_route_roster_session_projects` has run, which drops the table that it fills.
 
 **A rollback run by hand is one transaction.**
 Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, and again where it ends because it did not get a lock.
