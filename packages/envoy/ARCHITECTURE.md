@@ -853,7 +853,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Asks know no document: `docs` calls them for the asks a document holds, and what touches an ask and a document at once is a use case.
   `docs` decides what a new version leaves of an ask's anchor; `asks` writes the row and hands out the event.
 
-- Others read an ask through `internal/dispatch/asks`, and no other subject names its tables but the graph's census and references, the store and the reads at a past time, which copy none of its rules.
+- Others read an ask through `internal/dispatch/asks`, and no other subject names its tables but the graph, the store and the reads at a past time, which copy none of its rules.
   A read that names no issue, document or ask leaves out what its reader may not see, by one rule (`access.OwnedRowClause`); the caller of one that names them has judged them before.
   The list of what a person said to asks (`asks.Reads.SaidBy`) uses the narrower `access.ProjectClause`: a row of no project is of an ask on a file of an agent's conversation, which has no address that the list could give, and the wider rule names the ask, which `person_answers_page` does not hold, so each count would read the table in place of the index alone.
   The functions that end in `Unchecked` and the select `Judged` hold no such rule.
@@ -2812,7 +2812,6 @@ The six share one module, which pins their dependency versions, and one image; t
   `events` still has the eight old delivery columns, which nothing in this release writes, and the bridge refuses a change of one.
   Beside the bridge, only the SQL function `dispatch_person_words_event_keys` reads one of them, `published_destinations`.
   The release before this one runs beside it and can be gone back to without a step, since it asks `event_delivery_rollout.legacy_writes` before it writes an old column.
-  A return to a build from before the state tables needs the old columns filled first ("Event delivery state" in `internal/dispatch/store/README.md`).
   A later release drops the columns, their indexes, the bridge and `event_delivery_rollout`.
 
 - The counts of what the outbox owes by destination come from the resolution its batches send by, never from a second rule or from `owed_keys`, which can be older than a change of a dependency, of a role's holder or of the recipients of an unmarked event (`internal/dispatch/outbox/owed.go`).
