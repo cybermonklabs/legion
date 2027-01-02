@@ -317,7 +317,7 @@ func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Mi
 	if HarnessWaitBefore != "" && migration.Name == HarnessWaitBefore {
 		h.seen = h.await(ctx)
 	}
-	if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+	if err := (pgmigrate.Locking{}).Exec(ctx, tx, migration, nil); err != nil {
 		held, lockErr := h.locks(ctx, "")
 		if lockErr != nil {
 			held = "harness error: " + lockErr.Error()
