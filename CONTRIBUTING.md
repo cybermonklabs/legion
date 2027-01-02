@@ -40,7 +40,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - The required `ci` job runs all five Biome parts on every pull request.
   Each part checks its share of the tree for lint, format, and assist errors.
 
-- A change to `.github/scripts/postgres-service-settings.sh` or `bazel/images/images.MODULE.bazel` also selects `//bazel/postgres:pg_server_service_settings_test`, which compares how legion-remote-test's PostgreSQL sidecars and `//bazel/postgres:server` start PostgreSQL.
+- A change to a file that `.github/scripts/ci-required.py` maps to `POSTGRES_PARITY_READERS`, such as `.github/scripts/postgres-service-settings.sh` or `bazel/images/images.MODULE.bazel`, also selects `//bazel/postgres:pg_server_service_settings_test`, which compares how legion-remote-test's PostgreSQL sidecars and `//bazel/postgres:server` start PostgreSQL.
   It also selects `//bazel/postgres:service_image_version_test`, which compares the PostgreSQL version that the sidecars' image runs with that of `//bazel/postgres`, and the settings that the image's entrypoint gives `postgres` with legion-remote-test's command line.
   Every change requires `//bazel/images:postgres_image_pins_test`, which scans every file of the repository for PostgreSQL images and fails on one other than the `ci_pgvector_textsearch` row's, except a reference that `bazel/images/postgres_image_pin_exceptions.tsv` lists with its reason.
 
