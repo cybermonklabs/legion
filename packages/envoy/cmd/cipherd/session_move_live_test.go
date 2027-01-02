@@ -65,7 +65,7 @@ func newMoveStand(t *testing.T) *moveStand {
 	s := &moveStand{movers: map[string]*realMover{}}
 	s.pathStand = newPathStandOn(t, storetest.URL(t), pathBuild("7s"), testnats.StaticUser{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}})
 	s.start(t, []string{offersNative}, []string{offersNative})
-	s.oldSide = s.startOldSide(t, seed)
+	s.oldSide = s.startOldSide(t, seed, listenertest.Options{})
 
 	service := httptest.NewServer(http.HandlerFunc(s.carry))
 	t.Cleanup(service.Close)
@@ -76,10 +76,11 @@ func newMoveStand(t *testing.T) *moveStand {
 	return s
 }
 
-func (s *pathStand) startOldSide(t *testing.T, seed string, settings ...string) (side oldSide) {
+func (s *pathStand) startOldSide(t *testing.T, seed string, options listenertest.Options) (side oldSide) {
 	t.Helper()
-	env := append([]string{bus.NkeySeedEnvVar + "=" + seed}, settings...)
-	listenertest.Provision(t, s.hub, env)
+	options.NATSURL, options.MachineID, options.Token, options.Unprovisioned = s.hub, livetest.Machine, movesClientToken, true
+	options.Env = append(options.Env, bus.NkeySeedEnvVar+"="+seed)
+	listenertest.Provision(t, s.hub, options.Env)
 	admin, err := testnats.ConnectSeed(t, s.hub, seed)
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +93,7 @@ func (s *pathStand) startOldSide(t *testing.T, seed string, settings ...string) 
 	if _, err := side.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: native.TransfersBucket, Storage: nats.MemoryStorage}); err != nil {
 		t.Fatal(err)
 	}
-	side.listener = listenertest.Start(t, listenertest.Options{NATSURL: s.hub, MachineID: livetest.Machine, Token: movesClientToken, PublicURL: true, Env: env, Unprovisioned: true})
+	side.listener = listenertest.Start(t, options)
 	testwait.Until(t, "the listener to serve, with its own consumer", func() (string, bool) {
 		answer, err := http.Get(side.listener.URL + "/healthz")
 		if err != nil {

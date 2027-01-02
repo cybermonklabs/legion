@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -78,7 +79,9 @@ func TestASessionWithoutAPathIsServedByOneSide(t *testing.T) {
 	if err := os.WriteFile(account, []byte(accountToken(t, s.cluster, s.key, listenerAccount)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	side := s.startOldSide(t, seed, "ENVOY_AGENT_SECRETS_URL=http://"+s.brokers[0].Addr, "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+account)
+	side := s.startOldSide(t, seed, listenertest.Options{PublicURL: true, Env: []string{
+		"ENVOY_AGENT_SECRETS_URL=http://" + s.brokers[0].Addr, "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + account,
+	}})
 	moved := s.session(t, "ses_moved")
 	moved.requireAdmittedOn(t, "legacy")
 	s.move(t, moved.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
