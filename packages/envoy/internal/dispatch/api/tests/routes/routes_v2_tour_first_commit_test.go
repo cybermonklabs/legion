@@ -243,26 +243,28 @@ func requireFirstCommitRefused(t *testing.T, tour *testserver.RouteTour, write f
 	return refused
 }
 
+type refusedFirstCommit struct {
+	route, name   string
+	prepare       prepareFirstCommit
+	sent, refused bool
+}
+
 func testFirstCommitRefused(t *testing.T) {
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-	named := map[string]bool{}
-	steps, refused, unrefused := map[string]int{}, map[string]int{}, map[string]int{}
+	named, steps := map[string]bool{}, map[string]int{}
+	var writes []*refusedFirstCommit
 	for _, step := range testserver.TourSteps() {
 		named[step.NameMethod()] = true
-		route := tour.StepRoute(t, step)
-		if route.Method == http.MethodGet {
+		if step.Method == http.MethodGet {
 			continue
 		}
 		steps[step.Route()]++
-		t.Run(step.NameMethod(), func(t *testing.T) {
-			tour, request := step.SetupMethod(t, tour)
-			if requireFirstCommitRefused(t, tour, firstCommitWrite{name: step.NameMethod(), as: request.As, status: step.Status, unkeyed: !usecases.KeyedMethodForTest(route),
-				request: func(t *testing.T, key string) *http.Request { return tour.Request(t, route, request, key) }}) {
-				refused[step.Route()]++
-			} else {
-				unrefused[step.Route()]++
-			}
-		})
+		writes = append(writes, &refusedFirstCommit{route: step.Route(), name: step.NameMethod(),
+			prepare: func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
+				route := tour.StepRoute(t, step)
+				tour, request := step.SetupMethod(t, tour)
+				return tour, firstCommitWrite{as: request.As, status: step.Status, unkeyed: !usecases.KeyedMethodForTest(route),
+					request: func(t *testing.T, key string) *http.Request { return tour.Request(t, route, request, key) }}
+			}})
 	}
 	prepared, sends := preparedFirstCommitWrites(), callerfixture.CallerWriteSends()
 	for _, route := range apptest.Table(true) {
@@ -272,18 +274,37 @@ func testFirstCommitRefused(t *testing.T) {
 		}
 		named[name] = true
 		steps[name]++
-		t.Run(name, func(t *testing.T) {
-			tour, write, known := knownFirstCommitWrite(t, tour, name, prepared, sends)
-			if !known {
-				t.Fatalf("%s is no step of the tour and nothing here sends it: give it a step, or a request in callerWriteSends", name)
-			}
-			write.name, write.unkeyed = name, !usecases.KeyedMethodForTest(route)
-			if requireFirstCommitRefused(t, tour, write) {
-				refused[name]++
-			} else {
-				unrefused[name]++
+		writes = append(writes, &refusedFirstCommit{route: name, name: name,
+			prepare: func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
+				tour, write, known := knownFirstCommitWrite(t, tour, name, prepared, sends)
+				if !known {
+					t.Fatalf("%s is no step of the tour and nothing here sends it: give it a step, or a request in callerWriteSends", name)
+				}
+				write.unkeyed = !usecases.KeyedMethodForTest(route)
+				return tour, write
+			}})
+	}
+	t.Run("writes", func(t *testing.T) {
+		inTourWalkGroups(t, writes, func(t *testing.T, writes []*refusedFirstCommit) {
+			tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+			for _, sending := range writes {
+				t.Run(sending.name, func(t *testing.T) {
+					tour, write := sending.prepare(t, tour)
+					write.name = sending.name
+					sending.refused = requireFirstCommitRefused(t, tour, write)
+					sending.sent = true
+				})
 			}
 		})
+	})
+	refused, unrefused := map[string]int{}, map[string]int{}
+	for _, write := range writes {
+		switch {
+		case write.refused:
+			refused[write.route]++
+		case write.sent:
+			unrefused[write.route]++
+		}
 	}
 	for name := range firstCommitDifferences {
 		if strings.Contains(name, " /api/v2/") && !named[name] {
