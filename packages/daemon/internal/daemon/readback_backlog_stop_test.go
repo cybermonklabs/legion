@@ -465,8 +465,8 @@ func (b *backlogWriterRig) backlogEvent(t *testing.T, seq int64) (int64, time.Ti
 	return 0, time.Time{}
 }
 
-// settle waits until every consumer of the notifications stream has taken and acknowledged each of
-// its messages and the daemon's record of the root holds still, so that the move is the one event
+// settle waits until every consumer of the notifications stream but Dispatch's own event store has
+// taken and acknowledged each of its messages and the daemon's record of the root holds still, so that the move is the one event
 // the daemon has yet to hear of. It returns Dispatch's revision of the root, through which the
 // daemon has heard every event.
 func (b *backlogWriterRig) settle(t *testing.T) int64 {
@@ -489,7 +489,7 @@ func (b *backlogWriterRig) settle(t *testing.T) int64 {
 		behind = nil
 		consumers := notifications.ListConsumers(ctx)
 		for info := range consumers.Info() {
-			if info.NumPending > 0 || info.NumAckPending > 0 || info.NumRedelivered > 0 {
+			if info.Name != "clickhouse-notifications" && (info.NumPending > 0 || info.NumAckPending > 0 || info.NumRedelivered > 0) {
 				behind = append(behind, fmt.Sprintf("%s (%d pending, %d unacknowledged, %d redelivered)", info.Name, info.NumPending, info.NumAckPending, info.NumRedelivered))
 			}
 		}
