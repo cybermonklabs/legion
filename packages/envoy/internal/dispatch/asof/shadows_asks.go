@@ -13,12 +13,13 @@ var askStateTypes = []string{
 
 func AskStateTypes() []string { return slices.Clone(askStateTypes) }
 
-func askEvents(id string) string { return ownEvents("id", id, askStateList, true) }
+const askStateKeys = "dispatch_ask_state_event_keys"
+
+func askEvents(id string) string { return ownEvents(askStateKeys, id, askStateList) }
 
 func AskEventsAtCut(ids, cut string) string {
 	return `(select ev.id, ev.type, ev.created_at, ev.payload, ev.actor
-		from (select distinct u.id from unnest(` + ids + `) as u(id)) u
-		cross join lateral (` + askEvents("u.id") + `) ev
+		from (` + keyedEvents(askStateKeys, ids, askStateList) + `) ev
 		where ev.created_at <= ` + cut + `) e`
 }
 
@@ -60,11 +61,9 @@ func askCandidates(cut, scope string) string {
 }
 
 func ApprovalAsksNamingDocuments(ids string) string {
-	return `select e.payload->>'id' as candidate_id from events e
-		where e.type in ` + askStateList + `
-		  and e.payload ? 'approval'
-		  and (jsonb_path_query_array(e.payload, '$.approval.documents[*].artifact_id') ||
-		       jsonb_path_query_array(e.payload, '$.approval.artifact_id')) ?| ` + ids
+	return `select e.payload->>'id' as candidate_id
+		from public.dispatch_approval_document_event_keys(` + ids + `) found
+		join events e on e.id = found.id`
 }
 
 var AsksWordingUnknownStatement = AsksWordingUnknownSQL("$1::text[]", "$2::timestamptz")
@@ -209,7 +208,7 @@ func askFollowersShadow(cut string) string {
 				where c.ask_id = a.id and e.payload->'author'->>'kind' = 'session'
 				union all
 				select ev.payload->>'session_id', ev.type = 'ask.follower_added', ev.id, ev.created_at
-				from (` + ownEvents("ask_id", "a.id", askFollowerList, false) + `) ev
+				from (` + ownEvents("dispatch_ask_follower_event_keys", "a.id", askFollowerList) + `) ev
 				where ev.created_at <= ` + cut + `
 			) w
 			where coalesce(w.session_id, '') <> ''
@@ -228,6 +227,6 @@ func commentCreatedEvent(comment, cut string) string {
 		bound = `
 					where ce.created_at <= ` + cut
 	}
-	return `select ce.id, ce.created_at, ce.payload from (` + postEvents(comment+".id", commentCreatedList) + `) ce` + bound + `
+	return `select ce.id, ce.created_at, ce.payload from (` + commentEvents(comment+".id", commentCreatedList) + `) ce` + bound + `
 					order by ce.id limit 1`
 }
