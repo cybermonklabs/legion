@@ -352,7 +352,7 @@ var taskPullEvidenceQuery = `
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha
-	               and (` + taskPullJoinedScopes("c") + ` or ` + taskPullApprovalHeldAtMerge + `)),
+	               and (c.joined_scopes is not null or ` + taskPullApprovalHeldAtMerge + `)),
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha
