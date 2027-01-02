@@ -189,7 +189,7 @@ func TestTheEditorsAnswerIsTaken(t *testing.T) {
 		"a quote": {op: model.EditOp{Op: "delete", Find: "Intro"}, guard: quoted, deleted: map[string]any{"held": []string{}}, named: []string{paragraphID}, other: []string{tableID}},
 		"a quote that takes its blockquote with it": {
 			markdown: "> Alone.\n\nOutro.\n", op: model.EditOp{Op: "delete", Find: "Alone."}, guard: map[string]any{"quoteBlock": "b2", "removes": []int{0}}, deleted: map[string]any{"held": []string{}},
-			named: []string{"b1", "b2"}, other: []string{"b2"},
+			named: []string{"b2"}, other: []string{"b3"},
 		},
 		"other words":      {op: model.EditOp{Op: "replace", Find: "Intro", With: "Start"}, guard: quoted, named: []string{paragraphID}, other: []string{tableID}},
 		"a block moved":    {op: model.EditOp{Op: "move", Block: paragraphID, After: "block:" + tableID}, guard: map[string]any{"removes": []int{0}}, named: []string{paragraphID, tableID}, other: []string{tableID}},
@@ -223,7 +223,7 @@ func TestTheEditorsAnswerIsTaken(t *testing.T) {
 					t.Errorf("guarded by %q, the answers differ in %s: %s", named, differs.kind, differs.detail)
 				}
 			}
-			if byServer[1].Refusal != "" || byServer[2].Refusal == "" && byServer[1].Facts == byServer[2].Facts {
+			if byServer[1].Refusal != "" || byServer[2].Refusal == "" {
 				t.Errorf("the server's rules answer %+v guarded by %q, and %+v guarded by %q", byServer[1], row.named, byServer[2], row.other)
 			}
 		})

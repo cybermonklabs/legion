@@ -7,10 +7,12 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "editor_answers_test.go",
         "edits_test.go",
         "judge_test.go",
         "refusal_json_test.go",
         "refusals_test.go",
+        "sides_test.go",
     ],
     args = [
         "-test.skip",
@@ -29,8 +31,11 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/editgen",
+        "//packages/envoy/internal/dispatch/doctext",
         "//packages/envoy/internal/dispatch/doctext/compare",
         "//packages/envoy/internal/dispatch/doctext/doctexttest",
+        "//packages/envoy/internal/dispatch/doctext/editorcode",
+        "//packages/envoy/internal/dispatch/editorengine",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
     ],
@@ -58,8 +63,8 @@ go_test_part(
 # keep
 go_test_by_hand(
     name = "edits_v8",
-    gotags = ["editorengine"],
     of = "editcompare_test",
+    gotags = ["editorengine"],
     tests = ["TestTheEditorInV8GivesOneAnswer"],
 )
 
