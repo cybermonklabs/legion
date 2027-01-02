@@ -9,7 +9,7 @@ import { nextFrames, withAnimationFramesHeld } from "./frames";
 import { modKey } from "./keyboard-palette";
 import { expect, test } from "./test";
 
-test("the search bar's frame, run after a pick in its Filter panel, leaves the focus on the panel's next control", async ({
+test("the search bar's frame, run after a pick in its Filter panel, leaves the focus on the picked row", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -18,7 +18,7 @@ test("the search bar's frame, run after a pick in its Filter panel, leaves the f
   const mod = await modKey(page);
   const palette = page.getByRole("dialog", { name: "Search" });
   const filters = page.getByRole("dialog", { name: "Filter" });
-  const authorMenu = filters.getByRole("button", { exact: true, name: "Author" });
+  const statusRow = filters.getByRole("button", { exact: true, name: "Filter by status" });
   await page.locator("body").focus();
   await withAnimationFramesHeld(page, async (framesHeld) => {
     await page.keyboard.press(`${mod}+k`);
@@ -30,30 +30,21 @@ test("the search bar's frame, run after a pick in its Filter panel, leaves the f
     await control(controlRow(palette), CONTROL.panelTrigger).focus();
     await page.keyboard.press("Enter");
     await expect(filters, "Enter on Filter opened no panel").toBeVisible();
-    for (const { menu, option, next, nextName } of [
-      {
-        menu: "Project",
-        option: "CORE",
-        next: filters.getByRole("button", { exact: true, name: "Status" }),
-        nextName: "the Status menu",
-      },
-      { menu: "Status", option: "Todo", next: authorMenu, nextName: "the Author menu" },
+    for (const { field, option, closes } of [
+      { field: "project", option: "CORE", closes: "Escape" },
+      { field: "status", option: "Todo", closes: undefined },
     ]) {
-      const opener = filters.getByRole("button", { exact: true, name: menu });
-      await opener.focus();
+      const row = filters.getByRole("button", { exact: true, name: `Filter by ${field}` });
+      await row.focus();
       await page.keyboard.press("Enter");
-      const pick = page
-        .getByRole("listbox", { name: `${menu} options` })
-        .getByRole("option", { exact: true, name: option });
-      await pick.focus();
+      await page.keyboard.type(option);
+      await expect(filters.getByRole("option", { exact: true, name: option })).toBeVisible();
       await page.keyboard.press("Enter");
+      await expect(row, `Enter on the ${field} list's ${option}`).toContainText(option);
+      if (closes !== undefined) await page.keyboard.press(closes);
       await expect(
-        opener,
-        `Enter on the ${menu} menu's ${option} left the ${menu} menu drawn`
-      ).toHaveCount(0);
-      await expect(
-        next,
-        `after Enter on the ${menu} menu's ${option} the focus is not on ${nextName}`
+        row,
+        `after the ${field} list's ${option} the focus is not on its row`
       ).toBeFocused();
     }
     expect(
@@ -67,8 +58,8 @@ test("the search bar's frame, run after a pick in its Filter panel, leaves the f
   });
   await nextFrames(page);
   expect(
-    await holdsFocus(authorMenu),
-    `the search bar's frame took the focus from the Filter panel's next control to ${await describeFocus(page)}`
+    await holdsFocus(statusRow),
+    `the search bar's frame took the focus from the Filter panel's Status row to ${await describeFocus(page)}`
   ).toBe(true);
 });
 

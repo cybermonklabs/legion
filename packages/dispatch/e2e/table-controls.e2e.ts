@@ -117,11 +117,9 @@ import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expandedState, setExpanded, settledState, settledValue } from "./settled";
 import {
-  barChips,
   closeControlPanel,
   expectPhoneInboxOneRow,
   isPhoneProject,
-  MORE_CHIPS,
   openIssuesTab,
   openSurface,
   pickInboxField,
@@ -688,27 +686,6 @@ async function walkRowRange(
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await expect(marks, "the Escape key that clears the marks").toHaveCount(0);
-}
-
-async function barChip(
-  page: Page,
-  row: Locator,
-  pick: (chips: Locator) => Locator
-): Promise<Locator> {
-  const { line, more } = barChips(row);
-  const inLine = pick(line);
-  if (
-    (await settledState("the chip", [
-      ["line", inLine],
-      ["more", more],
-    ])) === "line"
-  ) {
-    return inLine;
-  }
-  await more.click();
-  return pick(
-    page.getByRole("dialog", { name: MORE_CHIPS }).getByRole("button", { name: REMOVE_CHIP })
-  );
 }
 
 const INBOX_FIELD_OPTIONS = {
@@ -1972,63 +1949,43 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
   ).toHaveCount(2);
   if (phone) await assertPageFits(page);
 
-  const chips = control(controlRow(bar), CONTROL.chip);
-  const filters = page.getByRole("dialog", { name: "Filter" });
+  const trigger = control(controlRow(bar), CONTROL.panelTrigger);
   const tomorrow = await page.evaluate(() => {
     const day = new Date();
     day.setDate(day.getDate() + 1);
     const pad = (value: number) => String(value).padStart(2, "0");
     return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
   });
-  const pick = async (list: string, option: string) => {
-    await filters.getByRole("button", { exact: true, name: list }).click();
-    await page
-      .getByRole("listbox", { name: `${list} options` })
-      .getByRole("option", { exact: true, name: option })
-      .click();
-  };
-  for (const [narrowing, field, set, left] of [
-    [
-      "Project",
-      filters.getByRole("button", { exact: true, name: "Project" }),
-      () => pick("Project", "OPS"),
-      ["OPS-1: Harbour crane"],
-    ],
-    [
-      "Status",
-      filters.getByRole("button", { exact: true, name: "Status" }),
-      () => pick("Status", "In progress"),
-      ["CORE-2: Harbour lights"],
-    ],
-    [
-      "Author",
-      filters.getByRole("button", { exact: true, name: "Author" }),
-      () => pick("Author", "bob"),
-      ["CORE-3: Harbour pilot", "OPS-1: Harbour crane"],
-    ],
-    [
-      "Updated since",
-      filters.getByLabel("Updated since"),
-      () => filters.getByLabel("Updated since").fill(tomorrow),
-      [],
-    ],
+  for (const [narrowing, option, left] of [
+    ["project", "OPS", ["OPS-1: Harbour crane"]],
+    ["status", "In progress", ["CORE-2: Harbour lights"]],
+    ["author", "bob", ["CORE-3: Harbour pilot", "OPS-1: Harbour crane"]],
+    ["updated since", tomorrow, []],
   ] as const) {
-    await openFilterPanel(page, bar);
-    await expect(field, `the ${narrowing} narrowing`).toBeVisible();
-    await set();
-    if (!phone) await closeControlPanel(bar);
-    const named = (all: Locator) => all.filter({ hasText: new RegExp(`^${narrowing} `) });
-    const chip = phone
-      ? named(filters.getByRole("button", { name: REMOVE_CHIP }))
-      : await barChip(page, controlRow(bar), named);
-    await expect(chip, `the ${narrowing} narrowing's chip`).toHaveCount(1);
+    const panel = await openFilterPanel(page, bar);
+    const row = panel.getByRole("button", { exact: true, name: `Filter by ${narrowing}` });
+    await expect(row, `the ${narrowing} narrowing`).toBeVisible();
+    await row.click();
+    if (narrowing === "updated since") {
+      await panel.getByLabel("Updated since", { exact: true }).fill(option);
+      await page.keyboard.press("Enter");
+    } else {
+      await panel.getByRole("option", { exact: true, name: option }).click();
+      if (narrowing === "project") await page.keyboard.press("Escape");
+    }
+    await expect(row, `the ${narrowing} narrowing's row`).not.toContainText("Any");
+    await expect(trigger, `the ${narrowing} narrowing's count`).toHaveAccessibleName("Filter · 1");
+    await closeControlPanel(bar);
     await expect
       .poll(() => hitOwners(bar), { message: `the ${narrowing} narrowing` })
       .toEqual([...left].sort());
-    await chip.click();
-    await expect(chip).toHaveCount(0);
-    if (!phone) await expect(chips, `the ${narrowing} narrowing's chip stayed`).toHaveCount(0);
-    if (phone) await closeControlPanel(bar);
+    await openFilterPanel(page, bar);
+    await panel.getByRole("button", { exact: true, name: "Clear filters" }).click();
+    await expect(row, `the ${narrowing} narrowing stayed`).toContainText("Any");
+    await expect(trigger, `the ${narrowing} narrowing's count stayed`).toHaveAccessibleName(
+      "Filter"
+    );
+    await closeControlPanel(bar);
     await expect.poll(() => hitOwners(bar)).toEqual(harbour);
   }
 
@@ -5007,29 +4964,28 @@ test("with the agent list refused, the project List's header filters keep each c
 besideTouchTest(
   "beside a touch screen a filter's chip in the bar takes a press over 44 px of height, and a mouse on its words gets their tooltip",
   async ({ baseURL, besideTouch }) => {
-    await createProject({ key: "CORE", name: "Core" });
+    await createPriority({ owner: "bob", title: "Keep the books whole" });
     const context = await asUser(besideTouch, "alice", {
       baseURL,
       viewport: { height: 900, width: 1440 },
     });
     const page = await context.newPage();
     try {
-      await page.goto("/");
-      await page.getByRole("button", { name: /^search/i }).click();
-      const bar = page.getByRole("dialog", { name: "Search" });
-      const filters = await openFilterPanel(page, bar);
-      await filters.getByRole("button", { exact: true, name: "Status" }).click();
-      await page
-        .getByRole("listbox", { name: "Status options" })
-        .getByRole("option", { exact: true, name: "Todo" })
-        .click();
-      await closeControlPanel(bar);
-      const chip = controlRow(bar).getByRole("button", { name: REMOVE_CHIP });
+      await page.goto("/priorities");
+      const table = page
+        .getByTestId("main-content")
+        .getByRole("region", { exact: true, name: "Priorities" });
+      await expect(table.locator("[data-priority-row]")).toHaveCount(1);
+      await table.getByRole("button", { name: /^Filter Owner/ }).click();
+      await page.getByRole("option", { name: /^bob\b/ }).click();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("listbox")).toHaveCount(0);
+      const chip = controlRow(table).getByRole("button", { name: REMOVE_CHIP });
       await expect(chip).toBeVisible();
       const { title } = await onHover(chip);
       expect({ pressed: await pressedOf44(chip), title }).toEqual({
         pressed: 44,
-        title: "Status Todo",
+        title: "Owner: bob",
       });
     } finally {
       await context.close();

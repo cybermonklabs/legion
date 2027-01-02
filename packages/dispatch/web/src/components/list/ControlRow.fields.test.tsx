@@ -257,6 +257,25 @@ test("Clear filters, which takes the Agent and Live conversation rows away, leav
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Filter" }));
 });
 
+test("after Shift+Tab out of a list, Escape closes the Filter panel and puts the reader on its trigger", async () => {
+  const user = userEvent.setup();
+  renderBar();
+  const trigger = screen.getByRole("button", { name: "Filter · 2" });
+  await user.click(trigger);
+  const panel = screen.getByRole("dialog", { name: "Filter" });
+  const project = within(panel).getByRole("button", { name: "Filter by project" });
+  act(() => project.focus());
+  await user.keyboard("{Enter}");
+  expect(within(panel).getByRole("combobox", { name: "Search project" })).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(within(panel).queryByRole("listbox", { name: "Project options" })).toBeNull();
+  expect(project).toHaveAttribute("aria-expanded", "false");
+  expect(project).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(panel).not.toBeInTheDocument();
+  expect(trigger).toHaveFocus();
+});
+
 test("Filter counts the narrowings with no chip line, and its open panel names each value and clears one or all", async () => {
   const user = userEvent.setup();
   renderBar();
