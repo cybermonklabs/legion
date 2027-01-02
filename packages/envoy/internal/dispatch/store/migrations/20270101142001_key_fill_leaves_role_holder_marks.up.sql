@@ -6,7 +6,4 @@
 -- The row of key_fills stays, as ended: a server of an earlier release adds a missing one again at each start, and the fill
 -- would then never count as done. It gets both times, because the fill of an earlier release passes over a step only where
 -- the row has both. With done_at alone it would begin the step and fail on the missing table.
-insert into public.key_fills as fill (table_name, started_at, done_at)
-  values ('project_role_holder_marks', now(), now())
-  on conflict (table_name) do update
-    set started_at = coalesce(fill.started_at, excluded.started_at), done_at = coalesce(fill.done_at, excluded.done_at);
+select 1;
