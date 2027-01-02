@@ -243,7 +243,7 @@ func relatedRankSeen(ctx context.Context, tx pgx.Tx, rank relatedRank, args []an
 		}); err != nil {
 			return relatedRanked{}, err
 		}
-		if !callerScreens(tx) {
+		if !callerScreens(tx) || len(args) > 0 {
 			return ranked, nil
 		}
 		kinds, ids := ranked.placed()
