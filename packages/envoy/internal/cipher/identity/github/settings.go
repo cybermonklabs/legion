@@ -71,13 +71,27 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if len(c.Results) > 0 && c.Issuer == "" {
 		return Config{}, fmt.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present")
 	}
-	// BROKER_EXCHANGE_DEPLOY_WORKFLOWS: the GitHub workflow callers whose reusable recorder jobs
-	// may exchange a token for Dispatch deploy access. Give whitespace-separated
-	// `<repository>=<repository ID>=<caller path>=<ref>=<recorder path>=<session>` entries, for example
+	// BROKER_EXCHANGE_DEPLOY_WORKFLOWS: the GitHub workflow callers whose recorder jobs may
+	// exchange a token for Dispatch deploy access. Give whitespace-separated
+	// `<repository>=<repository ID>=<caller path>=<ref>=<recorder>=<session>` entries, for example
 	// `example-org/example-repo=12345=.github/workflows/deploy.yaml=refs/heads/main=.github/workflows/record.yaml=deploy-recorder`.
-	// The repository ID is a positive decimal integer without leading zeros. Both paths name
-	// literal workflow files in `.github/workflows/`, and the ref names one branch. The run's
-	// signed repository name and ID, caller and recorder paths, and ref must match exactly.
+	// The repository ID is a positive decimal integer without leading zeros. The caller path
+	// names a literal workflow file in `.github/workflows/`, and the ref names one branch. The
+	// recorder is the path of the reusable workflow that the caller calls, a literal file in
+	// `.github/workflows/` too, or `-` for a job written in the caller itself, whose
+	// job_workflow_ref is its workflow_ref. Either may be followed by `:` and a comma-separated
+	// list of GitHub environments, each of letters, digits, `.`, `_` and `-`, and then by `@`
+	// and a comma-separated list of GitHub events, each a lowercase letter and then up to 63
+	// lowercase letters and `_`, such as `-:production@schedule,workflow_dispatch` or
+	// `.github/workflows/record.yaml@push`. With environments, the run's environment claim must
+	// be present and equal one of them exactly, case included; with events, so must its
+	// event_name claim. Each listed environment must be reserved for the entry's recorder job,
+	// because every job that matches the rest of the entry and runs in a listed environment
+	// gets the token. A `-` recorder must list at least one environment: a workflow runs many
+	// jobs, and the environment is what tells its deploying job from the others. Without a
+	// list, a run in any environment or of any event, or with none, matches.
+	// The run's signed repository name and ID, caller and recorder paths, and ref must match
+	// exactly.
 	// The token names the caller as its service, carries the entry's fixed session, and holds
 	// only the `deploys` OAuth and project scopes. Multiple callers may share a recorder. Each
 	// caller path can appear once, and neither path may be used for another type of exchange
@@ -161,7 +175,7 @@ func parseJobWorkflows(setting, value string) ([]WorkflowEntry, error) {
 }
 
 // deployWorkflowsForm is the form of each entry BROKER_EXCHANGE_DEPLOY_WORKFLOWS lists.
-const deployWorkflowsForm = "<repository>=<repository ID>=<caller path>=<ref>=<recorder path>=<session>"
+const deployWorkflowsForm = "<repository>=<repository ID>=<caller path>=<ref>=<recorder path or ->[:<environment>[,<environment>]...][@<event>[,<event>]...]=<session>"
 
 // parseDeployWorkflows validates and reserves each caller and recorder path as it loads entries.
 func parseDeployWorkflows(setting, value string, occupied map[resultKey]string) ([]DeployEntry, error) {
@@ -172,9 +186,17 @@ func parseDeployWorkflows(setting, value string, occupied map[resultKey]string) 
 		if len(fields) != 6 || slices.Contains(fields, "") {
 			return nil, fmt.Errorf("%s must be %s entries, the session everything after the fifth =, got %q", setting, deployWorkflowsForm, text)
 		}
+		recorderField, events, eventsListed := strings.Cut(fields[4], "@")
+		recorder, environments, listed := strings.Cut(recorderField, ":")
 		entry := DeployEntry{
 			Repository: fields[0], RepositoryID: fields[1], Workflow: fields[2],
-			Ref: fields[3], Recorder: fields[4], Session: fields[5],
+			Ref: fields[3], Recorder: recorder, Session: fields[5],
+		}
+		if listed {
+			entry.Environments = strings.Split(environments, ",")
+		}
+		if eventsListed {
+			entry.Events = strings.Split(events, ",")
 		}
 		if err := checkDeployEntry(entry); err != nil {
 			return nil, fmt.Errorf("%s entry %q: %w", setting, text, err)

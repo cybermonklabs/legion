@@ -663,6 +663,20 @@ and the helper holding it drops it at its next refresh. A newer login of the sam
 retires the one it replaced: that login can no longer refresh or enroll a session, and the
 sessions it enrolled keep running.
 
+A machine login works by itself once its person has approved it, so the token that it trades for
+names no private Dispatch project, at the first trade and at each renewal. At each trade the broker
+asks Dispatch about the projects that the trade names (`AGENT_SECRETS_PROJECTS`). The token names
+those that are public at that moment and that the person sees. The broker leaves out every other one,
+also one that Dispatch gives no answer about, and it does not refuse the trade. The answer says so:
+`issued_projects` lists the projects that the trade named, and `projects` those that the token names.
+A session under such a token works on every public project and on no private one. When a project turns
+private, each token that names it ends, and the machine's next trade gives a token without it. A
+restricted member's machine login names exactly one project, and it must be a public one: the broker
+asks Dispatch at each trade and refuses a private one. To work on a private project, sign in on the
+machine (`agent-secrets login`) or make a Dispatch sign-in (`dispatch login --device --scope person`),
+and name the project. The broker refuses the trade of a restricted member's Dispatch sign-in, so a
+restricted member has only the first of the two.
+
 A service, such as the Legion daemon, logs in with its own projected Kubernetes ServiceAccount
 token instead, and no person approves it: the broker verifies the token as it verifies a pod's,
 refuses one that lives longer than an hour from its issue, and issues the credential when the
@@ -709,8 +723,8 @@ A credential enrolls sessions only for its own operator: an enrollment naming an
 `OPERATOR_MISMATCH`. Where `BROKER_PROJECT_ACCESS_URL` is set, a machine login or a pod login
 whose person Dispatch calls a restricted member, someone an access list admitted from outside the
 deployment's sign-in domain, enrolls nothing (`403 RESTRICTED_MEMBER_ENROLLS_NOTHING`), so that
-person's agents are released no secret; the login still trades for a token that names their
-projects. A session such a person already had is denied every secret `restricted-member`, every
+person's agents are released no secret; the login still trades for a token that names one public
+project. A session such a person already had is denied every secret `restricted-member`, every
 name the profiles file answers included, before the file says anything of it, and its grants end
 at their next use ([Operating the broker](/legion/broker/operate/)). Nor is such a
 person any secret's approver, even of a secret they own, of a secret a Google group they are in
@@ -1614,8 +1628,8 @@ refused `400 PROJECTS_NEED_A_PERSON`.
 
 Such a pod also trades its projected token at the token exchange for a Dispatch token that acts as
 its person, the token the person's own machine login gets on a dev box: the project scope `person`,
-the projects its trade names, each one Dispatch says the person sees, and the session its trade
-names, such as the agent's own session id. The exchange asks the cluster and the roster as the
+the public projects among those its trade names ([Machine login](#machine-login)), and the session its
+trade names, such as the agent's own session id. The exchange asks the cluster and the roster as the
 login does, through the one decision of whom the pod acts for, so a deleted pod's token and a
 person the roster drops trade for nothing. The broker holds that session name for the person, as it
 holds the names of the person's machine logins, so the trade needs no pod-session registration.

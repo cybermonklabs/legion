@@ -42,6 +42,7 @@ go_test(
         "logindb_test.go",
         "old_path_test.go",
         "pool_test.go",
+        "signin_list_test.go",
         "silent_test.go",
         "together_test.go",
         "writes_test.go",

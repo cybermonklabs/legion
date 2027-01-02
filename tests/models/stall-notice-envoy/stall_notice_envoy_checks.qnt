@@ -166,14 +166,35 @@ module stall_notice_envoy_conformance {
     MAX_SUBSCRIBE = 1,
     MAX_CRASH = 1,
   ) as M from "./stall_notice_envoy"
-  action init = M::init
+  /// mergestate.UnknownRereads: the UNKNOWN answers in a row whose next read waits one tick or less.
+  /// The next answer waits mergestate.UnknownWait, which the model does not have, so no tick follows it.
+  pure val UNKNOWN_REREADS = 6
+  /// The UNKNOWN answers in a row in each record (mergestate.Record.Unknown), or more, since a trigger
+  /// resets Go's count and not this one.
+  var unknowns: str -> int
+  action init = all { M::init, unknowns' = Set("A", "B").mapBy(i => 0) }
   action step = any {
-    nondet i = Set("A", "B").oneOf() any {
-      M::pushHead(i), M::returnHead(i), M::compute(i), M::sameHeadEvent(i), M::close(i), M::reopen(i),
-      M::offline(i), M::online(i), M::leave(i), M::subscribe(i), M::deliver(i),
-      M::applyHeadEvent(i), M::scan(i), M::copyToLateSubscriber(i), M::publish(i), M::crashOnPublish(i),
+    all {
+      unknowns' = unknowns,
+      any {
+        nondet i = Set("A", "B").oneOf() any {
+          M::pushHead(i), M::returnHead(i), M::compute(i), M::sameHeadEvent(i), M::close(i), M::reopen(i),
+          M::offline(i), M::online(i), M::leave(i), M::subscribe(i), M::deliver(i),
+          M::applyHeadEvent(i), M::scan(i), M::copyToLateSubscriber(i), M::publish(i), M::crashOnPublish(i),
+        },
+        M::pushBase, M::stutter, M::applyBaseEvent, M::readPass,
+      },
     },
-    M::pushBase, M::stutter, M::applyBaseEvent, M::tick, M::readPass, M::applyPass,
+    all { unknowns' = unknowns, Set("A", "B").forall(i => unknowns.get(i) <= UNKNOWN_REREADS), M::tick },
+    all {
+      unknowns' = Set("A", "B").mapBy(i => {
+        val answers = M::inflight.get(i)
+        if (answers.length() == 0 or answers[0].stale) unknowns.get(i)
+        else if (answers[0].state == M::OPEN and answers[0].mergeable == M::UNKNOWN) unknowns.get(i) + 1
+        else 0
+      }),
+      M::applyPass,
+    },
   }
 }
 

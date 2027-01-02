@@ -139,6 +139,7 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		inserted: make(map[string]bool),
 		gave:     make(map[string]*turn),
 		messages: make(map[string]*message),
+		late:     make(map[string]bool),
 		copies:   make(map[string]*acpclient.Session),
 		writers:  make(map[part]written),
 		saved:    make(map[string]bool),
@@ -254,6 +255,7 @@ type runner struct {
 	inserted     map[string]bool
 	commands     map[string]bool
 	messages     map[string]*message
+	late         map[string]bool // the messages of the program's queue that came into the conversation after their turn
 	copies       map[string]*acpclient.Session
 	shells       []*shellRun
 	shell        *shellRun

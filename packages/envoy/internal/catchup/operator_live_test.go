@@ -98,21 +98,23 @@ func TestAnOperatorSeesAndRepairsTheMailOfASession(t *testing.T) {
 }
 
 // TestAnOperatorSeesTheMailOfASessionThatIsAway asks for the report of a session that has stopped, while fan-out's own loop copies its mail.
+// For a session whose list lacks the topic of these messages nothing waits, and nothing comes.
 func TestAnOperatorSeesTheMailOfASessionThatIsAway(t *testing.T) {
-	const session = "ses_a"
-	h := startFullHubWith(t, []string{operatorUser()}, session)
-	h.follows(session)
+	const session, another = "ses_a", "ses_b"
+	h := startFullHubWith(t, []string{operatorUser()}, session, another)
+	h.follows(session, another)
 	h.session(session).comesToStand(h.service)
 	h.leaves(session)
 	h.forgetsThePresenceOf(session)
-	first := h.lastNumber() + 1
-	var said []string
-	for range 10 {
+	said := []string{"text " + newRequestID()}
+	first := h.logs(eventOf("ALPHA", h.issues[session], `{"title":"`+said[0]+`"}`))
+	for range 9 {
 		said = append(said, h.tells(h.issues[session]))
 	}
 	h.passesAll()
 
-	report, err := h.operator().Report(testwait.Context(t), session)
+	operator := h.operator()
+	report, err := operator.Report(testwait.Context(t), session)
 	require.NoError(t, err)
 	require.Empty(t, report.Unread)
 	require.Equal(t, []sessionmail.Reason{{Code: "away"}}, report.Reasons)
@@ -122,9 +124,16 @@ func TestAnOperatorSeesTheMailOfASessionThatIsAway(t *testing.T) {
 	require.False(t, *waits.WaitingIsLeast)
 	require.EqualValues(t, first, *waits.Oldest.Value.LogSeq)
 	require.EqualValues(t, h.storedAt(first).UnixMilli(), *waits.Oldest.Value.FirstAt)
+	report, err = operator.Report(testwait.Context(t), another)
+	require.NoError(t, err)
+	require.Empty(t, report.Unread)
+	require.Len(t, report.Mailboxes, 1)
+	require.Zero(t, *report.Mailboxes[0].Waiting)
+	require.Equal(t, sessionmail.Nullable[sessionmail.Copy]{Present: true}, report.Mailboxes[0].Oldest)
 
 	h.comesBack(session)
 	require.Equal(t, said, textsOf(h.hears(session).copies[session]))
+	require.Empty(t, h.hears(another).copies)
 }
 
 func operatorUser() string {

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
@@ -132,7 +133,23 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	return bot
 }
 
-func startMergeBotLoop(ctx context.Context, runner *jobRunner, bot *mergebot.Bot, repos []string) <-chan struct{} {
+// mergeBotStagingLeases is pool as the merge bot's StagingLeases, or none where pool is nil: a nil
+// *store.LeasePool held in duty.Leases is not nil, so the start's check
+// (mergebot.Bot.CheckStagingLeases) would take it for a lease.
+func mergeBotStagingLeases(pool *store.LeasePool) duty.Leases {
+	if pool == nil {
+		return nil
+	}
+	return pool
+}
+
+// startMergeBotLoop starts the merge bot's loop where a repository of repos has a mode other than
+// off. It refuses, and starts nothing, where a repository of repos is in land mode and the bot has
+// no StagingLeases (mergebot.Bot.CheckStagingLeases).
+func startMergeBotLoop(ctx context.Context, runner *jobRunner, bot *mergebot.Bot, repos []string) (<-chan struct{}, error) {
+	if err := bot.CheckStagingLeases(repos); err != nil {
+		return nil, err
+	}
 	for _, repo := range repos {
 		if bot.WantsJudgement(repo) {
 			return runner.startTrackedJob(jobMergeBot, func() {
@@ -141,8 +158,8 @@ func startMergeBotLoop(ctx context.Context, runner *jobRunner, bot *mergebot.Bot
 				}
 				go bot.RunMainFailureRecords(ctx)
 				bot.Run(ctx)
-			})
+			}), nil
 		}
 	}
-	return nil
+	return nil, nil
 }

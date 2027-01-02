@@ -75,8 +75,8 @@ On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it g
   So at three connections of the system pool the graphs build one at a time, and no caller waits for them to end: each is served once a caller that asks for no second connection gives its own back.
   The pass's own session, and the sessions and lock watches of the other background index builds, come from a pool of their own in a worker process (`store.IndexBuildConnections`), which no budget scales.
 
-- `Leases` is 4: an intake's take-over holds the connection of its consumer lease while its `SetToken` takes a second, so the two intakes can hold two connections while both wait for a third.
-  Three connections therefore have no deadlock.
-  A leased pass, such as the key fill, keeps one until it ends, and the fourth lets the take-overs finish beside it.
+- `Leases` is 5: an intake's take-over holds the connection of its consumer lease while its `SetToken` takes a second, and a merge bot's staging step holds the connection of its staging lease while a landing inside it takes the merge window's lease on a second.
+  So the two intakes and the staging step can hold three connections while all three wait for a fourth, and four connections therefore have no deadlock.
+  A leased pass, such as the key fill, keeps one until it ends, and the fifth lets the take-overs and the staging step finish beside it.
 
 Every other pool's minimum is 1, because no caller waits for a second connection of the pool while it holds one: its callers take turns, which can make one late but stops none.
