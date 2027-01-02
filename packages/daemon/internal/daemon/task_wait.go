@@ -101,8 +101,6 @@ func endTaskWaitThatIsOver(ctx context.Context, pool *store.Pool, client dispatc
 		end.EndReason = report.WaitEndDeadline
 	case passed:
 		end.EndReason = report.WaitEndInterrupted
-	case gone && taskWait.OwnJob != nil && *taskWait.OwnJob:
-		end.EndReason = report.WaitEndAgentEnded
 	default:
 		return taskWait, false, nil
 	}
