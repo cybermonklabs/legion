@@ -33,6 +33,7 @@ type lineFacts struct {
 	upgradeFacts
 	Stands string
 	Runs   []lineRun
+	Branch lineBaseFacts
 }
 
 type lineRun struct{ ID, Kind, Role, Run, Task, Result, Session, Forgotten string }
@@ -84,6 +85,12 @@ func TestLineLeave(t *testing.T) {
 		{name: "parkedicebox", stands: "verify", plan: owner},
 		{name: "parkedbacklog", stands: "verify", plan: owner},
 		{name: "releasedicebox", stands: "verify", plan: owner},
+		{name: "signedbase", stands: "signedbase"},
+		{name: "signedbasegoes", stands: "signedbase"},
+		{name: "signedchange", stands: "signedchange"},
+		{name: "signedchangegoes", stands: "signedchange"},
+		{name: "mergedbase", stands: "mergedbase"},
+		{name: "inputreturnedgoes", stands: "inputreturned"},
 	} {
 		t.Run(row.name, func(t *testing.T) { leaveTheLine(t, row.name, row.stands, row.forget, row.pushed, row.plan) })
 	}
@@ -124,13 +131,27 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		}}
 	}
 	project := config.Project{}
-	if stands == "verify" {
+	scene, goes := lineBaseScene(name)
+	if stands == "verify" || scene == "mergedbase" {
 		project.ProductionCheck = claim.RoleTester
 	}
-	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	var board *scratchDispatch
+	if scene == "" {
+		board = startScratchDispatchOn(t, scratchDispatchOptions{})
+	}
 	var two *tasksRig
 	var r *ownerStepsRig
-	if stands == "twotasks" || stands == "stoppedbeside" || slices.Contains([]string{"returnwaits", "passedwaits", "inputreturned"}, stands) {
+	var moved lineBaseFacts
+	if scene != "" {
+		two = lineBaseRig(t, &proof, project, goes)
+		two.boot()
+		two.registerArchitects()
+		architect := two.worker(claim.RoleArchitect)
+		architect.walksSteps.Store(true)
+		architect.turnsAtArrival.Store(true)
+		two.keepSessionFile(two.key, architect.session)
+		r = two.ownerStepsRig
+	} else if stands == "twotasks" || stands == "stoppedbeside" || slices.Contains([]string{"returnwaits", "passedwaits", "inputreturned"}, stands) {
 		two = newTasksPodRig(t, &proof, false)
 		two.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, project, nil)
 		two.boot()
@@ -162,6 +183,13 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		if stands == "inputreturned" {
 			plan = tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
 				steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester reviewer"}}
+		}
+		if scene != "" {
+			owned := "implementer tester reviewer acceptance:owner"
+			if scene == "mergedbase" {
+				owned = "implementer tester reviewer"
+			}
+			plan = tasksPlan{order: []string{"a"}, needs: map[string][]string{"a": nil}, steps: map[string]string{"a": owned}}
 		}
 		two.giveTasksPlan(plan)
 	} else if steps == nil {
@@ -238,6 +266,12 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			}
 			return place == 1 && waits == "agent"
 		})
+	case "signedbase", "signedchange", "mergedbase":
+		last, moved = two.movesTheBranch(name, scene)
+		if goes {
+			two.goesOn(name)
+			return
+		}
 	case "passedwaits":
 		onTask := func(task string) func(taskStep) bool { return func(step taskStep) bool { return step.task == task } }
 		starts := two.takeStarts("a")
@@ -277,7 +311,13 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		}
 		tester.endTurn()
 		two.assertAttestationReturn()
-		last, _ = two.nextStep("the returned first task")
+		returned, again := two.nextStep("the returned first task")
+		if goes {
+			two.workStep(returned, again)
+			two.goesOn(name)
+			return
+		}
+		last = returned
 		last.endTurn()
 		two.assertAttestationReturn()
 		fmt.Printf("OLD %s the tasks stand at %+v\n", name, two.taskRows())
@@ -503,7 +543,11 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	if two != nil {
 		r.claims = two.claims
 	}
-	facts := lineFacts{Stands: stands, upgradeFacts: upgradeFacts{Project: r.cfg.Project, Issue: subject, Root: r.key, Title: r.title(), Role: string(last.role), Token: string(last.token),
+	if scene != "" {
+		moved.Bundle = name + ".bundle"
+		two.git.Run(two.repo.Dir(), "git", "bundle", "create", "--quiet", filepath.Join(os.Getenv(lineStoresEnv), moved.Bundle), "--all")
+	}
+	facts := lineFacts{Stands: stands, Branch: moved, upgradeFacts: upgradeFacts{Project: r.cfg.Project, Issue: subject, Root: r.key, Title: r.title(), Role: string(last.role), Token: string(last.token),
 		Session: last.session, Number: r.number, Artifact: artifact, Heads: heads}}
 	for _, token := range slices.Sorted(maps.Keys(r.claims)) {
 		worker, held := r.claims[token], r.d.claim(token)

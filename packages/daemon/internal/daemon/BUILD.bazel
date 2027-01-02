@@ -404,9 +404,10 @@ go_test_part(
         "-test.run",
         anchored(["TestLineStores"]),
     ],
-    data = _DAEMON_TEST_DATA + ["//bazel/postgres", "//bazel/postgres:bin_postgres"],
+    data = _DAEMON_TEST_DATA + ["//bazel/postgres", "//bazel/postgres:bin_postgres", "//packages/envoy/cmd/merge-window"],
     deadline = 3000,
     env = _DAEMON_TEST_ENV | {
+        "LINE_MERGE_WINDOW": "$(rlocationpath //packages/envoy/cmd/merge-window)",
         "LINE_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
     },
     tags = [

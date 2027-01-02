@@ -129,7 +129,7 @@ func lineStoreNames() []string {
 	return []string{"mergeowner", "mergedefault", "verifyowner", "verifydefault", "atstep", "returned", "stopped", "norecord", "contradicts",
 		"testerpush", "testerpushmerged", "pushbetween", "pushbetweenmerged", "retaken", "accepting",
 		"lostworker", "icebox", "linger", "stoppedbeside", "returnwaits", "passedwaits", "inputreturned", "signedwaits", "mergerwaits", "twotasks", "retroopen", "stoppedmerged",
-		"planned", "plannedpaused", "reviewing", "reviewingpaused", "reviewed", "reviewedpaused", "backlog", "backlogpaused", "todountaken", "parkedicebox", "parkedbacklog", "releasedicebox"}
+		"planned", "plannedpaused", "reviewing", "reviewingpaused", "reviewed", "reviewedpaused", "backlog", "backlogpaused", "todountaken", "parkedicebox", "parkedbacklog", "releasedicebox", "signedbase", "signedbasegoes", "signedchange", "signedchangegoes", "mergedbase", "inputreturnedgoes"}
 }
 
 var lineStoresAsked = flag.String("line.stores", "", "the stores to write, by name with commas between; all of them when empty")
