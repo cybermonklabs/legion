@@ -32,6 +32,7 @@ See `skill://agent-secrets/references/pending-requests.md` for status lookup, gr
 
 - **Give the approver a reason.** Write one sentence in `--reason` that the approver can decide on, and name your issue in it.
   If a person or the model judge decides and `--reason` is missing, the broker denies the whole request.
+  A reason must hold no credential, or the broker refuses the request (`REASON_HOLDS_CREDENTIAL`); cite an approval in prose, such as `approved in dispatch://<issue>/ask/<id>`, not as an `Authorization:` header.
 
 - **Use the key's approval guidance.** `secret show` prints who decides for that key and the guidance the model judge uses.
   Follow the guidance for each key in `--reason`.
