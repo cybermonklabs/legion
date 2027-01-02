@@ -221,7 +221,7 @@ func (s *Store) fillSource(ctx context.Context, row sourceRow) error {
 func (s *Store) fillOne(ctx context.Context, fill func(pgx.Tx) error) error {
 	for tries := 1; ; tries++ {
 		err := s.fillBriefly(ctx, nil, fill)
-		if !ranOutOfTime(ctx, err) || tries == sourceFillTries {
+		if !ranOutOfTime(ctx, err) || tries == 1 {
 			return err
 		}
 		if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
