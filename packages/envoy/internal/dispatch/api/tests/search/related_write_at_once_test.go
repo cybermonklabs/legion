@@ -134,8 +134,8 @@ func TestAWritesRelatedCheckAnswersByKeywordsAtOnce(t *testing.T) {
 		}
 		row := rows[0]
 		if row.Outcome != searchkit.RelatedFound || core.DerefForTest(row.Search) != searchkit.RelatedKeywordsOnly ||
-			core.DerefForTest(row.Reason) != searchkit.RelatedReasonMeaningTimeout || row.MeaningMS != nil || row.TotalMS != 0 {
-			t.Fatalf("%s: related_checks row = %+v, want found by keywords_only for meaning_timeout, with no time of a meaning half and a total of 0 ms on a clock that stands still",
+			core.DerefForTest(row.Reason) != searchkit.RelatedReasonKeywordsRequested || row.MeaningMS != nil || row.TotalMS != 0 {
+			t.Fatalf("%s: related_checks row = %+v, want found by keywords_only for keywords_only_requested, with no time of a meaning half and a total of 0 ms on a clock that stands still",
 				write.name, row)
 		}
 	}

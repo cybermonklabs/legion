@@ -149,6 +149,8 @@ func (w *sightWalk) documents(writer sightCaller) {
 			}
 			ask("a remark on the "+what+"'s document", post, v+"/artifacts/{id}/comments", at+"/comments", map[string]any{"body": "A remark." + cite})
 			ask("a question on the "+what+"'s document", post, v+"/artifacts/{id}/asks", at+"/asks", map[string]any{"question": "Which way, given dispatch://" + cited + "?"})
+			w.documentsNear(writer, v[len("/api/"):], document)
+			settled(document)
 			w.try(writer, "", sightWrite{step: "the " + what + "'s document renamed", method: patch, pattern: v + "/artifacts/{id}", path: at,
 				body: map[string]any{"name": slug + ", renamed.md"}, headers: trees, sent: []string{cited}, again: true})
 			settled(document)

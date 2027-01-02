@@ -6,12 +6,15 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -119,20 +122,103 @@ func (p sightPlanter) askByMeaning() {
 func (w *sightWalk) meaning(writer sightCaller) {
 	w.t.Helper()
 	near := map[string]any{"title": sightMeaning, "text": "Which way does it go?"}
-	issue := map[string]any{"project": apitest.SightSeen, "title": "A " + sightMeaning + " step by " + writer.who, "spec": "# Spec\n\nWhich way does it go?\n", "force": true}
-	question := map[string]any{"question": "Which way does the " + sightMeaning + " go for " + writer.who + "?"}
-	seen, hidden, visible := "/projects/"+apitest.SightSeen, "/projects/"+apitest.SightHidden, "/issues/"+w.routed.visible.Key
+	seen, hidden := "/projects/"+apitest.SightSeen, "/projects/"+apitest.SightHidden
 	for _, write := range []sightWrite{
 		{step: "texts near the hidden ones by meaning", pattern: "/api/v1/projects/{key}/related", path: "/api/v1" + seen + "/related", body: near},
 		{step: "texts near the hidden ones by meaning, with the other projects", pattern: "/api/v2/projects/{key}/related-searches", path: "/api/v2" + seen + "/related-searches?include=other_projects", body: near},
 		{step: "texts near the hidden ones by meaning, in the hidden project", pattern: "/api/v1/projects/{key}/related", path: "/api/v1" + hidden + "/related", body: near, sent: []string{apitest.SightHidden}, pair: true},
 		{step: "texts near the hidden ones by meaning, in the hidden project", pattern: "/api/v2/projects/{key}/related-searches", path: "/api/v2" + hidden + "/related-searches", body: near, sent: []string{apitest.SightHidden}, pair: true},
-		{step: "a question near the hidden ones by meaning", pattern: "/api/v1/issues/{key}/asks", path: "/api/v1" + visible + "/asks", body: question},
-		{step: "a question near the hidden ones by meaning", pattern: "/api/v2/issues/{key}/asks", path: "/api/v2" + visible + "/asks", body: question},
-		{step: "a new issue near the hidden ones by meaning", pattern: "/api/v1/issues", path: "/api/v1/issues", body: issue},
-		{step: "a new issue near the hidden ones by meaning", pattern: "/api/v2/issues", path: "/api/v2/issues", body: issue},
 	} {
 		write.method = http.MethodPost
 		w.try(writer, "", write)
 	}
+	w.conversationsNear(writer)
+}
+
+type sightNear struct{ open, behind string }
+
+// near files two issues of SEEN for each word, which have it in one comment each: an ordinary one, which every reader of
+// SEEN gets, and a status comment whose line about an issue of HIDDEN alone holds the word, so only a reader of HIDDEN
+// finds it.
+func (w *sightWalk) near(words ...string) map[string]sightNear {
+	w.t.Helper()
+	comment := func(title, author, body string) string {
+		key := apitest.CreatedIssue(w.t, "file "+title, w.send(w.member, sightWrite{method: http.MethodPost, path: "/api/v1/issues",
+			body: map[string]any{"project": apitest.SightSeen, "title": title, "force": true}})).Key
+		apitest.SeedExec(w.t, w.tour.Database, "the comment of "+title, `insert into comments (issue_key, author, body) values ($1, $2::jsonb, $3)`, key, author, body)
+		return key
+	}
+	planted := map[string]sightNear{}
+	for _, word := range words {
+		planted[word] = sightNear{
+			open: comment("An open step", `{"kind":"user","id":"`+apitest.SightControl+`"}`, "The "+word+" stands in the open."),
+			behind: comment("A step above others", `{"kind":"system","id":"`+contracts.DispatchStatusCommentActor+`"}`,
+				"Dispatch changed the issues below.\n\n- "+w.f.Hidden.Issue+" moved from `"+word+"` to `done` (`include_children`)"),
+		}
+	}
+	apitest.DrainSearchItems(w.t, w.t.Context(), w.tour.Database)
+	return planted
+}
+
+// writeNear sends a write whose text holds word and no other word to search by, since an answer offers three items at most.
+// It holds the related items in the answer to what near filed for the word: the open issue for every writer, and the other
+// one for a reader of HIDDEN alone.
+func (w *sightWalk) writeNear(writer sightCaller, word string, near sightNear, write sightWrite, related func(*httptest.ResponseRecorder) []string) {
+	w.t.Helper()
+	write.step, write.method = write.step+" near a visible item and a hidden one by its words", http.MethodPost
+	response := w.try(writer, "", write)
+	if !taken(response) {
+		closed := (writer.limited || writer.who == w.restricted.who) && response.Code == http.StatusForbidden && strings.Contains(response.Body.String(), `"RESTRICTED_MEMBER"`)
+		if !closed {
+			w.t.Errorf("%s as %s: %d %.300s, want the write taken", write.path, writer.who, response.Code, response.Body.String())
+		}
+		return
+	}
+	if offered := related(response); !slices.Contains(offered, near.open) || slices.Contains(offered, near.behind) != writer.seesHidden() {
+		w.t.Errorf("%s %q as %s offers %v, want %s, which every reader finds by %q, and %s for a reader of HIDDEN alone",
+			write.path, write.step, writer.who, offered, near.open, word, near.behind)
+	}
+}
+
+func sightNearWord(kind string, writer sightCaller) string {
+	return "quill" + kind + strings.ReplaceAll(writer.who, "-", "")
+}
+
+func (w *sightWalk) relatedOfWrite(response *httptest.ResponseRecorder) []string {
+	w.t.Helper()
+	return apitest.RelatedOwnerKeys(apitest.CrossAdvice(w.t, "the write near planted items", response).Related)
+}
+
+func (w *sightWalk) relatedOfBlock(response *httptest.ResponseRecorder) []string {
+	w.t.Helper()
+	checks, _ := apitest.DecisionBlockChecksOf(w.t, response)
+	if len(checks) != 1 || checks[0].Suggestions == nil {
+		w.t.Errorf("the edit that adds a question answers the checks %+v, want the one of its question", checks)
+		return nil
+	}
+	return apitest.RelatedOwnerKeys(checks[0].Suggestions.Related)
+}
+
+func (w *sightWalk) conversationsNear(writer sightCaller) {
+	w.t.Helper()
+	word := func(kind, v string) string { return sightNearWord(kind+v, writer) }
+	near := w.near(word("ask", "v1"), word("issue", "v1"), word("ask", "v2"), word("issue", "v2"))
+	for _, v := range []string{"v1", "v2"} {
+		base, ask, issue := "/api/"+v, word("ask", v), word("issue", v)
+		w.writeNear(writer, ask, near[ask], sightWrite{step: "a question", pattern: base + "/issues/{key}/asks", path: base + "/issues/" + w.routed.visible.Key + "/asks",
+			body: map[string]any{"question": "Is it the " + ask + "?"}}, w.relatedOfWrite)
+		w.writeNear(writer, issue, near[issue], sightWrite{step: "a new issue", pattern: base + "/issues", path: base + "/issues",
+			body: map[string]any{"project": apitest.SightSeen, "title": "The " + issue, "force": true}}, w.relatedOfWrite)
+	}
+}
+
+func (w *sightWalk) documentsNear(writer sightCaller, v, document string) {
+	w.t.Helper()
+	ask, block := sightNearWord("ask"+v, writer), sightNearWord("block"+v, writer)
+	near, base := w.near(ask, block), "/api/"+v
+	at := base + "/artifacts/" + document
+	w.writeNear(writer, ask, near[ask], sightWrite{step: "a question on a document", pattern: base + "/artifacts/{id}/asks", path: at + "/asks",
+		body: map[string]any{"question": "Is it the " + ask + "?"}}, w.relatedOfWrite)
+	w.writeNear(writer, block, near[block], sightWrite{step: "an edit that adds a question", pattern: base + "/artifacts/{id}/edits", path: at + "/edits",
+		body: apitest.InsertAtEnd(":::ask{#near}\nIs it the " + block + "?\n:::")}, w.relatedOfBlock)
 }

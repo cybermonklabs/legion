@@ -147,9 +147,9 @@ func TestLegionOutageOpensOnceTheDeploymentGrantsItsProject(t *testing.T) {
 }
 
 // A join opens one issue, assigned to the project's default and holding the error as a comment, and
-// embeds nothing, since an outage's create runs no related-item check; another obligation adds a
-// comment; a repeat of an effect adds nothing; a changed body under the same effect is refused; the
-// end closes the issue through the issue writer once.
+// runs no related-item check, since nobody reads its answer; another obligation adds a comment; a
+// repeat of an effect adds nothing; a changed body under the same effect is refused; the end closes
+// the issue through the issue writer once.
 func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	t.Parallel()
 	r := testserver.NewOutageRig(t)
@@ -158,10 +158,10 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 		t.Fatalf("first join: %d %s", first.Code, first.Body.String())
 	}
 	(*api.ServerReadWorkersForTest(r.Served)).Wait()
-	if r.Embedder.Calls != 0 {
-		t.Errorf("the join that opened the outage's issue embedded %d texts, want none: no check reads them", r.Embedder.Calls)
-	}
 	opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, first)
+	if got := apitest.CountRows(t, r.Database, "select count(*) from related_checks where source_issue_key=$1", opened.Issue); got != 0 {
+		t.Errorf("the join that opened the outage's issue ran %d related-item checks, want none", got)
+	}
 	var assignee, status string
 	if err := r.Database.Pool.QueryRow(context.Background(), `select coalesce(assignee,''), status from issues where key=$1`, opened.Issue).Scan(&assignee, &status); err != nil {
 		t.Fatal(err)

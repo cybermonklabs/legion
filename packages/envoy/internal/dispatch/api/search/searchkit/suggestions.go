@@ -298,7 +298,7 @@ func (s *Server) RunRelatedCheck(
 	case s.Deps.Embedder == nil:
 		reason = RelatedReasonNoEmbedder
 	case input.AtOnce:
-		reason = RelatedReasonMeaningTimeout
+		reason = RelatedReasonKeywordsRequested
 	default:
 		meaningCtx, endMeaning = clk.WithDeadline(bounded, started.Add(meaningAllowance))
 		defer endMeaning()
@@ -399,11 +399,11 @@ func (s *Server) RunRelatedCheck(
 		}
 		chosen = clk.Now()
 		suggestions.Search = RelatedKeywordsOnly
-		waited := meaningAllowance.String()
-		if input.AtOnce {
-			waited = relatedWriteWaits
+		suggestions.SearchNote = relatedKeywordsOnlyNote(reason, meaningAllowance.String())
+		if input.AtOnce && reason == RelatedReasonKeywordsRequested {
+			// The dispatch command asks again by meaning only where the note opens with a timeout's words.
+			suggestions.SearchNote = relatedKeywordsOnlyNote(RelatedReasonMeaningTimeout, relatedWriteWaits)
 		}
-		suggestions.SearchNote = relatedKeywordsOnlyNote(reason, waited)
 		record.Reason = reason
 	}
 

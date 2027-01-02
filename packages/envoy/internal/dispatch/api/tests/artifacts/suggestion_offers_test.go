@@ -155,7 +155,8 @@ func recordedCheck(t *testing.T, fixture offerFixture, source searchkit.Suggesti
 	return api.ServerRelatedCheckForTest(fixture.served, core.WithHeldViewerForTest(t.Context(), apitest.EveryProjectViewer), input)
 }
 
-func askTheQuestion(t *testing.T, fixture offerFixture, path string) (*displaymodel.Suggestions, string) {
+// checkOfAnAsk is a recorded check by words and by meaning of a new ask, in place of the one by words that the ask's create ran.
+func checkOfAnAsk(t *testing.T, fixture offerFixture, path string) (*displaymodel.Suggestions, string) {
 	t.Helper()
 	response := apitest.DispatchRequest(t, fixture.handler, http.MethodPost, path,
 		map[string]any{"question": apitest.CrossProjectQuestion}, "alice")
@@ -171,13 +172,62 @@ func askTheQuestion(t *testing.T, fixture offerFixture, path string) (*displaymo
 	}), ask.ID
 }
 
-func TestSuggestionOffersOfAnAskCreateAreRankedRowsOfTheirOwnRole(t *testing.T) {
+// offerToANewAsk stores an ask of the fixture's issue and the first question of the other project as offered to it.
+func offerToANewAsk(t *testing.T, fixture offerFixture) offerRow {
+	t.Helper()
+	ask := apitest.CreateSearchAsk(t, fixture.handler, fixture.host, apitest.CrossProjectQuestion, "Yes", "No")
+	apitest.SeedExec(t, fixture.database, "the offer to "+ask, `
+		insert into write_suggestions
+			(source_kind, source_issue_key, source_ask_id, actor_kind, actor_id, role, rank, suggested_kind, suggested_id, suggested_issue_key)
+		values ('ask', $1, $2::uuid, 'user', 'alice', 'other_project', 0, 'ask', $3, $4)`, fixture.host, ask, fixture.offered[0], fixture.owner)
+	rows := readOfferRows(t, fixture.database, "source_ask_id = $1 and role = 'other_project'", ask)
+	if len(rows) != 1 || rows[0].Swept || rows[0].Outcome != "ignored" {
+		t.Fatalf("stored %v, want one row pending and unswept", rows)
+	}
+	return rows[0]
+}
+
+// TestAnAskCreateRecordsEachItemThatItsAnswerOffers: an ask that shares words with two issues of its project offers them in
+// its answer, and stores one row for each of them, in the order of the answer.
+func TestAnAskCreateRecordsEachItemThatItsAnswerOffers(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	apitest.CreateSuggestionProject(t, handler, "XREAL")
+	near := []string{
+		apitest.CreateSearchIssue(t, handler, "XREAL", "Zymurgy ledger reconciliation", ""),
+		apitest.CreateSearchIssue(t, handler, "XREAL", "Audit of the zymurgy ledger", ""),
+	}
+	host := apitest.CreateSearchIssue(t, handler, "XREAL", "Quarterly planning", "")
+
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+host+"/asks",
+		map[string]any{"question": "Should zymurgy ledger totals round down?"}, "alice")
+	offered := apitest.CrossAdvice(t, "the ask create", response).Related
+	if keys := slices.Sorted(slices.Values(apitest.RelatedOwnerKeys(offered))); !slices.Equal(keys, slices.Sorted(slices.Values(near))) {
+		t.Fatalf("the ask create offers %v, want %v", keys, near)
+	}
+	ask := apitest.DecodeBody[model.Ask](t, response).ID
+	rows := readOfferRows(t, database, "source_ask_id = $1", ask)
+	if len(rows) != len(offered) {
+		t.Fatalf("the ask create stored %v, want one row for each of %+v", rows, offered)
+	}
+	for rank, row := range rows {
+		if row.Role != "related" || row.Rank != rank || row.SuggestedKind != offered[rank].Kind || row.SuggestedID != offered[rank].ID {
+			t.Errorf("row %s, want the related item %s %s at rank %d", row, offered[rank].Kind, offered[rank].ID, rank)
+		}
+		if row.SourceKind != "ask" || offerText(row.SourceIssueKey) != host || row.ActorKind != "user" || row.ActorID != "alice" ||
+			row.Outcome != "ignored" || row.OutcomeDetail != nil || row.Swept {
+			t.Errorf("row %s, want alice's row of the ask on %s, pending and unswept", row, host)
+		}
+	}
+}
+
+func TestSuggestionOffersOfACheckOfAnAskAreRankedRowsOfTheirOwnRole(t *testing.T) {
 	t.Parallel()
 	fixture := seedCrossProjectOffers(t, "XREC", "XRECO", 2)
 
-	offered, askID := askTheQuestion(t, fixture, "/api/v1/issues/"+fixture.host+"/asks")
+	offered, askID := checkOfAnAsk(t, fixture, "/api/v1/issues/"+fixture.host+"/asks")
 	if ids := apitest.CrossProjectItemIDs(offered.OtherProjects); !slices.Equal(ids, fixture.offered) {
-		t.Fatalf("the ask create offered %v, want the two answered questions of XRECO, %v", ids, fixture.offered)
+		t.Fatalf("the check of the ask offered %v, want the two answered questions of XRECO, %v", ids, fixture.offered)
 	}
 
 	rows := readOfferRows(t, fixture.database, "source_ask_id = $1 and role = 'other_project'", askID)
@@ -201,7 +251,7 @@ func TestSuggestionOffersOfAnAskCreateAreRankedRowsOfTheirOwnRole(t *testing.T) 
 		t.Fatalf("the same check recorded %d related rows for %d related items, want one each",
 			len(related), len(offered.Related))
 	}
-	t.Logf("measured: the ask create %s offered %v and recorded them as\n\t%s\n\t%s\nbeside %d row(s) of the role related",
+	t.Logf("measured: the check of the ask %s offered %v and recorded them as\n\t%s\n\t%s\nbeside %d row(s) of the role related",
 		askID, fixture.offered, rows[0], rows[1], len(related))
 }
 
@@ -211,9 +261,9 @@ func TestSuggestionOffersOfAnAskOnAProjectDocumentAreRecorded(t *testing.T) {
 	document := testserver.UploadProjectDocument(t, fixture.handler, "XDOC", "backlog-notes.md",
 		"# Backlog notes\n\nWhat the weekly planning meeting decided.\n")
 
-	offered, askID := askTheQuestion(t, fixture, "/api/v2/artifacts/"+document+"/asks")
+	offered, askID := checkOfAnAsk(t, fixture, "/api/v2/artifacts/"+document+"/asks")
 	if ids := apitest.CrossProjectItemIDs(offered.OtherProjects); !slices.Equal(ids, fixture.offered) {
-		t.Fatalf("the document ask offered %v, want %v", ids, fixture.offered)
+		t.Fatalf("the check of the document ask offered %v, want %v", ids, fixture.offered)
 	}
 
 	rows := readOfferRows(t, fixture.database, "source_ask_id = $1 and role = 'other_project'", askID)
@@ -247,7 +297,7 @@ func TestSuggestionOffersOfANewDecisionBlockReachNoRow(t *testing.T) {
 		t.Fatalf("write_suggestions holds %v of the role with no ask, want the block's offer recorded nowhere", blocks)
 	}
 	t.Logf("measured: the ask block offered %s and left write_suggestions at %d row(s) of the role other_project, "+
-		"each of them an ask create's", fixture.offered[0], len(after))
+		"each of them an ask's", fixture.offered[0], len(after))
 }
 
 func TestSuggestionOfferIsSweptAndStaysIgnoredWithoutLaterActivity(t *testing.T) {
@@ -255,16 +305,12 @@ func TestSuggestionOfferIsSweptAndStaysIgnoredWithoutLaterActivity(t *testing.T)
 	fixture := seedCrossProjectOffers(t, "XSWEEP", "XSWEEPO", 1)
 	from := testserver.DatabaseNow(t, fixture.database.Pool)
 
-	_, askID := askTheQuestion(t, fixture, "/api/v1/issues/"+fixture.host+"/asks")
-	recorded := readOfferRows(t, fixture.database, "source_ask_id = $1 and role = 'other_project'", askID)
-	if len(recorded) != 1 || recorded[0].Swept || recorded[0].Outcome != "ignored" {
-		t.Fatalf("recorded %v, want one row pending and unswept", recorded)
-	}
+	offer := offerToANewAsk(t, fixture)
 
 	if err := sweepSuggestionOutcomes(t, fixture.served); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
-	swept := readOfferRows(t, fixture.database, "id = $1", recorded[0].ID)
+	swept := readOfferRows(t, fixture.database, "id = $1", offer.ID)
 	if len(swept) != 1 || !swept[0].Swept || swept[0].Outcome != "ignored" || swept[0].OutcomeDetail != nil {
 		t.Fatalf("after the sweep the row is %v, want it swept, still ignored and with no detail", swept)
 	}
@@ -277,25 +323,21 @@ func TestSuggestionOfferIsSweptAndStaysIgnoredWithoutLaterActivity(t *testing.T)
 	if report.OtherProjectOffers != 1 {
 		t.Fatalf("other_project_offers = %d, want 1 for the window holding the row: %s", report.OtherProjectOffers, body)
 	}
-	t.Logf("measured: the recorded row is\n\t%s\nand after the sweep\n\t%s\nthe report of XSWEEP over [%s, %s) reads %s",
-		recorded[0], swept[0], stamp(from), stamp(to), body)
+	t.Logf("measured: the stored row is\n\t%s\nand after the sweep\n\t%s\nthe report of XSWEEP over [%s, %s) reads %s",
+		offer, swept[0], stamp(from), stamp(to), body)
 }
 
 func TestSuggestionOfferBecomesActedOnWhenTheSourceCitesTheOfferedAsk(t *testing.T) {
 	t.Parallel()
 	fixture := seedCrossProjectOffers(t, "XCITE", "XCITEO", 1)
 
-	_, askID := askTheQuestion(t, fixture, "/api/v1/issues/"+fixture.host+"/asks")
-	recorded := readOfferRows(t, fixture.database, "source_ask_id = $1 and role = 'other_project'", askID)
-	if len(recorded) != 1 {
-		t.Fatalf("recorded %v, want the one offered question", recorded)
-	}
-	testwait.Until(t, fmt.Sprintf("the database's clock to pass the offer row's created_at %s (its clock)", recorded[0].CreatedAt), func() (time.Time, bool) {
+	offer := offerToANewAsk(t, fixture)
+	testwait.Until(t, fmt.Sprintf("the database's clock to pass the offer row's created_at %s (its clock)", offer.CreatedAt), func() (time.Time, bool) {
 		var now time.Time
 		if err := fixture.database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&now); err != nil {
 			t.Fatalf("read the database's clock: %v", err)
 		}
-		return now, now.After(recorded[0].CreatedAt)
+		return now, now.After(offer.CreatedAt)
 	})
 
 	citation := "dispatch://" + fixture.owner + "/ask/" + fixture.offered[0]
@@ -304,7 +346,7 @@ func TestSuggestionOfferBecomesActedOnWhenTheSourceCitesTheOfferedAsk(t *testing
 	if err := sweepSuggestionOutcomes(t, fixture.served); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
-	judged := readOfferRows(t, fixture.database, "id = $1", recorded[0].ID)
+	judged := readOfferRows(t, fixture.database, "id = $1", offer.ID)
 	if len(judged) != 1 || judged[0].Outcome != "acted_on" || !judged[0].Swept {
 		t.Fatalf("after the sweep the row is %v, want it acted_on and swept", judged)
 	}
