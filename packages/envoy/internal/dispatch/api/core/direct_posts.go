@@ -93,15 +93,14 @@ func (s *Server) InDirectConversation(r *http.Request, owner, head, session stri
 	if spoke, err := SpokeInDirectConversation(r.Context(), s.Database(), owner, head, session); err != nil || spoke {
 		return spoke, false, err
 	}
-	return s.succeedsInDirectConversation(r, owner, session)
+	return s.succeedsInDirectConversation(r.Context(), owner, session)
 }
 
 // SeenInDirectConversation is InDirectConversation by what SeenToSpeakInDirectConversation answers for
 // the request's viewer.
 func (s *Server) SeenInDirectConversation(
-	r *http.Request, owner, head, session, post string, attempt int,
+	ctx context.Context, owner, head, session, post string, attempt int,
 ) (in, successor bool, err error) {
-	ctx := r.Context()
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return false, false, ViewerReadRefusal(err)
@@ -110,11 +109,11 @@ func (s *Server) SeenInDirectConversation(
 	if spoke, err := SeenToSpeakInDirectConversation(ctx, s.Database(), owner, head, session, post, attempt, viewer); err != nil || spoke {
 		return spoke, false, err
 	}
-	return s.succeedsInDirectConversation(r, owner, session)
+	return s.succeedsInDirectConversation(ctx, owner, session)
 }
 
-func (s *Server) succeedsInDirectConversation(r *http.Request, owner, session string) (in, successor bool, err error) {
-	actor, _, ok := AdmittedCallerOf(r)
+func (s *Server) succeedsInDirectConversation(ctx context.Context, owner, session string) (in, successor bool, err error) {
+	actor, _, ok := AdmittedCallerIn(ctx)
 	if !ok {
 		return false, false, ErrNoAdmittedCaller
 	}
@@ -122,12 +121,12 @@ func (s *Server) succeedsInDirectConversation(r *http.Request, owner, session st
 		return false, false, nil
 	}
 	actor.Kind, actor.ID = "session", session
-	principal, err := s.CallerPrincipal(r)
+	principal, err := CallerPrincipal(ctx)
 	if err != nil {
 		return false, false, err
 	}
 	route := "session:" + owner
-	resolution, err := s.LookUpRoleHolderReply(r.Context(), route, &owner, actor, principal)
+	resolution, err := s.LookUpRoleHolderReply(ctx, route, &owner, actor, principal)
 	if err != nil {
 		return false, false, err
 	}
@@ -164,7 +163,7 @@ func (s *Server) sessionReadsDirectPost(r *http.Request, id, session string) (bo
 	if err != nil || !direct {
 		return false, err
 	}
-	if in, _, err := s.SeenInDirectConversation(r, owner, head, session, id, 0); err != nil || !in {
+	if in, _, err := s.SeenInDirectConversation(r.Context(), owner, head, session, id, 0); err != nil || !in {
 		return false, err
 	}
 	_, viewer, resolved, err := s.RequestViewerOf(r)

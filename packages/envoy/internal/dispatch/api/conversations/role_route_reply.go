@@ -1,9 +1,9 @@
 package conversations
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -35,22 +35,22 @@ func (s *Server) answeredBy(target, named, state, replier string) string {
 	return named
 }
 
-func (s *Server) roleHolderReplyOf(r *http.Request, actor model.Actor, id, query string, args ...any) (core.RoleHolderReply, error) {
+func (s *Server) roleHolderReplyOf(ctx context.Context, actor model.Actor, id, query string, args ...any) (core.RoleHolderReply, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return core.RoleHolderReply{}, nil
 	}
 	var route string
 	var attemptSession *string
-	err := s.Deps.Store.Pool.QueryRow(r.Context(), query, append([]any{id}, args...)...).Scan(&route, &attemptSession)
+	err := s.Deps.Store.Pool.QueryRow(ctx, query, append([]any{id}, args...)...).Scan(&route, &attemptSession)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return core.RoleHolderReply{}, nil
 	}
 	if err != nil {
 		return core.RoleHolderReply{}, fmt.Errorf("read the route and the attempt that the reply to %s answers: %w", id, err)
 	}
-	principal, err := s.CallerPrincipal(r)
+	principal, err := core.CallerPrincipal(ctx)
 	if err != nil {
 		return core.RoleHolderReply{}, err
 	}
-	return s.LookUpRoleHolderReply(r.Context(), route, attemptSession, actor, principal)
+	return s.LookUpRoleHolderReply(ctx, route, attemptSession, actor, principal)
 }
