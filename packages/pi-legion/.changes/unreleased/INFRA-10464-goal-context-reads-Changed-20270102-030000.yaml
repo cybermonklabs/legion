@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The goal context of a root architect reads Dispatch at `/api/v2` alone. It finds `goal-check.md` with `GET /api/v2/issues/<key>/artifacts?slug=goal-check-md`, and reads the approved spec, each plan and the goal check with `GET /api/v2/artifacts/{id}?version=<number>`. The text of the goal context does not change. This release needs a Dispatch that answers `version=` on `GET /api/v2/artifacts/{id}`; with an older one the goal context cannot be read.
+time: 2027-01-02T03:00:00Z
+custom:
+  Issue: INFRA-10464
