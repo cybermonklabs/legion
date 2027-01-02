@@ -1377,9 +1377,8 @@ func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		return ErrTaskCustodyChanged
 	}
 	checkoutMismatch := observed.Cause.Kind == runtime.DeathMissingCheckout
-	generation, launched := observed.Locator.LauncherGeneration()
-	if checkoutMismatch && (observed.Kind != runtime.Gone || observed.Displaced || !launched ||
-		generation != saved.ProcessGeneration || !reflect.DeepEqual(&observed.Locator, saved.ProcessLocator)) {
+	if checkoutMismatch && (observed.Kind != runtime.Gone || observed.Displaced || observed.Locator.Sandbox == nil ||
+		observed.Locator.Sandbox.Generation != saved.ProcessGeneration || !reflect.DeepEqual(&observed.Locator, saved.ProcessLocator)) {
 		return ErrTaskCustodyChanged
 	}
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
