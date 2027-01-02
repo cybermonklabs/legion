@@ -100,6 +100,8 @@ var authors = []struct {
 	{"an agent of both projects", []string{apitest.BrokerTestProject, apitest.PrivateTestProject}, apitest.BrokerTestProject, false},
 	{"an agent of the hidden project, whose entry names the visible one", []string{apitest.PrivateTestProject}, apitest.BrokerTestProject, false},
 	{"an agent of the visible project, whose entry names the hidden one", []string{apitest.BrokerTestProject}, apitest.PrivateTestProject, false},
+	{"an agent of two hidden projects, whose entry names one", []string{apitest.PrivateTestProject, otherPrivateProject}, apitest.PrivateTestProject, false},
+	{"an agent of one hidden project, whose entry names it", []string{apitest.PrivateTestProject}, apitest.PrivateTestProject, false},
 	{"an agent that no record places in a project", nil, "", true},
 }
 
