@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  An imported task keeps the compatible worker's conversation when its first launch is refused or
+  ends before delivering the task. A repository role with changed or missing historical type
+  evidence still starts a fresh conversation.
+time: 2027-01-02T08:29:17Z
+custom:
+    Issue: imported-session-retry
