@@ -91,8 +91,7 @@ func CommentMentionIdempotencyKey(commentID, target, mentionMode string, attempt
 // MessageIdempotencyKey is the idempotency key every send of an attempt that a build before
 // release 1 opened of a message goes under, <message>:<mode>. It is scoped to the message and the
 // mode and stable across every attempt of that pair, so a send that already landed is recognised
-// as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts). The outbox's adoption
-// of such an attempt that has no intent names it.
+// as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts).
 func MessageIdempotencyKey(messageID, mode string) string {
 	return messageID + ":" + mode
 }
@@ -164,18 +163,6 @@ func secondsInterval(span time.Duration) string {
 // so, a comment mention's and a targeted message's alike.
 var DeliveryClaimFreeSQL = `(claimed_at is null or claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
 
-// DeliveryClaimSinceSQL is true of a delivery attempt whose claim was written by the holder of the
-// claim param names: the row was claimed no earlier than param and less than DeliveryClaimLapse
-// after it. A claim only moves forward, and another sender takes one only once the claim on the
-// row has lapsed (DeliveryClaimFreeSQL), so the claim it writes is more than a lease past every
-// claim the row carried before it, param among them. A claim inside the lease after param is
-// therefore its holder's own, whether or not param is still live. The delivery sweep's settle of
-// a superseded attempt reads it beside DeliveryClaimFreeSQL (supersedeCommentDelivery in
-// internal/dispatch/api/conversations), with the claim it recorded as param.
-func DeliveryClaimSinceSQL(param string) string {
-	return `(claimed_at >= ` + param + ` and claimed_at < ` + param + ` + ` + DeliveryClaimLapseInterval + `)`
-}
-
 func mentionLaterAttemptSQL(row, condition string) string {
 	return mentionLaterAttemptOfSQL(row+`.comment_id`, row+`.target`, row+`.attempt`, condition)
 }
@@ -226,16 +213,14 @@ func MentionDeliveredAfterSQL(comment, target, attempt string) string {
 // (MentionAttemptStandsSQL), inside the limit that the relay sends it by (DeliveryIntent.RetryDeadline):
 // RoleMaxTryAge from the first try of a role's, and otherwise MentionSweepWindow from its creation.
 func MentionAttemptIsTheMentionsSQL(row string) string {
-	return `(` + MentionAttemptStandsSQL(row) + ` and coalesce((
-		select min(` + RoleTriesEndSQL("tried") + `) from delivery_intents tried
-		where ` + IntentAttemptSQL("tried", row) + `
-	), ` + row + `.created_at + ` + MentionSweepWindowInterval + `) > now())`
+	return `(` + MentionAttemptStandsSQL(row) + ` and coalesce(` + RoleTriesEndSQL(row) + `, ` +
+		row + `.created_at + ` + MentionSweepWindowInterval + `) > now())`
 }
 
-// RoleTriesEndSQL is when the tries of the post for a role in the delivery_intents row named row end, RoleMaxTryAge
-// after the first one. It is null for a post that no try began for, and for one to no role.
+// RoleTriesEndSQL is when the tries of the attempt named row end, where it is for a role: RoleMaxTryAge after the
+// first one. It is null for an attempt that no try began for, and for one to no role.
 func RoleTriesEndSQL(row string) string {
-	return `(case when ` + row + `.target like 'role:%' then ` + row + `.first_tried_at + ` + secondsInterval(RoleMaxTryAge) + ` end)`
+	return `(case when ` + row + `.target like 'role:%' then ` + row + `.send_first_tried_at + ` + secondsInterval(RoleMaxTryAge) + ` end)`
 }
 
 // DeliveryClaimFreeRowSQL is DeliveryClaimFreeSQL over the row named row, for a predicate that
@@ -251,10 +236,9 @@ func mentionAttemptPastClaimLapseSQL(row string) string {
 
 // OwedMentionAttemptSQL is true of a pending attempt the relay sends now: the mention's, created
 // at least DeliveryClaimLapse ago (mentionAttemptPastClaimLapseSQL), and held by no sender, so an
-// attempt its own process opened is left to that process for its first minute. An attempt a build
-// before the delivery intents left with no intent of its own is adopted by the outbox's intent
-// pass, which gives it the intent the relay sends it under (adoptOldBuildAttempts in
-// internal/dispatch/outbox); the delivery sweep's settle passes read it too.
+// attempt its own process opened is left to that process for its first minute. The delivery sweep
+// reads it to end the attempts of a post that can reach nobody (UndeliverableDeliveries in
+// internal/dispatch/api/conversations).
 func OwedMentionAttemptSQL(row string) string {
 	return `(` + mentionAttemptPastClaimLapseSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
 }

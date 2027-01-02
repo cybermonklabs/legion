@@ -18,7 +18,7 @@ var MessageReplacedErrors = []string{model.MessageSupersededByModeChange, Messag
 
 const receiptTypes = `('comment.delivery', 'message.delivery')`
 
-// unsettled is the SQL predicate that the intent i of a post's own write still lists its post: its
+// unsettled is the SQL predicate that the attempt queued of a post's own write still lists its post: the
 // attempt has no receipt, or its receipt and each later attempt's at the same target says that a
 // Retry in another mode replaced it (MessageReplacedErrors). So it lists the post from the write's
 // commit until an attempt's receipt decides the post's delivery: once an attempt is taken, the arm of
@@ -26,9 +26,8 @@ const receiptTypes = `('comment.delivery', 'message.delivery')`
 // an attempt but one commits its new state with its receipt, an event that names the post. The
 // exception is an attempt that the relay ends as failed past its bound, because its rows cannot be
 // read (api's endUnreadableIntent). It has no receipt, so a read as of a bound and a read at a cut go
-// on listing its post, and a read of the attempts' states now does not. The test is of the attempts,
-// never of the intent, which can settle with no event after another writer's receipt (api's
-// SettleRelayIntent).
+// on listing its post, and a read of the attempts' states now does not. The test is of the attempts'
+// states, never of the end of a sending, which can come with no event after another writer's receipt.
 //
 // As of the event id bound, where it is not empty, the receipts at or below it say which attempts
 // had settled, whatever the attempts' states are now, each attempt's newest receipt its own. With
@@ -47,18 +46,18 @@ func unsettled(atCut bool, bound string) string {
 	replaced := func(failure string) string {
 		return `coalesce(` + failure + ` in ('` + strings.Join(MessageReplacedErrors, "', '") + `'), false)`
 	}
-	settled := `select walked.attempt = i.attempt as own,
+	settled := `select walked.attempt = queued.attempt as own,
 			       walked.state = '` + model.DeliveryStateFailed + `' and ` + replaced("walked.error") + ` as superseded
 			from (
 				select attempt, state, error from comment_deliveries settled_attempt
-				where settled_attempt.comment_id = i.post_id and settled_attempt.target = i.target
+				where settled_attempt.comment_id = queued.comment_id and settled_attempt.target = queued.target
 				order by attempt offset 0
 			) walked
 			where walked.state <> '` + open + `'`
 	if bound != "" && !atCut {
-		settled = `select distinct on (settled_receipt.payload->>'attempt') settled_receipt.payload->>'attempt' = i.attempt::text as own,
+		settled = `select distinct on (settled_receipt.payload->>'attempt') settled_receipt.payload->>'attempt' = queued.attempt::text as own,
 			       settled_receipt.payload->>'state' = '` + model.DeliveryStateFailed + `' and ` + replaced("settled_receipt.payload->>'error'") + ` as superseded
-			from ` + postReceipts("settled_receipt", "i.post_id::text") + ` and ` + receiptTarget("settled_receipt") + ` = i.target
+			from ` + postReceipts("settled_receipt", "queued.comment_id::text") + ` and ` + receiptTarget("settled_receipt") + ` = queued.target
 			  and settled_receipt.id <= ` + bound + `
 			order by settled_receipt.payload->>'attempt', settled_receipt.id desc`
 	}
@@ -174,9 +173,9 @@ func receiptTarget(receipt string) string {
 //     since the window's start,
 //     of which event_recipients holds a row that addresses the session: the route, claimant,
 //     credit, author, follower and answer-party rows the write records at the event's commit,
-//     and the rows an older build's outbox records for an event with no mark once the
-//     session's copy reached the session and those the catch-up pass records for an event an
-//     older build wrote or published, each of which records a copy that reached the session. A
+//     and the rows the outbox of an older build recorded once the session's copy reached the
+//     session. A row of reason published, which no write names, records a copy that reached the
+//     session too. A
 //     role's row names no session, so the list never holds what an issue's role: route
 //     delivered. A row is listed from its write, whatever then becomes of the event's copies: an
 //     item whose copy the outbox could not send after the write's commit is still the session's

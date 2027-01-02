@@ -22,18 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func unclaimedPending(t *testing.T, database *store.Store, commentID, target string) bool {
-	t.Helper()
-	var unclaimed bool
-	if err := database.Pool.QueryRow(context.Background(), `
-		select state = 'pending' and claimed_at is null from comment_deliveries
-		where comment_id = $1 and target = $2 and attempt = 1
-	`, commentID, target).Scan(&unclaimed); err != nil {
-		t.Fatalf("read the attempt of %s for %s: %v", commentID, target, err)
-	}
-	return unclaimed
-}
-
 func claimedPending(t *testing.T, database *store.Store, commentID, target string) bool {
 	t.Helper()
 	var claimed bool
@@ -205,16 +193,6 @@ func claimRunSpan(t *testing.T) time.Duration {
 		left = time.Until(end)
 	}
 	return min((left+time.Second-1)/time.Second*time.Second, model.MentionSweepWindow/8)
-}
-
-func ageAttempts(t *testing.T, database *store.Store, commentIDs ...string) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		update comment_deliveries set created_at = created_at - `+model.DeliveryClaimLapseInterval+` - interval '1 second'
-		where comment_id = any($1)
-	`, commentIDs); err != nil {
-		t.Fatalf("age the attempts: %v", err)
-	}
 }
 
 // A person's Retry of a mention whose first attempt the relay has not sent opens the attempt that

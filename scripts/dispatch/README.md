@@ -140,8 +140,8 @@ Pass it as `--lexeme-database "$TMPDIR/pg/.s.PGSQL.5432"`; the check connects as
 ## Cases of an older plugin
 
 - `OLDER_PLUGIN_CASES_DATABASE_URL`: the URL of a read-only login to Dispatch's database that can
-  read `comments`, `comment_mentions`, `comment_deliveries`, `messages`, `message_deliveries`,
-  `delivery_intents` and `events`.
+  read `comments`, `comment_mentions`, `comment_deliveries`, `messages`, `message_deliveries`
+  and `events`.
 - `tq` on the `PATH`, which reads the transcript store.
 - For a window after the release, the sessions of each hub, each a saved
   `GET /v1/sessions?include=unresponsive`: `--sessions-attached` from before the release, which is

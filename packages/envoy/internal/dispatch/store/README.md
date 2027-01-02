@@ -414,6 +414,13 @@ In the first case the migration also ends the table's row there: it sets `done_a
 It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
 From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
 
+**A table that takes keys from another one leaves the key fill a release before the one that drops it.**
+Its entry in `RowSecurityClasses` names that release's migration in `Leaving`, and the key fill and the propagations then pass it by.
+That migration writes each propagation that named the table again without it, and ends the table's row in `key_fills` with the statement of `endKeyFillStep`.
+The key fill ends such a row again wherever a restore has opened it, and no other step waits for it.
+When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
+The migration that drops it also deletes its row in `key_fills`: no release knows the row after that, so nothing would end it once a restore had opened it again.
+
 A statement that finds rows by a list of two or more columns takes the table's whole key from the list, also a column that is the same for each entry, such as the document's id, as `namedLinks` in `internal/dispatch/refs` does.
 After five executions on one connection PostgreSQL can keep one plan for lists of every length, which expects ten entries and, where most documents have few rows, one stored row.
 With the document's id beside the list, that plan reads the document's rows and compares each with the whole list: for 3,900 stored and 3,900 new references one such delete took 5 s, and 15 to 76 ms for each of the first five executions.
@@ -1836,6 +1843,80 @@ A statement whose wait for a lock ends on another connection runs on that helper
 Send a statement's savepoint and `statement_timeout` in round trips before its batch, because pgx parses every new statement of a batch before it runs the first, and PostgreSQL takes a statement's locks as it parses it.
 End the savepoint of a failed statement with `store.RollbackAndRelease`, because in one batch PostgreSQL refuses the release before the rollback runs.
 
+## The locks of a delivery attempt
+
+An attempt to deliver a post is a row of `comment_deliveries`, which also holds its place in the queue that the relay sends from.
+Only the package `internal/dispatch/attempts` writes it, outside the key fill, the release pass `attempt-sends-copy` and the triggers.
+Each write of that package takes its locks in this order, and skips those that it does not need:
+
+1. the issue or document of the post (`LockOwners`)
+
+2. the post
+
+3. the attempt, and several attempts in the order of post, target and number
+
+4. the publisher hold's row in `duty_holds`
+
+The post comes before the attempt because a Stop of a session locks its posts first (`lockWithdrawnPosts`).
+
+- A write of an attempt takes its lock in a statement of its own.
+  A statement that waits for a row reads that row anew and every other row as it was before the wait, so a lock inside the write would judge what the holder left by the old rows.
+  In the opening of a write that takes its turn, `LockRows` only tries the lock and the opening runs again, so the end of a kept copy holds no issue while it waits for an attempt.
+
+- The key fill writes an attempt without its lock.
+  It writes the access keys and, for an error from before `error_author`, the author of the error, and a write of `attempts` decides none of them (`TestTheKeyFillWritesOnlyTheKeysOfAnAttempt`).
+  The triggers pass none of these columns on, so the fill of an attempt writes neither `delivery_intents` nor `kept_delivery_expiries` (`TestTheKeysOfAnAttemptWriteNoOldTable`).
+
+- A write that takes several attempts locks them all first, and then writes each in a statement of its own.
+  At the commit, each change of a column that a list of comments can show writes the issue's row of `comment_watermarks` (`comment_deliveries_watermark`), in an order that the order of the attempts does not decide.
+  So a write that changes such columns of attempts of several issues also holds the lock of each issue, or it writes one attempt for each commit, as the renewal of claims does (`attempts.Renew`).
+  A write of the `send_*` columns alone writes no such row.
+
+- The triggers that keep `delivery_intents` and `kept_delivery_expiries` right for a process of the build before run behind the lock of the attempt, and write their row after it.
+  A process of that build locks the attempt before it writes either table, so the two never wait for each other in a circle.
+
+## The sending on the attempt's row
+
+The `send_*` columns of `comment_deliveries` hold what an attempt's row in `delivery_intents` holds, and `send_ended_envelopes` holds what `kept_delivery_expiries` says of its copies.
+The release that added them keeps both tables for the build before it, and triggers pass each write of one side on to the other in the same transaction (`20270102071000_attempt_in_one_row_functions`).
+Both tables have left the key fill (`Leaving` in `RowSecurityClasses`), so the release that drops them also deletes their two rows of `key_fills`.
+The attempt and its rows in both tables keep the keys that the post had when they were written, also after the post's document has moved to another project.
+
+**An attempt without its key (`send_key`) gets no row in `delivery_intents`.**
+Do not make the trigger fill that row in when the attempt is stored, for two reasons:
+
+- The build before stores the attempt first and then its own row in `delivery_intents`, with no `on conflict`.
+  A row that the trigger had made by then stands at the same key of `delivery_intents_attempt`, so PostgreSQL refuses the second insert, and the person's comment goes with it.
+
+- An attempt of an older build can stand as `pending` for good with no row in the queue.
+  A row for it would send that old post now.
+
+So store the attempt first, and set its key, its event, `send_queued_at` and `send_tries` together in one later statement of the same transaction, or give all of them in the insert.
+
+- A row of the queue reaches an attempt that has no key yet, or the key and the time of the row.
+  So where two rows of the queue name one attempt, the attempt follows the first one.
+
+- A write of the attempt passes on only the columns that it changed.
+  One statement of the build before can change both rows, and then the attempt's trigger runs first, while the attempt still has the older values of the sending.
+  All of them together would undo what the statement wrote to the queue.
+
+- The claim goes to the row only while both the attempt and its sending are open.
+  A relay of the build before ends a row by the claim that it took, also where an answer has ended the attempt meanwhile.
+
+- A transaction that sets `dispatch.attempt_followed` to `on` with `set_config(…, true)` writes one side alone.
+  Only a copy that compares both sides itself may do so.
+
+- The release pass `attempt-sends-copy` (`CopyAttemptSends`) gives the attempts from before the columns their key, and every process waits for it before it serves, because the sender reads the attempts alone.
+  It holds up to 500 attempts at a time, so it never waits for one that another transaction holds: it passes over that attempt and comes back later.
+  Do not make it wait: a write of the build before that holds one attempt and wants a second one could then wait for the pass while the pass waits for it, and PostgreSQL would end one of the two.
+  For the same reason it takes no lock of an issue or a document.
+  It marks no list as changed, because `comment_deliveries_watermark` names none of the columns that it writes.
+  It leaves a row of the queue whose attempt is gone where it is: the build before ends such a row as `refused` and sends nothing, and the sender of this one never reads it.
+  The triggers keep what it wrote, also after a rollback, so one receipt in `release_pass_receipts` is enough for every later build.
+
+- `comment_deliveries_watermark` names the columns whose change marks a list of comments as changed.
+  Add a new column of `comment_deliveries` there if a list shows it.
+
 ## Event delivery state
 
 `event_delivery_state` owns `published_at`, `attempt_count`, `next_attempt_at`, `published_destinations`, `publish_error`, `refused_destinations`, `owed_keys` and `owed_seq`.
@@ -1886,7 +1967,7 @@ Run the two with `bazel test` on their labels in `//packages/envoy/internal/disp
 Each root keeps the default 60-second case cap, and each part has a 60-second deadline.
 
 Each physical interval records every public table's inserts, updates, deletes, HOT and new-page updates, live/dead estimates, heap/index/total bytes and maintenance counters, with aggregate totals.
-It separates history import, broker append with its insert trigger, deterministic timestamp setup, catch-up writes and each settlement phase.
+It separates history import, broker append with its insert trigger, deterministic timestamp setup and each settlement phase.
 It preserves table reloptions and reports the settings that affect WAL, insert-LSN distance, `pg_stat_wal`, checkpoint counts, autovacuum workers and other active or uninspectable clients.
 Before the initial physical check, a bounded wait lets other clients, including a previous fixture's asynchronous database drop, become idle.
 Each Before snapshot is read inside that bounded wait until the accepted snapshot sees no active or uninspectable client.
@@ -1902,7 +1983,7 @@ Custom and generic plans run in separate fresh databases with matching history a
 They never replay writes on the physical-measurement database.
 The replay uses named prepared statements, PostgreSQL-inferred parameter OIDs and `EXPLAIN (ANALYZE, BUFFERS, WAL, FORMAT JSON) EXECUTE`.
 It retains one plan per distinct SQL statement per entry-point label and executes repetitions in order.
-Plans include ordinary fresh, future and due retry/owner-window claims, next retry, oldest unsent, both owed reads, the combined mention-copy rule, answers position, published/unpublished recipient catch-up, append and settlement.
+Plans include ordinary fresh, future and due retry/owner-window claims, next retry, oldest unsent, both owed reads, the combined mention-copy rule, answers position, append and settlement.
 Nested function and trigger statements are charged to physical intervals but do not receive independent plans from this tracer.
 An entry point outside these families needs a measurement of its own.
 
@@ -1915,7 +1996,7 @@ Unchanged release and owed snapshots must leave all tables write-free and author
 Repeating a completed outcome writes no row.
 The idle fixture asserts no claim scan and no delivery-table write during twelve seconds at rest, counts the five-second oldest-unsent reader separately, and proves its counters with a later commit/settlement.
 It registers no metrics, so the count by destination does not run there.
-Expiry passes keep their thirty-second cadence; intent adoption is not wired by that fixture and remains a separate production periodic path.
+Expiry passes keep their thirty-second cadence.
 The idle fixture never advances its fake hold clock, so lease renewal activity and cost are unmeasured.
 `outbox/fault_resend_test.go` loses a send, its answer or the record of a batch on a real NATS server.
 It proves that a retry stores a lost copy once and in order, that a resend after the stream's duplicate window keeps its event id and sequence, and that an event past the dead-letter threshold is still published.

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -37,7 +36,7 @@ func TestAClockThatFailsAfterTheFirstTryWriteUndoesTheTry(t *testing.T) {
 			} {
 				t.Run(route+", "+kind+", "+row.name, func(t *testing.T) {
 					t.Parallel()
-					gate := storetest.NewStatementGate()
+					gate := newBatchGate()
 					var database *store.Store
 					var served *api.ServerForTest
 					var post string
@@ -78,7 +77,7 @@ func TestAClockThatFailsAfterTheFirstTryWriteUndoesTheTry(t *testing.T) {
 					var atWrite recordedAttempt
 					gate.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
 						atWrite = attemptOfPost(t, database, wire, 1)
-						gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "select now()" }, func(ctx context.Context, conn *pgx.Conn) {
+						gate.Arm(readsTheSendClock, func(ctx context.Context, conn *pgx.Conn) {
 							closed = true
 							lost.Store(row.holdLost)
 							_ = conn.Close(ctx)

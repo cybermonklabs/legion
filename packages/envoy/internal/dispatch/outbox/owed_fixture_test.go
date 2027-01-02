@@ -21,7 +21,6 @@ func seedCountPages(t *testing.T, database *store.Store, count int) {
 		}
 	}
 	for _, query := range []string{
-		`insert into event_recipients_written (event_id) select id from events`,
 		`insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 		 select id, 'session', 's1', 'route', 1, true, true, created_at from events`,
 	} {

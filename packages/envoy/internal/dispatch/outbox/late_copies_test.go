@@ -3,7 +3,6 @@ package outbox
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -170,10 +168,9 @@ func (s *laneScene) requireNamedOnce(t *testing.T, copied []model.Event) {
 		t.Errorf("the session's subject holds events %v, want each of %v once", bySubject[laneReaderSubject()], eventNumbers(copied))
 	}
 	for _, event := range copied {
-		comment, _ := commentOf(event)
-		delivered := history(t, s.database, graphstore.KindComment, comment.ID, graphstore.TupleDeliveredTo)
-		if len(delivered) != 1 || delivered[0].ToKind != graphstore.KindSession || delivered[0].ToID != laneReader || delivered[0].SourceEvent != event.ID {
-			t.Errorf("the comment of event %d has the deliveries %+v, want one, to the session", event.ID, delivered)
+		rows := storetest.ReadRecipientRows(t, s.database, []int64{event.ID})[event.ID]
+		if len(rows) != 1 || rows[0].Kind != model.RecipientKindSession || rows[0].Addressee != laneReader {
+			t.Errorf("event %d has the recipients %+v, want one, the session", event.ID, rows)
 		}
 	}
 }
@@ -379,6 +376,20 @@ func listedToTheReader(t *testing.T, database *store.Store) []string {
 	return listed
 }
 
+func changedForTheReader(t *testing.T, database *store.Store, position sessionanswers.Position, upTo int64) []string {
+	t.Helper()
+	change, err := sessionanswers.Changes(t.Context(), database.Pool, *model.ServerViewer, laneReader, false, position, upTo, time.Now().Add(-time.Hour), false, false)
+	if err != nil {
+		t.Fatalf("read what changed in the session's answers: %v", err)
+	}
+	named := make([]string, len(change.Changed))
+	for index, item := range change.Changed {
+		named[index] = item.ID
+	}
+	slices.Sort(named)
+	return named
+}
+
 func writeTheCommentOf(t *testing.T, database *store.Store, event model.Event) string {
 	t.Helper()
 	comment, _ := commentOf(event)
@@ -390,25 +401,7 @@ func writeTheCommentOf(t *testing.T, database *store.Store, event model.Event) s
 	return comment.ID
 }
 
-func (s *laneScene) catchUpTheRecipientsPast(t *testing.T, eventID int64) {
-	t.Helper()
-	testwait.Until(t, "the recipients' catch-up pass to go by the last event", func() (struct{}, bool) {
-		if _, err := s.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-			t.Fatalf("catch up the recipients: %v", err)
-		}
-		var passed bool
-		if err := s.database.Pool.QueryRow(t.Context(), `
-			select exists (
-				select from event_recipients_catch_up k join event_delivery e on (k.published_at, k.event_id) >= (e.published_at, e.id) where e.id = $1
-			)
-		`, eventID).Scan(&passed); err != nil {
-			t.Fatalf("read whether the catch-up pass went by event %d: %v", eventID, err)
-		}
-		return struct{}{}, passed
-	})
-}
-
-func TestALateCopyIsListedThoughTheCatchUpPassWentByItsEvent(t *testing.T) {
+func TestALateCopyIsListedOnceItsEventIsPublished(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
 	var run *laneScan
@@ -421,15 +414,21 @@ func TestALateCopyIsListedThoughTheCatchUpPassWentByItsEvent(t *testing.T) {
 	lapseHold(t, scene.database, scene.outbox.instance)
 	next, hold := scene.successorOffTheProxy(t)
 	next.publishAsTheNextHolder(t, hold, written)
-	scene.catchUpTheRecipientsPast(t, written[len(written)-1].ID)
 	if listed := listedToTheReader(t, scene.database); !slices.Equal(listed, copied) {
 		t.Fatalf("before its late copies are recorded the session's answers list %v, want %v", listed, copied)
+	}
+	position, err := sessionanswers.PositionAt(t.Context(), scene.database.Pool, *model.ServerViewer, written[len(written)-1].ID, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("read the position before the late copies are recorded: %v", err)
 	}
 	answer()
 	scene.requireFenced(t, run)
 	scene.recordLate(t)
 	if listed := listedToTheReader(t, scene.database); !slices.Equal(listed, copied) {
 		t.Errorf("the session's answers list %v, want the comments whose copies it got, %v", listed, copied)
+	}
+	if named := changedForTheReader(t, scene.database, position, position.ID); len(named) != 0 {
+		t.Errorf("an after read from before the late copies were recorded names %v, want none", named)
 	}
 }
 
@@ -491,33 +490,24 @@ func TestALateCopyIsAddedOnlyWhereItsEventHoldsItInNoForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unfit := strings.Repeat("s", graphstore.MaxAddressBytes+1)
 	late := New(Deps{Store: database}).deps.late
 	for index, row := range []struct {
 		name, session string
 		published     []string
 		refused       map[string]string
 		gone          bool
-		message       bool
 		fails         bool
 		want          []string
-		deliveries    int
 	}{
 		{name: "named on Dispatch's form", session: laneReader, published: []string{onForm}, want: []string{onForm}},
 		{name: "refused on Dispatch's form", session: laneReader, refused: map[string]string{onForm: "too large"}},
 		{name: "beside a refused address that only ends in the session's name", session: laneReader,
 			refused: map[string]string{contracts.AgentSubject("TT", laneReader): invalidDirectSubject},
-			want:    []string{laneReaderSubject()}, deliveries: 1},
-		{name: "of a session whose id is past the graph's bound", session: unfit, want: []string{contracts.LegacyAgentSubject(unfit)}},
+			want:    []string{laneReaderSubject()}},
 		{name: "of an event that is gone", session: laneReader, gone: true},
-		{name: "of a message, whose deliveries the graph does not hold", session: laneReader, message: true, want: []string{laneReaderSubject()}},
-		{name: "after a write of it that failed", session: laneReader, fails: true, want: []string{laneReaderSubject()}, deliveries: 1},
+		{name: "after a write of it that failed", session: laneReader, fails: true, want: []string{laneReaderSubject()}},
 	} {
-		copied := copiedComment
-		if row.message {
-			copied = copiedMessage
-		}
-		event := appendEvent(t, database, broker, copied(index+1))
+		event := appendEvent(t, database, broker, copiedComment(index+1))
 		if _, err := database.Pool.Exec(t.Context(), `
 			update event_delivery_state set published_at = now(), published_destinations = coalesce($2::text[], '{}'), refused_destinations = nullif($3::jsonb, 'null') where id = $1
 		`, event.ID, row.published, row.refused); err != nil {
@@ -550,13 +540,6 @@ func TestALateCopyIsAddedOnlyWhereItsEventHoldsItInNoForm(t *testing.T) {
 		}
 		if reached := readRefusedRow(t, database, event.ID).destinations; !slices.Equal(reached, row.want) {
 			t.Errorf("%s: the event names %v, want %v", row.name, reached, row.want)
-		}
-		comment, _ := commentOf(event)
-		if delivered := history(t, database, graphstore.KindComment, comment.ID, graphstore.TupleDeliveredTo); len(delivered) != row.deliveries {
-			t.Errorf("%s: the comment has the deliveries %+v, want %d", row.name, delivered, row.deliveries)
-		}
-		if caused := tuplesUnder(t, database, event.ID); caused != row.deliveries {
-			t.Errorf("%s: the event caused %d tuples of the graph, want %d", row.name, caused, row.deliveries)
 		}
 	}
 }

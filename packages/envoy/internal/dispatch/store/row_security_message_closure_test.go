@@ -140,7 +140,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		{"item_person_mentions", "mention", `insert into item_person_mentions (message_id, login, writer) values ($1::uuid, 'erin', '{"kind":"user","id":"carol"}')`,
 			`where message_id = '` + closureMessage + `'`, alpha, widened, []any{closureMessage}},
 		{"kept_delivery_expiries", "kept identity", `insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('message-closure', 'reviewer', 'message', $1::uuid)`,
-			`where post_id = '` + closureMessage + `'`, alpha, widened, []any{closureMessage}},
+			`where post_id = '` + closureMessage + `'`, alpha, alpha, []any{closureMessage}},
 		{"embedding_window_states", "window state", `insert into embedding_window_states (kind, owner_key, block_state) values ('message_block', 'message/' || $1, 'closure')`,
 			`where kind = 'message_block' and owner_key = 'message/` + closureMessage + `'`, alpha, widened, []any{closureMessage}},
 		{"embeddings", "current window", `insert into embeddings (kind, id, text_snapshot, content_hash) values ('message_block', $1, 'current block', 'closure')`,
@@ -274,7 +274,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		t.Fatal(err)
 	}
 	wantUpdated := slices.DeleteFunc(append(slices.Clone(names), "going_requests"), func(name string) bool {
-		return slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys"}, name)
+		return slices.Contains([]string{"delivery_intents", "events", "kept_delivery_expiries", "message_deliveries", "post_body_history", "request_keys"}, name)
 	})
 	slices.Sort(wantUpdated)
 	slices.Sort(updated)

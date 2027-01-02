@@ -31,9 +31,7 @@ type Broker struct {
 
 const brokerBuffer = 64
 
-// NewBroker returns a broker whose appends write each event's static recipients and its mark. The two
-// go together: an event with no mark says that nobody knows any more whom it reached
-// (outbox.SelectWriteDestinations).
+// NewBroker returns a broker whose appends write each event's static recipients.
 func NewBroker() *Broker {
 	return &Broker{stream: NewStream[model.Event]()}
 }
@@ -350,14 +348,10 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	return b.queueStaticRecipients(batch, e, payload)
 }
 
-// deliverySQL is the part of an append's statement that writes, for each row of appended, the event's
-// delivery state and its mark. An event of which the SQL expression reachesNobody holds is stored as published.
 func deliverySQL(reachesNobody string) string {
 	return `, delivery as (
 			insert into event_delivery_state (id, published_at) select id, case when ` + reachesNobody + ` then now() end from appended
 			on conflict (id) do nothing
-		), marked as (
-			insert into event_recipients_written (event_id) select id from appended
 		)`
 }
 

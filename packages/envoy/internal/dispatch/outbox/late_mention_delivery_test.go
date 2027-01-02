@@ -14,20 +14,19 @@ import (
 
 // TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles is the defect
 // the check c-person-graph found in production: a mention whose attempt settled
-// sent after the outbox had published its comment was recorded nowhere - no delivered_to tuple,
-// no page of the session and no part_of under it - because the comment's batch reads the
-// attempts as they stand when it runs, and nothing holds a comment back for a mention of a
-// session it sends no copy to. The delivery is recorded under the attempt's own comment.delivery
-// receipt (deliveredGraph, mentionReached), whenever the outbox reads that receipt.
+// sent after the outbox had published its comment was recorded nowhere - no page of the session
+// and no part_of under it - because the comment's batch reads the attempts as they stand when it
+// runs, and nothing holds a comment back for a mention of a session it sends no copy to. The
+// session is recorded under the attempt's own comment.delivery receipt (deliveredGraph,
+// mentionReached), whenever the outbox reads that receipt.
 //
 // The run publishes the comment while both of its mentions are still being sent, which records
 // nothing of either. It then settles one attempt sent and the other failed, as the API's sender
-// settles them (settleMention), and scans again. The sent attempt is the comment's delivered_to
-// tuple into its session, the session's node, the session's page and the page's part_of, and the
-// tuples and the page are caused by that attempt's receipt. The failed attempt is nothing at
-// all. A third scan sends all three events again: the comment's batch now reads its attempt
-// sent, as an attempt that settled before its comment was read leaves it, and the receipt's
-// batch states its delivery once more. The store gains no row.
+// settles them (settleMention), and scans again. The sent attempt is the session's node, the
+// session's page and the page's part_of, and the page and its tuple are caused by that attempt's
+// receipt. The failed attempt is nothing at all. A third scan sends all three events again: the
+// comment's batch now reads its attempt sent, as an attempt that settled before its comment was
+// read leaves it, and the receipt's batch states its session once more. The store gains no row.
 func TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles(t *testing.T) {
 	t.Parallel()
 	const reached, unreached = "session-late-reader", "session-never-reached"
@@ -46,9 +45,6 @@ func TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles(t *test
 	outbox := holding(t, Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker})
 	outbox.scan(ctx, unfenced{})
 	requirePublished(t, database, created, true)
-	if delivered := history(t, database, graphstore.KindComment, commentID, graphstore.TupleDeliveredTo); len(delivered) != 0 {
-		t.Fatalf("the comment's batch, which read both attempts pending, recorded the deliveries %+v; a pending attempt delivered nothing", delivered)
-	}
 	requireNoNode(t, database, graphstore.KindPage, graphstore.SessionPageID(reached))
 
 	sent := settleMention(t, database, broker, commentID, reached, alice, "")
@@ -56,7 +52,7 @@ func TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles(t *test
 	outbox.scan(ctx, unfenced{})
 	requirePublished(t, database, sent, true)
 	requirePublished(t, database, failed, true)
-	requireMentionRecorded(t, database, commentID, reached, sent.ID)
+	requireReachedSession(t, database, reached, sent.ID)
 	requireNoNode(t, database, graphstore.KindSession, unreached)
 	requireNoNode(t, database, graphstore.KindPage, graphstore.SessionPageID(unreached))
 
@@ -73,16 +69,16 @@ func TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles(t *test
 	for _, event := range []model.Event{created, sent, failed} {
 		requirePublished(t, database, event, true)
 	}
-	requireMentionRecorded(t, database, commentID, reached, sent.ID)
+	requireReachedSession(t, database, reached, sent.ID)
 	if gotNodes, gotTuples := storeRows(t, database); gotNodes != nodes || gotTuples != tuples {
-		t.Fatalf("the store holds %d nodes and %d tuples after the same events were sent and recorded again, and %d and %d before: one delivery is stated once",
+		t.Fatalf("the store holds %d nodes and %d tuples after the same events were sent and recorded again, and %d and %d before: one session is stated once",
 			gotNodes, gotTuples, nodes, tuples)
 	}
 }
 
 // TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce is the other order: the attempt
 // settled sent before the outbox read its comment, so the batch reads the comment with that
-// attempt sent and the receipt beside it. The delivery is stated once, under the receipt, and the
+// attempt sent and the receipt beside it. The session is stated once, under the receipt, and the
 // comment's own event states no second row of it.
 func TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce(t *testing.T) {
 	t.Parallel()
@@ -103,148 +99,7 @@ func TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce(t *testing.T) {
 	outbox.scan(ctx, unfenced{})
 	requirePublished(t, database, created, true)
 	requirePublished(t, database, sent, true)
-	requireMentionRecorded(t, database, commentID, reached, sent.ID)
-}
-
-// TestAMentionAnsweredBeforeItsReceiptIsPublishedIsDeliveredOnce is a mention its session answers
-// before the relay settles it: the API's reply moves the pending attempt to sent, states the
-// delivery as a delivered_to tuple under its comment.answered and appends the attempt's
-// comment.delivery receipt, all in one transaction (answerMention). The outbox then publishes the
-// receipt, and the store already states that delivery, so the receipt states none again. Nor does
-// a second receipt of the same attempt, as an older build's relay appends one after a reply.
-func TestAMentionAnsweredBeforeItsReceiptIsPublishedIsDeliveredOnce(t *testing.T) {
-	t.Parallel()
-	const reached = "session-quick-reader"
-	ctx := context.Background()
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	commentID := seedThreadComment(t, database, "T-1", "", alice, nil)
-	created := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{
-		ID: commentID, Body: "@" + reached + " answer this before the relay settles it.",
-	}, reached)
-	seedMentionDelivery(t, database, commentID, reached, "pending")
-	answered, receipt := answerMention(t, database, broker, commentID, reached)
-
-	outbox := holding(t, Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker})
-	outbox.scan(ctx, unfenced{})
-	requirePublished(t, database, created, true)
-	requirePublished(t, database, receipt, true)
-	requireOneDeliveryUnder(t, database, commentID, reached, answered.ID)
-
-	again := appendMentionReceipt(t, database, broker, commentID, reached, alice)
-	outbox.scan(ctx, unfenced{})
-	requirePublished(t, database, again, true)
-	requireOneDeliveryUnder(t, database, commentID, reached, answered.ID)
-}
-
-// TestASecondReceiptOfAMentionAttemptStatesNoSecondDelivery is an attempt the relay settled sent,
-// whose receipt the outbox recorded as the comment's delivered_to tuple, and then a second
-// receipt of that attempt, as an older build's relay appends after a reply. The attempt delivered
-// the comment once, so the store keeps the one tuple under the first receipt.
-func TestASecondReceiptOfAMentionAttemptStatesNoSecondDelivery(t *testing.T) {
-	t.Parallel()
-	const reached = "session-twice-told"
-	ctx := context.Background()
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	commentID := seedThreadComment(t, database, "T-1", "", alice, nil)
-	appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{
-		ID: commentID, Body: "@" + reached + " one delivery, two receipts.",
-	}, reached)
-	seedMentionDelivery(t, database, commentID, reached, "pending")
-	sent := settleMention(t, database, broker, commentID, reached, alice, "")
-
-	outbox := holding(t, Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker})
-	outbox.scan(ctx, unfenced{})
-	requireDeliveredOnce(t, database, commentID, reached, sent.ID)
-
-	again := appendMentionReceipt(t, database, broker, commentID, reached, alice)
-	outbox.scan(ctx, unfenced{})
-	requirePublished(t, database, again, true)
-	requireDeliveredOnce(t, database, commentID, reached, sent.ID)
-}
-
-func answerMention(t *testing.T, database *store.Store, broker *events.Broker, commentID, session string) (model.Event, model.Event) {
-	t.Helper()
-	ctx := context.Background()
-	replier := model.Actor{Kind: "session", ID: session}
-	replyID := seedThreadComment(t, database, "T-1", "", replier, &commentID)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the reply to the mention of %s: %v", session, err)
-	}
-	defer tx.Rollback(ctx)
-	owner := model.Event{IssueKey: new("T-1")}
-	if err := broker.LockOwners(ctx, tx, owner); err != nil {
-		t.Fatalf("lock the comment's owner: %v", err)
-	}
-	receipt := model.CommentDeliveryEventPayload{CommentID: commentID, State: model.DeliveryStateSent}
-	if err := tx.QueryRow(ctx, `
-		update comment_deliveries set state = 'sent', reply_id = $3, error = null
-		where comment_id = $1 and target = $2 and state = 'pending'
-		returning target, attempt, delivery, session_id, reply_id::text
-	`, commentID, "session:"+session, replyID).Scan(
-		&receipt.Target, &receipt.Attempt, &receipt.Delivery, &receipt.SessionID, &receipt.ReplyID); err != nil {
-		t.Fatalf("answer the mention of %s: %v", session, err)
-	}
-	answer := owner
-	answer.Type, answer.Actor = "comment.answered", replier
-	answer.Payload = model.CommentEventPayload{Comment: model.Comment{
-		ID: replyID, IssueKey: new("T-1"), Author: replier, Body: "In the thread.", ReplyTo: &commentID,
-	}}
-	answered, err := broker.Append(ctx, tx, answer)
-	if err != nil {
-		t.Fatalf("append the answer to the mention of %s: %v", session, err)
-	}
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
-			FromKind: graphstore.KindComment, FromID: commentID, Kind: graphstore.LinkDeliveredTo,
-			ToKind: graphstore.KindSession, ToID: session,
-			At: answered.CreatedAt, Who: replier, SourceEvent: answered.ID, Asserted: true,
-		}})
-		return nil
-	}); err != nil {
-		t.Fatalf("state the delivery the answer to the mention of %s reached: %v", session, err)
-	}
-	event := owner
-	event.Type, event.Actor, event.Payload = "comment.delivery", model.Actor{Kind: "user", ID: "alice"}, receipt
-	appended, err := broker.Append(ctx, tx, event)
-	if err != nil {
-		t.Fatalf("append the receipt of the answered mention of %s: %v", session, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the reply to the mention of %s: %v", session, err)
-	}
-	return answered, appended
-}
-
-func appendMentionReceipt(t *testing.T, database *store.Store, broker *events.Broker, commentID, session string, actor model.Actor) model.Event {
-	t.Helper()
-	receipt := model.CommentDeliveryEventPayload{CommentID: commentID}
-	if err := database.Pool.QueryRow(context.Background(), `
-		select target, attempt, delivery, session_id, state, reply_id::text
-		from comment_deliveries where comment_id = $1 and target = $2
-	`, commentID, "session:"+session).Scan(
-		&receipt.Target, &receipt.Attempt, &receipt.Delivery, &receipt.SessionID, &receipt.State, &receipt.ReplyID); err != nil {
-		t.Fatalf("read the settled attempt of the mention of %s: %v", session, err)
-	}
-	return appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "comment.delivery", Actor: actor, Payload: receipt,
-	})
-}
-
-func requireOneDeliveryUnder(t *testing.T, database *store.Store, commentID, session string, cause int64) {
-	t.Helper()
-	delivered := history(t, database, graphstore.KindComment, commentID, graphstore.TupleDeliveredTo)
-	if len(delivered) != 1 || delivered[0].ToKind != graphstore.KindSession || delivered[0].ToID != session ||
-		!delivered[0].Asserted || delivered[0].SourceEvent != cause {
-		t.Fatalf("the comment's deliveries read %+v, want one delivered_to tuple into session %s caused by event %d",
-			delivered, session, cause)
-	}
+	requireReachedSession(t, database, reached, sent.ID)
 }
 
 // TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn is the other half of
@@ -254,8 +109,8 @@ func requireOneDeliveryUnder(t *testing.T, database *store.Store, commentID, ses
 // - so the batch that records the mention's receipt resolves no role itself, and what it knows of
 // the claim is what the store holds (sessionsInARole). The mention settles sent after its
 // comment's batch, as in TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles, and
-// its receipt records the delivered_to tuple and no page of the session: the session stays
-// part_of its role and nothing else.
+// its receipt records the session's node and no page of it: the session stays part_of its role and
+// nothing else.
 func TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn(t *testing.T) {
 	t.Parallel()
 	// The holder is the session recordingPublisher acknowledges a role forward to, so the routed
@@ -293,14 +148,11 @@ func TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn(t *testing.
 	seedMentionDelivery(t, database, commentID, holder, "pending")
 	outbox.scan(ctx, unfenced{})
 	requirePublished(t, database, created, true)
-	if delivered := history(t, database, graphstore.KindComment, commentID, graphstore.TupleDeliveredTo); len(delivered) != 0 {
-		t.Fatalf("the comment's batch, which read the attempt pending, recorded the deliveries %+v", delivered)
-	}
+	requireNoNode(t, database, graphstore.KindSession, holder)
 
 	sent := settleMention(t, database, broker, commentID, holder, alice, "")
 	outbox.scan(ctx, unfenced{})
 	requirePublished(t, database, sent, true)
-	requireDeliveredOnce(t, database, commentID, holder, sent.ID)
 	requireLiveNode(t, database, graphstore.KindSession, holder)
 	page := graphstore.SessionPageID(holder)
 	requireNoNode(t, database, graphstore.KindPage, page)
@@ -362,13 +214,12 @@ func settleMention(t *testing.T, database *store.Store, broker *events.Broker, c
 	return appended
 }
 
-// requireMentionRecorded fails unless the store holds what a mention of commentID delivered to a
-// session that claimed no role states, each fact once and every tuple and the page caused by the
-// receipt cause: the comment's delivered_to tuple into the session, the session's node, the
-// session's own page, and that page's part_of the session, with the session part of no role.
-func requireMentionRecorded(t *testing.T, database *store.Store, commentID, session string, cause int64) {
+// requireReachedSession fails unless the store holds what the sent mention of a session that claimed
+// no role states, each fact once and the page and its tuple caused by the receipt cause: the
+// session's node, its own page, and that page's part_of the session, with the session part of no
+// role.
+func requireReachedSession(t *testing.T, database *store.Store, session string, cause int64) {
 	t.Helper()
-	requireDeliveredOnce(t, database, commentID, session, cause)
 	requireLiveNode(t, database, graphstore.KindSession, session)
 	page := graphstore.SessionPageID(session)
 	if node := requireLiveNode(t, database, graphstore.KindPage, page); node.SourceEvent != cause {
@@ -381,18 +232,6 @@ func requireMentionRecorded(t *testing.T, database *store.Store, commentID, sess
 	}
 	if roles := history(t, database, graphstore.KindSession, session, graphstore.TuplePartOf); len(roles) != 0 {
 		t.Fatalf("the session %s, which claimed no role, is part of %+v", session, roles)
-	}
-}
-
-// requireDeliveredOnce fails unless the comment's one delivered_to tuple is into session, written
-// by the outbox and caused by the receipt cause.
-func requireDeliveredOnce(t *testing.T, database *store.Store, commentID, session string, cause int64) {
-	t.Helper()
-	delivered := history(t, database, graphstore.KindComment, commentID, graphstore.TupleDeliveredTo)
-	if len(delivered) != 1 || delivered[0].ToKind != graphstore.KindSession || delivered[0].ToID != session ||
-		!delivered[0].Asserted || delivered[0].SourceEvent != cause || !delivered[0].Who.SameAs(graphWriter) {
-		t.Fatalf("the comment's deliveries read %+v, want one delivered_to tuple into session %s caused by event %d",
-			delivered, session, cause)
 	}
 }
 
@@ -436,4 +275,16 @@ func storeRows(t *testing.T, database *store.Store) (nodes, tuples int) {
 		t.Fatalf("count the store's rows: %v", err)
 	}
 	return nodes, tuples
+}
+
+func requirePublished(t *testing.T, database *store.Store, event model.Event, want bool) {
+	t.Helper()
+	var published bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select published_at is not null from event_delivery where id = $1`, event.ID).Scan(&published); err != nil {
+		t.Fatalf("read event %d: %v", event.ID, err)
+	}
+	if published != want {
+		t.Fatalf("event %d is published %t, want %t", event.ID, published, want)
+	}
 }

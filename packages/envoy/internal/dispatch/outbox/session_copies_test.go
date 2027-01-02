@@ -330,7 +330,7 @@ func TestARecordedRecipientGetsItsCopyOnlyWhileItsPersonMaySeeTheProject(t *test
 					rows = append(rows, storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: session,
 						Reason: model.RecipientReasonFollower, Place: int64(index + 1)})
 				}
-				storetest.MarkWithRows(t, database, event, model.PersonWordsEventTypesSQL, rows)
+				storetest.WriteRecipientRows(t, database, event, model.PersonWordsEventTypesSQL, rows)
 				comments[event] = comment
 				return event
 			}

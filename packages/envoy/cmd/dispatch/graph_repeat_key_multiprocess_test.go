@@ -80,17 +80,18 @@ func readRepeatKeys(ctx context.Context, q store.Queryer) (keys repeatKeys, err 
 }
 
 type statedAtOnce struct {
-	file, sql string
-	params    []any
-	facts     int
+	file, sql    string
+	params       []any
+	recordedArgs []any
+	facts        int
 }
 
 func statedAt(event int64) (statedAtOnce, error) {
 	at, who := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), model.Actor{Kind: "user", ID: "repeats"}
 	id := fmt.Sprintf("repeat-%d", event)
-	arms := func(file string, facts int, tuples []graphstore.Tuple, claims []graphstore.Claim, conditional graphstore.ConditionalTuples) (statedAtOnce, error) {
-		written, params, err := graphstore.WriteArmsWhere(1, nil, tuples, claims, conditional)
-		return statedAtOnce{file: file, sql: "with " + written + "\nselect 1", params: params, facts: facts}, err
+	arms := func(file string, facts int, tuples []graphstore.Tuple, claims []graphstore.Claim) (statedAtOnce, error) {
+		written, params, err := graphstore.WriteArms(1, nil, tuples, claims)
+		return statedAtOnce{file: file, sql: "with " + written + "\nselect 1", params: params, recordedArgs: params, facts: facts}, err
 	}
 	link := func(kind graphstore.LinkKind) graphstore.Tuple {
 		return graphstore.Tuple{FromKind: "ab", FromID: id, Kind: kind, ToKind: "gh", ToID: "ij", At: at, Who: who, SourceEvent: event, Asserted: true}
@@ -100,18 +101,27 @@ func statedAt(event int64) (statedAtOnce, error) {
 	}
 	switch event % 3 {
 	case 0:
-		return arms("arms.sql", 4, []graphstore.Tuple{link(graphstore.LinkMentions), value("stated", "ij")},
-			[]graphstore.Claim{{
-				FromKind: graphstore.KindRole, FromID: id, Kind: graphstore.LinkHeldBy, ToKind: graphstore.KindSession, ToID: "holder",
-				At: at, Who: who, SourceEvent: event,
-			}},
-			graphstore.ConditionalTuples{Where: "true", Tuples: []graphstore.Tuple{link(graphstore.LinkServes)}})
+		tuples := []graphstore.Tuple{link(graphstore.LinkMentions), link(graphstore.LinkServes), value("stated", "ij")}
+		claims := []graphstore.Claim{{
+			FromKind: graphstore.KindRole, FromID: id, Kind: graphstore.LinkHeldBy, ToKind: graphstore.KindSession, ToID: "holder",
+			At: at, Who: who, SourceEvent: event,
+		}}
+		stated, err := arms("arms.sql", 4, tuples, claims)
+		if err != nil {
+			return statedAtOnce{}, err
+		}
+		_, stated.recordedArgs, err = graphstore.WriteArms(1, nil, nil, claims)
+		for _, tuple := range slices.Backward(tuples) {
+			_, args, tupleErr := graphstore.WriteArms(1, nil, []graphstore.Tuple{tuple}, nil)
+			stated.recordedArgs, err = append(args, stated.recordedArgs...), errors.Join(err, tupleErr)
+		}
+		return stated, err
 	case 1:
 		return arms("values.sql", 3, []graphstore.Tuple{
 			value(graphstore.AttributeProject, "RACE"),
 			value(graphstore.AttributeState, graphstore.StateLive),
 			value(graphstore.AttributeVisibility, graphstore.VisibilityProject),
-		}, nil, graphstore.ConditionalTuples{})
+		}, nil)
 	default:
 		var batch pgx.Batch
 		frame := graphstore.FrameTuple(id, "a frame", at)
@@ -119,7 +129,8 @@ func statedAt(event int64) (statedAtOnce, error) {
 		if err := graphstore.QueueFrameTuple(&batch, frame); err != nil {
 			return statedAtOnce{}, err
 		}
-		return statedAtOnce{file: "frame.sql", sql: batch.QueuedQueries[0].SQL, params: batch.QueuedQueries[0].Arguments, facts: 1}, nil
+		queued := batch.QueuedQueries[0]
+		return statedAtOnce{file: "frame.sql", sql: queued.SQL, params: queued.Arguments, recordedArgs: queued.Arguments, facts: 1}, nil
 	}
 }
 
@@ -210,14 +221,14 @@ func (r *repeatKeyRace) round(ctx context.Context, recorded map[string]string, e
 	answers := make(chan answer, len(r.sessions))
 	start := make(chan struct{})
 	for index, session := range r.sessions {
-		sql, sender := stated.sql, "this build"
+		sql, params, sender := stated.sql, stated.params, "this build"
 		if index%2 == 0 {
-			sql, sender = recorded[stated.file], "the release before"
+			sql, params, sender = recorded[stated.file], stated.recordedArgs, "the release before"
 		}
 		go func() {
 			<-start
 			began := time.Now()
-			_, err := session.Exec(ctx, sql, stated.params...)
+			_, err := session.Exec(ctx, sql, params...)
 			if err != nil {
 				err = fmt.Errorf("%s of %s: %w", stated.file, sender, err)
 			}

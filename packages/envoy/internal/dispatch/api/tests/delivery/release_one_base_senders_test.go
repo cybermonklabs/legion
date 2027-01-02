@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/releaseonepin"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type statementLog struct {
@@ -54,7 +54,7 @@ type releaseOneRows struct {
 func seedMovedIntent(t *testing.T, rig *testserver.DirectPostRig, post, kind, wait string) {
 	t.Helper()
 	apitest.SeedExec(t, rig.Database, "the "+kind+" intent of "+post, `
-		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, next_attempt_at)
+		insert into delivery_intents (`+storetest.DeliveryIntentColumns+`, next_attempt_at)
 		values ($1, $2::uuid, $3, 1, null, $4, 0, $5, 'direct', 'steer', false, $2::uuid::text || ':steer', null, now() + $6::interval)`,
 		kind, post, "session:"+apitest.DirectSession, "agent:"+apitest.DirectSession, apitest.DirectSession, wait)
 }
@@ -76,40 +76,6 @@ func seedReleaseOneRows(t *testing.T, rig *testserver.DirectPostRig) releaseOneR
 	return rows
 }
 
-// TestABaseSenderTakesNoReleaseOneAttempt: at each place where the pinned base skips the later
-// release's rows (releaseonepin.GuardSkips), its own predicate leaves every attempt on the comment
-// side, and every attempt and intent that release 1 wrote or that an intent of each build names. What
-// it still takes is its own: the message side of a carried post's waiting attempt, and the attempt
-// and the intent of its own Retry.
-func TestABaseSenderTakesNoReleaseOneAttempt(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewDirectPostRig(t)
-	rows := seedReleaseOneRows(t, rig)
-	posts := []string{rows.direct, rows.broadcastCopy, rows.carried, rows.retried, rows.both}
-	owned := map[string][]string{
-		"comment_deliveries": {},
-		"message_deliveries": {rows.carried, rows.retried},
-		"delivery_intents":   {rows.retried},
-	}
-	post := map[string]string{"comment_deliveries": "comment_id", "message_deliveries": "message_id", "delivery_intents": "post_id"}
-	for _, skip := range releaseonepin.GuardSkips {
-		t.Run(skip.Site, func(t *testing.T) {
-			var taken []string
-			if err := rig.Database.Pool.QueryRow(context.Background(), `
-				select coalesce(array_agg(d.`+post[skip.Table]+`::text), '{}') from `+skip.Table+` d
-				where d.`+post[skip.Table]+` = any($1::uuid[]) and not (`+skip.Skips+`)`, posts).Scan(&taken); err != nil {
-				t.Fatalf("run the base's predicate at %s: %v", skip.Site, err)
-			}
-			want := slices.Clone(owned[skip.Table])
-			slices.Sort(want)
-			slices.Sort(taken)
-			if !slices.Equal(taken, want) {
-				t.Errorf("the base's %s takes %v, want its own rows alone, %v of %+v", skip.Site, taken, want, rows)
-			}
-		})
-	}
-}
-
 var messageTables = regexp.MustCompile(`\b(messages|message_deliveries|message_blocks|message_block_state|message_block_refs|message_send_request_keys)\b`)
 
 func baseRecordedKeptAttempt(t *testing.T, rig *testserver.DirectPostRig) string {
@@ -129,9 +95,9 @@ func baseRecordedKeptAttempt(t *testing.T, rig *testserver.DirectPostRig) string
 	return post
 }
 
-// TestReleaseOneTakesWhatEachGuardSkipLeaves: release 1 sends each kind of row that the pinned base
-// leaves to it: its own direct post and broadcast copy, and a carried post's attempt that an intent
-// of each build names, whose two intents its one send settles. Its Retry of a post whose waiting
+// TestReleaseOneTakesWhatEachGuardSkipLeaves: release 1 sends each kind of row that the release
+// before it leaves to it: its own direct post and broadcast copy, and a carried post's attempt that an intent
+// of each build names, whose sending its one send ends. Its Retry of a post whose waiting
 // attempt a base Retry's intent names opens an attempt beside that one. Its settle of a kept copy's
 // end reads the attempt still queued under an end that a base process recorded. And its sweep and
 // its relay send no statement that names a message table.
@@ -142,11 +108,9 @@ func TestReleaseOneTakesWhatEachGuardSkipLeaves(t *testing.T) {
 	rows := seedReleaseOneRows(t, rig)
 	for _, left := range []struct {
 		what, post string
-		kinds      []string
 	}{
-		{"its own direct post", rows.direct, []string{model.IntentPostComment}},
-		{"its own broadcast copy", rows.broadcastCopy, []string{model.IntentPostComment}},
-		{"an attempt an intent of each build names", rows.both, []string{model.IntentPostComment, model.IntentPostMessage}},
+		{"its own direct post", rows.direct},
+		{"its own broadcast copy", rows.broadcastCopy},
 	} {
 		t.Run(left.what, func(t *testing.T) {
 			var kinds []string
@@ -157,11 +121,24 @@ func TestReleaseOneTakesWhatEachGuardSkipLeaves(t *testing.T) {
 				}
 			}
 			slices.Sort(kinds)
-			if !slices.Equal(kinds, left.kinds) {
-				t.Errorf("the post holds intents of kinds %v, want %v", kinds, left.kinds)
+			if want := []string{model.IntentPostComment}; !slices.Equal(kinds, want) {
+				t.Errorf("the post holds intents of kinds %v, want %v", kinds, want)
 			}
 		})
 	}
+	t.Run("an attempt an intent of each build names", func(t *testing.T) {
+		if state := testserver.AwaitAttemptSettled(t, rig.Database, rows.both, "session:"+apitest.DirectSession, 1); state != model.DeliveryStateSent {
+			t.Errorf("release 1's relay left the attempt %q, want it sent", state)
+		}
+		if ended := apitest.StoredText(t, rig.Database, "the end of the attempt's sending",
+			`select coalesce(send_outcome, 'none') from comment_deliveries where comment_id = $1`, rows.both); ended != model.IntentSent {
+			t.Errorf("the attempt's sending ended with %q, want it sent", ended)
+		}
+		body := apitest.StoredText(t, rig.Database, "the post's body", `select body from comments where id = $1`, rows.both)
+		if sends := rig.Listened.SendsOf(body); len(sends) != 1 {
+			t.Errorf("the listener took %v, want one send of the attempt", sends)
+		}
+	})
 	t.Run("a Retry beside the attempt a base Retry waits with", func(t *testing.T) {
 		post := rig.CarriedMessage(t, model.Actor{Kind: "user", ID: "alice"}, "session:"+apitest.DirectSession, apitest.DirectSession, "pending", apitest.DirectText("A post a base Retry waits with"))
 		seedMovedIntent(t, rig, post, model.IntentPostMessage, "1 hour")
@@ -181,7 +158,7 @@ func TestReleaseOneTakesWhatEachGuardSkipLeaves(t *testing.T) {
 		post := baseRecordedKeptAttempt(t, rig)
 		var read bool
 		if err := rig.Database.Pool.QueryRow(context.Background(), `
-			select exists (select 1 from kept_delivery_expiries k join comment_deliveries d on `+store.KeptAttemptQueuedSQL+` where k.post_id = $1::uuid)`,
+			select exists (select 1 from comment_deliveries d where d.comment_id = $1::uuid and `+attempts.KeptCopyEndedSQL("d")+`)`,
 			post).Scan(&read); err != nil {
 			t.Fatalf("read the kept ends release 1 settles: %v", err)
 		}

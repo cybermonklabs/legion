@@ -114,7 +114,7 @@ func (s *Server) queuePlanTaskNotice(ctx context.Context, tx pgx.Tx, ledger *doc
 		return nil, err
 	}
 	var intents []string
-	if err := conversationkit.QueueMentionIntents(ledger, comment, comment.Mentions, core.AttemptDelivery{}, &intents); err != nil {
+	if err := conversationkit.QueueMentionIntents(ledger, comment, comment.Mentions, &intents); err != nil {
 		return nil, err
 	}
 	return created, nil

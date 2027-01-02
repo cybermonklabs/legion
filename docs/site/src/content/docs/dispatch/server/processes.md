@@ -15,12 +15,12 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Before deploying this version, deploy `legion-envoy-v102.7.0` or a later release to every serving Dispatch process, with `DISPATCH_RECIPIENTS_AT_COMMIT` not set to `off`, and check each process's commit through `/healthz`.
+Before deploying this version, deploy a release that holds the migrations `20270102034108_person_nodes_from_records` and `20270102054500_waiting_controller_feed_recipients` to every serving Dispatch process, and check each process's commit through `/healthz`.
 A process of a release before `legion-envoy-v102.0.0` can write no event beside this version, and the events of the other older ones reach nobody ([An event's static recipients](#two-builds-at-once)).
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `legion-envoy-v102.7.0` (`7619cffb7ccf`), the deployment's rollback floor; fix forward instead.
-An older build writes events without their recipients, and nothing looks those up any more.
+Do not roll Dispatch back past that release, the deployment's rollback floor; fix forward instead.
+An older build looks for the mark that a write recorded its event's recipients, and for the link `delivered_to`, and this version writes neither ([Migrations](/legion/dispatch/running-dispatch/#migrations), step 7).
 A build before `legion-envoy-v102.0.0` also reads or writes columns of `events` that this version has removed ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the deployment's dependency lock and its issue tree's lock as well as its owner lock: without the first a writer of an earlier build, and without the second one of its own build, can change the dependency graph while the priority write decides.
@@ -71,7 +71,7 @@ What several processes share, and what each keeps of its own:
   A send can wait untried while a process of the release before holds the outbox, or after a rollback to that release, so these bounds must agree.
   No retry may pass the stream's duplicate window from its first try, after which the stream stores a repeat as a new message.
   A Retry opens a new attempt also while an earlier one still waits: the earlier one stays pending behind it, and is not sent once the newer one was delivered.
-  An intent whose post a later attempt delivered holds back no later delivery, though it stays pending until its own back-off ends (`overtakenIntentOf`).
+  An intent whose post a later attempt delivered holds back no later delivery, though it stays pending until its own back-off ends (`model.MentionAttemptDeliveredLaterSQL`).
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
   The listener's shorter waits stay: one hour for a role that nobody holds (`roleHolderWait`), and 12 seconds for no live session (`listenerTakeoverWindow`).
@@ -112,9 +112,9 @@ What several processes share, and what each keeps of its own:
   Session cookies, the sign-in state and the merge-group cancel worker's claims are judged by each host's own clock, so keep the hosts' clocks synchronized: the item on the database's clock below does not cover these three.
 
 - A send that failed says when Dispatch first tried it and when it stopped.
-  The relay writes `first_tried_at` right before its first try of an intent, so an intent that ends before that keeps none.
-  A try includes looking up the session, so an intent that the look-up's answer ends, such as one for a session that does not take the mode, has a first try and no send.
-  On an attempt that its intent ended failed, the API serves that time and the intent's `settled_at` as `first_tried_at` and `stopped_at` (`api/core/conversationkit/delivery_attempt_times.go`); no stored event carries either.
+  The relay writes `send_first_tried_at` of the attempt right before its first try, so an attempt whose sending ends before that keeps none.
+  A try includes looking up the session, so an attempt that the look-up's answer ends, such as one for a session that does not take the mode, has a first try and no send.
+  On an attempt whose sending ended failed, the API serves that time and `send_ended_at` as `first_tried_at` and `stopped_at` (`api/core/conversationkit/delivery_attempt_times.go`); no stored event carries either.
   The API leaves `first_tried_at` out where the reason starts with `not sent:` and no failed try was counted, whatever the row holds.
 
 - These times, which one process writes and another compares, come from the database's clock:
@@ -372,10 +372,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
   - While a process of the earlier build holds the relay, a direct post of this build, and a retry or a new mention that this build writes for a carried post, waits for its delivery until a process of this build holds the relay.
     So does a mention that an edit on the earlier build adds to a carried issue post (`PATCH /api/v1/comments/{id}`), since the earlier build relays no intent of a carried post.
-    After a rollback each waits until this build serves again, and an intent that no build relays before its bound (`model.IntentBoundSQL`) is recorded `failed`, which its author can retry.
+    After a rollback each waits until this build serves again, and an intent that no build relays before its bound (`model.SendBoundSQL`) is recorded `failed`, which its author can retry.
     The earlier build holds back no session's copy of a comment for a delivery that it leaves to this build, because that delivery can still fail, so the session can be shown the comment twice.
     The release before leaves these deliveries out of `envoy_dispatch_outbox_oldest_unsent_seconds`, so while a process of it holds the outbox, the gauge does not show how long one of them has waited; this build's gauge counts every pending delivery.
-    The prune of the release before keeps the row of a direct or carried post in `kept_delivery_expiries` past its retention, because this build reads the row to settle the attempts that the kept copy carried.
 
   - The earlier build's message readers, such as its Agents page, show no post, reply, answer, edit or dismissal that this build writes.
     Each of those stays on the comment, and the earlier build shows a message as it was last written there, or as deleted.
@@ -524,11 +523,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The previous build must keep reading and writing the migrated schema: spread a change over releases by the [store rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases).
 
 - **An event's static recipients.**
-  A write records who its event reaches and marks the event, and the outbox sends the event to the recipients recorded for it and to no session or role beside them.
-  Nothing in a running server enforces the rollback floor: a process of a build before it can serve beside this one, and so can one of `legion-envoy-v102.7.0` with `DISPATCH_RECIPIENTS_AT_COMMIT=off`.
-  Such a process records no recipients, so its events reach only their own topics.
-  The server that publishes such an event logs `dispatch outbox: published an event whose write recorded no recipients` with its `event_id`.
-  [The recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what the build before published.
+  A write records who its event reaches, and the outbox sends the event to the recipients recorded for it and to no session or role beside them.
+  Nothing in a running server enforces the rollback floor: a process of a build before it can serve beside this one.
+  One of `legion-envoy-v102.7.0` with `DISPATCH_RECIPIENTS_AT_COMMIT=off`, or of an earlier release, records no recipients, so its events reach only their own topics.
   A role's row holds when the event's copy was first tried and why its last try failed.
   `outbox_role_copy_expiries` keeps those facts after the first kept copy expires.
   Dispatch stops retrying a role's copy 72 hours after its first try, except for the controller feed.

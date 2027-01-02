@@ -23,13 +23,11 @@ type staticIntent struct {
 
 type staticIntentReader interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-func readStaticIntents(t *testing.T, reader staticIntentReader, id int64, when string) ([]staticIntent, bool) {
+func readStaticIntents(t *testing.T, reader staticIntentReader, id int64, when string) []staticIntent {
 	t.Helper()
-	ctx := context.Background()
-	rows, err := reader.Query(ctx, `
+	rows, err := reader.Query(context.Background(), `
 		select addressee_kind, addressee, reason, place, person_words, at_commit, event_at
 		from event_recipients where event_id = $1 order by place`, id)
 	if err != nil {
@@ -43,23 +41,16 @@ func readStaticIntents(t *testing.T, reader staticIntentReader, id int64, when s
 	if err != nil {
 		t.Fatalf("read the rows of event %d %s: %v", id, when, err)
 	}
-	var marked bool
-	if err := reader.QueryRow(ctx, `select exists (select 1 from event_recipients_written where event_id = $1)`, id).Scan(&marked); err != nil {
-		t.Fatalf("read the mark of event %d %s: %v", id, when, err)
-	}
-	return intents, marked
+	return intents
 }
 
-func requireStaticIntents(t *testing.T, when string, got []staticIntent, gotMarked bool, want []staticIntent, marked bool) {
+func requireStaticIntents(t *testing.T, when string, got, want []staticIntent) {
 	t.Helper()
 	if !slices.EqualFunc(got, want, func(a, b staticIntent) bool {
 		return a.kind == b.kind && a.addressee == b.addressee && a.reason == b.reason && a.place == b.place &&
 			a.personWords == b.personWords && a.atCommit == b.atCommit && a.eventAt.Equal(b.eventAt)
 	}) {
 		t.Errorf("%s the event's rows are %+v, want %+v", when, got, want)
-	}
-	if gotMarked != marked {
-		t.Errorf("%s the event is marked: %t, want %t", when, gotMarked, marked)
 	}
 }
 
@@ -92,13 +83,11 @@ func TestTheStaticIntentsCommitAndRollBackWithTheirEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("append the comment: %v", err)
 	}
-	intents, marked := readStaticIntents(t, tx, committed.ID, "inside its transaction")
-	requireStaticIntents(t, "inside its transaction,", intents, marked, routeRow(committed), true)
+	requireStaticIntents(t, "inside its transaction,", readStaticIntents(t, tx, committed.ID, "inside its transaction"), routeRow(committed))
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the write: %v", err)
 	}
-	intents, marked = readStaticIntents(t, database.Pool, committed.ID, "after its commit")
-	requireStaticIntents(t, "after its commit,", intents, marked, routeRow(committed), true)
+	requireStaticIntents(t, "after its commit,", readStaticIntents(t, database.Pool, committed.ID, "after its commit"), routeRow(committed))
 
 	rolledBack, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -109,13 +98,11 @@ func TestTheStaticIntentsCommitAndRollBackWithTheirEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("append the comment it rolls back: %v", err)
 	}
-	intents, marked = readStaticIntents(t, rolledBack, abandoned.ID, "inside the transaction it rolls back")
-	requireStaticIntents(t, "inside the transaction it rolls back,", intents, marked, routeRow(abandoned), true)
+	requireStaticIntents(t, "inside the transaction it rolls back,", readStaticIntents(t, rolledBack, abandoned.ID, "inside the transaction it rolls back"), routeRow(abandoned))
 	if err := rolledBack.Rollback(ctx); err != nil {
 		t.Fatalf("roll the write back: %v", err)
 	}
-	intents, marked = readStaticIntents(t, database.Pool, abandoned.ID, "after its rollback")
-	requireStaticIntents(t, "after its rollback,", intents, marked, nil, false)
+	requireStaticIntents(t, "after its rollback,", readStaticIntents(t, database.Pool, abandoned.ID, "after its rollback"), nil)
 }
 
 func TestTheFeedThatTheDatabaseWritesIsRecordedAsTheBrokerRecordsOne(t *testing.T) {
@@ -165,16 +152,12 @@ func TestTheFeedThatTheDatabaseWritesIsRecordedAsTheBrokerRecordsOne(t *testing.
 		t.Fatalf("the create wrote no feed: %d is the broker's own", appended)
 	}
 
-	want, wantMarked := readStaticIntents(t, database.Pool, appended, "that the broker appended")
-	if !wantMarked || len(want) != 1 {
-		t.Fatalf("the broker's feed is marked: %t, with the rows %+v, want its mark and one row", wantMarked, want)
-	}
-	if !want[0].eventAt.Equal(appendedAt) {
-		t.Fatalf("the broker's row is of %s, want its event's %s", want[0].eventAt, appendedAt)
+	want := readStaticIntents(t, database.Pool, appended, "that the broker appended")
+	if len(want) != 1 || !want[0].eventAt.Equal(appendedAt) {
+		t.Fatalf("the broker's feed has the rows %+v, want one of its event's %s", want, appendedAt)
 	}
 	want[0].eventAt = triggeredAt
-	got, marked := readStaticIntents(t, database.Pool, triggered, "that the database wrote")
-	requireStaticIntents(t, "written by the database,", got, marked, want, true)
+	requireStaticIntents(t, "written by the database,", readStaticIntents(t, database.Pool, triggered, "that the database wrote"), want)
 }
 
 func TestARunWritesEachEventsDeliveryStateAndRecipientsAsQueueDoes(t *testing.T) {
@@ -267,8 +250,7 @@ func TestARunWritesEachEventsDeliveryStateAndRecipientsAsQueueDoes(t *testing.T)
 					want = []staticIntent{{kind: "session", addressee: routed, reason: "route", place: 1, personWords: true, atCommit: true, eventAt: event.CreatedAt}}
 				}
 				when := "for event " + strconv.Itoa(index) + " (" + event.Type + ")"
-				intents, marked := readStaticIntents(t, database.Pool, event.ID, when)
-				requireStaticIntents(t, when+",", intents, marked, want, true)
+				requireStaticIntents(t, when+",", readStaticIntents(t, database.Pool, event.ID, when), want)
 			}
 		})
 	}

@@ -3,9 +3,13 @@
 package conversations
 
 import (
+	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -32,10 +36,6 @@ func AgentPublishRecorderStoredForTest(v *AgentPublishRecorder) []RecordedCopyFo
 	return copies
 }
 
-func AttemptClaimClaimedAtForTest(v *AttemptClaim) *time.Time { return &v.claimedAt }
-
-var CommentAttemptsReadForTest = commentAttemptsRead
-
 type CommentBodyBlockV2ForTest = commentBodyBlockV2
 
 type CommentListWarmPlanFieldsForTest struct {
@@ -61,11 +61,56 @@ func HandoffRedirectListenerAnswerForTest(v *handoffRedirect[ResolvedMention]) *
 
 var IntentMayRetryForTest = intentMayRetry
 
+type IntentWriteForTest struct {
+	Name string
+	Run  func(ctx context.Context) error
+}
+
+// IntentWritesForTest is each write by which the relay changes the row of intent, whose first try is over, in a
+// transaction of its own.
+func IntentWritesForTest(s *core.Server, intent model.DeliveryIntent) []IntentWriteForTest {
+	server, failure := &Server{Server: s}, "the listener did not answer"
+	relay := func(write func(ctx context.Context, relay *CommentRelay) error) func(ctx context.Context) error {
+		return func(ctx context.Context) error {
+			relay := &CommentRelay{S: s, Intent: intent}
+			if _, err := relay.load(ctx); err != nil {
+				return err
+			}
+			return write(ctx, relay)
+		}
+	}
+	settle := func(settle RelaySettle) func(ctx context.Context) error {
+		return relay(func(ctx context.Context, relay *CommentRelay) error {
+			_, err := server.SettleRelayIntent(ctx, intent, relay, settle, model.Fence{})
+			return err
+		})
+	}
+	return []IntentWriteForTest{
+		{"the stamp of a try", relay(func(ctx context.Context, relay *CommentRelay) error {
+			_, err := relay.stampTry(ctx, SendOutcome{failure: failure}, model.Fence{})
+			return err
+		})},
+		{"the undo of a stamp", relay(func(ctx context.Context, relay *CommentRelay) error {
+			return relay.undoStamp(ctx, attempts.Try{FirstTriedAt: *intent.FirstTriedAt, Changed: true}, model.Fence{})
+		})},
+		{"the record of a retry", relay(func(ctx context.Context, relay *CommentRelay) error {
+			_, err := server.recordIntentRetry(ctx, intent, relay, SendOutcome{failure: failure}, model.Fence{})
+			return err
+		})},
+		{"the end of an attempt and its intent", settle(RelaySettle{
+			intentState: model.IntentSent, attemptState: model.DeliveryStateSent, updateAttempt: true,
+		})},
+		{"the end of an intent alone", settle(RelaySettle{intentState: model.IntentRefused, failure: &failure})},
+		{"the end of an attempt that cannot be read", func(ctx context.Context) error {
+			_, err := server.endUnreadableIntent(ctx, intent, failure, model.Fence{})
+			return err
+		}},
+	}
+}
+
 const LateStopAnswerWindowForTest = lateStopAnswerWindow
 
 const ListenerUnreachablePrefixForTest = listenerUnreachablePrefix
-
-var LoadPendingIntentForTest = loadPendingIntent
 
 func NewCommentListWarmPlanForTest(f CommentListWarmPlanFieldsForTest) *CommentListWarmPlan {
 	return &CommentListWarmPlan{active: f.Active, lists: f.Lists, minComments: f.MinComments}
@@ -87,10 +132,6 @@ func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention 
 	return &ResolvedMention{Delivery: f.Delivery, ResolveError: f.ResolveError, SessionID: f.SessionID, Target: f.Target, attemptSessionID: f.AttemptSessionID, redirect: f.Redirect}
 }
 
-var OpenCommentDeliveryAttemptForTest = openCommentDeliveryAttempt
-
-type PendingAttemptsReadForTest = pendingAttemptsRead
-
 func PressTimeDoneForTest(v *PressTime) chan struct{} { return v.done }
 
 type PressTimeFieldsForTest struct {
@@ -99,8 +140,6 @@ type PressTimeFieldsForTest struct {
 }
 
 type PressTimeForTest = PressTime
-
-var QueueDeletedPostSettlementForTest = queueDeletedPostSettlement
 
 type RecordedCopyForTest struct {
 	Subject, MsgID string
@@ -144,3 +183,5 @@ const StopAnswerWaitForTest = stopAnswerWait
 const StopPressTimeQueryForTest = stopPressTimeQuery
 
 const StoreUnconfirmedTextForTest = storeUnconfirmedText
+
+var WriteWithdrawalsForTest = (*Server).writeWithdrawals

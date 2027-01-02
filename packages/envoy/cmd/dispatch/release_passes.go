@@ -40,6 +40,7 @@ type releasePassEnv struct {
 const (
 	movedPostsCopyReleasePass = iota
 	movedPostWritersReleasePass
+	attemptSendsReleasePass
 	workflowStepOrderReleasePass
 	workflowTaskAttemptKeysReleasePass
 	personNodesReleasePass
@@ -72,6 +73,26 @@ var releasePasses = [...]releasePass{
 			}
 			slog.Info("dispatch: every comment and attempt has what its message says about its writer, and the pass has its receipt",
 				"pass", readiness.PassMovedPostWritersCopy, "rows", done.Copied)
+			return nil
+		},
+	},
+	attemptSendsReleasePass: {
+		Name: readiness.PassAttemptSendsCopy,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			ended, err := readiness.PassEnded(ctx, env.Database.Pool, readiness.PassAttemptSendsCopy)
+			if err != nil || ended {
+				return err
+			}
+			started := time.Now()
+			copied, err := store.CopyAttemptSends(ctx, env.Database.Pool)
+			if err != nil {
+				return err
+			}
+			if err := readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassAttemptSendsCopy, env.Build); err != nil {
+				return err
+			}
+			slog.Info("dispatch: every attempt has its place in the queue and the ends of its kept copies, and the pass has its receipt",
+				"pass", readiness.PassAttemptSendsCopy, "attempts", copied.Queued, "attempts_with_ended_copies", copied.Ended, "duration", time.Since(started))
 			return nil
 		},
 	},

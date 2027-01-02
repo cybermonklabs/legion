@@ -166,7 +166,7 @@ func TestAFirstTryThatCannotBeWrittenMakesNoSend(t *testing.T) {
 	rig := testserver.NewIntentRig(t, "UNW", listener, nil, testserver.TestServerOptions{})
 	for _, statement := range []string{
 		`create function refuse_first_try() returns trigger language plpgsql as $$ begin raise exception 'no first try'; end $$`,
-		`create trigger refuse_first_try before update of first_tried_at on delivery_intents
+		`create trigger refuse_first_try before update of send_first_tried_at on comment_deliveries
 			for each row execute function refuse_first_try()`,
 	} {
 		if _, err := rig.Database.Pool.Exec(t.Context(), statement); err != nil {
@@ -289,7 +289,7 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 					"s-takes": {Title: "takes", Capabilities: []string{"steer"}},
 				}, nil)
-				fake, stamp, queued := apitest.NewFixedStartFake(), storetest.NewStatementGate(), conversations.NewAgentPublishRecorder()
+				fake, stamp, queued := apitest.NewFixedStartFake(), newBatchGate(), conversations.NewAgentPublishRecorder()
 				options := testserver.TestServerOptions{Clock: fake, Tracer: stamp}
 				options.AgentPublisher = queued
 				rig := testserver.NewIntentRig(t, "WAIT", listener, nil, options)
@@ -369,7 +369,7 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 			listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 				"s-takes": {Title: "takes", Capabilities: []string{"steer"}},
 			}, nil)
-			fake, stamp := apitest.NewFixedStartFake(), storetest.NewStatementGate()
+			fake, stamp := apitest.NewFixedStartFake(), newBatchGate()
 			rig := testserver.NewIntentRig(t, "LTK", listener, nil, testserver.TestServerOptions{Clock: fake, Tracer: stamp})
 			if api.ServerDepsForTest(rig.Served).RoleSender != nil {
 				t.Fatal("the listener regression requires no role sender")
@@ -489,8 +489,8 @@ func TestARelayAsksBeforeEachSendWhetherTheAttemptIsStillItsOwn(t *testing.T) {
 			listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 				"s-takes": {Title: "takes", Capabilities: []string{"steer"}},
 			}, nil)
-			stamp := storetest.NewStatementGate()
-			rig := testserver.NewIntentRig(t, "TKN", listener, nil, testserver.TestServerOptions{Tracer: stamp})
+			clockRead := storetest.NewStatementGate()
+			rig := testserver.NewIntentRig(t, "TKN", listener, nil, testserver.TestServerOptions{Tracer: clockRead})
 			message := rig.IssueMessage(t, "a message to s-takes", "session:s-takes")
 			if row.tried {
 				apitest.SeedExec(t, rig.Database, "record this release's earlier try", `
@@ -528,7 +528,7 @@ func TestARelayAsksBeforeEachSendWhetherTheAttemptIsStillItsOwn(t *testing.T) {
 				return held
 			}
 			var before *stored
-			stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
+			clockRead.Arm(readsTheSendClock, func(context.Context, *pgx.Conn) {
 				for _, statement := range row.meanwhile {
 					apitest.SeedExec(t, rig.Database, "change the attempt while the relay waits", statement, message)
 				}
@@ -559,9 +559,26 @@ func TestARelayAsksBeforeEachSendWhetherTheAttemptIsStillItsOwn(t *testing.T) {
 	}
 }
 
-func stampsAFirstTry(data pgx.TraceQueryStartData) bool {
-	return strings.Contains(data.SQL, "comment_relay_first_tried_at = coalesce(")
+type batchGate struct{ *storetest.StatementGate }
+
+func newBatchGate() batchGate { return batchGate{storetest.NewStatementGate()} }
+
+func (g batchGate) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		ctx = g.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: queued.SQL, Args: queued.Arguments})
+	}
+	return ctx
 }
+
+func (batchGate) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (batchGate) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func stampsAFirstTry(data pgx.TraceQueryStartData) bool {
+	return strings.Contains(data.SQL, "set send_first_tried_at = coalesce(")
+}
+
+func readsTheSendClock(data pgx.TraceQueryStartData) bool { return data.SQL == "select now()" }
 
 const attemptTimesLeftOut = "first try left out, stop left out"
 
@@ -959,6 +976,7 @@ func TestAnIntentThatEndsAfterItsAttemptMovesTheCommentListsValidator(t *testing
 				for _, statement := range []string{
 					`alter table comment_deliveries disable trigger user`,
 					`update comment_deliveries set requested_by = '` + requester + `'`,
+					`alter table comment_deliveries enable trigger user`,
 				} {
 					if _, err := rig.Database.Pool.Exec(t.Context(), statement); err != nil {
 						t.Fatalf("%s: %v", statement, err)

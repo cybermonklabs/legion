@@ -39,16 +39,6 @@ const CommentDeliveryColumns = `comment_id::text, target, attempt, delivery, ses
 	`resolve_error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at, urgency, ` +
 	`connected_only is not null, command_outcome, queues_unknown_session`
 
-// CommentDeliveryColumnsOf is CommentDeliveryColumns over the comment_deliveries row a statement
-// names row, for a statement whose other tables share a column name with it.
-func CommentDeliveryColumnsOf(row string) string {
-	return row + `.comment_id::text, ` + row + `.target, ` + row + `.attempt, ` + row + `.delivery, ` + row + `.session_id, ` +
-		row + `.envelope_id, ` + row + `.duplicate, ` + row + `.state, ` + row + `.error, ` + row + `.resolve_error, ` +
-		row + `.reply_id::text, ` + row + `.created_at, ` + row + `.requested_by, ` + row + `.accepted_at, ` +
-		row + `.accepted_as, ` + row + `.withdrawn_at, ` + row + `.urgency, ` + row + `.connected_only is not null, ` +
-		row + `.command_outcome, ` + row + `.queues_unknown_session`
-}
-
 // CommentMentionColumns is the comment_mentions select list that CommentSideTables unions
 // with CommentDeliveryColumns. It must list the same columns in the same order and types as
 // CommentDeliveryColumns, a typed null where a mention has no value: a column it lacks fails the

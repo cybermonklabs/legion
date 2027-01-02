@@ -411,11 +411,9 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 // seeded at those ages, they would have aged since, and past model.DeliveryClaimLapse the pass
 // would read them as owed.
 //
-// The sweep itself sends nothing in this build: it settles what nothing can send, and the one
-// attempt that is owed is adopted by the outbox's intent pass and sent by the relay beside the
-// server, which is what the wait below is for (dispatch://INFRA-7343). That outbox starts once the
-// attempts stand: it adopts when it takes its hold, and then once a minute, when the live claim
-// would have lapsed too.
+// The sweep itself sends nothing: it settles what nothing can send. Of these attempts the owed one
+// alone has a place in the queue, so the relay beside the server sends it and no other, which is
+// what the wait below is for (dispatch://INFRA-7343).
 func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
@@ -466,6 +464,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	unclaimed := message("-")
 	old := message("5 days/5 days")
 	owed := message("5 minutes/5 minutes")
+	apitest.QueueStrandedMessage(t, database, owed, 0)
 	at.Arm(func(ctx context.Context) (int64, error) {
 		tag, err := database.Pool.Exec(ctx, `
 			update comment_deliveries d set claimed_at = case
@@ -541,10 +540,10 @@ func TestTheDeliveryResumeLoopSendsAnOwedSideQuestion(t *testing.T) {
 // they never crowd what can be sent: a batch's worth and one more of each cause. A second pass
 // changes nothing.
 //
-// The sweep itself sends nothing in this build: what a dead process owed is adopted by the
-// outbox's intent pass and sent by the relay beside the server (dispatch://INFRA-7343), so every
-// attempt a dead process left is seeded as that older build left it - with no delivery intent of
-// its own - and the sends are waited for rather than read off the pass.
+// The sweep itself sends nothing: the attempts of the closed issue keep their place in the queue and
+// the relay beside the server sends them (dispatch://INFRA-7343), so those sends are waited for
+// rather than read off the pass. The attempts that nothing can send have no place in the queue, so
+// nothing but the sweep ends one.
 func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
@@ -1177,28 +1176,38 @@ type settlementLockTrace struct {
 	result chan error
 }
 
-type attemptUpdateKey struct{}
-
-func (tr *settlementLockTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if core.SweepCutoffClockOfForTest(core.SweepCutoffFromForTest(ctx)) != tr.wall || !strings.Contains(data.SQL, "update comment_deliveries") {
-		return ctx
-	}
-	if _, err := conn.Exec(ctx, `set local statement_timeout = 0`); err != nil {
-		tr.t.Errorf("isolate the attempt's lock timeout: %v", err)
-	}
-	return context.WithValue(ctx, attemptUpdateKey{}, true)
+func (*settlementLockTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
 }
 
-func (tr *settlementLockTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	if ctx.Value(attemptUpdateKey{}) != true {
+func (*settlementLockTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (tr *settlementLockTrace) locksTheAttempt(ctx context.Context, sql string) bool {
+	return core.SweepCutoffClockOfForTest(core.SweepCutoffFromForTest(ctx)) == tr.wall &&
+		strings.Contains(sql, "from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update")
+}
+
+func (tr *settlementLockTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if slices.ContainsFunc(data.Batch.QueuedQueries, func(queued *pgx.QueuedQuery) bool { return tr.locksTheAttempt(ctx, queued.SQL) }) {
+		if _, err := conn.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+			tr.t.Errorf("isolate the attempt's lock timeout: %v", err)
+		}
+	}
+	return ctx
+}
+
+func (tr *settlementLockTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if !tr.locksTheAttempt(ctx, data.SQL) {
 		return
 	}
 	select {
 	case tr.result <- data.Err:
 	default:
-		tr.t.Error("the cutoff pass updated the attempt more than once")
+		tr.t.Error("the cutoff pass locked the attempt more than once")
 	}
 }
+
+func (*settlementLockTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func TestASettlementWaitingOnItsAttemptsRowAcrossTheCutoffRollsBack(t *testing.T) {
 	t.Parallel()
@@ -1248,10 +1257,10 @@ func TestASettlementWaitingOnItsAttemptsRowAcrossTheCutoffRollsBack(t *testing.T
 			select {
 			case err = <-lockResult:
 			default:
-				t.Fatal("pgx did not trace Postgres' answer to the blocked update")
+				t.Fatal("pgx did not trace Postgres' answer to the blocked lock")
 			}
 			if state := store.ReadSQLState(err); !state.Is(pgerrcode.LockNotAvailable) || !strings.Contains(state.PgError().Message, "due to lock timeout") {
-				t.Fatalf("the update returned %v, want Postgres lock_timeout (%s)", err, pgerrcode.LockNotAvailable)
+				t.Fatalf("the lock returned %v, want Postgres lock_timeout (%s)", err, pgerrcode.LockNotAvailable)
 			}
 			if err := wall.Sleep(ctx, core.SweepCutoffAtForTest(&cutoff).Sub(wall.Now())); err != nil {
 				t.Fatal(err)

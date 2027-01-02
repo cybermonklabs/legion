@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestAnAppendAfterAResetOfTheEventLogIsMarkedOnce(t *testing.T) {
+func TestAnAppendAfterAResetOfTheEventLogHoldsItsOwnRecipientsAlone(t *testing.T) {
 	t.Parallel()
 	for _, reset := range []struct {
 		name       string
@@ -58,13 +58,6 @@ func TestAnAppendAfterAResetOfTheEventLogIsMarkedOnce(t *testing.T) {
 
 			if after.ID != before.ID {
 				t.Fatalf("the append after the reset took id %d, want %d, the id the reset restarted", after.ID, before.ID)
-			}
-			var marks int
-			if err := db.Pool.QueryRow(ctx, `select count(*) from event_recipients_written where event_id = $1`, after.ID).Scan(&marks); err != nil {
-				t.Fatalf("count the marks of event %d: %v", after.ID, err)
-			}
-			if marks != 1 {
-				t.Errorf("event %d holds %d marks, want 1", after.ID, marks)
 			}
 			var held []storetest.RecipientRow
 			for _, row := range storetest.ReadRecipientRows(t, db, []int64{after.ID})[after.ID] {
