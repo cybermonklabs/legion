@@ -195,7 +195,8 @@ func TestTheAuthServiceStartsWhileTheLoginsDatabaseIsAway(t *testing.T) {
 				t.Fatalf("with the login's database there the hub refuses the daemon: %v", err)
 			}
 
-			through.route("")
+			through.takeAway(false)
+			s.requireSecretReleased(t, "example-host-before")
 			s.start(t, settings)
 			token, told, problem := p.token(t, s.brokers[0])
 			if told != "" || problem != "try_again" {

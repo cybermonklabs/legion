@@ -3,12 +3,12 @@
 # must fail: TestACopyOpensThePoolsOfASignInWholeOnlyForAHub/no-hub-with-the-paths-settings
 --- a/packages/envoy/internal/cipher/natslogin/login.go
 +++ b/packages/envoy/internal/cipher/natslogin/login.go
-@@ -59,7 +59,7 @@
- 		return nil, err
+@@ -83,7 +83,7 @@
  	}
+ 	database.waits = !makesTables
  	pathPool := database.Pool
 -	if nats.Enabled() {
 +	if nats.Enabled() || nats.SessionPaths.Install != "" {
- 		pathPool, err = database.OpenPool("the sessions' mail paths", nats.PathPoolSize, PrepareSignIn(database.Schema))
+ 		pathPool, err = database.OpenPool("the sessions' mail paths", nats.PathPoolSize, prepare(database.Schema))
  		if err != nil {
  			database.Close()

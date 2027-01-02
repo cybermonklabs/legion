@@ -26,6 +26,7 @@ go_library(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
@@ -43,6 +44,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",
@@ -52,6 +54,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",
         "//packages/envoy/testpool",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

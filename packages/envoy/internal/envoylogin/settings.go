@@ -29,7 +29,6 @@ const (
 
 // Settings are what the program is started with.
 type Settings struct {
-	// Login is what the program reads of the settings that it shares with the broker.
 	Login             config.NATSLogin
 	CipherURL         string
 	CipherTokenFile   string

@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 )
 
 // NATSLogin is what a program that decides the sign-ins at the NATS hub outside the broker reads of the broker's
@@ -46,8 +45,13 @@ func LoadNATSLogin(getenv func(string) string) (NATSLogin, error) {
 		return NATSLogin{}, err
 	}
 	nats.LoginDatabaseURL, nats.LoginDatabaseIAM = database.LoginDatabaseURL, database.LoginDatabaseIAM
-	if nats.PathPoolSize, err = settingsfields.NATSPathPoolSize(getenv); err != nil {
+	if err := natsPathPoolSize(&nats).read(getenv); err != nil {
 		return NATSLogin{}, err
+	}
+	for _, service := range nats.platformServices() {
+		if err := identities.Serves(service.Kind, identity.UseNATS, identity.Site{Setting: NATSServicesVariable, Entry: service.Name}); err != nil {
+			return NATSLogin{}, err
+		}
 	}
 	return NATSLogin{NATS: nats, Identity: identities.WithShared(identity.Shared{NATSServices: nats.platformServices()})}, nil
 }

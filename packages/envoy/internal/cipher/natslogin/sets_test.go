@@ -22,20 +22,20 @@ func TestTheLoginIsPendingBeforeItStarts(t *testing.T) {
 func TestTheProgramsReachTodaysServersAndTheNewOnes(t *testing.T) {
 	t.Parallel()
 	const refused = "no account is named that agents' pods run as"
-	options := Options{
+	login := &Login{options: Options{
 		NATS:     config.NATSCallout{Protected: &natsgrant.ProtectedConsumers{}},
 		Programs: &natscallout.Programs{GoogleProjects: []string{"example-project"}},
-	}
+	}}
 	written := &logtest.Buffer{}
 	deps := natscallout.Deps{Log: slog.New(slog.NewTextHandler(written, nil))}
 	answering := func() { t.Error("the login answers") }
 
 	sets := new(Sets)
-	err := sets.Start(t.Context(), &Login{options: options}, deps, answering, func(error) {})
+	err := sets.Start(t.Context(), login, deps, answering, func(error) {})
 	if err == nil || !strings.Contains(err.Error(), refused) {
 		t.Errorf("the start at today's servers: %v, want an error with %q", err, refused)
 	}
-	sets.answerNewServers(t.Context(), options, deps, answering)
+	sets.answerNewServers(t.Context(), login, deps, answering)
 	if !strings.Contains(written.String(), refused) {
 		t.Errorf("the start at the new servers wrote %q, want %q in it", written, refused)
 	}

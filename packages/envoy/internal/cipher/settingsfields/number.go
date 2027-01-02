@@ -17,8 +17,3 @@ func WholeNumber(getenv func(string) string, name string, otherwise, lowest, hig
 	}
 	return number, nil
 }
-
-// NATSPathPoolSize reads how many connections the pool has that a sign-in at the hub reads the sessions' mail paths over.
-func NATSPathPoolSize(getenv func(string) string) (int, error) {
-	return WholeNumber(getenv, "BROKER_NATS_PATH_POOL_SIZE", 8, 1, 64)
-}

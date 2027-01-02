@@ -152,6 +152,20 @@ func Livez(running func() []*Service) http.Handler {
 
 type DecideFunc func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error)
 
+// part is how a service takes part in the hub's login: the name of its connection, the function that sends its
+// answers, nil in a service that has none, and the loop that joins the hub's queue.
+type part struct {
+	connection string
+	reply      func(*nats.Msg, []byte) error
+	join       func(hub levelHub, offered []int, now func() time.Time, report func(loginAnswer)) loop
+}
+
+type loop interface{ run(ctx context.Context) }
+
+var answers = part{connectionName, (*nats.Msg).Respond, func(hub levelHub, offered []int, now func() time.Time, report func(loginAnswer)) loop {
+	return &loginLoop{hub: hub, offered: offered, now: now, report: report}
+}}
+
 func Start(ctx context.Context, settings Settings, deps Deps) (*Service, error) {
 	return start(ctx, settings, deps, Decide)
 }
@@ -161,6 +175,10 @@ func StartDeciding(ctx context.Context, settings Settings, deps Deps, decide Dec
 }
 
 func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (*Service, error) {
+	return startAs(answers, settings, deps, decide)
+}
+
+func startAs(as part, settings Settings, deps Deps, decide DecideFunc) (*Service, error) {
 	if settings.Protected == nil {
 		return nil, errors.New("natscallout: BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS must build the protected-consumer inventory before the auth service starts")
 	}
@@ -220,14 +238,14 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
 	}
-	dial, err := bus.PrepareDial(loginName(offered), settings.URLs, lookup, options...)
+	dial, err := bus.PrepareDial(loginName(as.connection, offered), settings.URLs, lookup, options...)
 	if err != nil {
 		return nil, connectError(settings, err)
 	}
 	s := &Service{
 		hub:   hub,
 		clock: clk,
-		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide,
+		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide, reply: as.reply,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
 			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, unread: &tally{clock: clk}, shortTokens: &tally{clock: clk}, sessions: &refusedSessions{clock: clk},
 			release: buildversion.ConnectionBuild(), decisions: newWaitingLines(rs.maxLinesLetIn, rs.maxLinesRefused)},
@@ -255,7 +273,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	s.stopLogin = stopLogin
 	go func() {
 		defer close(s.loginStopped)
-		(&loginLoop{hub: hub, offered: offered, now: clk.Now, report: s.takeLoginAnswer}).run(ctx)
+		as.join(hub, offered, clk.Now, s.takeLoginAnswer).run(ctx)
 	}()
 	go s.beatWhileTurning()
 	go s.countWhileRunning()
@@ -285,6 +303,9 @@ func connectError(settings Settings, err error) error {
 type receipt struct{ at, now time.Time }
 
 func (s *Service) deliver(msg *nats.Msg) {
+	if s.answer.reply == nil {
+		msg.Reply = ""
+	}
 	if s.settings.holdDelivery != nil {
 		s.settings.holdDelivery()
 	}
@@ -356,6 +377,7 @@ type answerer struct {
 	deps                        Deps
 	services                    []config.NATSService
 	decide                      DecideFunc
+	reply                       func(*nats.Msg, []byte) error
 	clock                       clock.Clock
 	refusalWork                 func()
 	drops                       *drops
@@ -475,6 +497,9 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 }
 
 func (a *answerer) send(msg *nats.Msg, req Request, user *jwt.UserClaims, refused *Refusal, serverXKey string) bool {
+	if a.reply == nil {
+		return true
+	}
 	encoded, err := sign(a.issuer, req, user, refused)
 	if err != nil {
 		a.failures.add("encode", func() string { return "could not be encoded for " + req.Host + ": " + err.Error() })
@@ -487,7 +512,7 @@ func (a *answerer) send(msg *nats.Msg, req Request, user *jwt.UserClaims, refuse
 			return false
 		}
 	}
-	if err := msg.Respond(out); err != nil {
+	if err := a.reply(msg, out); err != nil {
 		a.failures.add("send", func() string { return "could not be sent to " + req.Host + ": " + err.Error() })
 		return false
 	}

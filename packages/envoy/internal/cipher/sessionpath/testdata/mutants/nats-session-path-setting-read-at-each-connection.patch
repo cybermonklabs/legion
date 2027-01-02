@@ -4,16 +4,16 @@
 # must fail: TestANewSessionKeepsThePathThatItsFirstTokenTold/unset/both
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -456,6 +456,12 @@
+@@ -455,6 +455,12 @@
+ 		if err != nil {
  			return Admission{}, nil, err
  		}
- 		path, link := stored.path, stored.link
 +		if found {
-+			path = Legacy
++			stored.path = Legacy
 +			if slices.Contains(programs, Native) && rules.Offers(l.Session) && rules.NewSessions == Native {
-+				path = Native
++				stored.path = Native
 +			}
 +		}
- 		judged := rules.judge(l, path)
- 		if judged.refused != "" {
- 			return Admission{}, &Refused{Code: judged.refused}, nil
+ 		admission, refused := rules.admission(l, stored)
+ 		if refused != nil {
+ 			return Admission{}, refused, nil

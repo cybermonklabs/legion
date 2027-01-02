@@ -53,6 +53,7 @@ type Paths struct {
 	// Install says which versions of the listener can run native.
 	Install string
 	metrics *natscallout.Metrics
+	judges  bool
 }
 
 // PrepareSignIn prepares, on each connection of a pool, the statements of a sign-in over the tables in schema.
@@ -65,6 +66,15 @@ func PrepareSignIn(schema string) func(context.Context, *pgx.Conn) error {
 			return err
 		}
 		return sessionlist.Store{Schema: schema}.PrepareHold(ctx, conn)
+	}
+}
+
+func prepareJudge(schema string) func(context.Context, *pgx.Conn) error {
+	return func(ctx context.Context, conn *pgx.Conn) error {
+		if err := (sessionpath.Store{Schema: schema}).PrepareWouldAdmit(ctx, conn); err != nil {
+			return err
+		}
+		return sessionlist.Store{Schema: schema}.PrepareWouldHold(ctx, conn)
 	}
 }
 
@@ -131,10 +141,15 @@ func (p Paths) Standing(ask func(context.Context, sessionpath.Rules, sessionpath
 	}
 }
 
-// HoldList keeps the list of projects that a session signs in with, and answers its id and the projects that differ.
+// HoldList keeps the list of projects that a session signs in with, and answers its id and the projects that differ. A
+// judge's keeps nothing.
 func (p Paths) HoldList(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (string, []string, error) {
+	hold := p.Lists.Hold
+	if p.judges {
+		hold = p.Lists.WouldHold
+	}
 	reading := p.reading(ctx, natscallout.ReadProjectList)
-	id, differs, err := p.Lists.Hold(ctx, session, list, lasts)
+	id, differs, err := hold(ctx, session, list, lasts)
 	return id, differs, reading(err)
 }
 
@@ -145,13 +160,17 @@ func (p Paths) ListDiffers(ctx context.Context, session string, list sessionlist
 	return differs, reading(err)
 }
 
-// AtTheHub decides the path of a sign-in at the hub.
+// AtTheHub decides the path of a sign-in at the hub, and stores it where this program is no judge.
 func (p Paths) AtTheHub(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+	admit := p.Store.Admit
+	if p.judges {
+		admit = p.Store.WouldAdmit
+	}
 	if p.Rules.Offer == sessionpath.Restoring {
-		return p.Store.Admit(ctx, p.Rules, login)
+		return admit(ctx, p.Rules, login)
 	}
 	reading := p.reading(ctx, natscallout.ReadPath)
-	admission, refused, err := p.Store.Admit(ctx, p.Rules, login)
+	admission, refused, err := admit(ctx, p.Rules, login)
 	return admission, refused, reading(err)
 }
 

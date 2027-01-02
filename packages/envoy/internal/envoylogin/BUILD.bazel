@@ -3,6 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "envoylogin",
     srcs = [
+        "health.go",
+        "introspect.go",
+        "looks.go",
         "migrate.go",
         "program.go",
         "programs.go",
@@ -11,11 +14,14 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/envoylogin",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/natslogin",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/metrics",
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -26,20 +32,28 @@ go_test(
     name = "envoylogin_test",
     size = "small",
     srcs = [
+        "looks_test.go",
         "migrate_test.go",
         "programs_test.go",
+        "settings_test.go",
     ],
+    data = ["//docs/site:src/content/docs/broker/operate.md"],  # keep
     embed = [":envoylogin"],
+    env = {"ENVOY_LOGIN_GUIDE": "$(rlocationpath //docs/site:src/content/docs/broker/operate.md)"},  # keep
     services = ["postgres"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cipher/natslogin",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/envoylogin/settingnames",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
