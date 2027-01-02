@@ -243,6 +243,7 @@ accounts {
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-12"}
       {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-12"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-12"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_known_sessions"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.ENVOY_NOTIFICATIONS.*"}
@@ -385,6 +386,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.wake"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.wake"}}
       {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.legion.wake"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_known_sessions"}}
       {"stream": {"account": "JETSTREAM", "subject": "_INBOX_envoy.role-storage.service.roleleases.>"}}
     ]
   }

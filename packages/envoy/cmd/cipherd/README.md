@@ -115,6 +115,14 @@ What runs under this account can write the record of any session, end the list o
 The auth service sees only the account, so the deployment keeps that rule.
 A broker that gives the kind no rights admits no login of the tool, and one that does not know it refuses to start, so deploy this release before adding the entry.
 
+The `role-move/-/*=<account>` kind admits the tool that moves a role group between the listener and the role service.
+It takes no machine ID and only the scope `*`, and the tool signs in twice with the token of its one account.
+As the user `role-move` it reads the state of the known sessions' store, and of each store of the role service that belongs on the new servers (`natsgrant.RoleMove`).
+As the user `role-move-census` it lists the hub's connections from the system account, those of every account (`natsgrant.RoleMoveCensus`).
+Servers with the tag `envoy-layout-native` admit neither.
+The role service's own account could hold this entry too, and its pods could then sign in as the tool, so give the tool an account of its own.
+A broker that does not know the kind refuses to start, so deploy this release before adding the entry.
+
 With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
 `BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
 Project keys are separated by spaces or commas.
