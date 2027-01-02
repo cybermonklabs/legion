@@ -40,17 +40,17 @@ func (s sight) rules() rolelease.GroupSight {
 
 func (e *Engine) goesOn(ctx context.Context, act rolelease.Act, s sight) (sight, error) {
 	for {
-		switch rolelease.MayGoOn(act, rolelease.SideService, s.rules()) {
-		case rolelease.GoOnNow:
+		switch rolelease.RouteCall(act, rolelease.SideService, false, s.rules()) {
+		case rolelease.RouteServe:
 			return s, nil
-		case rolelease.GoOnReadLeader:
+		case rolelease.RouteReadLeader:
 			var err error
 			if s, err = e.noteAtLeader(ctx, s); err != nil {
 				return sight{}, err
 			}
-		case rolelease.GoOnWait:
-			return sight{}, errMoving
-		case rolelease.GoOnElsewhere:
+		case rolelease.RouteKeep:
+			return sight{}, stopped{s.group.name}
+		case rolelease.RoutePassOn, rolelease.RouteTryAgain:
 			return sight{}, ErrListenerServes
 		default:
 			return sight{}, fmt.Errorf("%w: the record of its group has the number %d, and its cutoff %d", errUntold, s.group.Number, s.cutoff.Number)

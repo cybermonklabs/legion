@@ -201,6 +201,40 @@ func writeCutoff(t *testing.T, js nats.JetStreamContext, n topology.RoleMailStre
 	}
 }
 
+func TestAMovedCopyKeepsTheTimeOfItsMessage(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn := connect(t, url)
+	testnats.CreateStreamOn(t, conn, streamConfig(ofAB, 1))
+	store := jsstore.New(conn)
+	cutoff, err := store.Cutoff(testwait.Context(t), mailboxAB, contracts.CutoffRest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	first := time.UnixMilli(now.Add(-5 * time.Hour).UnixMilli())
+	for id, row := range map[string]struct {
+		since string
+		moved bool
+	}{
+		"moved":   {strconv.FormatInt(first.UnixMilli(), 10), true},
+		"stored":  {"", false},
+		"spoiled": {"yesterday", false},
+		"ahead":   {strconv.FormatInt(now.Add(5*time.Hour).UnixMilli(), 10), false},
+	} {
+		if err := store.Put(testwait.Context(t), mailboxAB+"."+id, map[string]string{bus.KeptSinceHeader: row.since}, []byte(id), cutoff); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.Read(testwait.Context(t), mailboxAB+"."+id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if apart := got.First.Sub(now).Abs(); got.First.Equal(first) != row.moved || !row.moved && apart > time.Hour {
+			t.Errorf("the copy %q has the first time %v, want that of its message: %t", id, got.First, row.moved)
+		}
+	}
+}
+
 // A value that no mover wrote counts as no cutoff, and a put rests on it all the same. An answer of the server that
 // somebody has stored over a cutoff carries no condition, whatever its text says. Once it lies there, or the cutoffs are
 // lost, a put that rests on the cutoff from before is refused, and the next one rests on what is there now.

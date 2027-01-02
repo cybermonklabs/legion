@@ -84,11 +84,11 @@ func calls(pass *Pass) []call {
 		})
 	receipt := callOf(native.RoleCallVerbReceipt, holder, nil, native.DecodeRoleReceiptRequest, native.EncodeRoleEndAnswer,
 		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleReceiptRequest) native.RoleEndAnswer {
-			return e.Receipt(ctx, callerOf(by), q)
+			return e.Receipt(ctx, callerOf(by), q, pass.asksFor(by))
 		}, endOf)
 	refuse := callOf(native.RoleCallVerbRefuse, holder, nil, native.DecodeRoleRefuseRequest, native.EncodeRoleEndAnswer,
 		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleRefuseRequest) native.RoleEndAnswer {
-			return e.Refuse(ctx, callerOf(by), q)
+			return e.Refuse(ctx, callerOf(by), q, pass.asksFor(by))
 		}, endOf)
 	release := callOf(native.RoleCallVerbRelease, holder, holder, native.DecodeRoleReleaseRequest, native.EncodeRoleEndAnswer,
 		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleReleaseRequest) native.RoleEndAnswer {

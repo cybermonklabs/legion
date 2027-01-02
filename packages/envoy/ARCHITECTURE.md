@@ -4741,6 +4741,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The outcome of a send keeps what the notice of its end needs (`rolelease.Sent`), since a copy can lie where nobody can read it when its end is decided.
   Each try of a send makes new ids for that notice, so a repeat that finds the copy in the mailbox records those of the copy.
 
+- A receipt and a refusal end a copy of the service also while a listener serves the group of its role, since no listener can end it.
+  The service then asks a listener who holds the role, with the rights of the caller, and compares the session and the epoch.
+  It asks only for a copy that is still there, and the copy stays while no listener answers.
+
 - Role mail lies in four streams, and all mail of one role in one of them, by a number that `topology.RoleMailStreamOf` makes from the project and the role.
   Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.
   The number stays inside `internal/rolemailbox/jsstore`: a mailbox, a copy's id and what a client sees do not have it.

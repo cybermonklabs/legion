@@ -365,7 +365,7 @@ func TestAReceiptThatLandsWhileThePassEndsItsCopyDecidesHowTheCopyEnds(t *testin
 		case call.Name == "Mail.Subjects" && call.Key == acme("reviewer").Mailbox():
 			listed = true
 		case call.Name == "Mail.Read" && listed && receipt == nil:
-			answer := s.engine.Receipt(t.Context(), a, taken)
+			answer := s.engine.Receipt(t.Context(), a, taken, noListener)
 			receipt = &answer
 		}
 		return err
@@ -518,7 +518,7 @@ func TestARepeatThatStoresItsCopyAgainAfterTheReceiptLeavesNoCopyToHandOut(t *te
 			return do()
 		}
 		held = true
-		receipt = plain.Receipt(t.Context(), a, taken)
+		receipt = plain.Receipt(t.Context(), a, taken, noListener)
 		err := do()
 		between = plain.Page(t.Context(), a, native.RoleCatchupRequest{HeldRole: s.epochOf(a)})
 		return err
@@ -560,7 +560,7 @@ func TestAReceiptWhoseServiceStopsBeforeTheDeleteIsFinishedBeforeItsOutcomeGoes(
 	}
 	s.world.Pass(time.Second)
 	taken := native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[0].Copy, Seq: page.Copies[0].Seq}
-	if got := s.on(storetest.Around(s.world.Stores(), refuses("Mail.End"))).Receipt(t.Context(), a, taken); got.Result != native.RoleEndResultUnavailable {
+	if got := s.on(storetest.Around(s.world.Stores(), refuses("Mail.End"))).Receipt(t.Context(), a, taken, noListener); got.Result != native.RoleEndResultUnavailable {
 		t.Fatalf("a receipt that cannot delete its copy = %+v, want unavailable", got)
 	}
 	if again := s.page(s.engine, a, held); len(again.Copies) != 0 {
@@ -594,7 +594,7 @@ func TestAnEngineThatStartsFinishesARefusalThatAnotherLeftUndone(t *testing.T) {
 		RoleReceiptRequest: native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[0].Copy, Seq: page.Copies[0].Seq},
 		Reason:             native.DeadLetterReason{Kind: "unreadable"},
 	}
-	if got := s.on(storetest.Around(s.world.Stores(), refuses("Notices.Store"))).Refuse(t.Context(), a, refusal); got.Result != native.RoleEndResultUnavailable {
+	if got := s.on(storetest.Around(s.world.Stores(), refuses("Notices.Store"))).Refuse(t.Context(), a, refusal, noListener); got.Result != native.RoleEndResultUnavailable {
 		t.Fatalf("a refusal that cannot tell its sender = %+v, want unavailable", got)
 	}
 	s.engine = s.on(s.world.Stores())
@@ -640,11 +640,11 @@ func TestAPassFinishesTheEndsThatStandWhileAGroupMovesAndEndsNothingForItsAge(t 
 				return native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[i].Copy, Seq: page.Copies[i].Seq}
 			}
 			stops := s.on(storetest.Around(s.world.Stores(), refuses("Mail.End", "Notices.Store")))
-			if got := stops.Receipt(t.Context(), a, ref(1)); got.Result != native.RoleEndResultUnavailable {
+			if got := stops.Receipt(t.Context(), a, ref(1), noListener); got.Result != native.RoleEndResultUnavailable {
 				t.Fatalf("the receipt = %+v, want unavailable", got)
 			}
 			refusal := native.RoleRefuseRequest{RoleReceiptRequest: ref(2), Reason: native.DeadLetterReason{Kind: "unreadable"}}
-			if got := stops.Refuse(t.Context(), a, refusal); got.Result != native.RoleEndResultUnavailable {
+			if got := stops.Refuse(t.Context(), a, refusal, noListener); got.Result != native.RoleEndResultUnavailable {
 				t.Fatalf("the refusal = %+v, want unavailable", got)
 			}
 			broken := s.stores("reviewer", "broken")
@@ -701,7 +701,7 @@ func TestAReceiptOfAnOldCopyDecidesNothingForTheNextOne(t *testing.T) {
 			return err
 		}
 		waited = true
-		if got := plain.Receipt(t.Context(), a, old); got.Result != native.RoleEndResultDone {
+		if got := plain.Receipt(t.Context(), a, old, noListener); got.Result != native.RoleEndResultDone {
 			t.Errorf("the first receipt = %+v, want done", got)
 		}
 		s.world.Pass(rolelease.CopyAge + time.Minute)
@@ -711,7 +711,7 @@ func TestAReceiptOfAnOldCopyDecidesNothingForTheNextOne(t *testing.T) {
 		s.world.Pass(time.Minute)
 		return err
 	}))
-	if got := late.Receipt(t.Context(), a, old); got.Result != native.RoleEndResultDone {
+	if got := late.Receipt(t.Context(), a, old, noListener); got.Result != native.RoleEndResultDone {
 		t.Errorf("the late receipt = %+v, want done", got)
 	}
 	if !waited || second.EventID == "" {
@@ -837,10 +837,10 @@ func TestTwoReceiptsOfOneCopyCountItOnce(t *testing.T) {
 	var second native.RoleEndAnswer
 	first := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
 		if call.Name == "Mail.End" && second.Result == "" {
-			second = s.engine.Receipt(t.Context(), a, taken)
+			second = s.engine.Receipt(t.Context(), a, taken, noListener)
 		}
 		return do()
-	})).Receipt(t.Context(), a, taken)
+	})).Receipt(t.Context(), a, taken, noListener)
 	if first.Result != native.RoleEndResultDone || second.Result != native.RoleEndResultDone {
 		t.Errorf("the receipts = %+v and %+v, want both done", first, second)
 	}

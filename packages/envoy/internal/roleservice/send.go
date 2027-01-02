@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -30,7 +32,13 @@ var errMaybeStored = errors.New("the message can be stored")
 // listener has to do it, and ErrInvalidSend if nobody can. A send that is unavailable for the reason
 // native.RoleUnavailableMaybeStored can have stored its message, and one without that reason has not.
 func (e *Engine) Send(ctx context.Context, by rolelease.Caller, ask SendRequest) (rolelease.SendAnswer, error) {
-	answer, err := e.send(ctx, by, ask)
+	charge := sync.OnceValue(func() time.Duration {
+		if by.Kind != rolelease.CallerSession || e.charge == nil {
+			return 0
+		}
+		return e.charge(by.Session)
+	})
+	answer, err := afterStop(ctx, e, func() (rolelease.SendAnswer, error) { return e.send(ctx, by, ask, charge) })
 	switch {
 	case errors.Is(err, ErrListenerServes), errors.Is(err, ErrInvalidSend):
 		return rolelease.SendAnswer{}, err
@@ -45,7 +53,7 @@ func (e *Engine) Send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 	return answer, nil
 }
 
-func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest) (rolelease.SendAnswer, error) {
+func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest, charge func() time.Duration) (rolelease.SendAnswer, error) {
 	role, err := rolelease.NewRole(ask.Project, ask.Role)
 	if err != nil {
 		return rolelease.SendAnswer{}, fmt.Errorf("%w: %w", ErrInvalidSend, err)
@@ -60,8 +68,8 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 	if err != nil {
 		return rolelease.SendAnswer{}, err
 	}
-	if by.Kind == rolelease.CallerSession && e.charge != nil && by.Reaches(role.Project) {
-		if wait := e.charge(by.Session); wait > 0 {
+	if by.Reaches(role.Project) {
+		if wait := charge(); wait > 0 {
 			return rolelease.SendAnswer{
 				Result: rolelease.SendUnavailable, Reason: SendRateLimited, RetryAfterMs: uint64(max(wait.Milliseconds(), 1)),
 			}, nil

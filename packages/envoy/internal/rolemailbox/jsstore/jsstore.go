@@ -528,7 +528,15 @@ func copyOf(a answer) (rolemailbox.Copy, error) {
 		}
 	}
 	id := m.Subject[strings.LastIndexByte(m.Subject, '.')+1:]
-	return rolemailbox.Copy{Ref: rolemailbox.Ref{ID: rolemailbox.ID(id), Sequence: m.Sequence}, First: m.Time, Meta: meta, Body: m.Data}, nil
+	return rolemailbox.Copy{Ref: rolemailbox.Ref{ID: rolemailbox.ID(id), Sequence: m.Sequence}, First: firstOf(m.Time, meta), Meta: meta, Body: m.Data}, nil
+}
+
+// A mover stores a copy again, and the message ends by the age that it had before.
+func firstOf(stored time.Time, meta map[string]string) time.Time {
+	if kept, err := strconv.ParseInt(meta[bus.KeptSinceHeader], 10, 64); err == nil && kept > 0 && time.UnixMilli(kept).Before(stored) {
+		return time.UnixMilli(kept)
+	}
+	return stored
 }
 
 func (s *stream) all(ctx context.Context) (copies, strays []string, err error) {

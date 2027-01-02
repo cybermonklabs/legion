@@ -29,6 +29,9 @@ type Options struct {
 	Charge  func(session string) (wait time.Duration)
 
 	PassEvery time.Duration
+
+	// StopWait is how long a call may wait for the end of a stop of its group. Without one, it waits for none.
+	StopWait time.Duration
 }
 
 // Engine answers calls from one Stores, and writes to none of them once Stands says no. Any number of engines can work
@@ -47,6 +50,7 @@ type Engine struct {
 	mailCutoffs sync.Map
 
 	passEvery time.Duration
+	stopWait  time.Duration
 }
 
 // New is an engine on these stores.
@@ -59,6 +63,7 @@ func New(stores Stores, options Options) *Engine {
 		mail:   newMail(stores, options),
 
 		passEvery: cmp.Or(options.PassEvery, passEvery),
+		stopWait:  options.StopWait,
 	}
 }
 
