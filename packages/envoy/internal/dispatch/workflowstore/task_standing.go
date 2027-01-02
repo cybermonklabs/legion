@@ -29,7 +29,13 @@ func (w *TaskWorkflow) inputsCurrent(a *TaskAttempt, usePublishedScope bool) boo
 }
 
 func (w *TaskWorkflow) inputsCanStand(a *TaskAttempt) bool {
-	return w.inputsStand(a, func(input *TaskAttempt) bool { return w.inputStillStands(input, false) || w.inputCanStandAgain(input) })
+	for _, edge := range a.Inputs {
+		input := w.Attempt(edge.Attempt)
+		if input == nil || !w.inputStillStands(input, false) && !w.inputCanStandAgain(input) {
+			return false
+		}
+	}
+	return true
 }
 
 func (w *TaskWorkflow) inputsStand(a *TaskAttempt, stands func(*TaskAttempt) bool) bool {
