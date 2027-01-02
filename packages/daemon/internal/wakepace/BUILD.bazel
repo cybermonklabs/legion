@@ -15,6 +15,7 @@ go_test(
     name = "wakepace_test",
     srcs = [
         "estimate_test.go",
+        "hold_faults_test.go",
         "hold_test.go",
         "kept_test.go",
         "pacer_test.go",
