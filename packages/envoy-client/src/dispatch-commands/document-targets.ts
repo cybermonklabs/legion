@@ -618,7 +618,7 @@ export function retiredLine(resolved: ResolvedArtifact): string {
     latest === 0
       ? ""
       : `; each version it saved stays readable, the latest at ${dispatchDocumentRef(resolved.issue?.key ?? artifact.project, artifact.slug)}@v${latest}`;
-  return `Retired: Dispatch retired this document, so no list of this ${resolved.owner.kind}'s documents names it and it takes no new text${saved}.`;
+  return `Retired: Dispatch retired this document, so no list of this ${resolved.owner.kind}'s artifacts names it and it takes no new text${saved}.`;
 }
 
 export interface LiveBlocks {

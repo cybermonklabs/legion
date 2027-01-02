@@ -410,7 +410,7 @@ describe("listProjectDocuments of a list that changes while it is read", () => {
       if (list % 2 === 0) remove(`id-${list}`);
     };
     await expect(client().listProjectDocuments("DSP")).rejects.toThrow(
-      "The list of project DSP's documents changed during each of 3 readings, so this command did not read all of it. Run the command again."
+      "The list of project DSP's artifacts changed during each of 3 readings, so this command did not read all of it. Run the command again."
     );
     expect(lists).toHaveLength(6);
   });

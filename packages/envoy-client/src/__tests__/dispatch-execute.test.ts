@@ -10724,7 +10724,7 @@ describe("executeDispatchTool", () => {
         await expect(run).resolves.toEqual({
           text:
             "# Old runbook\n\nDocument token: sha256:old-runbook\n" +
-            "Retired: Dispatch retired this document, so no list of this project's documents " +
+            "Retired: Dispatch retired this document, so no list of this project's artifacts " +
             "names it and it takes no new text; each version it saved stays readable, " +
             "the latest at dispatch://DSP/artifact/old-runbook-md@v2.",
           stored: { start: 0, end: 13 },

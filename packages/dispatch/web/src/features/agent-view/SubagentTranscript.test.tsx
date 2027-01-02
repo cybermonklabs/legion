@@ -760,7 +760,7 @@ describe("a subagent's transcript", () => {
     const question = await within(child).findByTestId("agent-native-question");
     expect(question).toHaveTextContent("Which relay should I read first?");
     expect(question).not.toHaveTextContent(/message box/u);
-    expect(question).toHaveTextContent(/only where the session runs/u);
+    expect(question).toHaveTextContent(/only where the agent runs/u);
   });
 
   test("a subagent opened again from the list on its own entry, after a reload, closes the list", async () => {

@@ -211,7 +211,7 @@ const AskResolutionDocumentDeleted = "document_deleted"
 
 // DeclineDispatchWords is what Dispatch writes beside a person's note when they decline to
 // answer: the four sentences the asking agent reads to decide what to do next.
-const DeclineDispatchWords = "The person chose not to answer this question. " +
+const DeclineDispatchWords = "The person chose not to answer this ask. " +
 	"Decide the next step without an answer. " +
-	"Do not ask this question again unless the facts change. " +
+	"Do not open this ask again unless the facts change. " +
 	"Write in your work what you assumed."

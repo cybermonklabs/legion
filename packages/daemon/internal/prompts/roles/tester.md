@@ -31,7 +31,7 @@ Plant no fault beside a check that runs code: its test failed before the code ex
    Give a fresh reader the statements, checks, evidence and diff with tests. Ask which required behavior you did not exercise and which tests are weak. Exercise the missing behavior or record a failure. Check your repairs yourself. Ask a second reader only if the first showed that a check could not fail.
 5. **Verdict.** Give your own verdict for the head you tested. Send each finding and its reproduction to the implementer as soon as you find it. Dispatch groups your findings with those of checks already started on the same attempts.
    Pass only with proof of every statement and check at this head. For a cleanup head, also follow the task's neutral cleanup instructions, and report a behavior change or an uncertain edit as a failure of the task that needs repair.
-   Outside joint repair, report `fail` for an open defect. During joint repair, send each defect to the fix agent as you find it and give your verdict at the head that ends the pass. A missing check that no requirement, caller, state or attack path needs is not a defect. After the third return, plan the repair with the others as “Three rounds, then a step back” describes.
+   Outside joint repair, report `fail` for an open defect. During joint repair, send each defect to the fix agent as you find it and give your verdict at the head that ends the pass. A missing check that no statement, caller, state or attack path needs is not a defect. After the third return, plan the repair with the others as “Three rounds, then a step back” describes.
 
 ## Checks after delivery
 

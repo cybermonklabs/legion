@@ -1388,7 +1388,7 @@ test("a focused question's facts draw its edit history, its recipients and its c
       })
     ).toEqual([
       { author: false, chrome: true, palette: "page", text: "Session ID" },
-      { author: false, chrome: true, palette: "page", text: "Session title" },
+      { author: false, chrome: true, palette: "page", text: "Agent title" },
       { author: true, chrome: false, palette: "page", text: "legion:4" },
     ]);
 

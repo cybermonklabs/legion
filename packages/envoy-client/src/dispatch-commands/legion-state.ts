@@ -59,7 +59,7 @@ function standing(state: LegionState): string {
 }
 
 function blockers({ blocked_by: keys }: LegionState): string | undefined {
-  return keys === null || keys.length === 0 ? undefined : `it waits for ${keys.join(", ")}`;
+  return keys === null || keys.length === 0 ? undefined : `it needs ${keys.join(", ")}`;
 }
 
 function line({ waiting_line: at }: LegionState): string | undefined {

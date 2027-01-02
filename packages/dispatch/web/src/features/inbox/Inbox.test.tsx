@@ -6022,7 +6022,7 @@ test("a row's Snooze that lands while the reads are held names its row until a r
       resolution: {
         actor: { id: "alice", kind: "user" },
         at: "2026-09-11T03:00:00Z",
-        dispatch_words: "The person chose not to answer this question.",
+        dispatch_words: "The person chose not to answer this ask.",
         kind: "declined",
         reason: "",
       },

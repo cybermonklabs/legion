@@ -9,13 +9,15 @@ import (
 const specRunes = 12000
 
 const (
-	summaryHeading      = "summary"
-	requirementsHeading = "requirements"
+	summaryHeading         = "summary"
+	statementsHeading      = "statements"
+	olderStatementsHeading = "requirements"
 )
 
 func specExtract(markdown string) string {
-	sections := make([]string, 0, 2)
-	for _, heading := range [...]string{summaryHeading, requirementsHeading} {
+	headings := [...]string{summaryHeading, statementsHeading, olderStatementsHeading}
+	sections := make([]string, 0, len(headings))
+	for _, heading := range headings {
 		if section := specSection(markdown, heading); section != "" {
 			sections = append(sections, section)
 		}

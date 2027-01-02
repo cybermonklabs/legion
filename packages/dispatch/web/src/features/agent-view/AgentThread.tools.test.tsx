@@ -868,7 +868,7 @@ describe("rows drawn through tool-fallback, on a stopped clock", () => {
     );
   });
 
-  test("on a page that takes no replies, an older plugin's ask says it is answered only where the session runs", () => {
+  test("on a page that takes no replies, an older plugin's ask says it is answered only where the agent runs", () => {
     render(
       <ThreadTakesReplies.Provider value={false}>
         <Harness
@@ -879,7 +879,7 @@ describe("rows drawn through tool-fallback, on a stopped clock", () => {
     const question = screen.getByTestId("agent-native-question");
     expect(question.textContent).toContain("Which order wins?");
     expect(question.textContent).toContain(
-      "This question is answered only where the session runs."
+      "This question is answered only where the agent runs."
     );
     expect(question.textContent).not.toContain("Delivery mode");
   });
