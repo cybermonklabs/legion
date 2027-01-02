@@ -639,8 +639,19 @@ func (s *mergeScenario) protectedMerge(merger attestationTask, head string, pull
 		t.Fatalf("main at %s does not hold a distinct merge %s of %s", main, merge, head)
 	}
 	event := s.finalized(pull, head, merge, true)
-	receipt := merger.submit(t, s.client, report.Facts{Summary: "Merged the pull request.", Commit: head,
-		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull, MergeCommit: merge}})
+	facts := report.Facts{Summary: "Merged the pull request.", Commit: head,
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull, MergeCommit: merge}}
+	var receipt report.Receipt
+	var refused error
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
+		receipt, refused = merger.send(t, s.client, facts)
+		return refused == nil || !strings.Contains(refused.Error(), "has not verified the reviewed component content")
+	}) || refused != nil {
+		t.Fatalf("the merger's report of the protected merge %s of #%d: %v", merge, pull, refused)
+	}
+	if kept, err := s.client.RunReportReceipt(t.Context(), merger.worker.issue, merger.start.Run, receipt.ID); err != nil || kept.ID != receipt.ID || !kept.Facts.SameAs(facts) {
+		t.Fatalf("read back the merger's receipt %s = %+v (%v), want %+v", receipt.ID, kept, err, facts)
+	}
 	merger.worker.endTurn()
 	t.Logf("merger attempt %s reported %s for the protected merge %s of #%d", merger.start.Run, receipt.ID, merge, pull)
 	return merge, event

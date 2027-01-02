@@ -203,6 +203,9 @@ func runUnchangedWorkWithAMergeTask(t *testing.T) {
 	if got := attestationAttempt(t, s.view(), unchanged.Run); got.Report == nil || got.Report.Commit != s.base {
 		t.Fatalf("u's report names %+v, want the unchanged base %s it verified", got.Report, s.base)
 	}
+	if pulls := s.view().PullRequests; len(pulls) != 0 {
+		t.Fatalf("the task without a change opened pull requests %+v, want none", pulls)
+	}
 	s.review("u", unchanged, 0)
 	w1 := s.take("w1", claim.RoleImplementer, "")
 	s.requireInputs("w1", w1, unchanged)

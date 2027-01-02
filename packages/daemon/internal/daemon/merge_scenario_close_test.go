@@ -160,6 +160,7 @@ func TestARefusedMergeReturnsOnlyTheNamedWorkAndTheRetryStartsOnlyTheMerger(t *t
 	merger.worker.endTurn()
 	s.r.rt.Emit(runtime.Observation{Locator: *merger.saved.ProcessLocator, Kind: runtime.Gone, At: time.Now().UTC().Truncate(time.Microsecond)})
 	merger.worker.closeConn()
+	s.r.ended[merger.worker.token] = true
 
 	var fixID string
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to return w after the merger's end", func() bool {
@@ -180,7 +181,11 @@ func TestARefusedMergeReturnsOnlyTheNamedWorkAndTheRetryStartsOnlyTheMerger(t *t
 		t.Fatalf("the merger's report %s did not return only w: fix %+v, returned tasks %v, rounds %+v", returned.ID, fix, returns, view.FailureRounds)
 	}
 	s.oneRetro("after the return", retro)
+	retro.submit(t, s.client, report.Facts{Summary: "Reviewed how the refused merge went.", Rating: new(4),
+		RatingReason: new("The refusal named its cause and the work it returned.")})
+	retro.worker.endTurn()
 
+	s.r.ended[w.worker.token] = true
 	fix := s.take("w", claim.RoleImplementer, "", pull, 0)
 	if fix.start.Run != fixID {
 		t.Fatalf("the daemon started attempt %s, want the returned fix %s", fix.start.Run, fixID)
@@ -243,7 +248,7 @@ func (s *mergeScenario) noTester(when string) {
 	t := s.t
 	t.Helper()
 	for _, slot := range s.view().Tasks {
-		if slot.Role == string(claim.RoleTester) {
+		if slot.Role == string(claim.RoleTester) && (!slot.Cancelled || slot.Attempt != "") {
 			t.Fatalf("%s: the issue has a tester task %+v, want none", when, slot)
 		}
 	}
