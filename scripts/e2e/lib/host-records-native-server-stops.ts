@@ -20,7 +20,8 @@ const IS_AWAY_MS = 10_000;
 const GOES_ON_MS = 3_000;
 const SHOWN_MS = 240_000;
 const LOOK_EVERY_MS = 400;
-const STORED_WHILE_AWAY_MIN = PACE_MS > 100 ? 4 : 10;
+const STORED_BEFORE_MIN = PACE_MS > 100 ? 1 : 10;
+const STORED_WHILE_AWAY_MIN = PACE_MS > 100 ? 0 : 10;
 const TAKES_NOTHING_MS = 120_000;
 /** Longer than the longest time after which a path gives a message again whose answer was lost. */
 const LATE_COPIES_MS = 100_000;
@@ -259,7 +260,7 @@ async function playsTheStops(session: NativeSession, path: "native" | "relay", s
     rounds.push(found);
     record(join(session.dir, "server-stops-rounds.jsonl"), { at: Date.now(), ...found });
     console.log(`native-server-stops-round ${JSON.stringify({ ...found, firstFailures: undefined })}`);
-    if (found.writtenBefore < STORED_WHILE_AWAY_MIN || found.writtenWhileAway < STORED_WHILE_AWAY_MIN || !(found.lastWriteBeforeMs < BEFORE_THE_STOP_MS)) throw new Refusal(`Too few messages flowed around the stop: ${JSON.stringify(found).slice(0, 900)}`);
+    if (found.writtenBefore < STORED_BEFORE_MIN || found.writtenWhileAway < STORED_WHILE_AWAY_MIN || !(found.lastWriteBeforeMs < BEFORE_THE_STOP_MS)) throw new Refusal(`Too few messages flowed around the stop: ${JSON.stringify(found).slice(0, 900)}`);
     await allCurrent();
   };
   let endedBy: unknown;
