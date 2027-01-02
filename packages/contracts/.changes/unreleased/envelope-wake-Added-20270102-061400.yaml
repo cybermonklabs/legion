@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The envelope has an optional boolean `wake`: whether the message should start its recipient's
+  turn. An absent field means true. `EnvelopeSchema` and the Go readers take `true` and `false`
+  and refuse every other value, `null` included, and `fixtures/envoy-native/envelope.json` holds
+  the cases.
+time: 2027-01-02T06:14:00Z
+custom:
+    Issue: INFRA-9156

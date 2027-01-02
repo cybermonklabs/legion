@@ -39,6 +39,7 @@ type Envelope struct {
 	Supersedes        string                     `json:"supersedes,omitempty"`
 	Urgency           string                     `json:"urgency,omitempty"`
 	ExpectsReply      ExpectsReply               `json:"expects_reply,omitempty"`
+	Wake              *bool                      `json:"wake,omitempty"`
 	GithubEvent       string                     `json:"github_event,omitempty"`
 	GithubBody        string                     `json:"github_body,omitempty"`
 	GithubBodyOmitted *EnvelopeGithubBodyOmitted `json:"github_body_omitted,omitempty"`
@@ -115,6 +116,8 @@ func (e *Envelope) field(key string) any {
 		return &e.Urgency
 	case "expects_reply":
 		return &e.ExpectsReply
+	case "wake":
+		return &e.Wake
 	case "github_event":
 		return &e.GithubEvent
 	case "github_body":

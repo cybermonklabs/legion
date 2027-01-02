@@ -29,6 +29,7 @@ go_library(
         "delivery_attempt_times.go",
         "delivery_intents.go",
         "delivery_sweep.go",
+        "delivery_wake.go",
         "deps_posts.go",
         "display_trees.go",
         "envoy_resolve.go",

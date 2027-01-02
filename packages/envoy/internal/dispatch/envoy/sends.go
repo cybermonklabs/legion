@@ -39,6 +39,9 @@ const (
 // empty for no project; the client's SessionCopyForm chooses whether the send names it.
 // LimitPassed, when non-nil, is asked after identity acquisition before each request starts;
 // the caller judges the limit on its own clock, without cancelling a request already started.
+// Wake, when non-nil, is the wake flag the stored envelope carries (listenerwire.MessageBody.Wake):
+// false asks the recipient to take the message without starting a turn for it. A nil Wake writes
+// no field, which the recipient reads as true.
 type SendInput struct {
 	TargetSession  string
 	Message        string
@@ -51,6 +54,7 @@ type SendInput struct {
 	Role           string
 	Project        string
 	LimitPassed    func() bool
+	Wake           *bool
 }
 
 // SendResult identifies the listener envelope emitted for a successful delivery. Duplicate
@@ -80,8 +84,8 @@ type SendResult struct {
 	Kept       bool
 }
 
-func deliveryBody(source, text string, payload *string, key, urgency string, expectsReply contracts.ExpectsReply) (listenerwire.MessageBody, error) {
-	body := listenerwire.MessageBody{Source: source, Message: text, Payload: payload, IdempotencyKey: key}
+func deliveryBody(source, text string, payload *string, key, urgency string, expectsReply contracts.ExpectsReply, wake *bool) (listenerwire.MessageBody, error) {
+	body := listenerwire.MessageBody{Source: source, Message: text, Payload: payload, IdempotencyKey: key, Wake: wake}
 	if urgency != "" {
 		body.Urgency = &urgency
 	}
@@ -104,7 +108,7 @@ const sendSource = "dispatch"
 
 // EnvelopeMessage is the message the listener's send route stores for input
 // (contracts.AgentSendEnvelope): from Dispatch, with the frame as its payload whole, an empty one
-// included, and the delivery's urgency and expects_reply. Send writes its body from it, and
+// included, and the delivery's urgency, expects_reply and wake. Send writes its body from it, and
 // Dispatch's own queued copy of a send for a session no store of the listener's holds is built
 // from it, so the copy carries what the send would have.
 func (input SendInput) EnvelopeMessage() contracts.Message {
@@ -115,6 +119,7 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 		Payload:      &payload,
 		Urgency:      input.Urgency,
 		ExpectsReply: input.ExpectsReply,
+		Wake:         input.Wake,
 	}
 }
 
@@ -161,7 +166,7 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 
 func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) {
 	message := input.EnvelopeMessage()
-	body, err := deliveryBody(message.Source, message.Text, message.Payload, input.IdempotencyKey, message.Urgency, message.ExpectsReply)
+	body, err := deliveryBody(message.Source, message.Text, message.Payload, input.IdempotencyKey, message.Urgency, message.ExpectsReply, message.Wake)
 	if err != nil {
 		return SendResult{}, fmt.Errorf("encode POST %s body: %w", sendRoute, err)
 	}
@@ -208,10 +213,10 @@ func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) 
 }
 
 // RolePublishInput is a targeted Dispatch delivery published to a role's topic through the
-// listener (PublishToRole): the same body, frame, key, urgency and expects_reply a send carries
-// (SendInput), addressed to the role token rather than to a session, and the post the delivery is
-// of (Post: the comment whose mention, or the message, it delivers), which the listener writes
-// into the copy it keeps and names back to Dispatch when the copy's hour ends.
+// listener (PublishToRole): the same body, frame, key, urgency, expects_reply and wake a send
+// carries (SendInput), addressed to the role token rather than to a session, and the post the
+// delivery is of (Post: the comment whose mention, or the message, it delivers), which the listener
+// writes into the copy it keeps and names back to Dispatch when the copy's hour ends.
 // Its optional LimitPassed has SendInput's request-start semantics.
 type RolePublishInput struct {
 	Role           string
@@ -222,6 +227,7 @@ type RolePublishInput struct {
 	Urgency        string
 	ExpectsReply   contracts.ExpectsReply
 	LimitPassed    func() bool
+	Wake           *bool
 }
 
 func (input RolePublishInput) described() string {
@@ -296,7 +302,7 @@ func (c *Client) warnStandIn(send, key string, refusal error) {
 
 func (c *Client) publishToRole(ctx context.Context, input RolePublishInput) (RolePublishResult, error) {
 	payload := string(input.Payload)
-	body, err := deliveryBody(sendSource, input.Message, &payload, input.IdempotencyKey, input.Urgency, input.ExpectsReply)
+	body, err := deliveryBody(sendSource, input.Message, &payload, input.IdempotencyKey, input.Urgency, input.ExpectsReply, input.Wake)
 	if err != nil {
 		return RolePublishResult{}, fmt.Errorf("encode POST %s body: %w", publishRoute, err)
 	}

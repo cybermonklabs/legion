@@ -29,7 +29,7 @@
 // A request's fields are omitempty but where the listener reads an absent field differently from
 // an empty one: the listener only decodes a request, so each client sends the fields it sets. A
 // field whose absence the listener reads differently is a pointer, written whenever the client
-// sets it (MessageBody.Payload and Handoff, PublishRequest.Keep and DispatchPost,
+// sets it (MessageBody.Payload, Handoff and Wake, PublishRequest.Keep and DispatchPost,
 // SubscribeDelivery.Resume, SubscribeResume.Seq, RoleSetRequest.IfClaimRevision and
 // LegionProjectRequest.Answering), raw JSON that is nil when the client sets nothing
 // (RoleSetRequest.IfHolderSessionID, where an explicit null differs from an absent field), or
@@ -346,6 +346,10 @@ type EdgeRefusal struct {
 	Expected []string `json:"expected,omitempty"`
 }
 
+// MessageBody holds the fields that a send and a publish share. Wake says whether the message should
+// start its recipient's turn: Dispatch writes false on a delivery that only informs, such as an edit
+// or an agent's own comment. An absent Wake means true, so a sender that writes nothing keeps waking
+// its recipient.
 type MessageBody struct {
 	Source         string          `json:"source,omitempty"`
 	SourceSession  string          `json:"source_session,omitempty"`
@@ -359,6 +363,7 @@ type MessageBody struct {
 	ExpectsReply   json.RawMessage `json:"expects_reply,omitempty"`
 	ExpiresAt      *int64          `json:"expires_at,omitempty"`
 	Handoff        *bool           `json:"handoff,omitempty"`
+	Wake           *bool           `json:"wake,omitempty"`
 }
 
 // SendRequest asks for one message to a session. Project is the key of the project that a message of

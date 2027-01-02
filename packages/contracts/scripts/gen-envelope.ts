@@ -116,6 +116,7 @@ function zod(prop: Property, root = false): string {
     const why = JSON.stringify(integerRule(prop));
     return `z.number().int(${why}).min(${minimum}, ${why}).max(${maximum}, ${why})`;
   }
+  if (prop.type === "boolean") return "z.boolean()";
   throw new Error(`unsupported envelope property ${JSON.stringify(prop)}`);
 }
 
@@ -357,6 +358,9 @@ func (s envelopeShape) read(raw json.RawMessage) (json.RawMessage, string) {
    return nil, " " + s.rule
   }
   return strconv.AppendInt(nil, int64(value), 10), ""
+ case "boolean":
+  if string(raw) != "true" && string(raw) != "false" { return nil, " is no boolean" }
+  return raw, ""
  case "array":
   var values []json.RawMessage
   if json.Unmarshal(raw, &values) != nil { return nil, " is no list" }

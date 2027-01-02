@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A send or publish can carry `wake` (`listenerwire.MessageBody.Wake`), and the listener stores it
+  in the envelope. An absent field means wake, so a client that does not know the field keeps
+  waking its recipient. Dispatch's deliveries write `wake: true` on a person's comment, message,
+  mention, reply or answer to an ask, and `wake: false` on every other delivery, such as an edit
+  or an agent's own comment.
+time: 2027-01-02T06:14:00Z
+custom:
+    Issue: INFRA-9156

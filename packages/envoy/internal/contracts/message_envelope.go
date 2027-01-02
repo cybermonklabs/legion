@@ -12,6 +12,7 @@ type Message struct {
 	Urgency       string
 	ExpectsReply  ExpectsReply
 	ExpiresAt     *int64
+	Wake          *bool
 }
 
 func MessageEnvelope(m Message, topic, dedupeKey string) Envelope {
@@ -42,6 +43,7 @@ func MessageEnvelope(m Message, topic, dedupeKey string) Envelope {
 		Supersedes:     m.Supersedes,
 		Urgency:        m.Urgency,
 		ExpectsReply:   m.ExpectsReply,
+		Wake:           m.Wake,
 	}
 }
 
