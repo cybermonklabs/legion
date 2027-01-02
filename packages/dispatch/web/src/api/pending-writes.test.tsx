@@ -16,6 +16,7 @@ import {
   useState,
 } from "react";
 
+import { BeforeEffects, stepBeforeEffects } from "../__tests__/before-effects";
 import { settle } from "../__tests__/fake-clock";
 import { useAnyPendingMutation, useKeyedMutationState } from "./pending-writes";
 
@@ -172,21 +173,27 @@ test("a reader hears a write under its key by the test it was given last, also w
 test("a reader given a new key shows the writes already pending under that key at once", async () => {
   const client = new QueryClient();
   const sent = writes(client);
+  const { beforeEffects, step } = stepBeforeEffects();
+  const firstDrawn: (string | null)[] = [];
   const view = render(
     <QueryClientProvider client={client}>
       <PendingNames mutationKey="first" name="draft" />
+      <BeforeEffects step={step} />
     </QueryClientProvider>
   );
   try {
     await sent.send("second", "draft");
     expect(pendingNames()).toBe("");
 
+    beforeEffects(() => firstDrawn.push(pendingNames()));
     view.rerender(
       <QueryClientProvider client={client}>
         <PendingNames mutationKey="second" name="draft" />
+        <BeforeEffects step={step} />
       </QueryClientProvider>
     );
 
+    expect(firstDrawn).toEqual(["draft"]);
     expect(pendingNames()).toBe("draft");
   } finally {
     await sent.finish();
