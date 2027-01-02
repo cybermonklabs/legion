@@ -141,7 +141,10 @@ func jobsTestLimit(run buildRunState, unrecorded BuildJobLimits) time.Time {
 // UnendedBuild is what a bot gives the store to lose a build that has no result at its test limit
 // (StagingStore.ObserveUnendedTest): Result, the result of none that the store appends to the push's
 // journal where the journal holds no result, and Unrecorded, the limits of a Job whose intent
-// recorded none (BuildJobLimits), from a release before the intents recorded them.
+// recorded none (BuildJobLimits), from a release before the intents recorded them. A bot counts
+// such a Job at the longer of its own limits and the defaults; a bot with no build tester knows no
+// limits of its own and counts the defaults, so it can lose, at the defaults' limit, such a Job
+// that a release before ran with longer limits.
 type UnendedBuild struct {
 	Result     BuildEvent
 	Unrecorded BuildJobLimits
@@ -196,8 +199,13 @@ func (b *Bot) loseUnendedTest(ctx context.Context, s Staging, dbNow time.Time) (
 	}
 	b.log().Warn("dispatch: merge bot: started staging test had no result within its limit",
 		"repo", s.Repo, "staging", s.ID, "push", push.N, "run", push.Run, "tester", s.Tester)
-	if jobsRead && b.BuildTester != nil {
-		b.BuildTester.abandonUnended(ctx, s, push.N, run)
+	if build != nil && b.BuildTester != nil {
+		if events, err := b.buildEvents(ctx, s, push.N); err == nil {
+			run, jobsRead = foldBuildEvents(events), true
+		}
+		if jobsRead {
+			b.BuildTester.abandonUnended(ctx, s, push.N, run)
+		}
 	}
 	return b.runAgainAfterLoss(ctx, s, push, []string{work}, []int{}, reason)
 }

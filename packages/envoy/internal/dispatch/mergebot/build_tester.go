@@ -378,7 +378,7 @@ func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *prep
 	req := &job.req
 	limits := t.Settings.WithDefaults().jobLimits()
 	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, At: now, Limits: &limits}); err != nil {
-		if errors.Is(err, ErrBuildJobIntentExists) {
+		if errors.Is(err, ErrBuildJobIntentExists) || errors.Is(err, ErrBuildRunEnded) {
 			return nil
 		}
 		return err
@@ -387,7 +387,14 @@ func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *prep
 	name, uid, err := t.Manager.CreateJob(ctx, job.body)
 	switch {
 	case err == nil && uid != "" && strings.HasPrefix(name, req.Name+"-"):
-		return t.append(ctx, s, push, BuildEvent{Kind: BuildJobCreated, Job: req.Name, Name: name, UID: uid, At: now})
+		err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobCreated, Job: req.Name, Name: name, UID: uid, At: now})
+		if errors.Is(err, ErrBuildRunEnded) {
+			if err := t.Manager.DeleteJob(ctx, name, uid); err != nil {
+				return fmt.Errorf("delete Job %s of a push whose run ended: %w", name, err)
+			}
+			return nil
+		}
+		return err
 	case err == nil || errors.Is(err, ErrBuildNoAnswer):
 		reason := "the create got no answer"
 		if err == nil {

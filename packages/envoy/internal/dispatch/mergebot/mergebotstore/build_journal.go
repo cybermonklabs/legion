@@ -27,10 +27,14 @@ const appendBuildEventSQL = `insert into merge_bot_build_journal(repo,staging,pu
 // updated or deleted. A start of a Job of a staging in flight (mergebot.BuildStartKinds) first
 // takes the staging's row FOR KEY SHARE, in the insert's transaction: it waits while a stalled end
 // holds the row (transition's FOR UPDATE), so the end's check of the journal either sees the start
-// or comes before it (stagingProgressMatches). A result of a staging in flight takes the row FOR
-// NO KEY UPDATE the same way, so a loss at the test limit (ObserveUnendedTest) either reads it or
-// comes before it, and two results are written one after the other. A main build's start or
-// result, whose staging ended, waits for nothing.
+// or comes before it (stagingProgressMatches). A Job's intent and its create take the row the same
+// way, and under it the store refuses them (mergebot.ErrBuildRunEnded), writing nothing, where the
+// push's lost work is stored or a newer push replaced it: a loss at the test limit
+// (ObserveUnendedTest) either reads them or comes before them, and no Job of an ended run starts
+// beside the next push's. A result of a staging in flight takes the row FOR NO KEY UPDATE, so a
+// loss either reads it or comes before it, and two results are written one after the other. A
+// main build's events, whose push comes after the staging's last, are never refused, and where its
+// staging ended they wait for nothing.
 func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) error {
 	payload, err := json.Marshal(e)
 	if err != nil {
@@ -45,20 +49,36 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 	if e.Kind == mergebot.BuildJobIntent {
 		query += " on conflict do nothing"
 	}
+	launch := e.Kind == mergebot.BuildJobIntent || e.Kind == mergebot.BuildJobCreated
 	lock := ""
 	switch {
 	case staging == nil:
-	case slices.Contains(mergebot.BuildStartKinds, e.Kind):
+	case launch || slices.Contains(mergebot.BuildStartKinds, e.Kind):
 		lock = rowLockKeyShare
 	case e.Kind == mergebot.BuildResult:
 		lock = rowLockNoKeyUpdate
 	}
 	if lock != "" {
 		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if _, err := lockInFlightStaging(ctx, tx, e.Repo, e.Staging, lock); err != nil {
+			took, err := lockInFlightStaging(ctx, tx, e.Repo, e.Staging, lock)
+			if err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, query, e.Repo, staging, push, e.Kind, e.Job, payload)
+			if took && launch {
+				var ended bool
+				if err := tx.QueryRow(ctx, `select exists(select from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n>$3)
+					or exists(select from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3)`,
+					e.Repo, e.Staging, e.Push).Scan(&ended); err != nil {
+					return err
+				}
+				if ended {
+					return mergebot.ErrBuildRunEnded
+				}
+			}
+			tag, err := tx.Exec(ctx, query, e.Repo, staging, push, e.Kind, e.Job, payload)
+			if err == nil && tag.RowsAffected() == 0 {
+				return mergebot.ErrBuildJobIntentExists
+			}
 			return err
 		})
 	}

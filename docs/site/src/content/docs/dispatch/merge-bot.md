@@ -758,7 +758,9 @@ journal holds no admission, its creation, or its intent where it holds no creati
 admission limit; then its deadline and end grace. A deleted Job does not count. A Job counts with
 the limits its intent recorded, so a bot with other limits, or with no build tester, counts the
 Job's own. A Job whose intent recorded no limits, from a release before the intents recorded them,
-counts with the longer of the bot's limits and the default ones. A test that has no result at its
+counts with the longer of the bot's limits and the default ones; a bot with no build tester has no
+limits of its own and counts the default ones, so it can lose such a Job that ran with longer
+limits at the default limit. A test that has no result at its
 limit ends as lost work with no result, and the push runs again at once. The lost work is
 `workflow (no result within its limit)` for a GitHub run and `build-service` for a build. A lost
 build records a result of none in the same transaction as the lost work, where the push's journal
@@ -774,9 +776,14 @@ by the database's clock, within the last 30 minutes. A bot with a
 build tester acts on that result at its next pass, and its read renews the 30 minutes. A result
 that no bot read or acted on within 30 minutes stays the push's result, and the push runs again. A
 result, a start of a Job or a read written while the loss holds the staging's row comes after the
-lost work, and the store then refuses the push's verdict. A bot with no build tester deletes no
-Job, and neither does a bot whose own read of the journal failed, though the store still reads the
-journal in the loss's transaction: each Job stops at its own deadline (`activeDeadlineSeconds`) once
+lost work, and the store then refuses the push's verdict. A Job's intent and its create take the
+staging's row too, and the store refuses both, writing nothing, where the push's lost work is
+stored or a newer push replaced it: a bot that read the push before the loss starts no Job of it,
+and deletes a Job whose create it made before its refused write. After the loss commits, the bot
+reads the push's journal again and deletes each Job of it that the manager still runs, so a Job
+created between its first read and the loss's commit is deleted with the others. A bot with no
+build tester deletes no Job, and neither does a bot whose reads of the journal both failed, though
+the store still reads the journal in the loss's transaction: each Job stops at its own deadline (`activeDeadlineSeconds`) once
 it runs, and a suspended Job that the bot did not delete can still run later, as Kubernetes counts
 the deadline only while the Job runs.
 
