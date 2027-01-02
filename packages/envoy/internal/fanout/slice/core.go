@@ -353,7 +353,7 @@ func (c *core) readLog(in *reading, next uint64, process string) {
 		var m route.Message
 		var err error
 		if reader == nil {
-			reader, err = logread.OpenDurable(in.ctx, c.d.Log, bus.Stream, topology.FanoutLogReaderName(c.cfg.Slice), next,
+			reader, err = logread.OpenDurable(in.ctx, c.d.Log, bus.Stream, topology.FanoutOldLogReaderName(c.cfg.Slice), next,
 				logread.WithWindow(min(c.cfg.Window, logread.DefaultWindow)), logread.WithDial(c.d.LogDial))
 		}
 		if err == nil {
