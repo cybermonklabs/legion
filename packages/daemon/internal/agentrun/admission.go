@@ -18,8 +18,9 @@ var ErrAdmissionClosed = errors.New("turn admission is closed")
 // says that a background job of the program runs: one that Program.Background gives, also one with Blocks,
 // whose end no Signal has told yet, or one that only Program.Busy says runs, as with Claude Code, which tells
 // the agent itself. ResultWaiting says that the end of
-// a job waits to go into the conversation; the jobs that a person's stop ended, which go in only before the
-// next prompt, do not count. A result that waits after a person's stop counts until the journal can tell a
+// a job, or the question about a task that the agent left open, waits to go into the conversation; the jobs
+// that a person's stop ended, which go in only before the next prompt, do not count. A result that waits
+// after a person's stop counts until the journal can tell a
 // person's stop from the controller's cancel; then such a result will not hold the actor. A result that only
 // the program has (Job.Untold, as Codex gives the end of a subagent) counts until the model has read what the
 // runner told of its job: the conversation has that text, and a turn that the model completed came after it.

@@ -47,6 +47,7 @@ export function answerBoardReads(initial: BoardFixtureIssue[], state: UserState 
   });
   const requests: URLSearchParams[] = [];
   answerRequests(
+    http.get("/api/v2/issues", () => Response.json({ items: [], limit: 1, offset: 0, total: 0 })),
     http.get("/api/v2/projects/:key/labels", () =>
       Response.json({ labels: [...new Set(initial.flatMap((issue) => issue.labels ?? []))].sort() })
     ),

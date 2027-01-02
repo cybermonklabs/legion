@@ -98,8 +98,7 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 			record := func(t *testing.T, verdict, commit string, fields map[string]any) string {
 				t.Helper()
 				body := apitest.ResultBody("late", verdict, commit, fields)
-				delete(body, "role")
-				recorded := apitest.WantStatus(t, "record a "+verdict+" of late at "+commit, testserver.RecordResult(t, f.Handler, recording, body), http.StatusCreated)
+				recorded := apitest.WantStatus(t, "record a "+verdict+" of late at "+commit, testserver.RecordResultAsRole(t, f.Handler, recording, "", body), http.StatusCreated)
 				return apitest.DecodeBody[struct {
 					Result struct {
 						ID string `json:"id"`

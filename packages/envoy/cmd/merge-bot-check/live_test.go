@@ -142,11 +142,13 @@ func writeStagingCacheEntries(t *testing.T, z *zip.Writer, evidence stagingCache
 
 func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	config := "testdata/staging/actions.json"
 	server := httptest.NewServer(stagingLiveHandler(t, fixture))
 	defer server.Close()
 	record := filepath.Join(t.TempDir(), "live.json")
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
+	live := []string{"staging", "--actions-config", config, "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", record}
+	if code := run(t.Context(), append(live, legionBotFlags()...), &stdout, &stderr); code != 0 {
 		t.Fatalf("live exit %d: %s%s", code, &stdout, &stderr)
 	}
 	data, err := os.ReadFile(record)
@@ -190,7 +192,8 @@ func TestStagingLiveRecordingKeepsTheSharedCacheSetting(t *testing.T) {
 	defer server.Close()
 	record := filepath.Join(t.TempDir(), "live.json")
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"staging", "--shared-cache", "none", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
+	live := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--shared-cache", "none", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", record}
+	if code := run(t.Context(), append(live, legionBotFlags()...), &stdout, &stderr); code != 0 {
 		t.Fatalf("live exit %d: %s%s", code, &stdout, &stderr)
 	}
 	data, err := os.ReadFile(record)
@@ -298,7 +301,8 @@ func TestStagingLiveArtifactArchives(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			var stdout, stderr bytes.Buffer
-			code := run(ctx, []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+			args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}
+			code := run(ctx, append(args, legionBotFlags()...), &stdout, &stderr)
 			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.diagnostic) {
 				t.Errorf("exit %d, want %d with %q: %s", code, tc.code, tc.diagnostic, output)
 			}
@@ -389,9 +393,18 @@ func writerLiveRecordsWhatItReads(t *testing.T, format string, digits int) {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
 			var reads []string
-			bot := map[string]any{"login": "legion-implementer[bot]", "id": 343353655}
-			checkRun := func(id int64, conclusion, at string) map[string]any {
-				return map[string]any{"id": id, "name": "merge-bot", "status": "completed", "conclusion": conclusion, "started_at": at, "app": map[string]any{"id": 5341240}}
+			rulesetPath := fmt.Sprintf("/repos/acme/widgets/rulesets/%d", legionWriter.RulesetID)
+			cutoverState := map[string]any{
+				"id": legionWriter.RulesetID, "target": "branch", "enforcement": "active",
+				"conditions":    map[string]any{"ref_name": map[string]any{"include": []any{"refs/heads/" + legionWriter.Branch}, "exclude": []any{}}},
+				"bypass_actors": []any{map[string]any{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}},
+				"rules": []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{
+					"required_status_checks": []any{map[string]any{"context": legionWriter.Check, "integration_id": legionWriter.AppID}},
+				}}},
+			}
+			bot := map[string]any{"login": legionWriter.Bot.Login, "id": legionWriter.Bot.ID}
+			checkRun := func(id int64, head, conclusion, at string) map[string]any {
+				return map[string]any{"id": id, "name": legionWriter.Check, "status": "completed", "conclusion": conclusion, "head_sha": head, "started_at": at, "completed_at": at, "app": map[string]any{"id": legionWriter.AppID}}
 			}
 			pull := func(number int, head, commit, mergedAt string) map[string]any {
 				return map[string]any{"number": number, "head": map[string]any{"sha": head}, "merged_at": mergedAt, "merge_commit_sha": commit, "merged_by": bot}
@@ -414,8 +427,8 @@ func writerLiveRecordsWhatItReads(t *testing.T, format string, digits int) {
 				}
 				page := r.URL.Query().Get("page")
 				if strings.HasSuffix(r.URL.Path, "/check-runs") {
-					if q := r.URL.Query(); q.Get("check_name") != "merge-bot" || q.Get("app_id") != "5341240" || q.Get("filter") != "all" {
-						t.Errorf("check runs read as %s, not every merge-bot run of App 5341240", r.URL.RawQuery)
+					if q := r.URL.Query(); q.Get("check_name") != legionWriter.Check || q.Get("app_id") != fmt.Sprint(legionWriter.AppID) || q.Get("filter") != "all" {
+						t.Errorf("check runs read as %s, not every %s run of App %d", r.URL.RawQuery, legionWriter.Check, legionWriter.AppID)
 					}
 				}
 				commit, _ := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/repos/acme/widgets/commits/"), "/pulls")
@@ -500,29 +513,35 @@ func writerLiveRecordsWhatItReads(t *testing.T, format string, digits int) {
 							_ = json.NewEncoder(w).Encode(p)
 						}
 					}
+				case path == "/repos/acme/widgets/pulls" && r.URL.Query().Get("state") == "closed":
+					_ = json.NewEncoder(w).Encode([]any{})
 				case path == "/repos/acme/widgets/pulls" && page == "1":
 					next()
-					_ = json.NewEncoder(w).Encode([]any{map[string]any{"number": 8, "head": map[string]any{"sha": head8}}})
+					_ = json.NewEncoder(w).Encode([]any{map[string]any{"number": 8, "created_at": "2026-12-08T12:00:00Z", "updated_at": "2026-12-09T03:00:00Z", "head": map[string]any{"sha": head8}}})
 				case path == "/repos/acme/widgets/pulls" && page == "2":
-					_ = json.NewEncoder(w).Encode([]any{map[string]any{"number": 10, "head": map[string]any{"sha": head10}}})
+					_ = json.NewEncoder(w).Encode([]any{map[string]any{"number": 10, "created_at": "2026-12-08T12:00:00Z", "updated_at": "2026-12-09T03:00:00Z", "head": map[string]any{"sha": head10}}})
 				case path == "/repos/acme/widgets/commits/"+head6+"/check-runs":
-					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{checkRun(60, "success", "2026-12-09T00:29:59Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{checkRun(60, head6, "success", "2026-12-09T00:29:59Z")}})
 				case path == "/repos/acme/widgets/commits/"+head7+"/check-runs":
-					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{checkRun(70, "success", "2026-12-09T01:00:01Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{checkRun(70, head7, "success", "2026-12-09T01:00:01Z")}})
 				case path == "/repos/acme/widgets/commits/"+head8+"/check-runs" && page == "1":
 					next()
-					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "check_runs": []any{checkRun(80, "failure", "2026-12-09T02:00:00Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "check_runs": []any{checkRun(80, head8, "failure", "2026-12-09T02:00:00Z")}})
 				case path == "/repos/acme/widgets/commits/"+head8+"/check-runs" && page == "2":
 					if tc.secondPage == "unreadable" {
 						http.Error(w, "unavailable", http.StatusServiceUnavailable)
 						return
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "check_runs": []any{checkRun(81, tc.secondPage, "2026-12-09T03:00:00Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "check_runs": []any{checkRun(81, head8, tc.secondPage, "2026-12-09T03:00:00Z")}})
 				case path == "/repos/acme/widgets/commits/"+head10+"/check-runs":
 					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 0, "check_runs": []any{}})
-				case path == "/repos/acme/widgets/rulesets/12331919":
+				case path == rulesetPath:
 					admin := map[string]any{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
-					_ = json.NewEncoder(w).Encode(map[string]any{"id": 12331919, "bypass_actors": []any{admin}, "rules": []any{map[string]any{"type": "required_linear_history"}}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": legionWriter.RulesetID, "bypass_actors": []any{admin}, "rules": []any{map[string]any{"type": "required_linear_history"}}})
+				case path == rulesetPath+"/history":
+					_ = json.NewEncoder(w).Encode([]any{map[string]any{"version_id": 2, "actor": map[string]any{"id": 5074378, "type": "User"}, "updated_at": "2026-12-01T00:00:00Z"}})
+				case path == rulesetPath+"/history/2":
+					_ = json.NewEncoder(w).Encode(map[string]any{"version_id": 2, "updated_at": "2026-12-01T00:00:00Z", "state": cutoverState})
 				default:
 					t.Errorf("unexpected read %s", r.URL)
 					http.NotFound(w, r)
@@ -532,7 +551,8 @@ func writerLiveRecordsWhatItReads(t *testing.T, format string, digits int) {
 			t.Setenv("DISPATCH_URL", server.URL)
 			record := filepath.Join(t.TempDir(), "writer.json")
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"writer", "--repo", "acme/widgets", "--day", "2026-12-09", "--main-ref", "main", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+			args := append([]string{"writer", "--repo", "acme/widgets", "--day", "2026-12-09", "--main-ref", "main", "--github-api", server.URL, "--record", record}, writerTargetFlags(legionWriter)...)
+			code := run(t.Context(), args, &stdout, &stderr)
 			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.message) {
 				t.Fatalf("live writer exit=%d, want %d with %q: %s", code, tc.code, tc.message, output)
 			}
@@ -557,7 +577,7 @@ func writerLiveRecordsWhatItReads(t *testing.T, format string, digits int) {
 				}
 				return
 			}
-			if last := reads[len(reads)-1]; last != "/repos/acme/widgets/rulesets/12331919" {
+			if last := reads[len(reads)-1]; last != rulesetPath {
 				t.Errorf("the last read is %s, not the ruleset: %v", last, reads)
 			}
 			data, err := os.ReadFile(record)
@@ -619,7 +639,8 @@ func TestWriterLiveMainRefIsReadOrRefused(t *testing.T) {
 		{"--output=/tmp/x", "--main-ref must name a git ref", 2},
 	} {
 		var stdout, stderr bytes.Buffer
-		code := run(t.Context(), []string{"writer", "--repo", "acme/widgets", "--day", "2026-12-09", "--main-ref", tc.ref, "--github-api", server.URL}, &stdout, &stderr)
+		args := append([]string{"writer", "--repo", "acme/widgets", "--day", "2026-12-09", "--main-ref", tc.ref, "--github-api", server.URL}, writerTargetFlags(legionWriter)...)
+		code := run(t.Context(), args, &stdout, &stderr)
 		if code != tc.code || !strings.Contains(stderr.String(), tc.message) || strings.Contains(stdout.String(), "PASS") {
 			t.Errorf("--main-ref %s: exit=%d, want %d with %q: %s%s", tc.ref, code, tc.code, tc.message, &stdout, &stderr)
 		}
@@ -644,7 +665,8 @@ func TestWriterLiveShallowHistoryIsUnknown(t *testing.T) {
 	defer server.Close()
 	t.Setenv("DISPATCH_URL", server.URL)
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"writer", "--repo", "acme/widgets", "--day", "2026-12-09", "--main-ref", "origin/main", "--github-api", server.URL}, &stdout, &stderr)
+	args := append([]string{"writer", "--repo", "acme/widgets", "--day", "2026-12-09", "--main-ref", "origin/main", "--github-api", server.URL}, writerTargetFlags(legionWriter)...)
+	code := run(t.Context(), args, &stdout, &stderr)
 	if want := "is shallow: origin/main's first-parent history stops at " + commits[1]; code != 3 || !strings.Contains(stderr.String(), want) || strings.Contains(stdout.String(), "PASS") {
 		t.Fatalf("shallow clone: exit=%d, want 3 with %q: %s%s", code, want, &stdout, &stderr)
 	}
@@ -720,7 +742,8 @@ func TestStagingLiveDefaultSHAUsesDispatchAssociation(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			code := run(ctx, []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+			args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--github-api", server.URL, "--record", record}
+			code := run(ctx, append(args, legionBotFlags()...), &stdout, &stderr)
 			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.message) {
 				t.Fatalf("default staging SHA exit=%d, want %d with %q: %s", code, tc.code, tc.message, output)
 			}
@@ -772,7 +795,8 @@ func TestStagingLiveSlowArtifactOutlastsTheRequestTimeout(t *testing.T) {
 	}))
 	defer server.Close()
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+	args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}
+	code := run(t.Context(), append(args, legionBotFlags()...), &stdout, &stderr)
 	if output := stdout.String() + stderr.String(); code != 0 || !strings.Contains(output, "PASS: staging") {
 		t.Errorf("exit %d, want 0 with PASS: %s", code, output)
 	}

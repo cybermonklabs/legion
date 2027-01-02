@@ -62,7 +62,8 @@ type keySetRead struct {
 // person-0 and as keySetCutReader. Each is made with pinned=true over issues every reader pinned,
 // when /api/v2 sends the walking terms, and without it, when it sends the stored texts. A page of
 // /api/v1's listing of the largest project and of every project, which reads the stored priority, is
-// read beside them.
+// read beside them. The two readers whose chains are cut are full members that most projects are
+// hidden from: a limited member reads no strategic priority, so advances=none tests no key set for one.
 //
 // Each statement is run under the plan made for its arguments, an /api/v2 text under the generic
 // plan too, and each again under the plan made for its arguments at the work_mem the server runs it
@@ -96,12 +97,10 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 	t.Helper()
 	ctx := t.Context()
 	database, corpus := openSeededCorpus(t, profile)
-	apitest.SeedExec(t, database, "two restricted members", `insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`,
+	apitest.SeedExec(t, database, "two full members", `insert into people (email, member_kind) values ($1, 'full'), ($2, 'full')`,
 		keySetWalkReader, keySetCutReader)
-	apitest.SeedExec(t, database, "the walk reader on the largest project's access list", `
-		insert into project_access (project_key, principal_kind, principal, added_by)
-		values ($1, 'person', $2, jsonb_build_object('kind', 'user', 'id', $3::text))`,
-		corpus.LargestProject, keySetWalkReader, issuelistseed.Login(0))
+	apitest.SeedExec(t, database, "every project but the largest as person-0's private one", `
+		update projects set owner = $1, visibility = 'private' where key <> $2`, issuelistseed.Login(0), corpus.LargestProject)
 	apitest.SeedExec(t, database, "the cut reader on every access list but the smallest project's", `
 		insert into project_access (project_key, principal_kind, principal, added_by)
 		select p.key, 'person', $1, jsonb_build_object('kind', 'user', 'id', $2::text)
