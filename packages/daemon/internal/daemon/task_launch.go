@@ -2562,7 +2562,7 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 			return err
 		}
 		if observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess {
-			if err := runner.Stop(ctx, *launch.ProcessLocator); err != nil {
+			if err := errors.New("the launcher's normal shutdown is unavailable"); err != nil {
 				return err
 			}
 			observed, err = runner.Probe(ctx, *launch.ProcessLocator)
