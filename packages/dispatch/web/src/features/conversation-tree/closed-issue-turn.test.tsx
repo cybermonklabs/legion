@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { browserLocks, onBrowserLocks } from "../../__tests__/browser-locks";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { ApiError, api, type WriteRequest } from "../../api/client";
+import { newSendKey } from "../../lib/send-key";
 import { SendStoppedError } from "../writes/keyed-write";
 import { assembleTree } from "./assemble";
 import { keptLinesEntry } from "./kept-lines";
@@ -635,8 +636,9 @@ test("a page that is left keeps its turn until its line is stored, and gives up 
 });
 
 test("a line that another tab sent before it went away is sent again under the same key", async () => {
+  const key = newSendKey();
   const create = {
-    key: "first-key",
+    key,
     request: { body: { body: WORDS }, method: "POST", path: "/api/v2/issues/x/comments" },
     text: WORDS,
   } as unknown as NonNullable<Line["create"]>;
@@ -648,7 +650,7 @@ test("a line that another tab sent before it went away is sent again under the s
     hearStorage();
     await answerAll();
     await tick(AFTER_ANSWER_MS);
-    expect(out.map(({ key }) => key)).toEqual(["first-key"]);
+    expect(out.map((sent) => sent.key)).toEqual([key]);
   });
 });
 
