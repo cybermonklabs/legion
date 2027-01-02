@@ -52,14 +52,16 @@ func MentionExcerpts(markdown string, blocks []pmdoc.BlockOffset, located []text
 func RecordExcerpts(ctx context.Context, q BatchQueryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
 	batch := &pgx.Batch{}
-	restore := store.QueueStatementTimeout(batch, excerptWriteStatementTimeout)
+	restoreTimeout := store.QueueStatementTimeout(batch, excerptWriteStatementTimeout)
+	restorePlan := store.QueueListPlan(batch, len(ids))
 	var moved []Target
 	batch.Queue(recordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts).Query(func(rows pgx.Rows) error {
 		var err error
 		moved, err = scanTargets(rows, nil)
 		return err
 	})
-	restore()
+	restorePlan()
+	restoreTimeout()
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, fmt.Errorf("record reference excerpts of %s: %w", fromID, err)
 	}
@@ -71,7 +73,7 @@ const excerptWriteStatementTimeout = 150 * time.Second
 func QueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
 	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
-		b.Queue("record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
+		b.QueueList(len(ids), "record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
 	})
 }
 
@@ -113,7 +115,7 @@ func (r ExcerptRecord) Queue(b *store.WriteBatch) {
 		blockIDs[index], texts[index], cleared[index] = excerpt.BlockID, excerpt.Text, !found
 	}
 	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
-		b.Queue("record the differing reference excerpts of "+r.fromID, recordDifferingExcerptsStatement,
+		b.QueueList(n, "record the differing reference excerpts of "+r.fromID, recordDifferingExcerptsStatement,
 			r.fromID, r.version, kinds, ids, blockIDs, texts, cleared)
 	})
 }

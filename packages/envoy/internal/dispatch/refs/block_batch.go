@@ -492,7 +492,7 @@ func (b BlockIndexing) QueueStampPlanned(batch *store.WriteBatch) {
 	}
 	blockIDs, kinds, toKinds, toIDs := pairColumns(waiting)
 	store.QueueAsOwner(batch, store.OwnerWritesTextReferences, func(batch *store.WriteBatch) {
-		batch.Queue(fmt.Sprintf("stamp the block mentions a batch of version %d of %s wrote", b.version, b.artifactID), `
+		batch.QueueList(len(waiting), fmt.Sprintf("stamp the block mentions a batch of version %d of %s wrote", b.version, b.artifactID), `
 		`+namedLinks("", "")+`
 		update block_refs r set source_seq = `+store.LatestEventID+`
 		from p
