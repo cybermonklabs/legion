@@ -22,6 +22,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:    core.RouteShape{Status: http.StatusNoContent},
 		Scope:    routing.ScopeDeployment,
 		IDs:      &routing.IDRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, priorityMissingRefusal},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, priorityMissingRefusal},
 	}
 })

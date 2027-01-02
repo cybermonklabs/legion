@@ -32,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: displaymodel.ShapedComment{}},
 		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, conversationkit.CommentInvalidRefusal, conversationkit.MentionInvalidRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversationkit.CommentInvalidRefusal, conversationkit.MentionInvalidRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal,
 			core.PostDeletedRefusal, core.TargetMissingRefusal, core.QuoteAmbiguousRefusal, core.SessionIDMalformedRefusal,
 		},
 	}
