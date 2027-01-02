@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "enum": [
+        "GROUPS_OUTDATED"
+      ],
+      "type": "string"
+    },
+    "error": {
+      "description": "Why nothing was written, with both times.",
+      "type": "string"
+    },
+    "held_as_of": {
+      "description": "When Google Workspace was read for the set that Dispatch holds. A feed whose own as_of equals it reads the refusal as its own earlier write, already held.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "error",
+    "held_as_of"
+  ],
+  "type": "object"
+}

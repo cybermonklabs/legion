@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "as_of": {
+      "description": "When Google Workspace was read for the set that Dispatch holds after this write.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "changed": {
+      "description": "The groups whose members this write changed, by the names Dispatch keeps them under (workspace.\u003clocal part\u003e), in name order; empty when the set equals the one held.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "as_of",
+    "changed"
+  ],
+  "type": "object"
+}

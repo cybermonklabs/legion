@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "as_of": {
+      "description": "When the role front's feed began to read the set from Google Workspace, in RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "groups": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "description": "Each group of DISPATCH_ROLE_GROUP's domain by its address, with the addresses of all its members; [] for a group with none.",
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "type": "object"
+}

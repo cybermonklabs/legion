@@ -42,7 +42,9 @@ func roleGroup(role string) string { return strings.Replace(frontGroupForm, "{ro
 
 func frontCaller(t *testing.T, front rolefront.Front, subject string, groups ...string) model.Actor {
 	t.Helper()
-	roles, err := front.Roles(frontRequest(groups...).Header)
+	h := http.Header{}
+	h.Set(rolefront.Header, strings.Join(groups, ","))
+	roles, err := front.Roles(h)
 	if err != nil {
 		t.Fatalf("the roles of %v: %v", groups, err)
 	}
