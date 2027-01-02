@@ -1021,6 +1021,7 @@ _RELEASE_WORKFLOW_DATA = [
             "release_workflows_images_test",
             "ReleaseWorkflowMergeProofsImageTest.test_merge_proofs_build_failure_skips_publication",
         ),
+        ("release_publish_listener_test", "release_workflows_images_test", "ReleaseWorkflowListenerTest"),
         ("release_publish_image_tags_test", "release_workflows_images_test", "ReleaseWorkflowImageTagsTest"),
         ("release_dispatch_host_manifest_test", "release_workflows_test", "DispatchHostManifestTest"),
     ]

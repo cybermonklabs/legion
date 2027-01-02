@@ -97,7 +97,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         amd64_archive = "envoy-intake-receiver-amd64.oci.tar"
         arm64_archive = "envoy-intake-receiver-arm64.oci.tar"
         image = f"{LISTENER_IMAGE}-intake-receiver"
-        publisher = "envoy_publish/publish_indexes"
+        publisher = "envoy_publish/publish"
         for missing in (True, False):
             with self.subTest(missing_arm64=missing):
                 name = "receiver-arm64-missing" if missing else "receiver-archives-present"
@@ -119,7 +119,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 published = [row for row in run.ledger("index-archives", "index", "attest-image", "image")
                              if row[1] in (image, tag)]
                 if missing:
-                    self.assertTrue(any(row[1:3] == (publisher, "intake") and arm64_archive in row[3]
+                    self.assertTrue(any(row[1:3] == (publisher, "indexes") and arm64_archive in row[3]
                                         for row in failures), failures)
                     self.assertEqual(published, [])
                 else:
@@ -380,6 +380,128 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, status, result)
                 self.assertEqual(output.read_text(), generated, result)
+
+
+LISTENER_BUILDS = {
+    "envoy_image_build": "envoy-image-oci-amd64", "merge_window_docker": "merge-window-image-oci-amd64",
+    "merge_proofs_docker": "merge-proofs-image-oci-amd64", "intake_receiver_docker": "intake-receiver-image-oci-amd64",
+}
+
+
+class ReleaseWorkflowListenerTest(ReleaseWorkflowTestCase):
+    def test_the_listener_images_build_without_waiting_for_the_plan(self):
+        jobs = load_workflow("release.yaml")["jobs"]
+
+        def ancestors(name):
+            needs = jobs[name].get("needs", [])
+            needs = [needs] if isinstance(needs, str) else needs
+            return set(needs).union(*map(ancestors, needs))
+
+        self.assertEqual({name: ancestors(name) for name in LISTENER_BUILDS}, {
+            "envoy_image_build": set(), "merge_proofs_docker": set(),
+            "merge_window_docker": {"image_source"}, "intake_receiver_docker": {"image_source"},
+        })
+
+    def test_an_image_of_a_commit_without_an_envoy_release_is_built_and_never_published(self):
+        def published(run):
+            return [row for row in run.ledger("index", "image", "attest-image", "release")
+                    if row[1].startswith((LISTENER_IMAGE, "legion-envoy-v"))]
+
+        for name, options in (
+            ("deferred", dict(deferred=["legion_envoy"])),
+            ("superseded", dict(superseded=["legion_envoy"])),
+            ("plan-failed", dict(failures=["plan_and_reserve/plan_releases"])),
+            ("reservation-failed", dict(failures=["plan_and_reserve/reserve_releases"])),
+        ):
+            with self.subTest(name=name):
+                run = WorkflowRun(name, self.world(name), **options)
+                self.assertEqual({job: run.results[job]["result"] for job in LISTENER_BUILDS}, dict.fromkeys(LISTENER_BUILDS, "success"))
+                self.assertLessEqual(set(LISTENER_BUILDS.values()), set(run.artifacts))
+                self.assertEqual(run.results["envoy_publish"]["result"], "skipped")
+                self.assertEqual(published(run), [])
+
+        def without_the_plan(filename):
+            document = copy.deepcopy(load_workflow(filename))
+            if filename == "release.yaml":
+                document["jobs"]["envoy_publish"]["if"] = "always() && needs.envoy_image_build.result == 'success'"
+            return document
+
+        for name, options, result in (
+            ("control-superseded", dict(superseded=["legion_envoy"]), "success"),
+            ("control-deferred", dict(deferred=["legion_envoy"]), "failure"),
+        ):
+            with self.subTest(name=name), mock.patch.object(release_workflows_test, "load_workflow", without_the_plan):
+                run = WorkflowRun(name, self.world(name), **options)
+                self.assertEqual(run.results["envoy_publish"]["result"], result)
+                self.assertEqual(bool(published(run)), name == "control-superseded")
+
+    def test_two_lanes_publish_envoy_in_commit_order_at_every_point_the_queue_allows(self):
+        self.assert_commit_order("legion_envoy", "22.3.3", "release-envoy-listener.yaml", "envoy_publish", "publish",
+                                 "Publish the Listener archives and grants")
+
+    def upload_indexes(self, name, failing=""):
+        """Runs each step that uploads an index, with an upload that ends only once all four have started."""
+        steps = [step for job in load_workflow("release-envoy-listener.yaml")["jobs"].values() for step in job.get("steps", [])
+                 if "release-publish-index.sh" in step.get("run", "")]
+        root = self.work / name
+        started, output = root / "started", root / "output"
+        started.mkdir(parents=True)
+        upload = root / ".github/scripts/release-publish-index.sh"
+        upload.parent.mkdir(parents=True)
+        upload.write_text("""#!/usr/bin/env bash
+set -euo pipefail
+name=${1##*/}
+touch "$STARTED/$name"
+for _ in {1..50}; do
+  running=("$STARTED"/*)
+  if ((${#running[@]} == 4)); then
+    printf '%s reached the registry\\n' "$name" >&2
+    [[ $name != "$FAILING" ]]
+    printf 'digest=%s\\nsigned=false\\n' "$name"
+    exit
+  fi
+  sleep 0.1
+done
+printf '%s waited for the other uploads\\n' "$name" >&2
+exit 1
+""")
+        upload.chmod(0o755)
+        output.touch()
+        env = os.environ | {"GITHUB_WORKSPACE": str(root), "RUNNER_TEMP": str(root), "GITHUB_OUTPUT": str(output), "STARTED": str(started),
+                            "FAILING": failing, "IMAGE": "example.invalid/envoy", "MERGE_PROOFS_ARCHIVE": "proofs.tar"}
+        results = [subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True) for step in steps]
+        return results, dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+    def test_the_four_indexes_upload_at_once_and_keep_their_own_digests(self):
+        results, outputs = self.upload_indexes("together")
+        self.assertEqual([result.returncode for result in results], [0], results)
+        self.assertEqual(outputs, {
+            "listener_digest": "envoy", "listener_signed": "false",
+            "merge_window_digest": "envoy-merge-window", "merge_window_signed": "false",
+            "intake_digest": "envoy-intake-receiver", "intake_signed": "false",
+            "merge_proofs_digest": "envoy-merge-proofs", "merge_proofs_signed": "false",
+        })
+
+    def test_a_failed_index_upload_is_named_after_the_others_end(self):
+        [result], outputs = self.upload_indexes("one-fails", failing="envoy-merge-window")
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn("::error::These index uploads failed: merge_window\n", result.stderr)
+        for name in ("envoy", "envoy-merge-window", "envoy-intake-receiver", "envoy-merge-proofs"):
+            self.assertIn(f"{name} reached the registry\n", result.stderr)
+        self.assertNotIn("merge_window_digest", outputs)
+
+    def test_a_failed_index_upload_tags_nothing_and_a_rerun_publishes_every_image(self):
+        broken = {"intake-receiver-image-oci-arm64": lambda _: {}}
+        run = ReceiverArchiveRun("upload-failed", self.world("upload-failed"), plant=broken)
+        self.assertEqual(run.job_results["envoy_publish/publish"]["result"], "failure")
+        written = ("image", "attest-image", "release")
+        self.assertEqual([row for row in run.ledger(*written) if row[1].startswith((LISTENER_IMAGE, "legion-envoy-v"))], [])
+        broken.clear()
+        before = len(run.ledger())
+        rerun = run.rerun_call("envoy_publish")
+        self.assertEqual(rerun["publish"]["result"], "success", run.ledger("failure"))
+        wanted = [effect for group in ENVOY_GROUPS for effect in expected_effects(run.sha)[group]]
+        self.assertCountEqual([row for row in run.ledger()[before:] if row[0] in ("index", "image", "release")], wanted)
 
 
 class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):

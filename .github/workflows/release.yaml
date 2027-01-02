@@ -53,11 +53,6 @@ jobs:
       contents: write
 
   image_source:
-    needs: &needs_plan plan_and_reserve
-    if: >-
-      always() && !cancelled() &&
-      (github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && needs.plan_and_reserve.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     cache-mode: none
@@ -189,7 +184,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   pi_envoy_build:
-    needs: *needs_plan
+    needs: &needs_plan plan_and_reserve
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_envoy_state == 'reserved'
@@ -789,17 +784,13 @@ jobs:
       - *credential_check
 
   envoy_image_build:
-    needs: [plan_and_reserve, image_source]
-    if: >-
-      always() && !cancelled() && github.event_name == 'push' &&
-      needs.image_source.result == 'success' && needs.plan_and_reserve.result == 'success' &&
-      (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     uses: ./.github/workflows/release-envoy-image.yaml
     cache-mode: write
     permissions:
       contents: read
     with:
-      commit: ${{ needs.image_source.outputs.commit }}
+      commit: ${{ github.sha }}
       name: Listener binary and image
 
   envoy_image_test:
@@ -814,12 +805,8 @@ jobs:
       name: Listener test image
 
   merge_window_docker:
-    needs: [plan_and_reserve, image_source]
-    if: >-
-      always() && !cancelled() && needs.image_source.result == 'success' &&
-      ((github.event_name == 'workflow_dispatch' && (inputs.images == 'all' || inputs.images == 'dispatch')) ||
-      (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
-      (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')))
+    needs: image_source
+    if: github.event_name == 'push' || inputs.images == 'all' || inputs.images == 'dispatch'
     name: merge window docker (${{ matrix.arch }})
     strategy: &image_platforms
       fail-fast: true
@@ -883,18 +870,13 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   merge_proofs_docker:
-    needs: *needs_pi
-    if: >-
-      always() && !cancelled() && github.event_name == 'push' &&
-      needs.image_source.result == 'success' && needs.plan_and_reserve.result == 'success' &&
-      (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     name: Build the merge proofs image (amd64)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     cache-mode: read
     permissions: *read_permissions
     env:
-      RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
       OCI_ARCHIVE: envoy-merge-proofs
       OCI_ARTIFACT: merge-proofs-image-oci
     steps:
@@ -918,12 +900,8 @@ jobs:
       - *image_credential_tripwire
 
   intake_receiver_docker:
-    needs: *needs_pi
-    if: >-
-      always() && !cancelled() && needs.image_source.result == 'success' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.images == 'all') ||
-      (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
-      (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')))
+    needs: image_source
+    if: github.event_name == 'push' || inputs.images == 'all'
     name: intake receiver docker (${{ matrix.arch }})
     strategy: *image_platforms
     runs-on: ${{ matrix.runner }}

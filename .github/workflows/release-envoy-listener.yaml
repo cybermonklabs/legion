@@ -19,28 +19,28 @@ on:
 permissions: {}
 
 jobs:
-  # The commit indexes and their commit tags belong to one commit, so this job holds no queue.
-  # The version tag waits for the queued job, so a run that a newer release supersedes writes no
-  # version name.
-  publish_indexes:
+  # The version tag, the release and the latest image run after the guard in the Listener's own
+  # queue, so a run that a newer release supersedes writes none of them.
+  publish:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
+    concurrency:
+      group: release-publish-listener
+      cancel-in-progress: false
+      queue: max
     environment:
       name: release
       deployment: false
     cache-mode: none
     permissions:
-      contents: read
+      contents: write
       packages: write
       attestations: write
       id-token: write
     env:
       VERSION: ${{ inputs.version }}
       MERGE_PROOFS_ARCHIVE: envoy-merge-proofs-amd64.oci.tar
-    outputs:
-      image: ${{ steps.image.outputs.name }}
-      digest: ${{ steps.listener.outputs.digest }}
     steps:
       - name: Check the caller
         run: |
@@ -86,60 +86,69 @@ jobs:
         run: |
           image=$("$GITHUB_WORKSPACE/.github/scripts/repo-paths.sh" envoy_image)
           printf 'name=%s\n' "$image" >> "$GITHUB_OUTPUT"
-      - name: Publish the Listener index
-        id: listener
+      - name: Publish the commit indexes
+        id: indexes
         if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
-        env: &registry
+        env:
           GH_TOKEN: ${{ github.token }}
           IMAGE: ${{ steps.image.outputs.name }}
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$IMAGE" "$RUNNER_TEMP"/oci/envoy-{amd64,arm64}.oci.tar >> "$GITHUB_OUTPUT"'
-      - name: Publish the merge-window index
-        id: merge_window
-        if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
-        env: *registry
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$IMAGE-merge-window" "$RUNNER_TEMP"/oci/envoy-merge-window-{amd64,arm64}.oci.tar >> "$GITHUB_OUTPUT"'
-      - name: Publish the intake-receiver index
-        id: intake
-        if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
-        env: *registry
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$IMAGE-intake-receiver" "$RUNNER_TEMP"/oci/envoy-intake-receiver-{amd64,arm64}.oci.tar >> "$GITHUB_OUTPUT"'
-      - name: Publish the merge proofs index
-        id: merge_proofs
-        if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
-        env: *registry
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$IMAGE-merge-proofs" "$RUNNER_TEMP/oci/$MERGE_PROOFS_ARCHIVE" >> "$GITHUB_OUTPUT"'
+        run: |
+          logs=$(mktemp -d "$RUNNER_TEMP/indexes.XXXXXXXX")
+          declare -A uploads=()
+          upload() {
+            local name=$1
+            shift
+            "$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$@" > "$logs/$name.out" 2> "$logs/$name.err" &
+            uploads[$name]=$!
+          }
+          upload listener "$IMAGE" "$RUNNER_TEMP"/oci/envoy-{amd64,arm64}.oci.tar
+          upload merge_window "$IMAGE-merge-window" "$RUNNER_TEMP"/oci/envoy-merge-window-{amd64,arm64}.oci.tar
+          upload intake "$IMAGE-intake-receiver" "$RUNNER_TEMP"/oci/envoy-intake-receiver-{amd64,arm64}.oci.tar
+          upload merge_proofs "$IMAGE-merge-proofs" "$RUNNER_TEMP/oci/$MERGE_PROOFS_ARCHIVE"
+          failed=()
+          for name in listener merge_window intake merge_proofs; do
+            wait "${uploads[$name]}" || failed+=("$name")
+            printf '::group::%s index\n' "$name" >&2
+            cat -- "$logs/$name.err" >&2
+            printf '::endgroup::\n' >&2
+            sed "s/^/${name}_/" "$logs/$name.out" >> "$GITHUB_OUTPUT"
+          done
+          if ((${#failed[@]})); then
+            printf '::error::These index uploads failed: %s\n' "${failed[*]}" >&2
+            exit 1
+          fi
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: (inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')) && steps.listener.outputs.signed != 'true'
+        if: (inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')) && steps.indexes.outputs.listener_signed != 'true'
         with:
           subject-name: ${{ steps.image.outputs.name }}
-          subject-digest: ${{ steps.listener.outputs.digest }}
+          subject-digest: ${{ steps.indexes.outputs.listener_digest }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: (inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')) && steps.merge_window.outputs.signed != 'true'
+        if: (inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')) && steps.indexes.outputs.merge_window_signed != 'true'
         with:
           subject-name: ${{ steps.image.outputs.name }}-merge-window
-          subject-digest: ${{ steps.merge_window.outputs.digest }}
+          subject-digest: ${{ steps.indexes.outputs.merge_window_digest }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: (inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')) && steps.intake.outputs.signed != 'true'
+        if: (inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')) && steps.indexes.outputs.intake_signed != 'true'
         with:
           subject-name: ${{ steps.image.outputs.name }}-intake-receiver
-          subject-digest: ${{ steps.intake.outputs.digest }}
+          subject-digest: ${{ steps.indexes.outputs.intake_digest }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: (inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')) && steps.merge_proofs.outputs.signed != 'true'
+        if: (inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')) && steps.indexes.outputs.merge_proofs_signed != 'true'
         with:
           subject-name: ${{ steps.image.outputs.name }}-merge-proofs
-          subject-digest: ${{ steps.merge_proofs.outputs.digest }}
+          subject-digest: ${{ steps.indexes.outputs.merge_proofs_digest }}
       - name: Tag the attested commit indexes
         if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
         env:
           IMAGE: ${{ steps.image.outputs.name }}
-          LISTENER_DIGEST: ${{ steps.listener.outputs.digest }}
-          LISTENER_SIGNED: ${{ steps.listener.outputs.signed }}
-          MERGE_WINDOW_DIGEST: ${{ steps.merge_window.outputs.digest }}
-          MERGE_WINDOW_SIGNED: ${{ steps.merge_window.outputs.signed }}
-          INTAKE_DIGEST: ${{ steps.intake.outputs.digest }}
-          INTAKE_SIGNED: ${{ steps.intake.outputs.signed }}
-          MERGE_PROOFS_DIGEST: ${{ steps.merge_proofs.outputs.digest }}
-          MERGE_PROOFS_SIGNED: ${{ steps.merge_proofs.outputs.signed }}
+          LISTENER_DIGEST: ${{ steps.indexes.outputs.listener_digest }}
+          LISTENER_SIGNED: ${{ steps.indexes.outputs.listener_signed }}
+          MERGE_WINDOW_DIGEST: ${{ steps.indexes.outputs.merge_window_digest }}
+          MERGE_WINDOW_SIGNED: ${{ steps.indexes.outputs.merge_window_signed }}
+          INTAKE_DIGEST: ${{ steps.indexes.outputs.intake_digest }}
+          INTAKE_SIGNED: ${{ steps.indexes.outputs.intake_signed }}
+          MERGE_PROOFS_DIGEST: ${{ steps.indexes.outputs.merge_proofs_digest }}
+          MERGE_PROOFS_SIGNED: ${{ steps.indexes.outputs.merge_proofs_signed }}
         run: |
           tag_commit() {
             if [ "$3" != true ]; then
@@ -150,65 +159,12 @@ jobs:
           tag_commit "$IMAGE-merge-window" "$MERGE_WINDOW_DIGEST" "$MERGE_WINDOW_SIGNED"
           tag_commit "$IMAGE-intake-receiver" "$INTAKE_DIGEST" "$INTAKE_SIGNED"
           tag_commit "$IMAGE-merge-proofs" "$MERGE_PROOFS_DIGEST" "$MERGE_PROOFS_SIGNED"
-
-  # The version tag, the release and the latest image run after the guard in the Listener's own
-  # queue, so a run that a newer release supersedes writes none of them.
-  publish:
-    needs: publish_indexes
-    if: >-
-      always() && !cancelled() && github.event_name == 'push' && inputs.version != '' &&
-      needs.publish_indexes.result == 'success' && needs.publish_indexes.outputs.digest != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    concurrency:
-      group: release-publish-listener
-      cancel-in-progress: false
-      queue: max
-    environment:
-      name: release
-      deployment: false
-    cache-mode: none
-    permissions:
-      contents: write
-      packages: write
-      attestations: write
-      id-token: write
-    env:
-      VERSION: ${{ inputs.version }}
-    steps:
-      - name: Check the caller
-        run: |
-          test "$GITHUB_EVENT_NAME" = push
-          test "$GITHUB_REF" = refs/heads/main
-          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
-          filter: blob:none
-          persist-credentials: false
-          sparse-checkout: .github
-      - name: Check the release source before publishing
-        id: source
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-envoy-v --tag "legion-envoy-v$VERSION")
-          case "$result" in
-            current=true|current=false) printf '%s\n' "$result" >> "$GITHUB_OUTPUT" ;;
-            *) exit 1 ;;
-          esac
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
       - name: Tag the verified Listener image
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          IMAGE: ${{ needs.publish_indexes.outputs.image }}
-          DIGEST: ${{ needs.publish_indexes.outputs.digest }}
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.indexes.outputs.listener_digest }}
         run: |
           held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$IMAGE:$VERSION" release-envoy-listener.yaml "$DIGEST")
           if [ -z "$held" ]; then
@@ -248,8 +204,8 @@ jobs:
       - name: Advance the latest Listener image
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
-          IMAGE: ${{ needs.publish_indexes.outputs.image }}
-          DIGEST: ${{ needs.publish_indexes.outputs.digest }}
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.indexes.outputs.listener_digest }}
         run: |
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::$GITHUB_SHA is not an ancestor of main; not moving $IMAGE:latest." >&2
