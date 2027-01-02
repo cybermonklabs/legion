@@ -9,12 +9,10 @@ export const dsMinHeight = "min-h-7 pointer-coarse:min-h-9";
 
 const ghostControlFace = `ds-control ${CARD_HEAD_LOOK} outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 const ghostControlBox = `${ghostControlFace} ${dsGhostHoverOnHead}`;
-const ghostTriggerBox = `${ghostControlShape} ${dsMinHeight} min-w-0 max-w-full ${dsGhostHoverOnHead}`;
-const pageGhostRefused = "refused:cursor-not-allowed refused:text-page-quiet";
 
 export const dsGhostControl = `${ghostControlBox} ${dsGhostRefused}`;
 export const dsGhostControlOn = `${ghostControlFace} ${tableFilterActive} ${dsGhostRefused}`;
-export const dsPageGhostControl = `${ghostControlBox} ${pageGhostRefused}`;
+export const dsPageGhostControl = `${ghostControlBox} refused:cursor-not-allowed refused:text-page-quiet`;
 
 export const dsGhostControlStart = `${dsGhostControl} -ml-2`;
 

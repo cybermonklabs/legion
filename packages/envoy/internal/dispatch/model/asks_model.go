@@ -4,6 +4,16 @@ import (
 	"time"
 )
 
+// AskStateOpen is the state of an ask that waits for its answer.
+const AskStateOpen = "open"
+
+// AskRowOpenOf is the test that an ask, read from `asks` under the name ask, is open by its row
+// alone. It stands here, below `asks`, because the graph and the reads at a past time ask it too.
+func AskRowOpenOf(ask string) string { return ask + `.state = '` + AskStateOpen + `'` }
+
+// AskRowNotOpenOf is the opposite test.
+func AskRowNotOpenOf(ask string) string { return ask + `.state <> '` + AskStateOpen + `'` }
+
 type RelatedAsk struct {
 	State string `json:"state" closedset:"ask_state,v1"`
 }
