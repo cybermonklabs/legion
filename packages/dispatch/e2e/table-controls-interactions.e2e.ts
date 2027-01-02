@@ -1292,6 +1292,9 @@ test("a panel with room for no row on either side of its trigger opens with its 
   for (let row = 0; row < 20; row++) await createIssue({ project: "CORE", title: `Row ${row}` });
   await page.goto("/projects/CORE/issues");
   await projectListDrawn(page, 20);
+  await page.evaluate(() => {
+    document.body.style.paddingBottom = "400px";
+  });
   const main = page.getByTestId("main-content");
   const trigger = control(controlRow(main), CONTROL.panelTrigger);
   const at = await trigger.boundingBox();
@@ -1389,6 +1392,9 @@ test("a panel stays in the window with the focus when the page scrolls its trigg
   for (let row = 0; row < 20; row++) await createIssue({ project: "CORE", title: `Row ${row}` });
   await page.goto("/projects/CORE/issues");
   await projectListDrawn(page, 20);
+  await page.evaluate(() => {
+    document.body.style.paddingBottom = "400px";
+  });
   const main = page.getByTestId("main-content");
   const trigger = control(controlRow(main), CONTROL.panelTrigger);
   const panel = await openFilterPanel(page, main);
