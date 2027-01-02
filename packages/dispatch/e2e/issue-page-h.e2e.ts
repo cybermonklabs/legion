@@ -424,7 +424,7 @@ test("every property with a value is visible in Details at every width @phone", 
       await gotoIssue(page, `/issues/${one}/conversation`);
       await openDetails(page);
       await expect(
-        propertyGroups(page).locator("section[id^='issue-property-group-'] > h2"),
+        propertyGroups(page).locator(":scope > div > section > h2"),
         `Details' groups are out of order at ${width} px`
       ).toHaveText([
         ...PROPERTY_GROUPS.map((group) => PROPERTY_GROUP_NAMES[group]),

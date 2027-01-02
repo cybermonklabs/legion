@@ -20,7 +20,7 @@ import {
   type WholeIssueSeed,
 } from "./issue-layout-seed";
 import { PLAN_ORDER_TASKS, requirementBlockId } from "./issue-layout-seed-text";
-import { closeDetails, gotoIssue, issuePage, phase, presetToggle } from "./issue-page";
+import { gotoIssue, issuePage, phase, presetToggle } from "./issue-page";
 import {
   DESKTOP,
   expectIssuePageDrawn,
