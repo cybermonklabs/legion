@@ -1702,6 +1702,7 @@ export class AgentStreamPublisher {
           at,
           endedAt: at,
           id,
+          inferred: true as const,
           status: "incomplete" as const,
         }))
       )

@@ -193,10 +193,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     startedAt: processStarted,
     transcriptCursor: (agentId) => childPages?.cursor(agentId),
   })
-  const stopWork = (): void => {
-    work.stop(now())
-    publisher.endWork(framesSubject())
-  }
   work.publish()
   const placement = new ClaudePlacement({
     framesSubject,
@@ -406,7 +402,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       if (!control.stopped) {
         for (const row of read?.rows ?? []) placement.publish(row)
         placement.releaseHeld()
-        if (replacing) work.reset(now())
+        if (replacing) work.reset()
         hold.release()
       }
     } finally {
@@ -745,7 +741,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     if (control.stopped || next === runtimeSession) return
     const sameSubject = !options.followsSessionId
     stopTranscript(sameSubject)
-    if (!sameSubject) stopWork()
     runtimeSession = next
     options.paneCards?.move(next)
     if (options.followsSessionId) session = next
@@ -766,7 +761,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       commandsRefreshedOnWatchAt = Number.NEGATIVE_INFINITY
       publishSettings()
       publishCommands()
-      work.reset(now())
+      work.reset()
     }
     if (options.followsSessionId) control.moved()
     attachTranscript(sameSubject)
@@ -866,7 +861,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     },
     stop(): void {
       if (!control.stopped) {
-        stopWork()
+        work.stop(now())
+        publisher.endWork(framesSubject())
         hold.release()
       }
       control.stop()

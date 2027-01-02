@@ -372,9 +372,9 @@ const listed = (frames: readonly AgentStreamFrame[]) => {
   return [row?.state ?? "none", row?.endedAt]
 }
 
-const readThroughShown = (live: Running, pass: number) =>
+const readThroughShown = (live: Running, pass: number, session = SESSION) =>
   live
-    .frames(SESSION)
+    .frames(session)
     .some(
       (frame) =>
         frame.kind === "plan" &&
@@ -473,6 +473,179 @@ async function read(source: Source, dropped: boolean, watching: boolean) {
   }
   return cells
 }
+
+const OTHER_SESSION = "0c3b6f6e-0000-4000-8000-000000000002"
+const KINDS: readonly Kickoff[] = [BASH, MONITOR, SUBAGENT]
+const RECORDED = ["completed", "failed"] as const
+type Recorded = (typeof RECORDED)[number] | undefined
+
+const endRows = (kickoff: Kickoff, status: string): Row[] => {
+  const words = kickoff === SUBAGENT ? notice(status, [AGENT]) : notice(status)
+  return [queued(ENDED, words), told("end", ENDED + 50, words, "task_notification")]
+}
+
+const elsewhere = (rows: readonly Row[]) =>
+  rows.map((entry) => ({ ...entry, sessionId: OTHER_SESSION }))
+
+async function launched(kickoff: Kickoff, before: readonly Row[], time: number) {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const add = transcriptFile(join(project, `${SESSION}.jsonl`))
+  await add(
+    [
+      typed("ask", START, "Run it in the background."),
+      asked("kickoff-call", START + 1_000, CALL, kickoff.tool, kickoff.input),
+      answered("kickoff-result", START + 2_000, CALL, kickoff.words, kickoff.outcome),
+      ...before,
+      ...readThrough(1, time - 1_000),
+    ],
+    writeFile,
+  )
+  return { add, project, transcript: { configDir, sessionId: SESSION } }
+}
+
+const shownCells = async (
+  live: Running,
+  kickoff: Kickoff,
+  back: AgentStreamFrame[],
+  from: number,
+) => {
+  const shown = live.frames(SESSION).slice(from)
+  return {
+    live: newest([...back, ...shown]),
+    replay: once(await walk(live, "final")),
+    ...(kickoff === SUBAGENT && { row: listed(shown) }),
+  }
+}
+
+const WHEN_AWAY = ["before leaving", "while away", "after coming back"] as const
+
+async function leaveAndReturn(
+  kickoff: Kickoff,
+  status: Recorded,
+  when: (typeof WHEN_AWAY)[number],
+  open: boolean,
+) {
+  const leftAt = when === "before leaving" ? ENDED + 10_000 : START + 10_000
+  const backAt = when === "after coming back" ? START + 20_000 : ENDED + 20_000
+  const ended = (at: typeof when) =>
+    status !== undefined && when === at ? endRows(kickoff, status) : []
+  const { add, project, transcript } = await launched(kickoff, ended("before leaving"), leftAt)
+  const away = transcriptFile(join(project, `${OTHER_SESSION}.jsonl`))
+  let clock = leftAt - 500
+  const live = running(undefined, SESSION, {
+    now: () => clock,
+    startedAt: START - 60_000,
+    transcript,
+  })
+  try {
+    if (open) {
+      await attach(live, "before_leaving")
+      await until("the rows read before leaving", () => readThroughShown(live, 1))
+    }
+    clock = leftAt
+    await away(elsewhere([typed("hello", leftAt + 1_000, "Start again.")]), writeFile)
+    live.mod.moveSession(OTHER_SESSION)
+    await live.control(OTHER_SESSION, watchRequest)
+    await away(elsewhere([...ended("while away"), ...readThrough(2, backAt - 1_000)]))
+    await until("the rows read while away", () => readThroughShown(live, 2, OTHER_SESSION))
+    clock = backAt
+    const from = live.frames(SESSION).length
+    live.mod.moveSession(SESSION)
+    const back = await attach(live, "back")
+    await add([...ended("after coming back"), ...readThrough(3, backAt + 20_000)])
+    await until("the rows read after coming back", () => readThroughShown(live, 3))
+    return await shownCells(live, kickoff, back, from)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+}
+
+const WHEN_STOPPED = ["before stopping", "while stopped", "after restarting"] as const
+type WhenStopped = (typeof WHEN_STOPPED)[number]
+const stopTime = (when: WhenStopped) =>
+  when === "before stopping" ? ENDED + 10_000 : START + 10_000
+
+async function stopAndRestart(kickoff: Kickoff, status: Recorded, when: WhenStopped) {
+  const stoppedAt = stopTime(when)
+  const restartedAt = when === "after restarting" ? START + 20_000 : ENDED + 20_000
+  const ended = (at: typeof when) =>
+    status !== undefined && when === at ? endRows(kickoff, status) : []
+  const { add, transcript } = await launched(kickoff, ended("before stopping"), stoppedAt)
+  const startedAt = START - 60_000
+  const first = running(undefined, SESSION, { now: () => stoppedAt, startedAt, transcript })
+  let stopped: unknown
+  try {
+    const seen = await attach(first, "before_stopping")
+    await until("the rows read before stopping", () => readThroughShown(first, 1))
+    first.runner.stop()
+    stopped = newest([...seen, ...first.frames(SESSION)])
+  } finally {
+    first.runner.stop()
+    first.mod.close()
+  }
+  await add([...ended("while stopped"), ...readThrough(2, restartedAt - 1_000)])
+  const again = running(undefined, SESSION, { now: () => restartedAt, startedAt, transcript })
+  try {
+    const back = await attach(again, "restart")
+    await until("the rows read after the restart", () => readThroughShown(again, 2))
+    await add([...ended("after restarting"), ...readThrough(3, restartedAt + 20_000)])
+    await until("the rows read after restarting", () => readThroughShown(again, 3))
+    return { stopped, ...(await shownCells(again, kickoff, back, 0)) }
+  } finally {
+    again.runner.stop()
+    again.mod.close()
+  }
+}
+
+const recordedCells = (kickoff: Kickoff, status: Recorded) => {
+  const end: End = status === undefined ? RUNNING : [status, ENDED]
+  const row = status === undefined ? ["running", undefined] : [status, ENDED]
+  return { live: end, replay: end, ...(kickoff === SUBAGENT && { row }) }
+}
+
+const endings = <When extends string>(whens: readonly [When, ...When[]]) => [
+  ...RECORDED.flatMap((status) => whens.map((when) => [status, when] as const)),
+  [undefined, whens[0]] as const,
+]
+
+describe("a Claude Code call whose work runs on in the background, over a session switch or a restart", () => {
+  for (const kickoff of KINDS) {
+    test(`${kickoff.tool} reads its recorded end with its time, or running with none, when the session is left and entered again with the view open or closed, since Claude Code runs the work on over a switch`, async () => {
+      const shown: unknown[] = []
+      const expected: unknown[] = []
+      for (const [status, when] of endings(WHEN_AWAY)) {
+        for (const open of [true, false]) {
+          const where = [
+            status ?? "no end",
+            status === undefined ? "-" : when,
+            open ? "open" : "closed",
+          ]
+          shown.push([...where, await leaveAndReturn(kickoff, status, when, open)])
+          expected.push([...where, recordedCells(kickoff, status)])
+        }
+      }
+      expect(shown).toEqual(expected)
+    })
+
+    test(`${kickoff.tool} reads its recorded end with its time, or incomplete at the exit and running after a restart of the plugin alone, over a session exit and a restart`, async () => {
+      const shown: unknown[] = []
+      const expected: unknown[] = []
+      for (const [status, when] of endings(WHEN_STOPPED)) {
+        const where = [status ?? "no end", status === undefined ? "-" : when]
+        shown.push([...where, await stopAndRestart(kickoff, status, when)])
+        const stopped =
+          status !== undefined && when === "before stopping"
+            ? [status, ENDED]
+            : ["incomplete", stopTime(when)]
+        expected.push([...where, { stopped, ...recordedCells(kickoff, status) }])
+      }
+      expect(shown).toEqual(expected)
+    })
+  }
+})
 
 describe("a Claude Code call whose work runs on in the background", () => {
   for (const source of SOURCES) {

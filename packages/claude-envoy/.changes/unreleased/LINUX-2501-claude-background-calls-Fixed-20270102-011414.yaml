@@ -4,10 +4,12 @@ body: |-
   running until that work ends: a Bash command in the background, a Monitor watch and a subagent
   started in the background. It then shows how the work ended, completed, failed or incomplete
   when it was stopped, and when. A subagent's call and its row in the list of subagents say the
-  same. When the session ends while such work runs, the call reads incomplete from then on. After
-  Claude Code restarts, a command, a watch or a subagent from before that left no end reads
-  incomplete, ended at the restart, in the list of subagents too. Before, such a call read completed as soon as Claude Code answered that the
-  work had started.
+  same. When the session ends while such work runs, the call reads incomplete from then on, unless
+  an end of that work is recorded. A `/clear` or a `/resume` ends no such work, so the call reads
+  running until its end comes, also after a return to the session. After Claude Code restarts, a
+  command, a watch or a subagent from before that left no end reads incomplete, ended at the
+  restart, in the list of subagents too. Before, such a call read completed as soon as Claude Code
+  answered that the work had started, and a subagent read incomplete when the session was left.
 time: 2027-01-02T01:14:14Z
 custom:
   Issue: LINUX-2501

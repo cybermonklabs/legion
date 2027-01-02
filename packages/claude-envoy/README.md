@@ -1461,10 +1461,13 @@ from a TaskStop result (incomplete), and for an Agent call from its row on the A
 the call and the row say the same. A call older than the start of the Claude Code process, with
 no end, reads incomplete at that start, as its work ended with that process: a Bash call or a
 watch by that rule itself, an Agent call from its row, which a subagent older than that start
-with no end shows with the same end. When the session ends, or a `/clear` or `/resume` leaves it,
-a call whose work still runs reads incomplete at that time. A plugin that restarts alone stops its
-view the same way, and the next one reads such a call as running again. A subagent's page shows
-its calls as Claude Code answered them.
+with no end shows with the same end. When the session ends, a call whose work still runs reads
+incomplete at that time, but an end of that run that is recorded, before or after, wins over it.
+A `/clear` or a `/resume` ends no work: Claude Code runs the work on and writes its notice in the
+session that is current when the work ends. So a session shown again takes an end that the plugin
+read in another session while that one was shown, and otherwise reads the call as running. A
+plugin that restarts alone stops its view the same way, and the next one reads such a call as
+running again. A subagent's page shows its calls as Claude Code answered them.
 
 A Claude Code subagent's row on the Agents page opens that subagent's own transcript, which Claude
 Code writes beside the session's as `<session>/subagents/agent-<agent id>.jsonl`. Only an agent id

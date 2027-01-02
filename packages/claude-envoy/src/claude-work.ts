@@ -110,6 +110,12 @@ interface Notice {
   readonly toolUse: string | undefined
 }
 
+interface AwayNotice {
+  readonly at: number
+  readonly notice: Notice
+  readonly queued: boolean
+}
+
 function notices(prompt: string): Notice[] {
   return [...prompt.matchAll(NOTIFICATION)].map(([, element = ""]) => {
     const status = NOTIFIED_STATUS.exec(element)
@@ -380,6 +386,7 @@ export class ClaudeWork {
   readonly #named = new Map<string, string>()
   readonly #facts = new Map<string, Map<string, Fact>>()
   readonly #kills = new Map<string, number>()
+  readonly #away = new Map<string, readonly AwayNotice[]>()
   #startedAt: number
   #shown = ""
   #batch = 0
@@ -764,6 +771,8 @@ export class ClaudeWork {
       const title = text(input?.["description"]) ?? text(input?.["name"]) ?? agent ?? id
       rememberBoundedEntry(this.#launches, id, { agent, title }, WORK_ROWS_MAX)
       this.#mark(this.#subagents.start(id, { agent, at, title }, { at }))
+      for (const told of this.#away.get(id) ?? [])
+        this.#notified([told.notice], told.at, told.queued)
       for (const [agentId, useId] of this.#waiting) {
         if (useId === id && !this.#agents.has(agentId)) {
           this.#waiting.delete(agentId)
@@ -881,13 +890,18 @@ export class ClaudeWork {
         : tasks.map((id) => ({ at, id, status: end }))
     })
     if (ends.length > 0) this.#deps.ended?.(ends)
-    for (const { digest, status, tasks, toolCount, toolUse } of found) {
+    for (const notice of found) {
+      const { digest, status, tasks, toolCount, toolUse } = notice
       const ids =
         toolUse === undefined
           ? tasks.map((task) => this.#agents.get(task))
           : [this.#subagents.has(toolUse) ? toolUse : this.#resumes.get(toolUse)]
       for (const id of ids) {
-        if (id === undefined || !this.#subagents.has(id)) continue
+        if (id === undefined || !this.#subagents.has(id)) {
+          if (toolUse !== undefined && at !== undefined)
+            this.#heardAway(toolUse, { at, notice, queued })
+          continue
+        }
         const stale =
           status === "stopped" &&
           !this.#subagents.list().some((row) => row.id === id && row.state === "running")
@@ -904,6 +918,14 @@ export class ClaudeWork {
         else this.#subagents.delivered(id)
       }
     }
+  }
+
+  #heardAway(toolUse: string, heard: AwayNotice): void {
+    const known = this.#away.get(toolUse) ?? []
+    const same = ({ notice, queued }: AwayNotice) =>
+      notice.digest === heard.notice.digest && queued === heard.queued
+    if (!known.some(same))
+      rememberBoundedEntry(this.#away, toolUse, [...known, heard], WORK_ROWS_MAX)
   }
 
   #stopped(input: Fields | undefined, outcome: Fields | undefined, at: number | undefined): void {
