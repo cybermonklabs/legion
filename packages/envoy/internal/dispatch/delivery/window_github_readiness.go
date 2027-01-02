@@ -209,9 +209,6 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 		if err := json.Unmarshal(raw, &rollup); err != nil {
 			return nil, windowReadFailure{fmt.Errorf("decode check rollup page %d: %w", pageIndex+1, err)}
 		}
-		if rollup.Commit.OID != sha {
-			return nil, fmt.Errorf("check rollup page %d answered commit %q, want %q", pageIndex+1, rollup.Commit.OID, sha)
-		}
 		if rollup.Contexts == nil {
 			return nil, fmt.Errorf("check rollup page %d omitted contexts", pageIndex+1)
 		}
