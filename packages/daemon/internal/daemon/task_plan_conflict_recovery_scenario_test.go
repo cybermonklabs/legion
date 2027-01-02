@@ -181,7 +181,6 @@ func TestARunningPlanWithoutAnAttesterReturnsAMergeConflictToItsArchitectAndRetr
 		t.Fatalf("the merger's conflict return %s did not give the acceptance a new attempt on pull request #%d: slot %+v, attempts %+v, rounds %+v",
 			decision.ID, pull, typedPlanSlot(t, returned, "acceptance"), returned.Attempts, returned.FailureRounds)
 	}
-	t.Logf("returned: slots %+v rounds %+v ci %+v", returned.Tasks, returned.FailureRounds, returned.CIFailures)
 	retryID := typedPlanSlot(t, returned, "acceptance").Attempt
 	t.Run("the merger's conflict return gives the acceptance a new attempt and names no CI failure", func(t *testing.T) {
 		retry := attestationAttempt(t, returned, retryID)
@@ -229,9 +228,6 @@ func TestARunningPlanWithoutAnAttesterReturnsAMergeConflictToItsArchitectAndRetr
 	if t.Failed() {
 		t.FailNow()
 	}
-	after := view()
-	t.Logf("after resolution: slots %+v attempt %+v", after.Tasks, attestationAttempt(t, after, retryID))
-
 	if view().PlanTask != nil {
 		takeRefusalPlanGrant(r, client)
 	}
@@ -253,38 +249,45 @@ func TestARunningPlanWithoutAnAttesterReturnsAMergeConflictToItsArchitectAndRetr
 	if status != http.StatusOK {
 		t.Fatalf("the architect's plan amendment that adds a reviewer = HTTP %d %s", status, body)
 	}
-	amended := view()
-	t.Logf("amended: plan %+v slots %+v", amended.Plan.Tasks, amended.Tasks)
-	if typedPlanSlot(t, amended, "acceptance").Attempt != retryID {
-		t.Fatalf("the amendment replaced the acceptance's attempt %s: %+v", retryID, typedPlanSlot(t, amended, "acceptance"))
+	if slot := typedPlanSlot(t, view(), "acceptance"); slot.Attempt != retryID || slot.Key != acceptKey {
+		t.Fatalf("the amendment that adds a reviewer replaced the acceptance's attempt %s in slot %s: %+v", retryID, acceptKey, slot)
 	}
-	acceptor := retried
-	if testwait.Holds(10*time.Second, testwait.Poll, func() bool {
-		return slices.ContainsFunc(attestationAttempt(t, view(), retryID).Launches, func(l dispatch.WorkflowLaunch) bool {
-			return l.Number > retried.start.Launch && !l.Retired
-		})
-	}) {
-		acceptor = takeAttestationTask(r, client, "acceptance", "acceptance", "", pull)
-		t.Logf("relaunched acceptance %s launch %d at %s", acceptor.start.Run, acceptor.start.Launch, acceptor.placement.Revision)
-	} else {
-		t.Logf("no relaunch; retried acceptance %s launch %d at %s: %+v", retried.start.Run, retried.start.Launch, retried.placement.Revision,
-			attestationAttempt(t, view(), retryID).Launches)
-	}
-	reaccepted := acceptor.submit(t, client, report.Facts{Summary: "The architect resolved the conflict on the same pull request and accepts it.",
-		Commit: acceptor.placement.Revision, Verdict: "pass"})
-	acceptor.worker.endTurn()
-	review := takeAttestationTask(r, client, "review", claim.RoleReviewer, "", pull)
-	t.Logf("review %s at %s", review.start.Run, review.placement.Revision)
-	t.Run("the merger waits for the added reviewer's pass", func(t *testing.T) {
+	requireMergerHeld := func(t *testing.T, stage string) {
+		t.Helper()
 		slot := typedPlanSlot(t, view(), mergerID)
 		if slot.Attempt != "" && slot.Attempt != merger.start.Run || slot.Ready || slot.LaunchReady || taskRoleRuntimeStarts(r, claim.RoleMerger) != 1 {
-			t.Errorf("the merger started again before the added reviewer passed the corrected head %s: %+v, %d merger starts",
-				resolved, slot, taskRoleRuntimeStarts(r, claim.RoleMerger))
+			t.Errorf("%s: the merger started again before the added reviewer passed the resolved head %s: %+v, %d merger starts",
+				stage, resolved, slot, taskRoleRuntimeStarts(r, claim.RoleMerger))
+		}
+	}
+	retried.submit(t, client, report.Facts{Summary: "The conflict is resolved on the same pull request; this launch is bound to the conflicting head.",
+		Commit: head, Verdict: "pass"})
+	retried.worker.endTurn()
+	stale := takeAttestationTask(r, client, "review", claim.RoleReviewer, head, 0)
+	t.Run("the merger waits while the acceptance stands only at the conflicting head", func(t *testing.T) {
+		requireMergerHeld(t, "after the acceptance at "+head)
+	})
+	rejected := stale.submit(t, client, report.Facts{Summary: "The acceptance stands at the conflicting head, not at the resolved head " + resolved + ".",
+		Commit: head, Verdict: "fail", FailedTasks: []string{"acceptance"}, Body: "{}"})
+	stale.worker.endTurn()
+	reaccept := takeAttestationTask(r, client, "acceptance", "acceptance", resolved, pull)
+	t.Run("the architect accepts the resolved head of the same pull request", func(t *testing.T) {
+		reacceptance := attestationAttempt(t, view(), reaccept.start.Run)
+		if reaccept.start.Run == retryID || reaccept.worker.token != r.token(claim.RoleArchitect) ||
+			!slices.Contains(reacceptance.Findings, rejected.ID) || reaccept.placement.PullRequest != merger.placement.PullRequest ||
+			reaccept.placement.RepositoryID != merger.placement.RepositoryID || reaccept.placement.PullID != merger.placement.PullID {
+			t.Errorf("the reviewer's return %s did not give the architect a new acceptance of pull request #%d at %s: attempt %+v, placement %+v, merger placement %+v",
+				rejected.ID, pull, resolved, reacceptance, reaccept.placement, merger.placement)
 		}
 	})
-	passed := review.submit(t, client, report.Facts{Summary: "The resolved pull request passes an independent review.", Commit: review.placement.Revision, Verdict: "pass"})
+	reaccept.submit(t, client, report.Facts{Summary: "The architect accepts the resolved pull request.", Commit: resolved, Verdict: "pass"})
+	reaccept.worker.endTurn()
+	review := takeAttestationTask(r, client, "review", claim.RoleReviewer, resolved, 0)
+	t.Run("the merger waits for the added reviewer's pass at the resolved head", func(t *testing.T) {
+		requireMergerHeld(t, "before the reviewer's pass at "+resolved)
+	})
+	review.submit(t, client, report.Facts{Summary: "The resolved pull request passes an independent review.", Commit: resolved, Verdict: "pass", Body: "{}"})
 	review.worker.endTurn()
-	t.Logf("reaccepted %s passed %s", reaccepted.ID, passed.ID)
 	if !testwait.Holds(conflictRecoveryWait, testwait.Poll, func() bool {
 		slot := typedPlanSlot(t, view(), mergerID)
 		return slot.LaunchReady || slot.Attempt != "" && slot.Attempt != merger.start.Run
