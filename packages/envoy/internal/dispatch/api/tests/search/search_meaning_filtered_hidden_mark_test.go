@@ -5,6 +5,7 @@ package search_test
 import (
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -156,6 +157,15 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 					got := w.search(t, bounded)
 					return len(got.passes) == 1 && core.MeaningFilteredEventOutcomeForTest(&got.passes[0]) == core.MeaningFilteredComplete
 				})
+				if own, err := access.Resolve(t.Context(), w.database.Pool, model.BrowserActor(login)); err == nil {
+					mine := sort.Search(filteredRowsBound, func(rows int) bool {
+						bounded := of
+						bounded.reader, bounded.rows = &own, 1+int64(rows)
+						got := w.search(t, bounded)
+						return len(got.passes) == 1 && core.MeaningFilteredEventOutcomeForTest(&got.passes[0]) == core.MeaningFilteredComplete
+					})
+					fmt.Fprintf(os.Stderr, "COMPLETES %s | %s | as bob %d | as %s %d\n", t.Name(), form, completes, login, mine)
+				}
 				if completes == 0 || completes == filteredRowsBound {
 					t.Fatalf("%s completes its count at R %d, want an R from 2 to %d", form, 1+completes, filteredRowsBound)
 				}
