@@ -125,6 +125,7 @@ function DoneAskCard({
                 markdown={newest.question}
                 source={textSourceOf("ask", answered.id, issueKey, newest.question_document)}
                 surface="answers-subject"
+                tableKey={`ask:${answered.id}:question`}
                 taskComments={WHOLE_TEXT}
                 tree={newest.question_tree}
                 wholeText
@@ -294,6 +295,7 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
                 markdown={answer.text}
                 source={source}
                 surface="answers-answer"
+                tableKey={`ask:${entry.ask_id}:answer-record:${entry.event_id ?? entry.at}`}
                 tree={answer.text_tree}
                 wholeText
               />

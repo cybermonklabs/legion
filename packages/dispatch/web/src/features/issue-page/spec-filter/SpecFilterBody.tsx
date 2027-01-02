@@ -88,7 +88,7 @@ import {
   VERIFICATION_WORDS,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
-import { RowText, useOutOfTabOrder } from "../RowText";
+import { RowText, rowTableKey, useOutOfTabOrder } from "../RowText";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { specSummary } from "../spec-summary";
 import { treeContext } from "../target-naming";
@@ -979,6 +979,7 @@ function DecisionCell({
                     focused={holdsFocus}
                     markdown={decision.words.markdown}
                     source={decision.words.source}
+                    tableKey={`decision:${decision.reference ?? decision.id}:spec-quote`}
                     tree={decision.words.tree}
                   />
                 </div>
@@ -1142,6 +1143,7 @@ function Statement({
                 focused={focused}
                 markdown={node.text}
                 source={node.source}
+                tableKey={rowTableKey(node)}
                 tree={node.tree}
               />
               {}
@@ -1235,7 +1237,13 @@ function OtherRow({
         <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
       ) : (
         <div className={`text-sm leading-prose ${pageWordsText}`} data-node-words="" ref={words}>
-          <RowText focused={focused} markdown={node.text} source={node.source} tree={node.tree} />
+          <RowText
+            focused={focused}
+            markdown={node.text}
+            source={node.source}
+            tableKey={rowTableKey(node)}
+            tree={node.tree}
+          />
         </div>
       )}
       <RowReport line={report} />

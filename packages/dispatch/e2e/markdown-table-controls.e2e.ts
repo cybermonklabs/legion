@@ -1229,16 +1229,50 @@ test("a comment table searches and filters at the 20-value boundary @phone", asy
   });
 });
 
-async function copyCommentTable(page: Page, table: Locator) {
+interface CopyBoundary {
+  readonly selector: string;
+  readonly text: string;
+  readonly offset: number;
+}
+
+async function copyCommentSelection(
+  page: Page,
+  contents: Locator,
+  boundaries?: { readonly start: CopyBoundary; readonly end?: CopyBoundary }
+) {
   await page.evaluate(() => navigator.clipboard.writeText("No table copied yet."));
-  await table.evaluate((element) => {
+  await contents.evaluate((element, boundaries) => {
     const document = element.ownerDocument;
     const focused = document.activeElement;
     if (focused instanceof HTMLElement) focused.blur();
     const selection = document.getSelection();
     if (!selection) throw new Error("The document has no selection");
-    selection.selectAllChildren(element);
-  });
+    if (boundaries === undefined) {
+      selection.selectAllChildren(element);
+      return;
+    }
+    const point = ({ selector, text, offset }: CopyBoundary) => {
+      const target = element.querySelector(selector);
+      if (target === null) throw new Error(`No clipboard selection boundary matches ${selector}`);
+      const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        if (!(node instanceof Text)) continue;
+        const start = node.data.indexOf(text);
+        if (start >= 0) return { node, offset: start + offset };
+      }
+      throw new Error(`The clipboard selection boundary has no text ${text}`);
+    };
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const start = point(boundaries.start);
+    range.setStart(start.node, start.offset);
+    if (boundaries.end !== undefined) {
+      const end = point(boundaries.end);
+      range.setEnd(end.node, end.offset);
+    }
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }, boundaries);
   await page.keyboard.press("ControlOrMeta+c");
   return page.evaluate(async () => {
     const [item] = await navigator.clipboard.read();
@@ -1249,13 +1283,16 @@ async function copyCommentTable(page: Page, table: Locator) {
     const rows = Array.from(document.querySelectorAll("table tr"), (row) =>
       Array.from(row.querySelectorAll("th, td"), (cell) => cell.textContent?.trim() ?? "")
     );
-    return { html, rows, text };
+    const links = Array.from(document.querySelectorAll("a[href]"), (link) =>
+      link.getAttribute("href")
+    );
+    return { html, links, rows, text };
   });
 }
 
 async function expectCommentTablePaste(
   page: Page,
-  table: Locator,
+  contents: Locator,
   title: string,
   headings: readonly string[],
   identifyingColumn: number,
@@ -1266,9 +1303,14 @@ async function expectCommentTablePaste(
     spec: `${title} follows.\n`,
     title,
   });
-  const clipboard = await copyCommentTable(page, table);
+  const clipboard = await copyCommentSelection(page, contents);
   const frameWords =
-    /Search and filter|Sorted by|Sort by|Rows per page|Page \d+ of \d+|\b\d+ (?:of \d+ )?rows\b|\bColumns\b/u;
+    /Search and filter|Sorted by|Sort by|Rows per page|Page \d+ of \d+|\b\d+ (?:of \d+ )?rows?\b|\bColumns\b/u;
+  expect({
+    control: clipboard.html.match(/<(?:button|input)\b/u)?.[0],
+    frame: clipboard.html.match(/\bdata-markdown-table-[\w-]+/u)?.[0],
+    text: clipboard.text.match(frameWords)?.[0],
+  }).toEqual({ control: undefined, frame: undefined, text: undefined });
   const expected = [headings[identifyingColumn], ...values];
   const plainTables = engineTables(clipboard.text);
   expect(plainTables).toHaveLength(1);
@@ -1276,9 +1318,7 @@ async function expectCommentTablePaste(
   expect(plainTables[0].map((row) => row[identifyingColumn])).toEqual(expected);
   expect(clipboard.rows[0]).toEqual(headings);
   expect(clipboard.rows.map((row) => row[identifyingColumn])).toEqual(expected);
-  expect(clipboard.text).not.toMatch(frameWords);
   expect(clipboard.html).not.toMatch(frameWords);
-  expect(clipboard.html).not.toMatch(/<button|<input/u);
 
   await page.goto(`/issues/${receiver.key}/spec`);
   await expect(connectedDot(page)).toHaveText("connected");
@@ -1296,13 +1336,110 @@ async function expectCommentTablePaste(
   return { clipboard, stored };
 }
 
-// SLOW(>=2s): copies two filtered comments through Chromium and reads both saved pastes.
+// SLOW(>=2s): copies three comments through Chromium and reads the saved pastes.
 test("copy from a sorted and filtered comment preserves every row the view keeps", async ({
   context,
   page,
 }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const { comment, issue, references } = await seedWideComment();
+  await test.step("paste a resting table with its surrounding prose and reference", async () => {
+    const reference = references[0];
+    const address = `dispatch://${reference.key}`;
+    const headings = ["Check", "Result"];
+    const tableText = tableMarkdown(
+      headings,
+      [["**Ready**", "[Release notes](https://example.invalid/release)"]],
+      ["---", "---:"]
+    );
+    const shortComment = await createComment(issue.key, {
+      body: `Before the table, see ${address}\n\n${tableText}\n\nAfter the table.`,
+    });
+    const card = await openTableComment(page, issue.key, shortComment.id);
+    const body = card.locator(".dispatch-markdown:not([data-markdown-preview])").filter({
+      has: page.getByRole("table"),
+    });
+    await expectIssueReference(body.locator(`a[data-dispatch-ref="${address}"]`), reference);
+    await expect(
+      tableFrame(body.getByRole("table")).getByText("1 row", { exact: true })
+    ).toBeVisible();
+    const { clipboard, stored } = await expectCommentTablePaste(
+      page,
+      body,
+      "Copied resting release check",
+      headings,
+      0,
+      ["Ready"]
+    );
+    expect(clipboard.text.trim()).toMatch(
+      new RegExp(`^Before the table, see ${address}\\s+\\| Check[\\s\\S]*After the table\\.$`, "u")
+    );
+    expect(clipboard.text).toContain("**Ready**");
+    expect(clipboard.text).toContain("[Release notes](https://example.invalid/release)");
+    expect(clipboard.rows).toEqual([headings, ["Ready", "Release notes"]]);
+    expect(clipboard.html).toContain(`<strong>Ready</strong>`);
+    expect(clipboard.html).toContain('href="https://example.invalid/release"');
+    expect(clipboard.html).toContain(`/issues/${reference.key}`);
+    expect(stored).toContain("Before the table, see");
+    expect(stored).toContain("After the table.");
+    expect(stored).toContain("**Ready**");
+  });
+
+  await test.step("copy a partial table range and a single header without sort controls", async () => {
+    const headerReference = references[0];
+    const rowReference = references[1];
+    const headerAddress = `dispatch://${headerReference.key}`;
+    const rowAddress = `dispatch://${rowReference.key}`;
+    const shortComment = await createComment(issue.key, {
+      body: tableMarkdown(
+        ["Check", headerAddress],
+        [
+          ["Selected item", rowAddress],
+          ["Outside the selection", "Later"],
+        ]
+      ),
+    });
+    const card = await openTableComment(page, issue.key, shortComment.id);
+    const table = card.locator(POST_TABLE);
+    const headerLink = `a[data-dispatch-ref="${headerAddress}"]`;
+    const rowLink = `a[data-dispatch-ref="${rowAddress}"]`;
+    await expectIssueReference(table.locator(headerLink), headerReference);
+    await expectIssueReference(table.locator(rowLink), rowReference);
+    const headerHref = new URL(`/issues/${headerReference.key}`, page.url()).href;
+    const rowHref = new URL(`/issues/${rowReference.key}`, page.url()).href;
+    const frameMarkup = /<(?:button|input)\b|\bdata-markdown-table-[\w-]+/u;
+
+    const partial = await copyCommentSelection(page, table, {
+      start: {
+        offset: 1,
+        selector: "th:first-child [data-markdown-table-header-text]",
+        text: "Check",
+      },
+      end: { offset: 1, selector: rowLink, text: rowReference.key },
+    });
+    expect.soft(partial.html, "clipboard markup from the partial table").not.toMatch(frameMarkup);
+    expect(partial.text.trim()).toMatch(/^heck\b/u);
+    expect(partial.text).toContain("Selected item");
+    expect(partial.text).toContain(rowAddress);
+    expect(partial.text).not.toContain("Outside the selection");
+    expect(partial.links).toEqual([headerHref, rowHref]);
+
+    const heading = await copyCommentSelection(page, table.getByRole("columnheader").nth(1), {
+      start: { offset: 1, selector: headerLink, text: headerReference.key },
+    });
+    expect.soft(heading.html, "clipboard markup from a single header").not.toMatch(frameMarkup);
+    expect(heading.text.trim()).toBe(headerAddress);
+    expect(heading.links).toEqual([headerHref]);
+
+    const bodyRow = await copyCommentSelection(
+      page,
+      table.getByRole("row").filter({ hasText: "Outside the selection" })
+    );
+    expect(bodyRow.rows, "native clipboard table markup from a single body row").toEqual([
+      ["Outside the selection", "Later"],
+    ]);
+  });
+
   await test.step("paste the seven selected rows", async () => {
     const card = await openTableComment(page, issue.key, comment.id);
     const table = card.locator(POST_TABLE);
@@ -1512,7 +1649,34 @@ test("a document table's page size choice takes no edits until it is 50 again", 
   const sourceNote = table
     .locator("tbody[data-markdown-table-content] > tr > td:nth-child(2)")
     .first();
+  await expect(sourceNote).toBeHidden();
   await placeCaret(page, "after", "Ready", sourceNote);
+  const { caret, proposed, unchanged } = await sourceNote.evaluate((cell) => {
+    const editor = cell.closest(".ProseMirror");
+    const handle = editor === null ? undefined : window.__dispatchEditorHandles?.get(editor);
+    const text = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT).nextNode();
+    if (handle === undefined || text?.nodeValue !== "Ready") {
+      throw new Error("The editor has no source text for Checkpoint 1's note");
+    }
+    const { view } = handle;
+    const at = view.posAtDOM(text, text.nodeValue.length);
+    const { doc, selection, tr } = view.state;
+    if (selection.toJSON().type !== "text") throw new Error("The editor has no text caret");
+    const TextSelection = selection.constructor as unknown as {
+      create(target: typeof doc, anchor: number): typeof selection;
+    };
+    view.dispatch(tr.setSelection(TextSelection.create(doc, at)));
+    const transaction = view.state.tr.insertText(" blocked");
+    const proposed = transaction.doc.textBetween(at, at + " blocked".length);
+    view.dispatch(transaction);
+    return {
+      caret: { empty: true, from: at, to: at },
+      proposed,
+      unchanged: view.state.doc.eq(doc),
+    };
+  });
+  expect({ proposed, unchanged }).toEqual({ proposed: " blocked", unchanged: true });
+  expect((await editorDocument(editor)).selection).toEqual(caret);
   await page.keyboard.type(" blocked");
   expect((await editorDocument(editor)).markdown).toBe(before);
   expect(await read()).toBe(stored);
@@ -1542,16 +1706,19 @@ test("a document table's page size choice takes no edits until it is 50 again", 
 });
 
 // SLOW(>=2s): waits for the author's edit on a second connection while the first reader searches.
-test("a table keeps its state through repaint and reload", async ({ browser, page }) => {
+test("a table keeps its state through repaint and reload @phone", async ({ browser, page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Two tables in one comment" });
+  const siblingOrder = [
+    "Zebra",
+    "Apple",
+    ...Array.from({ length: 180 }, (_, index) => `Sibling ${index + 1}`),
+  ];
   const sibling = tableMarkdown(
     ["Item", "Note"],
-    [
-      ["Zebra", "fruit"],
-      ["Apple", "fruit"],
-    ]
+    siblingOrder.map((item) => [item, "fruit"])
   );
+  const siblingFirstPage = siblingOrder.slice(0, 50);
   const body = `${source}\n${sibling}`;
   const comment = await createComment(issue.key, { body }, { login: "bob" });
   const card = await openTableComment(page, issue.key, comment.id);
@@ -1563,7 +1730,7 @@ test("a table keeps its state through repaint and reload", async ({ browser, pag
   const values = shownColumn(first, 1);
   const siblingValues = shownColumn(second, 1);
   await expect(values).toHaveText(sourceOrder);
-  await expect(siblingValues).toHaveText(["Zebra", "Apple"]);
+  await expect(siblingValues).toHaveText(siblingFirstPage);
 
   const sort = sortButton(first, "Item");
   await sort.click();
@@ -1571,7 +1738,7 @@ test("a table keeps its state through repaint and reload", async ({ browser, pag
   await expect(
     siblingValues,
     "sorting the first table leaves the second in source order"
-  ).toHaveText(["Zebra", "Apple"]);
+  ).toHaveText(siblingFirstPage);
   await expect(second.locator("th[aria-sort]")).toHaveCount(0);
   const search = await openTableSearch(frame);
   await search.fill("a");
@@ -1582,33 +1749,64 @@ test("a table keeps its state through repaint and reload", async ({ browser, pag
   await expect(chip).toBeVisible();
   await expect(values).toHaveText(["apple", "Banana"]);
   await search.focus();
-  await search.evaluate((input) => (input as HTMLInputElement).setSelectionRange(1, 1));
+  await search.evaluate((input) => (input as HTMLInputElement).setSelectionRange(0, 0));
   await expect(search).toBeFocused();
   const originalSearch = await search.elementHandle();
   const originalTable = await first.elementHandle();
+  const focusedSearch = { caret: [0, 0], focused: true, sameInput: true };
+  const searchState = (afterTwoFrames = false) =>
+    search.evaluate(
+      async (element, { original, afterTwoFrames }) => {
+        if (afterTwoFrames) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          await promise;
+        }
+        const input = element as HTMLInputElement;
+        return {
+          caret: [input.selectionStart, input.selectionEnd],
+          focused: input.ownerDocument.activeElement === input,
+          sameInput: input === original,
+        };
+      },
+      { original: originalSearch, afterTwoFrames }
+    );
 
   await withPeer(browser, async (peer) => {
     const peerCard = await openTableComment(peer, issue.key, comment.id);
-    await savePeerComment(
-      peer,
-      peerCard,
-      comment.id,
-      body.replace("| apple | fruit |", "| apricot | fruit |")
+    await peerCard.getByRole("button", { name: "Edit", exact: true }).click();
+    await peerCard
+      .getByRole("textbox", { name: "Edit comment", exact: true })
+      .fill(body.replace("| apple | fruit |", "| apricot | fruit |"));
+    await search.focus();
+    await search.evaluate((input) => (input as HTMLInputElement).setSelectionRange(0, 0));
+    expect(await searchState(), "reader's search immediately before Save").toEqual(focusedSearch);
+    const saved = peer.waitForResponse(
+      (response) =>
+        response.request().method() === "PUT" &&
+        response.url().endsWith(`/api/v2/comments/${comment.id}/body`)
     );
+    await peerCard.getByRole("button", { name: "Save", exact: true }).click();
+    expect((await saved).ok()).toBe(true);
     await expect(values).toHaveText(["apricot", "Banana"]);
   });
   expect(await originalTable.evaluate((element) => element.isConnected)).toBe(false);
   await expect(search).toHaveValue("a");
   await expect(search).toBeFocused();
+  expect(await searchState(), "reader's search after repaint").toEqual(focusedSearch);
   expect(await search.evaluate((element, original) => element === original, originalSearch)).toBe(
     true
+  );
+  expect(await searchState(true), "reader's search after two animation frames").toEqual(
+    focusedSearch
   );
   await expect(chip).toBeVisible();
   await expect(first.getByRole("columnheader", { name: /^Item\b/ })).toHaveAttribute(
     "aria-sort",
     "ascending"
   );
-  await expect(siblingValues).toHaveText(["Zebra", "Apple"]);
+  await expect(siblingValues).toHaveText(siblingFirstPage);
+  await page.keyboard.press("End");
   await page.keyboard.type("p");
   await expect(search).toHaveValue("ap");
   await expect(values).toHaveText(["apricot"]);
@@ -1616,7 +1814,7 @@ test("a table keeps its state through repaint and reload", async ({ browser, pag
   await page.reload();
   await expandTableComment(page, comment.id);
   await expect(values).toHaveText(["10", "item-1075", "", "Banana", "9", "item-998", "apricot"]);
-  await expect(siblingValues).toHaveText(["Zebra", "Apple"]);
+  await expect(siblingValues).toHaveText(siblingFirstPage);
   await expect(search).toHaveCount(0);
   await expect(chip).toHaveCount(0);
   await expect(tables.locator("th[aria-sort]")).toHaveCount(0);
