@@ -52,15 +52,16 @@ func PlanDocumentWriteRefusal(ctx context.Context, q core.Queryer, writer core.I
 }
 
 func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact model.Artifact, author model.Actor) error {
-	ctx := r.Context()
-	caller, _, ok := core.AdmittedCallerOf(r)
+	return RequirePlanDocumentWriteBy(r.Context(), r.Header, tx, artifact, author)
+}
+
+// RequirePlanDocumentWriteBy is RequirePlanDocumentWrite for the request whose context and headers these are.
+func RequirePlanDocumentWriteBy(ctx context.Context, headers http.Header, tx pgx.Tx, artifact model.Artifact, author model.Actor) error {
+	caller, _, ok := core.AdmittedCallerIn(ctx)
 	if !ok {
 		return core.ErrNoAdmittedCaller
 	}
-	writer, err := s.IssueWriterAs(r, caller, author)
-	if err != nil {
-		return err
-	}
+	writer := core.IssueWriter{Actor: author, Credential: caller.Credential, Caller: caller, CallerProject: core.ProjectOfHeaders(headers, caller)}
 	managed, err := PlanDocumentWriteRefusal(ctx, tx, writer, artifact)
 	if err != nil || !managed {
 		return err
