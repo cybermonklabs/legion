@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020";
 
-export type Schema = { readonly [member: string]: unknown };
+type Schema = { readonly [member: string]: unknown };
 
 interface OpenApiDocument {
   readonly components: { readonly schemas: Readonly<Record<string, Schema>> };

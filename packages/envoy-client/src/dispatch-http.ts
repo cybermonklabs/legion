@@ -2041,10 +2041,16 @@ export class DispatchClient {
 
   async projectIssues(project: string, status: string): Promise<readonly IssueListItemV2[]> {
     const issues = await this.listAllIssues({ project, status });
-    if (issues.length === 0 && !(await this.listProjects()).some(({ key }) => key === project)) {
-      throw new DispatchServiceError("PROJECT_NOT_FOUND", 404, "project not found");
-    }
+    if (issues.length === 0) await this.#refuseUnknownProject(project);
     return issues;
+  }
+
+  async #refuseUnknownProject(project: string): Promise<void> {
+    await this.#read(
+      ["api", "v2", "projects", project, "artifacts"],
+      { issue: "none", limit: 1 },
+      {}
+    );
   }
 
   async projectArtifact(
@@ -3912,16 +3918,25 @@ export class DispatchClient {
     return (await this.#writeAnswer<T>(method, path, row, body, options)).payload;
   }
 
+  #wholeList<Row>(
+    path: readonly string[],
+    keyOf: (row: Row) => string,
+    query: object = {}
+  ): Promise<Row[]> {
+    return this.#everyRow(path, keyOf, query, {}, LIST_KEPT_CHANGING);
+  }
+
   async #everyRow<T>(
     path: readonly string[],
     keyOf: (row: T) => string,
     query: object = {},
-    read: AsOfRead = {}
+    read: AsOfRead = {},
+    keptChanging = listMoved(path)
   ): Promise<T[]> {
     return everyRow(
       ({ offset }) => this.#listPage<T>(path, query, offset, read),
       keyOf,
-      listMoved(path)
+      keptChanging
     );
   }
 
@@ -4013,18 +4028,6 @@ export class DispatchClient {
       );
     }
     return key;
-  }
-
-  #wholeList<Row>(
-    path: readonly string[],
-    keyOf: (row: Row) => string,
-    query: object = {}
-  ): Promise<Row[]> {
-    return everyRow(
-      (page) => this.#json<ListPage<Row>>("GET", path, undefined, { ...query, ...page }),
-      keyOf,
-      LIST_KEPT_CHANGING
-    );
   }
 
   async #json<T>(

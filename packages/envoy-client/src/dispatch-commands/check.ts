@@ -277,7 +277,7 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
         ];
         if (paging.length > 0) {
           problems.push(
-            `--all takes every matching issue in one unpaged read, so it cannot be combined with ${paging.join(" or ")}: name --all on its own, or page with --limit and --offset`
+            `--all takes every matching issue, so it cannot be combined with ${paging.join(" or ")}: name --all on its own, or page with --limit and --offset`
           );
         }
       }

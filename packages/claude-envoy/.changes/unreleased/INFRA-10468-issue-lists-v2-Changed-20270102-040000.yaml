@@ -2,7 +2,9 @@ kind: Changed
 body: |-
   `dispatch issues`, `next-issue`, `delivery-rank`, `spec-form --root`, `issue-update
   --include-children` and the coverage lines of `dispatch read` ask Dispatch's `/api/v2` in place of
-  `/api/v1`. What they print stays the same.
+  `/api/v1`. What they print stays the same, with one exception: with a token that reads a past time,
+  `next-issue` answers `PROJECT_NOT_FOUND` for a project that was made after that time, where it printed
+  that the project has no todo issue.
 
   The commands that need a whole list of issues, such as `dispatch issues --all`, read it in pages
   of 200 and check that the pages fit together. When the list changes during each of three readings,

@@ -320,7 +320,6 @@ describe("DispatchClient", () => {
     ).resolves.toEqual(served);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("refuses a bare array answered to a paged request", async () => {
     const { fetchImpl } = fakeFetch([
       jsonResponse(["DSP-1", "DSP-2", "DSP-3", "DSP-4"].map(issue)),
@@ -336,7 +335,6 @@ describe("DispatchClient", () => {
     ).rejects.toThrow();
   });
 
-  // If this test fails because it is brittle, delete it.
   test("refuses an issue listing answer that is not a page, naming what arrived and whether a retry can help", async () => {
     const { fetchImpl } = fakeFetch([
       jsonResponse({ items: "DSP-1", total: 1 }),
@@ -379,7 +377,6 @@ describe("DispatchClient", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("refuses a page that does not name its limit and offset", async () => {
     const { fetchImpl } = fakeFetch([
       jsonResponse({ items: [issue("DSP-2")], total: 5 }),
@@ -398,7 +395,6 @@ describe("DispatchClient", () => {
     await expect(page()).rejects.toThrow();
   });
 
-  // If this test fails because it is brittle, delete it.
   test("reads a whole listing at a past time a page at a time, each page at that time", async () => {
     const rows = Array.from({ length: 201 }, (_, at) => issue(`DSP-${at + 1}`));
     const urls: string[] = [];
@@ -603,7 +599,6 @@ describe("DispatchClient", () => {
     expect(requests[1]?.init.signal?.aborted).toBe(false);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("asks for the session's targeted comments with `targeted_comments`, beside `command_outcomes`", async () => {
     const body = { session_id: "session-1", since: "2026-10-24T00:00:00Z", total: 0, items: [] };
     const { fetchImpl, requests } = fakeFetch([jsonResponse(body), jsonResponse(body)]);
@@ -625,7 +620,6 @@ describe("DispatchClient", () => {
     ]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("maps project document and reference routes to authenticated API requests", async () => {
     const read = () => jsonResponse({ ok: true });
     const { fetchImpl, requests } = fakeFetch([
@@ -859,7 +853,6 @@ describe("DispatchClient", () => {
       }
     );
   });
-  // If this test fails because it is brittle, delete it.
   test("reads the live text under Dispatch-Asks and a version without it, and refuses a stored file as a version", async () => {
     const storedFile = '{"markdown":"","number":1,"version":{"number":1},"blocks":[]}';
     const { fetchImpl, requests } = fakeFetch([
@@ -950,7 +943,6 @@ describe("DispatchClient", () => {
       ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
     ]);
   });
-  // If this test fails because it is brittle, delete it.
   test("maps dispatch operations to authenticated JSON and multipart API requests", async () => {
     const read = () => jsonResponse({ ok: true });
     const { fetchImpl, requests } = fakeFetch([
@@ -1173,7 +1165,6 @@ describe("DispatchClient", () => {
     );
   });
 
-  // If this test fails because it is brittle, delete it.
   test("classifies non-Dispatch read answers by status without treating them as Dispatch refusals", async () => {
     const nginx =
       "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1>" +
@@ -1346,7 +1337,6 @@ describe("DispatchClient", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a read's 2xx that is not JSON is a gateway error a retry may clear; any JSON type and a 204 are read", async () => {
     const { fetchImpl } = fakeFetch([
       new Response("<html><title>Sign in to the network</title></html>", {
@@ -1387,7 +1377,6 @@ describe("DispatchClient", () => {
     expect(await read()).toBe("");
   });
 
-  // If this test fails because it is brittle, delete it.
   test("tells a write a gateway answered whether it may have reached Dispatch", async () => {
     const page = (status: number, statusText: string) =>
       new Response(`<html><body><h1>${status} ${statusText}</h1></body></html>`, {
@@ -1434,7 +1423,6 @@ describe("DispatchClient", () => {
     });
   });
 
-  // If this test fails because it is brittle, delete it.
   test("readRoute and sendRoute give every 2xx but Dispatch's JSON back as its bytes, an attachment unparsed, and still refuse a page", async () => {
     const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe);
     const stored = '{"id":12345678901234567890,"ratio":1.10}';
@@ -1614,7 +1602,6 @@ describe("DispatchClient", () => {
     expect(state.waits).toHaveLength(1);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("redacts the bearer and an Authorization or Bearer value from the excerpt and the reason phrase", async () => {
     const token = fixtureSecret("dsp");
     const echo =
@@ -1709,7 +1696,6 @@ describe("DispatchClient", () => {
     expect(message).not.toContain(sent.slice(-12));
   });
 
-  // If this test fails because it is brittle, delete it.
   test("names a Dispatch URL with user info by its fixed phrase in every refusal that names it", async () => {
     const user = "user-7f2a";
     const secret = "pw-4c7e19";
@@ -1722,7 +1708,7 @@ describe("DispatchClient", () => {
           headers: { "Content-Type": "text/html" },
         }),
         jsonResponse([]),
-        jsonResponse({ issues: [], total: 0, limit: 2, offset: 0 }),
+        jsonResponse({ items: "not-a-list", total: 0, limit: 200, offset: 0 }),
         jsonResponse({ code: "KEY_COMMITTED", error: "the write was made" }, 409),
         jsonResponse(
           {
@@ -1797,7 +1783,6 @@ describe("DispatchClient", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("builds the excerpt of a megabyte of unclosed tags in bounded time", async () => {
     const megabyte = 1 << 20;
     for (const unit of [
@@ -1912,7 +1897,6 @@ describe("DispatchClient", () => {
     expect(message).not.toContain("after the limit");
   });
 
-  // If this test fails because it is brittle, delete it.
   test("redacts a bearer of one character repeated from a 64 KiB body in bounded time", async () => {
     const { fetchImpl } = fakeFetch([
       new Response("x".repeat(64 * 1024), {
@@ -2058,7 +2042,6 @@ describe("DispatchClient", () => {
     ).toEqual(["/api/v1/comments/comment-1"]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("maps a comment's blocks read to the API", async () => {
     const blocks: ItemBlocks = {
       item: {
@@ -2091,7 +2074,6 @@ describe("DispatchClient", () => {
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test("maps an ask resolution to the authenticated API", async () => {
   const { fetchImpl, requests } = fakeFetch([
     jsonResponse({
@@ -2160,7 +2142,6 @@ test("createProject surfaces PROJECT_EXISTS as the refusal's code", async () => 
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test("takes a direct post's attempt with a PUT of the state accepted, sent again past no route", async () => {
   const taken = {
     comment_id: "comment-1",
@@ -2204,7 +2185,6 @@ test("takes a direct post's attempt with a PUT of the state accepted, sent again
   expect(keysOf(requests)).toEqual([key, key]);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a take with a first-handling proof sends its token at /api/v2, under its key on every send", async () => {
   const { fetchImpl, requests } = fakeFetch([
     jsonResponse(
@@ -2239,7 +2219,6 @@ test("a take with a first-handling proof sends its token at /api/v2, under its k
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a take whose check before its first send throws sends nothing", async () => {
   const { fetchImpl, requests } = fakeFetch([]);
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
@@ -2290,7 +2269,6 @@ for (const [name, noRoute, answered, take] of [
     return { taking, sent: () => sent };
   };
 
-  // If this test fails because it is brittle, delete it.
   test(`${name} checks its recipient again after a wait, so a session that closed meanwhile takes nothing`, async () => {
     for (const first of [
       () => jsonResponse({ code: "NOT_FOUND", error: noRoute }, 404),
@@ -2302,7 +2280,6 @@ for (const [name, noRoute, answered, take] of [
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test(`${name} that may be stored is sent to its end, so a session that closed meanwhile learns it took the post`, async () => {
     const { taking, sent } = closing(() => {
       throw new TypeError("The socket connection was closed unexpectedly");
@@ -2312,7 +2289,6 @@ for (const [name, noRoute, answered, take] of [
   });
 }
 
-// If this test fails because it is brittle, delete it.
 test("maps handoff writes and reads to the handoff routes, the body sent as its own text", async () => {
   const summary = {
     id: "0b7c2c5e-8f6d-4b8a-9a43-5d2e8c1f0a11",
@@ -3351,7 +3327,6 @@ describe("a request a Dispatch process answers with no route", () => {
     expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
   });
 
-  // If this test fails because it is brittle, delete it.
   test.each(["application/json", "application/problem+json"])(
     "is sent again when its answer is an /api/v2 path's 404 NO_ROUTE under %s",
     async (contentType) => {
@@ -3846,7 +3821,6 @@ describe("the User-Agent", () => {
     ).toEqual(["Bearer secret", "Bearer secret", "Bearer secret"]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a client made with no program named sends dispatch-client and envoy-client's version", async () => {
     const { fetchImpl, requests } = fakeFetch([jsonResponse({ items: [], total: 0 })]);
     const client = new DispatchClient(
