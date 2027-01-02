@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryaudit"
@@ -136,6 +137,7 @@ func newRig(t *testing.T) *rig {
 	listener := envoytest.New(t, envoytest.Live("s-mention", "mentioned", "btw", "steer"), envoytest.Live("s-heard", "heard", "btw", "steer"))
 	listener.Hold("lead", "s-heard")
 	listener.Hold("reviewer", "s-heard")
+	roles := listener.RoleSends(nil, time.Minute)
 	listener.Before(func(_ context.Context, call envoytest.Call) error {
 		if call.Sends() && !call.About("s-heard") {
 			return envoytest.Refused("the session's pane is gone")
@@ -167,6 +169,7 @@ func newRig(t *testing.T) *rig {
 		AgentTokens:            tokens,
 		ServerURL:              "https://dispatch.example",
 		EnvoyDirectory:         listener.Direct(),
+		PostsDepsInput:         conversations.PostsDepsInput{RoleSender: roles, RoleHolders: listener.Roles(nil)},
 		Docs:                   documents,
 		Events:                 broker,
 		Clock:                  clocktest.Held(),
@@ -183,7 +186,7 @@ func newRig(t *testing.T) *rig {
 	t.Cleanup(background.Wait)
 	return &rig{
 		handler: mux, database: database, broker: broker, envoy: listener,
-		sent:  &recorder{roles: listener.RoleSends(nil, time.Minute), topics: map[string][]string{}},
+		sent:  &recorder{roles: roles, topics: map[string][]string{}},
 		relay: background.RelayIntent,
 	}
 }
