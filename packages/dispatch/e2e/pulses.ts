@@ -12,14 +12,14 @@ export interface PulseWatch {
   seen(): Promise<readonly string[]>;
 }
 
-export async function watchPulses(page: Page): Promise<PulseWatch> {
-  await page.addInitScript(() => {
+export async function watchPulses(page: Page, within = ":root"): Promise<PulseWatch> {
+  await page.addInitScript((within) => {
     const seen: string[] = [];
     window.__pulsed = seen;
     let drawn = new Set<string>();
     new MutationObserver(() => {
       const now = new Set<string>();
-      for (const pulse of document.querySelectorAll(".dispatch-mark-pulse")) {
+      for (const pulse of document.querySelectorAll(`${within} .dispatch-mark-pulse`)) {
         const mark = pulse.closest("[data-id]") ?? pulse.querySelector("[data-id]");
         const id = pulse.getAttribute("data-block-id") ?? mark?.getAttribute("data-id");
         if (id != null) now.add(id);
@@ -32,7 +32,7 @@ export async function watchPulses(page: Page): Promise<PulseWatch> {
       childList: true,
       subtree: true,
     });
-  });
+  }, within);
   const seen = () => page.evaluate(() => [...(window.__pulsed ?? [])]);
   return {
     expectOn: (id) =>

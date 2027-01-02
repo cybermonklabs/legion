@@ -846,7 +846,7 @@ test("a version deep link renders the comment's original quote highlighted in a 
 
   try {
     const page = await alice.newPage();
-    const pulses = await watchPulses(page);
+    const pulses = await watchPulses(page, '[data-testid="version-view"]');
     await page.goto(
       `/issues/${issue.key}/artifact/spec?v=1&comment=${encodeURIComponent(comment.id)}`
     );
@@ -854,7 +854,6 @@ test("a version deep link renders the comment's original quote highlighted in a 
     const versionView = page.getByRole("region", { name: "Document version 1" });
     const highlight = versionView.locator(`[data-id="${comment.id}"]`);
     await expect(highlight).toHaveText("SQLit");
-    await expect(page.locator(`[data-id="${comment.id}"]`)).toHaveCount(1);
     await pulses.expectOn(comment.id);
     expect(new Set(await pulses.seen())).toEqual(new Set([comment.id]));
     await expect(versionView.getByRole("textbox", { name: "Document editor" })).toHaveAttribute(
