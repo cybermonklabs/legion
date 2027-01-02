@@ -48,11 +48,16 @@ export function hiddenChanges(root) {
   return hidden;
 }
 
-// The alignment before sync. A row whose path is in D, or hidden from D (hiddenChanges), gets modified_at 0, so stock
-// sync must hash its file: the base's size and mtime may equal the checkout's for a changed file. Every other row gets
-// the checkout file's current size and mtime, from a stat and no hash, so stock sync skips it. This trusts Git (a path
-// outside D and not hidden from it has the base commit's content) and the digest checks (the database is the one the
-// builder published for that commit).
+// The statement that makes stock sync hash a row's file. Stock sync skips a file when its size and floor(mtime) both
+// equal the row's (extraction/index.js:2365), so modified_at 0 alone does not do it for a same-size file whose mtime is
+// the epoch. No file has size -1, so the row's size never matches.
+const INVALIDATE = "UPDATE files SET modified_at = 0, size = -1 WHERE path = ?";
+
+// The alignment before sync. A row whose path is in D, or hidden from D (hiddenChanges), is invalidated (INVALIDATE),
+// so stock sync must hash its file: the base's size and mtime may equal the checkout's for a changed file. Every other
+// row gets the checkout file's current size and mtime, from a stat and no hash, so stock sync skips it. This trusts Git
+// (a path outside D and not hidden from it has the base commit's content) and the digest checks (the database is the
+// one the builder published for that commit).
 export function alignStats({ db, root, differences: d, hidden = hiddenChanges(root) }) {
   const handle = new DatabaseSync(db);
   try {
@@ -61,7 +66,7 @@ export function alignStats({ db, root, differences: d, hidden = hiddenChanges(ro
       .all()
       .map((r) => r.path);
     const update = handle.prepare("UPDATE files SET modified_at = ?, size = ? WHERE path = ?");
-    const invalidate = handle.prepare("UPDATE files SET modified_at = 0 WHERE path = ?");
+    const invalidate = handle.prepare(INVALIDATE);
     let aligned = 0;
     let absent = 0;
     let invalidated = 0;
@@ -176,16 +181,17 @@ export function contentCheck({ db, root, engine }) {
   return contentFindings({ db, root, engine }).result;
 }
 
-// The check the acceptance runs: the content check; when it fails, the rows of the files it names get modified_at 0
-// and stock sync runs in the index directory (CodeGraph's launcher, CODEGRAPH_DIR set to the directory's name), so sync
-// hashes each of those files and parses it again when it differs; then the content check runs again. The result is the
-// second check's counts with reindexed (the number of files named), syncExit and first (the first check's counts).
+// The check the acceptance runs: the content check; when it fails, the rows of the files it names are invalidated
+// (INVALIDATE) and stock sync runs in the index directory (CodeGraph's launcher, CODEGRAPH_DIR set to the directory's
+// name), so sync hashes each of those files and parses it again when it differs; then the content check runs again. The
+// result is the second check's counts with reindexed (the number of files named), syncExit and first (the first check's
+// counts).
 export function checkIndex({ db, root, engine, env = process.env }) {
   const first = contentFindings({ db, root, engine });
   if (first.result.ok) return { ...first.result, reindexed: 0 };
   const handle = new DatabaseSync(db);
   try {
-    const invalidate = handle.prepare("UPDATE files SET modified_at = 0 WHERE path = ?");
+    const invalidate = handle.prepare(INVALIDATE);
     handle.exec("BEGIN");
     for (const file of first.named) invalidate.run(file);
     handle.exec("COMMIT");
