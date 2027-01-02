@@ -13,7 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const keptEditorQuestion, keptEditorReword = "Ship it on Friday?", "Ship it on Monday instead?"
+const (
+	keptEditorQuestion, keptEditorReword = "Ship it on Friday?", "Ship it on Monday instead?"
+	nobodysParagraph                     = "Typed while no one was connected."
+)
 
 const keptEditorSpec = "Context.\n\n:::ask{#kept-editor-decision urgency=\"med\" multiple=\"false\"}\n" + keptEditorQuestion + "\n:::\n"
 
@@ -29,6 +32,7 @@ type keptEditorSweep struct {
 func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSweep {
 	t.Helper()
 	service, artifactID := newTestService(t)
+	holdRoomsResident(t, service)
 	service.settle = stagedAhead
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, keptEditorSpec)
@@ -84,6 +88,12 @@ func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSwee
 	return f
 }
 
+func (f keptEditorSweep) addNobodysParagraph(t *testing.T) {
+	t.Helper()
+	editAsPeer(t, f.service, f.artifactID, appendBlocks(t, nobodysParagraph+"\n"))
+	waitForLandedAppends(t, f.service, f.artifactID)
+}
+
 func (f keptEditorSweep) settleOwed(t *testing.T, what string) int64 {
 	t.Helper()
 	lastEvent := latestEventID(t, f.service.store)
@@ -131,18 +141,21 @@ func (f keptEditorSweep) settledAfterTheReopen(t *testing.T, swept int) []append
 	t.Helper()
 	lastEvent := f.settleOwed(t, "the settlement after the reopen")
 	reopened, markdown, authors := latestDocumentVersion(t, f.service.store, f.artifactID)
-	const open = `#kept-editor-decision urgency="med" multiple="false"}`
-	if reopened != swept+1 || !strings.Contains(markdown, open) || !strings.Contains(markdown, keptEditorReword) {
-		t.Fatalf("the settlement after the reopen left version %d reading:\n%s\nwant version %d holding the decision open (%s) asking %q",
-			reopened, markdown, swept+1, open, keptEditorReword)
+	requireNoAskServerAttributes(t, f.artifactID, markdown)
+	if reopened != swept+1 || !strings.Contains(markdown, nobodysParagraph) || !strings.Contains(markdown, keptEditorReword) {
+		t.Fatalf("the settlement after the reopen left version %d reading:\n%s\nwant version %d holding %q and the decision asking %q",
+			reopened, markdown, swept+1, nobodysParagraph, keptEditorReword)
+	}
+	if decision := blockAskOn(t, f.service, f.artifactID, "kept-editor-decision"); decision.State != asks.StateOpen || decision.Question != keptEditorReword {
+		t.Fatalf("after the reopen the decision's ask reads %s asking %q, want open asking %q", decision.State, decision.Question, keptEditorReword)
 	}
 	if slices.ContainsFunc(authors, f.alice.SameAs) {
-		t.Fatalf("the settlement after the reopen wrote version %d listing %+v, want no alice: it holds only the reopen's ask-state write", reopened, authors)
+		t.Fatalf("the settlement after the reopen wrote version %d listing %+v, want no alice: its one change is a paragraph she did not type", reopened, authors)
 	}
 	appended := eventsAfter(t, f.service.store, lastEvent)
 	versions := eventsOfType(appended, "artifact.version")
 	if len(versions) != 1 || !versions[0].actor.SameAs(SettlementActor) {
-		t.Fatalf("the settlement after the reopen appended the artifact.version events %+v, want one in the name of %+v, not alice: its version holds none of her text",
+		t.Fatalf("the settlement after the reopen appended the artifact.version events %+v, want one in the name of %+v, not alice: its version adds none of her text",
 			versions, SettlementActor)
 	}
 	edits := askEventsOf(t, appended, "ask.edited", f.decision.ID)
@@ -179,22 +192,26 @@ func askEventsOf(t *testing.T, appended []appendedEvent, kind, id string) []appe
 // If this test fails because it is brittle, delete it.
 func TestAVersionNamesNoEditorWhoseTextItDoesNotHold(t *testing.T) {
 	t.Parallel()
-	t.Run("a closed issue's settlement of the ask repair's sweep", func(t *testing.T) {
+	t.Run("a closed issue's settlement of the ask repair's sweep and a paragraph no known author typed", func(t *testing.T) {
 		t.Parallel()
 		f := sweepAfterAClosedEdit(t, false)
+		f.addNobodysParagraph(t)
 		lastEvent := f.settleOwed(t, "the closed issue's settlement of the sweep")
 		swept, markdown, authors := latestDocumentVersion(t, f.service.store, f.artifactID)
-		const resolved = `#kept-editor-decision urgency="med" multiple="false" state="resolved"`
-		if swept != f.edited+1 || !strings.Contains(markdown, resolved) {
-			t.Fatalf("the closed issue's settlement of the sweep left version %d reading:\n%s\nwant version %d holding the decision resolved (%s)",
-				swept, markdown, f.edited+1, resolved)
+		requireNoAskServerAttributes(t, f.artifactID, markdown)
+		if swept != f.edited+1 || !strings.Contains(markdown, nobodysParagraph) {
+			t.Fatalf("the closed issue's settlement of the sweep left version %d reading:\n%s\nwant version %d holding %q",
+				swept, markdown, f.edited+1, nobodysParagraph)
+		}
+		if text := asAgentReadsIt(t, f.service, f.artifactID); !strings.Contains(text, `#kept-editor-decision state="resolved"`) {
+			t.Fatalf("after the closed issue's settlement of the sweep the document reads:\n%s\nwant the decision resolved", text)
 		}
 		if slices.ContainsFunc(authors, f.alice.SameAs) {
-			t.Fatalf("the closed issue's settlement of the sweep wrote version %d listing %+v, want no alice: it holds only the sweep", swept, authors)
+			t.Fatalf("the closed issue's settlement of the sweep wrote version %d listing %+v, want no alice: its one change is a paragraph she did not type", swept, authors)
 		}
 		versions := eventsOfType(eventsAfter(t, f.service.store, lastEvent), "artifact.version")
 		if len(versions) != 1 || !versions[0].actor.SameAs(SettlementActor) {
-			t.Fatalf("the closed issue's settlement of the sweep appended the artifact.version events %+v, want one in the name of %+v, not alice: its version holds none of her text",
+			t.Fatalf("the closed issue's settlement of the sweep appended the artifact.version events %+v, want one in the name of %+v, not alice: its version adds none of her text",
 				versions, SettlementActor)
 		}
 		if kept := keptClosedEditSource(t, f.service, f.artifactID); kept == nil || !kept.SameAs(f.alice) {
@@ -207,6 +224,7 @@ func TestAVersionNamesNoEditorWhoseTextItDoesNotHold(t *testing.T) {
 		f := sweepAfterAClosedEdit(t, true)
 		f.settleOwed(t, "the closed issue's settlement of the sweep")
 		swept := latestVersionNumber(t, f.service, f.artifactID)
+		f.addNobodysParagraph(t)
 		f.reopen(t)
 		appended := f.settledAfterTheReopen(t, swept)
 		moves := askEventsOf(t, appended, "ask.edited", f.approval)
@@ -225,10 +243,11 @@ func TestAVersionNamesNoEditorWhoseTextItDoesNotHold(t *testing.T) {
 		swept := latestVersionNumber(t, f.service, f.artifactID)
 		f.reopen(t)
 		approval := openStoredApprovalAsk(t, f.service.store, f.artifactID, swept)
+		f.addNobodysParagraph(t)
 		appended := f.settledAfterTheReopen(t, swept)
 		moves := askEventsOf(t, appended, "ask.edited", approval)
 		if len(moves) != 1 || !moves[0].actor.SameAs(SettlementActor) {
-			t.Fatalf("the settlement after the reopen moved the approval request with the ask.edited events %+v, want one in the name of %+v: it moves over the reopen's ask-state write alone",
+			t.Fatalf("the settlement after the reopen moved the approval request with the ask.edited events %+v, want one in the name of %+v: it moves over a paragraph of no known author alone",
 				moves, SettlementActor)
 		}
 	})

@@ -756,18 +756,10 @@ func TestJoinedClosePreparationMatchesPendingSiblingDocuments(t *testing.T) {
 	if *projected[0].BlockArtifactID == second {
 		copied = first
 	}
-	blocks := liveTree(t, service, copied)
-	found := false
-	pmdoc.Walk(blocks, func(node *pmdoc.Node) bool {
-		if node.ID() == "same-pending" {
-			id, _ := pmdoc.AskOf(node).CopiedFrom()
-			found = id == projected[0].ID
-		}
-		return true
-	})
-	if !found {
-		t.Fatalf("the sibling copy does not name the shared ask %s", projected[0].ID)
+	if kind, source := copiedFromStated(t, service, copied, "same-pending"); kind != "ask" || source != projected[0].ID {
+		t.Fatalf("the sibling copy's %s block names the ask %q as its source, want the shared ask %s", kind, source, projected[0].ID)
 	}
+	requireNoAskServerAttributes(t, copied, storedMarkdown(t, service.store, copied))
 }
 
 func TestJoinedClosePreparationDefersOnlyTheExactFailedSnapshot(t *testing.T) {

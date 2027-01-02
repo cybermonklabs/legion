@@ -125,10 +125,14 @@ func TestACloseSettlesWhatItLeavesOwingWhicheverComesFirst(t *testing.T) {
 					hearIssueWake(service)
 				}
 				awaitSettled(t, service, "each document that the close left to settle", documents...)
-				for _, document := range append([]string{source}, copied...) {
-					if markdown := storedMarkdown(t, service.store, document); !strings.Contains(markdown, `#region urgency="med" multiple="false" state="resolved"`) {
-						t.Errorf("document %s reads %q after its settlement, want the question resolved", document, markdown)
+				for _, document := range documents {
+					requireNoAskServerAttributes(t, document, storedMarkdown(t, service.store, document))
+					if text := asAgentReadsIt(t, service, document); !strings.Contains(text, `#region state="resolved"`) {
+						t.Errorf("document %s reads %q after its settlement, want the question resolved", document, text)
 					}
+				}
+				if saved := latestVersionMarkdown(t, service, edited); !strings.Contains(saved, "Typed just before the close.") {
+					t.Errorf("the latest version of the edited document reads %q, want the edit that its settlement saves", saved)
 				}
 			})
 		}
@@ -141,8 +145,10 @@ func TestADocumentThatFailsToSettleHoldsUpNoneBehindIt(t *testing.T) {
 	service.settle = time.Hour
 	plain := createIssueDocuments(t, service, 2)
 	seedSettled(t, service, "Context.", plain...)
-	service.settle = lineSettle
 	recovers, stuck, broken, rest := plain[0], plain[1], copied[0], copied[1:]
+	editAsBrowserPeer(t, service, broken, 1, model.Actor{Kind: "user", ID: "typing-author"}, appendUnidentifiedBlocks(t, "Typed just before the close.\n"))
+	waitForLandedAppends(t, service, broken)
+	service.settle = lineSettle
 	var recovering, never, breaking atomic.Int32
 	service.afterSettleVersionWrite = func(settled string) error {
 		if settled == recovers && recovering.Add(1) <= 2 || settled == stuck && never.Add(1) > 0 || settled == broken && breaking.Add(1) == 1 {

@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -666,10 +667,14 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 		t.Fatalf("load the room: %v", err)
 	}
 	editAsConnectedPeer(t, service, artifactID, 1, alice,
-		appendBlocks(t, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n"))
+		appendBlocks(t, ":::ask{#ask-block urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n"))
 	waitForLandedAppends(t, service, artifactID)
 	settleCurrentGeneration(t, service, artifactID)
 	answerBlockAsk(t, service, artifactID)
+	editAsConnectedPeer(t, service, artifactID, 1, alice, func(tree *pmdoc.Node) *pmdoc.Node {
+		return replaceRun("First.", "First, edited.")(replaceRun("Ship it?", "Ship it now?")(tree))
+	})
+	waitForLandedAppends(t, service, artifactID)
 	if roomBehind(t, service, artifactID) {
 		t.Fatal("the room stands behind the head before its settlement, so nothing here is tested")
 	}
@@ -718,6 +723,10 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 	}
 	if latest := latestVersionNumber(t, service, artifactID); latest != before+1 {
 		t.Fatalf("latest version = %d, want %d, the repair's", latest, before+1)
+	}
+	const repaired = "First, edited.\n\n:::ask{#ask-block urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n"
+	if saved := latestVersionMarkdown(t, service, artifactID); saved != repaired {
+		t.Fatalf("the repair's version reads\n%s\nwant alice's edit and the answered question in its decided words\n%s", saved, repaired)
 	}
 	requireRoomStillWrites(t, service, artifactID, 2)
 }

@@ -179,12 +179,13 @@ func TestTheStoredQuestionDecidesWhetherAnOptionMovesOutOfIt(t *testing.T) {
 				answerBlockAs(t, service, artifactID, "region", "alice", []string{"East"})
 				settleCurrentGeneration(t, service, artifactID)
 			}
-			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-				ask := firstAsk(tree)
-				withoutStoredAskAttributes(ask)
-				maps.Copy(ask.Attrs.Block, test.state)
-				return tree
-			})
+			requireText(t, service, artifactID, askStateSpec)
+			if test.state != nil {
+				editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+					maps.Copy(firstAsk(tree).Attrs.Block, test.state)
+					return tree
+				})
+			}
 			ctx := context.Background()
 			tree := liveTree(t, service, artifactID)
 			moves := []model.EditOp{{Op: "move", Block: blockIDOfText(t, tree, "West: The busy one."), Before: "Context."}}

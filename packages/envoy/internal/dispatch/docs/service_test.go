@@ -610,7 +610,7 @@ func TestSettlementWritingNoVersionNamesTheOneItLeavesTheDocumentAt(t *testing.T
 	}
 }
 
-func TestASettlementThatWritesTheStateOfAnAskRepairsNoBlock(t *testing.T) {
+func TestASettlementThatTakesTheStateOffAnAskRepairsNoBlock(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -632,8 +632,12 @@ func TestASettlementThatWritesTheStateOfAnAskRepairsNoBlock(t *testing.T) {
 	`, askID, answerJSON); err != nil {
 		t.Fatalf("answer indexed ask: %v", err)
 	}
+	writeEarlierReleasesAskAttributes(t, service, artifactID)
+	if live := residentRoomMarkdown(t, service, artifactID); !strings.Contains(live, ` state="answered" answered_by="alice"`) {
+		t.Fatalf("the room reads\n%s\nwant the state that an earlier release wrote", live)
+	}
 	settleCurrentGeneration(t, service, artifactID)
-	waitForDocumentText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\""+answer.At.Format(time.RFC3339Nano)+"\"}\nShip it?\n:::\n")
+	waitForDocumentText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n")
 	settleCurrentGeneration(t, service, artifactID)
 	var repaired int
 	if err := service.store.Pool.QueryRow(context.Background(), `
@@ -642,7 +646,7 @@ func TestASettlementThatWritesTheStateOfAnAskRepairsNoBlock(t *testing.T) {
 		t.Fatalf("count repairs: %v", err)
 	}
 	if repaired != 0 {
-		t.Fatalf("repair events = %d, want none: the state is a copy of the ask's own", repaired)
+		t.Fatalf("repair events = %d, want none: no person wrote the state that the settlement takes off", repaired)
 	}
 }
 
@@ -3513,8 +3517,13 @@ func TestSettlementMarksADecidedAskWithASecondBulletListInvalid(t *testing.T) {
 	if block.question != "Should we ship?" || !slices.Equal(block.options, want) {
 		t.Fatalf("repaired decided ask = question=%q options=%#v, want the decided wording", block.question, block.options)
 	}
-	if attrs := ask.Attrs.Block; attrs["state"] != "answered" || attrs["answered_by"] != "alice" || attrs["answered_at"] == nil || attrs["selected"] != nil || attrs["answer"] != nil {
-		t.Fatalf("repaired decided ask holds %v in the document, want the state, the answerer and the time a version keeps, and no answer's words", ask.Attrs)
+	for _, name := range pmdoc.ServerAttributesInMarkdown(ask.Type) {
+		if value, held := ask.Attrs.Block[name]; held {
+			t.Errorf("repaired decided ask holds %s=%v in the document, want no state of the question there", name, value)
+		}
+	}
+	if text := asAgentReadsIt(t, service, artifactID); !strings.Contains(text, `#ask-lists state="answered" answered_by="alice" `) {
+		t.Fatalf("the document reads\n%s\nwant the repaired ask answered by alice", text)
 	}
 }
 

@@ -591,21 +591,11 @@ func TestEditNoticeAnAnswerAloneSendsNone(t *testing.T) {
 	t.Parallel()
 	service, artifactID, askID, settle, _ := blockAskHarness(t)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	before := latestVersionNumber(t, service, artifactID)
 	answerDecision(t, service, artifactID, askID, alice)
 	settle()
-	if _, open := readEditNotice(t, service, artifactID); !open {
-		t.Fatal("the answer's version opened no window; this test needs one to show the sweep drops it")
-	}
-	makeEditNoticeDue(t, service.store, artifactID)
-	if sent, err := service.sendDueEditNotices(context.Background()); err != nil || sent != 0 {
-		t.Fatalf("sweep after an answer alone = %d sent, %v; want none sent", sent, err)
-	}
-	if edits := humanEdits(t, service.store, artifactID); len(edits) != 0 {
-		t.Fatalf("an answer alone sent %d edit notices, want none: %+v", len(edits), edits)
-	}
-	if _, open := readEditNotice(t, service, artifactID); open {
-		t.Fatal("the answer's notice row is still there, want it dropped")
-	}
+	requireTheEndOfAQuestionSendsNoEditNotice(t, service, artifactID, before, alice,
+		`state="answered" answered_by="alice@example.com" answered_at="2026-11-02T05:00:00Z"`)
 }
 
 func TestEditNoticeAResolveAloneSendsNone(t *testing.T) {
@@ -614,17 +604,35 @@ func TestEditNoticeAResolveAloneSendsNone(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 	change := asks.Resolved(model.AskResolution{Kind: "resolved", Reason: "Waived.", Actor: alice, At: time.Now().UTC()})
 	change.Who, change.At = alice, time.Now().UTC()
+	before := latestVersionNumber(t, service, artifactID)
 	settleAskAs(t, service, artifactID, "decision", askID, alice, change)
 	settle()
-	if _, open := readEditNotice(t, service, artifactID); !open {
-		t.Fatal("the resolve's version opened no window; this test needs one to show the sweep drops it")
+	requireTheEndOfAQuestionSendsNoEditNotice(t, service, artifactID, before, alice, `state="resolved"`)
+}
+
+func requireTheEndOfAQuestionSendsNoEditNotice(t *testing.T, service *Service, artifactID string, before int, person model.Actor, earlierReleasesState string) {
+	t.Helper()
+	if latest := latestVersionNumber(t, service, artifactID); latest != before {
+		t.Fatalf("the end of the question alone left version %d, want version %d and no other", latest, before)
 	}
-	makeEditNoticeDue(t, service.store, artifactID)
+	if notice, open := readEditNotice(t, service, artifactID); open {
+		t.Fatalf("the end of the question alone opened the edit notice %+v, want none", notice)
+	}
+
+	saved := latestVersionMarkdown(t, service, artifactID)
+	stated := strings.Replace(saved, `multiple="false"}`, `multiple="false" `+earlierReleasesState+`}`, 1)
+	if stated == saved {
+		t.Fatalf("version %d reads\n%s\nwant an ask block to put an earlier release's state on", before, saved)
+	}
+	addPersonsVersion(t, service.store, artifactID, before+1, stated, person)
 	if sent, err := service.sendDueEditNotices(context.Background()); err != nil || sent != 0 {
-		t.Fatalf("sweep after a resolve alone = %d sent, %v; want none sent", sent, err)
+		t.Fatalf("sweep over the version an earlier release saved for the state = %d sent, %v; want none sent", sent, err)
 	}
 	if edits := humanEdits(t, service.store, artifactID); len(edits) != 0 {
-		t.Fatalf("a resolve alone sent %d edit notices, want none", len(edits))
+		t.Fatalf("the state alone sent %d edit notices, want none: %+v", len(edits), edits)
+	}
+	if _, open := readEditNotice(t, service, artifactID); open {
+		t.Fatal("the notice over the state alone is still there, want it dropped")
 	}
 }
 

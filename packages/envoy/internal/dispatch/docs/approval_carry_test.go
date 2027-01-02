@@ -853,7 +853,6 @@ func TestACarryOverReadingsThatStandUnchangedNamesTheAttributeRemovalAlone(t *te
 		!strings.HasSuffix(answered, ` selected="[&#x22;Yes&#x22;]"}`) {
 		t.Fatalf("the version an earlier release wrote = %q, want the decision's reading and the ask's block holding its answer whole", markdown)
 	}
-	kept := strings.TrimSuffix(answered, ` selected="[&#x22;Yes&#x22;]"}`) + "}"
 	approveStoredVersion(t, service.store, artifactID, approved, "alice")
 
 	if err := joinedWrite(service, func(ctx context.Context) error {
@@ -867,8 +866,8 @@ func TestACarryOverReadingsThatStandUnchangedNamesTheAttributeRemovalAlone(t *te
 		t.Fatalf("the latest version is %d after the named version, want %d", named, approved+1)
 	}
 	if markdown := latestVersionMarkdown(t, service, artifactID); !strings.Contains(markdown, reading) ||
-		askOpeningLine(markdown, "ask-1") != kept {
-		t.Fatalf("the named version = %q, want the decision's reading as it was and the ask's block holding the attributes a version keeps, %q", markdown, kept)
+		askOpeningLine(markdown, "ask-1") != `:::ask{#ask-1 urgency="med" multiple="false"}` {
+		t.Fatalf("the named version = %q, want the decision's reading as it was and the ask's block with no state", markdown)
 	}
 	if reviews, approvals := carriedReviews(t, service.store, artifactID); reviews != 2 || approvals != 1 {
 		t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried to the named version", reviews, approvals)

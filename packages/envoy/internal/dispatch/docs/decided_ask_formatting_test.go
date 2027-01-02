@@ -1050,12 +1050,10 @@ func TestAnAskAnsweredOverUnsettledTypingGetsItsDecidedWordsBackWithTheirMarks(t
 	decideParcels(t, service, document, true)
 	settleCurrentGeneration(t, service, document)
 	settled := storedAsk(t, service, document)
-	_, openedBody, _ := strings.Cut(opened.markdown, "\n")
-	opener, settledBody, _ := strings.Cut(settled.markdown, "\n")
-	if !strings.Contains(opener, `state="answered"`) {
-		t.Fatalf("the settled ask opens %q, want it answered", opener)
+	if ask := blockAskOn(t, service, document, "parcels"); ask.State != asks.StateAnswered {
+		t.Fatalf("the settled ask is %s, want it answered", ask.State)
 	}
-	requireAskContent(t, "the answered ask", askContent{markdown: settledBody, ids: settled.ids}, askContent{markdown: openedBody, ids: opened.ids})
+	requireAskContent(t, "the answered ask", settled, opened)
 }
 
 func TestAnAnsweredAskWhoseDecidedWordsNoVersionHoldsGetsThemPlain(t *testing.T) {

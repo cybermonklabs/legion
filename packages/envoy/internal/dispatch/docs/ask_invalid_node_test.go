@@ -135,16 +135,19 @@ func TestABlockThatFailsTheStrictReadKeepsOnlyWhatItsAsksNodeHolds(t *testing.T)
 	if got := block.Attrs.Block["invalid"]; got != `ask block "ship" has an empty question` {
 		t.Fatalf("the emptied block's invalid = %#v, want its reason", got)
 	}
-	want := pmdoc.BlockValues{"state": "answered", "answered_by": "alice", "answered_at": "2026-11-20T09:00:00Z"}
-	for _, name := range pmdoc.ServerAttributesInMarkdown(block.Type) {
-		if got, held := block.Attrs.Block[name]; got != want[name] || held != (want[name] != nil) {
-			t.Errorf("the emptied answered block holds %s=%#v (held %v), want %#v from its ask's node", name, got, held, want[name])
+	for _, flagged := range []*pmdoc.Node{block, blockByID(live, "rowless")} {
+		for _, name := range pmdoc.ServerAttributesInMarkdown(flagged.Type) {
+			if value, held := flagged.Attrs.Block[name]; held {
+				t.Errorf("block %s keeps %s=%v in the document, want none of the seven", flagged.ID(), name, value)
+			}
 		}
 	}
-	rowless := blockByID(live, "rowless")
-	for _, name := range pmdoc.ServerAttributesInMarkdown(rowless.Type) {
-		if value, held := rowless.Attrs.Block[name]; held {
-			t.Errorf("the block no ask row backs keeps %s=%v, want none of the seven", name, value)
-		}
+	text, err := service.TextWithAsks(context.Background(), artifactID, false)
+	if err != nil {
+		t.Fatalf("read the document as an agent reads it: %v", err)
+	}
+	const want = `#ship state="answered" answered_by="alice" answered_at="2026-11-20T09:00:00Z" selected=["Ship"]` + "\n#rowless\n"
+	if got := askLines(text.Asks); got != want {
+		t.Errorf("the document shows an agent the asks\n%s\nwant the emptied block as its ask's node holds it, and no state on the block no ask row backs\n%s", got, want)
 	}
 }

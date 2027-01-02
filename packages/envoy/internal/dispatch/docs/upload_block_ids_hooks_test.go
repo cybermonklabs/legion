@@ -23,6 +23,7 @@ func TestAnUploadOverAnAnsweredAskKeepsTheCommentOnItsOption(t *testing.T) {
 		At: time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC),
 	})
 	settleCurrentGeneration(t, service, artifactID)
+	writeEarlierReleasesAskAttributes(t, service, artifactID)
 	markdown := roomMarkdown(t, service, artifactID)
 	if !strings.Contains(markdown, `state="answered"`) {
 		t.Fatalf("the document's text holds no answered ask, so the row proves nothing:\n%s", markdown)

@@ -435,7 +435,7 @@
 ["TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway"]	300
 ["TestASettlementThatAbandonsAfterWritingItsVersionReleasesWhatItRemembered"]	300
 ["TestASettlementThatOpensAnAskAndWritesAVersionStatesItsShapedTie"]	300
-["TestASettlementThatWritesTheStateOfAnAskRepairsNoBlock"]	300
+["TestASettlementThatTakesTheStateOffAnAskRepairsNoBlock"]	300
 ["TestASettlementWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom"]	300
 ["TestASettlementWhoseRoomACloseRetiredBeforeItsReadIsArmedAgain"]	300
 ["TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain"]	300

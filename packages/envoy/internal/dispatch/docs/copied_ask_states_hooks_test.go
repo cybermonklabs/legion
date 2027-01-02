@@ -3,7 +3,6 @@
 package docs
 
 import (
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -31,8 +30,6 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 			requireCopiedStates(t, service, copied, `state="open" `+copiedFrom(t, service, source.ID, original))
 			answeredCopy := `state="answered" answered_by="alice" answered_at="2026-10-09T09:00:00Z" selected=[] answer="eu-west-1" ` +
 				copiedFrom(t, service, source.ID, original)
-			keptCopy := ":::ask{#shared urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-10-09T09:00:00Z\" " +
-				copiedFrom(t, service, source.ID, original) + "}\nWhich region?\n:::\n"
 			editLiveTree(t, service, copied, replaceRun("Kept", "Kept again"))
 			generation := roomGeneration(t, service, copied)
 
@@ -93,8 +90,8 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 			`, copied).Scan(&markdown); err != nil {
 				t.Fatalf("read the copy's latest version: %v", err)
 			}
-			if !strings.Contains(markdown, "\n"+keptCopy) {
-				t.Fatalf("the copy's latest version reads:\n%s\nwant its block whole, holding its source's kept state from the source's node and none of the answer's words:\n%s", markdown, keptCopy)
+			if want := "Kept again\n\n" + shared; markdown != want {
+				t.Fatalf("the copy's latest version reads:\n%s\nwant its edit and its block whole, with no state of its source:\n%s", markdown, want)
 			}
 			requireCopiedStates(t, service, copied, answeredCopy)
 			if count, owed := asksOn(t, service, copied), copyOwed(t, service, copied); count != 0 || owed != 0 {
