@@ -249,13 +249,24 @@ func (w *sightWalk) asAgent(writer sightCaller) {
 		first := v == "/api/v1"
 		on := v + "/issues/" + visible
 		self := map[string]any{"kind": "session", "id": own}
-		if direct := w.alice("a direct message for the caller's agent to accept", post, "/api/v1/agents/"+own+"/messages", map[string]any{"body": "Is it ready?" + cite, "delivery": "aside"}); direct != "" {
+		const aside = "a direct message for the caller's agent to accept"
+		if direct := w.alice(aside, post, "/api/v1/agents/"+own+"/messages", map[string]any{"body": "Is it ready?" + cite, "delivery": "aside"}); direct != "" {
 			testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 			if first {
 				ask("the delivery of a message accepted", post, v+"/messages/{id}/deliveries/{attempt}/accept", v+"/messages/"+direct+"/deliveries/1/accept", map[string]any{"actor": self})
 			} else {
 				ask("the delivery of a message accepted", put, v+"/messages/{id}/deliveries/{attempt}/state", v+"/messages/"+direct+"/deliveries/1/state", map[string]any{"state": "accepted", "actor": self})
 			}
+		}
+		if !first {
+			if direct := w.alice(aside, post, "/api/v1/agents/"+own+"/messages", map[string]any{"body": "Is it ready now?" + cite, "delivery": "aside"}); direct != "" {
+				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
+				ask("the delivery of a direct post accepted", put, v+"/comments/{id}/deliveries/{attempt}/state", v+"/comments/"+direct+"/deliveries/1/state", map[string]any{"state": "accepted", "actor": self})
+			}
+		}
+		if direct := w.alice("a direct post for the caller's agent to answer", post, "/api/v1/agents/"+own+"/messages", map[string]any{"body": "Is it done?" + cite, "delivery": "btw"}); direct != "" {
+			testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
+			ask("an agent's answer to a direct post", post, v+"/comments/{id}/direct-replies", v+"/comments/"+direct+"/direct-replies", map[string]any{"actor": self, "attempt": 1, "body": "It is." + cite})
 		}
 		if to := w.alice("a message for the caller's agent to answer", post, on1+"/messages", map[string]any{"body": "What of it?" + cite, "target": "session:" + own, "delivery": "btw"}); to != "" {
 			testserver.AwaitBackgroundWrites(w.t, w.tour.Served)

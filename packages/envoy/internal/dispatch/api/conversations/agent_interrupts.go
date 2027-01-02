@@ -463,13 +463,15 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, pressedAt time.Time, replayed bool) ([]string, int, error) {
 	withdrawn := make([]string, 0, len(ids))
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		ownerRows, err := tx.Query(ctx, `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`, ids)
+		ownerRows, err := tx.Query(ctx, `
+			select distinct issue_key, artifact_id::text from comments
+			where id = any($1::uuid[]) and (issue_key is not null or artifact_id is not null)`, ids)
 		if err != nil {
 			return fmt.Errorf("read withdrawal owners: %w", err)
 		}
 		owners, err := pgx.CollectRows(ownerRows, func(row pgx.CollectableRow) (model.Event, error) {
 			var event model.Event
-			err := row.Scan(&event.IssueKey)
+			err := row.Scan(&event.IssueKey, &event.ArtifactID)
 			return event, err
 		})
 		if err != nil {
@@ -484,18 +486,18 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 		return nil, 0, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockWithdrawnMessages(ctx, tx, ids); err != nil {
-		return nil, 0, fmt.Errorf("lock withdrawn messages: %w", err)
+	if err := lockWithdrawnPosts(ctx, tx, ids); err != nil {
+		return nil, 0, fmt.Errorf("lock withdrawn posts: %w", err)
 	}
 	rows, err := tx.Query(ctx, `
-		select m.id::text, m.issue_key, coalesce(m.target, ''), d.attempt, d.withdrawn_at is not null
+		select c.id::text, c.issue_key, c.artifact_id::text, c.direct_session_id, d.target, d.attempt, d.withdrawn_at is not null
 		from unnest($1::uuid[]) with ordinality as wanted(id, position)
-		join messages m on m.id = wanted.id
+		join comments c on c.id = wanted.id
 		cross join lateral (
-			select attempt, withdrawn_at from message_deliveries
-			where message_id = m.id and session_id = $2
+			select target, attempt, withdrawn_at from comment_deliveries
+			where comment_id = c.id and session_id = $2
 				and created_at <= $3
-			order by ($4::boolean and coalesce(withdrawn_at >= $3, false)) desc, attempt desc limit 1
+			order by ($4::boolean and coalesce(withdrawn_at >= $3, false)) desc, created_at desc, attempt desc limit 1
 		) d
 		order by wanted.position
 	`, ids, sessionID, pressedAt, replayed)
@@ -503,24 +505,24 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 		return nil, 0, fmt.Errorf("read attempts to stop session: %w", err)
 	}
 	var changes []model.Event
-	var changeIDs []string
+	var changeIDs, targets []string
 	var attempts []int32
 	for rows.Next() {
-		var message model.Message
+		var comment model.Comment
 		var target string
 		var attempt int32
 		var alreadyWithdrawn bool
-		if err := rows.Scan(&message.ID, &message.IssueKey, &target, &attempt, &alreadyWithdrawn); err != nil {
+		if err := rows.Scan(&comment.ID, &comment.IssueKey, &comment.ArtifactID, &comment.DirectSessionID, &target, &attempt, &alreadyWithdrawn); err != nil {
 			rows.Close()
 			return nil, 0, fmt.Errorf("read attempt to stop session: %w", err)
 		}
-		withdrawn = append(withdrawn, message.ID)
+		withdrawn = append(withdrawn, comment.ID)
 		if !alreadyWithdrawn {
-			changes = append(changes, conversationkit.MessageEvent(message, model.MessageWithdrawn, actor, model.MessageWithdrawnEventPayload{
-				MessageID: message.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,
+			changes = append(changes, model.CommentWithdrawn.New(core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(actor), actor, model.CommentWithdrawnEventPayload{
+				CommentID: comment.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,
+				DirectSessionID: core.Deref(comment.DirectSessionID),
 			}))
-			changeIDs = append(changeIDs, message.ID)
-			attempts = append(attempts, attempt)
+			changeIDs, targets, attempts = append(changeIDs, comment.ID), append(targets, target), append(attempts, attempt)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -530,12 +532,12 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 		return withdrawn, 0, nil
 	}
 	updated, err := tx.Exec(ctx, `
-		update message_deliveries d set withdrawn_at = now()
-		from unnest($1::uuid[], $2::int[]) as wanted(id, attempt)
-		where d.message_id = wanted.id and d.attempt = wanted.attempt and d.withdrawn_at is null
-	`, changeIDs, attempts)
+		update comment_deliveries d set withdrawn_at = now()
+		from unnest($1::uuid[], $2::text[], $3::int[]) as wanted(id, target, attempt)
+		where d.comment_id = wanted.id and d.target = wanted.target and d.attempt = wanted.attempt and d.withdrawn_at is null
+	`, changeIDs, targets, attempts)
 	if err != nil {
-		return nil, 0, fmt.Errorf("record message withdrawals: %w", err)
+		return nil, 0, fmt.Errorf("record comment withdrawals: %w", err)
 	}
 	if updated.RowsAffected() != int64(len(changes)) {
 		return nil, 0, fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
@@ -548,11 +550,15 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 		}
 		return nil
 	}); err != nil {
-		return nil, 0, fmt.Errorf("append message withdrawals: %w", err)
+		return nil, 0, fmt.Errorf("append comment withdrawals: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, 0, fmt.Errorf("commit message withdrawals: %w", err)
+		return nil, 0, fmt.Errorf("commit comment withdrawals: %w", err)
 	}
 	s.Publish(ctx, changes...)
 	return withdrawn, len(changes), nil
+}
+
+func lockWithdrawnPosts(ctx context.Context, tx pgx.Tx, ids []string) error {
+	return store.ExecLockWait(ctx, tx, `select id from comments where id = any($1::uuid[]) order by id for no key update`, ids)
 }

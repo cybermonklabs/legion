@@ -55,7 +55,7 @@ func (p *completionWork) consumeReport(ctx context.Context, launch record.Report
 	case reportApplied:
 		return report.Applied, "", nil
 	case reportReturned:
-		return report.Returned, result.refusal.Message, nil
+		return report.Returned, claim.CommandWords(result.refusal.Message), nil
 	case reportObsolete:
 		return "", "", nil
 	default:

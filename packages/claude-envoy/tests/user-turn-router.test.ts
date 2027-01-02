@@ -222,6 +222,7 @@ async function harness(input: {
     ...(input.commandOutputMs === undefined ? {} : { commandOutputMs: input.commandOutputMs }),
   })
   const router = createUserTurnRouter({
+    tell: () => undefined,
     taken:
       input.taken ??
       (async (take) => {
