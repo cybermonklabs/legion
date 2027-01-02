@@ -183,7 +183,7 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 		var metadataBranch, windowBranch, base, readinessText, queueText string
 		var complete, queue, pull, readiness bool
 		err := database.Pool.QueryRow(ctx, `
-			select b.default_branch, w.default_branch, w.base_sha, w.complete_read_at is not null,
+			select b.default_branch, w.followed_branch, w.followed_commit, w.complete_read_at is not null,
 				coalesce(q.entries = jsonb_build_array(jsonb_build_object('number', 8,
 					'head', $4::text, 'group', $5::text, 'position', 1, 'state', 'AWAITING_CHECKS')), false)
 					and exists (select from merge_window_merge_groups g where g.repo = b.repo

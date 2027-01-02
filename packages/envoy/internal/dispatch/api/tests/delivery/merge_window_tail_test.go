@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -34,9 +35,9 @@ func TestMergeWindowTailAnswersTheOldRoutesBytes(t *testing.T) {
 		Clock: clocktest.New(time.Date(2026, time.December, 7, 10, 0, 0, 0, time.UTC)), DeliveryTestOptions: tailOptions(),
 	})
 	apitest.SeedPeople(t, db, "alice")
-	apitest.SeedExec(t, db, "the read of the repository", `insert into merge_window_repositories
-		(repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
-		values ($1, 'main', 'base', $2, '2026-12-07T09:58:00Z', '2026-12-07T09:58:00Z')`,
+	apitest.SeedExec(t, db, "the read of the repository", storetest.WindowSeed(`insert into merge_window_repositories
+		(repo, followed_branch, followed_commit, required_checks, read_at, github_readiness_complete_at)
+		values ($1, 'main', 'base', $2, '2026-12-07T09:58:00Z', '2026-12-07T09:58:00Z')`),
 		tailRepo, []string{checknames.MergeWindowCheck})
 	apitest.SeedExec(t, db, "the read of its queue", `insert into merge_window_queues (repo, read_at, entries) values ($1, '2026-12-07T09:59:00Z',
 		'[{"number": 7, "head": "head-7", "group": "group-7", "position": 1, "state": "AWAITING_CHECKS"},
@@ -92,8 +93,8 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeWindowsTail(t *testing.
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{DeliveryTestOptions: tailOptions()})
 	apitest.SeedPeople(t, rig.Database, "alice", "bob")
 	apitest.CreateTestProject(t, rig.Handler, "HUB", "VAULT")
-	apitest.SeedExec(t, rig.Database, "the repository the merge window serves", `insert into merge_window_repositories
-		(repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at) values ($1, 'main', 'base', '{}', now(), now())`, tailRepo)
+	apitest.SeedExec(t, rig.Database, "the repository the merge window serves", storetest.WindowSeed(`insert into merge_window_repositories
+		(repo, followed_branch, followed_commit, required_checks, read_at, github_readiness_complete_at) values ($1, 'main', 'base', '{}', now(), now())`), tailRepo)
 	for _, pull := range []struct {
 		number                int
 		project, issue, title string

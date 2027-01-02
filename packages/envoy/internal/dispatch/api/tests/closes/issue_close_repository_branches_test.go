@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
@@ -92,8 +93,8 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 			}
 			if tc.window {
 				apitest.SeedExec(t, database, "the merge window's existing default branch record",
-					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-					values ($1, 'main', 'base', '{}', now())`, tc.mergeRepo)
+					storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+					values ($1, 'main', 'base', '{}', now())`), tc.mergeRepo)
 			}
 			write := func() {
 				t.Helper()

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -168,8 +169,8 @@ func (p sightPlanter) plantWindow() {
 		p.f.PlantOf("repository", "planted59holder", "the head of the pull request that holds it", "merge_window_events")
 	}
 	p.call("GET /api/v2/merge-window/decisions", "/api/v2/merge-window/decisions", url.Values{"repo": {sightWindowRepo}, "day": {"2026-12-07"}})
-	p.exec("the main branch of HIDDEN's repository", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
-		values ($1, 'main', $2, $3, now() + interval '1 hour', now() + interval '1 hour')`, sightWindowRepo, apitest.HeadCommit, []string{checknames.MergeWindowCheck})
+	p.exec("the main branch of HIDDEN's repository", storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at, github_readiness_complete_at)
+		values ($1, 'main', $2, $3, now() + interval '1 hour', now() + interval '1 hour')`), sightWindowRepo, apitest.HeadCommit, []string{checknames.MergeWindowCheck})
 	if p.exec("the merge queue of HIDDEN's repository", `insert into merge_window_queues (repo, read_at, entries) values ($1, now() + interval '1 hour', $2::jsonb)`, sightWindowRepo,
 		`[{"number":17,"position":1,"head":"planted59queued","group":"planted59group","state":"AWAITING_CHECKS"}]`) {
 		p.f.PlantOf("repository", "planted59queued", "the head of a pull request in the merge queue of HIDDEN's repository", "merge_window_queues")

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type sentAs struct{}
@@ -484,8 +485,8 @@ func dependencyKinds() []dependencyKind {
 			name: "a verified close", exclusive: issue,
 			seed: waited.then(func(roles dependencyRoles) {
 				apitest.SeedExec(roles.t, roles.rig.Database, "the default branch of "+apitest.TourCloseRepo,
-					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-					values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, apitest.TourCloseRepo)
+					storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+					values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`), apitest.TourCloseRepo)
 				number := 1000 + int(roles.rig.Keys.Add(1))
 				apitest.WriteKnownMergeOnBase(roles.t, roles.rig.Database, apitest.TourCloseRepo, number,
 					apitest.HeadCommit, roles.key("issue"), "main", apitest.MergeCommit)

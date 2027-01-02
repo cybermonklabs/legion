@@ -49,8 +49,10 @@ const checkScopeWriter = `
 const hidePullRequests = `alter table pull_request_heads enable row level security;
 	create policy writer_sees_none on pull_request_heads as restrictive to dispatch_reader using (false)`
 
-const mergeWindowOfOne = `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-	values ('example/one', 'main', repeat('d', 40), '{}', now())`
+const mergeWindowOfOne = `insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+	values ('example/one', 'main', repeat('d', 40), '{}', now());
+	insert into repository_default_branches (repo, default_branch, read_at) values ('example/one', 'main', now());
+	insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ('example/one', 'main', repeat('d', 40), now())`
 
 func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 	t.Parallel()

@@ -75,9 +75,9 @@ func startWindowIntake(r *ciRig, window CIWindow) {
 
 func seedWindowLanePull(t *testing.T, ctx context.Context, pool *store.Pool, window []string, repo string, number int, head string, required ...string) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', $2, now())
-		on conflict (repo) do update set required_checks = excluded.required_checks`, repo, required); err != nil {
+	if _, err := pool.Exec(ctx, storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at) values ($1, 'main', 'base', $2, now())
+		on conflict (repo) do update set required_checks = excluded.required_checks`), repo, required); err != nil {
 		t.Fatal(err)
 	}
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: strings.ToLower(repo), Number: number, HeadSHA: head, HeadRef: fmt.Sprintf("feature-%d", number),

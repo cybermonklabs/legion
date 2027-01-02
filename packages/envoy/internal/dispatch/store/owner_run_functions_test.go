@@ -84,7 +84,6 @@ var ownerRunFunctions = []string{
 	"priority_members_recompute",
 	"refs_grammar_owe_ask_scope",
 	"repository_base_changed",
-	"repository_base_from_window",
 	"search_upkeep_artifact_versions_mark",
 	"search_upkeep_artifacts_mark",
 	"search_upkeep_count_rows",

@@ -54,8 +54,8 @@ Review the change.
 	branch := branchMatch[1]
 	head := r.repo.Commit(t, branch, map[string]string{"change.txt": "the change\n"}, "Implement the change")
 	_, pull := attestationPull(r, branch, head, base)
-	if _, err := provider.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, array['build'], now())`, liveRepo, base); err != nil {
+	if _, err := provider.Exec(t.Context(), windowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, array['build'], now())`), liveRepo, base); err != nil {
 		t.Fatalf("record main's required build: %v", err)
 	}
 	requireProjectFixes := func(want int) {

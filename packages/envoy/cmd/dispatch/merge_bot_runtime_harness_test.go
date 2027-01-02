@@ -396,9 +396,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		h.seedInactiveIntents()
 	}
 	if scenario.CompletedReadAgo > 0 {
-		if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_window_repositories
-			(repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
-			values ($1, 'main', $2, '{}', now() - $3::bigint * interval '1 microsecond', now() - $3::bigint * interval '1 microsecond')`,
+		if _, err := h.database.Pool.Exec(t.Context(), storetest.WindowSeed(`insert into merge_window_repositories
+			(repo, followed_branch, followed_commit, required_checks, read_at, github_readiness_complete_at)
+			values ($1, 'main', $2, '{}', now() - $3::bigint * interval '1 microsecond', now() - $3::bigint * interval '1 microsecond')`),
 			runtimeRepo, h.base, scenario.CompletedReadAgo.Microseconds()); err != nil {
 			t.Fatal(err)
 		}

@@ -212,7 +212,7 @@ func TestCIRequestWritesKeepHiddenCheckMaintenance(t *testing.T) {
 			database := openTestStore(t)
 			seedContentCheckMaintenance(t, database)
 			closeTheLaterTables(t, database, "check_states_owed")
-			contentExec(t, database, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+			contentExec(t, database, `insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
 				values ('example/one', 'main', repeat('a', 40), '{}', clock_timestamp())`)
 			contentExec(t, database, `insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id,
 				check_version, check_sha256, role, commit_sha, verdict, actor, ci_absent) values

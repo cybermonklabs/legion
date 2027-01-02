@@ -300,7 +300,7 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 		both.Go(func() {
 			push = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 				if _, err := tx.Exec(ctx, `update merge_window_repositories
-					set base_sha = 'new-tip', base_moved_at = clock_timestamp() where repo = $1`, repository); err != nil {
+					set followed_commit = 'new-tip', base_moved_at = clock_timestamp() where repo = $1`, repository); err != nil {
 					return err
 				}
 				return advanceWindowTaskBase(ctx, tx, repository, "main", "base", "new-tip", nil)
@@ -732,8 +732,8 @@ func testPushOfLinkedHead(t *testing.T, formerRepo string) {
 		{number: 8, task: "second", digit: "b", baseRef: "main", baseTip: before},
 		{number: 9, task: "release", digit: "c", headRef: "main", baseRef: "release/1.0", baseTip: "release-tip"},
 	})
-	if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set base_sha = $2, base_moved_at = clock_timestamp()
-		where repo = $1`, taskReadinessPushRepo, before); err != nil {
+	if _, err := r.pool.Exec(t.Context(), `update workflow_task_readiness_base_tips set sha = $2, observed_at = clock_timestamp()
+		where repo = $1 and base_ref = 'main'`, taskReadinessPushRepo, before); err != nil {
 		t.Fatal(err)
 	}
 	if formerRepo != "" {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestARecordsRunningChecksAreNoFailedChecks(t *testing.T) {
@@ -58,9 +59,9 @@ func requireRunningWindowChecks(t *testing.T, ctx context.Context, pool *store.P
 func TestALatePushDoesNotMoveTheBaseBack(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'b1', '{}', now())`); err != nil {
+	if _, err := pool.Exec(ctx, storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ('acme/widgets', 'main', 'b1', '{}', now())`)); err != nil {
 		t.Fatal(err)
 	}
 	for _, push := range []string{
@@ -72,10 +73,10 @@ func TestALatePushDoesNotMoveTheBaseBack(t *testing.T) {
 		}
 	}
 	var base string
-	if err := pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base); err != nil {
+	if err := pool.QueryRow(ctx, `select followed_commit from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base); err != nil {
 		t.Fatal(err)
 	}
 	if base != "b2" {
-		t.Fatalf("base_sha = %s after the push of b2 and a late push of b1, want b2", base)
+		t.Fatalf("followed_commit = %s after the push of b2 and a late push of b1, want b2", base)
 	}
 }

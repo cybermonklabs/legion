@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -396,7 +397,7 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			state := func() (sha string, marked, owed, gaps int, kept, current bool) {
 				t.Helper()
 				if err := pool.QueryRow(ctx, `
-					select base_sha,
+					select followed_commit,
 						(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = $1),
 						(select count(*) from merge_window_base_moves_owed where repo = 'acme/widgets'),
 						(select count(*) from merge_window_event_gaps where repo = 'acme/widgets'),
@@ -555,7 +556,7 @@ func TestARepairWritesNoLostBaseMoveOverAPushAppliedDuringItsRead(t *testing.T) 
 			var records int
 			var uncertain bool
 			if err := r.pool.QueryRow(ctx, `
-				select base_sha,
+				select followed_commit,
 					(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = 'main'),
 					coalesce((select uncertain from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = 'main'), false)
 				from merge_window_repositories where repo = 'acme/widgets'`).Scan(&sha, &records, &uncertain); err != nil {
@@ -589,7 +590,7 @@ func TestARepairAppliesAForcePushParkedDuringItsRead(t *testing.T) {
 	state := func() (sha string, marked, owed int, current bool) {
 		t.Helper()
 		if err := r.pool.QueryRow(ctx, `
-			select base_sha,
+			select followed_commit,
 				(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = 'release'),
 				(select count(*) from merge_window_base_moves_owed where repo = 'acme/widgets'),
 				exists (select from merge_window_current_file_lists where repo = 'acme/widgets' and number = 9)
@@ -1076,16 +1077,16 @@ func TestAPassGoesOnPastALostBaseMoveWhoseBaseLockIsHeld(t *testing.T) {
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/other", "acme/widgets")
 	onInstallationTwo(t, r, fake)
 	ctx := t.Context()
-	if _, err := r.pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/other', 'main', 'before', '{}', now())`); err != nil {
+	if _, err := r.pool.Exec(ctx, storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ('acme/other', 'main', 'before', '{}', now())`)); err != nil {
 		t.Fatal(err)
 	}
 	moved := func() string {
 		var base string
 		var marked int
 		err := r.pool.QueryRow(ctx, `select
-			(select base_sha from merge_window_repositories where repo = 'acme/other'),
+			(select followed_commit from merge_window_repositories where repo = 'acme/other'),
 			(select count(*) from merge_window_base_force_pushes where repo = 'acme/other' and base_ref = 'main')`).Scan(&base, &marked)
 		return fmt.Sprintf("acme/other's stored base = %s, force-push records = %d, error %v", base, marked, err)
 	}

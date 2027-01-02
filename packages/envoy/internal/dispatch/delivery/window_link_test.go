@@ -681,9 +681,9 @@ func linkReadOwed(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 
 func seedWindowRepository(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
-		values ('acme/widgets', 'main', 'base', '{ci-ok}', now(), clock_timestamp())`); err != nil {
+	if _, err := pool.Exec(ctx, storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at, github_readiness_complete_at)
+		values ('acme/widgets', 'main', 'base', '{ci-ok}', now(), clock_timestamp())`)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -893,9 +893,9 @@ func TestALinkOwesTheWindowItsReadBeforeTheRepositorysFirstCompleteRead(t *testi
 func TestALinkOwesNoReadToARepositoryTheWindowDoesNotRunFor(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'base', '{ci-ok}', now()), ('acme/gadgets', 'main', 'base', '{ci-ok}', now())`); err != nil {
+	if _, err := pool.Exec(ctx, storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{ci-ok}', now()), ('acme/gadgets', 'main', 'base', '{ci-ok}', now())`)); err != nil {
 		t.Fatal(err)
 	}
 	seedReadHead(t, ctx, pool, "acme/widgets", 20, "open", "")

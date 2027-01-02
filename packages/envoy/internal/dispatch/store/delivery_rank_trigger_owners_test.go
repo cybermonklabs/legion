@@ -91,7 +91,9 @@ func seedDeliveryRankRows(t *testing.T, database *Store) {
 			('PRIV-1', 'PRIV', 1, 'Hidden', 'todo', '@alice', 'c');
 		insert into issue_links (issue_key, kind, target_key) values ('PRIV-1', 'blocked_by', 'PUB-1');
 		insert into workflow_task_slots (issue_key, task_key, task_id) values ('PUB-1', 'default/work', 'work');
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/widgets', 'main', 'base', '{}', now());
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at) values ('acme/widgets', 'main', 'base', '{}', now());
+		insert into repository_default_branches (repo, default_branch, read_at) values ('acme/widgets', 'main', now());
+		insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ('acme/widgets', 'main', 'base', now());
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_complete)
 			values ('acme/widgets', 7, 'abc', 'legion/pub-1', 'main', 'open', 'PUB-1', true);
 		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)

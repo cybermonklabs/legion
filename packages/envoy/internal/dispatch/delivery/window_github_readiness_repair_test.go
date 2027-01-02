@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const readinessRepairLogMessage = "dispatch: merge window readiness repair"
@@ -112,8 +113,8 @@ func TestAReadinessRepairWaitsForTheWindowsFirstRead(t *testing.T) {
 		t.Fatal("the facts stopped being owed although the repair read nothing")
 	}
 
-	if _, err := r.pool.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
+	if _, err := r.pool.Exec(ctx, storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{}', now())`)); err != nil {
 		t.Fatal(err)
 	}
 	next, err := r.refreshGitHubReadiness(ctx)

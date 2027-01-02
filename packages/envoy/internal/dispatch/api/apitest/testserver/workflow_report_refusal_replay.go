@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -94,8 +95,8 @@ func prepareReportObservationReplayFixture(t *testing.T, number int, head string
 	}
 	rig.ServeRepositoryRead(apitest.SettlementRepo)
 	SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.SettlementRepo)
-	apitest.SeedExec(t, rig.Database, "record the protected default branch", `insert into merge_window_repositories
-		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, apitest.TaskWorkflowHead)
+	apitest.SeedExec(t, rig.Database, "record the protected default branch", storetest.WindowSeed(`insert into merge_window_repositories
+		(repo, followed_branch, followed_commit, required_checks, read_at) values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, apitest.TaskWorkflowHead)
 	rig.SetPlan(t, tasks...)
 	team := uuid.NewString()
 	run := rig.Take(t, "work", team)

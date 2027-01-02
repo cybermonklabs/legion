@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // A clean pass clears unread ordinary facts and advances the repository clock. A failed list
@@ -24,10 +25,10 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 	priorReadAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	seedPriorReadAt := func(t *testing.T, r *WindowReconcile) {
 		t.Helper()
-		if _, err := r.pool.Exec(t.Context(), `
-			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, complete_read_at)
+		if _, err := r.pool.Exec(t.Context(), storetest.WindowSeed(`
+			insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at, complete_read_at)
 			values ('acme/widgets', 'main', 'base', '{CodeQL,ci-ok}', $1, $1)
-			on conflict (repo) do update set read_at = excluded.read_at, complete_read_at = excluded.complete_read_at`, priorReadAt); err != nil {
+			on conflict (repo) do update set read_at = excluded.read_at, complete_read_at = excluded.complete_read_at`), priorReadAt); err != nil {
 			t.Fatalf("seed the prior complete-read timestamp: %v", err)
 		}
 	}

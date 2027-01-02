@@ -385,8 +385,8 @@ func (l *rigDaemonLive) recordNativePull(head string) {
 	}{
 		{`insert into project_repository_ids (project, repo, repository_id) values ($1, $2, $3) on conflict do nothing`,
 			[]any{l.cfg.Project, l.file.Repository, attestationRepositoryID}},
-		{`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-			values ($1, 'main', $2, '{}', now()) on conflict do nothing`, []any{l.file.Repository, l.file.Case.BaseCommit}},
+		{windowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+			values ($1, 'main', $2, '{}', now()) on conflict do nothing`), []any{l.file.Repository, l.file.Case.BaseCommit}},
 		{`insert into pull_request_heads
 			(repo, number, head_sha, head_ref, base_ref, base_sha, state, issue_key, title, url,
 			 attribution_source, attribution_complete, event_at, checked_at,
