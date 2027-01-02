@@ -62,7 +62,14 @@
     "TestTwoActorsThatStartAtOnceOnOneBindingBothStayInIt",
     "TestAnEndThatRacesAStartLeavesOnlyTheStartedActor",
     "TestASweepKeepsAStartAndAnEndThatAnotherDaemonWritesDuringIt",
-    "TestTheVersionedFakeRefusesAStaleUpdate"
+    "TestTheVersionedFakeRefusesAStaleUpdate",
+    "TestTheDaemonLeavesASameNameRoleBindingThatItDidNotWrite",
+    "TestARestartedDaemonDeletesTheGrantOfAnActorItDeletedAndRestoresALiveActorsGrant",
+    "TestAServiceOfSeventeenPortsGetsRulesOfAtMostSixteenPortsAndBlocksNoOtherRule",
+    "TestAJobReplacedUnderItsNameInOneUpdateRevokesTheRuleOfItsService",
+    "TestAStalledPolicyWriteOfOneActorDelaysNoOtherAndEndsAtItsBound",
+    "TestAPolicyWriteWhoseAnswerIsLostIsWrittenAgainWhenTheRulesComeBack",
+    "TestTheRoleDocsWorkloadBlockStartsAJobAndAServiceThatGetATCPRule"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",

@@ -34,8 +34,9 @@ const (
 // rule for each token route that puts the actor token of the route's audience into the request,
 // with runtime.actors.workloads an inspected HTTPS rule for the workloads cluster's control plane
 // that puts a Google access token of the actor, exchanged from its actor token, into the request,
-// and an inspected HTTPS rule for each Google API and build and grade endpoint. The exchanged token
-// lives as long as the actor token, 600 seconds, as the token routes' tokens do.
+// and an inspected HTTPS rule for each Google API and build and grade endpoint. The actor token that
+// the gateway exchanges lives 600 seconds; the gateway reads the exchanged token's lifetime from the
+// token exchange's answer.
 func egressRules(cfg *config.Actors) ([]substrate.Rule, error) {
 	var rules []substrate.Rule
 	seen := map[string]substrate.Rule{}

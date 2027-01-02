@@ -48,7 +48,8 @@ type AlertSender interface {
 }
 
 // Options configure a Runtime. Workloads is the client of the cluster that runtime.actors.workloads
-// names, required when Actors sets that block.
+// names, required when Actors sets that block. WorkloadBound overrides the bound of each write that
+// the watch of that cluster makes, for tests.
 type Options struct {
 	// Project is the project key, in uppercase; its actors live in Atespace(Project).
 	Project string
@@ -98,6 +99,7 @@ type Options struct {
 	Log               *slog.Logger
 	Now               func() time.Time
 	Workloads         kubernetes.Interface
+	WorkloadBound     time.Duration
 	// GrantClients are the clients of the clusters that runtime.actors.workloads.grants names, by
 	// the entry's cluster.
 	GrantClients map[string]kubernetes.Interface
@@ -222,7 +224,7 @@ func New(opts Options) (*Runtime, error) {
 		orphans: map[claim.Token]time.Time{}, known: map[string]Owner{},
 	}
 	if opts.Workloads != nil {
-		if r.workloads, err = newWorkloads(opts.Actors.Workloads, opts.Workloads, opts.Project); err != nil {
+		if r.workloads, err = newWorkloads(opts.Actors.Workloads, opts.Workloads, opts.Project, opts.WorkloadBound); err != nil {
 			return nil, err
 		}
 		if len(opts.Actors.Workloads.Grants) > 0 || len(opts.GrantClients) > 0 {

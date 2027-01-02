@@ -58,7 +58,7 @@ func grantRig(t *testing.T) (*rig, *fake.Clientset, *fake.Clientset) {
 	declare(t, dispatch, "eval-site", evalSiteBinding, "Role", "legion-eval-site-token")
 	declare(t, dispatch, "", prodReadBinding, "ClusterRole", "prod-read")
 	declare(t, central, "builds-linux", leanTreeBinding, "ClusterRole", "lean-tree-remake")
-	g, _ := workloadRig(t, func(o *Options) {
+	g, _ := workloadRig(t, func(_ *fake.Clientset, o *Options) {
 		o.Actors.Workloads.Grants = grantClusters()
 		o.GrantClients = map[string]kubernetes.Interface{"dispatch": dispatch, "central": central}
 	})

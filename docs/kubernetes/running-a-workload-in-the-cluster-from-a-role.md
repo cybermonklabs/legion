@@ -13,8 +13,8 @@ Without that block, the role gets none of the variables below and has no access 
   The daemon deletes the RoleBinding when it deletes the actor.
 - It sends the actor's requests to the cluster's control plane through the egress gateway.
   The gateway puts a Google access token of the actor into the `Authorization` header of each request, in place of the token that the request carries.
-- It writes one `tcp` rule into the actor's egress policy for each Service of the issue, with the Service's TCP ports.
-  A Service is the issue's when its name starts with the issue key in lower case and a hyphen, and its selector `batch.kubernetes.io/controller-uid` is the UID of a Job whose name starts the same way.
+- It writes `tcp` rules into the actor's egress policy for each Service of the issue, with the Service's TCP ports, at most 16 ports in each rule.
+  A Service is the issue's when its name starts with the issue key in lower case and a hyphen, and its selector names a Job whose name starts the same way: `batch.kubernetes.io/controller-uid` is the Job's UID, and `batch.kubernetes.io/job-name` is the Job's name.
   The daemon writes no rule for any other Service, and none for a Service whose type is not `ClusterIP`.
 - It gives each role of the actor four variables:
   - `LEGION_WORKLOAD_SERVER`: the HTTPS address of the cluster's control plane.
@@ -60,8 +60,10 @@ Write the kubeconfig outside the issue's checkout, as this block does, so that i
 Give the Job a `generateName` that starts with the issue key in lower case and a hyphen, then what the Job is.
 The namespace's admission refuses a Job or a Service whose name does not start with the issue key, and its message names the rule.
 The API server adds five random characters to the name, so each run gets a name of its own.
+The namespace's network policy lets the egress gateway reach only a pod with the label `builds.theorem.dev/reachable: "true"`, and its admission refuses a Job with no container that requests at least one CPU.
 
 ```sh
+password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 created=$(kubectl create -o jsonpath='{.metadata.name} {.metadata.uid}' -f - <<EOF
 apiVersion: batch/v1
 kind: Job
@@ -72,6 +74,9 @@ spec:
   ttlSecondsAfterFinished: 3600
   backoffLimit: 0
   template:
+    metadata:
+      labels:
+        builds.theorem.dev/reachable: "true"
     spec:
       restartPolicy: Never
       activeDeadlineSeconds: 3600
@@ -79,8 +84,10 @@ spec:
       containers:
         - name: db
           image: mirror.gcr.io/library/postgres@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4
+          resources:
+            requests: { cpu: "1" }
           env:
-            - { name: POSTGRES_PASSWORD, value: "$(python3 -c 'import secrets; print(secrets.token_hex(16))')" }
+            - { name: POSTGRES_PASSWORD, value: "$password" }
 EOF
 )
 name=${created% *} uid=${created#* }
@@ -95,15 +102,18 @@ spec:
   type: ClusterIP
   selector:
     batch.kubernetes.io/controller-uid: $uid
+    batch.kubernetes.io/job-name: $name
   ports:
     - { port: 5432, targetPort: 5432 }
 EOF
 kubectl wait --for=condition=Ready pod -l batch.kubernetes.io/controller-uid="$uid" --timeout=300s
 ```
 
-The Service's selector is the Job's UID, from the answer of the create.
-The daemon writes the `tcp` rule only for a Service that selects a Job of the issue by its UID.
+The Service's selector is the Job's UID and name, from the answer of the create.
+The daemon writes the `tcp` rule only for a Service that selects a Job of the issue by both.
+The name in the selector keeps the Service on the pods of the Job that the Service is named for: the API server gives each pod of a Job the label `batch.kubernetes.io/job-name` with the Job's name.
 The owner reference makes the Service go when the Job goes.
+The database's password is in `$password`.
 
 ## Reach the Service
 
@@ -123,7 +133,7 @@ done
 ```
 
 If no try succeeds, read `kubectl get service "$name" -o yaml` and `kubectl get job "$name" -o yaml`.
-The Service's selector must be the Job's UID, and both names must start with the issue key in lower case.
+The Service's selector must be the Job's UID and name, and both names must start with the issue key in lower case.
 
 ## Delete the workload
 
