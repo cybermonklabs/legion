@@ -26,7 +26,7 @@ POOL_WSS_TESTS = [
 TASK_COPY_TESTS = [
     "TestARestartedTaskKeepsItsCopysUnpushedWork",
     "TestASandboxACPTaskOpensAndResumesInItsOwnWorkingCopy",
-    "TestASandboxACPTaskReadsRecoveryRecordedDuringSkillInstallation",
+    "TestASandboxACPTaskReadsRecoveryRecordedAtProgramStart",
     "TestASandboxTaskFindsALateWriteInItsRecoveryArchive",
     "TestASandboxTaskReceivesOnlyItsOwnWorkspaceRecoveryNotice",
     "TestASharedTaskStartsInTheSharedCopy",
@@ -435,7 +435,10 @@ go_test_part(
         anchored(TASK_COPY_TESTS),
     ],
     deadline = 60,
-    env = {"LEGION_TEST_REQUIRE_ROLE_NAMESPACES": "1"},
+    env = {
+        "LEGION_TEST_LAUNCHER_SHORT_SCRATCH": "1",
+        "LEGION_TEST_REQUIRE_ROLE_NAMESPACES": "1",
+    },
     race = "on",
     services = [],
     tags = [
