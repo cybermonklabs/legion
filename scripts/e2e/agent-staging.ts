@@ -1233,6 +1233,7 @@ function runAsController(words: string[]) {
       settings.map((each) => [each.replace(/=.*/s, ""), each.replace(/^[^=]*=/, "")])
     );
     if (env.LEGION_CONTROLLER !== "1" || !env.LEGION_BOOT_TOKEN_FILE) continue;
+    env.LEGION_BOOT_TOKEN_FILE = `/proc/${pid}/root${env.LEGION_BOOT_TOKEN_FILE}`;
     const order = ["sh", "-c", 'exec legion controller "$@"', "sh", ...words];
     const { exitCode, stdout, stderr } = Bun.spawnSync(order, { env, stdin: "ignore" });
     process.stdout.write(stdout);
@@ -2504,12 +2505,12 @@ async function selfTest() {
     ...settings,
     CLAUDE_CONFIG_DIR: `${stateDir}/task-1f/claude`,
   };
-  const asleep = async (env: Record<string, string>) => {
-    const process = Bun.spawn(["sleep", "900"], { env, detached: true });
+  const asleep = async (env: Record<string, string>, ...within: string[]) => {
+    const process = Bun.spawn([...within, "sleep", "900"], { env, detached: true });
     while (readFileSync(`/proc/${process.pid}/comm`, "utf8") !== "sleep\n") await Bun.sleep(10);
     return process;
   };
-  const sleeping = await Promise.all([claude, home("architect"), {}].map(asleep));
+  const sleeping = await Promise.all([claude, home("architect"), {}].map((env) => asleep(env)));
   const listed = await run(["bun", "-e", listing])
     .then(processesIn)
     .finally(() => {
@@ -2550,16 +2551,28 @@ async function selfTest() {
     noController = String(error);
   });
   same("an order without a controller", /no controller runs in its pod/.test(noController), true);
-  const started = await asleep({
+  const asRole = join(daemonFiles, "role");
+  mkdirSync(asRole);
+  writeFileSync(
+    join(daemonFiles, "legion"),
+    '#!/bin/sh\nprintf "%s\\n" "$@"; cat "$LEGION_BOOT_TOKEN_FILE"\n'
+  );
+  const secret = join(asRole, "start");
+  const view = ["sh", "-c", 'mount -t tmpfs none "${1%/*}"; echo start >"$1"; shift; exec "$@"'];
+  const apart = ["unshare", "-Urm"];
+  const within = Bun.spawnSync([...apart, "true"]).exitCode === 0 ? [...apart, ...view] : view;
+  const settingsOfController = {
     LEGION_CONTROLLER: "1",
-    LEGION_BOOT_TOKEN_FILE: "/run/start",
+    LEGION_BOOT_TOKEN_FILE: secret,
     PATH: `${daemonFiles}:${process.env.PATH}`,
-  });
+  };
+  const started = await asleep(settingsOfController, ...within, "sh", secret);
   same("an order of the controller", (await run(ordered)).split("\n"), [
     "controller",
     "delete-pod",
     "--reason",
     "two words",
+    "start",
     "",
   ]);
   started.kill();
@@ -2584,7 +2597,10 @@ async function selfTest() {
     ["SIGKILL", "SIGKILL", null, null]
   );
   while (readFileSync(bars, "utf8").split("\n").length < 3) await Bun.sleep(10);
-  same("the starts that were ended", readFileSync(bars, "utf8").match(/ \d+ \w+$/gm), [" 1 omp", " 2 omp"]);
+  same("the starts that were ended", readFileSync(bars, "utf8").match(/ \d+ \w+$/gm), [
+    " 1 omp",
+    " 2 omp",
+  ]);
   rmSync(bars);
   await Bun.sleep(500);
   const later = agentOf(barred, "3");
