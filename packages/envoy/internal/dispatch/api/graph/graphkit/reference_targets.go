@@ -154,7 +154,7 @@ func (s *Server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 	if err != nil {
 		return err
 	}
-	RegisterGraphText(trees, node, "", &answer.Pin.TextTree, core.WithoutPrefix(node.Pin.Text, prefixes.Pin), footnotes.Pin)
+	RegisterGraphText(trees, node, "", &answer.Pin.TextTree, refs.WithoutPrefix(node.Pin.Text, prefixes.Pin), footnotes.Pin)
 	return nil
 }
 

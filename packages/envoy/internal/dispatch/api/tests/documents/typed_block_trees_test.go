@@ -437,7 +437,7 @@ func requireAmbiguousBlocks(t *testing.T, handler http.Handler, database *store.
 			t.Fatalf("%s: placedPrefix answers %q, want %q, the prefix the lead %q of the first start writes",
 				row.name, placedAt, prefixes[0], leads[0])
 		}
-		if first, own := core.WithoutPrefixForTest(text, prefixes[0]), core.WithoutPrefixForTest(text, row.prefix); first == own {
+		if first, own := refs.WithoutPrefix(text, prefixes[0]), refs.WithoutPrefix(text, row.prefix); first == own {
 			t.Fatalf("%s: the block's text taken off with %q is %q, as with its own prefix %q; want another text",
 				row.name, prefixes[0], first, row.prefix)
 		}

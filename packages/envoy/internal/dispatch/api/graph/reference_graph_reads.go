@@ -53,9 +53,9 @@ func (n *GraphNodeRead) Shape(reader *texttrees.Reader, footnotes graphkit.Graph
 	n.Pin = nil
 	if pin := n.GraphNode.Pin; pin != nil {
 		n.Pin = &blockPinRead{BlockPin: *pin}
-		graphkit.RegisterGraphText(reader, n.GraphNode, "", &n.Pin.TextTree, core.WithoutPrefix(pin.Text, prefixes.Pin), footnotes.Pin)
+		graphkit.RegisterGraphText(reader, n.GraphNode, "", &n.Pin.TextTree, refs.WithoutPrefix(pin.Text, prefixes.Pin), footnotes.Pin)
 	}
-	graphkit.RegisterGraphText(reader, n.GraphNode, "", &n.TextTree, core.WithoutPrefix(n.GraphNode.Text, prefixes.Node), footnotes.Node)
+	graphkit.RegisterGraphText(reader, n.GraphNode, "", &n.TextTree, refs.WithoutPrefix(n.GraphNode.Text, prefixes.Node), footnotes.Node)
 	if reader != nil {
 		n.GraphNode.Frames = framesWithAnswerTree(n.GraphNode.Frames)
 	}

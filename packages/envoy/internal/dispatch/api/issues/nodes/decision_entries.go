@@ -377,7 +377,7 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		for at := range entry.Readings {
 			reading := &entry.Readings[at]
 			if reading.Text != nil {
-				words := refs.ReadingWords(core.WithoutPrefix(*reading.Text, prefixes[reading.Node]))
+				words := refs.ReadingWords(refs.WithoutPrefix(*reading.Text, prefixes[reading.Node]))
 				reading.Text = &words
 			}
 			source := called[reading.Node]

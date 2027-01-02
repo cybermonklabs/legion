@@ -223,13 +223,13 @@ func documentBlockPrefix(container *containerIndex, whole string, left *int) Blo
 	if container != nil {
 		prefix, ambiguous, unplaced := container.place(whole, left)
 		if unplaced {
-			return BlockPlacement{Prefix: core.FencePrefix(whole), Unplaced: true}
+			return BlockPlacement{Prefix: refs.FencePrefix(whole), Unplaced: true}
 		}
 		if prefix != "" || ambiguous {
 			return BlockPlacement{Prefix: prefix, Ambiguous: ambiguous}
 		}
 	}
-	return BlockPlacement{Prefix: core.FencePrefix(whole)}
+	return BlockPlacement{Prefix: refs.FencePrefix(whole)}
 }
 
 func heldContainer(outer string, held bool) *containerIndex {

@@ -124,7 +124,7 @@ func (s *Server) ReadGraphPrefixes(ctx context.Context, node model.GraphNode, tr
 		prefixes.Pin, prefixes.pinAmbiguous, prefixes.pinUnplaced = placed.Prefix, placed.Ambiguous, placed.Unplaced
 		return prefixes, nil
 	}
-	prefixes.Pin, prefixes.pinUnplaced = core.FencePrefix(pin.Text), true
+	prefixes.Pin, prefixes.pinUnplaced = refs.FencePrefix(pin.Text), true
 	return prefixes, nil
 }
 

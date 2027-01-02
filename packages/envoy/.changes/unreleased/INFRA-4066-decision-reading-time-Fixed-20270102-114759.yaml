@@ -9,6 +9,9 @@ body: |-
   `:::reading` fence. Before, `text` held the block's whole stored text with its fence lines, and
   `text_tree` drew those fence lines as literal text and showed the words without their formatting.
   A caller that took the fence lines off `text` itself must stop: `text` holds no fence lines now.
+
+  The reads now list a decision written inside a quote. Before, they left it out, because they
+  read its stored text with the quote's `>` marks still on its lines and found it unreadable.
 time: 2027-01-02T11:47:59Z
 custom:
     Issue: INFRA-4066

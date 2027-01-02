@@ -559,7 +559,7 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 		if text == nil {
 			return "", nil, false, false
 		}
-		tree, err := pmdoc.ParseRendering(pmdoc.PieceMarkdown(*text))
+		tree, err := pmdoc.ParseRendering(pmdoc.PieceMarkdown(refs.WithoutPrefix(*text, refs.FencePrefix(*text))))
 		if err != nil {
 			return "", nil, false, true
 		}

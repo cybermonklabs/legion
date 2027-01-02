@@ -133,7 +133,7 @@ func (s *IssueTreeTextSource) blockTree(ctx context.Context, node *displaymodel.
 		}
 	}
 	source.Piece = true
-	tree, fits := core.BoundedBlockTree(texttrees.ModeOfKind(node.Kind), core.WithoutPrefix(node.Text, placement.Prefix), source, allowance)
+	tree, fits := core.BoundedBlockTree(texttrees.ModeOfKind(node.Kind), refs.WithoutPrefix(node.Text, placement.Prefix), source, allowance)
 	return tree, fits, nil
 }
 
