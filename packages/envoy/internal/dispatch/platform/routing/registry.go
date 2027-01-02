@@ -165,6 +165,10 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		if built == nil || built.Kind() != reflect.Struct || schema.Type != huma.TypeObject {
 			continue
 		}
+		if statedInPlace(schema, built) != schema {
+			delete(components, name)
+			continue
+		}
 		of := built
 		if proxy, ok := proxies.Load(built); ok {
 			of = proxy.(proxied).of
