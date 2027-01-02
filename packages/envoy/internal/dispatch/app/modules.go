@@ -18,12 +18,12 @@ import (
 //
 // Served names each operation of the module whose address the server served before the module took it
 // over, by its method and its path, as "GET /agents". The server's decoder goes on reading the requests
-// of these, so no answer changes, and Huma reads those of every other operation. An operation named by
-// its address at /api/v1, as "GET /api/v1/agents", keeps the decoder there alone, and Huma reads its
-// requests at /api/v2.
+// of these, so no answer changes, and Huma reads those of every other operation.
 type Module struct {
-	Name   string
-	Build  func(core.Deps) Built
+	Name  string
+	Build func(core.Deps) Built
+	// An entry that is the address at /api/v1, as "GET /api/v1/agents", keeps the decoder there alone, and
+	// Huma reads the requests of its operation at /api/v2.
 	Served []string
 }
 
