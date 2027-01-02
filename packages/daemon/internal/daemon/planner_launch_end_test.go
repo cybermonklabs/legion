@@ -47,9 +47,10 @@ func TestAPlanWithoutThePlannerEndsThePlannerLaunchThatHadNoSession(t *testing.T
 
 func TestAPlanWithoutThePlannerEndsThePlannerLaunchWhoseProcessNeverStarted(t *testing.T) {
 	t.Parallel()
-	var refused, bySpec atomic.Int32
+	var hooked, refused, bySpec atomic.Int32
 	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
 		refuse := func(ctx context.Context) error {
+			hooked.Add(1)
 			if _, task := taskLaunchFrom(ctx); task {
 				refused.Add(1)
 				bySpec.Add(1)
@@ -64,9 +65,12 @@ func TestAPlanWithoutThePlannerEndsThePlannerLaunchWhoseProcessNeverStarted(t *t
 		}
 		r.spawnHold.Store(&refuse)
 	})
+	t.Cleanup(func() {
+		t.Logf("the spawn hook ran %d times and refused %d spawns, %d of them with a launch spec; runtime calls %v",
+			hooked.Load(), refused.Load(), bySpec.Load(), r.rt.Methods())
+	})
 	approveTypedPlan(r)
 	planner := awaitPlannerLaunch(r, client, "planner", "default", false)
-	t.Logf("refused %d task spawns, %d of them with a launch spec", refused.Load(), bySpec.Load())
 	if status, body := r.registerPlan(r.document("plan.md", plannerlessPlan), 1); status != http.StatusOK {
 		t.Fatalf("register the plan without the planner = %d %s, want 200", status, body)
 	}
