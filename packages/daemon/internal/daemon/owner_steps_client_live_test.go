@@ -100,34 +100,42 @@ Make the change the issue asks for.
 :::
 `
 
-// ownerStepsClientPartEnv names the part of the proof one run makes: planned, cancelled, hosts or
-// older (OWNER_STEPS_CLIENT_PARTS in scripts/e2e/lib/proofs.bzl). Unset or empty, a run makes every
-// part. Each part boots its own daemon and Dispatch, so each fits the small test's deadline.
+// ownerStepsClientPartEnv names the part of the proof one run makes: planned, cancelled, the hosts
+// part of each of clientHosts (hostsPart), or older (OWNER_STEPS_CLIENT_PARTS in
+// scripts/e2e/lib/proofs.bzl). Unset or empty, a run makes every part. Each part boots its own
+// daemon and Dispatch, so each fits the small test's deadline, also on a loaded machine: each host
+// has a part of its own for that.
 const ownerStepsClientPartEnv = "OWNER_STEPS_CLIENT_PART"
 
-var ownerStepsClientParts = []string{"planned", "cancelled", "hosts", "older"}
+var ownerStepsClientParts = []string{"planned", "cancelled", "hosts-omp", "hosts-claude", "older"}
+
+// hostsPart is the part that makes host's checks.
+func hostsPart(host string) string { return "hosts-" + host }
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestOwnerStepsClientLive(t *testing.T) {
+	for _, host := range clientHosts {
+		if !slices.Contains(ownerStepsClientParts, hostsPart(host)) {
+			t.Fatalf("the parts %v hold no %s for the host %s", ownerStepsClientParts, hostsPart(host), host)
+		}
+	}
 	part := os.Getenv(ownerStepsClientPartEnv)
 	if part != "" && !slices.Contains(ownerStepsClientParts, part) {
 		t.Fatalf("%s is %q; the parts are %v", ownerStepsClientPartEnv, part, ownerStepsClientParts)
 	}
 	runs := func(name string) bool { return part == "" || part == name }
-	// Each part seeds only the issues its checks use: one each for planned, cancelled and older,
-	// and one for each of clientHosts.
-	counts := map[string]int{"planned": 1, "cancelled": 1, "hosts": len(clientHosts), "older": 1}
+	// Each part seeds only the one issue its checks use.
 	first, issues := map[string]int{}, 0
 	for _, name := range ownerStepsClientParts {
 		if runs(name) {
 			first[name] = issues
-			issues += counts[name]
+			issues++
 		}
 	}
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/owner-steps-client.sh")
 	l := newOwnerStepsClientLive(t, proof, issues, runs("planned"))
-	key := func(name string, place int) string { return l.issues[first[name]+place].key }
+	key := func(name string) string { return l.issues[first[name]].key }
 	keys := make([]string, 0, len(l.issues))
 	for _, issue := range l.issues {
 		keys = append(keys, issue.key)
@@ -135,19 +143,19 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	l.note("Dispatch %s, project %s, issues %v for the part %q (every part when empty) of %v, hosts %v; daemon at %s (contract %d); current client of %s",
 		l.dispatch.base, l.cfg.Project, keys, part, ownerStepsClientParts, clientHosts, l.d.base, api.DaemonAPIVersion(), l.root)
 	if runs("planned") {
-		l.plannedChecks(key("planned", 0))
+		l.plannedChecks(key("planned"))
 	}
 	if runs("cancelled") {
-		l.cancelledChecks(key("cancelled", 0))
+		l.cancelledChecks(key("cancelled"))
 	}
-	if runs("hosts") {
-		for place, host := range clientHosts {
-			l.hostChecks(host, key("hosts", place))
+	for _, host := range clientHosts {
+		if runs(hostsPart(host)) {
+			l.hostChecks(host, key(hostsPart(host)))
 		}
 	}
 	if runs("older") {
 		l.check("older-client-tree", l.olderClient)
-		l.check("older-client-reads", func() { l.olderReads(key("older", 0)) })
+		l.check("older-client-reads", func() { l.olderReads(key("older")) })
 	}
 }
 

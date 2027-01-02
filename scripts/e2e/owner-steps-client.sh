@@ -2,8 +2,9 @@
 set -euo pipefail
 
 # Each part boots its own daemon and Dispatch and makes one group of TestOwnerStepsClientLive's
-# checks (OWNER_STEPS_CLIENT_PART), so each fits the small test's deadline.
-parts=(planned cancelled hosts older)
+# checks (OWNER_STEPS_CLIENT_PART), so each fits the small test's deadline. Each host (omp, claude)
+# has a part of its own, so a part fits the deadline on a loaded machine too.
+parts=(planned cancelled hosts-omp hosts-claude older)
 part=${1:-}
 if [[ $# -eq 1 && $part == --list-parts ]]; then
   printf '%s\n' "${parts[@]}"
@@ -29,7 +30,7 @@ if [ -z "${TEST_SRCDIR:-}" ]; then
   cd "$root"
   targets=()
   for known in "${parts[@]}"; do
-    if [[ -z $part || $part == "$known" ]]; then targets+=("//scripts:owner_steps_client_${known}_test"); fi
+    if [[ -z $part || $part == "$known" ]]; then targets+=("//scripts:owner_steps_client_${known//-/_}_test"); fi
   done
   exec bazel test "${targets[@]}"
 fi

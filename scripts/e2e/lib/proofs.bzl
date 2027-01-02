@@ -149,10 +149,12 @@ PARENT_WAITS_PARTS = [
     "listing-orders",
 ]
 
+# Each host (omp, claude) has a part of its own, so each part fits its 60 s on a loaded machine.
 OWNER_STEPS_CLIENT_PARTS = [
     "planned",
     "cancelled",
-    "hosts",
+    "hosts-omp",
+    "hosts-claude",
     "older",
 ]
 

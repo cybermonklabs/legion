@@ -18,7 +18,7 @@ The target hands the script each of these instead, so the run builds nothing and
 | the broker | `nats-server` 2.15.4, the release `packages/envoy` pins (`//bazel/tools:nats_server_2_15_4`), in `LEGION_E2E_NATS_BIN` |
 | the broker's address | `//packages/envoy/internal/testnats/cmd/loopbackhost`, in `LEGION_E2E_LOOPBACKHOST` |
 | the Envoy commands its driver starts | Bazel's builds of the commands the proof declares, in testbuild's `LEGION_TEST_BUILD_*`; testbuild refuses any other command the driver starts |
-| the database | a PostgreSQL server of the target's own, in `LEGION_TEST_PG_DSN`: the `postgres` service, or for the four parts of `owner-steps-client.sh` the `postgres_dispatch` service, which also holds Dispatch's migrated template, so their scratch Dispatch starts on a copy of it and the run boots no Dispatch to make one |
+| the database | a PostgreSQL server of the target's own, in `LEGION_TEST_PG_DSN`: the `postgres` service, or for the five parts of `owner-steps-client.sh` the `postgres_dispatch` service, which also holds Dispatch's migrated template, so their scratch Dispatch starts on a copy of it and the run boots no Dispatch to make one |
 | the loopback guard's PostgreSQL client library | the `loopback_libpq` tool, in `LOOPBACK_LIBPQ` |
 | jj | the pinned jj (the `jj` tool), which the daemon's boot requires |
 
