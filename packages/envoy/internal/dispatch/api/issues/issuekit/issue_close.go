@@ -169,6 +169,9 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 	if err != nil {
 		return nil, fmt.Errorf("read the delivery of %s: %w", before.Key, err)
 	}
+	if workflow.Plan.TaskForm() && len(workflow.Plan.Tasks) == 0 {
+		checks, read.checks = nil, nil
+	}
 	var open, intermediate, unprotected []string
 	var waitingForJoin []core.CloseDeliveryJoin
 	var mergeRepositories []string
