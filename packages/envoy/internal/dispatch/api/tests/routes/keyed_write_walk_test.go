@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var besideKeyedWrites = []string{"request_keys", "request_key_steps", "dpop_proofs", "session_owners"}
@@ -961,6 +962,7 @@ func (call keyedCall) State(t *testing.T) keyedState {
 	testserver.AwaitRelayAndOutboxIdle(t, database)
 	testserver.AwaitSettledDocuments(t, database)
 	testserver.AwaitRelayAndOutboxIdle(t, database)
+	storetest.MakeVersionWords(t, database)
 	apitest.DrainSearchItems(t, t.Context(), database)
 	counts := map[string]int{}
 	var broker map[string]apitest.TourBrokerEffect
@@ -1348,7 +1350,7 @@ func (reads *keyedReads) open(t *testing.T) {
 	t.Helper()
 	rows, err := reads.database.Pool.Query(t.Context(), `
 		select tablename from pg_tables where schemaname = 'public'
-		and tablename not in ('duty_holds', 'duty_lease_generations', 'event_delivery_rollout',
+		and tablename not in ('duty_holds', 'duty_lease_generations',
 			'event_delivery_queue', 'event_delivery_publications') order by tablename`)
 	if err != nil {
 		t.Fatalf("list tables for the keyed comparison: %v", err)
