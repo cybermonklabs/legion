@@ -1,4 +1,4 @@
-import type { Actor, ArtifactUploadResponse } from "@legion/contracts";
+import type { Actor } from "@legion/contracts";
 import {
   type Browser,
   type BrowserContext,
@@ -17,25 +17,16 @@ import {
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../web/src/features/issue-page/tree-focus";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
 import {
-  answerAsk,
-  baseUrl,
-  claimIssue,
   createAsk,
   createComment,
   createIssue,
   createIssueArtifact,
-  createMessage,
   createProject,
   editArtifact,
   getIssue,
-  patchIssue,
-  recordCheckResult,
-  seedAskWithQuestion,
-  userHeaders,
 } from "./api";
 import { withIssuePage } from "./issue-page-option";
 import type { Box } from "./layout";
-import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { asUser } from "./users";
 
 export const DESKTOP = { height: 900, width: 1440 } as const;
@@ -234,73 +225,6 @@ export async function focusThePage(page: Page, expectedCommentId?: string): Prom
 function cssValue(value: string): string {
   expect(value, `${value} cannot be written into a selector`).not.toContain('"');
   return value;
-}
-
-const BRANCHES_OPENED_AT_MOST = 200;
-
-const STILL_FOLDED = `the tree still draws a folded branch after ${BRANCHES_OPENED_AT_MOST} openings`;
-
-export async function unfoldEveryBranch(page: Page): Promise<void> {
-  const controls = nodeRows(page)
-    .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
-    .or(issuePage(page).locator(SELECTORS.branchMore));
-  for (let pressed = 0; pressed < BRANCHES_OPENED_AT_MOST; pressed += 1) {
-    const first = controls.first();
-    if ((await first.count()) === 0) {
-      await focusThePage(page);
-      return;
-    }
-    await first.click();
-  }
-  expect(await controls.count(), STILL_FOLDED).toBe(0);
-}
-
-const SEED_DRAWN_MS = 30_000;
-
-export async function expectSeedDrawn(page: Page, seeded: RowSeed): Promise<void> {
-  const ids = [
-    seeded.child,
-    seeded.blocker,
-    seeded.comment,
-    seeded.linked,
-    seeded.pictured,
-    seeded.longMessage,
-    seeded.longComment,
-    seeded.answeredLong,
-    seeded.waitingLong,
-    seeded.openQuestion,
-    seeded.answered,
-    seeded.shaping,
-    seeded.changed,
-    seeded.change,
-    seeded.unsure,
-    seeded.raw,
-    seeded.result,
-    ...seeded.replies,
-    blockNode(seeded.slugs.spec, "r-one"),
-    blockNode(seeded.slugs.spec, "r-cites"),
-    blockNode(seeded.slugs.spec, "r-ties"),
-    blockNode(seeded.slugs.plan, "t1"),
-    blockNode(seeded.slugs.plan, "t2"),
-    blockNode(seeded.slugs.verification, "c1"),
-  ];
-  const needs = blockNode(seeded.slugs.plan, "t2");
-  await expect
-    .poll(
-      async () => {
-        await unfoldEveryBranch(page);
-        const rows = await drawnRows(page);
-        return {
-          missing: ids.filter((id) => rowOf(rows, id) === undefined),
-          named: (rowOf(rows, needs)?.chips.length ?? 0) > 0,
-        };
-      },
-      {
-        message: "the page never drew every seeded row and the names its chips read",
-        timeout: SEED_DRAWN_MS,
-      }
-    )
-    .toEqual({ missing: [], named: true });
 }
 
 export interface LineBox {
@@ -864,269 +788,9 @@ export function blockNode(slug: string, block: string): string {
   return `${slug}#b-${block}`;
 }
 
-const CHANGED_DECISION_WORDS = "One read names every node the rows draw.";
+const _CHANGED_DECISION_WORDS = "One read names every node the rows draw.";
 
-const ONE_LINE_WORDS = "The page draws one row per node.";
-
-interface RowSeed {
-  readonly key: string;
-  readonly slugs: {
-    readonly notes: string;
-    readonly plan: string;
-    readonly spec: string;
-    readonly verification: string;
-  };
-  readonly child: string;
-  readonly blocker: string;
-  readonly childTitle: string;
-  readonly comment: string;
-  readonly linked: string;
-  readonly replies: readonly string[];
-  readonly pictured: string;
-  readonly picture: string;
-  readonly longMessage: string;
-  readonly longComment: string;
-  readonly answeredLong: string;
-  readonly waitingLong: string;
-  readonly answerWords: string;
-  readonly openQuestion: string;
-  readonly answered: string;
-  readonly shaping: string;
-  readonly changed: string;
-  readonly change: string;
-  readonly unsure: string;
-  readonly raw: string;
-  readonly result: string;
-}
-
-async function uploadPicture(key: string, name: string): Promise<string> {
-  const form = new FormData();
-  form.append("name", name);
-  form.append(
-    "file",
-    new Blob([Buffer.from(ONE_PIXEL_PNG, "base64")], { type: "image/png" }),
-    name
-  );
-  const response = await fetch(
-    new URL(`/api/v1/issues/${encodeURIComponent(key)}/artifacts`, baseUrl),
-    { body: form, headers: await userHeaders(READER), method: "POST" }
-  );
-  expect(response.ok, `the upload of ${name} to ${key} was refused`).toBe(true);
-  return ((await response.json()) as ArtifactUploadResponse).artifact.slug;
-}
-
-export async function seedRows(): Promise<RowSeed> {
-  await createProject({ key: PROJECT, name: "Rows" });
-  const issue = await createIssue({
-    force: true,
-    project: PROJECT,
-    spec: `:::requirement{#r-one}\n${ONE_LINE_WORDS}\n:::\n`,
-    title: "A node of an issue is drawn as one row",
-  });
-  const key = issue.key;
-  const blocker = await createIssue({
-    force: true,
-    parent: key,
-    project: PROJECT,
-    title: "Read the names",
-  });
-  const childTitle = "Draw the child's row";
-  const child = await createIssue({
-    force: true,
-    parent: key,
-    project: PROJECT,
-    title: childTitle,
-  });
-  await patchIssue(child.key, { blocked_by: [blocker.key] });
-  await claimIssue(child.key, asPlanner);
-
-  const notes = await createIssueArtifact(key, {
-    content: "# Notes\n\nThe measurements behind the rows.\n",
-    name: "notes.md",
-  });
-  const specSlug =
-    ((await getIssue(key)).artifacts ?? []).find((artifact) => artifact.primary)?.slug ?? "";
-  const spec = (block: string) => `dispatch://${key}/spec#b-${block}`;
-  await editArtifact(issue.primary_artifact_id, {
-    ops: [
-      {
-        after: "end",
-        markdown:
-          ":::requirement{#r-cites}\n" +
-          `The **measured** rows are in dispatch://${key}/artifact/${notes.artifact.slug}, and ` +
-          `dispatch://${child.key} draws them.\n\nOne row per node, and one edge per row.\n:::\n` +
-          `\n:::requirement{#r-ties}\nEach row follows ${spec("r-one")}.\n:::\n`,
-        op: "insert",
-      },
-    ],
-  });
-
-  const plan = await createIssueArtifact(key, {
-    content: [
-      `:::plan_task{#t1 serves="${spec("r-one")}"}\n**1\\. Stand the harness up and read the rows**\n:::`,
-      `:::plan_task{#t2 needs="dispatch://${key}/artifact/plan-md#b-t1"}\nDraw the rows.\n:::`,
-    ].join("\n\n"),
-    name: "plan.md",
-  });
-  const verification = await createIssueArtifact(key, {
-    content:
-      `:::check{#c1 serves="${spec("r-one")}" surface="browser" run="bun run e2e" ` +
-      `when="before_merge"}\nEach node is one row.\n:::\n`,
-    name: "verification.md",
-  });
-  const recorded = await recordCheckResult(
-    key,
-    {
-      check: "c1",
-      commit: "a".repeat(40),
-      negative_control: "Drew one node as two rows and the run failed.",
-      observed: "One row per node.",
-      verdict: "pass",
-    },
-    { actor: recorderActor, as: "agent" }
-  );
-
-  const answerWords = longWords("said", 160);
-  const answered = await createAsk(
-    key,
-    { question: "Which of the two layouts is the page?", urgency: "high" },
-    asPlanner
-  );
-  await answerAsk(answered.id, { expected_edited_at: null, selected: [], text: answerWords });
-  const answeredLong = await seedAskWithQuestion(
-    key,
-    { question: longWords("asked", 160), urgency: "high" },
-    asPlanner
-  );
-  await answerAsk(answeredLong.id, {
-    expected_edited_at: answeredLong.edited_at ?? null,
-    selected: [],
-    text: "The first.",
-  });
-  const waitingLong = await seedAskWithQuestion(
-    key,
-    { question: longWords("waits", 160), urgency: "high" },
-    asPlanner
-  );
-  const openQuestion = await createAsk(
-    key,
-    {
-      options: [{ label: "1280 px" }, { label: "1024 px" }],
-      question: "At which width does the group move under the words?",
-      urgency: "high",
-    },
-    asPlanner
-  );
-
-  const ids = {
-    changed: "d-changed",
-    raw: "d-raw",
-    shaping: "d-shaping",
-    unsure: "d-unsure",
-  };
-  const decisionBlock = (id: string, attributes: string, heading: string, words: string) =>
-    `:::decision{#${id}${attributes}}\n### ${heading}\n\n${words}\n:::\n`;
-  await editArtifact(
-    issue.primary_artifact_id,
-    {
-      ops: [
-        {
-          after: "end",
-          markdown: [
-            "## Decisions\n",
-            decisionBlock(
-              ids.shaping,
-              ` shaped="${spec("r-one")}"`,
-              "Draw a statement on one line",
-              `Shapes ${spec("r-one")}.`
-            ),
-            decisionBlock(
-              ids.changed,
-              ` shaped="${spec("r-cites")}"`,
-              "Name every node from one read",
-              `${CHANGED_DECISION_WORDS} Shapes ${spec("r-cites")}.`
-            ),
-            decisionBlock(
-              ids.unsure,
-              ' uncertainty="high"',
-              "Fold to the frontier and not to a depth",
-              "A reader who never finds the newest question would change this. " +
-                `It follows dispatch://${key}/artifact/${plan.artifact.slug}#b-t1.`
-            ),
-          ].join("\n"),
-          op: "insert",
-        },
-      ],
-    },
-    asPlanner
-  );
-  await editArtifact(
-    plan.artifact.id,
-    {
-      ops: [
-        {
-          after: "end",
-          markdown: `::::decision{#${ids.raw}}\n### Keep the source out of the rows\n\nIt names ${spec("r-one")}.\n\n:::requirement{#r1}\nThe page draws no raw source.\n:::\n::::\n`,
-          op: "insert",
-        },
-      ],
-    },
-    asPlanner
-  );
-  const change = await createComment(key, {
-    anchor: { artifact: issue.primary_artifact_id, quote: CHANGED_DECISION_WORDS },
-    body: "Name them from the tree instead.",
-  });
-
-  const comment = await createComment(key, { body: "These rows read well." });
-  const longComment = await createComment(key, { body: longWords("mine", 160) });
-  const longMessage = await createMessage(key, { body: longWords("plan", 160) }, asPlanner);
-  const linked = await createMessage(
-    key,
-    {
-      body: `Read [the notes](https://example.com/notes) with dispatch://${child.key} beside them, in UTF-16.`,
-    },
-    asPlanner
-  );
-  const replies: string[] = [];
-  for (const message of [longMessage, linked]) {
-    replies.push((await createMessage(key, { body: "Read.", in_reply_to: message.id })).id);
-  }
-  const picture = await uploadPicture(key, "layout.png");
-  const pictured = await createComment(key, {
-    body: `The layout at 1440 px:\n\n![The layout at 1440 px](dispatch://${key}/artifact/${picture})`,
-  });
-  return {
-    answered: answered.id,
-    answeredLong: answeredLong.id,
-    answerWords,
-    blocker: blocker.key,
-    change: change.id,
-    changed: blockNode(specSlug, ids.changed),
-    child: child.key,
-    childTitle,
-    comment: comment.id,
-    key,
-    linked: linked.id,
-    longComment: longComment.id,
-    longMessage: longMessage.id,
-    openQuestion: openQuestion.id,
-    picture,
-    pictured: pictured.id,
-    raw: blockNode(plan.artifact.slug, ids.raw),
-    replies,
-    result: recorded.result.id,
-    shaping: blockNode(specSlug, ids.shaping),
-    slugs: {
-      notes: notes.artifact.slug,
-      plan: plan.artifact.slug,
-      spec: specSlug,
-      verification: verification.artifact.slug,
-    },
-    unsure: blockNode(specSlug, ids.unsure),
-    waitingLong: waitingLong.id,
-  };
-}
+const _ONE_LINE_WORDS = "The page draws one row per node.";
 
 export const LONG_ROWS = 60;
 
@@ -1210,13 +874,9 @@ export async function seedWideNote(): Promise<WideNoteSeed> {
     project: PROJECT,
     title: "A note holds a table wider than a phone",
   });
-  const summary =
-    ':::callout{#summary kind="note"}\nWhat the issue is about, in a sentence.\n:::\n';
-  const note = `:::callout{#n-wide kind="note"}\n${wideNoteTable()}\n:::\n`;
-  await editArtifact(issue.primary_artifact_id, {
-    ops: [{ after: "end", markdown: `${summary}\n${note}`, op: "insert" }],
+  const note = await createComment(issue.key, {
+    body: wideNoteTable(),
+    under: `dispatch://${issue.key}`,
   });
-  const specSlug =
-    ((await getIssue(issue.key)).artifacts ?? []).find((artifact) => artifact.primary)?.slug ?? "";
-  return { key: issue.key, note: blockNode(specSlug, "n-wide") };
+  return { key: issue.key, note: `comment/${note.id}` };
 }
