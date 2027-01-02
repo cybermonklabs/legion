@@ -56,6 +56,9 @@ func TestZZTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pooled.Exec(t.Context(), "vacuum (analyze)"); err != nil {
+		t.Fatal(err)
+	}
 	config := pooled.Conn().Config().Copy()
 	pooled.Release()
 	const rounds = 20
@@ -74,9 +77,6 @@ func TestZZTime(t *testing.T) {
 	}
 	state("after the seed")
 	for index, agents := range []int{10, 412, 10000} {
-		if agents != 10000 {
-			continue
-		}
 		login := corpus.People[index].Login
 		viewer := access.VisibilityArgument(model.Viewer{Person: login, Sees: []string{listseed.ListsProject, listseed.SecondProject}})
 		for _, form := range []struct {
@@ -110,7 +110,7 @@ func TestZZTime(t *testing.T) {
 				return text
 			}
 			for round := range rounds {
-				if round < 8 {
+				if agents == 10000 && round < 8 {
 					state(fmt.Sprintf("before round %d", round))
 					for _, build := range builds {
 						rows, err := db.Pool.Query(t.Context(), "explain "+literal(build.text))
@@ -142,7 +142,7 @@ func TestZZTime(t *testing.T) {
 						t.Fatal(err)
 					}
 					took[build.name] = append(took[build.name], time.Since(began))
-					t.Logf("ROUND %d, %s, %s: %.1f ms", round, form.name, build.name, float64(time.Since(began).Microseconds())/1000)
+					t.Logf("ROUND %d, agents=%d, %s, %s: %.1f ms", round, agents, form.name, build.name, float64(time.Since(began).Microseconds())/1000)
 					answer[build.name] = strings.Join(read, "\n")
 				}
 			}
