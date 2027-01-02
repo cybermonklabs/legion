@@ -134,12 +134,10 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 	}
 
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": burstableLiveRepository.String()}, nil)
-	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/gated-steps", map[string]any{"steps": []string{"spec"}}, nil)
-	var projects struct {
-		Items []json.RawMessage `json:"items"`
-	}
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"gated_steps": []string{"spec"}}, nil)
+	var projects wholeList[json.RawMessage]
 	dispatchCall(t, r.scratch.base, http.MethodGet, "/api/v2/projects?limit=200", nil, &projects)
-	row := issueCreateProject(t, projects.Items, r.cfg.Project)
+	row := issueCreateProject(t, projects, r.cfg.Project)
 	var settings struct {
 		GatedSteps     []string `json:"gated_steps"`
 		ProvenSessions *bool    `json:"proven_sessions"`
@@ -148,14 +146,14 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 		t.Fatalf("project %s reads %s, want gated_steps [spec] and proven_sessions false (%v)", r.cfg.Project, row, err)
 	}
 	r.note("the project as Dispatch reads it: %s", row)
-	if _, err := personGet(scratchDispatchClient, r.scratch.base, in.person, "/api/v1/whoami"); err != nil {
+	if _, err := personGet(scratchDispatchClient, r.scratch.base, in.person, "/api/v2/me"); err != nil {
 		t.Fatalf("sign %s in to scratch Dispatch: %v", in.person, err)
 	}
 
 	var issue string
 	if !arm.controllerOnly {
 		issue = firstMessageIssue(t, r, "Production issue creation proof", false)
-		dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
+		dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	}
 
 	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, in.host, in.image, in.kubeconfig, in.kubecontext,
