@@ -58,6 +58,9 @@ func TestStep3Last(t *testing.T) {
 	started := time.Now()
 	through := step3Last(t, config, string(sql), step3LastNeeds, func(line string) { t.Log("LAST," + line) })
 	t.Logf("every statement ran: %t; %.0f s", through, time.Since(started).Seconds())
+	if !through {
+		t.Error("the file stopped before its end; what it said until then stands above")
+	}
 }
 
 // step3Last runs the statements one after the other on one connection and stops at the first that fails. It says numbers, times and

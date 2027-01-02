@@ -1164,7 +1164,13 @@ func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
 	ctx := t.Context()
 	run := func(what, sql string, args ...any) {
 		t.Helper()
-		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, sql, args...)
+			return err
+		}); err != nil {
 			t.Fatalf("%s: %v", what, step3Told(err))
 		}
 	}
@@ -1537,6 +1543,19 @@ func TestStep3(t *testing.T) {
 		t.Setenv("STEP3_NOT_BY", "nobody")
 		t.Setenv("STEP3_NAMED", named)
 		step3Measure(t)
+	})
+	given := filepath.Join(os.Getenv("RT_INPUTS"), "last.sql")
+	sql, err := os.ReadFile(given)
+	if os.Getenv("RT_INPUTS") == "" || err != nil {
+		t.Log("the run was given no last file")
+		return
+	}
+	t.Run("the last file", func(t *testing.T) {
+		t.Setenv("STEP3_DSN", address)
+		t.Setenv("STEP3_LAST_SQL", given)
+		t.Setenv("STEP3_LAST_SHA256", fmt.Sprintf("%x", sha256.Sum256(sql)))
+		t.Setenv("STEP3_END", time.Now().Add(2*step3LastNeeds).Format(time.RFC3339))
+		TestStep3Last(t)
 	})
 }
 
