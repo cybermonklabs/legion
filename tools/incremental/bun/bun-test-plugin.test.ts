@@ -200,6 +200,11 @@ class Project {
       .slice("test/".length, -".test.ts".length);
   }
 
+  /** How many modules Bun made and keeps for the next process. */
+  transpiled(): number {
+    return readdirSync(join(this.#above, "memory/transpiled")).length;
+  }
+
   remove() {
     rmSync(this.#above, { recursive: true, force: true });
   }
@@ -1121,6 +1126,45 @@ test("a test file that `bun test` never came to fails, also where it ends well",
     // A file in which the pattern names no test came to its end all the same.
     project.flags = ["-t", "named"];
     expect(project.run()).toMatchObject({ ran: ["first", "second"], failed: [], exitCode: 0 });
+  } finally {
+    project.remove();
+  }
+}, 60_000);
+
+test("a module so large that Bun keeps what it made of it counts as any other", () => {
+  const spare = Array.from(
+    { length: 2000 },
+    (_, i) => `function spare${i}(x) { return x + ${i}; }\n`
+  );
+  const project = new Project({
+    "package.json": "{}",
+    "app/package.json": "{}",
+    "app/src/large.ts": `export function used() { return 1; }\n${spare.join("")}`,
+    "node_modules/large/index.js": `exports.two = () => 2;\n${spare.join("")}`,
+    "app/test/large.test.ts": `${imports}import { two } from "large";\nimport { used } from "../src/large";\ntest("large", () => expect(used() + two()).toBe(3));\n`,
+  });
+  const edit = (path: string, from: string, to: string) => {
+    const at = join(project.root, path);
+    project.write(path, readFileSync(at, "utf8").replace(from, to));
+    const { kept, failed } = project.run();
+    return [...kept.map((name) => `kept ${name}`), ...failed.map((name) => `failed ${name}`)];
+  };
+  try {
+    expect(project.run()).toMatchObject({ ran: ["large"], failed: [] });
+    expect(project.transpiled()).toBeGreaterThanOrEqual(2);
+    expect({
+      nothing: edit("app/src/large.ts", "", ""),
+      unused: edit("app/src/large.ts", "x + 7;", "x + 8;"),
+      used: edit("app/src/large.ts", "return 1;", "return 2;"),
+      back: edit("app/src/large.ts", "return 2;", "return 1;"),
+      package: edit("node_modules/large/index.js", "() => 2;", "() => 3;"),
+    }).toEqual({
+      nothing: ["kept large"],
+      unused: ["kept large"],
+      used: ["failed large"],
+      back: ["kept large"],
+      package: ["failed large"],
+    });
   } finally {
     project.remove();
   }

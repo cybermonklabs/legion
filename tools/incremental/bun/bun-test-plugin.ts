@@ -319,6 +319,11 @@ async function run(id: number, set: TestSet, paths: string[]) {
   project.look(set.files());
   sources.save();
   const marked = project.writeMarked(paths, join(scratch, "marked"));
+  // Bun keeps here what it makes of a large module, by a digest of the text that it got: it reads a package's file all the same, and asks for
+  // ours with their marks.
+  const made = resolve(MEMORY ?? scratch, "transpiled");
+  // A file that saw no directory here would run again once there is one.
+  mkdirSync(made, { recursive: true });
   const umask = process.umask();
   const { flags, variables } = set.start(scratch, workers > 1 && paths.length > 1);
   const named = new Map(paths.map((path) => [path, relative(set.in, join(ROOT, path))]));
@@ -334,7 +339,7 @@ async function run(id: number, set: TestSet, paths: string[]) {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    // A shell would name the directory in PWD. Bun keeps what it made of a module for the next process, and doesn't ask a plug-in then.
+    // A shell would name the directory in PWD.
     env: {
       ...process.env,
       ...variables,
@@ -343,7 +348,7 @@ async function run(id: number, set: TestSet, paths: string[]) {
       INCREMENTAL_BUN_SCRATCH: scratch,
       INCREMENTAL_BUN_UMASK: String(umask),
       INCREMENTAL_BUN_SET: set.name,
-      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: made,
     },
   });
   running.add(child);
@@ -451,7 +456,7 @@ async function run(id: number, set: TestSet, paths: string[]) {
         ],
         shared: said ? [shared] : [],
         parts: [
-          { files: [scratch], asked: [counts] },
+          { files: [scratch, made], asked: [counts] },
           // The version of this plug-in stands for its own modules.
           {
             files: [
