@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -177,11 +178,12 @@ func TestFinishedTaskWindowBoundsNativeLookups(t *testing.T) {
 		maxRowsPerTable = 4000
 	)
 	ctx := t.Context()
-	q := storetest.Open(t).Pool
+	database := storetest.Open(t)
+	q := database.Pool
 	asOf := time.Now()
 	projects := []string{project}
 	seedFinishedWindowProjects(t, q, projects)
-	seedFinishedWindowIssues(t, q, projects, 1, issueCount, asOf.Add(-24*time.Hour))
+	seedFinishedWindowNativeIssues(t, database, project, issueCount, asOf.Add(-24*time.Hour))
 	execFinishedWindowPrefix(t, q, `insert into workflow_task_slots (issue_key, task_key, task_id, closed_at)
 		select key, 'build', 'build', closed_at - interval '1 hour'
 		from issues where project_key = $1`, project)
@@ -250,14 +252,49 @@ func TestFinishedTaskWindowBoundsNativeLookups(t *testing.T) {
 	}
 }
 
-func seedFinishedWindowIssues(t *testing.T, q *store.Pool, projects []string, first, last int, newestClose time.Time) {
-	t.Helper()
-	execFinishedWindowPrefix(t, q, `insert into issues (key, project_key, number, title, status, closed_at, created_at, rank, created_by)
+const finishedWindowIssuesInsert = `insert into issues (key, project_key, number, title, status, closed_at, created_at, rank, created_by)
 		select p.key || '-' || n, p.key, n, 'Finished', 'done', closed_at, closed_at - interval '2 days', 'Z' || n,
 			'{"kind":"user","id":"alice"}'
 		from projects p cross join generate_series($2::int, $3::int) n
 		cross join lateral (select $4::timestamptz - (n - $2::int) * interval '1 minute' as closed_at) c
-		where p.key = any($1::text[])`, projects, first, last, newestClose)
+		where p.key = any($1::text[])`
+
+func seedFinishedWindowIssues(t *testing.T, q *store.Pool, projects []string, first, last int, newestClose time.Time) {
+	t.Helper()
+	execFinishedWindowPrefix(t, q, finishedWindowIssuesInsert, projects, first, last, newestClose)
+}
+
+func seedFinishedWindowNativeIssues(t *testing.T, database *store.Store, project string, count int, newestClose time.Time) {
+	t.Helper()
+	// The original fixture inserts new issues and queues their first embeddings. The embeddings
+	// trigger refreshes their search coverage from the new rows, as in the per-issue enqueue.
+	const embeddingKeys = `array(select key from issues
+		where project_key = $1 and number between 1 and $2 and not public.search_upkeep_has_switched())`
+	statements := []apitest.CutBulkStatement{
+		{Text: `set local enable_seqscan = off`},
+		{Text: `alter table issues disable trigger issues_embeddings_enqueue,
+			disable trigger meaning_vectors_issue_insert, disable trigger search_coverage_issues_rows,
+			disable trigger issues_issue_resolved_insert`},
+		{Text: finishedWindowIssuesInsert, Arguments: []any{[]string{project}, 1, count, newestClose}},
+		{Text: apitest.IssueEmbeddingsInsert(embeddingKeys), Arguments: []any{project, count}},
+		{Text: `select public.meaning_vectors_queue_owner_if_source('issue', e.id)
+			from embeddings e join issues i on i.key = e.id
+			where i.project_key = $1 and i.number between 1 and $2 and e.kind = 'issue'
+				and e.embedding is not null and e.model is not null`, Arguments: []any{project, count}},
+		{Text: `set constraints all immediate`},
+		{Text: `alter table issues enable trigger issues_embeddings_enqueue,
+			enable trigger meaning_vectors_issue_insert, enable trigger search_coverage_issues_rows,
+			enable trigger issues_issue_resolved_insert`},
+	}
+	const batchSize = 500
+	for first := 1; first <= count; first += batchSize {
+		statements = append(statements, apitest.CutBulkStatement{
+			Text: `select public.issue_resolved_recompute(array(select key from issues
+				where project_key = $1 and number between $2 and $3), false)`,
+			Arguments: []any{project, first, min(count, first+batchSize-1)},
+		})
+	}
+	apitest.RunCutBulk(t, database, "seed native task window issues and their search and resolved rows", statements)
 }
 
 func seedFinishedWindowProjects(t *testing.T, q *store.Pool, projects []string) {
