@@ -348,7 +348,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		return a.refreshGoingRow(ctx, request, reader.viewer, *plan, row.Number, fresh)
 	}
 	if goingplan.IsCall(row.Tool) && !row.Kept() {
-		shown := resolved.Observation
+		_ = resolved.Observation
 		resolved.Observation = before
 		if !goingplan.SameValue(resolved.Arguments, row.Arguments) {
 			if resolved.Observation, err = backend.Observe(ctx, resolved.Change()); err != nil {
@@ -357,9 +357,6 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		}
 		call := calls[0]
 		call.IfMatch = resolved.Observation.Tag
-		if committed {
-			resolved.Observation = shown
-		}
 		var guard *goingWordsGuard
 		if worded {
 			guard = a.goingWordsGuard(caller.Actor, request.Run)
