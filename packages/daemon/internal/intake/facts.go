@@ -1908,25 +1908,27 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, int6
 	return issue, true, applied, nil
 }
 
+// OlderThan reports whether the notice was written before the readmission at the sequence readmitted. A
+// notice with no sequence is older than none.
+func (f StopReached) OlderThan(readmitted int64) bool { return f.Seq != 0 && readmitted > f.Seq }
+
 // settleStopReached refuses a stop notice older than the run it would end. A readmission records
 // the sequence of the status move that started the issue's newer run (record.Issue.ReadmittedSeq).
 // A notice below that sequence was written before that move, so the readmission came after the
 // stop and overrides it: the notice applies nothing, and the readmission's sequence is reported as
-// OutdatedBy. A notice at a later sequence is a later stop, and it applies.
+// OutdatedBy. A notice at a later sequence is a later stop, and it applies. The first start of an
+// issue at a todo or a label that is newer than the stop above it records that sequence there too.
 //
 // Only a readmission outdates a notice. A later comment, a title change, or a status move that
 // starts no newer run (in_progress to in_review) leaves the stop to apply: no newer run exists for
 // it to end, and refusing it would leave the issue running beneath a stopped one. A notice with no
 // sequence, or on an issue this daemon does not record, applies as before.
 func settleStopReached(ctx context.Context, tx pgx.Tx, stop StopReached) (Fact, bool, int64, error) {
-	if stop.Seq == 0 {
-		return stop, true, 0, nil
-	}
 	recorded, err := record.NewStore().Issue(ctx, tx, stop.Issue)
 	if err != nil {
 		return nil, false, 0, fmt.Errorf("read the record of %s before applying the stop of %s at %d: %w", stop.Issue, stop.By, stop.Seq, err)
 	}
-	if recorded != nil && recorded.ReadmittedSeq > stop.Seq {
+	if recorded != nil && stop.OlderThan(recorded.ReadmittedSeq) {
 		return nil, false, recorded.ReadmittedSeq, nil
 	}
 	return stop, true, 0, nil
