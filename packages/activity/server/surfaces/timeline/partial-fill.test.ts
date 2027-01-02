@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -8,7 +8,13 @@ import { pageSize } from "../../../shared/contract";
 import { apiRoutes } from "../../../shared/routes";
 import { timelinePageSchema, timelineSchema } from "../../../shared/timeline";
 import { createHandler } from "../../http";
-import { openModel, openReadModel, type ReadModel, surfacePreparation } from "../../model";
+import {
+  migratedModelImage,
+  openModel,
+  openReadModel,
+  type ReadModel,
+  surfacePreparation,
+} from "../../model";
 import { fillSurfaceHistory } from "../../model/surface-history";
 import type { Evidence, Sources } from "../../sources/types";
 import { routes } from "./index";
@@ -21,6 +27,13 @@ const directoriesRoot = temporaryDirectory("activity-timeline-parts", {
   root: memoryRoot({ need: 8 * 1024 * 1024 }),
 });
 const directories = (suffix?: string) => mkdtempSync(join(directoriesRoot, `${suffix ?? "row"}-`));
+// A model on a file in a new folder. The file starts as the database the migrations give, which
+// the process holds as the image its in-memory models copy, so opening it runs no migration.
+function fileModel(suffix: string) {
+  const path = join(directories(suffix), "model.sqlite");
+  writeFileSync(path, migratedModelImage(migrations));
+  return { path, model: openModel(path, migrations) };
+}
 const hour = 3_600_000;
 const day = 24 * hour;
 const start = Date.UTC(2026, 11, 20);
@@ -191,10 +204,8 @@ async function timeline(handle: (request: Request) => Promise<Response>, query: 
 }
 
 test("a fill in parts writes the same rows as one whole write", async () => {
-  const wholePath = join(directories("whole"), "model.sqlite");
-  const partsPath = join(directories("parts"), "model.sqlite");
-  const whole = openModel(wholePath, migrations);
-  const parts = openModel(partsPath, migrations);
+  const { model: whole } = fileModel("whole");
+  const { path: partsPath, model: parts } = fileModel("parts");
   let reader: ReadModel | undefined;
   try {
     await whole.refresh(sources(), cut, signal, steps);
@@ -243,8 +254,7 @@ test("a fill in parts writes the same rows as one whole write", async () => {
 });
 
 test("one history part reaches back exactly one UTC day", async () => {
-  const path = join(directories("one-part"), "model.sqlite");
-  const model = openModel(path, migrations);
+  const { model } = fileModel("one-part");
   const step = steps[0];
   try {
     const published = await model.refresh(sources(), cut, signal, steps);
@@ -279,8 +289,7 @@ test("one history part reaches back exactly one UTC day", async () => {
 });
 
 test("the step takes the part that fits its budget and leaves the rest pending", async () => {
-  const path = join(directories("budget"), "model.sqlite");
-  const model = openModel(path, migrations);
+  const { model } = fileModel("budget");
   try {
     const first = await model.refresh(sources(), cut, signal, steps);
     // With no measured cost, the first refresh writes the whole window.
@@ -315,8 +324,7 @@ test("the step takes the part that fits its budget and leaves the rest pending",
 });
 
 test("after a refresh that did not keep the Timeline, the next one starts from the newest day", () => {
-  const path = join(directories("after-failure"), "model.sqlite");
-  const model = openModel(path, migrations);
+  const { model } = fileModel("after-failure");
   try {
     const last = {
       generation: "older",
@@ -335,8 +343,7 @@ test("after a refresh that did not keep the Timeline, the next one starts from t
 });
 
 test("a page whose window starts before the fill says so and counts from the core tables", async () => {
-  const path = join(directories("notice"), "model.sqlite");
-  const model = openModel(path, migrations);
+  const { model } = fileModel("notice");
   try {
     const first = await model.refresh(sources(), cut, signal, steps);
     const handle = createHandler(routes({ model, sources: sources() }));
@@ -368,8 +375,7 @@ test("a page whose window starts before the fill says so and counts from the cor
 });
 
 test("a Timeline page continued after a part landed is read again", async () => {
-  const path = join(directories("cursor"), "model.sqlite");
-  const model = openModel(path, migrations);
+  const { path, model } = fileModel("cursor");
   const errors = spyOn(console, "error").mockImplementation(() => undefined);
   try {
     await model.refresh(sources(), cut, signal, steps);
