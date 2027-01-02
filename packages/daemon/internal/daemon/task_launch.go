@@ -395,7 +395,7 @@ func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispat
 	w.deferTaskLaunch(refused, revision, cause, errors.Join(refusal, err))
 	custodyErr := w.custodyRefusals.refused(ctx, launch.Claim, waiting, refusal)
 	if missing, ok := refusal.(taskPullRevisionMissing); ok && err == nil && !moved && missing.stillUnread(snapshot) {
-		key := fmt.Sprintf("%s/%s#%d", launch.Attempt, strings.ToLower(missing.repository), missing.pull)
+		key := fmt.Sprintf("%s/%s#%d", launch.Attempt, strings.ToLower(missing.source.Repository), missing.source.Number)
 		return errors.Join(custodyErr, w.noticeTaskLaunchOnce(ctx, missing.architectIssue, "task-pull-revision-missing", key,
 			record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
 				"Task %s is waiting because %s. Restore the pull request's repository proof or edit the plan.", launch.Task, missing)}))
@@ -1661,11 +1661,12 @@ func hasRenamedPullHead(snapshot dispatch.WorkflowSnapshot, binding report.Bindi
 		})
 }
 
-// identifiedPullHead reports whether Dispatch has read the head of an identified pull request with this
-// number, under any repository name. Only then can Dispatch choose the revision of a planned launch.
-func identifiedPullHead(snapshot dispatch.WorkflowSnapshot, number int) bool {
+func identifiedPullHead(snapshot dispatch.WorkflowSnapshot, source report.ResultPullRequest) bool {
+	followRename := source.RepositoryID > 0 && source.PullID > 0
 	return slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
-		return pull.Number == number && pull.Head != "" && (pull.RepositoryID != 0 || pull.PullID != 0)
+		return pull.Number == source.Number && pull.Head != "" && (pull.RepositoryID != 0 || pull.PullID != 0) &&
+			source.MatchesIdentity(pull.RepositoryID, pull.PullID) &&
+			(followRename || strings.EqualFold(pull.Repository, source.Repository))
 	})
 }
 
