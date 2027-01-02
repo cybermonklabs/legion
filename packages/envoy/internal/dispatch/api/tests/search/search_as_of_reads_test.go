@@ -746,7 +746,7 @@ func TestASearchOfOneProjectAtACutSeeksItsPhraseInNoDocumentOfAnother(t *testing
 			return ""
 		})
 	everywhere := sent
-	everywhere.SQL = strings.ReplaceAll(sent.SQL, searchkit.SearchAsOfDocumentWordsForTest, "q.tsq")
+	everywhere.SQL = strings.ReplaceAll(sent.SQL, searchkit.SearchAsOfDocumentWordsForTest, "v.search @@ q.tsq")
 	blocksRead := func(statement explaintest.Statement) (blocks float64, scans []string) {
 		t.Helper()
 		plan := searchPlanAtTheCut(t, w.database, statement, *searchkit.SearchKeywordScanForTest, "analyze, buffers")
@@ -784,10 +784,11 @@ const documentsMostlyOfTheSameWords = `
 // TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex: Postgres counts no cost for reading the
 // words of a long document, which stand outside its row. So where many documents hold the words of a
 // search, it takes the whole table for cheaper than the word index, and reads the words of every
-// document. The statement gives each row that a scan reads a price, so that it takes the index, as it
-// does for a word that one document holds. That price counts only while nothing dearer hides it, so
-// the documents found are joined to the table of documents in one pass, and not opened one by one. A
-// search of a project with few documents starts from those, and opens the words of no other.
+// document. The statement gives each row that a scan reads a price, and chooses the documents with the
+// words on its own, where no dearer join hides that price. So it takes the index, in a project with few
+// documents too, and then goes once to the table of documents. A search that only leaves a word out
+// finds nothing by the index, so no scan tests the words: the search tests them at its end, for the
+// documents of its project.
 func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
@@ -798,7 +799,7 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
-	apitest.SeedExec(t, w.database, "documents of which most hold the words", documentsMostlyOfTheSameWords, "ASWO", 1500, cut.Time().Add(-10*time.Minute), 75)
+	apitest.SeedExec(t, w.database, "documents of which most hold the words", documentsMostlyOfTheSameWords, "ASWO", 1500, cut.Time().Add(-10*time.Minute), 94)
 	apitest.SeedExec(t, w.database, "a few documents that all hold the words", documentsMostlyOfTheSameWords, "ASWS", 5, cut.Time().Add(-10*time.Minute), 100)
 	apitest.SeedExec(t, w.database, "the words of those documents", `
 		with made as (
@@ -818,7 +819,7 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 		}
 		return ways
 	}
-	const common, rare = `"locker holds"`, "capstan"
+	const common, rare, without = `"locker holds"`, "capstan", "-quiet"
 	byWords := []string{"Bitmap Heap Scan on document_search", "Bitmap Index Scan using document_search_vector"}
 	for _, search := range []struct {
 		words, project string
@@ -827,7 +828,8 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 		{common, "", byWords},
 		{common, "ASWO", byWords},
 		{rare, "", byWords},
-		{common, "ASWS", []string{"Index Scan using document_search_pkey on document_search"}},
+		{common, "ASWS", byWords},
+		{without, "ASWS", nil},
 	} {
 		query := meaning(search.words)
 		query.Set("project", search.project)
@@ -853,7 +855,7 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 		if opened == 0 || opened > 20 {
 			t.Errorf("a search of project %q for %s goes to the table of documents %.0f times to choose among those with its words, want 1 to 20:\n%s", search.project, search.words, opened, strings.Join(opens, "\n"))
 		}
-		if search.words != common || search.project == "ASWS" {
+		if search.words != common {
 			continue
 		}
 		unpriced := sent
