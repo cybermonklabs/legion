@@ -3,6 +3,7 @@ package telemetry_test
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -92,29 +93,7 @@ func TestTheActivityIssueHoursReadDecodesTheStoreViewAsLegionDispatch(t *testing
 	if _, err := read(telemetrytest.DispatchReader, scope); !eventstoreaccess.IsCode(err, accessDenied) {
 		t.Errorf("control: with the grant revoked legion_dispatch reads the view: %v, want ACCESS_DENIED", err)
 	}
-	migrations, err := telemetry.EmbeddedSchema()
-	if err != nil {
-		t.Fatal(err)
-	}
-	granted := false
-	for _, migration := range migrations {
-		if migration.Version != activityIssueHoursGrantVersion {
-			continue
-		}
-		statements, err := telemetry.Statements(migration.SQL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, statement := range statements {
-			if err := store.Client(telemetrytest.Schema).Exec(t.Context(), statement); err != nil {
-				t.Fatalf("%s: %v", statement, err)
-			}
-		}
-		granted = len(statements) > 0
-	}
-	if !granted {
-		t.Fatalf("the embedded schema holds no statement of migration %d", activityIssueHoursGrantVersion)
-	}
+	grantActivityIssueHours(t, store)
 	if got, err := read(telemetrytest.DispatchReader, scope); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("once the migration's statements ran again, legion_dispatch reads %+v (%v), want %+v", got, err, want)
 	}
@@ -163,5 +142,107 @@ func TestTheActivityIssueHoursReadRefusesClaimsAboveItsBoundBeforeAnyRead(t *tes
 	if _, err := reader.ActivityProjectHours(t.Context(), scope, at, at.Add(time.Hour), other); err == nil ||
 		!strings.Contains(err.Error(), "is not of an issue of project HRS") {
 		t.Errorf("a claim of another project answers %v, want a refusal", err)
+	}
+}
+
+const (
+	unknownTableFunction = 46
+	unknownIdentifier    = 47
+)
+
+const activityIssueHoursWithoutClaims = `CREATE OR REPLACE VIEW events.activity_issue_hours_public (issue_key String, session_id String,
+    worker_role String, role String, hour_ms Int64, state_names Array(String), state_ms Array(UInt64),
+    published_at DateTime64(6, 'UTC'))
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT issue_key, session_id, worker_role, role, hour_ms, state_names, state_ms, published_at
+FROM values('issue_key String, session_id String, worker_role String, role String, hour_ms Int64, state_names Array(String), state_ms Array(UInt64), published_at DateTime64(6, \'UTC\')',
+    ('HRS-1', 'ses-a', 'implementer', '', 1798848000000, ['model'], [600000], '2027-01-01 05:00:00.123456'))
+WHERE startsWith(issue_key, concat({project:String}, '-'))
+    AND hour_ms >= toUnixTimestamp(toStartOfHour({since:DateTime64(3, 'UTC')})) * 1000
+    AND hour_ms < toUnixTimestamp({until:DateTime64(3, 'UTC')}) * 1000`
+
+// TestTheActivityIssueHoursReadIsRefusedWhileTheStoreHasNoViewOrAnOlderOne reads the chart's hours
+// as legion_dispatch from a store that carries every migration of the schema folder while the store
+// has not made events.activity_issue_hours_public yet, and then while it holds the older view that
+// takes no claims and gives no cover columns. The grant migration applies again while the view is
+// missing. Each read is refused with the store's own exception, UNKNOWN_FUNCTION for the missing
+// view and UNKNOWN_IDENTIFIER for the older one, which ignores the claims it does not know and
+// lacks the cover columns the read names; the older view answers its own columns to the same login,
+// so the refusal comes from those columns and not from the grant. The control reads the same claims
+// once the view has its current parameters and columns, and gets its rows.
+//
+//nolint:paralleltest // sharedStore.Start leases one shared event store and refuses concurrent tests.
+func TestTheActivityIssueHoursReadIsRefusedWhileTheStoreHasNoViewOrAnOlderOne(t *testing.T) {
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	store.MigrateSchema(t)
+	store.GrantReaders(t)
+	admin := store.Client(telemetrytest.Admin)
+	if err := admin.Exec(t.Context(), "DROP VIEW IF EXISTS events.activity_issue_hours_public"); err != nil {
+		t.Fatalf("drop the view: %v", err)
+	}
+	grantActivityIssueHours(t, store)
+	scope := telemetry.Scope{Project: "HRS", Visible: []string{"HRS"}}
+	since := time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)
+	until := since.Add(2 * time.Hour)
+	claims := []telemetry.ActivityClaim{{IssueKey: "HRS-4", SessionID: "ses-c", From: since, To: since.Add(time.Hour)}}
+	reader := telemetry.NewReader(telemetry.Config{URL: store.URL, Read: telemetrytest.DispatchReader})
+	read := func() ([]telemetry.ActivityIssueHour, error) {
+		return reader.ActivityProjectHours(t.Context(), scope, since, until, claims)
+	}
+	if rows, err := read(); !eventstoreaccess.IsCode(err, unknownTableFunction) {
+		t.Errorf("with no view legion_dispatch reads %+v (%v), want UNKNOWN_FUNCTION", rows, err)
+	}
+
+	if err := admin.Exec(t.Context(), activityIssueHoursWithoutClaims); err != nil {
+		t.Fatalf("make the older view: %v", err)
+	}
+	if rows, err := read(); !eventstoreaccess.IsCode(err, unknownIdentifier) || !strings.Contains(err.Error(), "cover_from_ms") {
+		t.Errorf("with the older view legion_dispatch reads %+v (%v), want UNKNOWN_IDENTIFIER for cover_from_ms", rows, err)
+	}
+	older, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), "SELECT issue_key FROM "+
+		"events.activity_issue_hours_public(project = 'HRS', since = '2027-01-02 00:00:00.000', until = '2027-01-02 02:00:00.000', "+
+		"claims = []) FORMAT JSONEachRow")
+	if err != nil || strings.TrimSpace(older) != `{"issue_key":"HRS-1"}` {
+		t.Errorf("legion_dispatch reads the older view's own columns as %q (%v), want its one row", older, err)
+	}
+
+	if err := admin.Exec(t.Context(), activityIssueHoursStandIn); err != nil {
+		t.Fatalf("make the stand-in view: %v", err)
+	}
+	rows, err := read()
+	claimed := slices.ContainsFunc(rows, func(row telemetry.ActivityIssueHour) bool {
+		return row.IssueKey == "HRS-4" && row.SessionID == "ses-c" && row.CoverFromMs == since.UnixMilli() &&
+			row.CoverToMs == since.Add(time.Hour).UnixMilli()
+	})
+	if err != nil || len(rows) != 5 || !claimed {
+		t.Errorf("control: with the current view legion_dispatch reads %+v (%v), want the four span rows of HRS in the two "+
+			"hours and the claim's row", rows, err)
+	}
+}
+
+func grantActivityIssueHours(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	granted := false
+	for _, migration := range migrations {
+		if migration.Version != activityIssueHoursGrantVersion {
+			continue
+		}
+		statements, err := telemetry.Statements(migration.SQL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range statements {
+			if err := store.Client(telemetrytest.Schema).Exec(t.Context(), statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+		granted = len(statements) > 0
+	}
+	if !granted {
+		t.Fatalf("the embedded schema holds no statement of migration %d", activityIssueHoursGrantVersion)
 	}
 }

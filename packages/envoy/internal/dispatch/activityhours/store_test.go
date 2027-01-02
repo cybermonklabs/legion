@@ -20,7 +20,7 @@ func TestTheStoreSaysWhichRefusalsAreForTheReadsSize(t *testing.T) {
 	for _, c := range []struct {
 		code     int
 		tooLarge bool
-	}{{396, true}, {158, false}, {307, false}, {159, false}, {241, false}, {497, false}} {
+	}{{396, true}, {158, false}, {307, false}, {159, false}, {241, false}, {497, false}, {46, false}, {47, false}} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("X-ClickHouse-Exception-Code", strconv.Itoa(c.code))
 			w.WriteHeader(http.StatusInternalServerError)
@@ -46,7 +46,7 @@ func TestTheStorePassesTheClaimsAndReadsThePartOfTheHourEachRowCovers(t *testing
 			`"cover_from_ms":1798863600000,"cover_to_ms":1798866000000}`+"\n")
 	}))
 	defer server.Close()
-	store := TelemetryStore(telemetry.NewReader(telemetry.Config{URL: server.URL, Read: telemetry.Login{User: "legion_dispatch"}}))
+	store := TelemetryStore(telemetry.NewReader(telemetry.Config{URL: server.URL, Read: eventstoreaccess.Login{User: "legion_dispatch"}}))
 	scope := activity.Scope{Project: "HRS", Visible: []string{"HRS"}}
 	window := activity.Window{From: chartAt(2, 0), To: chartAt(6, 0)}
 	claim := activity.HoursClaim{IssueKey: "HRS-2", SessionID: "pod", From: chartAt(4, 20), To: chartAt(5, 40)}
