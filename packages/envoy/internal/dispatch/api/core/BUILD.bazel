@@ -493,6 +493,7 @@ go_test(
         "legion_wait_copies_test.go",
         "refusal_site_test.go",
         "registries_test.go",
+        "roster_sight_test.go",
         "route_roster_hidden_test.go",
         "session_use_test.go",
         "trees_json_test.go",
