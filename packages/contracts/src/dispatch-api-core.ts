@@ -39,16 +39,17 @@ export type DispatchSetting =
   | (WritableSetting & {
       readonly shape: "object";
       readonly list?: never;
+      readonly field: string;
       readonly fields: readonly string[];
       readonly requiredStringFields?: readonly string[];
-      readonly unset: "delete";
+      readonly unset: "null";
     });
 
 export function dispatchSettingWriteMethods(
   setting: DispatchSetting
 ): readonly ("PUT" | "PATCH" | "DELETE")[] {
   if (setting.shape === "readonly") return [];
-  if (setting.list === "projects") return ["PATCH"];
+  if (setting.list === "projects" || setting.shape === "object") return ["PATCH"];
   if (setting.shape === "source" || setting.unset === "delete") return ["PUT", "DELETE"];
   return ["PUT"];
 }
@@ -122,13 +123,13 @@ export const DISPATCH_SETTINGS = {
   },
   "new-issue": {
     scope: "deployment",
-    read: "/api/v2/settings/new-issue",
-    write: "/api/v2/settings/new-issue",
+    read: "/api/v2/settings",
+    write: "/api/v2/settings",
     shape: "object",
+    field: "new_issue",
     fields: ["label", "session"],
     requiredStringFields: ["label", "session"],
-    unset: "delete",
-    noContentOnDelete: true,
+    unset: "null",
   },
 } as const satisfies Readonly<Record<string, DispatchSetting>>;
 
