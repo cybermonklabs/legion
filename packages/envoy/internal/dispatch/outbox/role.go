@@ -1103,7 +1103,7 @@ func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role strin
 	if err != nil {
 		return false, 0, searched, err
 	}
-	deliberate := isKeptDeliberate(item)
+	deliberate := false
 	subject := bus.KeptRoleSubject(role)
 	if cursor.Cursor.ClaimOutstanding(cursor.Written, time.Now) {
 		if !deliberate {
