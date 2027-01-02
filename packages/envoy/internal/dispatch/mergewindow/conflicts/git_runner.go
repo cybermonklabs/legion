@@ -1,19 +1,83 @@
 package conflicts
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
+
+type BlobExperimentKey struct{}
+
+type BlobExperiment struct {
+	Prefetch   bool
+	MergeTrace func(fetches int, err error)
+}
+
+func (g *gitRunner) traceMergeFetches(record func(int, error)) ([]string, func()) {
+	file, err := os.CreateTemp(g.repo.scratch, "merge-trace-")
+	if err != nil {
+		record(0, err)
+		return nil, func() {}
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(file.Name())
+		record(0, err)
+		return nil, func() {}
+	}
+	return []string{"GIT_TRACE2_EVENT=" + file.Name()}, func() {
+		defer os.Remove(file.Name())
+		fetches, err := mergeFetches(file.Name())
+		record(fetches, err)
+	}
+}
+
+func mergeFetches(path string) (int, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+	scan := bufio.NewScanner(file)
+	scan.Buffer(nil, 1<<20)
+	var started bool
+	var fetches int
+	for scan.Scan() {
+		var event struct {
+			Kind string   `json:"event"`
+			Args []string `json:"argv"`
+		}
+		if err := json.Unmarshal(scan.Bytes(), &event); err != nil {
+			return 0, errors.New("invalid Git trace event")
+		}
+		switch event.Kind {
+		case "start":
+			started = started || slices.Contains(event.Args, "merge-tree")
+		case "child_start":
+			if slices.Contains(event.Args, "fetch") {
+				fetches++
+			}
+		}
+	}
+	if err := scan.Err(); err != nil {
+		return 0, err
+	}
+	if !started {
+		return 0, errors.New("Git trace contains no merge-tree start")
+	}
+	return fetches, nil
+}
 
 type gitRunner struct {
 	repo      *repository
@@ -65,6 +129,12 @@ func (g *gitRunner) executeTo(ctx context.Context, stdin []byte, stdout io.Write
 		proxyPassword = g.via.proxy.password()
 	} else if withRemote && g.repo.relay != "" {
 		env = append(env, "HTTPS_PROXY="+g.repo.relay)
+	}
+	probe, _ := ctx.Value(BlobExperimentKey{}).(*BlobExperiment)
+	if probe != nil && probe.MergeTrace != nil && gitSubcommand(args) == "merge-tree" {
+		trace, done := g.traceMergeFetches(probe.MergeTrace)
+		defer done()
+		env = append(env, trace...)
 	}
 	started := time.Now()
 	out, err := GitCommand{Dir: g.dir, Env: env, Config: config, Stdin: stdin, Stdout: stdout}.Run(ctx, args...)

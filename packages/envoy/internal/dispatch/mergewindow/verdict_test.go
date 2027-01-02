@@ -187,7 +187,8 @@ func newVerdictRig(t *testing.T) *verdictRig {
 				t.Error("the real small-leaf conflict worker has no timing observer")
 				return
 			}
-			phases, commands := rig.h.ConflictWorkerTiming()
+			phases, commands, trace := rig.h.ConflictWorkerTiming()
+			t.Logf("cold verdict merge transport: case=%q merges=%d fetches=%d errors=%d", t.Name(), trace.Merges, trace.Fetches, trace.Errors)
 			metrics, err := json.Marshal(map[string]any{"phases": phases, "commands": commands})
 			if err != nil {
 				t.Errorf("encode real conflict worker metrics: %v", err)

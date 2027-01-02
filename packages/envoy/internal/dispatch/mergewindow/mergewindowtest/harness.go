@@ -694,6 +694,12 @@ type headRow struct {
 	reviewID                      int
 }
 
+type WorkerMergeTrace struct {
+	Merges  int `json:"merges"`
+	Fetches int `json:"fetches"`
+	Errors  int `json:"errors"`
+}
+
 type WorkerPhase struct {
 	Calls int   `json:"calls"`
 	NS    int64 `json:"ns"`
@@ -705,7 +711,7 @@ type WorkerPhase struct {
 // the one the evaluator loads its snapshots by, and, with ReadsHeads, the one the reconcile writes
 // head rows by.
 type Harness struct {
-	ConflictWorkerTiming func() (map[string]WorkerPhase, map[string]conflicts.GitCommandStats)
+	ConflictWorkerTiming func() (map[string]WorkerPhase, map[string]conflicts.GitCommandStats, WorkerMergeTrace)
 
 	t             *testing.T
 	Store         *store.Store
@@ -787,10 +793,23 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 	origin := NewOrigin(t)
 	workerHandler := conflicts.NewHandler(t.TempDir(), origin.URL(), 4)
 	var handler http.Handler = workerHandler
-	var workerTiming func() (map[string]WorkerPhase, map[string]conflicts.GitCommandStats)
+	var workerTiming func() (map[string]WorkerPhase, map[string]conflicts.GitCommandStats, WorkerMergeTrace)
 	if strings.HasPrefix(t.Name(), "TestMergeWindowVerdictForEveryPullRequest/") && !strings.HasSuffix(t.Name(), "/cold_700_without_statistics") {
 		var mu sync.Mutex
 		phases := make(map[string]WorkerPhase)
+		var trace WorkerMergeTrace
+		probe := &conflicts.BlobExperiment{
+			Prefetch: false,
+			MergeTrace: func(fetches int, err error) {
+				mu.Lock()
+				defer mu.Unlock()
+				trace.Merges++
+				trace.Fetches += fetches
+				if err != nil {
+					trace.Errors++
+				}
+			},
+		}
 		record := func(phase string, elapsed time.Duration) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -800,9 +819,10 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 			phases[phase] = m
 		}
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			workerHandler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), conflicts.WorkerPhaseKey{}, record)))
+			ctx := context.WithValue(r.Context(), conflicts.WorkerPhaseKey{}, record)
+			workerHandler.ServeHTTP(w, r.WithContext(context.WithValue(ctx, conflicts.BlobExperimentKey{}, probe)))
 		})
-		workerTiming = func() (map[string]WorkerPhase, map[string]conflicts.GitCommandStats) {
+		workerTiming = func() (map[string]WorkerPhase, map[string]conflicts.GitCommandStats, WorkerMergeTrace) {
 			mu.Lock()
 			defer mu.Unlock()
 			snapshot := make(map[string]WorkerPhase, len(phases))
@@ -810,7 +830,7 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 				snapshot[phase] = m
 			}
 			stats, _ := conflicts.Stats(workerHandler, Repo)
-			return snapshot, stats.Git
+			return snapshot, stats.Git, trace
 		}
 	}
 	worker := httptest.NewServer(handler)
