@@ -33,11 +33,18 @@ func (o *Ops) writePermit(ctx context.Context) (*permit, error) {
 	if err := registrationRefusal(r); err != nil {
 		return nil, err
 	}
-	client, err := o.listener(ctx, r.detection.Session)
-	if err != nil {
-		return nil, err
+	return &permit{o: o, pinned: r}, nil
+}
+
+func (p *permit) caller(ctx context.Context) (*listenerclient.Caller, error) {
+	if p.client == nil {
+		client, err := p.o.listener(ctx, p.pinned.detection.Session)
+		if err != nil {
+			return nil, err
+		}
+		p.client = client
 	}
-	return &permit{o: o, pinned: r, client: client}, nil
+	return p.client, nil
 }
 
 func (p *permit) clear(ctx context.Context, write agentsocket.Write) (cleared, error) {

@@ -317,7 +317,11 @@ func (o *Ops) Send(ctx context.Context, in SendInput) (listenerclient.Result[lis
 		return none, err
 	}
 	write.Key = ready.key
-	result, err := p.client.Send(p.at(ctx, write), listenerwire.SendRequest{MessageBody: messageBody(in.Message, ready.key, ready.resolved.detection.ReplyAddress), TargetSession: in.Session})
+	client, err := p.caller(ctx)
+	if err != nil {
+		return none, err
+	}
+	result, err := client.Send(p.at(ctx, write), listenerwire.SendRequest{MessageBody: messageBody(in.Message, ready.key, ready.resolved.detection.ReplyAddress), TargetSession: in.Session})
 	return result, failure(err, "envoy session send", in.Session, ready)
 }
 
@@ -348,9 +352,13 @@ func (o *Ops) Publish(ctx context.Context, in PublishInput) (listenerclient.Resu
 		return none, err
 	}
 	write.Key = ready.key
+	client, err := p.caller(ctx)
+	if err != nil {
+		return none, err
+	}
 	body := messageBody(in.Message, ready.key, ready.resolved.detection.Session)
 	body.Payload = in.Payload
-	result, err := p.client.Publish(p.at(ctx, write), listenerwire.PublishRequest{MessageBody: body, Topic: in.Topic, Keep: in.Keep})
+	result, err := client.Publish(p.at(ctx, write), listenerwire.PublishRequest{MessageBody: body, Topic: in.Topic, Keep: in.Keep})
 	return result, failure(err, "envoy topic publish", in.Topic, ready)
 }
 
@@ -718,11 +726,15 @@ func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult
 	if err != nil {
 		return result, err
 	}
+	client, err := p.caller(ctx)
+	if err != nil {
+		return result, err
+	}
 	query, err := o.broadcastQuery(p.pinned, in)
 	if err != nil {
 		return result, err
 	}
-	list, err := p.client.AllSessions(ctx, query)
+	list, err := client.AllSessions(ctx, query)
 	if err != nil {
 		return result, err
 	}
@@ -741,7 +753,7 @@ func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult
 			key, step.Key = ready.key, ready.key
 		}
 		write.Key, step.grant = key, ready.grant
-		answer, err := p.client.Send(p.at(ctx, write), listenerwire.SendRequest{MessageBody: messageBody(in.Message, key, ready.resolved.detection.ReplyAddress), TargetSession: recipient.SessionID})
+		answer, err := client.Send(p.at(ctx, write), listenerwire.SendRequest{MessageBody: messageBody(in.Message, key, ready.resolved.detection.ReplyAddress), TargetSession: recipient.SessionID})
 		if err != nil {
 			step.Err = failure(err, "envoy session send", recipient.SessionID, ready)
 			result.Failed = append(result.Failed, step)
@@ -920,12 +932,12 @@ func (o *Ops) CompletionRequest(ctx context.Context) (*http.Request, error) {
 	options := o.callerOptions(settings, "")
 	var ready bool
 	options.Bearer, ready = settings.CompletionBearer()
+	if ready && options.Bearer == "" && o.unknownIdentity() {
+		return nil, o.identityRefusal()
+	}
 	bearer, ok := listenerclient.CompletionCredential(options, ready)
 	if !ok {
 		return nil, &Error{Code: "NOT_SIGNED_IN", Detail: "completion carries no credential that needs a file read, a command or a broker trade, so it sends nothing", Applied: listenerclient.AppliedNo}
-	}
-	if bearer == "" && o.unknownIdentity() {
-		return nil, o.identityRefusal()
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(settings.URL, "/")+"/v1/sessions?limit=20", nil)
 	if err != nil {
@@ -1002,7 +1014,7 @@ func Problem(err error) problem.Problem {
 		case listener.Applied == listenerclient.AppliedUnknown && granted:
 			p.Hint = "The message may have landed. It went with the reply grant's key, which only the Go harness may send again: send nothing again for this turn."
 		case listener.Applied == listenerclient.AppliedUnknown && write != nil && p.IdempotencyKey != "":
-			p.Hint = "The message may have landed. A rerun is safe only with the same message, the same target and the same key, while the listener still holds the key: " + write.command + " " + write.target + " --idempotency-key " + p.IdempotencyKey + ". The listener does not deliver one key twice."
+			p.Hint = "The message may have landed. Send it again with the same idempotency key, the same message and the same target, while the listener still holds the key: " + write.command + " " + write.target + " --idempotency-key " + p.IdempotencyKey + ". The listener does not deliver one key twice."
 		case listener.Applied == listenerclient.AppliedUnknown:
 			p.Hint = "The message may have landed. Send it again with the same idempotency key and inputs: the listener does not deliver one key twice."
 		case len(listener.Expected) > 0:
@@ -1075,7 +1087,7 @@ func broadcastProblem(result BroadcastResult) problem.Problem {
 				whose = append(whose, string(applied))
 			}
 		}
-		p.Hint = "A message may have landed. Send the same message again to each recipient whose step is " + strings.Join(whose, " or ") + ", with that step's key, while the listener still holds the key (" + strings.Join(reruns, "; ") + "): the listener does not deliver one key twice."
+		p.Hint = "A message may have landed. Send the same message again to each recipient whose step is " + strings.Join(whose, " or ") + ", with that step's key (" + strings.Join(reruns, "; ") + "): the listener does not deliver one key twice."
 	}
 	return p
 }

@@ -168,11 +168,11 @@ func outcomeRows() []permitRow {
 				}
 			},
 		},
-		{id: "A45/socket-detail", kind: kindProgram, reads: []agentsockettest.Answer{envoyopstest.SocketSession(ownerA, ""), tokenEcho},
+		{id: "A45/socket-detail", kind: kindProgram, reads: []agentsockettest.Answer{envoyopstest.SocketSession(ownerA, ""), envoyopstest.SocketSession(ownerA, ""), tokenEcho},
 			do: sendTo(recipientX, ""), want: permitWant{exit: 1, status: http.StatusForbidden},
 			check: func(t *testing.T, c *run) { holds(t, "the problem", problemText(c.problem()), brokerJWT) },
 		},
-		{id: "A45/socket-code", kind: kindProgram, reads: []agentsockettest.Answer{envoyopstest.SocketSession(ownerA, ""), refusal(http.StatusBadRequest, brokerJWT, "refused")},
+		{id: "A45/socket-code", kind: kindProgram, reads: []agentsockettest.Answer{envoyopstest.SocketSession(ownerA, ""), envoyopstest.SocketSession(ownerA, ""), refusal(http.StatusBadRequest, brokerJWT, "refused")},
 			do: sendTo(recipientX, ""), want: permitWant{exit: 1, status: http.StatusBadRequest},
 			check: func(t *testing.T, c *run) { holds(t, "the problem", problemText(c.problem()), brokerJWT) },
 		},
