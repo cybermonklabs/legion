@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -19,7 +20,7 @@ func RunOperations(server func() *core.Server) []routing.Binding {
 	handle := runHandlers{server}
 	return []routing.Binding{
 		routing.Bind(runs.ReadReport, handle.readReport, routing.Hooks{}),
-		routing.Bind(runs.BindLaunch, handle.bindLaunch, routing.Hooks{}),
+		routing.Bind(runs.BindLaunch, handle.bindLaunch, routing.Hooks{Project: handle.projectOfIssue}),
 		routing.Bind(runs.ReadTask, handle.readTask, routing.Hooks{}),
 	}
 }
@@ -44,6 +45,11 @@ func (h runHandlers) readReport(ctx context.Context, in *runs.ReadReportInput) (
 		return nil, err
 	}
 	return &runs.ReadReportAnswer{Body: read}, nil
+}
+
+func (h runHandlers) projectOfIssue(ctx context.Context, path routing.PathValues) (project string, private bool, err error) {
+	s := h.server()
+	return requestkit.Of(s).ProjectOfIssue(ctx, s.Database(), path)
 }
 
 func (h runHandlers) bindLaunch(ctx context.Context, in *runs.BindLaunchInput) (*runs.BindLaunchAnswer, error) {

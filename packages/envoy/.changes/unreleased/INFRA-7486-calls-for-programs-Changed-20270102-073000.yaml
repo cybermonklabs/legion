@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch serves three more calls of its programs at `/api/internal`: the daemon's `PUT /api/internal/issues/{key}/runs/{run}/launches/{number}`, a worker's `GET /api/internal/agents/{session_id}/task`, and `GET /api/internal/issues/{key}/runs/{run}/reports/{receipt}`, each beside the address that the program uses today. They answer as those addresses do, except that a value of the wrong type is refused with the code `INVALID_INPUT`. The board's `GET /api/internal/issues/{key}/map` is read by Huma in the same way.
+time: 2027-01-02T07:30:00Z
+custom:
+  Issue: INFRA-7486
