@@ -14,13 +14,11 @@ import (
 
 // PlayConfig is a play of a window beside services that run already: real servers, fan-out and the read
 // service, whose sessions a load driver plays. Log and Mailboxes are connections to the servers of each, which
-// can be one. With NoLists the sessions' lists are left to the read service. Out takes BeganFile, by which the
-// driver's sessions change their topics when they did on the day, and Lists reads the entries by which the read
-// service then writes their lists.
+// can be one. Out takes BeganFile, by which the driver's sessions change their topics when they did on the day, and
+// Lists reads the entries by which the read service then writes their lists.
 type PlayConfig struct {
 	Arrangement    fanouttest.Arrangement
 	Log, Mailboxes *nats.Conn
-	NoLists        bool
 	Lists          route.ListDecoder
 	Replay, Out    string
 	Ends           time.Time
@@ -35,11 +33,24 @@ func Play(ctx context.Context, cfg PlayConfig, rec *Record) {
 	}
 }
 
+// RequirePlayable says why a load cannot be played beside services that run already: it is nil where it can.
+func RequirePlayable(a fanouttest.Arrangement) error {
+	switch {
+	case !a.Paced:
+		return fmt.Errorf("%s does not keep the day's pace: services that run already take a message as soon as the log has it", a.Name)
+	case a.ReadBar > 0 || a.Bars == fanouttest.BurstBars:
+		return fmt.Errorf("%s is judged by when fan-out read each message, which only the harness's replica tells", a.Name)
+	case a.OldBlocks:
+		return fmt.Errorf("%s is judged by the old blocks that its copies need, which only the harness's own servers tell", a.Name)
+	}
+	return nil
+}
+
 func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 	a, r := cfg.Arrangement, &rec.Result
-	r.NotPlayed, r.StoresOnly, r.NoLists, r.Arrangement = true, true, cfg.NoLists, a
-	if !a.Paced {
-		return fmt.Errorf("%s does not keep the day's pace: services that run already take a message as soon as the log has it", a.Name)
+	r.NotPlayed, r.StoresOnly, r.Arrangement = true, true, a
+	if err := RequirePlayable(a); err != nil {
+		return err
 	}
 	if r.Replay, err = fanouttest.HashFile(cfg.Replay); err != nil {
 		return err
@@ -70,7 +81,7 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 	}()
 	var toldBegan error
 	before, lastOfLog := uint64(0), uint64(0)
-	loaded, loadErr := fanouttest.Load(ctx, cfg.Log, w, fanouttest.LoadConfig{Shared: true, NoLists: cfg.NoLists, Began: tellsBegan(cfg.Out, &toldBegan), Standing: func(ctx context.Context, last uint64) (err error) {
+	loaded, loadErr := fanouttest.Load(ctx, cfg.Log, w, fanouttest.LoadConfig{Shared: true, Began: tellsBegan(cfg.Out, &toldBegan), Standing: func(ctx context.Context, last uint64) (err error) {
 		lastOfLog = last
 		before, err = beside.LastCopy(ctx)
 		r.NotPlayed = err != nil
@@ -94,7 +105,7 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 		stopWaiting()
 	}
 	defer context.AfterFunc(waiting, func() { time.AfterFunc(readWithin, stopReading) })()
-	if cfg.NoLists && loaded.FirstSeq != 0 {
+	if loaded.FirstSeq != 0 {
 		if loaded.ListSeqs, err = beside.ListsStood(reading, cfg.Lists, w, lastOfLog); err != nil {
 			return fmt.Errorf("read the lists: %w", err)
 		}

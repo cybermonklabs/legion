@@ -1,11 +1,11 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/load.go b/packages/envoy/internal/fanout/fanouttest/load.go
 --- a/packages/envoy/internal/fanout/fanouttest/load.go
 +++ b/packages/envoy/internal/fanout/fanouttest/load.go
-@@ -98,11 +98,6 @@
+@@ -100,11 +100,6 @@
  	if err != nil {
  		return nil, err
  	}
--	if !cfg.NoLists {
+-	if !cfg.Shared {
 -		if err := awaitLists(ctx, js); err != nil {
 -			return nil, err
 -		}

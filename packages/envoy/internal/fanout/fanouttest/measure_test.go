@@ -923,8 +923,8 @@ func TestAListCountsFromItsPlaceInTheLog(t *testing.T) {
 			ListsStood{Changes: 4, LatestSeconds: 1, Gained: 1, Dropped: 1}, []string{"1 of 4 copies were not stored"}, "has no copy of 150"},
 		{"both late, and a copy from before the first", []route.ListEntry{wrote(135, 0, "FIRST", "DEMO"), wrote(155, 0, "FIRST", "OTHER")}, []uint64{135, 129, 155, 145}, []uint64{130, 140, 150},
 			ListsStood{Changes: 4, LatestSeconds: 1, Gained: 1, Dropped: 1}, []string{"1 of 5 stored copies are owed to nobody"}, "of 130 at"},
-		{"both written at once", []route.ListEntry{wrote(155, 0, "FIRST", "OTHER")}, []uint64{155, 129, 155, 145}, nil,
-			ListsStood{Changes: 4, LatestSeconds: 3, Dropped: 2}, nil, ""},
+		{"the first never written", []route.ListEntry{wrote(155, 0, "FIRST", "OTHER")}, []uint64{0, 129, 155, 145}, nil,
+			ListsStood{Changes: 4, Absent: 1, LatestSeconds: 1, Gained: 1}, []string{"3 of 5 copies were not stored"}, "has no copy of 130"},
 		{"never written", nil, []uint64{0, 129, 0, 145}, []uint64{140},
 			ListsStood{Changes: 4, Absent: 2, LatestSeconds: 0.4}, []string{"1 of 4 copies were not stored"}, "has no copy of 130"},
 	} {
@@ -979,9 +979,10 @@ func TestADriversRecordTellsEachSessionsRightsAndWhatItsHostGot(t *testing.T) {
 	m := newMeasuredRun()
 	m.besideServices()
 	began := m.loaded.Began.UnixNano()
+	m.window.Standing = []ReplayList{{Session: "a", Kind: ListKind}, {Session: "b", Kind: ListKind}}
 	write := func(signIns, messages string) string {
 		dir := t.TempDir()
-		for name, text := range map[string]string{"sign-ins.tsv": "session\tat_ns\trights\n" + signIns, "messages.tsv": "session\tlog_seq\tgot_ns\treceipt_ns\tmessage_id\tmailbox_seq\n" + messages} {
+		for name, text := range map[string]string{"machine.json": "{}\n", "returns.tsv": "session\tasked_ns\tall_ns\treceipt_ns\na-0\t17\t\t\na-0\t12\t15\t16\n", "sign-ins.tsv": "session\tat_ns\trights\n" + signIns, "messages.tsv": "session\tlog_seq\tgot_ns\treceipt_ns\tmessage_id\tmailbox_seq\n" + messages} {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -1011,10 +1012,13 @@ func TestADriversRecordTellsEachSessionsRightsAndWhatItsHostGot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got, had := hosts.returns["a-0"], hosts.hadAt(m.stored[0]); !slices.Equal(got, []int64{12, 12, 17, 17}) || had != m.stored[0].StoredAt {
+		t.Errorf("a-0 came back at %v and had its first message at %d; want both returns of each record, in order, and %d", got, had, m.stored[0].StoredAt)
+	}
 	m.terms.Hosts = hosts
-	judged := m.judge()
-	if len(judged.missed()) != 0 || judged.Copies.OtherContext != 0 || judged.Copies.NoContext != measuredMessages/2 {
-		t.Errorf("with each session's own rights, of which the record lacks those of b-1: missed %q, %d under others' rights and %d unknown; want nothing missed and %d unknown", judged.missed(), judged.Copies.OtherContext, judged.Copies.NoContext, measuredMessages/2)
+	judged, unreached := m.judge(), "2 of 400 stored copies never reached their host"
+	if !slices.Equal(judged.missed(), []string{unreached}) || judged.Copies.OtherContext != 0 || judged.Copies.NoContext != measuredMessages/2 {
+		t.Errorf("with each session's own rights, of which the record lacks those of b-1: missed %q, %d under others' rights and %d unknown; want only the two that no host got missed, and %d unknown", judged.missed(), judged.Copies.OtherContext, judged.Copies.NoContext, measuredMessages/2)
 	}
 	named := func(c StoredCopy) string {
 		return fmt.Sprintf("the copy of %d at %d in the mailbox of %s", c.LogSeq, c.Seq, c.Session)
@@ -1030,7 +1034,7 @@ func TestADriversRecordTellsEachSessionsRightsAndWhatItsHostGot(t *testing.T) {
 				m.stored[i].Context = c.rights
 			}
 		}
-		if judged := m.judge(); !slices.Equal(judged.missed(), []string{fmt.Sprintf("%d of 400 copies were stored under another session's rights", measuredMessages/2)}) {
+		if judged := m.judge(); !slices.Equal(judged.missed(), []string{fmt.Sprintf("%d of 400 copies were stored under another session's rights", measuredMessages/2), unreached}) {
 			t.Errorf("a-0's copies under rights %s: missed %q, want each of them", c.name, judged.missed())
 		}
 	}
@@ -1038,11 +1042,17 @@ func TestADriversRecordTellsEachSessionsRightsAndWhatItsHostGot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(other, "sign-ins.tsv"), []byte("session\tat_ns\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	bare := write("", "")
+	if err := os.Remove(filepath.Join(bare, "machine.json")); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct{ name, dir, want string }{
 		{"a driver that still writes", write("a-0\t12", ""), "sign-ins.tsv ends within line 2"},
 		{"a line that lacks a column", write("a-0\t12\n", ""), "line 2 of"},
-		{"no record", t.TempDir(), "sign-ins.tsv"},
+		{"no record", t.TempDir(), "machine.json"},
 		{"another table", other, "none is rights"},
+		{"a driver that has not ended", bare, "the driver has not ended"},
+		{"a message that came at no time", write("", "a-0\t12\tsoon\t\tm\t1\n"), "line 2 of"},
 	} {
 		if _, err := ReadHosts([]string{c.dir}); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want a refusal with %q", c.name, err, c.want)

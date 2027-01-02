@@ -105,8 +105,12 @@ func TestPlayRefusesArgumentsThatNameNoWholePlay(t *testing.T) {
 		{"no servers", append(slices.Clone(needed[1:]), "-arrangement=busiest-1h"), "-servers"},
 		{"no such load", with("-arrangement=busiest-5h"), "busiest-5h"},
 		{"a load that does not keep the day's pace", with("-arrangement=day"), "-arrangement=day does not keep the day's pace"},
+		{"a load that is judged by what fan-out read", with("-arrangement=busiest-15m"), "only the harness's replica tells"},
+		{"a load that is judged by what fan-out read within 2 s", with("-arrangement=burst"), "only the harness's replica tells"},
+		{"a load that is judged by old blocks", with("-arrangement=busiest-15m-one-set"), "only the harness's own servers tell"},
 		{"an end that is no time", with("-arrangement=busiest-1h", "-job-ends=soon"), "soon"},
 		{"a login in an address", with("-arrangement=busiest-1h", "-servers=nats://me:secret@127.0.0.1:1"), "holds a login"},
+		{"a login in an address that another follows", with("-arrangement=busiest-1h", "-servers=nats://me:secret@127.0.0.1:1", "-servers=127.0.0.1:1"), "holds a login"},
 		{"a login in an address of the log", with("-arrangement=busiest-1h", "-log-servers=secret@127.0.0.1:1"), "holds a login"},
 		{"a word that is no argument", with("-arrangement=busiest-1h", "burst"), "burst"},
 	} {
