@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/google/uuid"
@@ -330,6 +331,86 @@ func readCheckResult(ctx context.Context, q core.Queryer, id string) (displaymod
 		return displaymodel.CheckResult{}, fmt.Errorf("read result %s: %w", id, err)
 	}
 	return result, nil
+}
+
+// PlannedResult is what a row of the command bar that changes one check result shows of it: the
+// issue it was recorded on, the check it measured, what it found, who recorded it and when, its
+// retraction, the supersession it records and the result that replaced it.
+type PlannedResult struct {
+	IssueKey      string                                `json:"issue_key"`
+	CheckIssueKey string                                `json:"check_issue_key"`
+	CheckBlockID  string                                `json:"check_block_id"`
+	Verdict       string                                `json:"verdict"`
+	Observed      string                                `json:"observed"`
+	Session       string                                `json:"session"`
+	Actor         model.Actor                           `json:"actor"`
+	CreatedAt     time.Time                             `json:"created_at"`
+	Retracted     *model.CheckResultRetracted           `json:"retracted"`
+	Supersession  *displaymodel.CheckResultSupersession `json:"supersession"`
+	SupersededBy  *string                               `json:"superseded_by"`
+}
+
+// ResultAs reads the check result id as caller reads it, with caller's projects read in the same
+// snapshot. A result whose recording issue's project or check issue's project caller does not read
+// is MissingResultV2(id), as one that no result has. What it supersedes is left out where caller
+// does not see that result's issue, and SupersededBy names the newest later result that replaced it,
+// was not itself retracted and is recorded on an issue caller sees.
+func ResultAs(ctx context.Context, pool *store.Pool, caller model.Actor, id string) (PlannedResult, error) {
+	var planned PlannedResult
+	err := pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		viewer, err := access.Resolve(ctx, tx, caller)
+		if err != nil {
+			return err
+		}
+		ctx := core.WithHeldViewer(ctx, viewer)
+		found, sees, err := core.ReadCallerRow(ctx, tx, routing.ProjectPathResult, core.StepPath{"id": id}, viewer)
+		if err != nil {
+			return err
+		}
+		if !found || !sees {
+			return core.MissingResultV2(id)
+		}
+		result, err := readCheckResult(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := core.WithholdUnseenSupersession(ctx, tx, &result); err != nil {
+			return err
+		}
+		planned = PlannedResult{IssueKey: result.IssueKey, CheckIssueKey: result.CheckIssueKey, CheckBlockID: result.CheckBlockID,
+			Verdict: result.Verdict, Observed: result.Observed, Session: result.Session, Actor: result.Actor, CreatedAt: result.CreatedAt,
+			Supersession: result.Supersession}
+		retracted, err := resultIsRetracted(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if retracted {
+			retraction, err := standingRetraction(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			planned.Retracted = &retraction
+		}
+		rows, err := tx.Query(ctx, `
+			select later.id::text, later.issue_key from check_result_supersessions supersession
+			join check_results later on later.id = supersession.later_result_id
+			where supersession.earlier_result_id = $1
+				and not exists (select from check_result_retractions retraction where retraction.result_id = later.id)
+			order by coalesce(later.recorded_at, later.created_at) desc, later.id desc`, id)
+		if err != nil {
+			return fmt.Errorf("read what replaced result %s: %w", id, err)
+		}
+		seen := core.IssueKeySeen(ctx)
+		var later, issue string
+		_, err = pgx.ForEachRow(rows, []any{&later, &issue}, func() error {
+			if planned.SupersededBy == nil && seen(issue) {
+				planned.SupersededBy = &later
+			}
+			return nil
+		})
+		return err
+	})
+	return planned, err
 }
 
 func sameMeasurementSubject(a, b displaymodel.CheckResult) bool {

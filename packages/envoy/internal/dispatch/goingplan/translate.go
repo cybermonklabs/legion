@@ -9,8 +9,8 @@ import (
 )
 
 // Lookups is a read-only view bound to the authenticated person by the caller.
-// Read resolves references with that person's visibility and returns the canonical issue or
-// project record. Catalogue is the server's catalogue of the operations a dispatch call may name,
+// Read resolves references with that person's visibility and returns the canonical issue, project
+// or check result record ("result", what a route's Lookup names). Catalogue is the server's catalogue of the operations a dispatch call may name,
 // and Get reads one path of it as the person, through the server's own router, and answers the
 // status, the body and the ETag. Was, where set, reads as the person what a call row shows as
 // Observation.Was, once the call's target was read; it answers nil where it has nothing to show.

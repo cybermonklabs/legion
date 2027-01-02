@@ -25,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"RETRACTION_INPUT, any other state 400 STATE_INVALID. 404 RESULT_NOT_FOUND for an id no result has and, " +
 			"before every rule above, for a result whose recording issue's project or check issue's project " +
 			"the caller does not read.",
-		Going:    goingapi.Declared{Row: "Retract", Words: map[string]string{"id": "result"}, Arms: []goingapi.Arm{{Value: "retracted", Example: "take back the result for the e2e check, it was a flake"}}},
+		Going:    goingapi.Declared{Row: "Retract", Words: map[string]string{"id": "result"}, Lookup: map[string]string{"id": "result"}, Content: []string{"verdict", "observed", "retracted"}, Arms: []goingapi.Arm{{Value: "retracted", Example: "take back the result for the e2e check, it was a flake"}}},
 		Handler:  (&Server{Server: s}).putResultStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{"retracted": reflect.TypeFor[RetractResultStateInput]()}},

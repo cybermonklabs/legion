@@ -247,7 +247,8 @@ func changedRecord(ctx context.Context, lookups Lookups, operation goingapi.Oper
 // holds no member of that name and Same names another write that makes the change, the member of
 // that write whose values hold the one written, shown by the name the call writes, so a landing of
 // an earlier row of the plan that wrote it moves it; each member its list names as the record's own
-// words (Content); the label the record is called by, where a call that is no PUT or PATCH names
+// words (Content), and each its route names so for a record that a plan lookup reads (Lookup); the
+// label the record is called by, where a call that is no PUT or PATCH names
 // the record by its own path; and for a DELETE of a record that no label calls, each member the PUT
 // or PATCH of its path sets. An approval and the write compare it with the record again.
 func shownMembers(lookups Lookups, operation goingapi.Operation, pattern string, call goingapi.Call, record json.RawMessage) (json.RawMessage, error) {
@@ -268,6 +269,7 @@ func shownMembers(lookups Lookups, operation goingapi.Operation, pattern string,
 		}
 		names = append(names, name)
 	}
+	names = append(names, operation.Content...)
 	own, label := pattern == operation.Pattern, ""
 	if lists := lookups.Catalogue.Lists(pattern); len(lists) != 0 {
 		label, _, _ = strings.Cut(goingapi.LabelOf(lists[0], item), ".")
@@ -342,6 +344,9 @@ func nameValues(shown *Observation, lookups Lookups, operation goingapi.Operatio
 	if operation.Own == goingapi.OwnAnswer {
 		called = lookups.Catalogue.QuotedAt(pattern, item)
 	}
+	if called == "" {
+		called = lookedCalled(operation.Lookup[strings.TrimSuffix(name, "}")], item)
+	}
 	if !placeholder || called == "" {
 		return
 	}
@@ -379,6 +384,13 @@ func nameMembers(ctx context.Context, shown *Observation, lookups Lookups, opera
 }
 
 func calledMember(ctx context.Context, lookups Lookups, operation goingapi.Operation, value goingapi.Value, path map[string]string, id string) string {
+	if kind := operation.Lookup[value.Name]; kind != "" {
+		var item map[string]any
+		if record, err := lookedUp(ctx, lookups, kind, id); err != nil || json.Unmarshal(record, &item) != nil {
+			return ""
+		}
+		return lookedCalled(kind, item)
+	}
 	if lookups.Get == nil {
 		return ""
 	}
@@ -549,7 +561,7 @@ func callTarget(ctx context.Context, lookups Lookups, operation goingapi.Operati
 		return listedTarget(ctx, lookups, lists[0], operation.Pattern, values)
 	}
 	if !found {
-		return "", nil, nil
+		return lookedTarget(ctx, lookups, operation, values)
 	}
 	path, err := goingapi.Path(read.Pattern, values)
 	if err != nil {
@@ -557,6 +569,55 @@ func callTarget(ctx context.Context, lookups Lookups, operation goingapi.Operati
 	}
 	record, _, err := readTarget(ctx, lookups, path)
 	return read.Pattern, record, err
+}
+
+// lookedTarget is the record that the last placeholder of the change's path names, where its route
+// declares the plan lookup that reads it (Lookup) and no read of the catalogue does, at the path
+// that ends in that placeholder.
+func lookedTarget(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) (string, json.RawMessage, error) {
+	segments := strings.Split(operation.Pattern, "/")
+	for at := len(segments) - 1; at > 0; at-- {
+		name, placeholder := strings.CutPrefix(strings.TrimSuffix(segments[at], "}"), "{")
+		if kind := operation.Lookup[name]; placeholder && kind != "" {
+			id, err := url.PathUnescape(values[name])
+			if err != nil {
+				id = values[name]
+			}
+			record, err := lookedUp(ctx, lookups, kind, id)
+			return strings.Join(segments[:at+1], "/"), record, err
+		}
+	}
+	return "", nil, nil
+}
+
+// lookedUp is the record that the plan lookup of kind reads by id as the person. One the person may
+// not read is refused as one that no record has, in the same words.
+func lookedUp(ctx context.Context, lookups Lookups, kind, id string) (json.RawMessage, error) {
+	if lookups.Read == nil {
+		return nil, nil
+	}
+	record, err := lookups.Read(ctx, kind, id)
+	if errors.As(err, new(Refusal)) {
+		return nil, refusal("the target does not exist or is not available to this person")
+	}
+	return record, err
+}
+
+// lookedCalled is what a person calls a record that the plan lookup of kind read: a check result by
+// its verdict, its check, the issue of that check where it is another, and the issue the result was
+// recorded on ("fail of check “e2e” on DEMO-7"); "" for a record it cannot call so.
+func lookedCalled(kind string, item map[string]any) string {
+	verdict, _ := item["verdict"].(string)
+	check, _ := item["check_block_id"].(string)
+	issue, _ := item["issue_key"].(string)
+	if kind != "result" || verdict == "" || check == "" || issue == "" {
+		return ""
+	}
+	called := verdict + " of check “" + check + "”"
+	if of, _ := item["check_issue_key"].(string); of != "" && of != issue {
+		called += " of " + of
+	}
+	return called + " on " + issue
 }
 
 // listedTarget is the record at pattern whose only read is list, which names its records by that
