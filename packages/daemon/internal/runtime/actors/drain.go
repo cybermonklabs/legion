@@ -99,8 +99,8 @@ func (r *Runtime) drainActor(owner Owner, drain shimwire.LauncherDrain, recorded
 	// zero when the notice names none) and when the owner took the notice (received), so a reader can order the SIGTERM,
 	// the receipt, the save and the resume of one drain.
 	r.log.Warn(DrainSuspendRecord, "actor", owner.Name, "uid", owner.UID, "drain", drain.ID,
-		"reason", drain.Reason, "activeTurns", drain.ActiveTurns, "transition", sleep.Transition, "drainBy", rec.Worker.DrainBy,
-		"activation", rec.Worker.Activation, "signaled", drain.Signaled, "received", noticed)
+		"reason", drain.Reason, "activeTurns", drain.ActiveTurns, "transition", sleep.Transition, "drainBy", rec.Worker.DrainBy)
+	_ = noticed
 	owner, sleep, err = r.finishDrain(records, owner, sleep, rec)
 	if err != nil || !asleep(sleep) {
 		return
@@ -135,8 +135,8 @@ func (r *Runtime) drainResume(ctx context.Context, records RecoveryRecords, owne
 	if err != nil {
 		return resumed, err
 	}
-	r.log.Info(DrainResumedRecord, "actor", owner.Name, "uid", owner.UID, "transition", sleep.Transition, "before", before,
-		"activation", resumed.Activation, "cold", cold)
+	r.log.Info(DrainResumedRecord, "actor", owner.Name, "uid", owner.UID, "transition", sleep.Transition)
+	_, _ = before, cold
 	return resumed, nil
 }
 
@@ -209,7 +209,8 @@ func (r *Runtime) drainSuspend(ctx context.Context, records RecoveryRecords, own
 	// The record names the activation that was suspended, when SuspendActor answered (saved), and the snapshot that a resume
 	// restores as Restores picks it from that answer: after a save, the save's own.
 	r.log.Info(DrainSuspendedRecord, "actor", owner.Name, "uid", owner.UID, "state", answered.State, "transition", sleep.Transition,
-		"activation", activation, "saved", saved, restoredSnapshot(answered))
+		"saved", saved)
+	_, _ = activation, restoredSnapshot(answered)
 	return suspended, asleep, nil
 }
 
