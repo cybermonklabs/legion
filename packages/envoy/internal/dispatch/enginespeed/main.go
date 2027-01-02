@@ -37,12 +37,18 @@ func main() {
 	table := flag.String("table", "", "the file of uploads for the mode table")
 	shapes := flag.String("shapes", "", "the changes of the mode twin: bytes of the block/of the paragraph/from the first change to the last/changed/places/growth/1 if the number of blocks changed, with commas between them")
 	flag.IntVar(&near, "near", near, "how many bytes may stand between two changed places that are cut as one piece")
+	setting := flag.String("v8", strings.Join(mdengine.V8Flags, ","), "the flags of V8: none, --no-turboshaft-loop-unrolling, --no-turbofan")
 	flag.Parse()
 	if *mode == "verdict" {
 		tellVerdicts(os.Stdin)
 		return
 	}
 	private = strings.HasPrefix(*mode, "real") || *mode == "spell"
+	mdengine.V8Flags = nil
+	if *setting != "none" {
+		mdengine.V8Flags = strings.Split(*setting, ",")
+	}
+	fmt.Printf("SETTING start=%d v8=%s\n", *start, strings.ReplaceAll(strings.TrimLeft(*setting, "-"), "-", "_"))
 	defer guarded()
 	if *raw != "" {
 		var err error

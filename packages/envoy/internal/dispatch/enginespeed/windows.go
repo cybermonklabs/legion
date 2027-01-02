@@ -78,6 +78,7 @@ type paragraphAt struct {
 	inCell bool
 	broken bool
 	values *values
+	counts *counts
 }
 
 // run is a text node of a paragraph: where its letters stand in the paragraph's letters.
@@ -288,7 +289,8 @@ func (p *paragraphAt) fromTree(text string, from, step int) (found border, ok bo
 
 // fromText looks in the paragraphs for the letters around a blank of the text. Beside a sign of
 // Markdown the text has other letters than the paragraph, so it looks for fewer of them as well, and
-// for those on one side.
+// for those on one side. Letters that a mark holds are no border, so from there on it goes through the
+// paragraph.
 func fromText(all []*paragraphAt, text string, from, step int) (p *paragraphAt, found border) {
 	line := lineAt(text, from, step)
 	searches := 0
@@ -300,10 +302,17 @@ func fromText(all []*paragraphAt, text string, from, step int) (p *paragraphAt, 
 					continue
 				}
 				searches++
-				if one, place := holderOfLetters(all, text, text[letters.from:letters.to]); one != nil {
-					p, found = one, border{place + at - letters.from, at}
-					return true, false
+				one, place := holderOfLetters(all, text, text[letters.from:letters.to])
+				if one == nil {
+					continue
 				}
+				inner := place + at - letters.from
+				if plain, is := one.plainAt(place); is && place+letters.to-letters.from <= plain.to {
+					p, found = one, border{inner, at}
+				} else if next, ok := one.fromTree(text, inner, step); ok {
+					p, found = one, next
+				}
+				return true, false
 			}
 		}
 		return true, searches < tried
@@ -343,10 +352,6 @@ func holderOfLetters(all []*paragraphAt, text, letters string) (*paragraphAt, in
 		return nil, 0
 	}
 	place, _ := once(holds.flat, letters)
-	plain, is := holds.plainAt(place)
-	if !is || place+len(letters) > plain.to {
-		return nil, 0
-	}
 	return holds, place
 }
 
@@ -427,11 +432,17 @@ func (e *edges) close(text string, nested bool, first, last bool, holds int) str
 
 const noParagraph = "no_paragraph"
 
-// edgesOfEdit gives the borders around a change of the tree, or why there are none.
-func edgesOfEdit(given blockGiven, change oneChange) (*edges, string) {
-	all := paragraphsIn(given.block, change.From)
+// edgesOfEdit gives the borders around a change of the tree, or why there are none. The earlier window is
+// of the change before, which mostly stands in the same paragraph.
+func edgesOfEdit(given blockGiven, change oneChange, earlier *window) (*edges, string) {
 	nested := given.block.Type != "paragraph"
-	if !nested {
+	var all []*paragraphAt
+	switch {
+	case earlier != nil && change.From >= earlier.p.start && change.From <= earlier.p.start+sizeOf(earlier.p.node)-2:
+		all = []*paragraphAt{earlier.p}
+	case nested:
+		all = paragraphsIn(given.block, change.From)
+	default:
 		all = []*paragraphAt{paragraphOf(given.block, 1, false)}
 	}
 	if len(all) != 1 || change.To-all[0].start > sizeOf(all[0].node)-2 || change.From < all[0].start {
@@ -501,7 +512,11 @@ func windowsOf(given blockGiven, op string) ([]*window, string) {
 			}
 			e, why = edgesOfUpload(given, all, from, to)
 		} else {
-			e, why = edgesOfEdit(given, change)
+			var earlier *window
+			if len(out) > 0 {
+				earlier = out[len(out)-1]
+			}
+			e, why = edgesOfEdit(given, change, earlier)
 		}
 		if why == "" && moveBorders != nil {
 			at := span{change.From, change.To}
@@ -533,8 +548,12 @@ func windowsOf(given blockGiven, op string) ([]*window, string) {
 		}
 		out = append(out, w)
 	}
+	brought := signs{}
 	for _, w := range out {
-		w.outside = w.around(out, given.text, op)
+		w.broughtBy(given.text, op, brought)
+	}
+	for _, w := range out {
+		w.outside = w.around(brought, given.text, op)
 	}
 	for _, w := range out {
 		w.count(given.text, ascii, op)
@@ -612,10 +631,10 @@ func signAt(text string, from, to int, first, last byte) [3]byte {
 	return [3]byte{first, text[to-1], last}
 }
 
-// in takes the signs of a text, but those that stand from one byte to another.
-func (s signs) in(text string, but span, first, last byte) {
-	for at := range len(text) {
-		if char := text[at]; char < utf8.RuneSelf && isSign[char] && (at < but.from || at >= but.to) {
+// in takes the signs of a text that stand from one byte to another.
+func (s signs) in(text string, within span, first, last byte) {
+	for at := within.from; at < within.to; at++ {
+		if char := text[at]; char < utf8.RuneSelf && isSign[char] {
 			s[signAt(text, at, at+1, first, last)]++
 		}
 	}
@@ -636,10 +655,13 @@ func (s signs) slashed(text string, first, last byte) {
 	}
 }
 
-func (s signs) named() map[string]int {
+// without gives the signs that are left when others are taken away, by their names.
+func (s signs) without(own signs) map[string]int {
 	out := make(map[string]int, len(s))
 	for sign, count := range s {
-		out[string(sign[:])] = count
+		if left := count - own[sign]; left > 0 {
+			out[string(sign[:])] = left
+		}
 	}
 	return out
 }
@@ -652,73 +674,118 @@ func nextTo(runs []run, index int) byte {
 	return 'n'
 }
 
-// around gives what stands in the window's paragraph outside the window, before the window's places
-// are counted in units.
-func (w *window) around(others []*window, text string, op string) outside {
-	found, slashed, inCode, brought, elsewhere := signs{}, signs{}, signs{}, signs{}, [utf8.RuneSelf]int{}
-	marks := []string{}
-	for index, one := range w.p.runs {
-		if one.at.from < w.inner.from || one.at.to > w.inner.to {
-			for _, mark := range one.node.Marks {
-				if !slices.Contains(marks, mark.Type) {
-					marks = append(marks, mark.Type)
-				}
-			}
+// counts are what stands in a whole paragraph and in the line of the text that holds it.
+type counts struct {
+	signs, slashed, inCode signs
+	elsewhere              [utf8.RuneSelf]int
+	marks                  map[string]int
+}
+
+// counted counts a paragraph once, given a place in the line of the text that holds it.
+func (p *paragraphAt) counted(text string, written int) *counts {
+	if p.counts != nil {
+		return p.counts
+	}
+	out := &counts{signs: signs{}, slashed: signs{}, inCode: signs{}, marks: map[string]int{}}
+	p.counts = out
+	p.signsIn(span{0, len(p.flat)}, out.signs)
+	for _, one := range p.runs {
+		for _, mark := range one.node.Marks {
+			out.marks[mark.Type]++
 		}
 		switch {
 		case one.node.Type != "text":
 		case pmdoc.HasMark(one.node, "inlineCode"):
-			inCode.slashed(one.node.Text+"`", '`', '`')
+			out.inCode.slashed(one.node.Text+"`", '`', '`')
 		default:
-			found.in(one.node.Text, span{w.inner.from - one.at.from, w.inner.to - one.at.from}, nextTo(w.p.runs, index-1), nextTo(w.p.runs, index+1))
 			for at := range len(one.node.Text) {
 				if one.node.Text[at] != '\\' {
 					continue
 				}
 				if at+1 == len(one.node.Text) {
-					for char := range elsewhere {
-						elsewhere[char]++
+					for char := range out.elsewhere {
+						out.elsewhere[char]++
 					}
 				} else if next := one.node.Text[at+1]; next < utf8.RuneSelf {
-					elsewhere[next]++
+					out.elsewhere[next]++
 				}
 			}
 		}
 	}
-	for _, html := range w.p.held().code {
-		inCode.slashed(html, 'n', 'n')
+	for _, html := range p.held().code {
+		out.inCode.slashed(html, 'n', 'n')
 	}
-	for _, value := range w.p.held().written {
+	for _, value := range p.held().written {
 		for at := range len(value) {
 			if char := value[at]; char < utf8.RuneSelf {
-				elsewhere[char]++
+				out.elsewhere[char]++
 			}
 		}
 	}
+	if !p.broken {
+		line := span{strings.LastIndexByte(text[:written], '\n') + 1, len(text)}
+		if end := strings.IndexByte(text[written:], '\n'); end >= 0 {
+			line.to = written + end
+		}
+		out.slashed.slashed(text[line.from:line.to], ' ', ' ')
+	}
+	return out
+}
+
+// signsIn takes the signs that stand as text between two bytes of the paragraph's letters.
+func (p *paragraphAt) signsIn(within span, out signs) {
+	for index, one := range p.runs {
+		if one.at.to <= within.from || one.node.Type != "text" || pmdoc.HasMark(one.node, "inlineCode") {
+			continue
+		}
+		if one.at.from >= within.to {
+			return
+		}
+		own := span{max(within.from-one.at.from, 0), min(within.to, one.at.to) - one.at.from}
+		out.in(one.node.Text, own, nextTo(p.runs, index-1), nextTo(p.runs, index+1))
+	}
+}
+
+// broughtBy takes the signs that a window brings.
+func (w *window) broughtBy(text, op string, out signs) {
+	for _, change := range w.changes {
+		out.in(change.With, span{0, len(change.With)}, '.', '.')
+	}
+	if op == "upload blocks" {
+		stored := text[w.written.from:w.written.to]
+		out.in(stored, span{0, len(stored)}, '.', '.')
+	}
+}
+
+// around gives what stands in the window's paragraph outside the window, before the window's places
+// are counted in units. The signs brought are those of all windows.
+func (w *window) around(brought signs, text, op string) outside {
+	all := w.p.counted(text, w.written.from)
+	stand, slashed, own := signs{}, signs{}, signs{}
+	w.p.signsIn(w.inner, stand)
 	if !w.p.broken {
-		line := span{strings.LastIndexByte(text[:w.written.from], '\n') + 1, len(text)}
-		if end := strings.IndexByte(text[w.written.to:], '\n'); end >= 0 {
-			line.to = w.written.to + end
-		}
-		slashed.slashed(text[line.from:w.written.from], ' ', ' ')
-		slashed.slashed(text[w.written.to:line.to], ' ', ' ')
+		slashed.slashed(text[w.written.from:w.written.to], ' ', ' ')
 	}
-	for _, other := range others {
-		if other != w {
-			for _, change := range other.changes {
-				brought.in(change.With, span{}, '.', '.')
-			}
-			if op == "upload blocks" {
-				brought.in(text[other.written.from:other.written.to], span{}, '.', '.')
+	w.broughtBy(text, op, own)
+	marks := maps.Clone(all.marks)
+	for _, one := range w.p.runs {
+		if one.at.from >= w.inner.from && one.at.to <= w.inner.to {
+			for _, mark := range one.node.Marks {
+				if marks[mark.Type]--; marks[mark.Type] == 0 {
+					delete(marks, mark.Type)
+				}
 			}
 		}
 	}
-	out := outside{Signs: found.named(), Slashed: slashed.named(), Elsewhere: inCode.named(), Brought: slices.Collect(maps.Keys(brought.named())), Marks: marks}
-	if out.Brought == nil {
-		out.Brought = []string{}
+	out := outside{
+		Signs:     all.signs.without(stand),
+		Slashed:   all.slashed.without(slashed),
+		Elsewhere: all.inCode.without(nil),
+		Brought:   slices.AppendSeq([]string{}, maps.Keys(brought.without(own))),
+		Marks:     slices.AppendSeq([]string{}, maps.Keys(marks)),
 	}
-	for sign := range slashed {
-		if count := elsewhere[sign[1]]; count > 0 {
+	for sign := range all.slashed {
+		if count := all.elsewhere[sign[1]]; count > 0 {
 			out.Elsewhere[string(sign[1])] = count
 		}
 	}

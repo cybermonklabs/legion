@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestThePlacesOfAChangeGiveTheNewText(t *testing.T) {
@@ -66,6 +68,17 @@ func TestTheSizeOfAChange(t *testing.T) {
 	} {
 		if span, changed, places := changeSize(tc.old, tc.next); span != tc.span || changed != tc.changed || places != tc.places {
 			t.Errorf("%q to %q: %d, %d, %d", tc.old, tc.next, span, changed, places)
+		}
+	}
+}
+
+func TestChangesStandAtWholeCharacters(t *testing.T) {
+	block := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "a🙂b"}, {Type: "text", Text: "🙂", Marks: []pmdoc.Mark{{Type: "strong"}}}}}
+	for from, want := range map[int]int{1: 1, 2: 2, 3: 2, 4: 4, 5: 5, 6: 5, 7: 7} {
+		changes := []oneChange{{from, from, ""}}
+		atCharacters(block, changes)
+		if changes[0].From != want {
+			t.Errorf("%d: %d, not %d", from, changes[0].From, want)
 		}
 	}
 }

@@ -27,16 +27,23 @@ if [[ ${1:-} == limits ]]; then
   shift
   go test ./internal/dispatch/mdengine -count=1 -v 2>&1 | tee "$OUT/limits.txt"
 fi
+read -ra settings <<<"${SETTINGS:-as-built}"
 number=0
 for flags in "$@"; do
   number=$((number + 1))
   last=0
   [[ $flags != *'{start}'* ]] || last=$((${STARTS:-10} - 1))
   for start in $(seq 0 "$last"); do
-    each=${flags//'{start}'/$start}
-    [[ $start == 0 ]] || each=${each//-compare/}
-    echo "=== run $number: $each"
-    eval "\"$work/enginespeed\" $each -raw \"$OUT/raw-$number-$start.tsv\"" 2>&1 | tee -a "$OUT/run-$number.txt"
+    for setting in "${settings[@]}"; do
+      each=${flags//'{start}'/$start}
+      [[ $start == 0 ]] || each=${each//-compare/}
+      [[ $setting == as-built ]] || each+=" -v8 $setting"
+      echo "=== run $number: $each"
+      eval "\"$work/enginespeed\" $each -raw \"$OUT/raw-$number-$start$setting.tsv\"" 2>&1 | tee -a "$OUT/run-$setting-$number.txt"
+    done
   done
 done
-cat "$OUT"/run-*.txt | "$work/enginespeed" -mode verdict
+for setting in "${settings[@]}"; do
+  echo "=== verdict: $setting"
+  cat "$OUT"/run-"$setting"-*.txt | "$work/enginespeed" -mode verdict
+done

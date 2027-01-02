@@ -84,6 +84,18 @@ interface Settled {
   readonly same: boolean;
 }
 
+interface Read {
+  readonly blocks: readonly ProseMirrorNode[];
+  readonly open: boolean;
+}
+
+interface Asked {
+  readonly part: Place;
+  readonly texts: readonly string[];
+}
+
+type Reading<T> = Generator<Asked, T, readonly Read[]>;
+
 interface MdastNode {
   readonly type: string;
   readonly value?: string;
@@ -237,6 +249,11 @@ function withPlainSpaces(node: ProseMirrorNode): ProseMirrorNode {
   const same = children.every((child, index) => child === node.child(index));
   return same ? node : node.copy(Fragment.from(children));
 }
+
+const plainBlocks = (blocks: readonly ProseMirrorNode[]) =>
+  blocks.map((block) => withPlainSpaces(withEvenRows(block)));
+
+const isParagraph = (block: ProseMirrorNode | undefined) => block?.type.name === "paragraph";
 
 function withCodeOnOneLine(textblock: ProseMirrorNode): ProseMirrorNode {
   const nodes = childrenOf(textblock).map((node) =>
@@ -514,20 +531,12 @@ export class EngineHost {
     return { markdown: written.replace(/\n$/, ""), lines: this.#lines };
   }
 
-  #readPlain(markdown: string): ProseMirrorNode {
-    return withPlainSpaces(withEvenRows(this.read(markdown)));
-  }
-
-  #readPart(part: Place, markdown: string): { blocks: ProseMirrorNode[]; open: boolean } {
-    if (part.whole) {
-      return { blocks: childrenOf(this.#readPlain(markdown)), open: false };
-    }
+  #readPart(part: Place, markdown: string): Read {
+    if (part.whole) return { blocks: childrenOf(this.read(markdown)), open: false };
     const notes = part.footnotes ?? [];
     const before = !part.opens && /^(?:---|\ufeff)/.test(markdown);
     const after = [...notes.map((label) => `[^${label}]: ${LAST}`), LAST];
-    const all = childrenOf(
-      this.#readPlain([...(before ? [LAST] : []), markdown, ...after].join("\n\n"))
-    );
+    const all = childrenOf(this.read([...(before ? [LAST] : []), markdown, ...after].join("\n\n")));
     const own = all.length - after.length;
     const closed =
       own >= (before ? 1 : 0) &&
@@ -538,16 +547,69 @@ export class EngineHost {
     return { blocks: all.slice(before ? 1 : 0, own), open: !closed };
   }
 
+  #readTexts(part: Place, texts: readonly string[]): readonly Read[] {
+    if (texts.length > 1) {
+      const taken = this.#taken;
+      const { blocks, open } = this.#readPart(part, [LAST, ...texts].join("\n\n"));
+      const lines = blocks.slice(1);
+      if (!open && lines.length === texts.length && lines.every(isParagraph)) {
+        return lines.map((line) => ({ blocks: [line], open }));
+      }
+      this.#taken = taken;
+    }
+    return texts.map((text) => this.#readPart(part, text));
+  }
+
+  #readAsked(asked: readonly Asked[]): (readonly Read[])[] {
+    const notes = ({ part }: Asked) => (part.footnotes ?? []).join("\n");
+    const read = new Map<Asked, readonly Read[]>();
+    for (const one of asked) {
+      if (read.has(one)) continue;
+      const same = asked.filter((other) => notes(other) === notes(one));
+      const all = [
+        ...this.#readTexts(
+          one.part,
+          same.flatMap(({ texts }) => texts)
+        ),
+      ];
+      for (const other of same) read.set(other, all.splice(0, other.texts.length));
+    }
+    return asked.map((one) => read.get(one) ?? []);
+  }
+
+  #together<T>(readings: readonly Reading<T>[]): T[] {
+    const steps = readings.map((reading) => reading.next());
+    for (;;) {
+      const asking = steps.flatMap((one, index) => (one.done ? [] : [index]));
+      if (asking.length === 0) return steps.map((one) => one.value as T);
+      const read = this.#readAsked(asking.map((index) => steps[index]?.value as Asked));
+      asking.forEach((index, at) => {
+        steps[index] = (readings[index] as Reading<T>).next(read[at] as readonly Read[]);
+      });
+    }
+  }
+
+  #answers<P extends Place>(
+    parts: readonly P[],
+    answer: (part: P) => Reading<WrittenPart>
+  ): WrittenPart[] {
+    const stretches = this.#together(parts.filter(({ inside }) => inside).map(answer));
+    return parts.map((part) => {
+      const one = part.inside ? stretches.shift() : this.#together([answer(part)])[0];
+      return one as WrittenPart;
+    });
+  }
+
   #docOf(blocks: readonly ProseMirrorNode[]): ProseMirrorNode {
     return this.#engine.schema.topNodeType.create(null, blocks as ProseMirrorNode[]);
   }
 
-  #settled(
+  *#settled(
     part: Place,
     blocks: readonly ProseMirrorNode[],
     given: string | undefined,
     step: Step
-  ): Settled {
+  ): Reading<Settled> {
     const write = (own: readonly ProseMirrorNode[]) => ({
       blocks: own,
       ...this.write(this.#docOf(own)),
@@ -557,23 +619,24 @@ export class EngineHost {
     if (first.markdown === given) return { ...first, same: true };
     let on = first;
     for (let round = 0; round < ROUNDS; round++) {
-      const back = this.#readPart(part, on.markdown);
-      if (back.open || !eachSame(on.blocks, back.blocks, sameButForSpaces)) break;
-      if (eachSame(on.blocks, back.blocks, sameTree)) return { ...on, same: true };
-      const again = write(back.blocks);
+      const [back] = (yield { part, texts: [on.markdown] }) as [Read];
+      const read = plainBlocks(back.blocks);
+      if (back.open || !eachSame(on.blocks, read, sameButForSpaces)) break;
+      if (eachSame(on.blocks, read, sameTree)) return { ...on, same: true };
+      const again = write(read);
       if (again.markdown === on.markdown) return { ...again, same: true };
       on = again;
     }
     return { ...first, same: false };
   }
 
-  #refusal(part: Place, inside: Inside, block: DocumentJSON): Refusal | undefined {
+  *#refusal(part: Place, inside: Inside, block: DocumentJSON): Reading<Refusal | undefined> {
     const text = held(inside.markdown, inside);
     if (!blankAtEnds(inside.markdown, inside) || (inside.nested && text.includes("\n")))
       return "border";
     const line = this.#heldLine(documentFromJSON(this.#engine.schema, block), inside);
-    const { blocks, open } = this.#readPart(part, text);
-    return !open && eachSame([line], blocks, sameButForSpaces) ? undefined : "stored";
+    const [{ blocks, open }] = (yield { part, texts: [text] }) as [Read];
+    return !open && eachSame([line], plainBlocks(blocks), sameButForSpaces) ? undefined : "stored";
   }
 
   #heldLine(line: ProseMirrorNode, { starts, ends }: Inside): ProseMirrorNode {
@@ -582,15 +645,15 @@ export class EngineHost {
     return line.copy(end(!starts).append(line.content).append(end(!ends)));
   }
 
-  #finish(
+  *#finish(
     part: Place,
     blocks: readonly ProseMirrorNode[],
     given: string | undefined,
     step: Step
-  ): WrittenPart {
+  ): Reading<WrittenPart> {
     if (blocks.length === 0) return { ...NOTHING, same: true };
     const { inside } = part;
-    const settled = this.#settled(part, blocks, given, step);
+    const settled = yield* this.#settled(part, blocks, given, step);
     step("read back");
     const { lines, markdown, same } = settled;
     if (inside === undefined) {
@@ -598,7 +661,7 @@ export class EngineHost {
       return { markdown, lines, content, open: false, same };
     }
     const [line] = settled.blocks;
-    if (!same || settled.blocks.length > 1 || line?.type.name !== "paragraph")
+    if (!same || settled.blocks.length > 1 || line === undefined || !isParagraph(line))
       return refused("written");
     const before = inside.starts ? 0 : LAST.length;
     const after = inside.ends ? 0 : LAST.length;
@@ -613,28 +676,25 @@ export class EngineHost {
     return { markdown: own, lines, content, open: false, same };
   }
 
-  upload(part: UploadPart, step: Step): WrittenPart {
+  *#upload(part: UploadPart, step: Step): Reading<WrittenPart> {
     const { inside } = part;
     const text = inside === undefined ? part.markdown : held(part.markdown, inside);
     if (inside?.nested && text.includes("\n")) return refused("written");
-    const why = inside && (inside.block ? this.#refusal(part, inside, inside.block) : "stored");
+    const why =
+      inside && (inside.block ? yield* this.#refusal(part, inside, inside.block) : "stored");
     if (why !== undefined) return refused(why);
     step("read the stored text");
-    const { blocks, open } = this.#readPart(part, text);
+    const [{ blocks, open }] = (yield { part, texts: [text] }) as [Read];
     step("read");
     if (open) return { ...NOTHING, open };
-    return this.#finish(part, blocks, text, step);
+    return yield* this.#finish(part, plainBlocks(blocks), text, step);
   }
 
-  #inserted(doc: ProseMirrorNode, given: ChangedBlock): Fragment[] {
+  *#inserted(doc: ProseMirrorNode, given: ChangedBlock): Reading<Fragment[]> {
     const texts = given.changes.map((change) => `${LAST} ${change.with} ${LAST}`);
-    const notes = (given.footnotes ?? []).map((label) => `[^${label}]: ${LAST}`);
-    const blocks = childrenOf(this.read([...texts, ...notes].join("\n\n")));
-    const lines = blocks.slice(0, texts.length);
-    if (
-      blocks.length !== texts.length + notes.length ||
-      lines.some((line) => line.type.name !== "paragraph")
-    ) {
+    const read = yield { part: { footnotes: given.footnotes }, texts };
+    const lines = read.flatMap(({ blocks, open }) => (open ? [] : blocks));
+    if (lines.length !== texts.length || !lines.every(isParagraph)) {
       throw new Error("the text is not one line of words");
     }
     return lines.map((line, index) => {
@@ -652,17 +712,17 @@ export class EngineHost {
     });
   }
 
-  editBlock(given: ChangedBlock, step: Step): WrittenPart {
+  *#editBlock(given: ChangedBlock, step: Step): Reading<WrittenPart> {
     const { footnotes, inside } = given;
     const { schema } = this.#engine;
     const doc = this.#docOf([documentFromJSON(schema, given.block)]);
     step("take");
     if (inside !== undefined) {
-      const why = this.#refusal({ footnotes, inside }, inside, given.block);
+      const why = yield* this.#refusal({ footnotes, inside }, inside, given.block);
       if (why !== undefined) return refused(why);
       step("read the stored text");
     }
-    const inserted = this.#inserted(doc, given);
+    const inserted = yield* this.#inserted(doc, given);
     step("read");
     const edited = given.changes.reduceRight(
       (whole, { from, to }, index) =>
@@ -671,7 +731,7 @@ export class EngineHost {
     );
     const blocks = childrenOf(withPlainSpaces(edited));
     if (inside !== undefined) blocks[0] = this.#heldLine(blocks[0] as ProseMirrorNode, inside);
-    return this.#finish({ footnotes, inside }, blocks, undefined, step);
+    return yield* this.#finish({ footnotes, inside }, blocks, undefined, step);
   }
 
   call(request: EngineRequest, began = clock()): unknown {
@@ -690,9 +750,9 @@ export class EngineHost {
       case "write":
         return { ...this.write(documentFromJSON(this.#engine.schema, request.doc)), steps };
       case "upload":
-        return { parts: request.parts.map((part) => this.upload(part, step)), steps };
+        return { parts: this.#answers(request.parts, (part) => this.#upload(part, step)), steps };
       case "edit blocks":
-        return { parts: request.blocks.map((block) => this.editBlock(block, step)), steps };
+        return { parts: this.#answers(request.blocks, (one) => this.#editBlock(one, step)), steps };
     }
   }
 }

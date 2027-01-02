@@ -503,7 +503,7 @@ func (w *writer) newText() string {
 // openAlone and closingAlone are signs that are nothing by themselves, for a stored text and for a
 // change of it.
 var (
-	openAlone    = []string{"[gate", "<b gate", "<gate", "~gate", "~5", "~~gate", "*gate", "**gate", "_gate", "`gate", "gate*", "gate~", "gate~~", "gate]", "gate](u)", "![gate", ":x[gate", "a*b", "\"<"}
+	openAlone    = []string{"[gate", "<b gate", "<gate", "~gate", "~5", "~~gate", "*gate", "**gate", "_gate", "`gate", "gate*", "gate~", "gate~~", "gate]", "gate](u)", "![gate", ":x[gate", "a*b", "\"<", `\\~5`, `\\[gate`, `\\*gate`, `\\<gate`, `\\\~5`, `\\\[gate`, `\\\*gate`, `\\\<gate`, "`a\\*`", "`\\<gate`"}
 	closingAlone = []string{"road](https://example.com/u)", " road>", "road~", "road~~", "road*", "road**", "road_", "road`", "\">", " -> ", "a*b", "a**b**", "a~~b~~", " `road` ", " ~5 ", " gone~ ", " *road", " ~road", " ~~road", " [road", " <road", "a~b"}
 )
 
@@ -544,6 +544,41 @@ func (w *writer) changesIn(within span) []oneChange {
 
 // besideBorders are words that a border of a stretch may stand beside.
 var besideBorders = []string{"1.", "2)", "www.", "www.gate", "http://", "|", "<", ">", "&", "&amp;", "&#35;", `\`, `\\`, `gate\`, "#", "+", "=", ":", "é", "—", "日本語", "🙂", "é—🙂日", "gate🙂", "🙂gate"}
+
+// overlap says whether a change begins before the one before it ends.
+func overlap(changes []oneChange) bool {
+	for index := 1; index < len(changes); index++ {
+		if changes[index].From < changes[index-1].To {
+			return true
+		}
+	}
+	return false
+}
+
+// atCharacters moves the ends of changes of a block's tree that stand inside a character of two units
+// to its beginning.
+func atCharacters(block *pmdoc.Node, changes []oneChange) {
+	var walk func(node *pmdoc.Node, at int)
+	walk = func(node *pmdoc.Node, at int) {
+		for _, child := range node.Children {
+			size := sizeOf(child)
+			if child.Type != "text" {
+				walk(child, at+1)
+			}
+			inside := func(unit int) int {
+				if child.Type == "text" && unit > at && unit < at+size && units(child.Text[:byteOf(child.Text, unit-at)]) != unit-at {
+					return unit - 1
+				}
+				return unit
+			}
+			for index, one := range changes {
+				changes[index] = oneChange{inside(one.From), inside(one.To), one.With}
+			}
+			at += size
+		}
+	}
+	walk(block, 1)
+}
 
 // withLoneSigns puts a few lone signs between the words of a text.
 func (w *writer) withLoneSigns(text string) string {
@@ -671,7 +706,10 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, mo
 						change.Changes[index] = oneChange{toUnits(text, one.From), toUnits(text, one.To), one.With}
 					}
 				}
-				if len(change.Changes) > 1 && change.Changes[1].From < change.Changes[0].To {
+				if op == "edit blocks" {
+					atCharacters(block, change.Changes)
+				}
+				if overlap(change.Changes) {
 					continue
 				}
 				key := op + " in a " + block.Type

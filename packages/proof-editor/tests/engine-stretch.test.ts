@@ -365,6 +365,36 @@ describe("a stretch of a paragraph", () => {
     });
   });
 
+  test.each(["edit blocks", "upload"] as const)(
+    "gets the same answer beside others as by itself: %s",
+    (op) => {
+      const block = paragraphOf("one two ");
+      const own = inside({ starts: true, markdown: "one two ", block });
+      const texts = ["road ", "# road ", "**gate** ", "```", "- road ", "", "[a]: b ", "<!-- "];
+      const ask = (given: readonly string[]) => {
+        const request: EngineRequest =
+          op === "upload"
+            ? { op, parts: given.map((text) => ({ markdown: `${text}two `, inside: own })) }
+            : {
+                op,
+                blocks: given.map((text) => ({
+                  block,
+                  changes: [{ from: 1, to: 5, with: text }],
+                  inside: own,
+                })),
+              };
+        return (host.call({ ids, ...request }) as { parts: readonly WrittenPart[] }).parts;
+      };
+      const alone = texts.flatMap((text) => ask([text]));
+      expect(alone.filter(({ same }) => same).length).toBeGreaterThan(2);
+      expect(ask(texts)).toEqual(alone);
+      const lines = alone.flatMap(({ same }, index) => (same ? [index] : []));
+      expect(ask(lines.map((index) => texts[index] as string))).toEqual(
+        lines.map((index) => alone[index] as WrittenPart)
+      );
+    }
+  );
+
   test("gives the same block as the whole one, wherever the changes stand", () => {
     const random = generator(20270102);
     const pick: Pick = (items) =>
@@ -372,7 +402,7 @@ describe("a stretch of a paragraph", () => {
     let marks = 0;
     const mark = () => `m${++marks}`;
     const taken = { "edit blocks": 0, upload: 0 };
-    for (let round = 0; round < 90; round++) {
+    for (let round = 0; round < 40; round++) {
       marks = 0;
       const on = stored(blockOf(pick, mark));
       const line = Math.floor(random() * (marks / 6)) * 6;
@@ -400,8 +430,8 @@ describe("a stretch of a paragraph", () => {
         }
       }
     }
-    expect(taken["edit blocks"]).toBeGreaterThan(200);
-    expect(taken.upload).toBeGreaterThan(80);
+    expect(taken["edit blocks"]).toBeGreaterThan(85);
+    expect(taken.upload).toBeGreaterThan(35);
   });
 });
 

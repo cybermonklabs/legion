@@ -43,7 +43,12 @@ func TestSpeedWholeUploads(t *testing.T) {
 		filled := editShape{
 			name:     fmt.Sprintf("whole uploads %d", size),
 			markdown: func(*testing.T) string { return speedText(size) },
-			stored:   func(t *testing.T, uploaded []byte) []byte { return grownState(t, uploaded, 8*size) },
+			stored: func(t *testing.T, uploaded []byte) []byte {
+				if size < 200<<10 {
+					return uploaded
+				}
+				return grownState(t, uploaded, grownStateBytes)
+			},
 		}
 		rig := newEditRig(t, storetest.OpenFilled(t, filledShape(t, filled)))
 		warmUp(t, rig, rig.named(t, warmUpDocument))

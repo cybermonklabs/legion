@@ -263,7 +263,9 @@ type instance struct {
 }
 
 var setFlags = sync.OnceFunc(func() {
-	v8.SetFlags("--no-turbofan")
+	if len(V8Flags) > 0 {
+		v8.SetFlags(V8Flags...)
+	}
 })
 
 func (e *Engine) newInstance() (*instance, error) {

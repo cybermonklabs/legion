@@ -31,6 +31,9 @@ const (
 	DefaultRequestLimit = 16 << 20
 )
 
+// V8Flags are the flags of V8 in this process. The first instance sets them.
+var V8Flags = []string{"--no-turboshaft-loop-unrolling"}
+
 // Config sets up an Engine. A zero field takes its default.
 type Config struct {
 	Instances    int
