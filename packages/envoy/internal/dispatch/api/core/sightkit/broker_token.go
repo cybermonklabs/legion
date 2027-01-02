@@ -111,17 +111,25 @@ var daemonTokenScopes = []string{model.ScopeLegionStatus}
 var issueCreateScopes = []string{model.ScopeIssueCreate}
 
 func NoteBrokerCaller(ctx context.Context, caller ciphertoken.Caller, credential *model.Credential) {
-	writer := caller.Person
-	switch {
-	case caller.ResultsOnly:
-		writer = caller.Session
-	case writer == "":
-		writer = wirekit.ServiceLoginPrefix + caller.Service
-	}
-	accesslog.NoteBrokerToken(ctx, writer, caller.Session, NotedSession(caller.Session, credential))
+	accesslog.NoteBrokerToken(ctx, brokerCallerWriter(caller), caller.Session, NotedSession(caller.Session, credential))
 	if _, daemon := access.DaemonProject(credential); daemon {
 		accesslog.Note(ctx, accesslog.KindSession, caller.Session)
 	}
+}
+
+// brokerCallerWriter is who the access log names as the writer of a broker token's request: the
+// session of a results token, the person, the principal of a project's workload session, which has
+// no person and no service (project:<KEY>), and the service otherwise.
+func brokerCallerWriter(caller ciphertoken.Caller) string {
+	switch {
+	case caller.ResultsOnly:
+		return caller.Session
+	case caller.Person != "":
+		return caller.Person
+	case caller.Service == "" && caller.WorkloadPrincipal != "":
+		return caller.Principal()
+	}
+	return wirekit.ServiceLoginPrefix + caller.Service
 }
 
 // CheckBrokerSessionAssignment refuses a workload's token whose session a move has assigned to

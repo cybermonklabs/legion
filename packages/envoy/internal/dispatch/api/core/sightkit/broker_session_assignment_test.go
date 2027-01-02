@@ -10,6 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // currentMoveRow is the session's current session_moves row as CurrentSessionMove scans it: the
@@ -96,5 +98,45 @@ func TestBrokerSessionAssignmentHoldsAnInstanceToTheCurrentMove(t *testing.T) {
 				t.Fatalf("CheckBrokerSessionAssignment(%+v) = %v, want %s", row.caller, err, apicode.BrokerTokenNotASession.Name())
 			}
 		})
+	}
+}
+
+// TestEachProjectsWorkloadSessionsAreNamedByTheirProject holds the names Dispatch gives a project's
+// workload session, which has no person and no service, to its principal: the login of its
+// Idempotency-Keys and the writer of its access log lines are the project's, one for every workload
+// session of the project and another for each other project, and neither is the shared token's.
+func TestEachProjectsWorkloadSessionsAreNamedByTheirProject(t *testing.T) {
+	t.Parallel()
+	workload := func(project, session string) ciphertoken.Caller {
+		return ciphertoken.Caller{Session: session, Projects: []string{project},
+			WorkloadPrincipal: model.ProjectPrincipalPrefix + project, WorkloadRecord: session + "/1"}
+	}
+	alpha, alphaAgain, beta := workload("ALPHA", "ses_alpha_one"), workload("ALPHA", "ses_alpha_two"), workload("BETA", "ses_beta_one")
+	keyLogin := func(caller ciphertoken.Caller) string {
+		return wirekit.RequestKeyLogin(BrokerSessionActor(caller), false)
+	}
+	shared := wirekit.RequestKeyLogin(model.Actor{Kind: "session", ID: "ses_shared_token"}, false)
+	for _, row := range []struct {
+		name      string
+		got, want string
+	}{
+		{"the key login of a project's workload session", keyLogin(alpha), "project:ALPHA"},
+		{"the key login of another workload session of the project", keyLogin(alphaAgain), "project:ALPHA"},
+		{"the key login of another project's workload session", keyLogin(beta), "project:BETA"},
+		{"the access log's writer of a project's workload session", brokerCallerWriter(alpha), "project:ALPHA"},
+		{"the access log's writer of another project's workload session", brokerCallerWriter(beta), "project:BETA"},
+		{"the access log's writer of a person's actor", brokerCallerWriter(ciphertoken.Caller{Session: "ses_actor", Person: "ada", PersonPod: true,
+			WorkloadPrincipal: "person:ada", WorkloadRecord: "ses_actor/1"}), "ada"},
+		{"the access log's writer of a service's token", brokerCallerWriter(ciphertoken.Caller{Session: "ses_fleet", Service: "example-fleet"}), "service:example-fleet"},
+	} {
+		if row.got != row.want {
+			t.Errorf("%s = %q; want %q", row.name, row.got, row.want)
+		}
+	}
+	if keyLogin(alpha) == shared {
+		t.Errorf("a project's workload session keys its requests as the shared token does, %q", shared)
+	}
+	if BrokerSessionActor(alpha).Credential.ProjectPrincipal() != "project:ALPHA" || BrokerSessionActor(ciphertoken.Caller{Session: "s", Service: "example-fleet"}).Credential.ProjectPrincipal() != "" {
+		t.Error("the credential of a project's workload session does not name its project's principal alone")
 	}
 }

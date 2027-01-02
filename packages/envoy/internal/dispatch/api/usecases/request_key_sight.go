@@ -269,13 +269,16 @@ func (s *Server) refuseTitles(r *http.Request) error {
 	return err
 }
 
-// Every agent of a person shares the person's keys, and nobody can tell from such an answer which project its words are
-// about. So it goes to the person at their own sign-in, and to an agent only if the agent itself wrote it. A service, a
-// CI run and a delegated session have keys of their own (requestKeyLogin). A personal token can name any session as the
-// charged one, so that one counts only where the answer holds no mark.
+// Every agent of a person shares the person's keys, and every workload session of a project the
+// project's (model.Credential.ProjectPrincipal), and nobody can tell from such an answer which project
+// or session its words are about. So it goes to the person at their own sign-in, and to an agent or a
+// workload session only if it wrote the answer itself. A service, a CI run and a delegated session
+// have keys of their own (requestKeyLogin). A personal token can name any session as the charged one,
+// so that one counts only where the answer holds no mark.
 func (s *Server) RefuseOtherWriter(r *http.Request, held core.HeldRequestKey) error {
 	caller, _, admitted := core.AdmittedCallerOf(r)
-	if !admitted || caller.Credential == nil || access.AtOwnSignIn(caller) || caller.Credential.Delegated || caller.Owner == nil {
+	if !admitted || caller.Credential == nil || access.AtOwnSignIn(caller) || caller.Credential.Delegated ||
+		(caller.Owner == nil && caller.Credential.ProjectPrincipal() == "") {
 		return nil
 	}
 	if writer := access.WriterMark(caller); writer != "" && (writer == held.Writer || held.Writer == "" && writer == "session "+held.ChargedSession) {

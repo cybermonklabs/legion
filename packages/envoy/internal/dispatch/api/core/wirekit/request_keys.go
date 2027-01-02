@@ -198,6 +198,8 @@ func RequestKeyLogin(actor model.Actor, human bool) string {
 		return model.CanonicalLogin(*actor.Owner)
 	case actor.Service != nil:
 		return ServiceLoginPrefix + *actor.Service
+	case actor.Credential.ProjectPrincipal() != "":
+		return actor.Credential.ProjectPrincipal()
 	default:
 		return requestKeyAgentToken
 	}

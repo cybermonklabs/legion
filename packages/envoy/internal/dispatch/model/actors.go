@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheroauth"
@@ -161,6 +162,22 @@ func (c *Credential) LostEveryProject() bool {
 // write is a person's own, rather than one made for them, reads this.
 func (c *Credential) IsPerson() bool {
 	return c.Holds(ScopePerson) && !c.PersonPod
+}
+
+// ProjectPrincipalPrefix opens the principal of a project's workload session
+// (internal/workloadsession), which acts for no person and no service.
+const ProjectPrincipalPrefix = "project:"
+
+// ProjectPrincipal answers the principal of a project's workload session, project:<KEY>, and ""
+// for every other credential, a nil Credential included. Such a session has no person and no
+// service to be named by, so it is named by this principal wherever a caller is named by its person
+// or its service: every workload session of the project shares the name, as every agent of a person
+// shares the person's.
+func (c *Credential) ProjectPrincipal() string {
+	if c == nil || !strings.HasPrefix(c.Principal, ProjectPrincipalPrefix) {
+		return ""
+	}
+	return c.Principal
 }
 
 // Actor identifies the user or agent session that caused a change. Service is
