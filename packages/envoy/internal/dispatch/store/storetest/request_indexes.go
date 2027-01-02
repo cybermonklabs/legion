@@ -252,7 +252,13 @@ func eventKeyExceptions() []indexException {
 var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/api/access.(*Server).agentLastActivity":     {"events"},
 	"internal/dispatch/api/access.(*Server).agentOpenAskCounts":    {"asks"},
+	"internal/dispatch/api/core.RetainedCheckDefects":              {"check_results"},
+	"internal/dispatch/api/core/checkkit.OpenCheckDefects":         {"check_results"},
+	"internal/dispatch/api/core/checkkit.ReadVerificationApproval": {"artifact_reviews"},
 	"internal/dispatch/api/issues.(*Server).ReadIssueParts":        {"artifacts", "events", "projects", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/api/issues.(*Server).ResolveCheckRows":      {"artifact_reviews"},
+	"internal/dispatch/api/issues.indexedCheckBlock":               {"artifact_reviews"},
+	"internal/dispatch/api/issues/issuekit.LoadIssueForm":          {"artifacts"},
 	"internal/dispatch/api/issues/lists.scanIssuePageV2":           {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/api/search.(*Server).readSearchRecordItems": {"search_records"},
 	"internal/dispatch/asks.(*Reads).SaidBy":                       {"artifacts", "asks", "issues", "projects"},

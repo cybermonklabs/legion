@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -98,25 +99,26 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 		ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: check.Version, SHA256: check.SHA256,
 		When: docs.CheckWhenBeforeMerge,
 	}
-	rows, err := q.Query(ctx, checkkit.CheckResultSelect+`
+	basis := model.ResultCommitStands{Answer: model.CommitAtBasis}
+	if err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, checkkit.CheckResultSelect+`
 		where check_artifact_id = $1 and check_block_id = $2 and commit_sha = $3
 		  and not exists (select from check_result_retractions where result_id = check_results.id)
 		order by coalesce(check_results.recorded_at, check_results.created_at) desc, id desc`, check.ArtifactID, check.BlockID, from)
-	if err != nil {
-		return nil, err
-	}
-	basis := model.ResultCommitStands{Answer: model.CommitAtBasis}
-	for rows.Next() {
-		result, err := checkkit.ScanCheckResult(rows)
 		if err != nil {
-			rows.Close()
-			return nil, err
+			return err
 		}
-		result.CommitStands = &basis
-		atSource.Results = append(atSource.Results, result)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			result, err := checkkit.ScanCheckResult(rows)
+			if err != nil {
+				return err
+			}
+			result.CommitStands = &basis
+			atSource.Results = append(atSource.Results, result)
+		}
+		return rows.Err()
+	}); err != nil {
 		return nil, err
 	}
 	var words checkkit.CheckWordsMemo

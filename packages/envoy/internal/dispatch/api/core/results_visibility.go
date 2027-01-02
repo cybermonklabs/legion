@@ -3,8 +3,11 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -30,14 +33,19 @@ func WithholdUnseenSupersession(ctx context.Context, q Queryer, result *displaym
 	return err
 }
 
-// SeesResult is whether the request's viewer sees the issue that the result with this id is recorded on.
+// SeesResult is whether the request's viewer sees the issue that the result with this id is recorded on. A viewer does not
+// see a result that the row policies hide, nor one that is gone.
 func SeesResult(ctx context.Context, q Queryer, id string) (bool, error) {
 	if !ViewerHidesRows(ctx) {
 		return true, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
 	var issue string
-	if err := q.QueryRow(ctx, `select issue_key from check_results where id = $1`, id).Scan(&issue); err != nil {
+	err := q.QueryRow(ctx, `select issue_key from check_results where id = $1`, id).Scan(&issue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
 		return false, err
 	}
 	return IssueKeySeen(ctx)(issue), nil
