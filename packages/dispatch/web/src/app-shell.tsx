@@ -76,7 +76,6 @@ import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/
 import { useRecordRecents } from "./features/search/recents";
 import { AppDialog } from "./features/shell/AppDialog";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
-import { useGoTo } from "./features/shell/go-to";
 import { LiveUpdatesStopped } from "./features/shell/LiveUpdatesStopped";
 import { PlaceAfterBack } from "./features/shell/PlaceAfterBack";
 import { RailButton } from "./features/shell/RailButton";
@@ -443,7 +442,6 @@ export function AppShell({ user }: { user: SignedInUser }): ReactNode {
         : undefined,
     [holdNavigation, inboxOnPhone, issueFrame, navigationOpen, openNavigation, railFits]
   );
-  const goTo = useGoTo();
   const [helpSnapshot, setHelpSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
   const unknownRoute = conversationHere.unknownToShell;
@@ -456,14 +454,6 @@ export function AppShell({ user }: { user: SignedInUser }): ReactNode {
       label: "Keyboard shortcuts",
       order: 30,
       run: () => setHelpSnapshot(appKeymap.describe()),
-    },
-    {
-      effect: "moves the reader",
-      id: "go-settings",
-      keys: "g s",
-      label: "Go to Settings",
-      order: 70,
-      run: () => goTo("/settings"),
     },
     {
       effect: "moves nothing",

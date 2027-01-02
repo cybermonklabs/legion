@@ -2,7 +2,7 @@ import { type ContributionKind, importPath } from "../kind";
 
 const MODULE = "web/src/drafts.generated.ts";
 const STORE = "web/src/features/writes/draft-store.ts";
-const KEEPS = /\b(?:createDraftStore|draftStore)(?:<[^(]*>)?\(\s*([^\s,)]*)/g;
+const KEEPS = /\b(?:createDraftStore|draftStore)(?:<[\s\S]*?>)?\(\s*([^\s,)]*)/g;
 
 export const kind: ContributionKind = {
   name: "draft-store",
