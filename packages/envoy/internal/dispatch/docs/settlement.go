@@ -31,16 +31,18 @@ const (
 )
 
 type settledRoom struct {
-	service    *Service
-	room       string
-	state      *roomState
-	doc        *crdt.Doc
-	generation uint64
-	started    time.Time
-	parent     context.Context
-	limit      *settlementLimit
-	place      *settlementPlace
-	stops      int
+	service        *Service
+	room           string
+	state          *roomState
+	doc            *crdt.Doc
+	generation     uint64
+	started        time.Time
+	parent         context.Context
+	limit          *settlementLimit
+	place          *settlementPlace
+	stops          int
+	owed           bool
+	unsettledSince time.Time
 }
 
 type settlement struct {
@@ -165,16 +167,17 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		}
 		state = s.lockState(room)
 	}
-	if s.stopping.Load() || state.failed != nil || !state.startsLocked(generation) {
+	if s.stopping.Load() || state.failed != nil || !s.startsLocked(state, generation) {
 		s.unlockState(room, state)
 		return settleOutcome{}
 	}
 	state.settling++
+	settle.owed = s.owesTryLocked(state)
 	s.unlockState(room, state)
 	defer func() {
 		settle.noteIfStopped(ended)
 		state.mu.Lock()
-		s.pauseOwedTryLocked(state)
+		settle.endTryLocked()
 		state.settling--
 		s.unlockState(room, state)
 		if settle.gone && ended.next == settleEnded && ended.err == nil {
@@ -343,6 +346,7 @@ func (st *settlement) open(ctx context.Context, tx pgx.Tx, _ int) error {
 }
 
 func (st *settlement) settleLocked(ctx context.Context) (settleStep, settleOutcome) {
+	st.takeUnsettled()
 	st.gone = st.owner.Removed || st.owner.Retired
 	if st.owner.Removed {
 		return settleDone, settleOutcome{}

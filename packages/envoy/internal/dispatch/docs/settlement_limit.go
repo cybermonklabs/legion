@@ -11,21 +11,23 @@ import (
 )
 
 type settlementLimits struct {
-	deadline time.Duration
-	hold     time.Duration
-	finish   time.Duration
-	write    time.Duration
-	perBlock time.Duration
-	nextTry  time.Duration
+	deadline  time.Duration
+	hold      time.Duration
+	finish    time.Duration
+	write     time.Duration
+	perBlock  time.Duration
+	nextTry   time.Duration
+	unsettled time.Duration
 }
 
 var defaultSettlementLimits = settlementLimits{
-	deadline: time.Minute,
-	hold:     5 * time.Second,
-	finish:   30 * time.Second,
-	write:    30 * time.Second,
-	perBlock: 900 * time.Microsecond,
-	nextTry:  time.Minute,
+	deadline:  time.Minute,
+	hold:      5 * time.Second,
+	finish:    30 * time.Second,
+	write:     30 * time.Second,
+	perBlock:  900 * time.Microsecond,
+	nextTry:   time.Minute,
+	unsettled: time.Minute,
 }
 
 const settlementStopsDoubled = 6

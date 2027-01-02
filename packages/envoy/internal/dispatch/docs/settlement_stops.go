@@ -27,6 +27,7 @@ func (st *settlement) mayTry(ctx context.Context) (settleStep, settleOutcome) {
 	if !st.isAwaited() && next.After(st.service.clock.Now()) {
 		return settleDone, settleOutcome{next: settleLater}
 	}
+	st.owed = st.owed || st.stops > 0
 	st.limit.allow(st.stops, 0)
 	return settleOn, settleOutcome{}
 }
@@ -66,7 +67,23 @@ func (st *settlement) wasStopped(outcome settleOutcome) bool {
 }
 
 func (st *settlement) overtakenLocked() bool {
-	return st.state.roomGeneration != st.generation && !(st.stops > 0 && st.state.onlyEditsSinceLocked(st.generation))
+	return st.state.roomGeneration != st.generation && !(st.owed && st.state.onlyEditsSinceLocked(st.generation))
+}
+
+func (st *settlement) takeUnsettled() {
+	st.state.mu.Lock()
+	defer st.state.mu.Unlock()
+	if st.unsettledSince.IsZero() {
+		st.unsettledSince = st.state.unsettledSince
+	}
+	st.state.unsettledSince = time.Time{}
+}
+
+func (st *settlement) endTryLocked() {
+	if !st.unsettledSince.IsZero() {
+		st.state.unsettledSince = st.unsettledSince
+	}
+	st.service.pauseOwedTryLocked(st.state)
 }
 
 func (st *settlement) noteStop(cause error) {

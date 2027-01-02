@@ -1056,6 +1056,11 @@ The six share one module, which pins their dependency versions, and one image; t
   A change of which blocks a document shows leaves such a row, or a block index (`document_blocks`, `document_block_versions`) that is up to date, has no record of the latest version (`document_indexed_versions`), or is empty beside a latest version with text.
   One exception leaves nothing: an update that waited for another one and is stored after it.
 
+- A settlement is due 2 s after the last edit, and at most 60 s after the first edit that no version holds (`latestSettleLocked` in `docs`).
+  Each edit starts the 2 s again, so without the 60 s a document that somebody types in without a pause would get no version.
+  A settlement that is due by the 60 s stores a version of the text that it read, also when edits come while it runs, and those edits wait for the next one.
+  The time of the first edit is kept in the memory of the process, because some writes set `doc_settlements_pending.marked_at` to the present time.
+
 - In one process, the settlements that timers start run one at a time for each issue (`settleLines`).
   A close or an answer can arm hundreds of them at once, and one that waits in the line opens no document and takes none of the four places that the next point describes.
   Another write to the issue gets the lock between two settlements.

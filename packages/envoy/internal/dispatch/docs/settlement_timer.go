@@ -80,16 +80,35 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 }
 
 func (s *Service) settlePauseLocked(room string, state *roomState) time.Duration {
-	if state.settleNext.IsZero() || state.settling > 0 || s.settleLines.waits(room) {
+	now := s.clock.Now()
+	if state.unsettledSince.IsZero() {
+		state.unsettledSince = now
+	}
+	if state.settling > 0 || s.settleLines.waits(room) {
 		return s.settle
 	}
-	return 0
+	if !state.settleNext.IsZero() {
+		return 0
+	}
+	return min(s.settle, max(0, s.latestSettleLocked(state).Sub(now)))
+}
+
+func (s *Service) latestSettleLocked(state *roomState) time.Time {
+	return state.unsettledSince.Add(max(s.settlementLimits.unsettled, s.settle))
+}
+
+func (s *Service) owesTryLocked(state *roomState) bool {
+	return !state.settleNext.IsZero() || !state.unsettledSince.IsZero() && !s.clock.Now().Before(s.latestSettleLocked(state))
 }
 
 func (s *Service) pauseOwedTryLocked(state *roomState) {
-	if next := s.clock.Now().Add(s.settle); !state.settleNext.IsZero() && state.settleNext.Before(next) {
+	if next := s.clock.Now().Add(s.settle); s.owesTryLocked(state) && state.settleNext.Before(next) {
 		state.settleNext = next
 	}
+}
+
+func (s *Service) startsLocked(state *roomState, generation uint64) bool {
+	return state.roomGeneration == generation || s.owesTryLocked(state) && state.onlyEditsSinceLocked(generation)
 }
 
 func (s *Service) registerSettleTimer(timerID uint64) {

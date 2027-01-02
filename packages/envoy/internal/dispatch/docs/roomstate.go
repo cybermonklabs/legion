@@ -46,6 +46,7 @@ type roomState struct {
 	wordingSearched   sync.Map
 	durableAppends    atomic.Int64
 	settleNext        time.Time
+	unsettledSince    time.Time
 	roomGeneration    uint64
 	editsFrom         uint64
 	editsThrough      uint64
@@ -719,10 +720,6 @@ func (s *Service) reserveConnection() bool {
 
 func (s *Service) releaseConnection() {
 	s.connections.Add(-1)
-}
-
-func (state *roomState) startsLocked(generation uint64) bool {
-	return state.roomGeneration == generation || !state.settleNext.IsZero() && state.onlyEditsSinceLocked(generation)
 }
 
 func (state *roomState) raiseByEditLocked(generation uint64) {
