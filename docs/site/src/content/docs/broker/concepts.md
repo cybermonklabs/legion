@@ -1788,6 +1788,34 @@ the hour, with no change to the secret's tags.
 
 A session asks for one or more secrets by name in a **request**, signed with its key and carrying a
 reason of at most 400 characters; a request that reaches a person must carry one.
+
+A reason must not hold a credential. Before the broker stores, shows or acts on a new request, it
+runs the broker's credential detector over the reason
+(`packages/envoy/internal/cipher/reasoncheck`). When the detector finds something that looks like a
+token, a key, a password or a private key, the broker refuses the request with `400
+REASON_HOLDS_CREDENTIAL` and this fixed message:
+`the reason holds something that looks like a credential; remove it and send the request again`.
+The broker stores nothing of the refused request: no request, record, grant or audit row, not the
+request object's `jti`, and no notification. On `POST /v1/requests`, session authentication has
+already recorded the `jti` of the call's `Proof` header, as it does on every session call, before
+the broker reads the reason; that row holds nothing of the reason. The answer, its refusal line and
+the logs hold no part of the reason, nor its length or the position of the match. Remove the
+credential and send a new request; a reason the detector finds nothing in goes on as before.
+
+The detector is the one a grant release masks the command it records with, and the check keeps it
+as it is, so a harmless example can be refused too and may need rewording. The detector reads the
+value of curl's `-b` or `--cookie` as a cookie, so a reason that holds
+`curl -b cookies.txt https://app.example/api` is refused: leave the option out. It reads the value
+after `Authorization:` as a credential, so an approval cited as `Authorization: dispatch://…` is
+refused: cite the approval in prose, such as `approved in dispatch://…`.
+
+The check covers every new request object: a session's request
+(`POST /v1/requests`, with `fresh_grant`, `replaces` or `github_app`, and one a live grant answers),
+a person's machine login and Dispatch sign-in (`POST /v1/oauth/device_authorization`, refused
+`invalid_request` with the same code and message), and a service's token login
+(`POST /v1/launcher-credentials/token`). A launcher signs an empty reason, which passes. Requests
+stored before the check keep their rows as they are.
+
 The broker evaluates every name
 (`packages/envoy/internal/cipher/requests/machine_state.go`):
 

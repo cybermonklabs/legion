@@ -506,6 +506,7 @@
     ],
     "POST /v1/launcher-credentials/token": [
       "400 INVALID_REQUEST",
+      "400 REASON_HOLDS_CREDENTIAL",
       "400 REQUEST_INVALID",
       "401 TOKEN_EXPIRED",
       "401 TOKEN_INVALID",
@@ -791,6 +792,7 @@
       "400 INVALID_REQUEST",
       "400 MIXED_APPROVERS",
       "400 PENDING_VALUE",
+      "400 REASON_HOLDS_CREDENTIAL",
       "400 REQUEST_INVALID",
       "400 SESSION_ID_INPUT",
       "400 TARGET_REFUSED",
