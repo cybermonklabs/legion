@@ -48,6 +48,7 @@ go_test(
         "moved_post_test.go",
         "page_prepare_test.go",
         "page_test.go",
+        "request_indexes_test.go",
         "source_plan_test.go",
         "source_selection_test.go",
     ],
