@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A search that asks for documents and comments by meaning, with the header
+  `Dispatch-Meaning-Vector-Arms: all`, does less work in the database. Its walks no longer test each
+  text that they find. The search first takes the nearest texts by the signs of their vectors, and
+  reads and tests those alone.
+time: 2027-01-02T10:15:00Z
+custom:
+    Issue: INFRA-7302

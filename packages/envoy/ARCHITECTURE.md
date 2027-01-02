@@ -5717,6 +5717,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only for those and for the other rows that a walk returned it reads the owners and texts and tests them, and the next nearest row takes the place of each row that fails.
   A walk runs again with the tests inside it where one of its rows failed, and an exact read where its rows run out, so the answer is the one that tested walks and reads give.
   These reads compare `item_vector`, the vector inside the row, and `embedding` only where that is null.
+  The walks of documents and comments, which only the header asks for, read `meaning_vectors` alone too.
+  Their graphs compare the signs of the vectors, so the queue takes the nearest rows by their signs, reads and tests those, and compares them by `embedding`.
+  It reads no row behind the cut, so such a walk runs again only where a row before the cut failed and the walk handed up all that it may.
   A search at a past time walks no graph, whatever the setting or its header says: it compares every embedded text, because a walk can miss one.
   It compares issues, asks and messages first by the half-precision vectors in the rows of `meaning_vectors` (`search_texts_copied`), each text by the copy under its own project.
 

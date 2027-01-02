@@ -76,6 +76,63 @@ func TestTheVectorReadsOfASearchReadTheCopiesAlone(t *testing.T) {
 	}
 }
 
+type cutFirstWorld struct {
+	*vectorArmWorld
+	arm   *searchkit.MeaningVectorArmKindForTest
+	kind  string
+	query []float32
+}
+
+type cutFirstFound struct {
+	ID       string  `json:"id"`
+	WindowID string  `json:"window_id"`
+	Nearness float64 `json:"r"`
+}
+
+func (w *cutFirstWorld) answer(t *testing.T, parameters searchkit.SearchParameters, testsFirst bool) ([]cutFirstFound, map[string]int) {
+	t.Helper()
+	arms := []*searchkit.MeaningVectorArmKindForTest{w.arm}
+	items := map[string]int{}
+	w.served.Hooks.MeaningTestsFirst = testsFirst
+	w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
+		items[searchkit.MeaningItemMarkerForTest[core.MeaningItemSeenKindForTest(&seen)]]++
+		return nil
+	}
+	defer func() { w.served.Hooks.MeaningTestsFirst, w.served.Hooks.BeforeMeaningItem = false, nil }()
+	tx, err := w.database.Pool.Snapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := tx.Exec(t.Context(), strings.Join(searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, searchkit.SearchStatementBoundForAPI), "; ")); err != nil {
+		t.Fatalf("set the search's settings: %v", err)
+	}
+	q := searchkit.ServerNewMeaningQueueForTest(w.served.Server, parameters, arms, nil, time.Now().Add(searchkit.SearchStatementBoundForAPI), w.embedder.Identity())
+	if err := searchkit.MeaningQueueJoinForTest(q, t.Context(), tx, w.query); err != nil {
+		t.Fatalf("run the meaning items: %v", err)
+	}
+	if causes := searchkit.MeaningQueueDegradedForTest(q); len(causes) != 0 {
+		t.Fatalf("the meaning items leave something out: %v", causes)
+	}
+	var rows []cutFirstFound
+	if err := json.Unmarshal([]byte(searchkit.MeaningQueueAnswersForTest(q, arms)[0].(string)), &rows); err != nil {
+		t.Fatal(err)
+	}
+	slices.SortFunc(rows, func(a, b cutFirstFound) int {
+		return cmp.Or(cmp.Compare(b.Nearness, a.Nearness), cmp.Compare(a.ID, b.ID))
+	})
+	return rows, items
+}
+
+func (w *cutFirstWorld) nearest(t *testing.T, project string, rows int) (ids []string) {
+	t.Helper()
+	if err := w.database.Pool.QueryRow(t.Context(), `select array_agg(id) from (select id from meaning_vectors where kind = $4 and project_key = $1
+		order by embedding <=> $2::real[]::vector::halfvec(1536) limit $3) v`, project, w.query, rows, w.kind).Scan(&ids); err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
 // TestTheNearestRowsAreTestedBehindTheCut holds the questions that a search over four projects finds
 // to those that it finds where each walk and each exact read tests its rows itself. Two projects are
 // walked, 100 rows each, of which the nearest 140 count, and two are read exactly, one of them with
@@ -117,53 +174,10 @@ func TestTheNearestRowsAreTestedBehindTheCut(t *testing.T) {
 	}
 	searchkit.NewMeaningVectorResidency().Prewarm(t.Context(), w.database, time.Minute)
 	arm := itemKindArms(t)[1]
-	arms := []*searchkit.MeaningVectorArmKindForTest{arm}
+	c := &cutFirstWorld{vectorArmWorld: w, arm: arm, kind: "ask_part", query: apitest.QueryVector()}
+	nearest := func(project string, rows int) []string { return c.nearest(t, project, rows) }
 	parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
 
-	type found struct {
-		ID       string  `json:"id"`
-		WindowID string  `json:"window_id"`
-		Nearness float64 `json:"r"`
-	}
-	answer := func(parameters searchkit.SearchParameters, testsFirst bool) ([]found, map[string]int) {
-		t.Helper()
-		items := map[string]int{}
-		w.served.Hooks.MeaningTestsFirst = testsFirst
-		w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
-			items[searchkit.MeaningItemMarkerForTest[core.MeaningItemSeenKindForTest(&seen)]]++
-			return nil
-		}
-		defer func() { w.served.Hooks.MeaningTestsFirst, w.served.Hooks.BeforeMeaningItem = false, nil }()
-		tx, err := w.database.Pool.Snapshot(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-		if _, err := tx.Exec(t.Context(), strings.Join(searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, searchkit.SearchStatementBoundForAPI), "; ")); err != nil {
-			t.Fatalf("set the search's settings: %v", err)
-		}
-		q := searchkit.ServerNewMeaningQueueForTest(w.served.Server, parameters, arms, nil, time.Now().Add(searchkit.SearchStatementBoundForAPI), w.embedder.Identity())
-		if err := searchkit.MeaningQueueJoinForTest(q, t.Context(), tx, apitest.QueryVector()); err != nil {
-			t.Fatalf("run the meaning items: %v", err)
-		}
-		if causes := searchkit.MeaningQueueDegradedForTest(q); len(causes) != 0 {
-			t.Fatalf("the meaning items leave something out: %v", causes)
-		}
-		var rows []found
-		if err := json.Unmarshal([]byte(searchkit.MeaningQueueAnswersForTest(q, arms)[0].(string)), &rows); err != nil {
-			t.Fatal(err)
-		}
-		slices.SortFunc(rows, func(a, b found) int { return cmp.Or(cmp.Compare(b.Nearness, a.Nearness), cmp.Compare(a.ID, b.ID)) })
-		return rows, items
-	}
-	nearest := func(project string, rows int) (ids []string) {
-		t.Helper()
-		if err := w.database.Pool.QueryRow(t.Context(), `select array_agg(id) from (select id from meaning_vectors where kind = 'ask_part' and project_key = $1
-			order by embedding <=> $2::real[]::vector::halfvec(1536) limit $3) v`, project, apitest.QueryVector(), rows).Scan(&ids); err != nil {
-			t.Fatal(err)
-		}
-		return ids
-	}
 	equalBehindTheCut := func() (ids []string) {
 		t.Helper()
 		walk, settings := w.itemStatement(t, parameters, searchkit.MeaningItemFieldsForTest{Kind: searchkit.MeaningWalkItemForTest, Arm: arm, Project: "VCUA", Untested: true})
@@ -202,8 +216,8 @@ func TestTheNearestRowsAreTestedBehindTheCut(t *testing.T) {
 		apitest.SeedExec(t, w.database, "a copy in a project that its question is not of", `insert into meaning_vectors (project_key, kind, id, owner_id, model, embedding)
 			select 'VCUB', kind, id, owner_id, model, embedding from meaning_vectors where kind = 'ask_part' and id = any($1)`, row.copied)
 		walkCut = cmp.Or(row.cut, cut)
-		want, todays := answer(row.parameters, true)
-		got, items := answer(row.parameters, false)
+		want, todays := c.answer(t, row.parameters, true)
+		got, items := c.answer(t, row.parameters, false)
 		if !slices.Equal(got, want) {
 			differ := 0
 			for differ < min(len(got), len(want)) && got[differ] == want[differ] {
@@ -223,6 +237,70 @@ func TestTheNearestRowsAreTestedBehindTheCut(t *testing.T) {
 		}
 		if t.Failed() {
 			t.Logf("%s: %s", row.name, fmt.Sprint(items, todays))
+		}
+	}
+}
+
+// TestTheNearestCommentsAreTestedWhereTheCutReachesThem holds the comments that a search finds to
+// those that it finds where each walk tests its rows itself. A walk of comments compares signs, and its
+// rows behind the cut are not read. Each comment has the query's signs but for the first ones, one
+// more with each comment, so no two rows of the walks are equally near.
+func TestTheNearestCommentsAreTestedWhereTheCutReachesThem(t *testing.T) {
+	t.Parallel()
+	const exactBound, walkDepth = 1210, 100
+	w := newVectorArmWorld(t, "VCCA")
+	apitest.SeedExec(t, w.database, "three more projects", `insert into projects (key, name, default_assignee) select key, key, 'alice' from unnest(array['VCCB', 'VCCC', 'VCCD']) key`)
+	apitest.SeedExec(t, w.database, "an issue in each", `insert into issues (key, project_key, number, title, status, created_by, rank)
+		select key || '-1', key, 1, 'Chart the reef', 'todo', '{"kind":"user","id":"alice"}', 'U' from unnest(array['VCCB', 'VCCC', 'VCCD']) key`)
+	apitest.SeedExec(t, w.database, "comments", `insert into comments (issue_key, author, body) select key, '{"kind":"user","id":"alice"}', 'note ' || n
+		from unnest(array[$1, 'VCCB-1', 'VCCC-1', 'VCCD-1'], array[1250, 1200, 150, 1250]) s(key, size) cross join lateral generate_series(1, size) n`, w.issue)
+	query := make([]float32, 1536)
+	for index := range query {
+		query[index] = float32(1 + index*7%5)
+		if index%3 == 0 {
+			query[index] = -query[index]
+		}
+	}
+	apitest.SeedExec(t, w.database, "the comments' vectors", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers, project_key)
+		select 'comment_block', 'comment/' || m.id || '#b1', m.body, md5(m.body), md5(m.body),
+		       (select array_agg(($1::real[])[u.n] * case when u.n <= s.turned then -1 when u.n > 1024 then 1 + 0.01 * s.place else 1 end order by u.n) from generate_series(1, 1536) u(n))::vector,
+		       $2, now(), '{}', m.project_key
+		  from (select c.id, c.body, i.project_key, substr(c.body, 6)::int as n from comments c join issues i on i.key = c.issue_key where c.body like 'note %') m
+		 cross join lateral (select least(1024, 2 * m.n - (m.project_key = 'VCCA')::int) as turned, ascii(right(m.project_key, 1)) - 64 as place) s`,
+		query, w.embedder.Identity())
+	graphs(t, w.database)
+	apitest.SeedExec(t, w.database, "statistics", `analyze meaning_vectors`)
+	cut := 0
+	w.served.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+		kind.ExactBound, kind.L, kind.D = exactBound, walkDepth, cut
+		return kind
+	}
+	searchkit.NewMeaningVectorResidency().Prewarm(t.Context(), w.database, time.Minute)
+	arms := slices.DeleteFunc(slices.Clone(*searchkit.MeaningVectorArmKindsForTest()), func(arm *searchkit.MeaningVectorArmKindForTest) bool {
+		return searchkit.MeaningVectorArmKindGraphForTest(arm).Key != "comment"
+	})
+	c := &cutFirstWorld{vectorArmWorld: w, arm: arms[0], kind: "comment_block", query: query}
+	parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
+	for _, row := range []struct {
+		name       string
+		cut, walks int
+		waiting    []string
+	}{
+		{"every text has its vector", 140, 2, nil},
+		{"near texts wait, and each walk has rows behind the cut", 140, 2, append(c.nearest(t, "VCCA", 3), c.nearest(t, "VCCB", 8)...)},
+		{"a near text waits, and its walk ends before the cut", 400, 3, c.nearest(t, "VCCA", 1)},
+	} {
+		cut = row.cut
+		apitest.SeedExec(t, w.database, "no text waits", `delete from embedding_queue`)
+		apitest.SeedExec(t, w.database, "a changed text waits for its vector", `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
+			select kind, id, 'A changed text', md5('another text'), covers, project_key from embeddings where kind = 'comment_block' and id = any($1)`, row.waiting)
+		want, _ := c.answer(t, parameters, true)
+		got, items := c.answer(t, parameters, false)
+		if !slices.Equal(got, want) || len(want) < walkDepth {
+			t.Errorf("%s: the search finds %d comments, want the %d that walks with their tests inside find", row.name, len(got), len(want))
+		}
+		if items["walk"] != row.walks || items["exact"] != 2 || items["rows"] == 0 || items["candidates"] != 0 {
+			t.Errorf("%s: the search ran %v, want %d walks, 2 exact reads, reads of the nearest rows and no candidate statement", row.name, items, row.walks)
 		}
 	}
 }
