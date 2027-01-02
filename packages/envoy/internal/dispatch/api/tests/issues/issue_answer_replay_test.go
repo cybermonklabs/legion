@@ -856,95 +856,103 @@ func TestKeptConflictOmitsUnverifiedBlockers(t *testing.T) {
 	}
 }
 
-func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
+func TestKeptParentStatusConflictDoesNotNameAPrivateChildOnPatch(t *testing.T) {
+	testKeptParentStatusConflictDoesNotNameAPrivateChild(t, keptParentStatusRequest{http.MethodPatch, "", `{"status":"done"}`, "PARENT_STATUS_CONFLICT"})
+}
+
+func TestKeptParentStatusConflictDoesNotNameAPrivateChildOnStatusChange(t *testing.T) {
+	testKeptParentStatusConflictDoesNotNameAPrivateChild(t, keptParentStatusRequest{http.MethodPost, "/status-change", `{"status":"done","dry_run":true}`, "PARENT_STATUS_CONFLICT"})
+}
+
+func TestKeptParentStatusConflictDoesNotNameAPrivateChildOnForeignChild(t *testing.T) {
+	testKeptParentStatusConflictDoesNotNameAPrivateChild(t, keptParentStatusRequest{http.MethodPatch, "", `{"status":"done","refuse_open_foreign_children":true}`, "FOREIGN_CHILD_OPEN"})
+}
+
+type keptParentStatusRequest struct {
+	method, suffix, body, code string
+}
+
+func testKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T, tc keptParentStatusRequest) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, method, suffix, body, code string
+	for _, kept := range []struct {
+		name             string
+		v2, earlierBuild bool
 	}{
-		{"patch", http.MethodPatch, "", `{"status":"done"}`, "PARENT_STATUS_CONFLICT"},
-		{"status change", http.MethodPost, "/status-change", `{"status":"done","dry_run":true}`, "PARENT_STATUS_CONFLICT"},
-		{"foreign child", http.MethodPatch, "", `{"status":"done","refuse_open_foreign_children":true}`, "FOREIGN_CHILD_OPEN"},
+		{name: "v1"},
+		{name: "v2", v2: true},
+		{name: "v2 full problem", v2: true},
+		{name: "v2 kept by an earlier build", v2: true, earlierBuild: true},
 	} {
-		for _, kept := range []struct {
-			name             string
-			v2, earlierBuild bool
-		}{
-			{name: "v1"},
-			{name: "v2", v2: true},
-			{name: "v2 full problem", v2: true},
-			{name: "v2 kept by an earlier build", v2: true, earlierBuild: true},
-		} {
-			t.Run(tc.name+" over "+kept.name, func(t *testing.T) {
-				opts := testserver.TestServerOptions{}
-				if tc.code == "PARENT_STATUS_CONFLICT" {
-					opts.ParentStatusRuleProjects = []string{apitest.BrokerTestProject, apitest.PrivateTestProject}
-				}
-				rig := testserver.NewPrivateProjectRig(t, opts)
-				visibleProject := apitest.BrokerTestProject
-				if tc.code == "FOREIGN_CHILD_OPEN" {
-					visibleProject = "OPEN"
-					apitest.RequireTaken(t, "create the other public project",
-						rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": visibleProject, "name": visibleProject}), http.StatusCreated)
-				}
-				parent := rig.Issue(t, apitest.BrokerTestProject, "Visible parent", nil)
-				visible := rig.Issue(t, visibleProject, "Visible open child", map[string]any{"parent": parent})
-				const hiddenTitle = "Open child whose project closes"
-				hidden := rig.Issue(t, apitest.PrivateTestProject, hiddenTitle, map[string]any{"parent": parent})
-				apitest.SetIssueStatus(t, rig.Handler, hidden, "in_progress")
-				method, path := tc.method, "/api/v1/issues/"+parent+tc.suffix
+		t.Run("over "+kept.name, func(t *testing.T) {
+			opts := testserver.TestServerOptions{}
+			if tc.code == "PARENT_STATUS_CONFLICT" {
+				opts.ParentStatusRuleProjects = []string{apitest.BrokerTestProject, apitest.PrivateTestProject}
+			}
+			rig := testserver.NewPrivateProjectRig(t, opts)
+			visibleProject := apitest.BrokerTestProject
+			if tc.code == "FOREIGN_CHILD_OPEN" {
+				visibleProject = "OPEN"
+				apitest.RequireTaken(t, "create the other public project",
+					rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": visibleProject, "name": visibleProject}), http.StatusCreated)
+			}
+			parent := rig.Issue(t, apitest.BrokerTestProject, "Visible parent", nil)
+			visible := rig.Issue(t, visibleProject, "Visible open child", map[string]any{"parent": parent})
+			const hiddenTitle = "Open child whose project closes"
+			hidden := rig.Issue(t, apitest.PrivateTestProject, hiddenTitle, map[string]any{"parent": parent})
+			apitest.SetIssueStatus(t, rig.Handler, hidden, "in_progress")
+			method, path := tc.method, "/api/v1/issues/"+parent+tc.suffix
+			if kept.v2 {
+				method, path = http.MethodPatch, "/api/v2/issues/"+parent
+			}
+			insideKey, outsideKey := uuid.NewString(), uuid.NewString()
+			inside := func() *httptest.ResponseRecorder {
+				request := httptest.NewRequest(method, path, strings.NewReader(tc.body))
+				request.Header = apitest.AsUser(apitest.BrokerTestPerson)
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set(contracts.IdempotencyKeyHeader, insideKey)
+				return rig.Serve(request)
+			}
+			outside := func() *httptest.ResponseRecorder {
+				request := rig.Caller.Presenting(t, method, path, apitest.ScopedToken, json.RawMessage(tc.body))
+				request.Header.Set(contracts.IdempotencyKeyHeader, outsideKey)
+				return rig.Serve(request)
+			}
+			checkConflict := func(response *httptest.ResponseRecorder, keys ...string) {
+				t.Helper()
+				requireConflict(t, "the conflict", response, tc.code, keys...)
 				if kept.v2 {
-					method, path = http.MethodPatch, "/api/v2/issues/"+parent
+					requireConflictProblem(t, "the conflict", response)
 				}
-				insideKey, outsideKey := uuid.NewString(), uuid.NewString()
-				inside := func() *httptest.ResponseRecorder {
-					request := httptest.NewRequest(method, path, strings.NewReader(tc.body))
-					request.Header = apitest.AsUser(apitest.BrokerTestPerson)
-					request.Header.Set("Content-Type", "application/json")
-					request.Header.Set(contracts.IdempotencyKeyHeader, insideKey)
-					return rig.Serve(request)
+			}
+			authorized, public := inside(), outside()
+			checkConflict(authorized, hidden, visible)
+			checkConflict(public, hidden, visible)
+			if answer := apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, public); !strings.Contains(answer.Error, "in_progress") {
+				t.Fatalf("the first scoped conflict did not carry the private-to-be detail: %s", public.Body)
+			}
+			if kept.earlierBuild {
+				rig.UnmarkKeptRefusals(t, insideKey, outsideKey)
+			} else if kept.name == "v2 full problem" {
+				rig.KeepFullProblemRefusals(t, map[string][]byte{
+					insideKey: authorized.Body.Bytes(), outsideKey: public.Body.Bytes(),
+				})
+			}
+			rig.MakePrivate(t)
+			apitest.RequireTaken(t, "read the hidden child after revocation",
+				rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+hidden, nil), http.StatusNotFound)
+			fullReplay, scopedReplay := inside(), outside()
+			for _, response := range []*httptest.ResponseRecorder{fullReplay, scopedReplay} {
+				if response.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+					t.Fatalf("the request did not replay its kept conflict: %s", response.Body)
 				}
-				outside := func() *httptest.ResponseRecorder {
-					request := rig.Caller.Presenting(t, method, path, apitest.ScopedToken, json.RawMessage(tc.body))
-					request.Header.Set(contracts.IdempotencyKeyHeader, outsideKey)
-					return rig.Serve(request)
-				}
-				checkConflict := func(response *httptest.ResponseRecorder, keys ...string) {
-					t.Helper()
-					requireConflict(t, "the conflict", response, tc.code, keys...)
-					if kept.v2 {
-						requireConflictProblem(t, "the conflict", response)
-					}
-				}
-				authorized, public := inside(), outside()
-				checkConflict(authorized, hidden, visible)
-				checkConflict(public, hidden, visible)
-				if answer := apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, public); !strings.Contains(answer.Error, "in_progress") {
-					t.Fatalf("the first scoped conflict did not carry the private-to-be detail: %s", public.Body)
-				}
-				if kept.earlierBuild {
-					rig.UnmarkKeptRefusals(t, insideKey, outsideKey)
-				} else if kept.name == "v2 full problem" {
-					rig.KeepFullProblemRefusals(t, map[string][]byte{
-						insideKey: authorized.Body.Bytes(), outsideKey: public.Body.Bytes(),
-					})
-				}
-				rig.MakePrivate(t)
-				apitest.RequireTaken(t, "read the hidden child after revocation",
-					rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+hidden, nil), http.StatusNotFound)
-				fullReplay, scopedReplay := inside(), outside()
-				for _, response := range []*httptest.ResponseRecorder{fullReplay, scopedReplay} {
-					if response.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
-						t.Fatalf("the request did not replay its kept conflict: %s", response.Body)
-					}
-				}
-				if fullReplay.Body.String() != authorized.Body.String() ||
-					fullReplay.Header().Get("Content-Type") != authorized.Header().Get("Content-Type") {
-					t.Errorf("the authorized conflict changed on replay: %s %s", fullReplay.Header().Get("Content-Type"), fullReplay.Body)
-				}
-				checkConflict(scopedReplay, visible)
-				requireNoneOf(t, scopedReplay, hidden, hiddenTitle, "in_progress")
-			})
-		}
+			}
+			if fullReplay.Body.String() != authorized.Body.String() ||
+				fullReplay.Header().Get("Content-Type") != authorized.Header().Get("Content-Type") {
+				t.Errorf("the authorized conflict changed on replay: %s %s", fullReplay.Header().Get("Content-Type"), fullReplay.Body)
+			}
+			checkConflict(scopedReplay, visible)
+			requireNoneOf(t, scopedReplay, hidden, hiddenTitle, "in_progress")
+		})
 	}
 }
 
