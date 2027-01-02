@@ -126,6 +126,7 @@ func (s *Store) SeedOrdinaryGradeBudget(ctx context.Context, reading OrdinaryGra
 		return &OrdinaryGradeBudgetError{Reason: "unverified_rate"}
 	}
 	return pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		// arch: sends id=broker-pg-ordinary-grades in="Secrets broker" to="Postgres" via="Postgres wire protocol" crosses="Grade budgets, installation bindings, observations and imports" direction="two-way" when="BROKER_ORDINARY_GRADE_CONFIG_FILE"
 		if _, err := tx.Exec(ctx, `
 			insert into ordinary_grade_budgets (installation_id, reset_at, observed_at, remaining)
 			values ($1, $2, $3, $4) on conflict (installation_id) do nothing`,

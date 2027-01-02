@@ -850,8 +850,10 @@ func TestAnAgentMessageWhoseWakeIsNeverStoredIsGivenUpAtTheHandlersLastTry(t *te
 	harness := newListenerDeliveryHarnessOn(t, client)
 	acks := watchAcks(t, uri)
 	sessionID := "ses_l1_h_" + id.New()
+	// The first delivery can wait out the window, so two more send the message back for its report.
+	const early = 3
 	run, seen := startAloneDelivery(t, harness, sessionID, func(msg *natsgo.Msg, meta *natsgo.MsgMetadata) bool {
-		if meta.NumDelivered < consumerMaxDeliver {
+		if meta.NumDelivered > early && meta.NumDelivered < consumerMaxDeliver {
 			if err := msg.Nak(); err != nil {
 				t.Errorf("send back an early delivery of %s: %v", sessionID, err)
 			}
@@ -862,14 +864,16 @@ func TestAnAgentMessageWhoseWakeIsNeverStoredIsGivenUpAtTheHandlersLastTry(t *te
 	if answer := acks.answer(t, run.consumer, run.seq, consumerMaxDeliver); !answer.acknowledged() {
 		t.Fatalf("the handler sent %s, want an acknowledgement of its last try, whose report was not stored", answer)
 	}
-	seen.awaitSeen(t, 1)
+	seen.awaitSeen(t, early+1)
 
 	if got := storedWakeCount(t, client); got != 0 {
 		t.Errorf("the stream holds %d wake reports while the grant leaves the wake subject out, want none", got)
 	}
-	warned := deliveryRecords(t, harness.logs.String(), aloneWakeNotStored)
-	if len(warned) != 1 || warned[0].Level != "WARN" || warned[0].SessionID != sessionID || warned[0].EventID != run.item.EventID || warned[0].Error == "" {
-		t.Errorf("want one WARN %q naming %s, event %s and the publish's error, got %+v", aloneWakeNotStored, sessionID, run.item.EventID, warned)
+	for _, line := range []string{wakeRetriedLine, aloneWakeNotStored} {
+		warned := deliveryRecords(t, harness.logs.String(), line)
+		if len(warned) != 1 || warned[0].Level != "WARN" || warned[0].SessionID != sessionID || warned[0].EventID != run.item.EventID || warned[0].Error == "" {
+			t.Errorf("want one WARN %q naming %s, event %s and the publish's error, got %+v", line, sessionID, run.item.EventID, warned)
+		}
 	}
 	if got := durableOutcomesOf(t, lines, bus.ListenerDurable("test-machine"), run.seq, consumerMaxDeliver); !slices.Equal(got, []string{"give_up"}) {
 		t.Errorf("the lines say the handler's last try ended as %v, want one give_up", got)

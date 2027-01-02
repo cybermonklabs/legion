@@ -17,18 +17,19 @@ import { api } from "../../api/client";
 import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME } from "../../api/inbox-one-read";
 import { inboxKey, inboxQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
-import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
-import { MarginProvider } from "../margin/margin-context";
-import { PageReadTogether } from "../refs/reference-reads-together";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { DIALOG_SCOPE } from "../shell/keymap";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { DIALOG_SCOPE } from "../../hooks/keymap";
 import {
   INBOX_PHONE_VIEWPORT_QUERY,
   INBOX_SPLIT_WIDTH,
   INBOX_TIGHT_HEAD_QUERY,
   PHONE_VIEWPORT_QUERY,
-} from "../shell/useDialog";
+} from "../../hooks/useDialog";
+import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
+import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
+import { MarginProvider } from "../margin/margin-context";
+import { PageReadTogether } from "../refs/reference-reads-together";
+import { threadsV2Of } from "./done-fixture";
 import { Inbox } from "./Inbox";
 import { issueAsk, mockCommentThreadReads } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
@@ -362,11 +363,19 @@ export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
   let held = Promise.withResolvers<MyRepliesResponse>();
   let handled = held.promise.catch(() => undefined);
   let requested = Promise.withResolvers<void>();
-  const read = spyOn(api, "listMyReplies").mockImplementation((page) => {
-    if (page.state !== state) return Promise.resolve(threadsReadOf([]));
-    requested.resolve();
-    return held.promise;
-  });
+  const others =
+    state === "dismissed" ? [spyOn(api, "listMyReplies").mockResolvedValue(threadsReadOf([]))] : [];
+  const read =
+    state === "dismissed"
+      ? spyOn(api, "listMyThreadsV2").mockImplementation(async () => {
+          requested.resolve();
+          return threadsV2Of(await held.promise);
+        })
+      : spyOn(api, "listMyReplies").mockImplementation((page) => {
+          if (page.state !== state) return Promise.resolve(threadsReadOf([]));
+          requested.resolve();
+          return held.promise;
+        });
   return {
     land: async (rows) => {
       await act(async () => {
@@ -374,7 +383,10 @@ export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
         await held.promise;
       });
     },
-    restore: () => read.mockRestore(),
+    restore: () => {
+      read.mockRestore();
+      for (const other of others) other.mockRestore();
+    },
     refuse: async (error) => {
       await act(async () => {
         held.reject(error);

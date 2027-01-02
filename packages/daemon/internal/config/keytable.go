@@ -342,7 +342,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_backends", Default: "every role runs on Oh My Pi", RequiredBy: "no",
-			Description: "The phase workers that use another backend. Every role defaults to Oh My Pi (`omp`). Claude Code (`claude`) runs phase workers, and the architect and the controller where `acp_roles` names them. Codex (`codex`) runs the implementer, and each other role that `acp_roles` names. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. `LEGION_CODEX_TAGS_COMMAND`, when set, is a shell command each Codex launch runs once in its own environment; Codex sends what it prints as the gateway's `x-litellm-tags` request header, and a command that fails or prints a control character stops the launch. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. Under Kubernetes an implementer on Codex that `acp_roles` does not name requires a microVM profile with `keep_volume: true` and a rotating service account token projected at `/var/run/operator/token`. A controller that a person starts runs on Oh My Pi. A role that a plan or a repository defines runs the program of the built-in role of its type where `acp_roles` names that role, and Oh My Pi otherwise.",
+			Description: "The phase workers that use another backend. Every role defaults to Oh My Pi (`omp`). Claude Code (`claude`) runs phase workers, and the architect and the controller where `acp_roles` names them. Codex (`codex`) runs the implementer, and each other role that `acp_roles` names. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. `LEGION_CODEX_TAGS_COMMAND`, when set, is a shell command each Codex launch runs once in its own environment; Codex sends what it prints as the gateway's `x-litellm-tags` request header, and a command that fails or prints a control character stops the launch. Without it, Codex sends `legion-project:<PROJECT>,legion-issue:<KEY>` of the launch's `LEGION_ISSUE`, and no header where that is not one issue key. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. Under Kubernetes an implementer on Codex that `acp_roles` does not name requires a microVM profile with `keep_volume: true` and a rotating service account token projected at `/var/run/operator/token`. A controller that a person starts runs on Oh My Pi. A role that a plan or a repository defines runs the program of the built-in role of its type where `acp_roles` names that role, and Oh My Pi otherwise.",
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
 		},
 		{
@@ -879,6 +879,14 @@ var nestedKeys = []memberGroup{
 			Description: "The ServiceAccount the agents' pods run as; it needs no permission of its own, and its projected token can be the model route's credential."},
 		{Name: "controller_service_account", Default: "the controller's pod runs as `service_account`", RequiredBy: "no",
 			Description: "The ServiceAccount the daemon-launched controller's pod runs as in place of `service_account`, so that pod presents a cloud identity of its own; only `controller: daemon` may set it, since `controller: operator` launches no controller pod."},
+		{Name: "recorded_controller_sandbox", Default: "every pod starts its launcher directly", RequiredBy: "no",
+			Description: "Starts the daemon-launched controller's launcher through the Sessions recorder's `agent-start`, which reads the session ID the recorder bound to the pod, behind a Cloud SQL Auth Proxy that reads the transcripts as `reader_service_account`; the daemon refuses a Sandbox other than its own controller's, a controller without the Cloud SQL IAM session writer, and a controller in a microVM. Only `controller: daemon` may set it."},
+	}},
+	{Path: podKey + ".recorded_controller_sandbox", Members: []member{
+		{Name: "sandbox", Default: "none: the opt-in names its Sandbox", RequiredBy: "yes",
+			Description: "The name of the daemon-launched controller's Sandbox, the one Sandbox whose launcher starts through `agent-start`."},
+		{Name: "reader_service_account", Default: "none: the opt-in names its reader", RequiredBy: "yes",
+			Description: "The Google service account the controller pod's Cloud SQL Auth Proxy impersonates to read transcripts from the session database, whose Cloud SQL IAM login is that email without `.gserviceaccount.com`."},
 	}},
 	{Path: podKey + ".volumes[]", Members: []member{
 		{Name: "name", Default: "none: a volume that names no name is refused", RequiredBy: "yes",

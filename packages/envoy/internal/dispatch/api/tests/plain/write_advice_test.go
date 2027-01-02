@@ -509,7 +509,7 @@ func TestWriteAdviceReportsIssueStatusAtWriteTime(t *testing.T) {
 	if advice := testserver.AdviceFromResponse(t, patched.Code, patched.Body.String()); advice.IssueStatus != "in_progress" {
 		t.Fatalf("patch status = %q", advice.IssueStatus)
 	}
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "replace", "find": "Status", "with": "Progress"}},
 		"actor": actor,
 	})
@@ -520,7 +520,7 @@ func TestWriteAdviceReportsIssueStatusAtWriteTime(t *testing.T) {
 	if editAdvice.DecisionBlocksAdded == nil || *editAdvice.DecisionBlocksAdded != 0 {
 		t.Fatalf("edit advice = %#v, want zero added ask blocks after replacing text", editAdvice)
 	}
-	testserver.NewTourContractOf(t, core.ApiV1ForTest).Hold(t, testserver.TableRoute(t, "POST /api/v1/artifacts/{id}/edits"), edited)
+	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "POST /api/v2/artifacts/{id}/edits"), edited)
 	inProgress := apitest.SessionRequest(t, handler, http.MethodPost, path, map[string]any{"body": "in-progress write", "actor": actor})
 	if advice := testserver.AdviceFromResponse(t, inProgress.Code, inProgress.Body.String()); advice.IssueStatus != "in_progress" {
 		t.Fatalf("post-patch message status = %q", advice.IssueStatus)
@@ -670,7 +670,7 @@ func TestDocumentEditAdviceCountsTheAskBlocksTheEditAdded(t *testing.T) {
 	}
 	for _, test := range append(cases, []addedCase{
 		{name: "a retype into an ask block", ops: func(t *testing.T, artifactID string) []map[string]any {
-			blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice"))
+			blocks := apitest.DocumentBlocks(t, handler, artifactID, "alice")
 			for _, block := range blocks {
 				if block.Type == "paragraph" {
 					return []map[string]any{{"op": "retype", "block": block.ID, "type": "ask", "attributes": map[string]any{"urgency": "high"}}}
@@ -692,10 +692,10 @@ func TestDocumentEditAdviceCountsTheAskBlocksTheEditAdded(t *testing.T) {
 				issue := testserver.CreateAdviceIssue(t, handler, "ADDED", test.name, &specText)
 				body := map[string]any{"ops": test.ops(t, issue.PrimaryArtifactID)}
 				if guarded {
-					document := apitest.DecodeBody[apitest.DocumentPreconditionRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
+					document := apitest.DecodeBody[apitest.DocumentPreconditionRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
 					body["precondition"] = map[string]string{"document": document.Token}
 				}
-				edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", body, "alice")
+				edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", body, "alice")
 				advice := testserver.AdviceFromResponse(t, edited.Code, edited.Body.String())
 				if advice.DecisionBlocksAdded == nil || *advice.DecisionBlocksAdded != test.added {
 					t.Fatalf("decision_blocks_added = %v, want %d: %s", advice.DecisionBlocksAdded, test.added, edited.Body.String())
@@ -708,7 +708,7 @@ func TestDocumentEditAdviceCountsTheAskBlocksTheEditAdded(t *testing.T) {
 				}
 				want := append([]string{"decision"}, test.asks...)
 				var asks []string
-				for _, block := range apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice")) {
+				for _, block := range apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice") {
 					if block.Type == "ask" {
 						asks = append(asks, block.ID)
 					}
@@ -731,7 +731,7 @@ func TestDocumentEditAdviceCountsTheAskBlocksTheEditAdded(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}](t, upload)
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/edits", map[string]any{
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.Artifact.ID+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "insert", "markdown": "> :::ask{#window}\n> Which deployment window?\n> :::", "after": "end"}},
 	}, "alice")
 	if edited.Code != http.StatusOK {
@@ -917,7 +917,7 @@ func TestAnEditReadsItsDocumentsReviewAndApprovalRequestOnce(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode the edit: %v", err)
 		}
-		request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", bytes.NewReader(body))
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", bytes.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Authorization", "Bearer agent-token")
 		edited := httptest.NewRecorder()
@@ -970,7 +970,7 @@ func TestWriteAdviceFailureDoesNotAbortWrite(t *testing.T) {
 	}
 	var messages int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from messages where issue_key = $1 and body = 'must still commit'
+		select count(*) from comments where issue_key = $1 and body = 'must still commit'
 	`, issue.Key).Scan(&messages); err != nil {
 		t.Fatalf("count committed messages: %v", err)
 	}
@@ -986,7 +986,7 @@ func TestDocumentEditAdviceKeepsCountWhenIssueAdviceFails(t *testing.T) {
 	spec := "# Count-only advice\n"
 	issue := testserver.CreateAdviceIssue(t, handler, "COUNT", "Failed issue advice", &spec)
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "insert", "markdown": ":::ask{#window}\nWhich deployment window?\n:::", "after": "end"}},
 		"actor": apitest.AdviceSessionActor("session-count-only"),
 	})

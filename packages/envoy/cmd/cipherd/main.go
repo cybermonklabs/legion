@@ -424,6 +424,7 @@ func main() {
 	var holdGate *hold.Gate
 	if projectAccess != nil {
 		exchangeConfig.Projects = projectAccess
+		exchangeConfig.Logins = projectaccess.NewLogins(clock.Real(), projectClient)
 		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry})
 		exchangeConfig.Hold = holdGate
 		slog.Info("project access check", "state", "on", "url", redact.URL(cfg.ProjectAccessURL))
@@ -632,6 +633,7 @@ func main() {
 			Log: slog.Default(), Metrics: natsMetrics,
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
+			Program:             "cipher",
 		}
 		if cfg.NATS.HoldRead {
 			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Schema, cfg.NATS.HoldPoolSize), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
@@ -705,6 +707,7 @@ func main() {
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)
 	go func() {
+		// arch: receives id=frontdoor-broker at="Secrets broker" from="Other outside services" via="HTTP behind an AWS load balancer or Tailscale HTTPS proxy" crosses="forwarded credential API requests, broker approval pages, and health checks" direction="two-way" when="certificateArn or tailnet"
 		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("broker: serve", "error", err)
 			stopNotify()

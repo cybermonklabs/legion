@@ -152,6 +152,9 @@ type Deps struct {
 	// IntrospectionLimit bounds routes declaring readsTokensBack per source address.
 	// It is spent once before caller verification. Nil means DefaultIntrospectionLimit.
 	IntrospectionLimit *ratelimit.Limit
+	// SessionPathLimit bounds the routes of a session's mail path per source address.
+	// It is spent once before caller verification. Nil means DefaultSessionPathLimit.
+	SessionPathLimit *ratelimit.Limit
 	// TrustedProxyHeader names a request header (e.g. "X-Forwarded-For") the rate limiters'
 	// per-address buckets trust for the real client address; empty means keying on r.RemoteAddr,
 	// correct only when the broker is reached directly rather than through a reverse proxy or load
@@ -283,11 +286,14 @@ type server struct {
 	rereadLimiter *ratelimit.Keyed
 	rereadOverall *ratelimit.Bucket
 	// tokenLimiter is TokenLimit applied per source address (address).
-	// accountLimiter is the bucket approval traffic and non-introspection bearer traffic share.
+	// accountLimiter is the bucket approval traffic and bearer traffic share, but for introspection
+	// and the routes of a session's mail path.
 	tokenLimiter   *ratelimit.Keyed
 	accountLimiter *ratelimit.Keyed
 	// introspectionLimiter is independent of accountLimiter, keyed on the same address rule.
 	introspectionLimiter *ratelimit.Keyed
+	// sessionPathLimiter is independent of both, keyed on the same address rule.
+	sessionPathLimiter *ratelimit.Keyed
 	// holdFloors is this process's floor of each NATS writer hold record (recordFloors), kept
 	// for as long as the routes Register mounted serve. holdRowFloor is its floor of the hold row
 	// (NATSHold.RowFloor, which the auth service's hold view shares): the highest verified row
@@ -383,6 +389,10 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.IntrospectionLimit != nil {
 		introspection = *deps.IntrospectionLimit
 	}
+	sessionPath := DefaultSessionPathLimit
+	if deps.SessionPathLimit != nil {
+		sessionPath = *deps.SessionPathLimit
+	}
 	address := func(r *http.Request) string { return clientAddress(r, deps.TrustedProxyHeader) }
 	s := &server{
 		deps:                 deps,
@@ -392,6 +402,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		tokenLimiter:         ratelimit.NewKeyed(token),
 		accountLimiter:       ratelimit.NewKeyed(account),
 		introspectionLimiter: ratelimit.NewKeyed(introspection),
+		sessionPathLimiter:   ratelimit.NewKeyed(sessionPath),
 		holdFloors:           newRecordFloors(),
 		holdRowFloor:         deps.NATSHold.RowFloor,
 		address:              address,
@@ -415,6 +426,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		if deps.Approval == nil && (strings.HasPrefix(route.Pattern, approvalRoutes) || strings.HasPrefix(route.Pattern, signInRoutes)) {
 			continue
 		}
+		// arch: receives id=listener-broker-repositories at="Secrets broker"
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.handle(route))
 	}
 }
@@ -468,17 +480,18 @@ const (
 // one a listed caller's token does (accountAuth), or the operator's beside it
 // (accountOrOperatorAuth), one a service's own login token does (serviceAuth) and one an edge
 // listener's token does (edgeListenerAuth) — first spends its source address's bucket. A route
-// declaring readsTokensBack spends DefaultIntrospectionLimit, and the other classes spend
-// DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After. Forged tokens
-// past the bucket cost no verification and no fetch of the issuer's keys.
+// declaring readsTokensBack spends DefaultIntrospectionLimit, one of a session's mail path
+// DefaultSessionPathLimit, and the other classes spend DefaultAccountLimit. Each bucket's refusal is
+// 429 RATE_LIMITED with Retry-After. Forged tokens past the bucket cost no verification and no fetch
+// of the issuer's keys.
 // A sound token of a pod or an account that the operator has ended is 403 service_ended on each of
 // these routes, and 503 while the broker cannot read that.
 // A listed caller must then hold the power its row declares, a service's token must name an
 // account BROKER_SERVICE_LOGINS lists and BROKER_POD_OPERATORS does not map (serviceCaller), and
 // an edge listener's must name an account an edge-listener entry of BROKER_NATS_SERVICES names
-// (edgeListenerCaller). The NATS writer hold's routes (operatorAuth) and a session path's
-// (sessionMoveAuth) spend that bucket before the caller's token is verified, for the same reason,
-// and the approval page's routes spend it too: see the authSignIn case.
+// (edgeListenerCaller). The NATS writer hold's routes (operatorAuth) spend DefaultAccountLimit before
+// the caller's token is verified, for the same reason, and the approval page's routes spend it too:
+// see the authSignIn case.
 // A session route and a launcher route ask the hold gate after authenticate, as their own step in
 // handle (routeHandler.hold).
 func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
@@ -507,7 +520,7 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		}
 		return s.operatorCaller(w, r, route)
 	case authSessionMove:
-		if s.refuseAccountAddress(w, r, route.Handler.power) {
+		if s.refuseBearer(w, r, s.sessionPathLimiter) {
 			return caller{}, false
 		}
 		return s.sessionMoveCaller(w, r)
@@ -1333,8 +1346,8 @@ type signInStatusResponse struct {
 // signInStatus answers the broker's sign-in status to any caller. It is read from Postgres on
 // every call rather than from this process's memory, so every replica and every restart answers
 // the same thing. It spends its source address's bucket first, the one the approval page's
-// routes and the non-introspection bearer routes share (accountAddressAllows,
-// DefaultAccountLimit), so no caller drives this read unmetered. The route takes no credential,
+// routes share with the bearer routes other than introspection and a session's path
+// (accountAddressAllows, DefaultAccountLimit), so no caller drives this read unmetered. The route takes no credential,
 // so nothing else bounds it. Being JSON and public, it refuses in JSON, but names the address
 // rather than the ServiceAccount token refuseAccountAddress names: this caller sent none.
 func (s *server) signInStatus(w http.ResponseWriter, r *http.Request) {

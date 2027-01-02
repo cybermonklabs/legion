@@ -34,6 +34,7 @@ type unplaceableDeferrals struct {
 	held         map[uint64]time.Time
 	unread       map[uint64]time.Time
 	consumerHeld map[uint64]time.Time
+	wakeRetried  map[uint64]time.Time
 	now          func() time.Time
 }
 
@@ -43,6 +44,7 @@ func newUnplaceableDeferrals(window time.Duration) *unplaceableDeferrals {
 		held:         make(map[uint64]time.Time, unplaceableDeferralCap),
 		unread:       make(map[uint64]time.Time),
 		consumerHeld: make(map[uint64]time.Time),
+		wakeRetried:  make(map[uint64]time.Time),
 		now:          time.Now,
 	}
 }
@@ -99,13 +101,17 @@ func (d *unplaceableDeferrals) consumerHoldsWaiting(since time.Time, hold time.D
 	return waiting
 }
 
-func (d *unplaceableDeferrals) firstUnread(seq uint64) bool {
+func (d *unplaceableDeferrals) firstUnread(seq uint64) bool { return d.first(d.unread, seq) }
+
+func (d *unplaceableDeferrals) firstWakeRetry(seq uint64) bool { return d.first(d.wakeRetried, seq) }
+
+func (d *unplaceableDeferrals) first(marks map[uint64]time.Time, seq uint64) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.now()
 	d.sweepLocked(now)
-	_, marked := d.unread[seq]
-	d.unread[seq] = now.Add(d.expiry)
+	_, marked := marks[seq]
+	marks[seq] = now.Add(d.expiry)
 	return !marked
 }
 
@@ -117,7 +123,7 @@ func (d *unplaceableDeferrals) size() int {
 }
 
 func (d *unplaceableDeferrals) sweepLocked(now time.Time) {
-	for _, entries := range []map[uint64]time.Time{d.held, d.unread, d.consumerHeld} {
+	for _, entries := range []map[uint64]time.Time{d.held, d.unread, d.consumerHeld, d.wakeRetried} {
 		for seq, expiry := range entries {
 			if !now.Before(expiry) {
 				delete(entries, seq)
@@ -291,8 +297,12 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		return
 	}
 	project := agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, woken, read)
+	if cfg.wakeStore().waitsForEntry(project) && sendBackBeforeLast(cfg, message, item, sessionID, attempt) {
+		logWakeRetry(cfg, message, item, sessionID, errWakeProjectUnread)
+		return
+	}
 	project.count(cfg.wakesWithoutProject, wakeKindAgent)
-	err := cfg.wakeStore.storeAgentWake(cfg.clk(), cfg.client, cfg.logger, woken, bus.MsgIDKey(item), project)
+	err := cfg.wakeStore().storeAgentWake(cfg.clk(), cfg.client, cfg.logger, woken, bus.MsgIDKey(item), project)
 	if err == nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
@@ -307,12 +317,24 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		return
 	}
 	if sendBackBeforeLast(cfg, message, item, sessionID, attempt) {
+		logWakeRetry(cfg, message, item, sessionID, err)
 		return
 	}
 	cfg.logger.DeliveryLog(slog.LevelWarn, "listener agent wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
 		slog.String("error", err.Error()))
 	cfg.ledger.Keep(attempt)
 	message.answer(durableGiveUp, 0)
+}
+
+const wakeRetriedLine = "listener sends a message back until its wake is stored"
+
+// logWakeRetry writes one line for each message, however often it is sent back and for however many
+// sessions. The line leaves out a topic that may be a private project's.
+func logWakeRetry(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, err error) {
+	if cfg.deferredUnplaceable.firstWakeRetry(message.metadata.Sequence.Stream) {
+		cfg.logger.DeliveryLog(slog.LevelWarn, wakeRetriedLine, sessionID, cfg.wakeStore().shownTopic(wakeProject{}, item.Topic), item.EventID, "wake_retried",
+			slog.String("error", err.Error()))
+	}
 }
 
 func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, readErr error, attempt dedupe.Attempt) {

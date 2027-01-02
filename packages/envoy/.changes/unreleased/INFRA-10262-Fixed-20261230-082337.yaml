@@ -1,0 +1,30 @@
+kind: Fixed
+body: |-
+  Dispatch applies its 1,000 UTF-16 code unit limit to the authored question. A new ask takes
+  `authored_question`, `ref` and `pictures` apart from its rendered question, and Dispatch records
+  what the ask attaches: the reference, the pictures, and where it rendered each in the stored
+  question. An ask edit keeps the attached reference and pictures unless it changes them, and
+  never takes away text that the author wrote: `ref` replaces or clears the reference, and the
+  new `pictures` member of `PATCH /api/v1/asks/{id}` and `PATCH /api/v2/asks/{id}` replaces the
+  pictures, or removes them with an empty list. Dispatch adds no `Ref:` footer when the wording
+  already cites the attached reference, and no picture line for a picture that the authored
+  wording already shows. An older ask with no such record is read once, at its first edit: its final
+  paragraph of pictures, and a final `Ref:` line while the ask still holds its mention of that
+  target. The write routes `POST /api/v2/issues/{key}/asks`, `POST /api/v2/artifacts/{id}/asks`
+  and `PATCH /api/v2/asks/{id}` take a dry run, `?dry_run=true`: Dispatch checks the request as
+  the write would. The edit's dry run stores nothing and answers 204 with no body. The create's
+  dry run is also the one that compares the question with the answered ones (INFRA-10401): it
+  compares only a request that passes every check, answers the comparison's verdict, and keeps no
+  record of a comparison when it refuses. A dry run takes an `uploads` list
+  with the file name of each planned upload and checks the address that the upload will get. A
+  planned upload that the upload would refuse as invalid, or whose name stands for a document of
+  another kind or an issue's plan or Verification document, is `400 INVALID_INPUT` naming
+  `uploads`, and a name past the bound of a new artifact's name is `400 CAP_EXCEEDED`. Send
+  it without an Idempotency-Key. Each route in `GET /api/v2` names the query keys it takes in a new
+  `query` member. The CLI sends a new ask with pictures, an edit that changes the pictures, and an
+  edit that changes the reference with no new question only to a server whose ask edit route,
+  `PATCH /api/v2/asks/{id}`, takes `dry_run`. For an older server it refuses them before any upload or write.
+  If a later refusal leaves pictures behind, the CLI lists the stored picture versions.
+time: 2026-12-30T08:23:37Z
+custom:
+  Issue: INFRA-10262

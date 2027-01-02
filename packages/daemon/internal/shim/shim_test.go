@@ -47,6 +47,9 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	if code, ran := runLaunchSlotProcess(os.Args); ran {
+		os.Exit(code)
+	}
 	if os.Getenv(fakeOMPEnv) == "1" {
 		os.Exit(fakeOMP())
 	}

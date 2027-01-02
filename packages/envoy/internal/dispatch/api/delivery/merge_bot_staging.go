@@ -404,7 +404,7 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent)
 			continue
 		}
 		if e.Kind == mergebot.BuildEvidence && e.Job == "" {
-			if i > resultAt && cause == nil {
+			if resultAt >= 0 && i > resultAt && cause == nil {
 				cause = e.Cause
 			}
 			continue

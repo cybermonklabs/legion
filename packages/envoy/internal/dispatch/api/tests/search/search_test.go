@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
@@ -96,7 +95,7 @@ func TestSearchFindsEveryKindWithSnippetsAndHrefs(t *testing.T) {
 		{"sextant", "comment", corpus.commentID, "/issues/" + corpus.issueKey + "/comments/" + corpus.commentID, "<mark>sextant</mark>"},
 		{"quadrant", "ask", corpus.askID, "/issues/" + corpus.issueKey + "/asks/" + corpus.askID, "<mark>quadrant</mark>"},
 		{"alidade", "ask", corpus.askID, "/issues/" + corpus.issueKey + "/asks/" + corpus.askID, "<mark>alidade</mark>"},
-		{"compass", "message", corpus.messageID, "/issues/" + corpus.issueKey + "/messages/" + corpus.messageID, "<mark>Compass</mark>"},
+		{"compass", "comment", corpus.messageID, "/issues/" + corpus.issueKey + "/comments/" + corpus.messageID, "<mark>Compass</mark>"},
 		{"instruments", "issue", corpus.issueKey, "/issues/" + corpus.issueKey, "<mark>Instruments</mark>"},
 	}
 
@@ -143,7 +142,7 @@ func TestSearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 	ask := written("/asks", map[string]any{"question": "Keep the quadrant?", "options": []map[string]string{{"label": "Yes"}}})
 	for _, row := range []struct{ query, kind, id, author string }{
 		{"sextant", "comment", comment, "bob"},
-		{"compass", "message", message, "bob"},
+		{"compass", "comment", message, "bob"},
 		{"quadrant", "ask", ask, "bob"},
 		{"instruments", "issue", issue.Key, ""},
 		{"astrolabe", "document", issue.PrimaryArtifactID, ""},
@@ -264,7 +263,7 @@ func TestSearchReadsOnlyTheLatestDocumentVersion(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Instruments", "The astrolabe measures altitude.\n")
 
-	edit := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edit := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "replace", "find": "astrolabe", "with": "sextant"}},
 		"actor": apitest.SessionActor(),
 	})
@@ -410,11 +409,11 @@ func searchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T, options testserve
 	var noded int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from graph_nodes where kind = $1 and id = any($2)
-	`, graphstore.KindMessage, seeded).Scan(&noded); err != nil {
+	`, graphstore.KindComment, seeded).Scan(&noded); err != nil {
 		t.Fatalf("count the nodes of the %d seeded messages: %v", len(seeded), err)
 	}
 	if noded != len(seeded) {
-		t.Fatalf("graph_nodes holds a message node for %d of the %d seeded messages, want one for each", noded, len(seeded))
+		t.Fatalf("graph_nodes holds a comment node for %d of the %d seeded messages, want one for each", noded, len(seeded))
 	}
 
 	page := func(offset int) displaymodel.SearchResponse {
@@ -472,19 +471,22 @@ func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, co
 	`, count).Scan(&ids, &createdAt); err != nil {
 		t.Fatalf("draw the ids of %d messages: %v", count, err)
 	}
+	project, _, err := graphstore.ScopeOf(ctx, tx, &issueKey, nil)
+	if err != nil {
+		t.Fatalf("read the project of %s: %v", issueKey, err)
+	}
 	nodes := make([]graphstore.Uncaused, len(ids))
 	for index, id := range ids {
-		if nodes[index], err = conversationkit.PlanMessageNode(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
-			t.Fatalf("plan the node of message %s: %v", id, err)
-		}
+		node, _ := graphstore.CommentFacts(nil, id, author, createdAt, graphstore.NoEvent, "", "", project, nil)
+		nodes[index] = graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(node)}, nil)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		for _, node := range nodes {
 			graphstore.QueueNodes(b, node)
 		}
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, created_at)
-			select seeded.id::uuid, $2, $3::jsonb, 'Sextant reading ' || seeded.n || '.', $4::timestamptz
+			insert into comments (id, issue_key, author, body, created_at, moved)
+			select seeded.id::uuid, $2, $3::jsonb, 'Sextant reading ' || seeded.n || '.', $4::timestamptz, true
 			from unnest($1::text[]) with ordinality as seeded(id, n)
 		`, ids, issueKey, author, createdAt)
 		for _, node := range nodes {
@@ -642,7 +644,7 @@ func TestSearchIssueOwnedHitsCarryTheLegacyIssueField(t *testing.T) {
 		{"astrolabe", "document", corpus.primaryArtifactID},
 		{"sextant", "comment", corpus.commentID},
 		{"quadrant", "ask", corpus.askID},
-		{"compass", "message", corpus.messageID},
+		{"compass", "comment", corpus.messageID},
 	} {
 		t.Run("issue-owned "+test.kind, func(t *testing.T) {
 			hit := find(test.query, test.kind, test.id)
