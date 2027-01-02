@@ -621,7 +621,8 @@ var (
 	keyedReadAnew = map[string][]string{"POST /api/v2/definitions": {"state", "definitions", "failure", "agent", "calls"}}
 
 	keyedDeliveries = []string{
-		"POST /api/v1/issues/{key}/messages", "POST /api/v1/agents/{session_id}/messages",
+		"POST /api/v1/issues/{key}/messages", "POST /api/v2/issues/{key}/messages",
+		"POST /api/v1/agents/{session_id}/messages", "POST /api/v2/agents/{session_id}/messages",
 		"POST /api/v2/agents/{session_id}/comments", "POST /api/v2/broadcasts",
 	}
 )

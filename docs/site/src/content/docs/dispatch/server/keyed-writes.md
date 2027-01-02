@@ -210,7 +210,8 @@ The route asks for that point with `core.BeforeOutsideWrite`, before the outside
 A stored success removes the point.
 A stored refusal removes it only where the same attempt stored it and knows that it changed nothing outside, because the refusal of a repeat tells nothing of what an earlier attempt did.
 So a refusal that says that the outcome is unknown keeps the point, and so does one that follows a decision that succeeded.
-A refusal that follows a stop that succeeded keeps it too, unless the transaction that records the withdrawals stores that refusal: it then takes the point's place, and each repeat gets it.
+A refusal that follows a stop that succeeded keeps it too, unless the transaction of the first request stores that refusal with the withdrawals: it then takes the point's place, and each repeat gets it.
+A repeat that is refused records no withdrawal.
 The route calls `core.OutsideWriteMayStand` before each such refusal.
 A step whose process died, or that the broker did not answer, keeps its point: it may have landed.
 While nothing of it is committed in Dispatch's database, it reads as `recovered`, and the same step sent again under its key asks again and gets its answer.

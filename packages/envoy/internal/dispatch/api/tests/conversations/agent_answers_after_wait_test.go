@@ -214,6 +214,23 @@ func stopThatWithdraws(t *testing.T, tracer pgx.QueryTracer, answer func(withdra
 	return stop
 }
 
+func (stop keyedStop) loseTheAgentBehindALock(t *testing.T, arrive func()) {
+	t.Helper()
+	hold, err := storetest.SecondProcess(t, stop.Database).Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hold.Exec(t.Context(), `select 1 from comments where id = $1 for update`, stop.message); err != nil {
+		t.Fatal(err)
+	}
+	arrive()
+	storetest.WaitForLockWaiters(t, hold, 1)
+	stop.unlist(t, access.PrincipalPerson, bob)
+	if err := hold.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAStopWhoseCallerLosesTheAgentKeepsItsRefusal(t *testing.T) {
 	t.Parallel()
 	for name, behindALock := range map[string]bool{"while the agent answers": false, "while the stop waits for its message": true} {
@@ -231,19 +248,7 @@ func TestAStopWhoseCallerLosesTheAgentKeepsItsRefusal(t *testing.T) {
 			served.Go(func() { stop.Handler.ServeHTTP(first, request) })
 			testwait.Receive(t, "the stop to reach the agent", arrived)
 			if behindALock {
-				hold, err := storetest.SecondProcess(t, stop.Database).Pool.Begin(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := hold.Exec(t.Context(), `select 1 from comments where id = $1 for update`, stop.message); err != nil {
-					t.Fatal(err)
-				}
-				close(answers)
-				storetest.WaitForLockWaiters(t, hold, 1)
-				stop.unlist(t, access.PrincipalPerson, bob)
-				if err := hold.Rollback(t.Context()); err != nil {
-					t.Fatal(err)
-				}
+				stop.loseTheAgentBehindALock(t, func() { close(answers) })
 			} else {
 				stop.unlist(t, access.PrincipalPerson, bob)
 				close(answers)
@@ -276,6 +281,42 @@ func TestAStopWhoseSightCannotBeReadRecordsNothingUntilItsRepeat(t *testing.T) {
 	stop.requireWithdrawn(t, 0)
 	testserver.ExpectInterrupt(t, stop.send(t), "stopped", agentstream.Stopped, []string{stop.message}, "")
 	stop.requireWithdrawn(t, 1)
+}
+
+func TestARepeatOfAStopWhoseCallerLosesTheAgentRecordsNothing(t *testing.T) {
+	t.Parallel()
+	database := &brokenDatabase{}
+	stop := stopThatWithdraws(t, database, func(withdrawn agentstream.Frame) (agentstream.Frame, error) {
+		database.broken.Store(true)
+		return withdrawn, nil
+	})
+	stop.hideVault(t)
+	first := stop.send(t)
+	database.broken.Store(false)
+	if first.Code < http.StatusInternalServerError {
+		t.Fatalf("UNKNOWN: the stop answers %d %s, want an error that leaves its recovery point", first.Code, first.Body)
+	}
+
+	refused, request := httptest.NewRecorder(), stop.request(t)
+	var served sync.WaitGroup
+	stop.loseTheAgentBehindALock(t, func() { served.Go(func() { stop.Handler.ServeHTTP(refused, request) }) })
+	served.Wait()
+	if refused.Code != http.StatusConflict || apitest.RefusalCode(refused.Body.Bytes()) != apicode.AgentNoAnswer.Name() {
+		t.Errorf("the repeat answers %d %s, want 409 %s", refused.Code, refused.Body, apicode.AgentNoAnswer.Name())
+	}
+	stop.requireWithdrawn(t, 0)
+
+	stop.list(t, access.PrincipalPerson, bob)
+	recorded := stop.send(t)
+	testserver.ExpectInterrupt(t, recorded, "stopped", agentstream.Stopped, []string{stop.message}, "")
+	stop.requireWithdrawn(t, 1)
+	if again := stop.send(t); again.Code != recorded.Code || again.Body.String() != recorded.Body.String() {
+		t.Errorf("the repeat after the withdrawals answers %d %s, want %s", again.Code, again.Body, recorded.Body)
+	}
+	if events := apitest.CountRows(t, stop.Database, `
+		select count(*) from events where type = 'comment.withdrawn' and payload->>'comment_id' = $1`, stop.message); events != 1 {
+		t.Errorf("the withdrawal has %d events, want 1", events)
+	}
 }
 
 func withoutTheKeyNamedBack(answer *httptest.ResponseRecorder) *httptest.ResponseRecorder {

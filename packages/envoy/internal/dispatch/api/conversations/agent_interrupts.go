@@ -98,6 +98,8 @@ func (s *Server) replayAgentInterrupt(w http.ResponseWriter, r *http.Request, po
 	_, _ = s.answerWithdrawals(write, w, r, point, press, true, agentInterruptResponse{TurnID: point.TurnID, Outcome: agentstream.Stopped})
 }
 
+var errUnseenByRepeat = errors.New("the caller of a repeated stop no longer sees its session")
+
 func (s *Server) answerWithdrawals(
 	ctx context.Context, w http.ResponseWriter, r *http.Request, stop core.InterruptRecovery, press *PressTime, replayed bool,
 	response agentInterruptResponse,
@@ -119,6 +121,9 @@ func (s *Server) answerWithdrawals(
 				return err
 			}
 			if refuse != nil {
+				if replayed {
+					return errUnseenByRepeat
+				}
 				if err := (core.InterruptPoint{}).Drop(ctx, tx); err != nil {
 					return err
 				}
@@ -128,7 +133,7 @@ func (s *Server) answerWithdrawals(
 			return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: response, Events: appended})
 		})
 	switch {
-	case err != nil:
+	case err != nil && !errors.Is(err, errUnseenByRepeat):
 		s.WriteHandlerError(w, r, err)
 	case refuse != nil:
 		refuse(w)
