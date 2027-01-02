@@ -177,6 +177,30 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     ]:
         _composed_workflow_test_part(case.replace("-", "_"), case, anchored(["TestComposedWorkflowsLive"]), daemon_test_env, daemon_test_data)
     _composed_workflow_test_part("cancel_last_task", "cancel-last-task", anchored(["TestComposedCancelLastTaskLive"]), daemon_test_env, daemon_test_data)
+    _composed_workflow_test_part(
+        "frozen_approved_version_authored_spec_launch",
+        "frozen-approved-spec-v3",
+        anchored(["TestFrozenApprovedVersionAuthoredSpecLaunchLive"]),
+        daemon_test_env,
+        daemon_test_data,
+    )
+    for case in [
+        "failed-review",
+        "standalone-tester",
+        "six-rounds",
+        "acceptance-returns-tester",
+        "prerequisite-tester",
+        "standalone-planner",
+    ]:
+        _composed_workflow_test_part(
+            "return_" + case.replace("-", "_"),
+            case,
+            anchored(["TestComposedWorkflowReturnLifecycleLive"]) + "/" + anchored([case]),
+            daemon_test_env,
+            daemon_test_data,
+            deadline = 300 if case == "six-rounds" else 60,
+            tags = ["manual"],
+        )
     for name, rows in [
         ("original_team", "management-fence|original-team"),
         ("separate_team", "separate-team"),
@@ -189,11 +213,11 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
             daemon_test_data,
         )
 
-def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_data):
+def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_data, deadline = 60, **kwargs):
     go_test_part(
         name = "composed_" + name + "_test",
-        size = "small",
-        timeout = "short",
+        size = "small" if deadline <= 60 else "medium",
+        timeout = "short" if deadline <= 60 else "moderate",
         of = "step_records_writer_live_test",
         args = [
             "-test.run",
@@ -201,7 +225,7 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
             "-test.v",
         ],
         data = daemon_test_data,
-        deadline = 60,
+        deadline = deadline,
         env = dict(daemon_test_env, LEGION_E2E_COMPOSED_CASES = case),
         images = [],
         services = ["postgres_dispatch"],
@@ -212,6 +236,7 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
             "jj",
             "tmux",
         ],
+        **kwargs
     )
 
 def daemon_test_parts(daemon_test_env):

@@ -13,7 +13,12 @@ TestComposedCancelLastTaskLive	bazel	//packages/daemon/internal/daemon:composed_
 TestComposedOutsideGrantDeliversVerifiedClose	unrun	it skips unless a composed workflow driver supplies the real services, and scripts/e2e/composed-workflows.sh does not select it
 TestComposedOutsideScopedWakeReachesWorkerReceipt	unrun	it skips unless a composed workflow driver supplies the real services, and scripts/e2e/composed-workflows.sh does not select it
 TestComposedWorkerRuntimeProvesOnlyTheStoppedGeneration	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
-TestComposedWorkflowReturnLifecycleLive	unrun	it uses the composed workflow harness, and scripts/e2e/composed-workflows.sh does not select it
+TestComposedWorkflowReturnLifecycleLive/acceptance-returns-tester	bazel	//packages/daemon/internal/daemon:composed_return_acceptance_returns_tester_test
+TestComposedWorkflowReturnLifecycleLive/failed-review	bazel	//packages/daemon/internal/daemon:composed_return_failed_review_test
+TestComposedWorkflowReturnLifecycleLive/prerequisite-tester	bazel	//packages/daemon/internal/daemon:composed_return_prerequisite_tester_test
+TestComposedWorkflowReturnLifecycleLive/six-rounds	bazel	//packages/daemon/internal/daemon:composed_return_six_rounds_test
+TestComposedWorkflowReturnLifecycleLive/standalone-planner	bazel	//packages/daemon/internal/daemon:composed_return_standalone_planner_test
+TestComposedWorkflowReturnLifecycleLive/standalone-tester	bazel	//packages/daemon/internal/daemon:composed_return_standalone_tester_test
 TestComposedWorkflowsLive	bazel	//scripts:composed_workflows_test
 TestComposedWorkflowsLive/child-wait-defaults	bazel	//packages/daemon/internal/daemon:composed_child_wait_defaults_test
 TestComposedWorkflowsLive/nested-join	bazel	//packages/daemon/internal/daemon:composed_nested_join_test
@@ -24,7 +29,7 @@ TestDeliveryRankLive	bazel	//scripts:delivery_rank_test
 TestDescendantCarryingReadsEachProcessOnce	unrun	a check of a helper of TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive, the one test scripts/e2e/role-prompt-rule.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestDirectRigScratchCleanupBoundsTheRemover	unrun	a check of removeRigScratch, the bounded scratch removal of a live rig proof run without its script; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestEveryChildThatStartsRunsUnderItsOwnArchitectLive	bazel	//scripts:sub_architect_test
-TestFrozenApprovedVersionAuthoredSpecLaunchLive	unrun	it uses the composed workflow harness, and scripts/e2e/composed-workflows.sh does not select it
+TestFrozenApprovedVersionAuthoredSpecLaunchLive	bazel	//packages/daemon/internal/daemon:composed_frozen_approved_version_authored_spec_launch_test
 TestFrozenApprovedVersionLostBoundConfirmationCannotDeliverChangedScopeLive	unrun	it uses the composed workflow harness, and scripts/e2e/composed-workflows.sh does not select it
 TestFrozenApprovedVersionRequestedSpecLaunchLive	unrun	it uses the composed workflow harness, and scripts/e2e/composed-workflows.sh does not select it
 TestGoalLiveChangeOutputRequiresMatchingArtifactPreview	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
