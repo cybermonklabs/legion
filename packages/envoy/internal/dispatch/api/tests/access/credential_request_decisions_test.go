@@ -250,6 +250,45 @@ func TestADecisionThatTheBrokerDoesNotAnswerIsUnavailable(t *testing.T) {
 	}
 }
 
+func TestADecisionRelaysTheRefusalsThatItsCallerCanAnswer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, route, broker string
+		body                map[string]any
+		status              int
+		code, message       string
+	}{
+		{
+			"an approval that lacks its code", decisionRelay("approved"), "CODE_REQUIRED", map[string]any{"state": "approved"},
+			http.StatusBadRequest, "CODE_REQUIRED", "a confirmation code is required",
+		},
+		{
+			"an approver that Dispatch named wrongly", decisionRelay("approved"), "APPROVER_IS_GROUP", map[string]any{"state": "approved"},
+			http.StatusBadGateway, "AGENT_SECRETS_REFUSAL_UNDECLARED", "the secrets broker answered 400 APPROVER_IS_GROUP",
+		},
+		{
+			"a dismissal that Dispatch wrote wrongly", decisionRelay("dismissed"), "INVALID_DISMISSAL", map[string]any{"state": "dismissed"},
+			http.StatusBadGateway, "AGENT_SECRETS_REFUSAL_UNDECLARED", "the secrets broker answered 400 INVALID_DISMISSAL",
+		},
+		{
+			"a look-up that Dispatch wrote wrongly", "POST /v1/machine-logins/lookup", "INVALID_LOOKUP", map[string]any{"state": "denied", "code": "ABCD-1234"},
+			http.StatusBadGateway, "AGENT_SECRETS_REFUSAL_UNDECLARED", "the secrets broker answered 400 INVALID_LOOKUP",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := apitest.NewFakeBrokerRig(t)
+			rig.StatusByRoute[tc.route] = http.StatusBadRequest
+			rig.BodyByRoute[tc.route] = `{"code":"` + tc.broker + `","error":"the broker's own words"}`
+			handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+			response := apitest.DispatchRequest(t, handler, http.MethodPatch, decisionPath, tc.body, "alice")
+			apitest.RequireRefused(t, response, tc.status, tc.code)
+			if said := apitest.DecodeBody[struct{ Error string }](t, response).Error; said != tc.message {
+				t.Errorf("the refusal says %q, want %q", said, tc.message)
+			}
+		})
+	}
+}
+
 func TestTheApproverOfADecisionIsTheTokensPerson(t *testing.T) {
 	t.Parallel()
 	broker := apitest.NewFakeBrokerRig(t)

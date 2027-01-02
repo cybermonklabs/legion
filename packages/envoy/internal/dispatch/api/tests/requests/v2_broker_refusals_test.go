@@ -309,9 +309,9 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			name: "a deny whose code's lookup the broker refuses, by PATCH", v2Route: "PATCH /api/v2/me/credential-requests/{id}",
 			v2Path: "/api/v2/me/credential-requests/rec1", v2Body: map[string]any{"state": "denied", "code": code},
 			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/rec1/deny", v1Body: map[string]any{"code": code},
-			call: brokercall.MachineLookup, status: http.StatusBadRequest,
-			body: `{"code":"INVALID_LOOKUP","error":"body must be one valid JSON object","answer_id":"answer-6"}`,
-			want: apicode.InvalidLookup, message: "the machine login lookup is not one the secrets broker accepts",
+			call: brokercall.MachineLookup, status: http.StatusForbidden,
+			body: `{"code":"BROWSER_SIGN_IN_REQUIRED","error":"this box sign-in is confirmed in a browser","answer_id":"answer-6"}`,
+			want: apicode.BrowserSignInRequired, message: "sign in to Dispatch in a browser to confirm or deny this box sign-in",
 			members: map[string]any{"answer_id": "answer-6"},
 		},
 		{
