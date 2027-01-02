@@ -419,7 +419,7 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
     def test_checksums_and_local_worker_tags(self):
         for filename, job, step_name, directory, assets in (
             ("worker-image.yaml", "publish_worker", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
-            ("release-envoy-listener.yaml", "publish", "Publish the Listener archives and grants", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "envoy-follow-amd64.tar.gz", "dispatch-grant.json", "listener-grant.json"}),
+            ("release-envoy-listener.yaml", "publish", "Publish the Listener archives and grants", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "envoy-follow-amd64.tar.gz", "dispatch-grant.json", "listener-grant.json", "dispatch-grant-staged.json"}),
             ("release-envoy-infra.yaml", "publish", "Publish the Pulumi component", "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
         ):
             root = self.work / filename
@@ -463,7 +463,7 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
     def test_the_listener_release_is_not_created_without_each_grant(self):
         [publish] = [step["run"] for step in load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["steps"]
                      if step.get("name") == "Publish the Listener archives and grants"]
-        grants = ("dispatch-grant.json", "listener-grant.json")
+        grants = ("dispatch-grant.json", "listener-grant.json", "dispatch-grant-staged.json")
         for missing in grants:
             with self.subTest(missing=missing):
                 root = self.work / missing
@@ -663,7 +663,7 @@ esac
             destination = assets if download["with"].get("merge-multiple") else assets / arch
             destination.mkdir(exist_ok=True)
             shutil.copy(archive, destination)
-        for name in ("legion-envoy-amd64.tar.gz", "dispatch-grant.json", "listener-grant.json"):
+        for name in ("legion-envoy-amd64.tar.gz", "dispatch-grant.json", "listener-grant.json", "dispatch-grant-staged.json"):
             (assets / name).write_text(name)
         create = published / ".github/scripts/release-create.sh"
         create.parent.mkdir(parents=True)

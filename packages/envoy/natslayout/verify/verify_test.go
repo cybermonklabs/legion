@@ -91,6 +91,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			var err error
 			grant, err = natsgrant.WakeAdvisories(natslayout.AccountWord(natslayout.JetStreamAccount), []string{"legion-go-P1-wake", "legion-go-P1-wake-project", natsgrant.SessionWatchDurable})
 			require.NoError(t, err)
+		case natsgrant.KindCutoverOperator:
+			grant = natsgrant.ControllerCutoverOperator()
 		case natsgrant.KindCaptureRead:
 			grant = natsgrant.CaptureRead()
 		case natsgrant.KindSessionWatch:

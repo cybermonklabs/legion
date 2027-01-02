@@ -106,7 +106,7 @@ var nativeAbsent = []string{
 	natsgrant.KindDaemon, natsgrant.KindClickHouse, natsgrant.KindIntakeReceiver, natsgrant.KindBrokerWake, natsgrant.KindCatchupCensus,
 	natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
 	natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,
-	natsgrant.KindCaptureRead, natsgrant.KindSessionWatch, natsgrant.KindWakeAdvisories,
+	natsgrant.KindCaptureRead, natsgrant.KindSessionWatch, natsgrant.KindWakeAdvisories, natsgrant.KindCutoverOperator,
 }
 
 func declareNative() (Layout, error) {
@@ -140,6 +140,9 @@ func declareNative() (Layout, error) {
 	n.right(MoveToolAccount, natsgrant.SessionMove().Publish)
 	for _, account := range nativeStoreAccounts {
 		for _, read := range natsgrant.JSRead().Publish {
+			if slices.Contains(natsgrant.JSReadMessageReads(), read) && n.account(calledStream(read)) != account {
+				continue
+			}
 			n.service(account, ReaderAccount(account), read, readResponse)
 		}
 	}

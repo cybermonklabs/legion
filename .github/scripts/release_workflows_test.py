@@ -648,7 +648,7 @@ case $program in
     echo '"1.0.0"' ;;
   go)
     if [[ $* == *' ./cmd/dispatch-grant '* ]]; then
-      if [[ $* == *' -listeners '* ]]; then printf listeners; else printf dispatch; fi > "${*: -1}"
+      if [[ $* == *' -listeners '* ]]; then printf listeners; elif [[ $* == *' -staged '* ]]; then printf staged; else printf dispatch; fi > "${*: -1}"
       exit
     fi
     if [[ $* == *TestIntakeImageInventory* ]]; then
@@ -2225,9 +2225,9 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
                 f"infra-assets/envoy-infra-{target.replace('/', '-')}.tar.gz"))})
         self.assertEqual(len(infra_assets), 1 + 2 * len(infra_targets))
         [assets] = [row[2:] for row in run.ledger("assets") if row[1] == "legion-envoy-v22.3.4"]
-        self.assertTrue({"assets/SHA256SUMS", "assets/dispatch-grant.json", "assets/listener-grant.json"} <= set(assets), assets)
-        self.assertEqual({name: content for files in run.artifacts.values() for name, content in files.items() if name.endswith("-grant.json")},
-                         {"dispatch-grant.json": b"dispatch", "listener-grant.json": b"listeners"})
+        self.assertTrue({"assets/SHA256SUMS", "assets/dispatch-grant.json", "assets/listener-grant.json", "assets/dispatch-grant-staged.json"} <= set(assets), assets)
+        self.assertEqual({name: content for files in run.artifacts.values() for name, content in files.items() if name.endswith(("-grant.json", "-grant-staged.json"))},
+                         {"dispatch-grant.json": b"dispatch", "listener-grant.json": b"listeners", "dispatch-grant-staged.json": b"staged"})
         self.assertEqual(Counter(row[1:] for row in run.ledger("consume")), Counter([
             *(("legion", target, "11.2.3", "33.4.5", "44.5.6") for target in targets), ("legion-smoke", "linux/amd64", "11.2.3", "33.4.5", "44.5.6"),
             ("release-pi-envoy-version.sh", "33.4.5"), ("release-pi-legion-version.sh", "44.5.6"), ("release-pi-dispatch-manifest.sh", "77.8.9"),
