@@ -39,11 +39,8 @@ func grantClusters() []config.ActorGrantCluster {
 func grantRig(t *testing.T) (*rig, *fake.Clientset, *fake.Clientset) {
 	t.Helper()
 	dispatch, central := fake.NewClientset(), fake.NewClientset()
-	g := newRig(t, func(o *Options) {
-		cfg := testWorkloads()
-		cfg.Grants = grantClusters()
-		o.Actors.Workloads = cfg
-		o.Workloads = fake.NewClientset()
+	g, _ := workloadRig(t, func(o *Options) {
+		o.Actors.Workloads.Grants = grantClusters()
 		o.GrantClients = map[string]kubernetes.Interface{"dispatch": dispatch, "central": central}
 	})
 	return g, dispatch, central

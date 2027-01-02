@@ -50,7 +50,7 @@ func testWorkloads() *config.ActorWorkloads {
 	}
 }
 
-func workloadRig(t *testing.T) (*rig, *fake.Clientset) {
+func workloadRig(t *testing.T, opts ...func(*Options)) (*rig, *fake.Clientset) {
 	t.Helper()
 	kube := fake.NewClientset()
 	var mu sync.Mutex
@@ -68,10 +68,10 @@ func workloadRig(t *testing.T) (*rig, *fake.Clientset) {
 		}
 		return true, w, err
 	})
-	g := newRig(t, func(o *Options) {
+	g := newRig(t, append([]func(*Options){func(o *Options) {
 		o.Actors.Workloads = testWorkloads()
 		o.Workloads = kube
-	})
+	}}, opts...)...)
 	ctx, cancel := context.WithCancel(g.ctx)
 	done := make(chan struct{})
 	go func() {
