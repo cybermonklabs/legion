@@ -1,11 +1,11 @@
-Fault: the released-and-closed driver bypasses its second case at runtime while the first still runs
-Expect: TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive/closed-root-child \(//scripts:parent_waits_released_and_closed_test\): missing case start
+Fault: the runner omits the second member when listing reports and running cases, so the first member alone can give the target a pass
+Expect: TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive/closed-root-child \(//scripts:parent_waits_released_and_closed_test\): missing case start after released-child passed
 diff --git a/scripts/e2e/parent-waits.sh b/scripts/e2e/parent-waits.sh
 --- a/scripts/e2e/parent-waits.sh
 +++ b/scripts/e2e/parent-waits.sh
-@@ -156,4 +156,5 @@
- parent_case() {
-   local step=$1 title=$2 slug=$3 test=$4 timeout=$5
-+  if [[ $step == closed-root-child ]]; then return 0; fi
-   begin "$step"
-   (
+@@ -45,4 +45,5 @@
+   for row in "${case_matrix[@]}"; do
+     IFS='|' read -r group step title slug test timeout <<<"$row"
++    if [[ $step == closed-root-child ]]; then continue; fi
+     if [[ -z $part || $part == "$group" ]]; then
+       "$visit" "$step" "$title" "$slug" "$test" "$timeout"

@@ -19,45 +19,79 @@ TARGETS = {
 }
 
 
+def project_runfiles(source, target, manifest):
+    escapes = {"s": " ", "n": "\n", "b": "\\"}
+    for line in manifest.read_text().splitlines():
+        escaped = line.startswith(" ")
+        key, _, value = line.lstrip(" ").partition(" ")
+        if escaped:
+            key = re.sub(r"\\([snb])", lambda match: escapes[match[1]], key)
+        link = target / key
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if value:
+            link.symlink_to(source / key)
+        else:
+            link.touch()
+
+
 def run_target(root, scratch, label, command):
     work = scratch / label.split(":", 1)[1]
     work.mkdir()
+    runfiles = work / "runfiles"
+    workspace = os.environ["TEST_WORKSPACE"]
+    project_runfiles(root.parent, runfiles, root / command["manifest"])
+    deadline = int(command["argv"][1])
     environment = dict(os.environ, **command["env"])
-    environment.update(TEST_TARGET=label, TEST_TMPDIR=str(work), XML_OUTPUT_FILE=str(work / "test.xml"),
-                       TEST_UNDECLARED_OUTPUTS_DIR=str(work / "outputs"), TEST_TIMEOUT=command["argv"][1])
-    for key in ("TESTBRIDGE_TEST_ONLY", "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE"):
+    for key in command["inherit"]:
+        if key in os.environ:
+            environment[key] = os.environ[key]
+    environment.update(
+        TEST_TARGET=label, TEST_TMPDIR=str(work), XML_OUTPUT_FILE=str(work / "test.xml"),
+        TEST_UNDECLARED_OUTPUTS_DIR=str(work / "outputs"), TEST_TIMEOUT=str(deadline),
+        TEST_SRCDIR=str(runfiles), RUNFILES_DIR=str(runfiles),
+        TEST_PREMATURE_EXIT_FILE=str(work / "premature"),
+    )
+    for key in ("TESTBRIDGE_TEST_ONLY", "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX",
+                "TEST_SHARD_STATUS_FILE", "RUNFILES_MANIFEST_FILE"):
         environment.pop(key, None)
     Path(environment["TEST_UNDECLARED_OUTPUTS_DIR"]).mkdir()
     log = work / "test.log"
     with log.open("w") as output, subprocess.Popen(
-        command["argv"], cwd=root, env=environment, stdout=output, stderr=subprocess.STDOUT,
-        start_new_session=True,
+        command["argv"], cwd=runfiles / workspace, env=environment,
+        stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
     ) as process:
         try:
-            status = process.wait(timeout=65)
+            status = process.wait(timeout=deadline + 5)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
             status = 124
     return label, (status, log.read_text(errors="replace"))
 
 
 def run_targets(root, scratch, commands):
-    with ThreadPoolExecutor(max_workers=len(commands)) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         return dict(pool.map(lambda item: run_target(root, scratch, *item), sorted(commands.items())))
 
 
-def case_outcome(selection, log):
+def case_outcome(selection, log, sibling_cases=()):
     log = log.translate({22: None, 15: None, 14: None})
-    if selection.script.endswith("/parent-waits.sh"):
+    if selection.script.endswith("/parent-waits.sh") and selection.test != "TestParentWaitsTemplate":
         section = re.search(rf"(?m)^== {re.escape(selection.case)}$", log)
         if not section:
             return "missing case start"
-        log = re.split(r"(?m)^== (?!prerequisites$|broker$|driver$|proof$)[\w-]+$", log[section.end():], 1)[0]
+        log = log[section.end():]
+        others = "|".join(re.escape(part) for part in sibling_cases if part != selection.case)
+        if others:
+            log = re.split(rf"(?m)^== (?:{others})$", log, 1)[0]
     name = re.escape(selection.test)
     started = len(re.findall(rf"(?m)^=== RUN\s+{name}$", log))
     ends = Counter(re.findall(rf"(?m)^\s*--- (PASS|FAIL|SKIP): {name} \([\d.]+s\)$", log))
-    if re.search(r"(?im)^panic: test timed out|^.*deadline.*exceeded", log) and not ends["PASS"]:
+    if started == 1 and not ends["PASS"] and re.search(r"(?m)^panic: test timed out", log):
         return "timed out"
     if started == 0:
         return "missing named run"

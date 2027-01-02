@@ -21,10 +21,11 @@ from tempfile import TemporaryDirectory
 from e2e.lib import driver_junit_test
 from proof_selection_graph import (
     OWNER_PARTS,
-    Selection,
-    expand_entrypoints,
+    candidate_selections,
     go_definitions,
-    script_selections,
+    protected_selections,
+    replacement_selections,
+    required_selections,
 )
 from proof_selection_live import TARGETS, case_outcome, run_targets
 from proof_selection_report import ProofSelectionResult
@@ -215,16 +216,8 @@ class ProofSelectionTest(unittest.TestCase):
         self.assertEqual([], unknown, f"these rows of {DISPOSITIONS.name} name no live test or case")
 
     def test_protected_proof_graph_runs_every_retained_case(self):
-        predecessor = json.loads(text(ROOT / "scripts/proof-selection-predecessor.json"))
-        self.assertEqual("49494c15a5b11c36e64c412eea1cc69702fb71e5", predecessor["merge"])
-        self.assertEqual("5bb99f0e17f1d5ca97141a264f845504e4ecf29d", predecessor["predecessor"])
-        protected = {Selection(*row[:-1]): row[-1] for row in predecessor["selections"]}
-        self.assertEqual(set(predecessor["entrypoints"]), {selection.target for selection in protected})
-
-        rules = json.loads(text(ROOT / "scripts/proof_selection_graph.json"))
-        entrypoints = expand_entrypoints(rules)
-        sources = {script: text(ROOT / script) for script, _, _ in entrypoints.values() if script}
-        candidate = script_selections(entrypoints, sources)
+        protected = protected_selections(ROOT)
+        candidate = candidate_selections(ROOT)
         packages = {selection.package for selection in candidate if selection.package}
         definitions = go_definitions(ROOT, packages)
         unknown = [f"{selection.describe()} in {selection.package} via {selection.script}"
@@ -232,26 +225,15 @@ class ProofSelectionTest(unittest.TestCase):
                    if selection.test and selection.test not in definitions[selection.package]]
         self.assertFalse(unknown, "Bazel proof selector has no definition in its driver package")
 
-        removals = {}
-        for line in text(ROOT / "scripts/proof-selection-removals.tsv").splitlines():
-            target, script, test, case, purpose, reason, replacement = line.split("\t")
-            key = (target, script, test, case)
-            self.assertNotIn(key, removals, "duplicate proof disposition")
-            self.assertTrue(purpose and reason and replacement, f"incomplete proof disposition for {key}")
-            removals[key] = replacement
+        removals = replacement_selections(ROOT)
 
         removed = {(s.target, s.script, s.test, s.case): s for s in protected.keys() - candidate}
         missing = [s.describe() for key, s in sorted(removed.items()) if key not in removals]
         self.assertFalse(missing, "retained proof selection missing from its exact Bazel target")
         self.assertEqual(set(removals), set(removed), "proof dispositions must account for actual deletions")
-        for key, replacement in removals.items():
-            if replacement == "-":
-                continue
-            original = removed[key]
-            for target in replacement.split(","):
-                self.assertTrue(any(s.target == target and s.package == original.package
-                                    and s.test == original.test for s in candidate),
-                                f"restored proof selection missing: {original.test} ({target})")
+        for selection in sorted(required_selections(protected, removals) - candidate):
+            self.fail(f"restored proof selection missing: {selection.test} ({selection.target}), "
+                      f"expected part {selection.case}")
 
         owner_file = definitions.get(PACKAGES[0], {}).get("TestOwnerStepsClientLive")
         self.assertIsNotNone(owner_file, "restored owner proof has no driver definition")
@@ -299,25 +281,36 @@ class ProofSelectionLiveTest(unittest.TestCase):
     maxDiff = None
 
     def test_retained_proof_runs_report_each_case(self):
-        predecessor = json.loads(text(ROOT / "scripts/proof-selection-predecessor.json"))
-        required = {s for row in predecessor["selections"] if (s := Selection(*row[:-1])).target in TARGETS
-                    and (row[-1] is not None or s.test == "TestTaskCopiesLive")}
-        rules = json.loads(text(ROOT / "scripts/proof_selection_graph.json"))
-        entries = expand_entrypoints(rules)
-        selections = script_selections(entries, {s: text(ROOT / s) for s, _, _ in entries.values() if s})
-        required.update(s for s in selections if s.target in TARGETS and s.test == "TestOwnerStepsClientLive")
+        protected = protected_selections(ROOT)
+        required = {s for s in required_selections(protected, replacement_selections(ROOT)) if s.target in TARGETS}
         self.assertEqual(TARGETS, {s.target for s in required}, "live proof selection does not cover all retained targets")
         invocation = json.loads(text(Path(os.environ["PROOF_SELECTION_RUNS"])))
         self.assertEqual(TARGETS, invocation.keys(), "Bazel did not supply every retained test executable")
-        with TemporaryDirectory(dir=os.environ["TEST_TMPDIR"]) as scratch:
+        with TemporaryDirectory(dir=os.environ["TEST_TMPDIR"], ignore_cleanup_errors=True) as scratch:
             results = run_targets(ROOT, Path(scratch), invocation)
+            outcomes = {
+                s: case_outcome(s, results[s.target][1],
+                                {peer.case for peer in required if peer.target == s.target
+                                 and peer.test != "TestParentWaitsTemplate"})
+                for s in sorted(required)
+            }
             failures = []
-            for selection in sorted(required):
-                _, log = results[selection.target]
-                if outcome := case_outcome(selection, log):
-                    failures.append(f"{selection.describe()}: {outcome}")
-                else:
+            for selection, outcome in outcomes.items():
+                if outcome is None:
                     print(f"{selection.describe()}: named run passed")
+                    continue
+                if selection.case == "closed-root-child" and outcome in {"missing case start", "timed out"}:
+                    siblings_passed = any(s.target == selection.target and s.case == "released-child"
+                                          and result is None for s, result in outcomes.items())
+                    status = results[selection.target][0]
+                    if siblings_passed and (status == 0 if outcome == "missing case start" else status != 0):
+                        outcome += " after released-child passed"
+                    else:
+                        outcome = f"mixed-target control prerequisites failed ({outcome}, status {status})"
+                failures.append(f"{selection.describe()}: {outcome}")
+            if output := os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR"):
+                for target, (status, log) in results.items():
+                    (Path(output) / (target.split(":")[1] + ".log")).write_text(log)
             self.assertFalse(failures, "retained cases without passing run events")
             failed_targets = {label: status for label, (status, _) in results.items() if status}
             self.assertEqual({}, failed_targets, "Bazel test launchers returned failure")

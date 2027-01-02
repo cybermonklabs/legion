@@ -50,12 +50,15 @@ def _live_test_impl(ctx):
     for target in ctx.attr.targets:
         info = target[DefaultInfo]
         exe = info.files_to_run.executable
+        manifest = info.files_to_run.runfiles_manifest
         environment = target[RunEnvironmentInfo] if RunEnvironmentInfo in target else None
         commands[str(target.label).removeprefix("@@")] = {
             "argv": [exe.short_path] + target[_ProofInvocation].args,
             "env": environment.environment if environment else {},
+            "inherit": environment.inherited_environment if environment else [],
+            "manifest": manifest.short_path,
         }
-        files.append(exe)
+        files.extend([exe, manifest])
         runfiles = runfiles.merge(info.default_runfiles)
     commands_file = ctx.actions.declare_file(ctx.label.name + ".json")
     ctx.actions.write(commands_file, json.encode(commands))
