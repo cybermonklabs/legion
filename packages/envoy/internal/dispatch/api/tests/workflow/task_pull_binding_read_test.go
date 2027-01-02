@@ -1457,7 +1457,7 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 			}
 			if rollback {
 				apitest.SeedExec(t, rig.Database, "store a push invalidation as the renewal writes it", `
-					update workflow_run_reports set task_decision = 'stale'
+					update workflow_run_reports set task_decision = 'stale', check_serial = (1::bigint << 62) + coalesce(check_serial, 0)
 					where issue_key = $1 and id = $2::uuid and task_decision = 'pass'`,
 					rig.Issue.Key, receipt.ID)
 				record(t, checker, first)
