@@ -6,7 +6,8 @@
 - `envoy-infra log-move copy` makes a live copy of each store on the new servers, which no program notices. `compare` compares every message of both sides, on each of the new servers.
 - `envoy-infra log-move switch` holds the old stores, makes the copies the stores, sets every reader to its place once it has read what its store holds for it, turns the log's name and ends the connections to the old servers. Senders are refused for some seconds and send again.
 - A switch that fails, or that takes longer than a minute, goes back by itself. `back` goes back by hand, until a new store has taken a message. Both watch the stores that they opened for five seconds, and open again one that a late request held.
-- On the new servers the log takes batches, and nobody can delete or purge a message of it. The move sets both, as INFRA-7052's trial did.
+- The switch deletes from the copy what the old store does not have any more: a thousand messages at most, each subject only after the old store's leader has said that it has none of it. Where there are more, the switch changes nothing and asks for a new copy of that store.
+- On the new servers the log takes batches, and nobody can delete or purge a message of it. The switch sets both, once its own last deletion is done.
 - A command that died is started again. It reads in the stores' metadata how far the last one came.
 - `envoy-infra topology apply` leaves a store that the move has in hand as it is, and says so.
 
@@ -15,6 +16,8 @@
 - `TestASwitchGoesOnAfterADeathAt…` and `TestTheWayBackGoesOnAfterADeathAt…`: the command dies after each of its changes in turn. Started again it ends the switch or goes back, and no message is lost.
 - `TestAReaderThatOnlySeemsToHaveReadEverythingIsWaitedFor`: a server that is behind says of a reader that nothing is left to read. Without the rule for this, the switch goes on and the reader never gets those messages.
 - `TestAStoreThatOpensLate`, `TestAHoldThatArrivesLateIsTakenBack` and `TestASwitchThatTakesTooLongGoesBack`: requests that arrive after the command has looked, and the limit.
+- `TestAMirrorWithManyDeletedMessagesIsMadeAnew`: more than a thousand messages of the log are deleted after the copy. The switch refuses before it changes anything, and goes through once the copy is made anew.
+- Every one of these scenes has a message of the log, and a key of a bucket, that is deleted between the copy and the switch.
 - `TestTheOldLeaderDiesInTheWait`: the server that leads the old log dies in the middle.
 - `TestTheCommandMovesTheDeclaredStores`: the command line itself, with the nine declared stores.
 
@@ -40,3 +43,5 @@ Rollout: nothing runs the command until the deployment has the link and the acco
 @RUNS@
 
 Checks: `dispatch results --issue INFRA-7055` at @HEAD@
+
+Chain: none.

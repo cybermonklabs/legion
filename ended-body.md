@@ -11,9 +11,9 @@
 - Who came after a session that had gone back to the old path and was then ended is read from the record of its move again, not from its older list on the new path.
 
 **Proven by:**
-- `TestADirectMessageReachesASessionOnTheNewPath` in `cmd/listener`, with three ended sessions: one that never moved, one that had come back, and one whose entry the reaper has deleted. Each has a program that still answers the connection probe. Without the repair each message is answered 200, lies on the old stream, and the daemon hears nothing.
+- `TestADirectMessageReachesASessionOnTheNewPath` in `cmd/listener`, with five ended sessions, among them one that never moved, one that had come back, one that was marked as served elsewhere before its end, and one whose entry the reaper has deleted. Each has a program that still answers the connection probe. Without the repair each message is answered 200, lies on the old stream, and the daemon hears nothing.
 - `TestTheSuccessorsRouteGoesByTheRecordOfAMoveBeforeTheList`, with an end after the way back. Without the repair the route reads the older list.
-- `TestASessionWhosePathHasEndedIsGoneUntilItsNextRegistration` in `internal/session`: the mark after the word of another path, a next registration by a build that copies the field, and a late mark.
+- `TestASessionWhosePathHasEndedIsGoneUntilItsNextRegistration` in `internal/session`: the mark with and without an earlier word of another path, a next registration by a build that copies the field, and a late mark.
 
 **Not proven:**
 - No deployed stack has ended a session's path yet.
@@ -32,7 +32,6 @@ Rollout: in any order. Two builds side by side differ only in how long such an e
 
 ## Verification
 
-- `bazel test` on the build cluster at `7f211602227d5c499bbe78c571c5f7c70c6da25a`, whose change is this one on the head of #22798: 48 of 48 tests passed. The labels are `listener_group1_test` to `listener_group4_test`, `listener_docs_test`, `session_test`, `session_untagged_test`, `sessionpath_test`, `roles_test`, `textcheck_test`, `cipherd_old_path_ends_test`, `cipherd_old_path_week_away_test`, `airlock_mutants_apply_test`, `go_vet_linux_tag_sets`, `gazelle_test` and `changelog_fragments_test`.
-- The controls, there too: with `|| entry.PathEnded()` taken out of `StateOf`, `TestADirectMessageReachesASessionOnTheNewPath` fails for both sessions. With the route's case turned back, `TestTheSuccessorsRouteGoesByTheRecordOfAMoveBeforeTheList` fails.
+@RUNS@
 
 Chain: none.
