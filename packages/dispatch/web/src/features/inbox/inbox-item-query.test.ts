@@ -4,8 +4,8 @@ import { QueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { agentRow, replyRow } from "../threads/replies-fixture";
 import { answerEntry } from "./done-fixture";
-import { listRowItemQuery } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
+import { listRowItemQuery } from "./inbox-list-pane";
 
 test("an ask and an answered ask are read as the ask's thread, which the pane reads", () => {
   expect(listRowItemQuery({ ask: issueAsk({ id: "ask-1" }), kind: "ask" })?.queryKey).toEqual([

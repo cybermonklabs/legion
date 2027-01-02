@@ -26,7 +26,7 @@ import {
   useDocumentAdmissions,
 } from "./document-admission";
 import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
-import { StagedDocument } from "./StagedDocument";
+import { StagedDocument, WRITABLE_DOCUMENT_ATTRIBUTE } from "./StagedDocument";
 
 answerTextReadsWithTheSeededText();
 
@@ -314,6 +314,33 @@ test("the box of an editor opened on a closed issue is a named region", async ()
       "the closed issue's article does not say read-only"
     ).toBe("true");
     expectNamedRegion(editorBox(staged.view), "on the closed issue");
+  } finally {
+    staged.view.unmount();
+  }
+});
+
+test("the box carries the writable mark exactly while its document's article says it takes typing", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const staged = renderStaged(fake);
+  const marked = () => editorBox(staged.view).hasAttribute(WRITABLE_DOCUMENT_ATTRIBUTE);
+  const article = () =>
+    staged.view.container.querySelector(".dispatch-doc")?.getAttribute("data-read-only");
+  try {
+    await waitFor(() => expect(fake.connections).toHaveLength(1));
+    expect(article(), "the article does not say the document takes typing").toBe("false");
+    expect(marked(), "the box of a document that takes typing carries no mark").toBe(true);
+
+    await admitAndSync(fake, 1, true);
+    await waitFor(() => expect(article()).toBe("true"));
+    expect(marked(), "the box of a read-only document carries the mark").toBe(false);
+
+    await act(async () => fake.admit(false));
+    await waitFor(() => expect(article()).toBe("false"));
+    expect(marked(), "the box lost no mark once the room admitted to write").toBe(true);
+
+    staged.redraw({ isClosed: true });
+    await waitFor(() => expect(article()).toBe("true"));
+    expect(marked(), "the box of a closed issue's document carries the mark").toBe(false);
   } finally {
     staged.view.unmount();
   }
