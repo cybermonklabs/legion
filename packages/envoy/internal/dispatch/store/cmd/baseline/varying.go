@@ -342,7 +342,7 @@ const (
 	choicesPath   = commandDir + "/varying.go"
 	alsoInTheTest = `Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt.`
 	notAskedFor   = ` Add it there also to the names after roles in the call of declaredForNothing, because the command does not ask for this entry.`
-	losesRevoke   = `That is enough only if each object that the REVOKE names is gone. An object is left if only it, or the type of an argument, got another name. Each object that is left loses the REVOKE, and for a function no proof shows that.`
+	losesRevoke   = `The entry in dumpedBlocks is enough only if each object that the REVOKE names is gone. An object is also left if a migration only gave it another name or another schema, or did that to the type of an argument. Each object that is left loses the REVOKE, and for a function no proof shows that.`
 	repeatsRevoke = `A new migration on main must repeat the REVOKE for each object that is left, with the name and the argument types that it has now. For a function, it must be on main before this cut merges. For a table or a sequence, make the cut after a deploy of it, because the proof compares their rights.`
 )
 

@@ -274,7 +274,7 @@ func nameOf(test func(*testing.T)) string {
 	return name[strings.LastIndex(name, ".")+1:]
 }
 
-const leftObjectsLoseIt = "That is enough only if each object that the REVOKE names is gone. An object is left if only it, or the type of an argument, got another name. Each object that is left loses the REVOKE, and for a function no proof shows that. A new migration on main must repeat the REVOKE for each object that is left, with the name and the argument types that it has now."
+const leftObjectsLoseIt = "The entry in dumpedBlocks is enough only if each object that the REVOKE names is gone. An object is also left if a migration only gave it another name or another schema, or did that to the type of an argument. Each object that is left loses the REVOKE, and for a function no proof shows that. A new migration on main must repeat the REVOKE for each object that is left, with the name and the argument types that it has now."
 
 const whereFresh = "if exists (select from schema_migrations where name = '" + nextName + "') then"
 
