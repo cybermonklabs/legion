@@ -726,7 +726,7 @@ var stepModelsTitles = map[string]string{
 	"B": "Second gadget drops stale caches",
 }
 
-var stepModelsRuns = map[string]int{"A": 5, "B": 4}
+var stepModelsRuns = map[string]int{"A": 6, "B": 4}
 
 var stepModelsClaudeQuiet = []string{"DISABLE_AUTOUPDATER=1", "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1"}
 
