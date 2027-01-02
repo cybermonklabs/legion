@@ -84,7 +84,10 @@ func theStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRestOn(t *testing
 	}
 	held := apitest.StateTupleCount(t, rig.Database)
 	for _, asked := range []string{graphstore.StateLive, graphstore.StateProposed, graphstore.StateOvertaken} {
-		apitest.RequireGoneRefused(t, asked+" on the gone lens", routes.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, asked, "alice"), lens.Address)
+		refused := routes.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, asked, "alice")
+		t.Run(asked+" on the gone lens", func(t *testing.T) {
+			apitest.RequireGoneRefused(t, refused, lens.Address)
+		})
 	}
 	if after := apitest.StateTupleCount(t, rig.Database); after != held {
 		t.Fatalf("the refused writes on the gone lens moved the state tuples from %d to %d", held, after)
@@ -282,25 +285,25 @@ func aLensTakenGoneTakesItsFindingsAndRisksGoneOn(t *testing.T, routes apitest.N
 
 	before = apitest.StateTupleCount(t, rig.Database)
 	for _, asked := range []string{graphstore.StateLive, graphstore.StateProposed, graphstore.StateOvertaken} {
-		apitest.RequireGoneRefused(t, asked+" on the gone lens", routes.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, asked, "alice"), lens.Address)
+		refused := routes.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, asked, "alice")
+		t.Run(asked+" on the gone lens", func(t *testing.T) {
+			apitest.RequireGoneRefused(t, refused, lens.Address)
+		})
 	}
-	apitest.RequireGoneRefused(t, "proposed on the gone risk", routes.WriteStateAs(t, rig.Handler, rig.Issue, held.Address, graphstore.StateProposed, "alice"), held.Address)
-	apitest.RequireGoneRefused(t, "the settle of the gone risk",
-		routes.SettleAs(t, rig.Handler, rig.Issue, held.Address, "alice"), held.Address)
+	apitest.RequireGoneRefused(t, routes.WriteStateAs(t, rig.Handler, rig.Issue, held.Address, graphstore.StateProposed, "alice"), held.Address)
+	apitest.RequireGoneRefused(t, routes.SettleAs(t, rig.Handler, rig.Issue, held.Address, "alice"), held.Address)
 	if after := apitest.StateTupleCount(t, rig.Database); after != before {
 		t.Fatalf("the refused writes on the gone nodes moved the state tuples from %d to %d", before, after)
 	}
 	lenses, lensTuples := rig.Counts(graphstore.KindLens, graphstore.TuplePartOf)
-	apitest.RequireGoneRefused(t, "a finding added to the gone lens",
-		rig.Post(apitest.NodePath(lens.Address, "findings"), map[string]any{"text": "One more."}, "alice"), lens.Address)
-	apitest.RequireGoneRefused(t, "a risk written under the gone lens", rig.Post("/risks", map[string]any{
+	apitest.RequireGoneRefused(t, rig.Post(apitest.NodePath(lens.Address, "findings"), map[string]any{"text": "One more."}, "alice"), lens.Address)
+	apitest.RequireGoneRefused(t, rig.Post("/risks", map[string]any{
 		"lens": lens.Address, "heading": "Late", "early_warning": "Late", "prevention": "Late",
 	}, "alice"), lens.Address)
-	apitest.RequireGoneRefused(t, "a pointer out of the gone lens", rig.Post(apitest.NodePath(lens.Address, "pointers"), map[string]any{
+	apitest.RequireGoneRefused(t, rig.Post(apitest.NodePath(lens.Address, "pointers"), map[string]any{
 		"kind": graphstore.TupleTriggeredBy, "action": "append", "to": own.Address,
 	}, "alice"), lens.Address)
-	apitest.RequireGoneRefused(t, "a lens invoked on the gone risk",
-		rig.PostLens(map[string]any{"on": held.Address, "kind": "trade-off"}, "alice"), held.Address)
+	apitest.RequireGoneRefused(t, rig.PostLens(map[string]any{"on": held.Address, "kind": "trade-off"}, "alice"), held.Address)
 	apitest.RequireRefused(t, rig.PostLens(map[string]any{
 		"on": rig.Spec, "kind": "trade-off", "triggered_by": lens.Address,
 	}, "alice"), http.StatusNotFound, "NOT_FOUND")
@@ -498,12 +501,12 @@ func aStateWriteKeepsTheCauseOfTheBlockItMovesOn(t *testing.T, routes apitest.No
 		}
 	}
 	history := apitest.StateHistoryOfNode(t, rig.Database, refs.BlockNodeKind, rig.RequirementNode)
-	if len(history) != 1+len(moves) {
-		t.Fatalf("the requirement holds %d state tuples %+v, want the one its first write stated and one for each of %v", len(history), history, moves)
+	if len(history) != len(moves) {
+		t.Fatalf("the requirement holds %d state tuples %+v, want one for each of %v and none for its first write", len(history), history, moves)
 	}
 	for index, state := range moves {
-		if tuple := history[1+index]; tuple.ToID != state || tuple.SourceEvent != graphstore.NoEvent || tuple.Who.ID != "alice" {
-			t.Errorf("state tuple %d of the requirement is %+v, want %s written by alice at no event", 1+index, tuple, state)
+		if tuple := history[index]; tuple.ToID != state || tuple.SourceEvent != graphstore.NoEvent || tuple.Who.ID != "alice" {
+			t.Errorf("state tuple %d of the requirement is %+v, want %s written by alice at no event", index, tuple, state)
 		}
 	}
 

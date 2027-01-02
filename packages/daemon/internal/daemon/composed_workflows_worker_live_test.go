@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -44,6 +45,7 @@ type composedWorkerInput struct {
 	Boot, Session, SessionFile       string
 	Claim                            claim.Token
 	Generation                       uint64
+	ReadCheckout                     bool
 	CaptureBrief                     bool
 }
 
@@ -60,6 +62,7 @@ type composedWorkerStart struct {
 	BindingID           string      `json:"binding_id,omitempty"`
 	Session             string      `json:"session"`
 	Delivery            string      `json:"delivery"`
+	Checkout            string      `json:"checkout,omitempty"`
 	ChangedArchiveScope bool        `json:"changed_archive_scope,omitempty"`
 }
 
@@ -427,6 +430,11 @@ func (f *composedOutside) worker(r *personHandoverRig, issue string, role claim.
 
 func (f *composedOutside) workerFor(r *personHandoverRig, issue string, role claim.Role, task string, excluding ...claim.Token) composedWorker {
 	f.t.Helper()
+	return f.workerForTask(r, issue, role, task, false, excluding...)
+}
+
+func (f *composedOutside) workerForTask(r *personHandoverRig, issue string, role claim.Role, task string, worktree bool, excluding ...claim.Token) composedWorker {
+	f.t.Helper()
 	ctx := f.t.Context()
 	built := f.streams[r]
 	built.mu.Lock()
@@ -458,7 +466,7 @@ func (f *composedOutside) workerFor(r *personHandoverRig, issue string, role cla
 		f.t.Fatalf("the launch for %s/%s has claim %s in %s, want the executing issue %s in %s",
 			issue, launch.task, launch.spec.Claim, launch.spec.Issue, launch.teamIssue, r.cfg.Project)
 	}
-	return f.connectWorker(r, launch.spec, bound)
+	return f.connectWorker(r, launch.spec, bound, worktree)
 }
 
 func (f *composedOutside) registerRole(r *personHandoverRig, session string, generation uint64) *rigRole {
@@ -479,7 +487,7 @@ func (f *composedOutside) registerRole(r *personHandoverRig, session string, gen
 	return role
 }
 
-func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.SpawnSpec, bound store.SavedTaskLaunch) composedWorker {
+func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.SpawnSpec, bound store.SavedTaskLaunch, worktree bool) composedWorker {
 	f.t.Helper()
 	session := "composed-" + uuid.NewString()
 	role := f.registerRole(r, session, launch.Generation)
@@ -489,6 +497,22 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	}
 	command := exec.Command(binary, "-test.run=^TestComposedWorkflowWorkerProcess$")
 	command.Dir = role.home
+	if worktree {
+		if launch.Repository.String() != composedSourceRepo {
+			f.t.Fatalf("launch %s/%s did not request the source repository: got %s",
+				bound.Task, bound.Attempt, launch.Repository)
+		}
+		revision := launch.ReviewHead
+		if revision == "" {
+			if launch.DefaultBranch == "" {
+				f.t.Fatalf("launch %s/%s named neither an assigned revision nor a default branch", bound.Task, bound.Attempt)
+			}
+			revision = "refs/heads/" + launch.DefaultBranch
+		}
+		command.Dir = filepath.Join(role.home, "checkout")
+		fixturegit.Isolated(f.t, role.home).Run(role.home, "git", "--git-dir="+f.gitHome.Dir(),
+			"worktree", "add", "--detach", command.Dir, revision)
+	}
 	command.Env = append(os.Environ(), "LEGION_E2E_COMPOSED_WORKER=1", "HOME="+role.home,
 		cipherclient.BrokerURLVar+"="+f.broker.URL, cipherclient.IdentityVar+"="+cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar+"="+role.subject, cipherclient.KeyDirVar+"="+role.keyDir)
@@ -545,7 +569,7 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	if err := worker.input.Encode(composedWorkerInput{
 		Stream: stream, Daemon: r.d.base, Dispatch: f.origin, Broker: f.broker.URL, Boot: launch.BootToken,
 		Session: session, SessionFile: filepath.Join(role.home, session+".jsonl"), Claim: launch.Claim, Generation: launch.Generation,
-		CaptureBrief: f.workerRuntimes[r].taskCopiesPod != nil,
+		ReadCheckout: worktree, CaptureBrief: f.workerRuntimes[r].taskCopiesPod != nil,
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -796,6 +820,14 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 			return err
 		}
 		start.BindingID = binding
+		if setup.ReadCheckout {
+			cmd := exec.CommandContext(t.Context(), "git", "rev-parse", "--verify", "HEAD")
+			checked, err := cmd.Output()
+			if err != nil {
+				return fmt.Errorf("worker %s read HEAD for %s: %w", setup.Session, start.Attempt, err)
+			}
+			start.Checkout = strings.TrimSpace(string(checked))
+		}
 		message := composedWorkerMessage{Start: &start}
 		if setup.CaptureBrief {
 			message.Brief = prompt.Message

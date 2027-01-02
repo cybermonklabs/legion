@@ -12,6 +12,7 @@ export const LEFT_OUT = {
   graph: "the reference graph now",
   issueReferences: "the issue's references now",
   coverage: "the spec's coverage now",
+  legion: "what Legion does with the issue now",
   liveness: "whether a session runs now",
   unreadThreads: "unread threads",
   credentialRequests: "credential requests",
@@ -19,6 +20,7 @@ export const LEFT_OUT = {
   blockPin: "the block at its pinned version",
   postBlock: "where the block starts and ends in its post",
   snoozes: "snoozes",
+  checkIn: "the issue's check-in now",
 } as const;
 
 export type LeftOutPart = (typeof LEFT_OUT)[keyof typeof LEFT_OUT];

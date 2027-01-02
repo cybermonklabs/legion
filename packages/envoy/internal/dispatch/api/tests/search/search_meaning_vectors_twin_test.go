@@ -28,8 +28,8 @@ func twinRead(t *testing.T, database *store.Store, w *vectorArmWorld, reader mod
 		statement = searchkit.SearchMeaningFormsMeaningEveryForTest(searchkit.SearchStatementsBoundForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters)))))
 	}
 	markMeaningVectorGraphsResident(t, database)
-	w.served.MeaningItemRewrite = rewrite
-	defer func() { w.served.MeaningItemRewrite = nil }()
+	w.served.Hooks.MeaningItemRewrite = rewrite
+	defer func() { w.served.Hooks.MeaningItemRewrite = nil }()
 	arguments := testserver.PresentQueueArguments(t, ctx, w.served, database, parameters, statement, apitest.QueryVector(), w.embedder.Identity())
 	return apitest.ReadStatementAnswer(t, ctx, database, statement, arguments, searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, searchkit.SearchStatementBoundForAPI))
 }

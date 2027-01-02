@@ -6,7 +6,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,7 +29,7 @@ type keywordListReadsAhead struct {
 }
 
 func readsKeywordList(statement string) bool {
-	return strings.HasSuffix(statement, searchkit.SearchKeywordListReadOrderForTest)
+	return strings.HasSuffix(statement, searchkit.SearchKeywordListReadOrder)
 }
 
 func (d *keywordListReadsAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -87,17 +86,17 @@ func TestEachFurtherScanOfTheKeywordListRunsInWhatIsLeftOfItsTime(t *testing.T) 
 
 func requireListBounds(t *testing.T, name string, statements []string, most []time.Duration) {
 	t.Helper()
-	const setting = "set local statement_timeout = "
 	var bounds []time.Duration
 	var bound time.Duration
 	for _, statement := range statements {
-		if at := strings.LastIndex(statement, setting); at >= 0 {
-			value, _, _ := strings.Cut(statement[at+len(setting):], ";")
-			milliseconds, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		for _, part := range strings.Split(statement, ";") {
+			milliseconds, sets, err := statementTimeoutOf(part)
 			if err != nil {
 				t.Fatalf("%s: %q sets no number of milliseconds", name, statement)
 			}
-			bound = time.Duration(milliseconds) * time.Millisecond
+			if sets {
+				bound = time.Duration(milliseconds) * time.Millisecond
+			}
 		}
 		if readsKeywordList(statement) {
 			bounds = append(bounds, bound)

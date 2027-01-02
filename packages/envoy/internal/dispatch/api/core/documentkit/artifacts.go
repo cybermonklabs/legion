@@ -66,14 +66,14 @@ type EditArtifactInput struct {
 	Summary      string                  `json:"summary"`
 	Precondition *model.EditPrecondition `json:"precondition"`
 	Actor        *model.Actor            `json:"actor"`
-	DeleteCount  *int64                  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the batch was made at; absent is 0. A batch made at another count is refused 409 and stores nothing."`
+	DeleteCount  *int64                  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the batch was made at; absent is 0. A batch is refused 409 DOCUMENT_DELETED_SINCE_READ when made at a count below the document's, and 400 DELETE_COUNT_NOT_READ when it names a count above it, which no read printed. From a page of an earlier build, either is refused 409 EARLIER_PAGE_REFUSED. No refusal stores anything."`
 }
 
-type JsonMember struct {
+type jsonMember struct {
 	Null bool `json:"-" dispatch:"private"`
 }
 
-func (m *JsonMember) UnmarshalJSON(data []byte) error {
+func (m *jsonMember) UnmarshalJSON(data []byte) error {
 	m.Null = string(data) == "null"
 	return nil
 }
@@ -91,7 +91,7 @@ func ReplaceFieldsRefusal(ops []model.EditOp, body []byte) error {
 		return nil
 	}
 	var named struct {
-		Ops []map[string]JsonMember `json:"ops"`
+		Ops []map[string]jsonMember `json:"ops"`
 	}
 	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&named); err != nil {
 		return fmt.Errorf("read the edit's members: %w", err)

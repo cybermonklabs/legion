@@ -38,6 +38,7 @@ type meInboxQuery struct {
 	Type           []string `query:"type" enum:"question,decision,approval,thread"`
 	Issue          string   `query:"issue"`
 	Artifact       string   `query:"artifact"`
+	CheckIns       bool     `query:"check_ins"`
 }
 
 const meInboxShapeCounts = "counts"
@@ -98,7 +99,7 @@ func (s *Server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 	}
 	request := inbox.Request{
 		Reader: caller.ID, Who: caller, Credential: credential, State: query.State,
-		Types: query.Type, Issue: issue,
+		Types: query.Type, Issue: issue, CheckIns: query.CheckIns,
 		CountsOnly: query.Shape == meInboxShapeCounts, Trees: texttrees.Wanted(r), RewriteBound: core.AskRewriteBound(),
 	}
 	if artifact != nil {
@@ -249,6 +250,7 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	var agents []displaymodel.MyReplyRow
 	threads := make([]displaymodel.MyReplyRow, len(page.Threads))
 	threadRanks := make([]*meInboxPriorityRank, len(page.Threads))
+	checkInNow := s.CheckInClock().Now()
 	group, groupCtx := duty.NewGroup(ctx, 0)
 	group.Go(func() error {
 		reads, ranks, err := s.decodeInboxAsks(groupCtx, page.Asks)
@@ -268,7 +270,7 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			}
 			reader.Prime(request.Schema, stored)
 		}
-		asks, askRanks = ShapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
+		asks, askRanks = ShapeInboxAsks(reads, s.askRouteReachReader(groupCtx, reads), reader), ranks
 		reader.Resolve()
 		return s.meInboxAtTheCut(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})
@@ -287,7 +289,7 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	for start := 0; start < len(page.Threads); start += meInboxDecodeRows {
 		end := min(start+meInboxDecodeRows, len(page.Threads))
 		group.Go(func() error {
-			decoded, ranks, err := s.decodeInboxThreads(ctx, inbox.ThreadRowsApart(page.Threads[start:end]))
+			decoded, ranks, err := s.decodeInboxThreads(ctx, inbox.ThreadRowsApart(page.Threads[start:end]), checkInNow)
 			if err != nil {
 				return err
 			}
@@ -486,13 +488,18 @@ const (
 	commentSideFields     = 13
 )
 
-func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow) ([]displaymodel.MyReplyRow, []*meInboxPriorityRank, error) {
+func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow, checkInNow time.Time) ([]displaymodel.MyReplyRow, []*meInboxPriorityRank, error) {
 	threads := make([]displaymodel.MyReplyRow, len(rows))
 	ranks := make([]*meInboxPriorityRank, len(rows))
 	for index, row := range rows {
 		thread, answerWrite, err := scanMyReplyRow(ctx, row.Row, s.Deps.Origins)
 		if err != nil {
 			return nil, nil, err
+		}
+		if row.CheckIn.Held() {
+			if thread.CheckIn, err = checkInRowMark(row.CheckIn, checkInNow, nil); err != nil {
+				return nil, nil, err
+			}
 		}
 		if answerWrite && row.Answer.Held() {
 			ask, err := scanMyReplyAnswer(row.Answer)

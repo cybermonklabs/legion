@@ -179,8 +179,7 @@ func (h *Routes) requireProjectOf(ctx context.Context, viewer model.Viewer, id s
 func (h *Routes) refuseBody(r *http.Request) error {
 	body, err := io.ReadAll(io.LimitReader(r.Body, contracts.JSONRequestMaxBytes+1))
 	if err != nil {
-		h.Kit.LogUnread(r, "the body of a plain rewrite", apicode.InvalidJSON, err)
-		return apicode.Refuse(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one could not be read")
+		return h.Kit.UnreadableBody(r, err)
 	}
 	if len(body) > contracts.JSONRequestMaxBytes {
 		return apicode.Refuse(apicode.RequestTooLarge, "request body exceeds %d bytes", contracts.JSONRequestMaxBytes)

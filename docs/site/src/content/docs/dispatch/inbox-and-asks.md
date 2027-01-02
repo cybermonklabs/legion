@@ -59,14 +59,22 @@ What the right column shows follows the row:
   to answer in, then the document the block sits in. The column opens at the card's head.
   In the card head's **More** (⋯), **Skip to the answer** brings the first option into view and
   puts the keyboard focus on it, and **Show in the document** brings the block itself into view.
-- A request to approve a document opens as a card: the request, its conversation, then that
-  document's latest version, with **Approve** and **Request changes** in the card's foot, which
-  stays at the bottom of the column.
+- A request to approve a document opens as a card: the request, then that document's latest
+  version. Its replies stand in the card's foot, which stays at the bottom of the column, above
+  the note box, **Approve** and **Request changes**.
 - A question anchored on a quote, and a question on no document, open as the card described in
   [Answering an ask](#answering-an-ask).
-- A thread opens whole, every message in it, with the box to reply in the card's foot, which stays
-  at the bottom of the column. A thread anchored in a document opens inside that document, under
-  the text it is anchored to, and its reply box stands in that same foot.
+- A thread opens with its first message in the card and its replies in the card's foot, which
+  stays at the bottom of the column, above the box to reply. A thread anchored in a document opens
+  inside that document, under the text it is anchored to, and its replies and reply box stand in
+  that same foot.
+
+In the reading column, in an item opened on a phone and in an issue's Threads tab, one line stands
+between an item's replies and its box. It shows the number of replies, and while they are folded,
+who wrote the newest one, when, and its first words; press it to open or fold them. An item opens
+with its replies open when the item and the rest of the foot leave at least 35 % of the column's
+height free, and folded otherwise. Open replies take at most half of the column's height and
+scroll inside it. After you send a reply, they open at it.
 
 The Inbox selects its first row when it opens.
 Click a row to select it, or press `j` or `k`.
@@ -395,13 +403,13 @@ Under those two lines the row has its own line of controls:
   From 1024 px the card opens in the right column. Below 1024 px the row opens in place of the
   list. In the drawer the card opens in the row.
   After **Save answer** the row stays where it was and reads **Answer changed**.
-- Where Dispatch takes no change, the reason stands in its place: `An approval can't be changed`, `Closed, so it can't be changed`, `Open again: answer it from the Inbox`, or `Changed since` when a later answer replaced yours.
+- Where Dispatch takes no change, the reason stands in its place: `An approval request's answer can't be changed`, `Closed, so it can't be changed`, `Open again: answer it from the Inbox`, or `Changed since` when a later answer replaced yours.
 
 A row of an ask you only replied on has neither control.
 On the row you are on, `a` presses **Agree** and `r` presses **Change answer**, and `Tab` reaches both.
 
 The right column of an answered ask holds the ask's card. Its head band names the issue or document the ask belongs to, with **Move to Inbox** while its thread is dismissed, and its **More** (⋯) holds **Open page**, which goes to the ask's own page, and **Copy reference**.
-The card says your answer in one result: an option you chose comes first, then your note, then `You answered · just now · Change answer`; the options you did not choose fold under one **N other options** button.
+The card says your answer in one band under the question: who answered and what, such as `You approved`, `You chose Ship` or `You chose 2 of 4`, with the chosen option's instruction and your note under it. When you chose several options, they stand in the band as a list. The time and **Change answer** stand at the right of the first line, or on the band's last line when the card is narrow. Under the band, **Not chosen** heads the other options, each with its instruction. While the card shows your answer, its head band says no Approved, Changes requested or Answered.
 **Agree** and then **Your answers and replies** come last in the card, above its foot; the second lists every answer and reply you gave on the ask, newest first.
 The card leaves that list out when it would only repeat the result: one current answer, which the card shows, and which no agent gave through a token of yours that holds `approve`.
 While the ask's thread is dismissed, the column shows that thread, as the Inbox shows an ask's thread: the card with its replies, and for a decision block's ask, the document under the card.
@@ -645,8 +653,10 @@ An ask's replies read in the order you chose in **View → Thread order**: **Old
 default, or **Newest first**. That order is the same for every thread in Dispatch — the Inbox,
 the margin, a document's ask block, the Conversation tab — and the reply box sits next to the
 newest message, so it is under the root in **Newest first** and at the end in **Oldest first**.
-In the Inbox's reading column the reply box stays in the card's foot in either order. On an Inbox
-card with two or more replies, the button beside **N replies** switches the order too.
+In the Inbox's reading column, in an item opened on a phone and in an issue's Threads tab, the
+replies stand above the reply box in either order, and the foot has no order button. On a card
+elsewhere, such as in the Inbox drawer, with two or more replies, the button beside **N replies**
+switches the order too.
 
 The root and the two newest replies always show. Older ones fold behind **Show N earlier
 replies**, and **Show fewer replies** folds them back; a reply you have not read never folds.
@@ -712,8 +722,9 @@ block left out of both, so you read what changed outside the questions put to yo
 request, on a document nobody has approved, shows neither.
 
 Once you answer, the card in the Inbox, the Threads pane, the drawer and Done says the result in one
-line, such as `You approved spec.md v2 and verification.md v1 · just now`, with each document a link
-to that version, and the reason under it when you requested changes. The question stays where it was.
+band, such as `You approved` beside `spec.md v2 and verification.md v1` and the time, with each
+document a link to that version, and the reason inside it when you requested changes. Both choices
+and their instructions stay under the band, with a tick on yours. The question stays where it was.
 
 Answering the request is the same review as the **Approve** and **Request changes** buttons on the
 document itself. [Documents](/legion/dispatch/documents/#approvals) covers approval states and what

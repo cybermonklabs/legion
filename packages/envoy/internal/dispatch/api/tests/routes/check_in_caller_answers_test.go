@@ -62,6 +62,21 @@ var checkInAddressAnswers = map[string]map[string]map[string]string{
 	},
 }
 
+var milestoneAddressAnswers = map[string]map[string]string{
+	"": {
+		"account-entry": "404 ISSUE_NOT_FOUND", "approve-only": "403 APPROVE_ONLY_TOKEN",
+		"cookie": "200", "daemon": "200", "daemon-other": "403 PROJECT_SCOPE", "none": "401 NO_IDENTITY",
+		"personal-person-approve": "404 ISSUE_NOT_FOUND", "restricted": "404 ISSUE_NOT_FOUND",
+		"service-account-listed": "401 UNAUTHORIZED", "service-account-unlisted": "401 UNAUTHORIZED",
+		"service-only": "403 SIGN_IN_REQUIRED", "session-none": "401 BROKER_TOKEN_NOT_A_SESSION",
+		"shared": "404 ISSUE_NOT_FOUND",
+	},
+	"public": {
+		"account-entry": "200", "job": "200", "personal-person": "400 ACTOR_KIND",
+		"restricted": "404 ISSUE_NOT_FOUND", "shared": "400 ACTOR_KIND",
+	},
+}
+
 const (
 	checkInUnseen = "(a) the caller may not read the issue, which its GET answers 404 ISSUE_NOT_FOUND, and a PATCH of " +
 		"an issue answers such a caller as for an issue that does not exist whatever its body holds"
@@ -73,13 +88,13 @@ const (
 	checkInCreated = "(c) a PATCH of an issue answers 200 where the PUT answered 201 for a check-in it turned on"
 )
 
-// TestTheCheckInWritesAnswerEachCallerAsTheAddressesTheyReplaced sends each check-in write of a PATCH
+// TestTheIssuePartWritesAnswerEachCallerAsTheAddressesTheyReplaced sends each part of a PATCH
 // of the issue as each caller class of callerfixture.CapturedCallers() that every mount may be sent, with the
 // request and the caller setup of the address that it replaced, on a server whose projects are
 // private and on one whose projects are public. Each answer's status and code must be the
 // address's, but for the differences named above. A class that the address was not sent is logged
 // with its answer and judged by nothing.
-func TestTheCheckInWritesAnswerEachCallerAsTheAddressesTheyReplaced(t *testing.T) {
+func TestTheIssuePartWritesAnswerEachCallerAsTheAddressesTheyReplaced(t *testing.T) {
 	t.Parallel()
 	mount := checkInPatchMount(t)
 	steps := map[string]testserver.TourStep{}
@@ -96,10 +111,14 @@ func TestTheCheckInWritesAnswerEachCallerAsTheAddressesTheyReplaced(t *testing.T
 	}
 	writes := []struct {
 		address string
+		person  bool
 		build   callerfixture.CallerRequest
+		answers map[string]map[string]string
 	}{
-		{address: "PUT /api/v2/issues/{key}/check-in", build: callerfixture.CallerTourWrite(step("a check-in turned on"), checkInPatch)},
-		{address: "DELETE /api/v2/issues/{key}/check-in", build: callerfixture.CallerTourWrite(step("a check-in removed"), checkInPatch)},
+		{address: "PUT /api/v2/issues/{key}/check-in", person: true, build: callerfixture.CallerTourWrite(step("a check-in turned on"), checkInPatch)},
+		{address: "DELETE /api/v2/issues/{key}/check-in", person: true, build: callerfixture.CallerTourWrite(step("a check-in removed"), checkInPatch)},
+		{address: "PUT /api/v2/issues/{key}/milestones/{id}", build: callerfixture.CallerTourWrite(step("a milestone recorded"), checkInPatch), answers: milestoneAddressAnswers},
+		{address: "DELETE /api/v2/issues/{key}/milestones/{id}", build: callerfixture.CallerTourWrite(step("a milestone removed"), checkInPatch), answers: milestoneAddressAnswers},
 	}
 	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
 	for _, write := range writes {
@@ -110,10 +129,15 @@ func TestTheCheckInWritesAnswerEachCallerAsTheAddressesTheyReplaced(t *testing.T
 				made := write.build(t, w, mount)
 				build := func(t *testing.T) callerfixture.CallerBuilt {
 					built := made(t)
-					built.Target.Person = true
+					built.Target.Person = write.person
 					return built
 				}
-				answers := checkInAddressAnswers[write.address][callerServerProjectsSetting(server)]
+				answersByVisibility := write.answers
+				if answersByVisibility == nil {
+					answersByVisibility = checkInAddressAnswers[write.address]
+				}
+				answers := answersByVisibility[callerServerProjectsSetting(server)]
+				compared := 0
 				for _, sent := range checkInSends(t, w, mount, build) {
 					now, sight := checkInStatusCode(sent.reply), checkInStatusCode(sent.sight)
 					where := fmt.Sprintf("%s as %s on a server with %s", write.address, sent.kind.Id, server)
@@ -123,12 +147,16 @@ func TestTheCheckInWritesAnswerEachCallerAsTheAddressesTheyReplaced(t *testing.T
 							where, now, sight)
 						continue
 					}
+					compared++
 					line := fmt.Sprintf("%s: the address answered %s, the PATCH %s and the GET of the issue %s", where, was, now, sight)
 					if difference, taken := checkInDifference(write.address, was, now, sent); taken {
 						t.Logf("%s: %s", line, difference)
 					} else {
 						t.Errorf("%s: %s", line, difference)
 					}
+				}
+				if compared == 0 || write.answers != nil && compared != len(answers) {
+					t.Errorf("compared %d of %d captured caller answers", compared, len(answers))
 				}
 			})
 		}

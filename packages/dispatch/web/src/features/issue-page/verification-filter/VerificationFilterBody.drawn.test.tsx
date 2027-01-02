@@ -10,17 +10,19 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../../__tests__/display-trees";
+import { issueSummary, pictureDocument } from "../../../__tests__/document-rows";
 import { jump, onFakeClock } from "../../../__tests__/fake-clock";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
-import { api } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import { shortCommit } from "../../../lib/commits";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
+import { issueSummaryQuery } from "../../refs/reference-queries";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap } from "../../shell/keymap";
 import { measureNearWords } from "../clamp-fixtures";
@@ -599,7 +601,14 @@ test("a check's facts open where the reader's focus is: when as words, the run a
     pass_stands: { answer: "yes" },
     results: [result({ id: "result-one", screenshots: [shot] })],
   });
-  const view = drawBody([statementNode("r1", "The page draws it.", [checkNode(seeded)])], [seeded]);
+  const client = testClient();
+  client.setQueryData(
+    issueSummaryQuery("CORE-1").queryKey,
+    issueSummary([pictureDocument("screenshot-png")])
+  );
+  const view = render(
+    bodyOf([statementNode("r1", "The page draws it.", [checkNode(seeded)])], [seeded], {}, client)
+  );
   try {
     expect(view.container.querySelectorAll("[data-node-body]")).toHaveLength(0);
     const card = view.container.querySelector("[data-verification-check]");
@@ -656,6 +665,97 @@ test("a check's facts open where the reader's focus is: when as words, the run a
     expect(view.container.querySelectorAll("[data-node-body]").length).toBeGreaterThan(0);
   } finally {
     view.unmount();
+  }
+});
+
+function screenshotsDrawn(...screenshots: string[]): {
+  readonly view: RenderResult;
+  readonly links: () => HTMLElement[];
+  readonly picture: () => HTMLImageElement | null;
+} {
+  const shown = check({
+    block_id: "c-one",
+    pass_stands: { answer: "yes" },
+    results: [result({ id: "result-one", screenshots })],
+  });
+  const view = drawBody([statementNode("r1", "The page draws it.", [checkNode(shown)])], [shown]);
+  return {
+    links: () =>
+      within(view.container)
+        .queryAllByRole("link")
+        .filter((link) => link.closest("[data-node-body]") !== null),
+    picture: () => view.container.querySelector("[data-node-body] img"),
+    view,
+  };
+}
+
+async function openCheck(user: UserEvent, view: RenderResult): Promise<void> {
+  await user.click(view.container.querySelector("[data-verification-check-words]") as HTMLElement);
+}
+
+for (const [when, summary] of [
+  ["is still open", () => new Promise<never>(() => undefined)],
+  ["answers 500", () => Promise.reject(new ApiError(500, { error: "The summary failed." }))],
+] as const) {
+  test(`a result's screenshots are links with words while the issue's summary ${when}`, async () => {
+    const user = userEvent.setup();
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(summary);
+    const { links, picture, view } = screenshotsDrawn(
+      "dispatch://CORE-1/artifact/screenshot-png@v1",
+      "dispatch://CORE-1/artifact/newest-png"
+    );
+    try {
+      await openCheck(user, view);
+      await waitFor(() => expect(getIssueSummary).toHaveBeenCalled());
+      await act(async () => undefined);
+      expect(picture()).toBeNull();
+      expect(links().map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+        ["CORE-1 screenshot-png", "/issues/CORE-1/artifacts/screenshot-png?v=1"],
+        ["CORE-1 newest-png", "/issues/CORE-1/artifacts/newest-png"],
+      ]);
+      const reached = new Set<Element | null>();
+      for (let pressed = 0; pressed < 20; pressed += 1) {
+        await user.tab();
+        reached.add(document.activeElement);
+      }
+      expect(links().filter((link) => !reached.has(link))).toEqual([]);
+    } finally {
+      view.unmount();
+      getIssueSummary.mockRestore();
+    }
+  });
+}
+
+test("a result's screenshot is its picture, a link once that fails to load, and words alone where the file is gone", async () => {
+  const user = userEvent.setup();
+  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary([pictureDocument("screenshot-png")])
+  );
+  const { links, picture, view } = screenshotsDrawn(
+    "dispatch://CORE-1/artifact/screenshot-png@v1",
+    "dispatch://CORE-1/artifact/gone-png@v1"
+  );
+  try {
+    await openCheck(user, view);
+    await waitFor(() => expect(picture()).not.toBeNull());
+    expect(picture()?.getAttribute("src")).toBe(
+      "/api/v2/artifacts/artifact-screenshot-png/versions/1"
+    );
+    expect(picture()?.getAttribute("alt")).toBe("");
+    expect(links()).toEqual([]);
+    expect(within(view.container).getByText("CORE-1 gone-png")).toBeVisible();
+
+    act(() => {
+      picture()?.dispatchEvent(new Event("error"));
+    });
+    expect(links().map((link) => [link.textContent?.trim(), link.getAttribute("href")])).toEqual([
+      ["screenshot-png", "/issues/CORE-1/artifacts/screenshot-png?v=1"],
+    ]);
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+    getReferenceTargets.mockRestore();
   }
 });
 
