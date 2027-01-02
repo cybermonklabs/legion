@@ -34,6 +34,8 @@ This package has no `AGENTS.md`.
   Each `save` of the library is one record, so a crash keeps all of it or nothing, and a line that the agent is owed is shown from the record, also after a restart.
   Where a gap shows that the record of the session was lost, the host saves that loss first, as a record of its own.
   The empty list that a first start saves is no answer where Envoy knew a list from before that start: the host says "not known" until the agent is told that the list was lost.
+  A program that cannot say that its session is new, such as Codex under its pod's id, says instead that it shows nothing from before (`hasNoPast`).
+  Where Envoy never knew a list either, the host keeps that word (`knewList: false`) and gives an empty list, also after a kill before that answer.
   An append that got no answer is looked for in the store by its record id before it is tried again, since what reads `view.records` in an older build applies the second copy too and could so follow an ended topic again.
   A record that its schema refuses never goes to the store: the call that wanted it fails, and a message that needs it is refused for good, so neither holds back other mail.
   That holds for a result of the harness too.
