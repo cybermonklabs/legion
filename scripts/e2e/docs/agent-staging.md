@@ -67,7 +67,7 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   `delete-pod` and `retry` run `legion controller delete-pod` and `legion controller retry` for the issue, and `exec WORD...` runs the words in the issue's pod with `legion controller exec`.
   They run in the controller's pod with the login of the controller's agent, and print what `legion` prints.
   `hold` stops the agent program of the controller with SIGSTOP, so that it does nothing by itself, and `go-on` lets it go on.
-  A held program goes on by itself after 30 minutes.
+  A held program goes on by itself after an hour.
   `pause-pod` stops each process of the controller's pod, and `end-pod` deletes that pod.
 
 - `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report that has no answer, and prints their files.
