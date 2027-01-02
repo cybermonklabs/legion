@@ -320,7 +320,7 @@ func TestARequiredObjectIsSentWholeOrAsNull(t *testing.T) {
 			t.Errorf("%s: answered %d %s, and the handler read %+v, want %+v", body, answer.Code, answer.Body, got, want)
 		}
 	}
-	for body, names := range map[string]string{`{}`: "part", `{"PART":null}`: "part", `{"part":{"kind":"a"}}`: "title", `{"part":7}`: "object"} {
+	for body, names := range map[string]string{`{}`: "part", `{"PART":null}`: "part", `{"part":{"kind":"a"}}`: "title", `{"part":{"title":null}}`: "title", `{"part":7}`: "object"} {
 		got = nil
 		answer := sendRead(handler, "/api/v2/parted", body, nil)
 		var refusal struct{ Code, Error string }
