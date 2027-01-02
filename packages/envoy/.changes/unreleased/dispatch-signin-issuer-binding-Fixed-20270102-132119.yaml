@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A second api Deployment that signs people in through an issuer of its own, such as the
+  `signInFrontend` of envoy-infra's `gcp:Dispatch`, no longer accepts the ordinary frontend's
+  session cookies and sign-ins, and the ordinary frontend no longer accepts its own. Before, each
+  accepted the other's cookie, and once the membership was an hour old it sent the other issuer's
+  refresh token to its own issuer; the refusal then ended every session of the person. The new
+  setting `DISPATCH_SIGNIN_SECONDARY=true`, which `signInFrontend` now renders, binds each
+  sign-in and each session cookie such a frontend writes to its `DISPATCH_SIGNIN_ISSUER`. Each
+  frontend refuses the other's before it reads the session generation or sends a refresh token
+  anywhere, and the refusal ends nothing. A secondary frontend never revokes a refresh token stored
+  in plain text. Sign-ins and cookies of earlier releases stay the primary frontend's. Run the
+  ordinary frontend on this release before a secondary frontend starts.
+time: 2027-01-02T13:21:19Z
+custom:
+  Issue: dispatch-signin-issuer-binding
