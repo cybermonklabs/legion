@@ -2342,6 +2342,21 @@ fn a_unit_that_reads_what_another_one_left_is_not_kept() {
     assert_eq!(case.out(1), case.built_from_nothing(1));
 }
 
+/// `u0` listed `gen` and wrote a file there, and does neither any more. The answer about its param that rested on `gen` went, and
+/// the one of now does not rest on it. So the run that runs `u0` says nothing of a file that was left, and the next one keeps it
+/// (seed 346 of the search).
+#[test]
+fn what_an_answer_rested_on_that_went_counts_no_more_for_the_one_of_now() {
+    let mut case = Case::new("dropped", &[("p0", &["q:gen", "writes"]), ("p1", &["needs:u0"])]);
+    case.kept_on_its_layer();
+    case.words(0, "p0", &[]);
+    let (said, errors) = case.run();
+    assert_eq!(said["u0"], "ran", "{errors}");
+    assert!(!errors.contains("the next run starts it"), "{errors}");
+    let (said, errors) = case.run();
+    assert_eq!(said["u0"], "kept", "{errors}");
+}
+
 /// `u0` asks whether `fail/u0` is there, and does not say what it got. Neither that file nor `fail` is there, and `u0` makes `out` in
 /// the same directory, which gives that a new time. So nobody can tell if `fail/u0` was there for a while, the record of this
 /// run is not used, and `u0` runs once more, as the README says under `asked`. Then `out` is there, and `u0` is kept. Where

@@ -54,6 +54,8 @@ pub struct Grounds<'t> {
     asker: Option<AskerNo>,
     /// For the layers that the store kept, where they count.
     facts: Option<&'t Facts>,
+    /// Whether what a layer rested on that went in this run counts too ([`Today::dropped`]).
+    with_dropped: bool,
     /// The questions that rest on it nowhere and are not it.
     without: Set<QuestionNo>,
 }
@@ -121,7 +123,11 @@ impl Grounds<'_> {
         let Some(facts) = self.facts else { return };
         let notes = today.layers_of(asker, question).flat_map(|layer| layer.notes.iter());
         to.extend(notes.map(|note| facts.notes.get(*note).question));
-        to.extend(today.unlayered(asker, question).flatten());
+        let keys = [(asker, question), (None, question)];
+        to.extend(keys.iter().filter_map(|key| today.unlayered.get(key)).flatten());
+        if self.with_dropped {
+            to.extend(keys.iter().filter_map(|key| today.dropped.get(key)).flatten());
+        }
     }
 }
 
@@ -193,10 +199,13 @@ pub struct Today {
     asked_with: Cell<Option<u64>>,
     /// What the layers did.
     pub counts: Counts,
-    /// On what each answer of this run rests that is no layer, or whose layer went: "may it be kept", and one under which
-    /// something changed while it was found. A unit can be kept by it, and nothing else says later on what that rests. Of an
-    /// answer that does not name all it is what it names.
+    /// On what each answer of this run rests that is no layer: "may it be kept", and one under which something changed while
+    /// it was found. A unit can be kept by it, and nothing else says later on what that rests. Of an answer that does not name
+    /// all it is what it names.
     unlayered: Map<Key, Set<QuestionNo>>,
+    /// On what each layer rested that went in this run. A unit can have been kept by it before that. The answer that came in its
+    /// place does not rest on it, and the next run knows nothing of it.
+    dropped: Map<Key, Set<QuestionNo>>,
     /// The answers of this run of which the plug-in does not say all on which they rest.
     partly: Set<Key>,
     /// Whether a layer was found in this run ([`Today::has_learned`]).
@@ -515,7 +524,7 @@ impl Today {
 
     /// The way from the answers that this asker gets to what they rest on, by what the answers of this attempt say.
     pub fn grounds(&self, asker: Option<AskerNo>) -> Grounds<'_> {
-        Grounds { today: self, asker, facts: None, without: Set::default() }
+        Grounds { today: self, asker, facts: None, with_dropped: true, without: Set::default() }
     }
 
     /// [`Today::grounds`], also through the layers that the store kept, for an answer that a layer gave in this attempt and that
@@ -524,12 +533,17 @@ impl Today {
         Grounds { facts: Some(facts), ..self.grounds(asker) }
     }
 
+    /// The same, as the next run finds it: without what a layer rested on that went in this run.
+    pub fn grounds_of_next<'t>(&'t self, facts: &'t Facts, asker: Option<AskerNo>) -> Grounds<'t> {
+        Grounds { with_dropped: false, ..self.layered_grounds(facts, asker) }
+    }
+
     /// Every question on which an answer of the plug-in rests, for whoever asks: each to which [`Today::layered_grounds`]
     /// lead from another question, and more.
     pub fn rested<'s>(&'s self, facts: &'s crate::facts::Facts) -> impl Iterator<Item = QuestionNo> + 's {
         let under = self.found.values().filter_map(|found| found.under.as_deref()).flatten().copied();
         let notes = self.layers.values().flat_map(|layer| layer.notes.iter());
-        let unlayered = self.unlayered.values().flatten().copied();
+        let unlayered = self.unlayered.values().chain(self.dropped.values()).flatten().copied();
         under.chain(notes.map(|note| facts.notes.get(*note).question)).chain(unlayered)
     }
 
@@ -538,16 +552,18 @@ impl Today {
         [(asker, question), (None, question)].into_iter().filter_map(|key| self.layers.get(&key))
     }
 
-    /// On what an answer of this run rests that is no layer, for this asker and for all. Where that has another answer by now,
-    /// or had one for a while, nobody knows whether the plug-in still says the same.
+    /// On what an answer of this run rests that is no layer, or whose layer went, for this asker and for all. Where that has
+    /// another answer by now, or had one for a while, nobody knows whether the plug-in still says the same.
     pub fn unlayered(&self, asker: Option<AskerNo>, question: QuestionNo) -> impl Iterator<Item = &Set<QuestionNo>> {
-        [(asker, question), (None, question)].into_iter().filter_map(|key| self.unlayered.get(&key))
+        let keys = [(asker, question), (None, question)].into_iter();
+        keys.flat_map(|key| [self.unlayered.get(&key), self.dropped.get(&key)]).flatten()
     }
 
     /// Whether it is known on what all the answer rests that this asker gets. That it depends on who asks says nothing of that.
     pub fn is_grounded(&self, asker: Option<AskerNo>, question: QuestionNo) -> bool {
         self.layers_of(asker, question).any(|layer| !layer.found.by_asker)
-            || self.unlayered.contains_key(&(asker, question)) && !self.partly.contains(&(asker, question))
+            || [&self.unlayered, &self.dropped].iter().any(|all| all.contains_key(&(asker, question)))
+                && !self.partly.contains(&(asker, question))
     }
 
     /// Whether an answer that is known now for this asker, whoever else asks, is another one than this.
@@ -680,8 +696,7 @@ impl Today {
                     let notes: Vec<QuestionNo> =
                         layer.notes.iter().map(|note| from.store.facts.notes.get(*note).question).collect();
                     self.layers.remove(&key);
-                    // A unit can have been kept by it before.
-                    self.unlayered.entry(key).or_default().extend(&notes);
+                    self.dropped.entry(key).or_default().extend(&notes);
                     ask.push((key.1, notes));
                 }
             }

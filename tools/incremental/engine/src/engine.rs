@@ -4415,20 +4415,20 @@ impl<'a> Engine<'a> {
         // What it sees in part is in no question of its records.
         let in_part = held.into_iter().flat_map(|held| &held.sight.loose);
         let notes = records.flat_map(|record| record.notes.iter().flat_map(|list| list.iter())).chain(in_part);
-        self.find_noted(held.and_then(|held| held.asker), notes, asked, rest)
+        let asker = held.and_then(|held| held.asker);
+        self.find_noted(self.today.layered_grounds(&self.store.facts, asker), notes, asked, rest)
     }
 
-    /// The same for these notes of a unit with this asker.
+    /// The same for these notes of a unit, with what the answers that it gets rest on.
     fn find_noted<'n, T>(
         &self,
-        asker: Option<AskerNo>,
+        mut grounds: Grounds,
         notes: impl Iterator<Item = &'n NoteNo>,
         asked: impl Fn(QuestionNo, &Question) -> Option<T>,
         rest: impl Fn(QuestionNo, &Question) -> Option<T>,
     ) -> Option<T> {
         let facts = &self.store.facts;
         let questions: BTreeSet<QuestionNo> = notes.map(|note| facts.notes.get(*note).question).collect();
-        let mut grounds = self.today.layered_grounds(facts, asker);
         questions.into_iter().find_map(|number| {
             let question = facts.questions.get(number);
             if World::answers(question) {
@@ -5395,7 +5395,7 @@ impl<'a> Engine<'a> {
             at(no, question).filter(looked)
         };
         let notes = record.notes.iter().flat_map(|list| list.iter()).chain(loose);
-        self.find_noted(asker, notes, asked, at)
+        self.find_noted(self.today.grounds_of_next(&self.store.facts, asker), notes, asked, at)
     }
 
     fn shown(&self, at: &Path) -> String {
