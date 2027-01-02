@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -38,7 +39,7 @@ type WorkflowWait struct {
 	TaskWait            *report.TaskWait      `json:"task_wait,omitempty"`
 }
 
-const workflowWaitsSQL = `
+var workflowWaitsSQL = `
 	with declarations as (
 		select w.*, lead(w.declaration_event) over (partition by w.ask_id order by w.declaration_event) as next_declaration
 		from workflow_people_waits w where w.issue_key = $1
@@ -51,39 +52,45 @@ const workflowWaitsSQL = `
 	       decision.payload->'answer', decision.payload->'resolution',
 	       ack.id, ack.seq, ack.created_at, ack.actor, coalesce(ack.payload->>'disposition', '')
 	from declarations w
-	left join events origin on origin.id = w.declaration_event and origin.issue_key = $1
+	left join lateral ` + eventOf("w.declaration_event") + ` origin on origin.issue_key = $1
 	  and origin.type = 'workflow.wait.declared' and origin.payload->>'wait_id' = w.id::text
 	left join lateral (
-		select e.seq from events e where e.issue_key = $1 and e.payload->>'id' = w.ask_id::text
-		  and e.type in ` + WorkflowAskRevisionEventsSQL + ` and e.created_at is not null and e.seq > w.ask_revision
+		select e.seq from ` + askrows.EventsOf("w.ask_id", WorkflowAskRevisionEventsSQL) + `
+		where e.issue_key = $1 and e.seq > w.ask_revision
 		order by e.id limit 1
 	) later_revision on true
 	left join lateral (
 		select matching.id, matching.seq, matching.created_at, matching.actor, matching.payload
 		from (
-			(select e.id, e.seq, e.created_at, e.actor, e.payload from events e
-			 where e.issue_key = $1 and e.payload->>'id' = w.ask_id::text and e.created_at is not null
-			   and e.type in ('ask.answered', 'ask.resolved') and e.actor->>'kind' = 'user'
+			(select e.id, e.seq, e.created_at, e.actor, e.payload from ` + askrows.EventsOf("w.ask_id", "('ask.answered', 'ask.resolved')") + `
+			 where e.issue_key = $1 and e.actor->>'kind' = 'user'
 			   and (e.type = 'ask.resolved' or e.actor->>'id' = e.payload->'answer'->>'user')
 			   and e.seq > w.ask_revision and (later_revision.seq is null or e.seq < later_revision.seq)
 			   and (w.next_declaration is null or e.id < w.next_declaration)
 			   and (origin.payload->>'deadline' is null or e.created_at <= (origin.payload->>'deadline')::timestamptz))
 			union all
-			(select e.id, e.seq, e.created_at, e.actor, e.payload from events e
-			 where e.issue_key = $1 and e.payload->>'ask_id' = w.ask_id::text and e.created_at is not null
-			   and e.type = 'comment.created' and e.actor->>'kind' = 'user' and e.payload->>'ask_waiting_on' = 'agent'
+			(select e.id, e.seq, e.created_at, e.actor, e.payload from ` + askrows.PersonRepliesOf("w.ask_id") + `
+			 where e.issue_key = $1 and e.payload->>'ask_id' = w.ask_id::text
+			   and e.actor->>'kind' = 'user' and e.payload->>'ask_waiting_on' = 'agent'
 			   and e.seq > w.ask_revision and (later_revision.seq is null or e.seq < later_revision.seq)
 			   and (w.next_declaration is null or e.id < w.next_declaration)
 			   and (origin.payload->>'deadline' is null or e.created_at <= (origin.payload->>'deadline')::timestamptz))
 		) matching
 		order by case when origin.payload->>'deadline' is not null then matching.seq end, matching.seq desc limit 1
 	) decision on true
-	left join events ack on ack.id = w.acknowledged_event and ack.issue_key = $1
+	left join lateral ` + eventOf("w.acknowledged_event") + ` ack on ack.issue_key = $1
 	  and ack.type = 'workflow.wait.acknowledged' and ack.payload->>'wait_id' = w.id::text
 	  and (ack.payload->>'answer_event_id' = decision.id::text
 	       or (decision.id is null and ack.payload->>'deadline_event_id' = origin.id::text))
 	where ($2::uuid is null or w.id = $2)
 	order by w.declaration_event`
+
+func eventOf(id string) string {
+	return `(
+		select e.id, e.seq, e.issue_key, e.type, e.created_at, e.actor, e.payload from events e
+		where e.id = ` + id + ` offset 0
+	)`
+}
 
 func workflowWaitsOf(ctx context.Context, q store.Queryer, issue string, id *string) ([]WorkflowWait, error) {
 	rows, err := q.Query(ctx, workflowWaitsSQL, issue, id)
