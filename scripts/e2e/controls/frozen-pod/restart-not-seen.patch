@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/sandbox.go b/packages/daemon/internal/runtime/sandbox/sandbox.go
+index 761a781ea6ca..832a2908d9c9 100644
+--- a/packages/daemon/internal/runtime/sandbox/sandbox.go
++++ b/packages/daemon/internal/runtime/sandbox/sandbox.go
+@@ -977,7 +977,7 @@ func taskScopeEndedInPod(pod *corev1.Pod, container string, launchKnownAt time.T
+ 		return false, false
+ 	}
+ 	if running := status.State.Running; running != nil {
+-		restarted := status.RestartCount > 0 && running.StartedAt.Time.After(launchKnownAt)
++		restarted := status.RestartCount < 0 && running.StartedAt.Time.After(launchKnownAt)
+ 		return restarted, restarted
+ 	}
+ 	termination := status.State.Terminated
