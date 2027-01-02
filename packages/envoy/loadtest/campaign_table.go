@@ -41,6 +41,7 @@ type tableShape struct {
 	RunLife         campaignDuration  `json:"run_life,omitempty"`
 	SearchWarmBytes int64             `json:"search_pages_warm_bytes,omitempty"`
 	LaterSteps      []shapeRunKind    `json:"later_steps,omitempty"`
+	OnWord          bool              `json:"on_word,omitempty"`
 	tableDiskLimits
 }
 
