@@ -173,6 +173,9 @@ func (c moveCall) start(ctx context.Context, p *movePrinter, reach moveReach, is
 	if c.goal == rolelease.SideListener && result == resultBlocked {
 		m.printUnreadable(ctx)
 	}
+	if result == resultBlocked && hasTwoLists(records.last.Small) {
+		p.say("Only a person can say which list of the small group is right. Write that one: %s --group small --side <the side that served the group last> --roles <its roles>.", changeGroup)
+	}
 	last, end := context.WithTimeout(context.WithoutCancel(ctx), lastLook)
 	defer end()
 	return result, standingOf(c.group, m.notes.Read(last), c.firstGone), anew

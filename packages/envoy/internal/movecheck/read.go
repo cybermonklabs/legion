@@ -151,8 +151,6 @@ func storeOf(stream string, msg *nats.Msg) Store {
 	}
 	err := json.Unmarshal(msg.Data, &said)
 	switch {
-	case msg.Header.Get("Status") == "503":
-		store.Cause = "no server answers questions about stores"
 	case err != nil:
 		store.Cause = fmt.Sprintf("the answer cannot be read: %v", err)
 	case said.Error != nil && nats.ErrorCode(said.Error.Code) == nats.JSErrCodeStreamNotFound:

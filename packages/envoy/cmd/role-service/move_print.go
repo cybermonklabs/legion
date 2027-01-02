@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -64,6 +65,17 @@ func standingOf(group string, notes rolemove.NotesRead, firstGone bool) standing
 		return standing{string(newest.Side), wordNo}
 	}
 	return standing{string(newest.Side), wordYes}
+}
+
+// hasTwoLists says whether the stores name different roles for the small group, and no move is open that could mend it.
+func hasTwoLists(small [2]rolemove.NoteRead) bool {
+	for _, store := range small {
+		if store.State != rolemove.ReadFound || store.Answer.Said != roles.GroupGood || !store.Answer.Group.StartedAt.IsZero() {
+			return false
+		}
+	}
+	first, second := small[0].Answer.Group, small[1].Answer.Group
+	return first.Number == second.Number && !slices.Equal(slices.Sorted(slices.Values(first.Roles)), slices.Sorted(slices.Values(second.Roles)))
 }
 
 func sideWord(side rolelease.Side) string {

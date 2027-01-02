@@ -1,6 +1,7 @@
 package movecheck_test
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
@@ -130,6 +131,27 @@ func TestAServerThatDoesNotAnswerIsNamed(t *testing.T) {
 	require.Len(t, why, 2)
 	for _, sentence := range why {
 		require.Contains(t, sentence, "log-2")
+	}
+}
+
+func TestAQuestionThatCannotBeSentMakesNoStoreAbsent(t *testing.T) {
+	t.Parallel()
+	running := start(t, "log-1", false)
+	for name, end := range map[string]func(*nats.Conn, context.CancelFunc){
+		"the connection closes": func(nc *nats.Conn, _ context.CancelFunc) { nc.Close() },
+		"the time is over":      func(_ *nats.Conn, cancel context.CancelFunc) { cancel() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mover := connect(t, running, "mover", "mover")
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			end(mover, cancel)
+			for _, store := range movecheck.AskStores(ctx, mover, []string{"KV_one", "KV_two"}) {
+				require.Equal(t, movecheck.StoreUnknown, store.State, store.Name)
+				require.NotEmpty(t, store.Cause, store.Name)
+			}
+		})
 	}
 }
 

@@ -129,7 +129,7 @@ spec:
 | `NATS_URLS` | The stack's NATS servers, as every Envoy program has them, without a password |
 | `NATIVE_NATS_URLS` | The second set of servers, in the same form. Leave it out on a stack that has one set |
 | `NATS_SERVER_ADDRESSES` | **Every** server of the first set with its `server_name` and its own address. An address that leads to any of the servers is wrong here |
-| `NATIVE_NATS_SERVER_ADDRESSES` | The same for the second set, or the word `none` |
+| `NATIVE_NATS_SERVER_ADDRESSES` | The same for the second set, or the word `none`. The servers of the two sets need different names, and the command refuses a name that stands in both |
 | `ENVOY_ALLOW_REMOTE_NATS` | `1`, since the servers run on other machines |
 | `NATS_SERVICE_TOKEN_FILE` | The token of the command's identity. `NATS_SERVICE_GOOGLE_AUDIENCE` stands in its place where the identity is one of Google |
 | `ENVOY_MESSAGE_ID_KEY_FILE` | The key for message ids, the same one that the listeners have |
