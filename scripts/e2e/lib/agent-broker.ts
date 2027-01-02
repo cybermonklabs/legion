@@ -84,6 +84,7 @@ export async function startBroker(settings: BrokerSettings) {
       .join(" "),
     BROKER_SERVICE_LOGINS: `legion-daemon=${daemon}`,
     BROKER_POD_REGISTRARS: `${daemon}=${workers}`,
+    BROKER_PANE_REGISTRARS: daemon,
     BROKER_SERVICES: `legion-worker=${workers}`,
     BROKER_SERVICE_ENROLLERS: "legion-daemon=legion-worker",
     BROKER_EXCHANGE_ACCOUNTS: [
