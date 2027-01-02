@@ -142,7 +142,7 @@ func TestAPostThatItsRelayLeavesWaitingGoesOnWithNobodyToWakeThePass(t *testing.
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			relayClock, stamp := clocktest.New(time.Now()), storetest.NewStatementGate()
+			relayClock, stamp := clocktest.New(time.Now()), storetest.NewBatchGate()
 			listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
 			rig := newRelayRig(t, listener, func(input *api.DepsInput) {
 				input.Clock, input.Store = relayClock, tracedStore(t, input.Store, stamp)
