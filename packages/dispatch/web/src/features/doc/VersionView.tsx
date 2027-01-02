@@ -1,12 +1,11 @@
+import type { Ask } from "@legion/contracts";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
-
 import { isText } from "../../api/artifact-version";
 import { api, isReadRefusal } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { DefinePopover } from "../inbox/DefinePopover";

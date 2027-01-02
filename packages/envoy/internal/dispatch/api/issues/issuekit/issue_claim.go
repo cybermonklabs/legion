@@ -44,15 +44,6 @@ func (s *Server) FetchHolderLiveness(ctx context.Context, q core.Queryer, holder
 		}
 		return HolderLiveness{}, err
 	}
-	if !viewer.Open {
-		_, named, err := s.ListenerVisibleSessions(ctx, q, []string{holder.Actor.ID}, viewer)
-		if err != nil {
-			return HolderLiveness{}, err
-		}
-		if named[holder.Actor.ID] {
-			return HolderLiveness{fetched: true}, nil
-		}
-	}
 	return HolderLiveness{fetched: true, holder: &session}, nil
 }
 

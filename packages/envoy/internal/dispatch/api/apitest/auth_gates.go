@@ -18,7 +18,7 @@ var namedByTheirCaller = []string{
 	"apitest.unnamedBatches.SendTxBatchUnnamed", "core.QueryProjectControllerMatch", "core.ProjectControllerMatches", "core.TaskRunAuthority", "sightkit.TaskRunAuthority",
 	"going.(*Server).GoingSignInStands", "going.goingSignInCurrent", "going.(*Server).goingMembershipStands",
 	"going.CurrentGoingMembership", "identity.(*Membership).ConfirmCurrent",
-	"issues.closureBudget.Query", "graph.oneTripTx.SendBatchInOneTrip", "refs.(*nodeRead).send", "refs.resolveNodesWith", "refs.resolveNodes", "refs.resolveTargets", "refs.Node",
+	"nodes.closureBudget.Query", "graph.oneTripTx.SendBatchInOneTrip", "refs.(*nodeRead).send", "refs.resolveNodesWith", "refs.resolveNodes", "refs.resolveTargets", "refs.Node",
 	"refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "conversationkit.HeldV2", "conversationkit.(*Server).RequireHeldV2", "conversationkit.(*Server).sendStage", "asks.NewReads", "asks.(*Reads).OverSnapshot", "asks.(*Reads).Send", "asks.FactsUnchecked", "requestkit.AskFacts", "core.ProjectNamedPeople", "goingrun.Read",
 	"identity.CookieIdentity.Principal", "graphstore.ScopeOf", "specresults.IsProjectsDefaultRepository", "issues.ProjectsNameRepository",
 	"issues.ProjectOf", "issues.LockedProjectOf",

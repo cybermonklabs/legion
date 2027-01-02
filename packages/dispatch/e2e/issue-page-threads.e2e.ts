@@ -7,10 +7,9 @@
 
 import { randomUUID } from "node:crypto";
 
-import { DISPATCH_WRITING_BOXES } from "@legion/contracts";
+import { DISPATCH_WRITING_BOXES, type LiveServerFrame } from "@legion/contracts";
 import type { Locator, Page, Response, Route } from "@playwright/test";
 
-import type { LiveServerFrame } from "../web/src/api/types";
 import { plainDelivery } from "../web/src/features/conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -1238,7 +1237,7 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
 // The shell rereads the pending credential requests, and the agent registry the states of the
 // agents that it names, every 15 s, with New thread open or not.
 const SHELL_POLLS: ReadonlySet<string> = new Set([
-  "/api/v1/agents/states",
+  "/api/v2/agents/states",
   "/api/v1/credential-requests",
 ]);
 
@@ -3274,7 +3273,7 @@ function readKey(sent: ApiRequest): string {
 }
 
 function isStatesRead(sent: ApiRequest): boolean {
-  return new URL(sent.path, "http://dispatch").pathname === "/api/v1/agents/states";
+  return new URL(sent.path, "http://dispatch").pathname === "/api/v2/agents/states";
 }
 
 function expectDrawnStatesReads(

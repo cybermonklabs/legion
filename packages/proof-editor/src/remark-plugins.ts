@@ -23,6 +23,7 @@ import {
 import { remarkTaskCheckOutsideItem } from "./task-check-outside-item.js";
 import { type MdastNode, remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
 import { remarkKeepAddressesWhole } from "./whole-addresses.js";
+import { remarkWholeCharacters } from "./whole-characters.js";
 
 type RawHtmlPolicy = RawHtml;
 
@@ -162,6 +163,7 @@ interface RemarkStep {
 const STEPS: readonly RemarkStep[] = [
   { plugin: remarkFrontmatter, option: ["yaml"], writesSyntax: true },
   { plugin: remarkGfm, writesSyntax: true },
+  { plugin: remarkWholeCharacters },
   { plugin: remarkKeepAddressesWhole },
   { plugin: remarkTaskCheckOutsideItem },
   { plugin: remarkContainerDirectives, writesSyntax: true },

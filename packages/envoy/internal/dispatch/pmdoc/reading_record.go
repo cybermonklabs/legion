@@ -13,10 +13,10 @@ type ReadingRecord struct {
 }
 
 // ReadingRecord is the reading that l holds of markdown, the text that l was made with. It is false
-// where l holds none, and where no edit can start from it: an edit of a document with a footnote,
-// or with one block, reads the whole text.
+// where l holds none, and where no edit can start from it: an edit of a document with two footnotes
+// of one label reads the whole text.
 func (l *Layout) ReadingRecord(markdown string) (ReadingRecord, bool) {
-	if l == nil || !l.reading.known || len(l.ends) < 2 || l.holdsFootnotes() {
+	if l == nil || !l.reading.known || l.sharesFootnoteKeys() {
 		return ReadingRecord{}, false
 	}
 	sum := TextSum(markdown)

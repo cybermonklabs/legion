@@ -992,12 +992,6 @@
   {
     "rule": "feature-cycle",
     "from": "issue-threads",
-    "to": "doc",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "issue-threads",
     "to": "inbox",
     "owner": "INFRA-7732"
   },

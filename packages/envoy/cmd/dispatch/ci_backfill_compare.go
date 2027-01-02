@@ -584,24 +584,8 @@ func runValue(id int64, status, conclusion string) string {
 	return value + "/" + conclusion
 }
 
-const sinceActivation = `coalesce((select max(recorded_at) from ci_lane_controls where op = 'activate'), '-infinity')`
-
-const compareReceiptsQuery = `select r.repo, r.head_sha, r.kind || ' ' || coalesce(nullif(r.context, ''), r.object_id::text), r.delivery_guid, clock_timestamp() - r.received_at
-	from ci_receipt_debts r
-	where r.received_at >= ` + sinceActivation + ` and r.raw_seq > r.answered_through and exists (
-		select 1 from ci_receipt_uncovered u
-		where u.repo = r.repo and u.head_sha = r.head_sha and u.kind = r.kind and u.object_id = r.object_id and u.context = r.context
-			and u.attempt = r.attempt and u.stream_epoch = r.stream_epoch and u.delivery_guid = r.delivery_guid offset 0)
-	order by r.received_at`
-
-const compareGapsQuery = `select stream_epoch, first_seq, last_seq, clock_timestamp() - gap_to from ci_event_gaps
-	where closed_at is null and gap_to >= ` + sinceActivation + ` order by gap_to`
-
-const compareReaderQuery = `select clock_timestamp() - greatest(behind_since, least(last_applied_published_at, oldest_open_published_at))
-	from ci_event_positions where durable = $1 and worker = 0`
-
 func (r *ciCompareRun) writeLosses(ctx context.Context) (bool, error) {
-	rows, err := r.pool.Query(ctx, compareReceiptsQuery)
+	rows, err := r.pool.Query(ctx, cievents.CompareReceiptsQuery)
 	if err != nil {
 		return false, err
 	}
@@ -619,7 +603,7 @@ func (r *ciCompareRun) writeLosses(ctx context.Context) (bool, error) {
 	}); err != nil {
 		return false, err
 	}
-	if rows, err = r.pool.Query(ctx, compareGapsQuery); err != nil {
+	if rows, err = r.pool.Query(ctx, cievents.CompareGapsQuery); err != nil {
 		return false, err
 	}
 	var epoch, first, last int64
@@ -630,7 +614,7 @@ func (r *ciCompareRun) writeLosses(ctx context.Context) (bool, error) {
 	}); err != nil {
 		return false, err
 	}
-	err = r.pool.QueryRow(ctx, compareReaderQuery, cievidence.ReceiptsDurable).Scan(&age)
+	err = r.pool.QueryRow(ctx, cievents.CompareReaderQuery, cievidence.ReceiptsDurable).Scan(&age)
 	late := err != nil || age > compareReceiptDue
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

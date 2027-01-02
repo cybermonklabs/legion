@@ -1,9 +1,9 @@
 /** @stack real
  *  Each row writes from the box at the foot and then reads its own write: the comment, reply or
  *  read mark Dispatch stored, and the row the outline draws from the server's reads. */
-import type { Locator, Page } from "@playwright/test";
 
-import type { ArtifactBlock } from "../web/src/api/types";
+import type { ArtifactBlock } from "@legion/contracts";
+import type { Locator, Page } from "@playwright/test";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   ANSWER_LINES,
@@ -101,9 +101,9 @@ import { pressChord } from "./keyboard";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
 import { expectClearPresses } from "./press-areas";
-import { spendPageClock } from "./round-trips";
+import { spendPageClock, spendTwoDwells } from "./round-trips";
 import { expect, test } from "./test";
-import { type ApiRequests, watchApiRequests } from "./traffic";
+import { watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 const PHONE_FORM_MAX = 760;
@@ -1589,26 +1589,6 @@ async function seedReadMarks() {
       ":::requirement{#r-one}\nThe spec of this issue is read whole at its view.\n:::\n"
     ),
   };
-}
-
-async function spendTwoDwells(page: Page, traffic: ApiRequests): Promise<void> {
-  const ended = () => traffic.quietFor(0);
-  await expect
-    .poll(ended, { intervals: [20], message: "a request of the page never ended" })
-    .toBe(true);
-  for (const half of ["first", "second"] as const) {
-    await page.evaluate(() => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      const probe = new IntersectionObserver(() => {
-        probe.disconnect();
-        resolve();
-      });
-      probe.observe(document.documentElement);
-      return promise;
-    });
-    if (half === "first") await page.clock.runFor(DWELL_MS);
-    else await spendPageClock(page, DWELL_MS, ended, true, "a request the span sent never ended");
-  }
 }
 
 // SLOW(>=2s): forty comments seeded and three issues opened, each mark read from the server.

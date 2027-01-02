@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 
@@ -44,14 +45,17 @@ var (
 )
 
 func (s *Server) SettleOwedDeliveries(ctx context.Context) error {
-	if s.Deps.Envoy == nil {
-		s.resumeStoppedDefinitions(ctx)
-		return nil
-	}
 	if !s.Detached.Begin(1) {
 		return nil
 	}
 	defer s.Detached.Done()
+	if err := core.RunSweep(ctx, "saved report notices", func() error { return legionkit.Of(s.Server).SettleReportNotices(ctx) }); err != nil {
+		return err
+	}
+	if s.Deps.Envoy == nil {
+		s.resumeStoppedDefinitions(ctx)
+		return nil
+	}
 	questions := &graph.Server{Server: s.Server}
 	if err := core.RunSweep(ctx, "lapsed side questions", func() error { return questions.SettleLapsedSideQuestions(ctx) }); err != nil {
 		return err

@@ -324,7 +324,7 @@ func TestARecordedRecipientGetsItsCopyOnlyWhileItsPersonMaySeeTheProject(t *test
 			comments := map[int64]string{}
 			write := func(recorded ...string) int64 {
 				comment := seedThreadComment(t, database, "T-1", "", alice, nil)
-				event := appendCommentEvent(t, database, events.NewBroker(), "comment.created", alice, model.Comment{ID: comment}).ID
+				event := appendCommentEvent(t, database, events.NewBroker().LeaveRecipients(), "comment.created", alice, model.Comment{ID: comment}).ID
 				var rows []storetest.RecipientRow
 				for index, session := range recorded {
 					rows = append(rows, storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: session,

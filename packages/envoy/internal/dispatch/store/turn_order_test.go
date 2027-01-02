@@ -175,6 +175,7 @@ func (p *queuePlay) stand(turn *playTurn) {
 	case turn.step && len(turn.known) > 1 && turn.ticks >= playPartial:
 		p.giveBack(turn, busy[0])
 	default:
+		p.queue.noteStandsAt(turn.turn, []turnWant{{lock: busy[0]}})
 		turn.ticks++
 	}
 }

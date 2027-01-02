@@ -3,11 +3,12 @@
 import {
   DISPATCH_WRITING_BOXES,
   type DispatchWritingBox,
+  type Issue,
   type IssueStatus,
+  type SearchResultKind,
 } from "@legion/contracts";
-
+import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { searchResponse } from "../web/src/__tests__/search-fixture";
-import type { Issue, SearchResult, SearchResultKind } from "../web/src/api/types";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { REF_PICKER_PARTY_WORDS, REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
 import { MEANING_PAUSE_MS } from "../web/src/features/search/useTieredSearch";
