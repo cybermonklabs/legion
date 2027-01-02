@@ -66,15 +66,14 @@ function usesClaimedStart({ claimedAt = [] }: ReadContext): boolean {
 
 export function claimAhead(context: ReadContext, signal: AbortSignal): Promise<void> | undefined {
   if (installed === undefined || context.purpose !== "background") return undefined;
-  return Promise.resolve(waitForStart(context, signal, true)).then(() => {
+  return Promise.resolve(waitForStart(context, signal)).then(() => {
     context.claimedAt = [...(context.claimedAt ?? []), Date.now()];
   });
 }
 
 export function waitForStart(
   context: ReadContext,
-  signal?: AbortSignal | null,
-  next = false
+  signal?: AbortSignal | null
 ): Promise<void> | undefined {
   const budget = backgroundBudget();
   if (budget === undefined || context.purpose !== "background") return undefined;
@@ -83,7 +82,11 @@ export function waitForStart(
   const promoted = context.promoted.signal;
   const ends = signal == null ? promoted : AbortSignal.any([signal, promoted]);
   return budget
-    .claim(() => (context.purpose === "background" ? [1] : []), ends, next)
+    .claim(
+      () => (context.purpose === "background" ? [1] : []),
+      ends,
+      context.listPages !== undefined
+    )
     .then(
       () => undefined,
       (error: unknown) => {

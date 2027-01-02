@@ -500,7 +500,7 @@ test("a refresh of a conversation's tree claims one start for each page, and eac
 });
 
 test("no other read's many requests hold up the pages of a whole comment list that an event names", async () => {
-  const stored = { rows: 15_916 };
+  const stored = { answersAfter: 0, rows: 15_916 };
   network.mockImplementation((async (path: string, init?: RequestInit) => {
     const { pathname, searchParams } = new URL(path, "http://dispatch.test");
     const read = new Headers(init?.headers).get("Dispatch-Web-Read");
@@ -511,6 +511,9 @@ test("no other read's many requests hold up the pages of a whole comment list th
     const offset = Number(searchParams.get("offset"));
     const limit = Number(searchParams.get("limit"));
     sent.push({ at: Date.now(), path: `comments ${offset}`, read });
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, stored.answersAfter);
+    await promise;
     const length = Math.max(0, Math.min(limit, stored.rows - offset));
     const items = Array.from({ length }, (_, index) => ({ id: `comment-${offset + index}` }));
     return Response.json({ items, limit, offset, total: stored.rows });
@@ -533,8 +536,8 @@ test("no other read's many requests hold up the pages of a whole comment list th
   );
   await advance(3_000);
   limitBackgroundReads(new BackgroundBudget());
-  const refreshed = async (rows: number) => {
-    stored.rows = rows;
+  const refreshed = async (rows: number, answersAfter = 0) => {
+    Object.assign(stored, { answersAfter, rows });
     sent = [];
     const named = Date.now();
     refreshQueries(
@@ -547,13 +550,18 @@ test("no other read's many requests hold up the pages of a whole comment list th
     expect(sent.filter(({ path }) => path === "link")).toHaveLength(links.length);
     return sent
       .filter(({ path }) => path !== "link")
-      .map(({ at, path, read }) => ({ path, read, soon: at - named <= 3 * BACKGROUND_REFILL_MS }));
+      .map(({ at, path, read }) => ({
+        path,
+        read,
+        soon: at - named <= answersAfter + 3 * BACKGROUND_REFILL_MS,
+      }));
   };
   const pages = (...offsets: number[]) =>
     offsets.map((offset) => ({ path: `comments ${offset}`, read: "background", soon: true }));
 
   expect(await refreshed(19_990)).toEqual(pages(0, 4_999, 9_998, 14_997));
   expect(await refreshed(20_010)).toEqual(pages(0, 4_999, 9_998, 14_997, 19_996));
+  expect(await refreshed(20_011, 5_000)).toEqual(pages(0, 4_999, 9_998, 14_997, 19_996));
   expect(await refreshed(4_000)).toEqual(pages(0, 4_999, 9_998, 14_997, 19_996));
   expect(await refreshed(4_001)).toEqual(pages(0));
 });
