@@ -5,7 +5,8 @@ import { useMemo } from "react";
 import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "../../api/queries";
 import { historyIds } from "../issue-page/agents-only";
 import { EVENT_FRESH } from "../refs/reference-queries";
-import { type AssembledTree, rowIdOf } from "./assemble";
+import type { AssembledTree } from "./assemble";
+import { rowIdOf } from "./row-id";
 
 export interface TreeTurn {
   readonly id: string;

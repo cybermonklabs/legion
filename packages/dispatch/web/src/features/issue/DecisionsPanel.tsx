@@ -1,3 +1,4 @@
+import type { Artifact, DecisionEntry, DisplayTree } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ComponentType,
@@ -10,7 +11,6 @@ import {
   useRef,
 } from "react";
 import { Link } from "react-router-dom";
-import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { decisionUnsureAccent } from "../../theme/classes";

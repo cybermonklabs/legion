@@ -4,8 +4,7 @@
  */
 import { type AddressInfo, createServer, type Socket } from "node:net";
 
-import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
-import type { RecordResponse } from "../web/src/api/types";
+import { INBOX_DISMISSED_PAGE, type RecordResponse } from "@legion/contracts";
 import { ANSWER_LINES } from "../web/src/features/issue-page/page-words";
 import { KEPT_SEND_RESUME_MS, type KeptWrite } from "../web/src/features/writes/write-storage";
 

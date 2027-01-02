@@ -41,7 +41,7 @@ import {
   openDetails,
   phase,
 } from "./issue-page";
-import { focusThePage } from "./issue-page-g";
+import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import {
@@ -1620,6 +1620,31 @@ test("with a mouse the outline that the focus draws on the header's count of wha
     await expect
       .poll(reading, { message: "the outline on the count of what waits on the reader" })
       .toEqual({ covered: false, drawn: true, followsFrame: true });
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the header's seed and a load of the issue
+test("with a mouse at 1024 px the header's assignee takes a press down 44 px of its middle", async ({
+  browser,
+}) => {
+  const seeded = await seedHeader();
+  const context = await asUser(browser, "alice", { viewport: viewportAt(1024) });
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectHeaderDrawn(page);
+    await expectOpeningLanded(page);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await nextFrames(page);
+    const assignee = assigneeTrigger(page, seeded.key);
+    await expect(assignee).toBeVisible();
+    expect(
+      (await pressAreaOf(assignee)).missed,
+      "px from its middle where no press counts"
+    ).toEqual([]);
   } finally {
     await context.close();
   }

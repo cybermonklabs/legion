@@ -1,13 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
+import type { DispatchEvent, IssueCoverage } from "@legion/contracts";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type { DispatchEvent, IssueCoverage } from "../../api/types";
 import DashboardTab from "../dashboard/DashboardTab";
 import { coverageRead, decisionsRead, issueDetails } from "../issue-page/issue-read-fixtures";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";

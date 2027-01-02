@@ -1,3 +1,4 @@
+import type { Artifact, IssueDetails } from "@legion/contracts";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as React from "react";
 import {
@@ -13,20 +14,19 @@ import {
 import {
   Navigate,
   NavigationType,
+  parsePath,
   useLocation,
   useNavigate,
   useNavigationType,
 } from "react-router-dom";
-
 import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery, pageIssueRead } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
-import type { Artifact, IssueDetails } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { KeptPanel } from "../../components/KeptPanel";
 import { LoadingLine } from "../../components/LoadingLine";
-import { asksForDocument } from "../../components/list-pane/row-pane-keys";
 import { QueryError } from "../../components/QueryError";
+import { tabButtonId } from "../../components/Tabs";
 import { tabInReach } from "../../components/tab-in-reach";
 import { useKeptElement } from "../../components/useKeptElement";
 import { WholeIssueRead } from "../../hooks/usePageIssueQuery";
@@ -48,7 +48,6 @@ import { FocusedNodeProvider } from "../issue-page/focused-node";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
-import { useThreadsLanding } from "../issue-threads/threads-landing";
 import { PlanTab } from "../plan/PlanTab";
 import { ServingSteps } from "../plan/ServingSteps";
 import { blockFragment } from "../refs/block-reference";
@@ -79,12 +78,20 @@ import {
 import { DecisionsPanel } from "./DecisionsPanel";
 import { useDocumentsDrawn } from "./documents-drawn";
 import { ItemMatchList } from "./ItemMatchList";
+import { issueDocuments } from "./issue-documents";
 import type { DecisionsParts, IssueHead, PageFrame } from "./issue-frame";
+import { type ItemTabLanding, useItemTabLanding } from "./item-tab-landing";
 import { stateForIssue } from "./pins";
 import { SpecToolbar } from "./SpecToolbar";
 import { type TabChord, tabBindings } from "./tab-chords";
 import { useIssueDetail } from "./useIssueDetail";
-import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
+import {
+  type ItemLanding,
+  type ItemRoute,
+  isItemRoute,
+  queriedItem,
+  useItemLanding,
+} from "./useItemLanding";
 
 const ActivityTab = React.lazy(() =>
   import("../activity/ActivityTab").then((module) => ({ default: module.ActivityTab }))
@@ -176,6 +183,38 @@ function ItemLandingFailure({
       </div>
     </section>
   );
+}
+
+const DOCUMENT_FIRST = { inDocument: true } as const;
+
+function drawsItsDocument(route: IssueRoute, to: string, issue: IssueDetails): boolean {
+  const { pathname = "", search = "" } = parsePath(to);
+  const there = parseIssuePath(pathname, search);
+  if (there === undefined) return false;
+  const here = issueDocuments(route, issue);
+  const landed = issueDocuments(there, issue);
+  return (
+    here.activeTab === landed.activeTab && here.drawn.artifacts?.id === landed.drawn.artifacts?.id
+  );
+}
+
+function queriedLanding(
+  route: IssueRoute,
+  queried: ItemRoute,
+  landing: ItemLanding | undefined,
+  itemTab: ItemTabLanding | undefined,
+  issue: IssueDetails
+): string | undefined {
+  const to =
+    itemTab?.kind === "opens"
+      ? itemTab.to
+      : landing?.kind === "redirect" || landing?.kind === "rewrite"
+        ? landing.to
+        : undefined;
+  if (to === undefined) {
+    return landing?.kind === "turn" && itemTab === undefined ? buildIssuePath(queried) : undefined;
+  }
+  return landing?.kind === "redirect" && drawsItsDocument(route, to, issue) ? undefined : to;
 }
 
 const TAB_CHORDS: readonly TabChord[] = [
@@ -368,22 +407,23 @@ function IssueDetail({
     issue,
     state,
   } = useIssueDetail(route, whole);
-  const landing = useItemLanding(route, issue.data);
   const { hash, search } = useLocation();
+  const queried = queriedItem(route, search);
+  const landing = useItemLanding(queried ?? route, issue.data);
   const conversationPage = useConversationPage(route.key, issue.data, drawn, search);
   const navigation = useNavigationState();
-  const { to: threadsLanding, waits: waitsOnHistory } = useThreadsLanding(
-    route,
-    landing,
-    conversationPage.threads === true,
+  const itemTab = useItemTabLanding(queried ?? route, landing, conversationPage, {
+    historyInDetails: detailsHoldHistory,
     search,
-    asksForDocument(navigation),
-    detailsHoldHistory
-  );
+    state: queried === undefined ? navigation : DOCUMENT_FIRST,
+  });
   const waitsOnThreads =
-    waitsOnHistory ||
-    (conversationPage.threads === undefined &&
-      (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route)));
+    queried === undefined
+      ? itemTab?.kind === "waits"
+      : conversationPage.threads === undefined &&
+        (route.kind === "threads" || route.kind === "handoff");
+  const queriedSettles =
+    queried !== undefined && itemTab?.kind !== "waits" && conversationPage.threads !== undefined;
   const { pathname } = usePageAddress();
   const conversationTree =
     route.kind === "conversation" && opensIssueDocumentQuote(navigation)
@@ -459,7 +499,6 @@ function IssueDetail({
   }, []);
 
   useKeymapScope("issue");
-  useKeymapScope(activeTab === "threads" ? "threads" : null);
   useKeymap("issue", tabBindings(TAB_CHORDS));
 
   useLayoutEffect(() => {
@@ -550,7 +589,12 @@ function IssueDetail({
       />
     );
   }
-  if (issue.isPending || state.isPending || landing?.kind === "pending" || waitsOnThreads) {
+  if (
+    issue.isPending ||
+    state.isPending ||
+    (queried === undefined && landing?.kind === "pending") ||
+    waitsOnThreads
+  ) {
     if (Loading === undefined) return framed(<LoadingLine>Loading issue…</LoadingLine>);
     const contents = activeTab === "conversation" && conversationTree !== false;
     return framed(
@@ -570,12 +614,22 @@ function IssueDetail({
   if (landing?.kind === "redirect" && landing.owner !== undefined) {
     return framed(<ContinuedRedirect to={landing.to} />);
   }
-  if (threadsLanding !== undefined) {
-    return framed(<Navigate replace to={threadsLanding} />);
+  if (queried === undefined && itemTab?.kind === "opens") {
+    return framed(<Navigate replace to={itemTab.to} />);
   }
-  if (landing?.kind === "redirect" || landing?.kind === "rewrite") {
+  if (queried === undefined && (landing?.kind === "redirect" || landing?.kind === "rewrite")) {
     return framed(<Navigate replace to={landing.to} />);
   }
+  const queriedGoes =
+    queried !== undefined && queriedSettles
+      ? queriedLanding(route, queried, landing, itemTab, issue.data)
+      : undefined;
+  const queriedAbsent =
+    queried !== undefined &&
+    queriedSettles &&
+    (landing?.kind === "missing" || landing?.kind === "unavailable")
+      ? landing
+      : undefined;
   if (
     route.kind === "issue" &&
     conversationTree === true &&
@@ -641,7 +695,8 @@ function IssueDetail({
     ) : null;
 
   const footShown = activeTab !== "threads" && activeTab !== "artifacts";
-  const composerDocked = activeTab === "conversation" && conversationTree === false;
+  const composerDocked =
+    queriedAbsent === undefined && activeTab === "conversation" && conversationTree === false;
   const decisionsInTree = treeView("decisions");
   const decisionsPanel = (parts?: DecisionsParts) => (
     <DecisionsPanel
@@ -653,15 +708,52 @@ function IssueDetail({
     />
   );
 
+  const tabRow = (
+    <TabRow
+      activeTab={activeTab}
+      issue={issue.data}
+      onBeforeTabChange={keepScroll}
+      onSelect={showTab}
+      page={conversationPage}
+    />
+  );
+  const foot = (
+    <div className={composerDocked ? `${dockedRoom} pb-(--docked-room)` : undefined}>
+      <IssueFootReferences
+        handTo={() => tabInReach("issue", activeTab)}
+        issueKey={issueKey}
+        pages={footPages}
+        shown={footShown}
+      />
+    </div>
+  );
+  const head = {
+    issue: issue.data,
+    spec,
+    specVersion: isPrimaryArtifactRoute ? artifactRoute?.version : undefined,
+    state: issueState,
+  };
+  if (queried !== undefined && queriedAbsent !== undefined) {
+    return framed(
+      <>
+        {tabRow}
+        <KeptPanel
+          aria-labelledby={tabButtonId("issue", activeTab)}
+          id={`issue-${activeTab}-panel`}
+          key="absent"
+          shown
+        >
+          <ItemLandingFailure landing={queriedAbsent} route={queried} />
+        </KeptPanel>
+        {foot}
+      </>,
+      head
+    );
+  }
+
   return framed(
     <>
-      <TabRow
-        activeTab={activeTab}
-        issue={issue.data}
-        onBeforeTabChange={keepScroll}
-        onSelect={showTab}
-        page={conversationPage}
-      />
+      {tabRow}
       {issue.isError || state.isError ? (
         <div className={BELOW_THE_TABS}>
           <QueryError
@@ -914,20 +1006,9 @@ function IssueDetail({
           {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
         </KeptPanel>
       </div>
-      <div className={composerDocked ? `${dockedRoom} pb-(--docked-room)` : undefined}>
-        <IssueFootReferences
-          handTo={() => tabInReach("issue", activeTab)}
-          issueKey={issueKey}
-          pages={footPages}
-          shown={footShown}
-        />
-      </div>
+      {queriedGoes === undefined ? null : <Navigate replace to={queriedGoes} />}
+      {foot}
     </>,
-    {
-      issue: issue.data,
-      spec,
-      specVersion: isPrimaryArtifactRoute ? artifactRoute?.version : undefined,
-      state: issueState,
-    }
+    head
   );
 }

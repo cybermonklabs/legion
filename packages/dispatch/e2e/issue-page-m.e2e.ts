@@ -7,8 +7,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
-import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
+import {
+  type DispatchEvent,
+  HANDOFF_BODIES_MAX_IDS,
+  type IssueAskThreadRow,
+  type LegionRole,
+} from "@legion/contracts";
 import { LAYOUT_GROUP_MAX } from "../web/src/components/CappedGroup";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";

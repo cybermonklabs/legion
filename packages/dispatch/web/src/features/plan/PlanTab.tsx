@@ -1,3 +1,4 @@
+import type { Artifact, ReferenceTarget, StepRecord } from "@legion/contracts";
 import { DisclosureButton } from "@legion/design/ui";
 import {
   type ReactNode,
@@ -9,8 +10,6 @@ import {
   useState,
 } from "react";
 import { Link, useLocation } from "react-router-dom";
-
-import type { Artifact, ReferenceTarget, StepRecord } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { estimateWords } from "../../lib/estimate";
 import type { PlanEntry } from "../../lib/plan-order";

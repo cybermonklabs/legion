@@ -17,13 +17,14 @@ export async function comment(
   under: string,
   body: string,
   agent: boolean,
+  login = "alice",
   actor: { readonly id: string; readonly kind: "session" } = SESSION
 ): Promise<string> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
     body: JSON.stringify(agent ? { actor, body, under } : { body, under }),
     headers: agent
       ? { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" }
-      : { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+      : { ...(await userHeaders(login)), "Content-Type": "application/json" },
     method: "POST",
   });
   expect(response.ok, `a comment under ${under}: ${await response.clone().text()}`).toBe(true);
@@ -65,6 +66,24 @@ export async function ask(
   });
   expect(response.status, `a question under ${under}: ${await response.clone().text()}`).toBe(201);
   return ((await response.json()) as { readonly id: string }).id;
+}
+
+export async function requirement(key: string, under: string, text: string): Promise<string> {
+  const response = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
+    body: JSON.stringify({
+      actor: SESSION,
+      ops: [{ kind: "requirement", op: "create", text, under }],
+    }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(response.status, `a requirement under ${under}: ${await response.clone().text()}`).toBe(
+    200
+  );
+  const answer: { readonly nodes: readonly { readonly address: string }[] } = await response.json();
+  const [written] = answer.nodes;
+  if (written === undefined) throw new Error("the operation wrote no node");
+  return written.address.replace(/^dispatch:\/\//, "");
 }
 
 const LONG =

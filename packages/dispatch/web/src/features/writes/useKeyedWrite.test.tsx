@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { Ask } from "@legion/contracts";
 import {
   onlineManager,
   type QueryClient,
@@ -30,7 +31,6 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Ask } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { endedWithoutVerdict, SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";

@@ -67,13 +67,18 @@ test("a handoff's address opens that handoff in the Threads tab where the issue 
 test("an ask in a document opens its thread in the Threads tab from its own address, and leaves the page to the document when o asked for it; an ask in no document opens its thread either way", () => {
   const path = buildIssuePath({ id: "ask-1", key: "CORE-1", kind: "ask" });
   const thread = buildIssuePath({ key: "CORE-1", kind: "threads", record: "ask-1" });
-  const inSpec: ItemLanding = { kind: "redirect", to: "/issues/CORE-1/spec#b-far" };
+  const inSpec: ItemLanding = { id: "ask-1", kind: "redirect", to: "/issues/CORE-1/spec#b-far" };
   expect(landingOf({ landing: inSpec, path, threads: true })).toBe(thread);
   expect(landingOf({ inDocument: true, landing: inSpec, path, threads: true })).toBe("stays");
-  expect(landingOf({ inDocument: true, landing: { kind: "turn" }, path, threads: true })).toBe(
-    thread
-  );
-  const moved: ItemLanding = { kind: "redirect", owner: "CORE-2", to: "/issues/CORE-2/ask/ask-1" };
+  expect(
+    landingOf({ inDocument: true, landing: { id: "ask-1", kind: "turn" }, path, threads: true })
+  ).toBe(thread);
+  const moved: ItemLanding = {
+    id: "ask-1",
+    kind: "redirect",
+    owner: "CORE-2",
+    to: "/issues/CORE-2/ask/ask-1",
+  };
   expect(landingOf({ landing: moved, path, threads: true })).toBe("stays");
   expect(landingOf({ inDocument: true, landing: inSpec, path, threads: false })).toBe("stays");
 });
@@ -151,7 +156,7 @@ function heldTurns({ issueReads = true } = {}): QueryClient {
   return client;
 }
 
-const TURN: ItemLanding = { kind: "turn" };
+const turn = (id: string): ItemLanding => ({ id, kind: "turn" });
 
 const threadOf = (record: string) => buildIssuePath({ key: KEY, kind: "threads", record });
 
@@ -167,10 +172,10 @@ test.each([
   (_, kind, id, thread, inHistory) => {
     const path = buildIssuePath({ id, key: KEY, kind });
     const client = heldTurns();
-    expect(landingOf({ client, history: true, landing: TURN, path, threads: true })).toBe(
+    expect(landingOf({ client, history: true, landing: turn(id), path, threads: true })).toBe(
       inHistory ? "stays" : threadOf(thread)
     );
-    expect(landingOf({ client, landing: TURN, path, threads: true }), "on today's page").toBe(
+    expect(landingOf({ client, landing: turn(id), path, threads: true }), "on today's page").toBe(
       threadOf(thread)
     );
   }
@@ -192,7 +197,7 @@ test.each([
     try {
       render(
         <QueryClientProvider client={heldTurns({ issueReads: false })}>
-          <Probe history landing={TURN} path={buildIssuePath({ id, key: KEY, kind })} threads />
+          <Probe history landing={turn(id)} path={buildIssuePath({ id, key: KEY, kind })} threads />
         </QueryClientProvider>
       );
       expect(screen.getByTestId("landing").textContent, "the landing did not wait").toBe("waits");

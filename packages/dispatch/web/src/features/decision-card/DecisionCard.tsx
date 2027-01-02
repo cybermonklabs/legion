@@ -1,9 +1,9 @@
+import type { Actor, DisplayTree } from "@legion/contracts";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button, PaletteScope } from "@legion/design/ui";
 import { type FormEvent, type MouseEvent, type ReactNode, type Ref, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
-import type { Actor, DisplayTree } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";

@@ -1,21 +1,19 @@
 import { randomUUID } from "node:crypto";
 import type {
+  Actor,
+  Agent,
   AskThreadPage,
   CommentThreadPage,
+  CommentWithTrees,
   DispatchEvent,
   IssueCollaborators,
   MessageThreadPage,
+  MessageWithTrees,
+  MyReplyRow,
 } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
-import type {
-  Actor,
-  Agent,
-  CommentWithTrees,
-  MessageWithTrees,
-  MyReplyRow,
-} from "../web/src/api/types";
 import { isViewer } from "../web/src/features/refs/actor";
 import { partyOfAddress } from "../web/src/features/refs/party-mention";
 import { mentionOptions, stoppedRoleOptions } from "../web/src/features/refs/party-options";

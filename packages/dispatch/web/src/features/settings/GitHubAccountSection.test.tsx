@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type { GitHubAccountStatus } from "@legion/contracts";
+import type { AuthenticatedUser, GitHubAccountStatus } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -10,7 +10,6 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { lateEndings } from "../../__tests__/late-endings";
 import { ApiError, api } from "../../api/client";
-import type { AuthenticatedUser } from "../../api/types";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { GitHubAccountSection } from "./GitHubAccountSection";
 

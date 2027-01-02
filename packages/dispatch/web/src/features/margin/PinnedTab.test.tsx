@@ -1,4 +1,11 @@
 import { beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import type {
+  Comment,
+  CommentWithTrees,
+  DispatchEvent,
+  IssueAskRow,
+  MessageWithTrees,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -13,13 +20,6 @@ import { useEventFeed } from "../../api/event-feed";
 import { lostConnectionReads } from "../../api/event-refresh";
 import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type {
-  Comment,
-  CommentWithTrees,
-  DispatchEvent,
-  IssueAskRow,
-  MessageWithTrees,
-} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { messageQuery } from "../refs/reference-target";
 import { anchoredAsk, comment as commentFixture, stubViewport } from "./margin-fixture";

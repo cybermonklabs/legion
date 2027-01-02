@@ -35,26 +35,6 @@ async function seedReadMarks() {
   };
 }
 
-async function spendTwoDwells(page: Page, traffic: ApiRequests): Promise<void> {
-  const ended = () => traffic.quietFor(0);
-  await expect
-    .poll(ended, { intervals: [20], message: "a request of the page never ended" })
-    .toBe(true);
-  for (const half of ["first", "second"] as const) {
-    await page.evaluate(() => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      const probe = new IntersectionObserver(() => {
-        probe.disconnect();
-        resolve();
-      });
-      probe.observe(document.documentElement);
-      return promise;
-    });
-    if (half === "first") await page.clock.runFor(DWELL_MS);
-    else await spendPageClock(page, DWELL_MS, ended, true, "a request the span sent never ended");
-  }
-}
-
 // SLOW(>=2s): forty comments seeded and three issues opened, each mark read from the server.
 // If this test fails because it is brittle, delete it.
 test("the end of the outline on screen for a second marks the issue read", async ({ browser }) => {

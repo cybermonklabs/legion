@@ -1,4 +1,11 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  ArtifactUploadResponse,
+  DisplayTree,
+  IssueReferences,
+  ReferenceLink,
+} from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the dropped file below is a drop, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -26,13 +33,6 @@ import {
 import { accessChangeReads } from "../../api/event-refresh";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  Artifact,
-  ArtifactUploadResponse,
-  DisplayTree,
-  IssueReferences,
-  ReferenceLink,
-} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";

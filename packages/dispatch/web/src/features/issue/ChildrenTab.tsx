@@ -1,7 +1,6 @@
+import type { IssueDetails } from "@legion/contracts";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
-import type { IssueDetails } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { StatusPill } from "../../components/list/status";

@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "../../api/queries";
-import { keptThreadsSwitch } from "../issue/conversation-switch";
+import { threadPath } from "../issue/conversation-switch";
 import type { ItemLanding, ItemRoute } from "../issue/useItemLanding";
 import { historyIds } from "../issue-page/agents-only";
-import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
+import type { IssueRoute } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { commentQuery, messageQuery } from "../refs/reference-target";
 
@@ -54,7 +54,7 @@ export function useThreadsLanding(
   }).data?.message;
   const held = useHeldByHistory(route.key, historyInDetails ? item : undefined);
   const threadsAt = (record: string): ThreadsLanding => ({
-    to: `${buildIssuePath({ key: route.key, kind: "threads", record })}${keptThreadsSwitch(search)}`,
+    to: threadPath(route.key, record, search),
     waits: false,
   });
   if (threads && route.kind === "handoff") return threadsAt(route.handoffId);

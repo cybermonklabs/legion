@@ -1,9 +1,9 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { Artifact, IssueCheckResults, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -11,7 +11,6 @@ import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
-import type { Artifact, IssueCheckResults, IssueDetails } from "../../api/types";
 import { conversationPage } from "../conversation-tree/tree-fixtures";
 import { DocumentRuntime } from "../doc/runtime";
 import { VERIFICATION_SLUG } from "../issue-page/check-fixtures";

@@ -1,6 +1,5 @@
+import type { Artifact } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
-
-import type { Artifact } from "../../api/types";
 import {
   type ConversationAsked,
   conversationTreeAnswered,
@@ -13,12 +12,13 @@ import {
   type TreeViewsDrawn,
   threadsShown,
   useConversationAsked,
+  useThreadsHere,
   useThreadsOnEveryIssue,
   useUnsavedLine,
   worksInTree,
 } from "../conversation-tree/tree-here";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
-import { conversationIsTree, THREADS_TAB, threadsTabOn } from "../refs/page-routes";
+import { buildIssuePath, conversationIsTree, THREADS_TAB, threadsTabOn } from "../refs/page-routes";
 
 export function keptConversationSwitch(search: string): string {
   return conversationIsTree(search) ? "?conversation=tree" : "";
@@ -29,6 +29,14 @@ export function keptThreadsSwitch(search: string): string {
   if (threadsTabOn(search)) kept.set(THREADS_TAB.name, THREADS_TAB.value);
   const query = kept.toString();
   return query === "" ? "" : `?${query}`;
+}
+
+export function threadPath(key: string, record: string, search: string): string {
+  return `${buildIssuePath({ key, kind: "threads", record })}${keptThreadsSwitch(search)}`;
+}
+
+export function useDrawsThreads(pathname: string, search: string): boolean {
+  return useThreadsHere(pathname, search).threads;
 }
 
 export interface ConversationPage {

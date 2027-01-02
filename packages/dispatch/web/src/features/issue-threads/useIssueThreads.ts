@@ -123,6 +123,18 @@ export const issueAskThreadsQuery = (key: string, author?: string) =>
     retry: pageRetry,
   });
 
+/** The reads the Threads tab's rows come from, as key prefixes. */
+export function issueThreadLists(key: string): readonly QueryKey[] {
+  return [
+    ["comments", key, "threads", TAB_READ],
+    ["issue-messages", key, "threads", TAB_READ],
+    ["asks", key, "threads", TAB_READ],
+    handoffsQuery(key).queryKey,
+    dashboardRepliesQuery(key).queryKey,
+    inboxQuery().queryKey,
+  ];
+}
+
 export interface IssueThreadEntry {
   readonly facts?: InboxListRow;
   readonly position?: string;
@@ -169,6 +181,7 @@ export interface IssueThreadList {
   readonly refreshFailed: boolean;
   readonly retry: () => Promise<unknown>;
   readonly retrying: boolean;
+  readonly openUnlisted: boolean;
   readonly rows: readonly IssueThreadsEntry[];
   readonly settled: boolean;
   readonly waiting: number | undefined;
@@ -507,12 +520,17 @@ export function useIssueThreads(
   const view = `${key} ${section} ${mine ?? ""}`;
   const busy = loadingMore || moreFailed || reads.some((read) => read.isFetching);
   const holding = useRefill(view, reach, busy, fetchNext);
+  const listsEveryUnread =
+    section === "waiting" &&
+    replies.data !== undefined &&
+    (replies.data.rows?.length ?? 0) >= replies.data.total;
   const steady = useSteadyEntries(
     merged?.rows,
     holding,
     view,
     open,
-    handoffsWaiting || handoffsLost
+    handoffsWaiting || handoffsLost,
+    listsEveryUnread
   );
   const paged = usePagedEntries(view, steady, merged !== undefined, next.length > 0, {
     busy,
@@ -544,6 +562,10 @@ export function useIssueThreads(
     pending: merged === undefined && !failed,
     retry: () => Promise.all(failedReads.map((read) => read.refetch())),
     retrying,
+    openUnlisted:
+      merged !== undefined &&
+      !merged.rows.some((entry) => entryRecord(entry) === open) &&
+      steady.some((entry) => entryRecord(entry) === open),
     rows: paged.rows,
     settled: !reads.some((read) => read.isError || read.isFetching || firstPageLost(read)),
     waiting: waiting?.length,
@@ -664,12 +686,33 @@ function usePagedEntries(
   };
 }
 
+function readEntry(entry: IssueThreadsEntry): IssueThreadsEntry {
+  if (isHandoffEntry(entry)) return entry;
+  const { row, thread } = entry;
+  const listedUnread = row.kind === "thread" && row.thread.unread;
+  if (!thread.unread && !listedUnread && entry.unread === undefined) return entry;
+  const { unread: _mark, ...rest } = entry;
+  return {
+    ...rest,
+    row:
+      row.kind === "thread"
+        ? { ...row, thread: { ...row.thread, unread: false, unread_count: 0 } }
+        : row,
+    thread: { ...thread, unread: false, unread_count: 0 },
+  };
+}
+
+function steadyId(entry: IssueThreadsEntry): string {
+  return `${entry.row.kind} ${entryRecord(entry)}`;
+}
+
 function useSteadyEntries(
   rows: readonly IssueThreadsEntry[] | undefined,
   holding: boolean,
   view: string,
   open: string | undefined,
-  handoffsUnread: boolean
+  handoffsUnread: boolean,
+  listsEveryUnread: boolean
 ): readonly IssueThreadsEntry[] {
   const held = useRef(new Map<string, IssueThreadsEntry>());
   const drawn = useRef<{ readonly entries: readonly IssueThreadsEntry[]; readonly view: string }>({
@@ -683,23 +726,30 @@ function useSteadyEntries(
     }
     const kept = new Map<string, IssueThreadsEntry>();
     const steady = rows.map((entry) => {
-      const id = `${entry.row.kind} ${entryRecord(entry)}`;
+      const id = steadyId(entry);
       const same = replaceEqualDeep(held.current.get(id), entry);
       kept.set(id, same);
       return same;
     });
     const was = drawn.current.view === view ? drawn.current.entries : NO_ENTRIES;
-    for (const entry of was) {
-      const id = `${entry.row.kind} ${entryRecord(entry)}`;
+    for (const [index, entry] of was.entries()) {
+      const id = steadyId(entry);
       if (kept.has(id) || (!holding && entryRecord(entry) !== open)) continue;
       if (handoffsUnread && isHandoffEntry(entry)) continue;
-      kept.set(id, entry);
-      steady.push(entry);
+      const shown = listsEveryUnread && entryRecord(entry) === open ? readEntry(entry) : entry;
+      kept.set(id, shown);
+      const ids = steady.map(steadyId);
+      let at = -1;
+      for (let before = index - 1; before >= 0 && at === -1; before -= 1) {
+        const above = was[before];
+        at = above === undefined ? -1 : ids.indexOf(steadyId(above));
+      }
+      steady.splice(at + 1, 0, shown);
     }
     held.current = kept;
     drawn.current = { entries: steady, view };
     return steady;
-  }, [handoffsUnread, holding, open, rows, view]);
+  }, [handoffsUnread, holding, listsEveryUnread, open, rows, view]);
 }
 
 function useSteadyClosed(

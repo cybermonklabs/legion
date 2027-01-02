@@ -1,3 +1,4 @@
+import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "@legion/contracts";
 import {
   derivedResult,
   mergedPullRequestsWords,
@@ -9,9 +10,7 @@ import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { checkHistoryQuery, heldIssueQuery, standingResultsQuery } from "../../api/queries";
-import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { EmptyState } from "../../components/EmptyState";
 import { focusLost, focusOwnStop } from "../../components/focus-place";

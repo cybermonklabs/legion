@@ -14,7 +14,7 @@ import { commentThreadPage } from "./comment-fixture";
 import { jump, onFakeClock, onRealTurns } from "./fake-clock";
 import { nextFrame } from "./frames";
 import { tabComesBackTo } from "./held-press";
-import { answerMyInbox } from "./network";
+import { answerMyInbox, answerRequests } from "./network";
 import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
@@ -24,7 +24,12 @@ import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/NewIssueFrame";
 import "../features/margin/Margin";
-import { conversationPage, IDS, treeNode } from "../features/conversation-tree/tree-fixtures";
+import {
+  conversationPage,
+  IDS,
+  READ_MARK_ANSWERS,
+  treeNode,
+} from "../features/conversation-tree/tree-fixtures";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { treeRowPath } from "../features/refs/page-routes";
@@ -260,6 +265,7 @@ test("with the new page stored, a link to a row of the tree draws the tree under
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     return conversationPage([post]);
   }) as never);
+  answerRequests(...READ_MARK_ANSWERS);
   api.getInbox = async () => [];
   const reads = stubOutlineReads();
   try {
@@ -989,7 +995,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     await screen.findByText("Loading issue…");
     await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
     expect(screen.queryByRole("tabpanel", { name: "Dashboard" })).toBeNull();
-    const drawer = screen.getByTestId("desktop-margin-shell");
+    const drawer = await screen.findByTestId("desktop-margin-shell");
     expect(drawer).toHaveAttribute("hidden");
     await user.keyboard("{Shift>}M{/Shift}");
     expect(drawer, "Shift+M did not open Details before the read answered").not.toHaveAttribute(

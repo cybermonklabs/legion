@@ -1,9 +1,8 @@
+import type { DispatchEvent } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import { issueArtifactsQuery } from "../../api/queries";
-import type { DispatchEvent } from "../../api/types";
 import { usePageIssueQuery } from "../../hooks/usePageIssueQuery";
 import { linkText } from "../../theme/shell-classes";
 import { DeliveryRecipient } from "../conversation/DeliveryRecipient";

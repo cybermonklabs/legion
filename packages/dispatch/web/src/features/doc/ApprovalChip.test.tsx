@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { Artifact, ArtifactApproval, ArtifactReview } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -31,7 +32,6 @@ import {
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { NoTooltips } from "../issue-page/NoTooltips";

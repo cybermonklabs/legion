@@ -216,7 +216,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     arms: [{ arm: "direct-message", cannotCarry: NO_DOCUMENT, reach: DIRECT_MESSAGE_REACH }],
-    files: ["packages/dispatch/web/src/features/agents/AgentsPage.tsx"],
+    files: ["packages/dispatch/web/src/features/agents/AgentExchange.tsx"],
     reach: "/agents, a row's reply turn to a message sent on an issue",
     record: true,
     rendered: true,
@@ -224,7 +224,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     arms: [{ arm: "direct-message", cannotCarry: NO_DOCUMENT, reach: DIRECT_MESSAGE_REACH }],
-    files: ["packages/dispatch/web/src/features/agents/AgentsPage.tsx"],
+    files: ["packages/dispatch/web/src/features/agents/AgentExchange.tsx"],
     reach: "/agents, a row's targeted message card for a message sent on an issue",
     record: true,
     rendered: true,

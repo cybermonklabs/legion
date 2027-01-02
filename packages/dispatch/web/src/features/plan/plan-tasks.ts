@@ -1,7 +1,6 @@
+import type { Artifact, ArtifactBlock } from "@legion/contracts";
 import { isRequirementNodeAddress } from "@legion/contracts/dispatch-block-ref";
-
 import { referenceTargetsQuery } from "../../api/queries";
-import type { Artifact, ArtifactBlock } from "../../api/types";
 import { estimateMinutes } from "../../lib/estimate";
 import { type PlanEntry, planOrder } from "../../lib/plan-order";
 import { blockPointers } from "../doc/block-pointers";

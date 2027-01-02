@@ -1,8 +1,7 @@
+import type { IssueDetails } from "@legion/contracts";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useRef } from "react";
-
 import { referenceTargetsQuery } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
 import { blockWords } from "../decision-card/block-words";
 import { citedReferences } from "../issue-page/row-references";
 import { NO_TARGET_NAMING, targetNaming } from "../issue-page/target-naming";

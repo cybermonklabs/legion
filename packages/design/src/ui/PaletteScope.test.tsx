@@ -217,7 +217,7 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
         </ComboboxChip>
       </ComboboxChips>
       <ComboboxInput aria-label="People" />
-      <ComboboxTrigger>People</ComboboxTrigger>
+      <ComboboxTrigger render={<PickerTrigger>People</PickerTrigger>} />
       <ComboboxClear>Clear</ComboboxClear>
       <ComboboxPopup>
         <ComboboxStatus>Two people</ComboboxStatus>

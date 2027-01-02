@@ -8,8 +8,8 @@ import { Suspense, useRef } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { api } from "../api/client";
-import { AuthGate, DASHBOARD_ROUTES } from "../app";
-import { rowIdOf } from "../features/conversation-tree/assemble";
+import { AuthGate } from "../app";
+import { rowIdOf } from "../features/conversation-tree/row-id";
 import { ROW_ATTRIBUTE } from "../features/conversation-tree/row-name";
 import { IDS, samplePage } from "../features/conversation-tree/tree-fixtures";
 import { PageDrawings } from "../features/issue-page/drawing";
@@ -19,6 +19,7 @@ import { treeRowPath } from "../features/refs/page-routes";
 import { focusPageMain } from "../features/shell/roving";
 import { ROUTES } from "../route-data";
 import { preloadableLazy, ROUTE_LOADERS } from "../route-loaders";
+import { DASHBOARD_ROUTES } from "../route-table";
 import { afterFrameAndTasks, holdFrames } from "./frames";
 import { answerIssuePageReads } from "./issue-page-reads";
 import { answerRequests } from "./network";

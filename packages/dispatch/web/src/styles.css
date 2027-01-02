@@ -340,9 +340,9 @@ html[data-issue-page-drawn] {
     inset: -15px 0 -15px -29px;
   }
 
-  [data-ask-head-controls] > [data-ask-head-priority]:not(:first-child) .ds-control::before {
+  [data-ask-head-controls] > [data-ask-head-priority]:not(:first-child) button::before {
     left: 0;
-    transform: translateY(-50%);
+    translate: 0 -50%;
   }
 }
 
@@ -385,9 +385,12 @@ html[data-issue-page-drawn] {
   }
 
   .ds-press-below
-    :is(.ds-control, [data-head-assign] button, [data-head-dismiss] button):not(
-      [role="menu"] *
-    )::before {
+    :is(
+      .ds-control,
+      [data-ask-head-priority] button,
+      [data-inbox-snooze],
+      :is([data-head-assign], [data-head-dismiss]) button
+    ):not([role="menu"] *)::before {
     top: calc(50% + 4px);
     z-index: var(--layer-rail-overlap);
   }
@@ -727,6 +730,14 @@ html[data-issue-page-drawn] {
 
 .dispatch-doc.dispatch-description .milkdown .editor {
   min-height: 6rem;
+}
+
+[data-inbox-pane-scroller]
+  [data-ask-documents]
+  .dispatch-doc[data-read-only="true"]
+  .milkdown
+  .editor {
+  min-height: 0;
 }
 
 .dispatch-doc .milkdown .editor :is(ul, ol) > li:not(:where(.not-prose, .not-prose *)) {

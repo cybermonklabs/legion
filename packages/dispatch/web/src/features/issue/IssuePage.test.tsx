@@ -1,4 +1,18 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  ApprovalGateLine,
+  ArtifactReview,
+  Ask,
+  IssueAskRow,
+  IssueCheckResults,
+  IssueCoverage,
+  IssueDetails,
+  RequirementCoverage,
+  Subscriber,
+  UserIssueState,
+  Version,
+} from "@legion/contracts";
 import {
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -33,6 +47,7 @@ import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
+import { watchScrolls } from "../../__tests__/scroll-box";
 import { answerIssuePatches, answerVersionReviews } from "../../__tests__/send-answers";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -52,20 +67,6 @@ import {
   userStateQuery,
 } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/query-client";
-import type {
-  Agent,
-  ApprovalGateLine,
-  ArtifactReview,
-  Ask,
-  IssueAskRow,
-  IssueCheckResults,
-  IssueCoverage,
-  IssueDetails,
-  RequirementCoverage,
-  Subscriber,
-  UserIssueState,
-  Version,
-} from "../../api/types";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
 import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
@@ -76,6 +77,7 @@ import { COMMIT, check, result, VERIFICATION_SLUG } from "../issue-page/check-fi
 import { artifact, entryOf, personDecision } from "../issue-page/issue-read-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { treeRowPath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -2175,10 +2177,30 @@ test("each tab keeps its own place on the page, and the focus stays on the tab t
   }
 });
 
-test("the bare address of an open issue with no parent and no written document goes to Conversation, and stays on Spec with a written spec, a ?comment= or an ?ask=", async () => {
+const ASK_READ = {
+  answers: [],
+  claimant: null,
+  edits: [],
+  followers: [],
+  replies: [],
+  route: null,
+  route_holder: null,
+  route_status: null,
+  route_status_reason: null,
+};
+
+test("the bare address of an open issue with no parent and no written document goes to Conversation, and stays on Spec with a written spec, or a ?comment= or an ?ask= of the spec", async () => {
   window.localStorage.removeItem("dispatch.conversation.page:alice");
   answerTree([]);
   const unwritten = stubIssuePage(issue);
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: itemComment,
+    replies: [],
+  });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
+    ...ASK_READ,
+    ask: { ...openIssueAsk, anchor: itemComment.anchor },
+  });
   try {
     const opened = renderIssuePage("/issues/CORE-1");
     try {
@@ -2200,6 +2222,8 @@ test("the bare address of an open issue with no parent and no written document g
       }
     }
   } finally {
+    getAsk.mockRestore();
+    getComment.mockRestore();
     unwritten();
   }
   const written = stubIssuePage(writtenIssue);
@@ -3401,6 +3425,10 @@ test("IssuePage highlights a historical quote from its comment deep link", async
       ...commentDeliveryFields(),
     },
   ]);
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: itemComment,
+    replies: [],
+  });
   const view = renderIssuePage("/issues/CORE-1/artifact/spec?v=1&comment=comment-1");
 
   try {
@@ -3419,6 +3447,7 @@ test("IssuePage highlights a historical quote from its comment deep link", async
     getArtifactText.mockRestore();
     getArtifactVersion.mockRestore();
     listComments.mockRestore();
+    getComment.mockRestore();
     restore();
   }
 });
@@ -3476,6 +3505,10 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
       ...commentDeliveryFields(),
     },
   ]);
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: itemComment,
+    replies: [],
+  });
   const view = renderIssuePage("/issues/CORE-1/artifact/spec?v=1&comment=comment-1");
 
   try {
@@ -3489,6 +3522,7 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
     getArtifactText.mockRestore();
     getArtifactVersion.mockRestore();
     listComments.mockRestore();
+    getComment.mockRestore();
     restore();
   }
 });
@@ -5502,6 +5536,134 @@ test("IssuePage shows its not-found view for an id prefix that names nothing", a
     view.unmount();
     getComment.mockRestore();
     getReferences.mockRestore();
+    restore();
+  }
+});
+
+const GONE_ID = "00000000-0000-0000-0000-000000000000";
+
+test("an item's id as ?comment= or ?ask= on a tab lands where the item's own address lands: its row of the tree, its thread, its own address, or the document that draws it", async () => {
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  answerTree([treeNode({ id: IDS.post, kind: "comment", text: "An invented post." })]);
+  const placed = { ...itemComment, anchor: null, id: IDS.post };
+  const anchoredAsk: Ask = { ...openIssueAsk, anchor: itemComment.anchor, id: "ask-anchored" };
+  const getComment = spyOn(api, "getComment").mockImplementation(async (id) => ({
+    comment: id === itemComment.id ? itemComment : placed,
+    replies: [],
+  }));
+  const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) => ({
+    ...ASK_READ,
+    ask: id === anchoredAsk.id ? anchoredAsk : openIssueAsk,
+  }));
+  try {
+    for (const [from, lands, what, kept] of [
+      [
+        `/issues/CORE-1/spec?conversation=tree&comment=${IDS.post}`,
+        treeRowPath("CORE-1", `comment/${IDS.post}`),
+        "a comment the tree holds, under Spec",
+        false,
+      ],
+      [
+        `/issues/CORE-1/decisions?conversation=tree&ask=${openIssueAsk.id}`,
+        `/issues/CORE-1/threads/${openIssueAsk.id}?conversation=tree`,
+        "a question outside the tree, under Decisions",
+        false,
+      ],
+      [
+        `/issues/CORE-1/decisions?comment=${IDS.post}`,
+        `/issues/CORE-1/comments/${IDS.post}`,
+        "a comment under Decisions, on a page that draws no tree",
+        false,
+      ],
+      [
+        `/issues/CORE-1/decisions?conversation=tree&ask=${anchoredAsk.id}`,
+        `/issues/CORE-1/spec?ask=${anchoredAsk.id}`,
+        "a question of the spec, under Decisions",
+        true,
+      ],
+      [
+        `/issues/CORE-1/spec?conversation=tree&comment=${itemComment.id}`,
+        `/issues/CORE-1/spec?conversation=tree&comment=${itemComment.id}`,
+        "a comment of the spec, under Spec",
+        true,
+      ],
+    ] as const) {
+      getComment.mockClear();
+      getAsk.mockClear();
+      const view = renderIssuePage(from);
+      const route = () => screen.getByTestId("current-route").textContent;
+      try {
+        await waitFor(() => expect(route(), `${what} lands at its place`).toBe(lands));
+        await waitFor(() =>
+          expect(
+            getComment.mock.calls.length + getAsk.mock.calls.length,
+            `${what} reads the item`
+          ).toBeGreaterThan(0)
+        );
+        if (kept) {
+          const reads = [...getComment.mock.results, ...getAsk.mock.results];
+          await act(async () => void (await Promise.all(reads.map(({ value }) => value))));
+          await afterFrameAndTasks();
+          expect(route(), `${what} moves on from the document that draws it`).toBe(lands);
+        }
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    getAsk.mockRestore();
+    getComment.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("an id the issue holds none of, as ?comment= under Spec, draws Comment not found in the Spec panel's place under the issue's header once its read answers, and moves no focus and scrolls nothing", async () => {
+  const restore = stubIssuePage(issue);
+  try {
+    for (const [what, moveFocus] of [
+      ["a control the reader focused", (control: HTMLElement) => control.focus()],
+      [
+        "the focus lost to the page's body",
+        (control: HTMLElement) => {
+          control.focus();
+          control.blur();
+        },
+      ],
+    ] as const) {
+      const read = Promise.withResolvers<never>();
+      read.promise.catch(() => undefined);
+      const getComment = spyOn(api, "getComment").mockImplementation(() => read.promise);
+      const view = renderIssuePage(`/issues/CORE-1/spec?comment=${GONE_ID}`);
+      const scrolls: string[] = [];
+      let unwatch: (() => void) | undefined;
+      try {
+        await findView("Spec");
+        const control = await screen.findByRole("button", { name: "Edit title" });
+        moveFocus(control);
+        const focused = document.activeElement;
+        unwatch = watchScrolls(({ how }) => scrolls.push(how));
+        await act(async () => read.reject(new ApiError(404, { code: "NOT_FOUND", error: "gone" })));
+        expect(
+          await within(viewPanel("Spec")).findByRole("heading", { name: "Comment not found" }),
+          `the gone comment's address under Spec, after ${what}, says nothing of it`
+        ).not.toBeNull();
+        expect(getComment).toHaveBeenCalledWith(GONE_ID);
+        expect(screen.getByRole("tab", { name: "Spec", selected: true })).not.toBeNull();
+        expect(screen.getByRole("button", { name: "Edit title" })).toBe(control);
+        expect(document.activeElement, `the absent line moved ${what}`).toBe(focused);
+        expect(scrolls, `the absent line scrolled after ${what}`).toEqual([]);
+        expect(screen.getByTestId("current-route").textContent).toBe(
+          `/issues/CORE-1/spec?comment=${GONE_ID}`
+        );
+      } finally {
+        unwatch?.();
+        view.unmount();
+        getComment.mockRestore();
+      }
+    }
+  } finally {
     restore();
   }
 });

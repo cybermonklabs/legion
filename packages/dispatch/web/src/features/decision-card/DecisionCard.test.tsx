@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test";
+import type { DecisionEntry } from "@legion/contracts";
 import { act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -13,7 +14,6 @@ import {
   KEPT_ROLE_ROW,
   stoppedReviewerRow,
 } from "../../__tests__/stopped-role-picker";
-import type { DecisionEntry } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { DISCARD_LABEL } from "../writes/write-words";

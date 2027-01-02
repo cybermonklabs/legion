@@ -21,6 +21,7 @@ const STAYS_THE_APPS = [
 const BY_SURFACE = [
   "ink-muted",
   "link-hover",
+  "page-hair",
   "page-ink",
   "page-muted",
   "page-paper",

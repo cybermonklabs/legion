@@ -1,4 +1,4 @@
-import type { AgentStateRow, MessageRead, MessageWithTrees, MyReplyRow } from "../../api/types";
+import type { AgentStateRow, MessageRead, MessageWithTrees, MyReplyRow } from "@legion/contracts";
 import { newestAttempt } from "../../lib/newest-attempt";
 import type { ReplyTarget } from "../conversation/composer-model";
 import {

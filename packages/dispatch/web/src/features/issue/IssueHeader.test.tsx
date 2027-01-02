@@ -1,4 +1,13 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  Issue,
+  IssueDetails,
+  StatusChangeAnswer,
+  Subscriber,
+  UpdateIssueInput,
+  UserIssueState,
+  UserState,
+} from "@legion/contracts";
 import {
   hashKey,
   QueryClient,
@@ -35,15 +44,6 @@ import {
 } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Issue,
-  IssueDetails,
-  StatusChangeAnswer,
-  Subscriber,
-  UpdateIssueInput,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
 import { patchAnswer, sessionClaim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { Artifact, GraphEdge, Subscriber, Version } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -19,7 +20,6 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type SubscriberList } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Artifact, GraphEdge, Subscriber, Version } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { stubViewport } from "../margin/margin-fixture";

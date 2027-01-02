@@ -1,6 +1,5 @@
+import type { Actor } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
-
-import type { Actor } from "../web/src/api/types";
 import {
   PROPERTY_GROUP_NAMES,
   type PropertyGroupName,

@@ -12,8 +12,9 @@ import { DispatchQueryClient } from "../../api/query-client";
 import { KEY_REPORTS } from "../issue-page/page-structure";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { assembleTree, rowIdOf } from "./assemble";
+import { assembleTree } from "./assemble";
 import ConversationTreeTab from "./ConversationTreeTab";
+import { rowIdOf } from "./row-id";
 import { AGENT, conversationPage, KEY, READER, treeNode } from "./tree-fixtures";
 import { rowAboveTurn, type TreeTurn } from "./tree-turn";
 

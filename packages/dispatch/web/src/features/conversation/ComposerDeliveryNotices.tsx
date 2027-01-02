@@ -1,6 +1,5 @@
+import type { MessageDeliveryMode } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { MessageDeliveryMode } from "../../api/types";
 import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { oneOrMany } from "./composer-delivery";
 import { COMPOSER_WORDS, type ComposerWords } from "./composer-words";

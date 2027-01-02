@@ -1,10 +1,4 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
-
-import { api } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
 import type {
   AskRead,
   AskWithTrees,
@@ -14,7 +8,12 @@ import type {
   MessageWithTrees,
   MyReplyRow,
   MyReplyThreadRow,
-} from "../../api/types";
+} from "@legion/contracts";
+import { QueryClient } from "@tanstack/react-query";
+import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { api } from "../../api/client";
+import { whoAmIQuery } from "../../api/queries";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
@@ -76,14 +75,14 @@ function row(kind: MyReplyThreadRow["kind"], threadId: string): MyReplyThreadRow
   });
 }
 
-function draw(thread: MyReplyRow, page: "new" | "today" = "today") {
+function draw(thread: MyReplyRow, page: "new" | "today" = "today", at = "/") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   if (page === "new") {
     client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: READER });
     window.localStorage.setItem(PAGE_KEY, "outline");
   }
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[at]}>
       <AppProviders client={client}>
         <AgentRegistryPoller />
         <NoTooltips>
@@ -128,6 +127,24 @@ test("a comment thread draws its root, the unread write and the reply box, readi
     expect(listComments).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+  }
+});
+
+test("the link to the whole thread names it in Threads where the issue's page draws that tab, and the item where it does not", async () => {
+  const root = comment("c-root", "Does the count drop?", BEFORE, { id: READER, kind: "user" });
+  spies.push(spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }));
+  for (const [search, to] of [
+    ["", "/threads/c-root"],
+    ["?conversation=tree", "/threads/c-root?conversation=tree"],
+    ["?conversation=today", "/comments/c-root"],
+  ] as const) {
+    const view = draw(row("comment", "c-root"), "today", `/issues/${KEY}/dashboard${search}`);
+    try {
+      const link = await screen.findByRole("link", { name: DASHBOARD_WORDS.thread_link });
+      expect(link.getAttribute("href"), search).toBe(`/issues/${KEY}${to}`);
+    } finally {
+      view.unmount();
+    }
   }
 });
 
