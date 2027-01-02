@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -363,6 +364,7 @@ func TestARepeatOfTheSwitchToPrivateAsksEnvoysListItself(t *testing.T) {
 			}
 			return model.ProjectPrivate, nil
 		}})
+	(*api.ServerRequestKeyRenewalForTest(f.Served)) = apitest.PastTheRun
 	f.Project(t, "SECRET")
 	send := func() *httptest.ResponseRecorder {
 		return apitest.KeyedRequest(t, f.Handler, http.MethodPut, "/api/v2/projects/SECRET/access",

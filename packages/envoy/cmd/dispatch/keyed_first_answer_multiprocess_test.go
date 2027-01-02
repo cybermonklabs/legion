@@ -5,7 +5,9 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,8 +37,16 @@ func TestARepeatGetsTheFirstAnswerOfAKilledServer(t *testing.T) {
 		held.killServer(t, pair.a, "the priority")
 
 		replacement := startReplacement(t, pair)
+		answered := replacement.send(t, http.MethodPost, path, strings.Replace(content, "kept-answer", "answered-at-once", 1),
+			asKeyed(dispatchTestLogin, "priority-answered-at-once"))
+		if answered.status != http.StatusCreated {
+			t.Fatalf("a priority that is answered at once = %v", answered)
+		}
 		for range 2 {
 			repeat := replacement.send(t, http.MethodPost, path, content, asKeyed(dispatchTestLogin, key))
+			if got, want := headersOfItsOwn(repeat), headersOfItsOwn(answered); !maps.EqualFunc(got, want, slices.Equal) {
+				t.Fatalf("the repeat has the headers %v, want those of a first answer, %v", got, want)
+			}
 			var priority struct {
 				ID, Title, Description string
 				Recipients             *struct {
@@ -67,7 +77,13 @@ func TestARepeatGetsTheFirstAnswerOfAKilledServer(t *testing.T) {
 		_, artifactID := pair.a.createIssueIn(t, project, "An edit committed before its answer", "Before the kill.")
 		const key, marker = "edit-killed-after-commit", "Stored once."
 		path := editPath(artifactID)
-		content := fmt.Sprintf(`{"ops":[{"op":"insert","after":"end","markdown":%q}]}`, marker+"\n")
+		content := fmt.Sprintf(`{"summary":"Add a line","ops":[{"op":"insert","after":"end","markdown":%q}]}`, marker+"\n")
+		var before int
+		var lastEvent int64
+		if err := pair.database.Pool.QueryRow(t.Context(),
+			`select max(number), (select max(id) from events) from artifact_versions where artifact_id = $1`, artifactID).Scan(&before, &lastEvent); err != nil {
+			t.Fatal(err)
+		}
 
 		pair.a.armLiveWritePause(t, artifactID, docs.PauseAfterCommit)
 		held := startHeldCall(t, pair.a, path, content, asKeyed(dispatchTestLogin, key))
@@ -91,18 +107,43 @@ func TestARepeatGetsTheFirstAnswerOfAKilledServer(t *testing.T) {
 				Changed bool            `json:"changed"`
 				Token   string          `json:"token"`
 				Lost    json.RawMessage `json:"lost_ops"`
+				Version *struct {
+					Number  int    `json:"number"`
+					Summary string `json:"summary"`
+				} `json:"version"`
+				Recipients *struct {
+					EventIDs []int64 `json:"event_ids"`
+				} `json:"write_recipients"`
 			}
 			if err := json.Unmarshal(answer.body, &edit); err != nil || answer.status != http.StatusOK ||
 				answer.header.Get(contracts.IdempotencyReplayedHeader) != "?1" || edit.Applied != 1 || !edit.Changed ||
-				edit.Token == "" || string(edit.Lost) != "null" {
-				t.Fatalf("the repeat = %v replayed %q, want the edit's first answer with lost_ops not known", answer,
-					answer.header.Get(contracts.IdempotencyReplayedHeader))
+				string(edit.Lost) != "null" || edit.Version == nil || edit.Version.Number != before+1 || edit.Version.Summary != "Add a line" ||
+				edit.Recipients == nil || len(edit.Recipients.EventIDs) != 1 {
+				t.Fatalf("the repeat = %v replayed %q, want the edit's first answer with version %d, the id of its event and lost_ops not known", answer,
+					answer.header.Get(contracts.IdempotencyReplayedHeader), before+1)
+			}
+			if text, token := replacement.textAndToken(t, artifactID); strings.Count(text, marker) != 1 || edit.Token != token {
+				t.Fatalf("the document reads %q with the token %s, want the edit once and the token of the repeat, %s", text, token, edit.Token)
+			}
+			var versions int
+			var events []int64
+			if err := pair.database.Pool.QueryRow(t.Context(), `
+				select (select count(*) from artifact_versions where artifact_id = $1 and number > $2),
+					(select array_agg(id) from events where id > $3 and type = 'artifact.version')
+			`, artifactID, before, lastEvent).Scan(&versions, &events); err != nil || versions != 1 || !slices.Equal(events, edit.Recipients.EventIDs) {
+				t.Fatalf("the edit left %d versions and the events %v of a version, %v, want one version and the event that the repeat names, %v",
+					versions, events, err, edit.Recipients.EventIDs)
 			}
 		}
-		if text, _ := replacement.textAndToken(t, artifactID); strings.Count(text, marker) != 1 {
-			t.Fatalf("the document reads %q, want the edit once", text)
-		}
 	})
+}
+
+func headersOfItsOwn(answer httpAnswer) http.Header {
+	headers := answer.header.Clone()
+	for _, name := range []string{"Date", "Content-Length", contracts.IdempotencyReplayedHeader} {
+		headers.Del(name)
+	}
+	return headers
 }
 
 func requireCommittedKey(t *testing.T, pair *dispatchPair, key string) {

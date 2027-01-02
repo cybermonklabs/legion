@@ -417,6 +417,7 @@ func TestAMessageKeepsItsSenderAndItsEventsWhereItsServerDiedAtTheDelivery(t *te
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules, EnvoyURL: listener.URL})
+	(*api.ServerRequestKeyRenewalForTest(rig.Served)) = apitest.PastTheRun
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	testserver.SeedProject(t, rig, repeatsHidden, "Hidden")
 	testserver.SeedProject(t, rig, repeatsOpen, "Open")
