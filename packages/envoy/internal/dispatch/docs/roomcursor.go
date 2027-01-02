@@ -43,6 +43,7 @@ type roomInstance struct {
 
 	waitingRemovals *crdt.IDSet
 	deletionLimit   sync.RWMutex
+	text            atomic.Int64
 }
 
 type roomLoad struct {

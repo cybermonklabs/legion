@@ -224,6 +224,10 @@ func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush,
 		if errors.Is(err, errSocketProjectAccess) {
 			s.closeRefusedAppend(flush.room, taking[0].instance, appendCloseAccess, err, time.Time{})
 		}
+		if errors.Is(err, errPastesTooLarge) {
+			at := slices.IndexFunc(taking, func(class *queuedClass) bool { return class.pasted })
+			s.failInstance(flush.room, taking[at].instance, err)
+		}
 		return s.askCatchUpOn(flush.room, err, ErrRoomBehindHead)
 	}
 	if len(stored) < len(updates) {
@@ -260,6 +264,7 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 			refusedCut:       &class.refusedCut,
 			admission:        class.admission,
 			instance:         class.instance,
+			pasted:           class.pasted,
 			othersMeasured:   stored[index].othersMeasured,
 			unmeasuredCredit: class.unmeasuredCredit,
 			guardedCredit:    class.guardedCredit,

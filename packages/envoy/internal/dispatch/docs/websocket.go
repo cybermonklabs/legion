@@ -249,12 +249,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	if class.stored.Load() {
 		return true, nil
 	}
-	flush := &RoomFlush{service: a.service, room: room, cursor: class.cursor, caller: class}
-	started := time.Now()
-	err = a.service.safeDeleteHooks.BeforeAppend(room)
-	if err == nil {
-		_, err = a.store.AppendRoomFlush(ctx, room, flush, through, class.credit)
-	}
+	flush, started, err := a.appendRun(ctx, room, class, through)
 	if err != nil {
 		return false, a.service.appendFailed(room, class.instance, started, err)
 	}
@@ -849,7 +844,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		}
 	}
 	if !published && !remote {
-		class.instance = instance
+		class.instance, class.pasted = instance, note != nil && note.pasted
 	}
 	update := logged.Update
 	if sharesRow && !changes {

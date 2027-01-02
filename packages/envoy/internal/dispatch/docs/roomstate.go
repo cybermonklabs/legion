@@ -96,6 +96,7 @@ type documentUpdateClass struct {
 	continues      bool
 	owed           int64
 	othersMeasured int64
+	pasted         bool
 
 	unmeasuredCredit *UpdateCredit
 	guardedCredit    *UpdateCredit

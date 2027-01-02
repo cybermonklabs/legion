@@ -43,6 +43,7 @@ type BrowserUpdate struct {
 	continues      bool
 	refusedCut     *[][2]uint64
 	direct         bool
+	pasted         bool
 
 	othersMeasured   int64
 	unmeasuredCredit *UpdateCredit
@@ -194,6 +195,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	tx := &countedTx{Tx: &roomTx{roomConn: conn.Conn()}}
 	open := false
 	land := func() {
+		if errors.Is(err, errPasteBehind) {
+			return
+		}
 		credit.landed()
 		for _, update := range given {
 			update.Credit.landed()

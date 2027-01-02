@@ -203,6 +203,11 @@ func gateAppend(ctx context.Context, logger *slog.Logger, tx store.OpenTransacti
 		return 0, 0, false, fmt.Errorf("%w: room %s holds the document through update %d, the stored document stands at %d",
 			ErrRoomBehindHead, room, through, latest)
 	}
+	if kind == appendBrowser {
+		if err := pastesFit(cursor, latest > through, updates); err != nil {
+			return 0, 0, false, fmt.Errorf("%w: room %s", err, room)
+		}
+	}
 	return latest, admitted, false, nil
 }
 

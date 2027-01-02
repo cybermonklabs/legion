@@ -221,6 +221,7 @@ type commitNote struct {
 	guarded        []guardedRange
 	continued      *waitingMessage
 	owing          bool
+	pasted         bool
 }
 
 type readAsks struct {
@@ -311,7 +312,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		r.messages.landing, r.messages.pending = nil, nil
 	}
 	r.messages.origin = txn.Origin
-	moved := false
+	moved, before := false, r.textBytes()
 	fragment := r.fragment
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -328,6 +329,11 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			r.refreshMessages(remote)
 		}
 		r.noteText(view)
+		text := r.textBytes()
+		note.pasted = text-before > maxTypedInsertBytes
+		if r.instance != nil {
+			r.instance.text.Store(int64(text))
+		}
 		r.messages.checked, r.messages.judged = false, nil
 		if facts != nil && checked {
 			note.size = *facts
@@ -349,7 +355,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	}
 	moved = true
 
-	before := r.rendering
+	rendered := r.rendering
 	blocks, stale := r.touch(view, fragment, fragmentChanged, note)
 	published, taken := r.publishedOn(txn, view)
 	switch {
@@ -358,19 +364,19 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		r.scratch.hold(published.tree, len(blocks))
 		if r.rereadAsks(view, blocks) {
 			r.paths.noteReused.Add(1)
-			r.take(note, before, published.rendering, view, blocks, inFragment)
+			r.take(note, rendered, published.rendering, view, blocks, inFragment)
 			r.lastTaken = takenRendering{mark: published.mark, seq: note.seq}
 			r.finish(blocks, fragmentChanged)
 			return note
 		}
-	case !inFragment && before != nil:
+	case !inFragment && rendered != nil:
 		r.paths.noteUntouched.Add(1)
 		note.asks, note.verdict = readAsks{ids: r.asks}, verdictInsideSchema
 		return note
-	case before.madeUnder(served) && len(note.touched) <= maxTouchedBlocks:
-		if spliced := r.splice(view, blocks, before); spliced != nil && r.rereadAsks(view, blocks) {
+	case rendered.madeUnder(served) && len(note.touched) <= maxTouchedBlocks:
+		if spliced := r.splice(view, blocks, rendered); spliced != nil && r.rereadAsks(view, blocks) {
 			r.paths.noteIncremental.Add(1)
-			r.take(note, before, spliced, view, blocks, inFragment)
+			r.take(note, rendered, spliced, view, blocks, inFragment)
 			r.finish(blocks, fragmentChanged)
 			return note
 		}
@@ -379,7 +385,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	if stale {
 		touched, blocks = nil, r.childBlocks(view, fragment)
 	}
-	r.renderWhole(view, fragment, blocks, touched, note, before, served, inFragment)
+	r.renderWhole(view, fragment, blocks, touched, note, rendered, served, inFragment)
 	r.finish(blocks, fragmentChanged || stale)
 	return note
 }
