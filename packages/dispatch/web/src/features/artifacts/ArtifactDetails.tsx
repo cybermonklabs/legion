@@ -1,16 +1,11 @@
-import { Button } from "@legion/design/ui";
+import { Button, FIELD_STACK } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
 import { versionsNewestFirst } from "../../api/artifact-version";
 import type { Artifact, Version } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
-import {
-  inputClasses,
-  linkText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { linkText, textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { ComparedVersions } from "./ComparedVersions";
@@ -36,7 +31,7 @@ function CompareVersionSelect({
     versions.map((version) => [String(version.number), versionLabel(version)])
   );
   return (
-    <div className={`text-xs font-medium ${textSecondaryOnSurface}`}>
+    <div className={`${FIELD_STACK} text-xs font-medium ${textSecondaryOnSurface}`}>
       <span aria-hidden="true">{label}</span>
       <MultiSelect
         emptyMessage="No version matches that."
@@ -48,7 +43,7 @@ function CompareVersionSelect({
         optionLabel={(number) => labels.get(number) ?? `Version ${number}`}
         options={versions.map((version) => String(version.number))}
         searchLabel="Search versions"
-        triggerClassName={`mt-1 block min-h-11 w-full rounded-md border px-2 py-2 text-left text-sm ${inputClasses(true)}`}
+        triggerSizing="fill"
         value={value === undefined ? undefined : String(value)}
       />
     </div>

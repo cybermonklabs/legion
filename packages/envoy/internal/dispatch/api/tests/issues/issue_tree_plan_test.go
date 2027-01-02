@@ -278,8 +278,9 @@ Probe the Plan.
 			}
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
-			apitest.RequireRefusedNaming(t, fmt.Sprintf("Plan cursor for another %s, trees=%v", change.name, trees),
-				response, http.StatusBadRequest, "INVALID_QUERY")
+			t.Run(fmt.Sprintf("Plan cursor for another %s, trees=%v", change.name, trees), func(t *testing.T) {
+				apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_QUERY")
+			})
 		}
 	}
 }
@@ -428,8 +429,9 @@ func TestTreePlanRefusesUnindexedDocuments(t *testing.T) {
 		}
 		owed := httptest.NewRecorder()
 		handler.ServeHTTP(owed, request)
-		apitest.RequireRefusedNaming(t, fmt.Sprintf("unindexed Plan, trees=%v", trees), owed,
-			http.StatusConflict, "BLOCK_INDEX_OWED")
+		t.Run(fmt.Sprintf("unindexed Plan, trees=%v", trees), func(t *testing.T) {
+			apitest.RequireRefused(t, owed, http.StatusConflict, "BLOCK_INDEX_OWED")
+		})
 		if owed.Header().Get("Retry-After") == "" {
 			t.Errorf("unindexed Plan, trees=%v: no Retry-After", trees)
 		}

@@ -236,7 +236,7 @@ func (f *fakeOwners) MarkDeleted(ctx context.Context, uid string, reason DeleteR
 }
 
 // RecordActor writes what a lifecycle answer said of the actor at the record's revision, as the daemon's store does.
-func (f *fakeOwners) RecordActor(ctx context.Context, uid string, revision int64, activation string, volumes []string) (Owner, error) {
+func (f *fakeOwners) RecordActor(ctx context.Context, uid string, revision int64, answer Answer) (Owner, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.fail["RecordActor"]; err != nil {
@@ -251,7 +251,7 @@ func (f *fakeOwners) RecordActor(ctx context.Context, uid string, revision int64
 	case row.Revision != revision:
 		return Owner{}, fmt.Errorf("%w: it is at revision %d, not %d", ErrOwnerChanged, row.Revision, revision)
 	}
-	row.Activation, row.Volumes, row.Revision = activation, slices.Clone(volumes), f.next()
+	row.Activation, row.Volumes, row.WorkerPool, row.Revision = answer.Activation, slices.Clone(answer.Volumes), answer.WorkerPool, f.next()
 	f.answers = append(f.answers, row.Owner)
 	return row.Owner, nil
 }
@@ -262,6 +262,25 @@ func (f *fakeOwners) setVolumes(uid string, volumes []string) {
 	defer f.mu.Unlock()
 	if row := f.byUID(uid); row != nil {
 		row.Volumes, row.Revision = slices.Clone(volumes), f.next()
+	}
+}
+
+// setActivation puts activation in the record of uid, as a record holds before its actor's first resume answers, or
+// once a later resume has answered another.
+func (f *fakeOwners) setActivation(uid, activation string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if row := f.byUID(uid); row != nil {
+		row.Activation, row.Revision = activation, f.next()
+	}
+}
+
+// setWorkerPool puts pool in the record of uid, as a record written before the worker pool was recorded holds none.
+func (f *fakeOwners) setWorkerPool(uid, pool string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if row := f.byUID(uid); row != nil {
+		row.WorkerPool, row.Revision = pool, f.next()
 	}
 }
 

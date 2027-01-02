@@ -9,6 +9,7 @@ import { CONTROL } from "../web/src/components/control-names";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { type FirstLoadRecord, TIMING_MARK } from "../web/src/lib/timing-contract";
+import { expectAgentNamed } from "./agent-name";
 import { setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -40,6 +41,7 @@ import { threadCard } from "./editor";
 import {
   control,
   controlRow,
+  expectDisplayChosen,
   listTrigger,
   openDisplayMenu,
   openFilterPanel,
@@ -51,7 +53,7 @@ import { blankPlaces, withFontlessPage } from "./fontless";
 import { nextFrames, settledScrollTop } from "./frames";
 import { untilRoutesSeeRequests } from "./held-press";
 import { drawer } from "./inbox-drawer";
-import { firstWordPlace, openCardMore } from "./inbox-pane";
+import { firstWordPlace, openCardMore, openFootConversation } from "./inbox-pane";
 import {
   asSession,
   OTHER_SESSION,
@@ -197,6 +199,7 @@ async function fit(page: Page): Promise<Fit> {
       "#issue-threads-panel [data-testid='inbox-pane']"
     );
     const scroller = shown?.querySelector<HTMLElement>("[data-testid='inbox-pane-scroller']");
+    const replies = shown?.querySelector<HTMLElement>("[data-held-foot] [data-foot-replies]");
     const tab = document.querySelector<HTMLElement>("[data-issue-threads]");
     const heading = document.querySelector("h1")?.getBoundingClientRect();
     const box = tab?.getBoundingClientRect();
@@ -208,10 +211,9 @@ async function fit(page: Page): Promise<Fit> {
         (main !== null &&
           main.scrollHeight > main.clientHeight + 1 &&
           getComputedStyle(main).overflowY !== "visible"),
-      paneScrolls:
-        scroller !== null &&
-        scroller !== undefined &&
-        scroller.scrollHeight > scroller.clientHeight + 1,
+      paneScrolls: [scroller, replies].some(
+        (part) => part !== null && part !== undefined && part.scrollHeight > part.clientHeight + 1
+      ),
       scrollY: window.scrollY,
       sideways: root.scrollWidth > root.clientWidth + 1,
       tabBottom: box?.bottom ?? Number.POSITIVE_INFINITY,
@@ -345,6 +347,7 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
       await page.goto(threadsAt(seeded.key, seeded.long));
       await expect(pane(page).getByText(LAST_TURN, { exact: true })).toBeVisible();
       if (phone) await expectFillsWindow(page, width);
+      await openFootConversation(pane(page));
       await pane(page)
         .getByRole("button", { name: /^Show \d+ earlier replies$/ })
         .click();
@@ -391,17 +394,26 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
         expect(placed.scrollY, `the page's own scroll at ${width} px`).toBe(0);
       }
 
-      const scroller = pane(page).getByTestId("inbox-pane-scroller");
-      await scroller.evaluate((element) => {
-        element.scrollTop = 0;
-      });
-      await scroller.hover();
-      await page.mouse.wheel(0, 300);
-      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-      expect(
-        (await fit(page)).scrollY,
-        `the page stands while the pane scrolls at ${width} px`
-      ).toBe(placed.scrollY);
+      for (const scroller of [
+        pane(page).getByTestId("inbox-pane-scroller"),
+        pane(page).locator("[data-held-foot] [data-foot-replies]"),
+      ]) {
+        if (!(await scroller.evaluate((part) => part.scrollHeight > part.clientHeight + 1))) {
+          continue;
+        }
+        await scroller.evaluate((element) => {
+          element.scrollTop = 0;
+        });
+        await scroller.hover();
+        await page.mouse.wheel(0, 300);
+        await expect
+          .poll(() => scroller.evaluate((element) => element.scrollTop))
+          .toBeGreaterThan(0);
+        expect(
+          (await fit(page)).scrollY,
+          `the page stands while the pane scrolls at ${width} px`
+        ).toBe(placed.scrollY);
+      }
     }
 
     await page.mouse.wheel(0, -2000);
@@ -2407,6 +2419,7 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
     await shutDisplayMenu(page, head);
 
     await viewRow(page, seeded, seeded.mine).locator("time").first().click();
+    await openFootConversation(pane(page));
     await expect(pane(page).getByText("And the checkpoint stores it.")).toBeVisible();
     expect(await turnOrder(page)).toEqual([
       "Its own clock, one per mirror.",
@@ -2414,10 +2427,13 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
     ]);
     menu = await openDisplayMenu(page, "View", head);
     await pickDisplay(menu, "Thread order", "newest");
+    await expectDisplayChosen(menu, "Thread order", "newest");
     await shutDisplayMenu(page, head);
-    await expect
-      .poll(() => turnOrder(page), "the turns after Newest first")
-      .toEqual(["And the checkpoint stores it.", "Its own clock, one per mirror."]);
+    await nextFrames(page);
+    expect(await turnOrder(page), "the foot turns its replies around after Newest first").toEqual([
+      "And the checkpoint stores it.",
+      "Its own clock, one per mirror.",
+    ]);
 
     await search.fill("clock");
     await sections.getByRole("button", { exact: true, name: "Mine" }).click();
@@ -3835,7 +3851,6 @@ test("an ask's thread in the Threads tab draws no Snooze and keeps no room for i
           await page.goto(threadsAt(issue.key, ask.id));
           const head = pane(page).locator("[data-ask-card-head]");
           await expect(pane(page).getByText(SNOOZED_QUESTION, { exact: true })).toBeVisible();
-          // The card draws its head before its body, so its parts are read once its answer box is drawn.
           await expect(
             head
               .locator("xpath=ancestor::article[1]")
@@ -3855,6 +3870,12 @@ test("an ask's thread in the Threads tab draws no Snooze and keeps no room for i
               .toBe(3);
             await expectLoadSettled(traffic);
           }
+          await expectAgentNamed(
+            head.locator("xpath=ancestor::article[1]"),
+            THREAD_SESSION.session_id,
+            THREAD_SESSION.title,
+            `${at}: the writer's name`
+          );
           await expect(snoozeIn(head), `${at}: Snooze or room for it`).toHaveCount(0);
           drawn[read] = await threadParts(page);
           await picture(page, testInfo, `threads-snooze-${width}-${read}.png`);
@@ -4396,3 +4417,35 @@ test("a thread opened in the Threads tab draws its first line while its read is 
     await alice.close();
   }
 });
+
+for (const width of [1440, 1024, 390]) {
+  // SLOW(>=2s): one issue's threads seeded, then its comment thread opened in Threads.
+  test(`replies at the foot of Threads at ${width} px: a comment thread's replies stand at the pane's foot directly above its box, with the line between, and none in the item`, async ({
+    page,
+  }) => {
+    const seeded = await seed();
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(threadsAt(seeded.key, seeded.comment));
+    const foot = pane(page).locator("[data-held-foot]").last();
+    const box = foot.getByRole("textbox").first();
+    await expect(box, "the box in the foot").toBeVisible();
+    await openFootConversation(pane(page));
+    const reply = /^Its own clock, one per mirror\./;
+    await expect(foot.getByText(reply), "the reply in the foot").toBeVisible();
+    await expect(
+      pane(page).getByTestId("inbox-pane-scroller").getByText(reply),
+      "no reply in the item"
+    ).toHaveCount(0);
+    const edges = async (part: Locator, what: string) => {
+      await expect(part, what).toBeVisible();
+      const drawn = await part.boundingBox();
+      if (drawn === null) throw new Error(`${what} is not drawn`);
+      return { bottom: drawn.y + drawn.height, top: drawn.y };
+    };
+    const replies = await edges(foot.locator("[data-foot-replies]"), "the replies");
+    const line = await edges(foot.locator("[data-foot-line]"), "the line");
+    const field = await edges(box, "the box");
+    expect(replies.bottom, "the replies over the line").toBeLessThanOrEqual(line.top + 1);
+    expect(line.bottom, "the line over the box").toBeLessThanOrEqual(field.top + 1);
+  });
+}

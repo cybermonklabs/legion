@@ -15,15 +15,18 @@ import (
 )
 
 // Rescue is what an operator's admitted rescue uses: the claim writer's client, which issues the
-// read-only claim of an actor's work volume; the copy of that claim out as a tar stream through the
-// rescue pod of the name it is given; and the removal of a rescue pod, which answers whether the pod
-// is gone. The actor resumes only once its rescue pod is gone.
+// read-only claim of an actor's work volume; the rescue placements of the worker classes, of which
+// the worker pool that the actor's record holds picks one; the copy of that claim out as a tar
+// stream through the rescue pod of the name it is given, placed as the placement says; and the
+// removal of a rescue pod, which answers whether the pod is gone. The actor resumes only once its
+// rescue pod is gone.
 type Rescue struct {
 	Claims interface {
 		Issue(ctx context.Context, req actorrequests.ClaimRequest) (actorrequests.IssuedClaim, error)
 	}
-	Copy      func(ctx context.Context, claim actorrequests.IssuedClaim, pod string, out io.Writer) error
-	RemovePod func(ctx context.Context, pod string) (gone bool, err error)
+	Placements actorrequests.Placements
+	Copy       func(ctx context.Context, claim actorrequests.IssuedClaim, pod string, placement actorrequests.Placement, out io.Writer) error
+	RemovePod  func(ctx context.Context, pod string) (gone bool, err error)
 }
 
 // rescueRemoveBound bounds the removal of a rescue pod after its copy, also once the operator's
@@ -148,9 +151,11 @@ func (r *Runtime) suspendAtRequest(ctx context.Context, owner Owner) (Outcome, e
 // spawn resumes the actor during the copy. It copies only an actor that its record holds suspended,
 // whose worker Agent Substrate stopped, and asks the claim writer for the read-only claim of the
 // work volume that the record holds from Agent Substrate's last lifecycle answer: the owner reads
-// no actor. Before the rescue pod is made, the record takes the rescue with the pod's name; the
-// record holds the actor suspended again only once the pod's removal is confirmed, and until then
-// no spawn or resume resumes the actor.
+// no actor. The rescue pod runs on a worker node of the class of the last worker pool that the
+// record holds, whose nodes attach the volume; a record with no pool, or a pool of no class with a
+// rescue placement, is refused. Before the rescue pod is made, the record takes the rescue with the
+// pod's name; the record holds the actor suspended again only once the pod's removal is confirmed,
+// and until then no spawn or resume resumes the actor.
 func (r *Runtime) rescueActor(ctx context.Context, owner Owner, w io.Writer) error {
 	defer r.lock(owner.Key)()
 	current, err := r.ownedActor(ctx, owner.Atespace, owner.UID)
@@ -172,6 +177,14 @@ func (r *Runtime) rescueActor(ctx context.Context, owner Owner, w io.Writer) err
 		return fmt.Errorf("the record of actor %s holds %d work volumes from Agent Substrate's last lifecycle answer, want one: %w",
 			current.Name, len(current.Volumes), actorrequests.ErrRefused)
 	}
+	if current.WorkerPool == "" {
+		return fmt.Errorf("the record of actor %s holds no worker pool from Agent Substrate's lifecycle answers, so no rescue pod can be placed: %w",
+			current.Name, actorrequests.ErrRefused)
+	}
+	class, placement, err := r.rescue.Placements.For(current.WorkerPool)
+	if err != nil {
+		return fmt.Errorf("actor %s: %w: %w", current.Name, err, actorrequests.ErrRefused)
+	}
 	issued, err := r.rescue.Claims.Issue(ctx, actorrequests.ClaimRequest{
 		ActorUID: current.UID, Atespace: current.Atespace, ActorName: current.Name, ExternalVolume: current.Volumes[0], Purpose: actorrequests.ClaimRescue,
 	})
@@ -189,7 +202,7 @@ func (r *Runtime) rescueActor(ctx context.Context, owner Owner, w io.Writer) err
 		return fmt.Errorf("record the rescue pod %s of actor %s: %w", pod, current.Name, err)
 	}
 	copied := &countingWriter{w: w}
-	copyErr := r.rescue.Copy(ctx, issued, pod, copied)
+	copyErr := r.rescue.Copy(ctx, issued, pod, placement, copied)
 	removing, cancel := context.WithTimeout(context.WithoutCancel(ctx), rescueRemoveBound)
 	defer cancel()
 	if _, _, err := r.endRescue(removing, records, reserved, rescuing); err != nil {
@@ -201,7 +214,8 @@ func (r *Runtime) rescueActor(ctx context.Context, owner Owner, w io.Writer) err
 	if copied.n == 0 {
 		return fmt.Errorf("the copy of actor %s's work wrote no archive", current.Name)
 	}
-	r.log.Info("actor runtime: copied an actor's work out at an operator's rescue", "key", current.Key, "actor", current.Name, "uid", current.UID, "bytes", copied.n)
+	r.log.Info("actor runtime: copied an actor's work out at an operator's rescue", "key", current.Key, "actor", current.Name, "uid", current.UID,
+		"worker_class", class, "bytes", copied.n)
 	return nil
 }
 

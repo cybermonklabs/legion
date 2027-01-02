@@ -361,7 +361,7 @@ func TestAnActorStartRefusesAnInputNoActorCanRun(t *testing.T) {
 			in.Connect = "tcp://legion-daemon.legion.svc:13371"
 		}, "is not one the worker shim dials"},
 		{"no worker stream CA file", runtime.BackendCodex, func(in *actorstart.Input) { in.StreamCAFile = "" }, `worker stream's CA file "" is not an absolute path`},
-		{"a task pod's start", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.TaskPodUID = "team-pod-uid" }, "an actor runs no task pod"},
+		{"a task start in a pod other than its actor", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.TaskPodUID = "team-pod-uid" }, "its spec starts it in the selected pod team-pod-uid, and it runs in actor"},
 		{"an Oh My Pi start with no session store", runtime.BackendOmp, func(in *actorstart.Input) { in.SessionDSNFile = "" }, "session store's DSN file"},
 		{"a Claude Code start with no session store", runtime.BackendClaude, func(in *actorstart.Input) { in.SessionDSNFile = "" }, "session store's DSN file"},
 		{"a Responses gateway over http", runtime.BackendCodex, func(in *actorstart.Input) { in.Codex.BaseURL = "http://models.legion.example/v1" }, "is not an https URL"},
@@ -405,23 +405,54 @@ func TestAnActorStartRefusesAnInputNoActorCanRun(t *testing.T) {
 
 // A role in an actor that enrolls with the secrets broker is told the broker and the directory of
 // its broker key as a pod's enrolled role is told them, AGENT_SECRETS_URL and AGENT_SECRETS_KEY_DIR,
-// for every backend; a start whose input names no broker tells neither.
+// for every backend, and its shim gets the three flags that a pod's enrolled shim renews its
+// enrollment with: that key directory, the pod's projected token path, which the actor's launcher
+// keeps the actor token for Cipher at, and the worker image's agent-secrets. A start whose input
+// names no broker tells neither and gives no such flag; an agent program runs no shim, so gets none.
 func TestAnActorsRoleIsToldTheSecretsBrokerItEnrollsWith(t *testing.T) {
 	t.Parallel()
+	enrollment := []string{"--agent-secrets-key-dir", "--pod-token-file", "--" + shimwire.AgentSecretsBinFlag}
+	given := func(argv []string) []string {
+		return slices.DeleteFunc(slices.Clone(enrollment), func(flag string) bool { return !slices.Contains(argv, flag) })
+	}
 	for _, backend := range []runtime.Backend{runtime.BackendOmp, runtime.BackendClaude, runtime.BackendCodex} {
 		in := input(t, issueSpec(t, claim.RoleImplementer, backend))
-		if env := frameOf(t, in).Env; hasVariable(env, "AGENT_SECRETS_URL") || hasVariable(env, "AGENT_SECRETS_KEY_DIR") {
+		frame := frameOf(t, in)
+		if env := frame.Env; hasVariable(env, "AGENT_SECRETS_URL") || hasVariable(env, "AGENT_SECRETS_KEY_DIR") {
 			t.Errorf("%s: a start whose input names no broker sets AGENT_SECRETS_URL=%q, AGENT_SECRETS_KEY_DIR=%q, want neither",
 				backend, shimwire.EnvValue(env, "AGENT_SECRETS_URL"), shimwire.EnvValue(env, "AGENT_SECRETS_KEY_DIR"))
 		}
+		if flags := given(frame.Argv); len(flags) != 0 {
+			t.Errorf("%s: a start whose input names no broker gives its shim %s, want no enrollment flag", backend, flags)
+		}
 		in.AgentSecretsURL, in.AgentSecretsKeyDir = "https://cipher.legion.example:8443", "/var/run/legion/agent-secrets"
-		env := frameOf(t, in).Env
+		frame = frameOf(t, in)
+		env := frame.Env
 		if got := shimwire.EnvValue(env, "AGENT_SECRETS_URL"); got != in.AgentSecretsURL {
 			t.Errorf("%s: AGENT_SECRETS_URL=%q, want the input's broker %q", backend, got, in.AgentSecretsURL)
 		}
 		if got := shimwire.EnvValue(env, "AGENT_SECRETS_KEY_DIR"); got != in.AgentSecretsKeyDir {
 			t.Errorf("%s: AGENT_SECRETS_KEY_DIR=%q, want the input's key directory %q", backend, got, in.AgentSecretsKeyDir)
 		}
+		if flags := given(frame.Argv); len(flags) != len(enrollment) {
+			t.Fatalf("%s: an enrolled start gives its shim %s of %s; the shim takes all three or none", backend, flags, enrollment)
+		}
+		if got := flagValue(t, frame.Argv, "--agent-secrets-key-dir"); got != in.AgentSecretsKeyDir {
+			t.Errorf("%s: --agent-secrets-key-dir %q, want the input's key directory %q", backend, got, in.AgentSecretsKeyDir)
+		}
+		if got := flagValue(t, frame.Argv, "--pod-token-file"); got != "/var/run/legion/agent-secrets-token/token" {
+			t.Errorf("%s: --pod-token-file %q, want a pod's projected token path, where the launcher keeps the actor token for Cipher", backend, got)
+		}
+		if got := flagValue(t, frame.Argv, "--"+shimwire.AgentSecretsBinFlag); got != "/opt/legion/bin/agent-secrets" {
+			t.Errorf("%s: --%s %q, want the worker image's agent-secrets", backend, shimwire.AgentSecretsBinFlag, got)
+		}
+	}
+	spec := issueSpec(t, claim.RoleImplementer, runtime.BackendClaude)
+	spec.AgentProgram = shimwire.AgentProgramClaudeCode
+	program := input(t, spec)
+	program.AgentSecretsURL, program.AgentSecretsKeyDir = "https://cipher.legion.example:8443", "/var/run/legion/agent-secrets"
+	if flags := given(frameOf(t, program).Argv); len(flags) != 0 {
+		t.Errorf("an agent program, which runs no shim, is given %s", flags)
 	}
 }
 

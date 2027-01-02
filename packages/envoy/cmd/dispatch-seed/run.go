@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 )
 
 type seedRun struct {
@@ -20,7 +20,7 @@ type seedRun struct {
 	out      io.Writer
 	started  time.Time
 
-	form versions.Form
+	form versionstest.Form
 
 	plan                  *seedPlan
 	random                *rand.Rand
@@ -75,7 +75,7 @@ func (r *seedRun) startDraw() error {
 }
 
 func (r *seedRun) do(ctx context.Context) error {
-	form, err := versions.ReadForm(ctx, r.database.Pool)
+	form, err := versionstest.ReadForm(ctx, r.database.Pool)
 	if err != nil {
 		return err
 	}

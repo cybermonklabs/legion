@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -128,27 +130,73 @@ const rescueContainer = "copy"
 
 var rescueDigest = regexp.MustCompile(`^[^[:space:]@]+@sha256:[0-9a-f]{64}$`)
 
-// RescueWorkerPool matches the worker node pools that the share's admission lets a rescue pod name:
-// Agent Substrate's microVM pools of production (substrate-) and staging (stg-).
-var RescueWorkerPool = regexp.MustCompile(`^(substrate|stg)-mvm-(4|8|16)g$`)
-
-// CheckRescueCopy refuses a copy image that is not pinned by digest and a worker pool that the
-// share's admission does not let a rescue pod name.
-func CheckRescueCopy(image, workerPool string) error {
+// CheckRescueCopy refuses a copy image that is not pinned by digest.
+func CheckRescueCopy(image string) error {
 	if !rescueDigest.MatchString(image) {
 		return fmt.Errorf("the rescue copy image %q is not pinned by digest", image)
-	}
-	if !RescueWorkerPool.MatchString(workerPool) {
-		return fmt.Errorf("the rescue worker pool %q is not one that the share's admission lets a rescue pod name (%s)", workerPool, RescueWorkerPool)
 	}
 	return nil
 }
 
+// Placement is where a rescue pod runs: the node selector and the tolerations of the worker nodes
+// of one worker class, as the deployment configures them. A rescue pod carries exactly these, and
+// no other node selector key or toleration.
+type Placement struct {
+	NodeSelector map[string]string
+	Tolerations  []corev1.Toleration
+}
+
+// Check refuses a placement that the share's admission cannot admit: no node selector, a label key
+// or value that is not one, or a toleration without its key, value and effect or with an operator
+// other than Equal.
+func (p Placement) Check() error {
+	if len(p.NodeSelector) == 0 {
+		return errors.New("a rescue placement needs a node selector")
+	}
+	for key, value := range p.NodeSelector {
+		if len(validation.IsQualifiedName(key)) != 0 || len(validation.IsValidLabelValue(value)) != 0 || value == "" {
+			return fmt.Errorf("the rescue placement's node selector %s=%s is not a label and a value", key, value)
+		}
+	}
+	for _, t := range p.Tolerations {
+		switch {
+		case t.Key == "" || t.Value == "" || t.Operator != corev1.TolerationOpEqual || t.TolerationSeconds != nil:
+			return fmt.Errorf("the rescue placement's toleration %+v needs its key, the operator Equal and its value, and no toleration seconds", t)
+		case t.Effect != corev1.TaintEffectNoSchedule && t.Effect != corev1.TaintEffectPreferNoSchedule && t.Effect != corev1.TaintEffectNoExecute:
+			return fmt.Errorf("the rescue placement's toleration of %s has the effect %q, which is no taint effect", t.Key, t.Effect)
+		}
+	}
+	return nil
+}
+
+// Placements are the rescue placements of the worker classes, by class name.
+type Placements map[string]Placement
+
+// For is the class of workerPool and its placement: the class whose name is the pool's, or else
+// the longest class whose name and a `-` begin the pool's name, as a pool of class mvm-8g is named
+// mvm-8g-<name>. A pool of no configured class is refused.
+func (p Placements) For(workerPool string) (string, Placement, error) {
+	class := ""
+	for name := range p {
+		if (workerPool == name || strings.HasPrefix(workerPool, name+"-")) && len(name) > len(class) {
+			class = name
+		}
+	}
+	if workerPool == "" || class == "" {
+		return "", Placement{}, fmt.Errorf("the worker pool %q is of none of the worker classes that have a rescue placement (%s)",
+			workerPool, strings.Join(slices.Sorted(maps.Keys(p)), ", "))
+	}
+	return class, p[class], nil
+}
+
 var errRescuePodMayRemain = errors.New("the rescue pod's removal is unconfirmed")
 
-func rescuePod(claim IssuedClaim, name, image, workerPool string) (*corev1.Pod, error) {
-	if len(validation.IsDNS1123Subdomain(claim.ClaimName)) != 0 || CheckRescueCopy(image, workerPool) != nil {
-		return nil, errors.New("a rescue needs an exact actor claim, a digest-pinned copy image and a worker pool")
+func rescuePod(claim IssuedClaim, name, image string, placement Placement) (*corev1.Pod, error) {
+	if len(validation.IsDNS1123Subdomain(claim.ClaimName)) != 0 || CheckRescueCopy(image) != nil {
+		return nil, errors.New("a rescue needs an exact actor claim and a digest-pinned copy image")
+	}
+	if err := placement.Check(); err != nil {
+		return nil, err
 	}
 	if len(validation.IsDNS1123Label(name)) != 0 {
 		return nil, fmt.Errorf("a rescue pod needs a DNS label for its name, not %q", name)
@@ -160,8 +208,8 @@ func rescuePod(claim IssuedClaim, name, image, workerPool string) (*corev1.Pod, 
 		Spec: corev1.PodSpec{
 			ServiceAccountName: RescueAccount, AutomountServiceAccountToken: &no, EnableServiceLinks: &no,
 			RestartPolicy: corev1.RestartPolicyNever, ActiveDeadlineSeconds: &deadline,
-			NodeSelector: map[string]string{"cloud.google.com/gke-nodepool": workerPool},
-			Tolerations:  []corev1.Toleration{{Key: "ate.dev/sandboxClass", Operator: corev1.TolerationOpEqual, Value: "microvm", Effect: corev1.TaintEffectNoSchedule}},
+			NodeSelector: maps.Clone(placement.NodeSelector),
+			Tolerations:  slices.Clone(placement.Tolerations),
 			SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: &yes, RunAsUser: &user, RunAsGroup: &user,
 				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
 			Volumes: []corev1.Volume{{Name: "work", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.ClaimName, ReadOnly: true}}}},
@@ -175,12 +223,12 @@ func rescuePod(claim IssuedClaim, name, image, workerPool string) (*corev1.Pod, 
 // Exec runs command in container of pod in RescueNamespace and writes its standard output to out.
 type Exec func(ctx context.Context, pod, container string, command []string, out io.Writer) error
 
-// CopyClaim mounts the claim read-only in the rescue pod name, writes /work from it to out as a tar
-// stream, less ActorStateDir, and deletes the pod. It creates only a pod: it never writes or
+// CopyClaim mounts the claim read-only in the rescue pod name, placed as placement says, writes
+// /work from it to out as a tar stream, less ActorStateDir, and deletes the pod. It creates only a pod: it never writes or
 // discovers a persistent volume or a claim. The caller records the pod's name before the call, so
 // that a pod whose removal is not confirmed is found again (RemovePod).
-func CopyClaim(ctx context.Context, pods coreclient.PodInterface, exec Exec, claim IssuedClaim, name, image, workerPool string, out io.Writer) (err error) {
-	pod, err := rescuePod(claim, name, image, workerPool)
+func CopyClaim(ctx context.Context, pods coreclient.PodInterface, exec Exec, claim IssuedClaim, name, image string, placement Placement, out io.Writer) (err error) {
+	pod, err := rescuePod(claim, name, image, placement)
 	if err != nil {
 		return err
 	}
@@ -234,13 +282,12 @@ func CopyClaim(ctx context.Context, pods coreclient.PodInterface, exec Exec, cla
 
 // KubernetesCopy copies a claim out through a rescue pod on the cluster that holds RescueNamespace.
 type KubernetesCopy struct {
-	Config     *rest.Config
-	Core       coreclient.CoreV1Interface
-	Image      string
-	WorkerPool string
+	Config *rest.Config
+	Core   coreclient.CoreV1Interface
+	Image  string
 }
 
-func (k KubernetesCopy) Copy(ctx context.Context, claim IssuedClaim, pod string, out io.Writer) error {
+func (k KubernetesCopy) Copy(ctx context.Context, claim IssuedClaim, pod string, placement Placement, out io.Writer) error {
 	return CopyClaim(ctx, k.Core.Pods(RescueNamespace), func(ctx context.Context, pod, container string, command []string, out io.Writer) error {
 		request := k.Core.RESTClient().Post().Resource("pods").Namespace(RescueNamespace).Name(pod).SubResource("exec").
 			VersionedParams(&corev1.PodExecOptions{Container: container, Command: command, Stdout: true, Stderr: true}, scheme.ParameterCodec)
@@ -249,7 +296,7 @@ func (k KubernetesCopy) Copy(ctx context.Context, claim IssuedClaim, pod string,
 			return err
 		}
 		return exec.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: out, Stderr: io.Discard})
-	}, claim, pod, k.Image, k.WorkerPool, out)
+	}, claim, pod, k.Image, placement, out)
 }
 
 // RemovePod deletes the rescue pod name in RescueNamespace on the cluster that holds it.

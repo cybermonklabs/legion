@@ -76,6 +76,7 @@ go_test(
         "overdue_test.go",
         "part_test.go",
         "proof_test.go",
+        "recorded_test.go",
         "refused_beside_test.go",
         "refused_test.go",
         "restart_test.go",
@@ -85,6 +86,7 @@ go_test(
         "socket_test.go",
         "start_test.go",
         "stop_test.go",
+        "subagent_test.go",
         "taken_test.go",
         "turn_test.go",
         "unread_test.go",
@@ -93,7 +95,7 @@ go_test(
         "work_test.go",
         "writers_test.go",
     ],
-    data = [
+    data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/launcher/lines.json",  # keep
     ],
     embed = [":agentrun"],

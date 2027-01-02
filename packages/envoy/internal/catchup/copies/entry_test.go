@@ -202,3 +202,32 @@ func TestAReasonThatIsNotKnownIsAGapAllTheSame(t *testing.T) {
 		})
 	}
 }
+
+func TestACopyWhoseListOfProtectingProjectsCannotBeReadGivesNoText(t *testing.T) {
+	t.Parallel()
+	body := bodyOf("notifications.agent."+own, `{"topic":"notifications.agent.ses_c","body":"the secret words"}`)
+	body.ProtectedProjects.Projects = []string{"OWN"}
+	whole := encodedBody(t, native.SessionMailCopyKindMessage, body)
+	require.Contains(t, string(whole), `"protected_projects":["OWN"]`)
+	require.True(t, json.Valid(whole))
+	for name, list := range map[string]string{
+		"read": `["OWN"]`, "null": `null`, "text": `"OWN"`, "a number in it": `[1]`, "an empty name": `[""]`, "an object": `{"OWN":true}`,
+		"a login entry of another form": `["login"]`, "a login of a lower-case project": `["login:own"]`, "two login entries": `["login:OWN","login:OWN"]`, "no list": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			data := bytes.Replace(whole, []byte(`"protected_projects":["OWN"]`), []byte(`"protected_projects":`+list), 1)
+			if list == "" {
+				data = bytes.Replace(whole, []byte(`"protected_projects":["OWN"],`), nil, 1)
+			}
+			entry, err := Read(stored(t, headerLines(t, headerOf(native.SessionMailCopyKindMessage)), data))
+			require.NoError(t, err)
+			for who, v := range map[string]Viewer{"limited": viewer("OWN"), "full": ofFullMember(viewer("OWN"))} {
+				judged := Judge(v, entry)
+				shown, err := json.Marshal(judged)
+				require.NoError(t, err)
+				require.Equal(t, name == "read", strings.Contains(string(shown), "the secret words"), "%s: %s", who, shown)
+			}
+		})
+	}
+}

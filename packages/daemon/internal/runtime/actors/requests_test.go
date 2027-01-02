@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -122,8 +123,11 @@ func (p *podSpy) answer(gone bool) {
 // An admitted rescue copies a suspended actor's work out through the read-only claim that the
 // claim writer issues for the work volume that the actor's record holds from Agent Substrate's last
 // lifecycle answer, and holds the actor's key lock during the copy, so no spawn resumes the actor.
-// It refuses an actor that runs, and a daemon with no rescue set up. Until the rescue pod's removal
-// is confirmed, the record holds the rescue, and neither a resume nor a spawn resumes the actor.
+// It refuses an actor that runs, and a daemon with no rescue set up. The copy's pod takes the
+// placement of the worker class of the worker pool that the record holds from Agent Substrate's
+// lifecycle answers, also once the actor is suspended; a record with no pool, or a pool of no class
+// with a placement, refuses the rescue before any claim. Until the rescue pod's removal is
+// confirmed, the record holds the rescue, and neither a resume nor a spawn resumes the actor.
 //
 // Controls: a record that holds no volume refuses the rescue although Agent Substrate lists one, so
 // the rescue reads the record and not the actor; and once the pod is gone, the resume goes on.
@@ -133,9 +137,15 @@ func TestAnAdmittedRescueCopiesASuspendedActorsWorkUnderItsLock(t *testing.T) {
 	pods := &podSpy{}
 	var lockHeld bool
 	var copiedBy []string
+	var placedAt []actorrequests.Placement
+	// atefake's one worker, local, is of the pool local.
+	local := actorrequests.Placement{NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "local"}}
+	mvm8g := actorrequests.Placement{NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "mvm-8g"}}
 	var g *rig
 	g = newRig(t, func(o *Options) {
-		o.Rescue = &Rescue{Claims: claims, RemovePod: pods.remove, Copy: func(_ context.Context, claim actorrequests.IssuedClaim, pod string, out io.Writer) error {
+		placements := actorrequests.Placements{"local": local, "mvm-8g": mvm8g}
+		o.Rescue = &Rescue{Claims: claims, RemovePod: pods.remove, Placements: placements, Copy: func(_ context.Context, claim actorrequests.IssuedClaim, pod string,
+			placement actorrequests.Placement, out io.Writer) error {
 			held, _ := g.r.keys.Load(testIssue)
 			if mu, ok := held.(*sync.Mutex); ok && !mu.TryLock() {
 				lockHeld = true
@@ -143,6 +153,7 @@ func TestAnAdmittedRescueCopiesASuspendedActorsWorkUnderItsLock(t *testing.T) {
 				mu.Unlock()
 			}
 			copiedBy = append(copiedBy, pod)
+			placedAt = append(placedAt, placement)
 			_, err := io.WriteString(out, "archive of "+claim.ClaimName)
 			return err
 		}}
@@ -175,6 +186,20 @@ func TestAnAdmittedRescueCopiesASuspendedActorsWorkUnderItsLock(t *testing.T) {
 	if len(recorded.Volumes) != 1 || !slices.Equal(recorded.Volumes, actor.Volumes) {
 		t.Fatalf("the record holds the volumes %q, want the one that Agent Substrate answered, %q", recorded.Volumes, actor.Volumes)
 	}
+	if recorded.WorkerPool != "local" {
+		t.Fatalf("the record of the suspended actor holds the worker pool %q, want local, of the worker it ran on", recorded.WorkerPool)
+	}
+
+	for pool, want := range map[string]string{"": "holds no worker pool", "default-pool": "of none of the worker classes"} {
+		g.owners.setWorkerPool(owner.UID, pool)
+		if _, err := rescue(); !errors.Is(err, actorrequests.ErrRefused) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("a rescue of an actor whose record holds the worker pool %q = %v, want ErrRefused naming %q", pool, err, want)
+		}
+	}
+	if len(claims.asks) != 0 || len(copiedBy) != 0 {
+		t.Fatalf("the refused rescues asked for the claims %+v and copied in %q, want neither", claims.asks, copiedBy)
+	}
+	g.owners.setWorkerPool(owner.UID, recorded.WorkerPool)
 
 	g.owners.setVolumes(owner.UID, nil)
 	if _, err := rescue(); !errors.Is(err, actorrequests.ErrRefused) || !strings.Contains(err.Error(), "holds 0 work volumes") {
@@ -199,6 +224,9 @@ func TestAnAdmittedRescueCopiesASuspendedActorsWorkUnderItsLock(t *testing.T) {
 	}
 	if len(copiedBy) != 1 || !slices.Contains(pods.removed, copiedBy[0]) {
 		t.Fatalf("the copy ran in the pods %q and the removal asked for %q, want the removal of the copy's pod", copiedBy, pods.removed)
+	}
+	if len(placedAt) != 1 || !maps.Equal(placedAt[0].NodeSelector, local.NodeSelector) {
+		t.Fatalf("the copy's pod was placed at %+v, want once the placement of the worker class local, %+v", placedAt, local)
 	}
 	if sleep := g.owners.sleepOf(owner.UID); sleep.Phase != SleepRescuing || sleep.Transition != rescueTransition(copiedBy[0]) || !sleep.Suspended {
 		t.Fatalf("the record holds %+v after the rescue, want the rescue of the pod %s", sleep, copiedBy[0])
@@ -304,26 +332,29 @@ func TestASuspendAndAResumeRecordEachPhaseAndWhatAgentSubstrateAnswered(t *testi
 }
 
 // An answer that names no volume keeps the volumes that the record holds: Agent Substrate names an
-// actor's volumes at its first resume and keeps them until its delete. An answer that names
-// volumes replaces them, and a record that holds what the answer says already is not written.
-// Control: the answer with a new volume replaces the record's.
+// actor's volumes at its first resume and keeps them until its delete. An answer that names no
+// worker keeps the worker pool of the last worker the actor ran on. An answer that names volumes or
+// a pool replaces them, and a record that holds what the answer says already is not written.
+// Control: the answer with a new volume and a new pool replaces the record's.
 func TestAnAnswerThatNamesNoVolumeKeepsTheRecordedVolumes(t *testing.T) {
 	t.Parallel()
 	g, owner, _ := idle(t)
 	owner = g.owner(testIssue)
 	before := len(g.owners.recordedAnswers())
 	kept, err := g.r.recordAnswer(g.ctx, owner, substrate.Actor{Ref: substrate.Ref{UID: owner.UID}})
-	if err != nil || kept.Activation != "" || !slices.Equal(kept.Volumes, owner.Volumes) || len(owner.Volumes) != 1 {
-		t.Fatalf("an answer with no activation and no volume left activation %q and volumes %q, %v; want none and %q", kept.Activation, kept.Volumes, err, owner.Volumes)
+	if err != nil || kept.Activation != "" || !slices.Equal(kept.Volumes, owner.Volumes) || len(owner.Volumes) != 1 || kept.WorkerPool != owner.WorkerPool ||
+		owner.WorkerPool != "local" {
+		t.Fatalf("an answer with no activation, no volume and no worker left activation %q, volumes %q and the pool %q, %v; want none, %q and %q",
+			kept.Activation, kept.Volumes, kept.WorkerPool, err, owner.Volumes, owner.WorkerPool)
 	}
 	same, err := g.r.recordAnswer(g.ctx, kept, substrate.Actor{Ref: substrate.Ref{UID: owner.UID}, Volumes: owner.Volumes})
 	if err != nil || same.Revision != kept.Revision || len(g.owners.recordedAnswers()) != before+1 {
 		t.Fatalf("an answer that the record holds already wrote revision %d over %d (%d writes), %v; want no write", same.Revision, kept.Revision,
 			len(g.owners.recordedAnswers())-before, err)
 	}
-	replaced, err := g.r.recordAnswer(g.ctx, same, substrate.Actor{Ref: substrate.Ref{UID: owner.UID}, Volumes: []string{"volume-2"}})
-	if err != nil || !slices.Equal(replaced.Volumes, []string{"volume-2"}) {
-		t.Fatalf("control: an answer that names volume-2 left the volumes %q, %v; want [volume-2]", replaced.Volumes, err)
+	replaced, err := g.r.recordAnswer(g.ctx, same, substrate.Actor{Ref: substrate.Ref{UID: owner.UID}, Volumes: []string{"volume-2"}, WorkerPool: "mvm-8g-b"})
+	if err != nil || !slices.Equal(replaced.Volumes, []string{"volume-2"}) || replaced.WorkerPool != "mvm-8g-b" {
+		t.Fatalf("control: an answer that names volume-2 and the pool mvm-8g-b left the volumes %q and the pool %q, %v; want both", replaced.Volumes, replaced.WorkerPool, err)
 	}
 }
 

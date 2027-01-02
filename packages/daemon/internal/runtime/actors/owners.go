@@ -27,10 +27,10 @@ const (
 // Owner is the daemon's record of one actor it owns, in the daemon's project. RequestID is the
 // request ID of the actor's create, which the record holds before the create is sent: the owner
 // sends the same create, with that ID, until a response carries the UID, which stays empty until
-// then. Activation and Volumes are what the last lifecycle response said of the actor: the UID of
-// its activation, empty once it is suspended or crashed, and the names of its volumes. The owner
-// reads them from its record, never from Agent Substrate. DeleteReason is set once the daemon means
-// to delete the actor; the record then stays so. Revision changes with each write.
+// then. Activation, Volumes and WorkerPool are what the lifecycle responses said of the actor (see
+// Answer). The owner reads them from its record, never from Agent Substrate. DeleteReason is set
+// once the daemon means to delete the actor; the record then stays so. Revision changes with each
+// write.
 type Owner struct {
 	Atespace  string
 	Name      string
@@ -43,6 +43,7 @@ type Owner struct {
 
 	Activation string
 	Volumes    []string
+	WorkerPool string
 
 	DeleteReason DeleteReason
 	Revision     int64
@@ -51,6 +52,16 @@ type Owner struct {
 
 // Deleting says whether the daemon means to delete the owner's actor.
 func (o Owner) Deleting() bool { return o.DeleteReason != "" }
+
+// Answer is what the record holds of an actor from Agent Substrate's lifecycle responses: the UID
+// of its activation, empty once it is suspended or crashed; the names of its volumes, which Agent
+// Substrate names at the actor's first resume and keeps until its delete; and the WorkerPool of the
+// last worker it ran on, whose worker class places a rescue pod.
+type Answer struct {
+	Activation string
+	Volumes    []string
+	WorkerPool string
+}
 
 // Owners is the daemon's store of its owner records, in its one project. Only live records are
 // read: a record is closed once its actor is recorded gone, and nothing changes it after that.
@@ -65,9 +76,8 @@ func (o Owner) Deleting() bool { return o.DeleteReason != "" }
 // records of the issues of one tree. MarkDeleting records, at revision, that the daemon deletes the
 // actor for reason (ErrOwnerChanged for another revision, ErrDeleteReason for another reason
 // already recorded), and MarkDeleted closes the record, for the reason its MarkDeleting recorded,
-// once Agent Substrate has deleted the actor. RecordActor writes, at revision, what a lifecycle
-// response said of the actor: its activation and its volumes (ErrOwnerChanged for another
-// revision). CloseUnbound closes a record that holds no UID, whose name holds no actor (ErrUIDBound
+// once Agent Substrate has deleted the actor. RecordActor writes, at revision, what the record is
+// to hold of the actor's lifecycle responses (ErrOwnerChanged for another revision). CloseUnbound closes a record that holds no UID, whose name holds no actor (ErrUIDBound
 // for a record with a UID).
 type Owners interface {
 	Reserve(ctx context.Context, owner Owner) (Owner, bool, error)
@@ -78,7 +88,7 @@ type Owners interface {
 	Tree(ctx context.Context, tree string) ([]Owner, error)
 	MarkDeleting(ctx context.Context, uid string, revision int64, reason DeleteReason) (Owner, error)
 	MarkDeleted(ctx context.Context, uid string, reason DeleteReason) (Owner, error)
-	RecordActor(ctx context.Context, uid string, revision int64, activation string, volumes []string) (Owner, error)
+	RecordActor(ctx context.Context, uid string, revision int64, answer Answer) (Owner, error)
 	CloseUnbound(ctx context.Context, atespace, name string) (Owner, error)
 }
 

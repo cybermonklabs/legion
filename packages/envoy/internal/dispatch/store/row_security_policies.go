@@ -91,12 +91,14 @@ var contentPolicies = tableStage{
 // closedAfterContentPolicies are content tables whose policies stand in a later migration than the files that
 // RowSecurityPolicyMigrations renders. A released file never changes, so a table that a later one closes is named here.
 var closedAfterContentPolicies = []string{
-	"podview_metric_cache", "push_deliveries", "push_subscriptions", "route_roster_session_projects", "session_moves",
-	"session_projects", "session_reached_projects",
+	"agreements",
+	"podview_metric_cache", "push_deliveries", "push_subscriptions", "route_roster_session_projects", "search_term_stats",
+	"search_term_totals", "search_upkeep_counts", "search_upkeep_issues", "session_moves", "session_projects",
+	"session_reached_projects",
 }
 
 // RowSecurityPolicyMigrations renders the policies of the content tables, but for those that ClosedLater leaves open and
-// those that a later migration closed.
+// those of closedAfterContentPolicies.
 func RowSecurityPolicyMigrations() ([]RowSecurityMigration, error) {
 	classes := contentFinalRegistry()
 	policies := map[string]string{}
@@ -157,7 +159,7 @@ func RowSecuritySourcePredicate(classes RowSecurityList, name, alias string, vie
 
 func searchRecordPolicies(table string) []RowSecurityPolicy {
 	reader := requestRowViewer
-	reader.Person, reader.Session = "(select public.dispatch_viewer_person())", "(select public.dispatch_viewer_session())"
+	reader.Person, reader.Session, reader.NothingPrivate = "(select public.dispatch_viewer_person())", "(select public.dispatch_viewer_session())", searchNothingPrivate
 	reader.Unfinished = ReadsUnfinished("public.dispatch_viewer_open()", "public.dispatch_viewer_projects()")
 	read := searchRecordPredicate(table, "", reader)
 	if table == "search_records" {
@@ -180,7 +182,7 @@ func searchRecordPolicies(table string) []RowSecurityPolicy {
 func RowSecuritySearchPoliciesSQL() string {
 	tables := []string{"search_opened_hits", "search_records"}
 	var sql strings.Builder
-	sql.WriteString("-- A search that a session made for a person is its own, as the server's rule says (searchRecordSeenWhereSQL).\nset local lock_timeout = '500ms';\n" + lockAtOnce("access exclusive", tables))
+	sql.WriteString("-- A restricted reader reads its own search without a project filter, as the server's rule of a hit it opened does (searchRecordOfItsMakerSeenSQL), so the note of that hit is not refused.\nset local lock_timeout = '500ms';\n" + lockAtOnce("access exclusive", tables))
 	for _, name := range tables {
 		for _, policy := range searchRecordPolicies(name) {
 			if policy.Command == "SELECT" || policy.Command == "UPDATE" {

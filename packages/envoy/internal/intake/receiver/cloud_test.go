@@ -3,6 +3,7 @@ package receiver_test
 import (
 	"context"
 	"errors"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"sync/atomic"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/queue"
@@ -17,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type cloudFixture struct {
@@ -30,6 +34,13 @@ var receiverClouds = []cloudFixture{
 	{"SQS", "SendMessage", 750_000, func(t testing.TB, hook queuetest.Hook) *queuetest.Fixture {
 		return queuetest.NewSQS(t, time.Now, hook)
 	}},
+}
+
+func (cloud cloudFixture) refusal(message string) error {
+	if cloud.name == "SQS" {
+		return queuetest.ErrSQSSendAccessDenied
+	}
+	return errors.New(message)
 }
 
 func cloudReceiver(t *testing.T, cloud cloudFixture, put func(context.Context, string) error, bound time.Duration) (*routeRig, queue.Queue, queue.Queue) {
@@ -60,6 +71,75 @@ func takeStored(t *testing.T, q queue.Queue) delivery.Stored {
 	require.NoError(t, err)
 	require.NoError(t, messages[0].Confirm(ctx))
 	return stored
+}
+
+type advanceOnSleep struct{ *clocktest.Fake }
+
+func (c advanceOnSleep) Sleep(ctx context.Context, delay time.Duration) error {
+	if ctx.Err() == nil {
+		c.Advance(delay)
+	}
+	return ctx.Err()
+}
+
+func TestFastDefinitePubSubRefusalsStopAfterEighteenAttempts(t *testing.T) {
+	t.Parallel()
+	const budget = 12 * time.Second
+	start := time.Now()
+	c := advanceOnSleep{clocktest.New(start)}
+	var publishes atomic.Int32
+	fixture := queuetest.NewPubSub(t, func(_ context.Context, operation, _ string) error {
+		if operation == "Publish" {
+			publishes.Add(1)
+			c.Advance(500 * time.Microsecond)
+			return status.Error(codes.PermissionDenied, "work queue denies every publish")
+		}
+		return nil
+	})
+	ci, _ := fixture.Queue(t, "ci")
+	rig := newRouteRig(t, func(config *receiver.Config) {
+		config.CI, config.Clock, config.GitHubBound = ci, c, budget
+	})
+	ctx, cancel := context.WithDeadline(t.Context(), start.Add(budget))
+	defer cancel()
+	request := intaketest.GitHubRequest(t, "/webhook/github", "status", "fast-definite-denial", []byte(`{}`), nil)
+	answer := rig.serve(request.WithContext(ctx))
+	require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+	require.EqualValues(t, 18, publishes.Load(), "the receiver must stop retrying definite refusals at the attempt limit")
+}
+
+func TestAnUnconfirmedPubSubAttemptKeepsRetryingAfterALateDenial(t *testing.T) {
+	t.Parallel()
+	const budget = 6500 * time.Millisecond
+	start := time.Now()
+	c := advanceOnSleep{clocktest.New(start)}
+	var publishes atomic.Int32
+	fixture := queuetest.NewPubSub(t, func(_ context.Context, operation, _ string) error {
+		if operation != "Publish" {
+			return nil
+		}
+		switch publishes.Add(1) {
+		case 1:
+			return status.Error(codes.Unavailable, "outcome unknown")
+		case 2:
+			c.Advance(start.Add(budget - 150*time.Millisecond).Sub(c.Now()))
+			return status.Error(codes.PermissionDenied, "the second attempt stored nothing")
+		default:
+			return nil
+		}
+	})
+	ci, work := fixture.Queue(t, "ci")
+	rig := newRouteRig(t, func(config *receiver.Config) {
+		config.CI, config.Clock, config.GitHubBound = ci, c, budget
+	})
+	ctx, cancel := context.WithDeadline(t.Context(), start.Add(budget))
+	defer cancel()
+	request := intaketest.GitHubRequest(t, "/webhook/github", "status", "uncertain-then-denied", []byte(`{}`), nil)
+	answer := rig.serve(request.WithContext(ctx))
+	require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
+	require.EqualValues(t, 3, publishes.Load())
+	require.Less(t, c.Now().Sub(start), budget)
+	require.Equal(t, "uncertain-then-denied", takeStored(t, work).ID())
 }
 
 func TestIntakeStoredOnBothCloudQueues(t *testing.T) {
@@ -96,7 +176,7 @@ func TestIntakeStoredOnBothCloudQueues(t *testing.T) {
 				var writes atomic.Int32
 				rig, _, _ := cloudReceiver(t, cloud, func(context.Context, string) error {
 					writes.Add(1)
-					return errors.New("deliberate write refusal")
+					return cloud.refusal("deliberate write refusal")
 				}, 300*time.Millisecond)
 				answer := rig.serve(intaketest.GitHubRequest(t, "/webhook/github", "push", "refused", []byte(`{}`), nil))
 				require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
@@ -107,19 +187,30 @@ func TestIntakeStoredOnBothCloudQueues(t *testing.T) {
 				var writes atomic.Int32
 				rig, _, other := cloudReceiver(t, cloud, func(context.Context, string) error {
 					if writes.Add(1) == 1 {
-						return errors.New("deliberate first write refusal")
+						return cloud.refusal("deliberate first write refusal")
 					}
 					return nil
 				}, 0)
 				answer := rig.serve(intaketest.GitHubRequest(t, "/webhook/github", "push", "retried", []byte(`{}`), nil))
 				require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
 				require.EqualValues(t, 2, writes.Load())
-				require.Equal(t, "retried", takeStored(t, other).ID())
+				ctx, cancel := context.WithTimeout(testwait.Context(t), 3*time.Second)
+				defer cancel()
+				messages, err := other.Take(ctx, 2)
+				require.NoError(t, err)
+				require.Len(t, messages, 1)
+				stored, err := delivery.Read(messages[0].Message())
+				require.NoError(t, err)
+				require.Equal(t, "retried", stored.ID())
+				require.NoError(t, messages[0].Confirm(ctx))
 			})
 			for _, row := range []struct {
-				route delivery.Route
-				bound time.Duration
-			}{{delivery.GitHub, 8 * time.Second}, {delivery.Slack, 2500 * time.Millisecond}} {
+				route                 delivery.Route
+				wireLimit, workBudget time.Duration
+			}{
+				{delivery.GitHub, 8 * time.Second, 6500 * time.Millisecond},
+				{delivery.Slack, 2500 * time.Millisecond, time.Second},
+			} {
 				t.Run("silent/"+string(row.route), func(t *testing.T) {
 					t.Parallel()
 					var writes atomic.Int32
@@ -131,14 +222,16 @@ func TestIntakeStoredOnBothCloudQueues(t *testing.T) {
 					address := "http://" + serveOnReceiverServer(t, rig, clock.Real())
 					request := signedRequest(t, row.route, address+"/webhook/"+string(row.route), eventBody(t, row.route))
 					before := time.Now()
-					response, err := (&http.Client{Timeout: row.bound}).Do(request)
+					response, err := (&http.Client{Timeout: row.wireLimit + time.Second}).Do(request)
 					require.NoError(t, err)
 					defer response.Body.Close()
-					took := time.Since(before)
+					_, err = io.Copy(io.Discard, response.Body)
+					require.NoError(t, err)
+					replyTime := time.Since(before)
 					require.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
 					require.Positive(t, writes.Load(), "cloud did not exercise the silent write")
-					require.GreaterOrEqual(t, took, row.bound-250*time.Millisecond)
-					require.LessOrEqual(t, took, row.bound)
+					require.GreaterOrEqual(t, replyTime, row.workBudget)
+					require.Less(t, replyTime+testIngressDelay(row.route), row.wireLimit)
 				})
 			}
 			t.Run("signature_and_lanes", func(t *testing.T) {

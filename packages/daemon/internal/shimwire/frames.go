@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -167,7 +168,10 @@ type LauncherHello struct {
 	// DispatchTaskStart says that the image of this launcher has the command `dispatch task start`, by which an
 	// agent of a start through ACP gets its task: the daemon tells it no other way. The images of v54.2.0 to
 	// v57.0.0 do not have it, although their launchers say SendsReports. launcherconn.Session.TakesAgentRun reads it.
-	DispatchTaskStart bool `json:"dispatchTaskStart,omitempty"`
+	DispatchTaskStart bool     `json:"dispatchTaskStart,omitempty"`
+	ActivationUID     string   `json:"activationUid,omitempty"`
+	AdoptedIssue      string   `json:"adoptedIssue,omitempty"`
+	AdoptedRoles      []string `json:"adoptedRoles,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -529,7 +533,30 @@ type LauncherStart struct {
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
 	Agent            *LauncherAgentOrder       `json:"agent,omitempty"`
+	SessionDSN       Secret                    `json:"sessionDsn,omitempty"`
 }
+
+// Secret is a credential a frame carries to the launcher, such as the session store's login. The
+// frame's JSON holds it; fmt and slog show it as [redacted], so a log or an error that prints the
+// frame shows no part of it.
+type Secret string
+
+const redactedSecret = "[redacted]"
+
+// MaxSessionDSN is the longest session store login a launcher_start carries, in bytes.
+const MaxSessionDSN = 4096
+
+// String is [redacted].
+func (Secret) String() string { return redactedSecret }
+
+// GoString is [redacted].
+func (Secret) GoString() string { return redactedSecret }
+
+// Format writes [redacted] for every verb.
+func (Secret) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(redactedSecret)) }
+
+// LogValue is [redacted].
+func (Secret) LogValue() slog.Value { return slog.StringValue(redactedSecret) }
 
 type LauncherGitHubCredential struct {
 	HostsFile   string `json:"hostsFile"`
@@ -558,13 +585,21 @@ func (r SessionRefusal) Error() string {
 	return string(r)
 }
 
+type StartDisposition string
+
+const (
+	StartNotStarted StartDisposition = "not-started"
+	StartMayHaveRun StartDisposition = "may-have-run"
+)
+
 type LauncherStartResult struct {
-	ID                  string         `json:"id"`
-	OK                  bool           `json:"ok"`
-	RunningGeneration   uint64         `json:"runningGeneration,omitempty"`
-	Error               string         `json:"error,omitempty"`
-	Session             SessionRefusal `json:"session,omitempty"`
-	CheckoutUnavailable bool           `json:"checkoutUnavailable,omitempty"`
+	ID                  string           `json:"id"`
+	OK                  bool             `json:"ok"`
+	RunningGeneration   uint64           `json:"runningGeneration,omitempty"`
+	Error               string           `json:"error,omitempty"`
+	Session             SessionRefusal   `json:"session,omitempty"`
+	Disposition         StartDisposition `json:"disposition,omitempty"`
+	CheckoutUnavailable bool             `json:"checkoutUnavailable,omitempty"`
 
 	// WaitsFor says which report of the run before has no answer of Dispatch yet. The order was not wrong, and
 	// the daemon gives it again.
@@ -1360,6 +1395,17 @@ func (f LauncherHello) Validate() error {
 		return fmt.Errorf("%w: launcher_hello carries no launcherId", ErrMalformedFrame)
 	case f.LeakCheckInstalled && f.LeakCheckTag == "":
 		return fmt.Errorf("%w: launcher_hello says a leak check is installed and names no leakCheckTag", ErrMalformedFrame)
+	case f.ActivationUID != "" && !plainName(f.ActivationUID):
+		return fmt.Errorf("%w: launcher_hello activation %q is not one path name", ErrMalformedFrame, redact.Runes(f.ActivationUID, 80))
+	case f.AdoptedIssue != "" && !f.Actor:
+		return fmt.Errorf("%w: a launcher_hello that is not an actor's names adopted issue %q", ErrMalformedFrame, redact.Runes(f.AdoptedIssue, 80))
+	case len(f.AdoptedRoles) != 0 && !f.Actor:
+		return fmt.Errorf("%w: a launcher_hello that is not an actor's names adopted roles", ErrMalformedFrame)
+	}
+	for _, role := range f.AdoptedRoles {
+		if !plainName(role) {
+			return fmt.Errorf("%w: launcher_hello adopted role %q is not one path name", ErrMalformedFrame, redact.Runes(role, 80))
+		}
 	}
 	return nil
 }
@@ -1379,6 +1425,9 @@ func (f LauncherStart) Validate() error {
 		if name == "." || strings.ContainsRune(name, 0) || !filepath.IsLocal(filepath.FromSlash(name)) || path.Clean(name) != name {
 			return fmt.Errorf("%w: launcher_start file name %q is no path under the generation's directory", ErrMalformedFrame, name)
 		}
+	}
+	if dsn := string(f.SessionDSN); len(dsn) > MaxSessionDSN || strings.ContainsAny(dsn, "\r\n\x00") {
+		return fmt.Errorf("%w: launcher_start sessionDsn is not one line of at most %d bytes", ErrMalformedFrame, MaxSessionDSN)
 	}
 	if credential := f.GitHubCredential; credential != nil {
 		if credential.WaitMs <= 0 {

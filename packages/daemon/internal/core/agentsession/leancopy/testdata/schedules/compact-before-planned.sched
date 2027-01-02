@@ -3,7 +3,7 @@
 # that asked for it. A request with no boundary above the newest checkpoint is skipped.
 input 1 wake
 turn_started 2 1
-reply 3 1 1 more none "call-1" executor
+reply 3 1 1 2 more none "call-1" executor
 context_full "shake"
 checkpoint 4 2
 context_full "shake"

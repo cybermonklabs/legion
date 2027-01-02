@@ -238,6 +238,8 @@ func TestReserveActorOwnerRecordsTheActorBeforeItExistsAndKeepsTheOwnersLiveOne(
 	withActivation.ActivationUID = "activation-3"
 	withVolume := issueActor("TEST-3", "test-3-aaaaaaaa")
 	withVolume.Volumes = []string{"volume-3"}
+	withPool := issueActor("TEST-3", "test-3-aaaaaaaa")
+	withPool.WorkerPool = "mvm-8g-a"
 	for _, refused := range []struct {
 		what   string
 		owner  ActorOwner
@@ -261,8 +263,9 @@ func TestReserveActorOwnerRecordsTheActorBeforeItExistsAndKeepsTheOwnersLiveOne(
 			Key: "TEST-3", CreateRequestID: requestIDOf("test-3-aaaaaaaa"), ActorOwnerState: ActorOwnerState{Template: "legion-actor"}}, nil, "actor_owners_intended_state_check"},
 		{"a reservation with no request ID", noRequestID, nil, "needs the request ID that the actor's CreateActor sends"},
 		{"a reservation with a request ID that is no UUID", badRequestID, nil, "invalid input syntax for type uuid"},
-		{"a reservation with an activation", withActivation, nil, "so it holds no activation and no volume"},
-		{"a reservation with a volume", withVolume, nil, "so it holds no activation and no volume"},
+		{"a reservation with an activation", withActivation, nil, "so it holds no activation, no volume and no worker pool"},
+		{"a reservation with a volume", withVolume, nil, "so it holds no activation, no volume and no worker pool"},
+		{"a reservation with a worker pool", withPool, nil, "so it holds no activation, no volume and no worker pool"},
 	} {
 		_, inserted, err := st.ReserveActorOwner(ctx, refused.owner)
 		if err == nil || inserted || refused.is != nil && !errors.Is(err, refused.is) || !strings.Contains(err.Error(), refused.reason) {

@@ -132,7 +132,8 @@ type Process interface {
 }
 
 // State is the conversation that is open and the turn that runs. Turn is empty when none runs, and Compacting says
-// that it is a compaction. EndsUnsent says that the journal holds the end of a turn that the daemon has not
+// that it is a compaction. Unasked says that the program has not asked the model in this turn yet, and the state comes again
+// at the first request. EndsUnsent says that the journal holds the end of a turn that the daemon has not
 // confirmed: a planned replacement of the pod waits for it. WaitsUnsent and ReportsUnsent say that a declared
 // wait or a report saved on the disk has no answer of Dispatch yet, as the last send of them left it; the
 // daemon is told again when either changes, so a suspend that they held back can come once they are sent.
@@ -145,6 +146,7 @@ type State struct {
 	WaitsUnsent   bool
 	ReportsUnsent bool
 	Compacting    bool
+	Unasked       bool
 	JobsRunning   bool
 	ResultWaiting bool
 	WorkOwed      bool
@@ -207,6 +209,15 @@ type Dispatch interface {
 // Takes says whether the program gives a block of this kind to the model. The runner puts a text in
 // the place of each other block.
 //
+// Asks says whether the program tells, with Signal.Asked, when it asks the model. Each turn of a program that cannot
+// tell counts as asking the model from its start.
+//
+// Keeps says whether the program keeps a message that it took during a turn, when the turn ends before the
+// model read it, and gives it to the model with the next prompt. The runner does not give it such a message again
+// while the program lives, and starts no command of the program while it keeps one. Unless a stop holds the message, the
+// runner sends that prompt itself, with none of the message's words. When the program ends before the conversation shows
+// the message, the runner gives it to the next program, with its words.
+//
 // Update and Extension read one message of the program. Ending says how a turn ended: with the
 // program's answer to the prompt, or with the error of the prompt. For a turn that the program
 // started itself, both are zero. The runner calls it once for each Signal.Result, in the same order,
@@ -221,10 +232,12 @@ type Dispatch interface {
 // Capabilities are what the runner tells the program it can do, when it connects. The runner itself adds that
 // it reads compactions.
 //
-// Background gives the ID and the Name of each background job that runs, always in the same order. When the
-// program dies, the runner tells the agent which jobs these were. A job that started in the turn that runs can
-// be missing until that turn ends. A job with Blocks has ended, and no Signal has said so yet. A program that
-// tells the agent itself gives none.
+// Background gives the ID and the Name of each background job that runs. When the program dies, the runner tells the
+// agent which jobs these were. A job that started in the turn that runs can be missing until that turn ends. One
+// that has ended still runs here until its end is told: a program that begins a turn with the result itself drops it
+// with the Signal of that turn, and for the others a Signal has it in Ended. Until then such a job can have Blocks,
+// its result. A program that tells the agent itself gives none. A job that runs again, such as a subagent with a
+// further task, has another ID: the journal knows for days what it told of the first.
 //
 // Busy says that a background job of the program runs that Background does not give, such as one of a program that
 // tells the agent itself, or that such a job ended and the program has not yet taken up its end in a turn of its
@@ -246,6 +259,8 @@ type Program interface {
 	Ask(ctx context.Context, conn *acpclient.Conn, session *acpclient.Session) error
 	Withholds() map[string]string
 	Takes(block acp.ContentBlock) bool
+	Asks() bool
+	Keeps() bool
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
 	Call(update acpclient.Update) ToolCall
@@ -256,6 +271,19 @@ type Program interface {
 	Shows(conversation string, sent []string) (Shown, error)
 	Size(blocks []acp.ContentBlock) int
 	Place(conversation string, sought Sought) (Place, error)
+}
+
+// Settler is a Program that can answer a prompt before it has written the turn into its conversation.
+// Settle returns once the program has written what it did before the call. The runner calls it after
+// each answer to a prompt, outside its locks and before Ending, and calls Ending also when Settle fails.
+type Settler interface {
+	Settle(ctx context.Context) error
+}
+
+// Compacter is a Program that shows a compaction only in its conversation, and sends no update of it.
+// Compacted says whether the turn of the last Ending compacted the conversation.
+type Compacter interface {
+	Compacted() bool
 }
 
 // ToolCall is what one update tells of a tool call. A zero field says nothing, and what an earlier update
@@ -273,14 +301,17 @@ type ToolCall struct {
 
 // Signal is what a message of the program says about its turns. Most messages say nothing.
 //
-// Running says that the program began to work, and Idle that it stopped. Working says that the
-// message is a piece of work, which no idle program sends. Took is the ID that the program gave to a
-// prompt: when it takes that prompt, and again with the result that answers it. From then on the
-// program has the prompt in its memory for as long as it lives, also when the conversation on the disk
-// does not show it, so the runner never gives it the same prompt again. Result says that the
-// program gave the result of the turn that runs. What follows before Idle is a late message of that
-// turn, unless it begins another turn. A stop can end a turn before its result comes: when Took named
-// the prompt before that end, the result belongs to that turn, and changes and begins nothing.
+// Running says that the program began to work, and Idle that it stopped. Text, thoughts and tool calls say nothing of
+// the turn, since the adapter also sends the text of a result once more after it. Asked says that the program asks the
+// model in the turn that runs: it requests, retries a request or compacts. Only a request to the model is work, and
+// the journal saves the first one of each turn. A program that cannot tell never says it: see Program.Asks.
+// Took is the ID that the program gave to a prompt: when it takes that prompt, and again with the result that answers
+// it. From then on the program has the prompt in its memory for as long as it lives, also when the conversation on the
+// disk does not show it, so the runner never gives it the same prompt again. Result says that the program gave the
+// result of the turn that runs. It ends a turn that the program started itself. The turn of a prompt ends with the
+// program's answer, and what comes between the two belongs to that turn. What the program says of a turn after that,
+// unless it is idle, begins a turn of the program. A stop can end a turn before its result comes: when Took named the
+// prompt before that end, the result belongs to that turn, and changes and begins nothing.
 //
 // Ended are background jobs of the agent that ended, where the program starts no turn for them itself. Died
 // says that the program behind the adapter died and starts again, without the results that only it had and
@@ -289,7 +320,7 @@ type ToolCall struct {
 type Signal struct {
 	Running bool
 	Idle    bool
-	Working bool
+	Asked   bool
 	Took    string
 	Result  bool
 	Ended   []Job
@@ -299,7 +330,7 @@ type Signal struct {
 }
 
 func (s Signal) says() bool {
-	return s.Running || s.Idle || s.Working || s.Took != "" || s.Result || s.ofJobs()
+	return s.Running || s.Idle || s.Took != "" || s.Result || s.ofJobs()
 }
 
 func (s Signal) ofJobs() bool { return s.Died || len(s.Ended) > 0 || s.Jobs }

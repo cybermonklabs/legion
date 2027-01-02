@@ -16,9 +16,10 @@ const MeaningVectorPassApplicationName = MaintenanceApplicationPrefix + "meaning
 const EarlierGraphBuildApplication = MaintenanceApplicationPrefix + "index-build"
 
 // MaintenanceBackend is the condition, over pg_stat_activity a, of a maintenance backend of this
-// login in this database: one whose name begins with the prefix, which holds no LIKE wildcard, or
-// the session of an index build, whose name tells a migration run whether it may cancel that build
-// (IndexBuildApplication, and SearchBM25BuildApplication for a bm25 build).
+// login in this database: one whose name begins with the prefix, which holds no LIKE wildcard, the
+// session of an index build, whose name tells a migration run whether it may cancel that build
+// (IndexBuildApplication, and SearchBM25BuildApplication for a bm25 build), or a step of the search
+// index compaction (SearchIndexStepApplicationName).
 const MaintenanceBackend = `a.datname = pg_catalog.current_database() and a.usename = current_user
 	and (a.application_name like '` + MaintenanceApplicationPrefix + `%'
-		or a.application_name in ('` + IndexBuildApplication + `', '` + SearchBM25BuildApplication + `'))`
+		or a.application_name in ('` + IndexBuildApplication + `', '` + SearchBM25BuildApplication + `', '` + SearchIndexStepApplicationName + `'))`

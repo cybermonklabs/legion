@@ -19,7 +19,7 @@ def stepRunInDoubt (s : State) (e : Event) : State × List Effect :=
 
 /-- A call planned and started; its process and its record are gone. -/
 def started : List Event :=
-  [.input 1 true, .turnStarted 2 1, .reply 3 1 1 [⟨"a", .executor⟩] false .none,
+  [.input 1 true, .turnStarted 2 1, .reply 3 1 1 2 [⟨"a", .executor⟩] false .none,
     .toolPlanned 4 "a" false, .toolStarted 5 "a"]
 
 def lost : Event := .recovered [] [] ["a"]

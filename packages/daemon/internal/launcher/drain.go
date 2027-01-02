@@ -43,7 +43,7 @@ func (d *drainer) activeTurns() int {
 	active := 0
 	for _, m := range managers {
 		m.mu.Lock()
-		if m.child != nil && m.child.agentRun != nil && m.child.agentRun.Turn != "" {
+		if c := m.child; c != nil && (c.shimRun || c.agentRun != nil && c.agentRun.Turn != "") {
 			active++
 		}
 		m.mu.Unlock()

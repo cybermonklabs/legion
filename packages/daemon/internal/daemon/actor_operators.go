@@ -5,10 +5,12 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/sjawhar/legion/daemon/internal/actorrequests"
@@ -36,8 +38,12 @@ func readActorOperators(block *config.ActorOperators) (*actorOperators, error) {
 	if block == nil {
 		return nil, nil
 	}
-	if err := actorrequests.CheckRescueCopy(block.RescueImage, block.RescueWorkerPool); err != nil {
+	if err := actorrequests.CheckRescueCopy(block.RescueImage); err != nil {
 		return nil, fmt.Errorf("%s: %w", actorOperatorsKey, err)
+	}
+	placements, err := rescuePlacementsOf(block.RescuePlacements)
+	if err != nil {
+		return nil, err
 	}
 	rc, _, err := restConfigOf(block.Kubeconfig, block.Context, actorOperatorsKey)
 	if err != nil {
@@ -51,15 +57,38 @@ func readActorOperators(block *config.ActorOperators) (*actorOperators, error) {
 	if err != nil {
 		return nil, err
 	}
-	copier := actorrequests.KubernetesCopy{Config: rc, Core: kube.CoreV1(), Image: block.RescueImage, WorkerPool: block.RescueWorkerPool}
+	copier := actorrequests.KubernetesCopy{Config: rc, Core: kube.CoreV1(), Image: block.RescueImage}
 	return &actorOperators{
 		caller: actorrequests.KubernetesCaller(kube.AuthenticationV1().TokenReviews(), kube.AuthorizationV1().SubjectAccessReviews()),
 		rescue: &actors.Rescue{
-			Claims:    actorrequests.ClaimClient{Origin: block.ClaimWriter, HTTP: claims, TokenFile: block.ClaimTokenFile},
-			Copy:      copier.Copy,
-			RemovePod: copier.RemovePod,
+			Claims:     actorrequests.ClaimClient{Origin: block.ClaimWriter, HTTP: claims, TokenFile: block.ClaimTokenFile},
+			Placements: placements,
+			Copy:       copier.Copy,
+			RemovePod:  copier.RemovePod,
 		},
 	}, nil
+}
+
+// rescuePlacementsOf is the rescue placement of each worker class that the block names, each one
+// that a rescue pod can carry.
+func rescuePlacementsOf(classes map[string]config.RescuePlacement) (actorrequests.Placements, error) {
+	if len(classes) == 0 {
+		return nil, fmt.Errorf("%s.rescue_placements names no worker class", actorOperatorsKey)
+	}
+	placements := make(actorrequests.Placements, len(classes))
+	for class, c := range classes {
+		placement := actorrequests.Placement{NodeSelector: maps.Clone(c.NodeSelector)}
+		for _, t := range c.Tolerations {
+			placement.Tolerations = append(placement.Tolerations, corev1.Toleration{
+				Key: t.Key, Operator: corev1.TolerationOperator(t.Operator), Value: t.Value, Effect: corev1.TaintEffect(t.Effect),
+			})
+		}
+		if err := placement.Check(); err != nil {
+			return nil, fmt.Errorf("%s.rescue_placements.%s: %w", actorOperatorsKey, class, err)
+		}
+		placements[class] = placement
+	}
+	return placements, nil
 }
 
 // claimWriterClient is the claim writer's HTTPS client: it trusts only the roots in caFile when

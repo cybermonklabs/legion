@@ -10,11 +10,13 @@ import (
 const actorsBlock = `runtime:
   actors:
     api_address: https://substrate.internal.example:8443
+    api_token_file: /var/run/secrets/substrate-api/token
     issue_template: legion-issue
     controller_template: legion-controller
     worker_stream_host: stream.demo.legion.internal
     worker_stream_ca_file: /etc/legion/worker-stream-ca.pem
     session_dsn_file: /var/run/legion/session-store/dsn
+    daemon_session_dsn_file: /etc/legion/actor-store/dsn
     env:
       PI_CONFIG_FILES: /etc/legion/operator.json
       LEGION_MODEL_ROUTE: gateway
@@ -69,12 +71,13 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 	}
 	want := &Actors{
 		APIAddress:         "https://substrate.internal.example:8443",
-		APIAudience:        "https://substrate.internal.example:8443",
+		APITokenFile:       "/var/run/secrets/substrate-api/token",
 		IssueTemplate:      "legion-issue",
 		ControllerTemplate: "legion-controller",
 		WorkerStreamHost:   "stream.demo.legion.internal",
 		WorkerStreamCAFile: "/etc/legion/worker-stream-ca.pem",
 		SessionDSNFile:     "/var/run/legion/session-store/dsn",
+		DaemonDSNFile:      "/etc/legion/actor-store/dsn",
 		Env:                map[string]string{"PI_CONFIG_FILES": "/etc/legion/operator.json", "LEGION_MODEL_ROUTE": "gateway"},
 		ActorTokenIssuers: []ActorTokenIssuer{
 			{URL: "https://issuer.staging.example", CAFile: "/etc/legion/issuer-ca.pem"},
@@ -112,19 +115,12 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 		t.Errorf("Warnings = %q, want none: the daemon runs the block", cfg.Warnings)
 	}
 
-	withAudience, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "    issue_template:", "    api_audience: substrate-api\n    issue_template:")), noEnv)
-	if err != nil {
-		t.Fatalf("a block naming api_audience: LoadForValidation: %v", err)
-	}
-	if got := withAudience.Runtime.Actors.APIAudience; got != "substrate-api" {
-		t.Errorf("APIAudience = %q, want the audience the block names", got)
-	}
 	withoutPort, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "https://substrate.internal.example:8443", "https://substrate.internal.example")), noEnv)
 	if err != nil {
 		t.Fatalf("a block naming an api_address with no port: LoadForValidation: %v", err)
 	}
-	if a := withoutPort.Runtime.Actors; a.APIAddress != "https://substrate.internal.example" || a.APIAudience != a.APIAddress {
-		t.Errorf("APIAddress, APIAudience = %q, %q, want the HTTPS origin with no port for both", a.APIAddress, a.APIAudience)
+	if a := withoutPort.Runtime.Actors; a.APIAddress != "https://substrate.internal.example" {
+		t.Errorf("APIAddress = %q, want the HTTPS origin with no port", a.APIAddress)
 	}
 	withHosts, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "      session_store:", "      github: git.example\n      model_gateway: models.internal:4443\n      session_store:")), noEnv)
 	if err != nil {
@@ -132,6 +128,20 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 	}
 	if egress := withHosts.Runtime.Actors.Egress; egress.GitHub != (ActorEndpoint{"git.example", 443}) || egress.ModelGateway != (ActorEndpoint{"models.internal", 4443}) {
 		t.Errorf("Egress = %+v, want the GitHub and model gateway the block names", egress)
+	}
+}
+
+// Runtime actors refuses provider_keys: an actor's model calls go to the model gateway with its actor
+// token, and no provider key reaches an actor, so a key the file names would be dropped unread. The
+// control is the same actors file with no provider_keys, which loads.
+func TestTheActorsRuntimeRefusesProviderKeys(t *testing.T) {
+	t.Parallel()
+	if _, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")), noEnv); err != nil {
+		t.Fatalf("control: the actors file with no provider_keys: %v", err)
+	}
+	keyed := actorsFile(t, "", "") + "provider_keys: {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}\n"
+	if _, err := LoadForValidation(writeConfigFile(t, keyed), noEnv); err == nil || !strings.Contains(err.Error(), "provider_keys is not used when runtime is actors") {
+		t.Fatalf("LoadForValidation of an actors file with provider_keys = %v, want the refusal naming provider_keys", err)
 	}
 }
 
@@ -186,6 +196,11 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"an api address with a query", "https://substrate.internal.example:8443", "https://substrate.internal.example:8443?region=us", "not an HTTPS origin"},
 		{"an api address as host:port with no https scheme", "https://substrate.internal.example:8443", "substrate.internal.example:8443", "api_address is \"substrate.internal.example:8443\", which is not an HTTPS origin"},
 		{"no api address", "    api_address: https://substrate.internal.example:8443\n", "", "runtime.actors.api_address is required"},
+		{"no api token file", "    api_token_file: /var/run/secrets/substrate-api/token\n", "", "runtime.actors.api_token_file is required"},
+		{"an api token file that is relative", "/var/run/secrets/substrate-api/token", "substrate-api/token", "runtime.actors.api_token_file must be a clean absolute path"},
+		{"an api CA file, which no deployment sets", "    issue_template:", "    api_ca_file: /etc/legion/ca.pem\n    issue_template:", "unknown key runtime.actors.api_ca_file"},
+		{"an api server name, which no deployment sets", "    issue_template:", "    api_server_name: control.substrate.internal\n    issue_template:", "unknown key runtime.actors.api_server_name"},
+		{"an api audience, which the daemon no longer sends", "    issue_template:", "    api_audience: substrate-api\n    issue_template:", "unknown key runtime.actors.api_audience"},
 		{"a template that is no DNS label", "legion-issue", "Legion_Issue", "issue_template is \"Legion_Issue\", which is not a template name"},
 		{"no controller template", "    controller_template: legion-controller\n", "", "controller_template is required"},
 		{"a worker stream host with a scheme", "stream.demo.legion.internal", "wss://stream.demo.legion.internal", "worker_stream_host is \"wss://stream.demo.legion.internal\", which is not a DNS name"},
@@ -198,6 +213,10 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"a worker stream CA file that is not clean", "/etc/legion/worker-stream-ca.pem", "/etc/legion/../legion/worker-stream-ca.pem", "which is not a clean absolute path inside the actor"},
 		{"no session DSN file", "    session_dsn_file: /var/run/legion/session-store/dsn\n", "", "runtime.actors.session_dsn_file is required"},
 		{"a session DSN file that is relative", "/var/run/legion/session-store/dsn", "session-store/dsn", "session_dsn_file is \"session-store/dsn\", which is not a clean absolute path inside the actor"},
+		{"a session DSN file directly in the fixed root", "/var/run/legion/session-store/dsn", "/var/run/legion/dsn", "session_dsn_file is \"/var/run/legion/dsn\", which is not a file in a directory of its own directly under /var/run/legion"},
+		{"a session DSN file outside the fixed root", "/var/run/legion/session-store/dsn", "/work/session-store/dsn", "which is not a file in a directory of its own directly under /var/run/legion"},
+		{"no daemon session DSN file", "    daemon_session_dsn_file: /etc/legion/actor-store/dsn\n", "", "runtime.actors.daemon_session_dsn_file is required"},
+		{"a daemon session DSN file that is relative", "/etc/legion/actor-store/dsn", "actor-store/dsn", "daemon_session_dsn_file is \"actor-store/dsn\", which is not a clean absolute path in the daemon's pod"},
 		{"an env that is no mapping", "    env:\n      PI_CONFIG_FILES: /etc/legion/operator.json\n      LEGION_MODEL_ROUTE: gateway\n", "    env: [PI_CONFIG_FILES]\n", "runtime.actors.env must be a mapping of variable to value"},
 		{"an env that sets a credential", "      LEGION_MODEL_ROUTE: gateway", "      LEGION_MODEL_ROUTE: gateway\n      GITHUB_TOKEN: ghp_x", "runtime.actors.env entry 3 sets a credential-shaped variable: an actor's roles sign in with its actor token"},
 		{"an env that names a variable twice", "      LEGION_MODEL_ROUTE: gateway", "      LEGION_MODEL_ROUTE: gateway\n      PI_CONFIG_FILES: /etc/other.json", "runtime.actors.env entry 3 names a variable an earlier entry names"},
@@ -206,6 +225,7 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"an issuer with no url", "      - url: https://issuer.prod.example\n", "      - ca_file: /etc/ca.pem\n", "actor_token_issuers[1].url is required"},
 		{"an issuer CA file that is relative", "/etc/legion/issuer-ca.pem", "issuer-ca.pem", "ca_file must be a clean absolute path"},
 		{"two routes on one origin", "https://model-token.internal", "https://launcher-token.internal", "token_routes.model_gateway names https://launcher-token.internal, which runtime.actors.token_routes.launcher names too"},
+		{"two routes on one host and port", "https://model-token.internal", "https://launcher-token.internal:443", "token_routes.model_gateway names https://launcher-token.internal:443, which runtime.actors.token_routes.launcher names too"},
 		{"a route over http", "https://cipher-token.internal:8443", "http://cipher-token.internal:8443", "token_routes.cipher is \"http://cipher-token.internal:8443\", which is not an HTTPS origin"},
 		{"a route with its path", "https://launcher-token.internal", "https://launcher-token.internal/v1/actor-token", "not an HTTPS origin"},
 		{"a route with a trailing slash", "https://launcher-token.internal", "https://launcher-token.internal/", "token_routes.launcher is \"https://launcher-token.internal/\", which is not an HTTPS origin"},
@@ -218,6 +238,7 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"an egress host that is an address", "envoy-http.internal:8080", "10.1.2.3:8080", "whose host is not a DNS name"},
 		{"a Google host outside googleapis.com", "storage.googleapis.com", "storage.example.com", "google_apis[0] is \"storage.example.com\", which is no host under googleapis.com"},
 		{"an inspected host also passed through", "build.cluster.internal", "dispatch.internal", "runtime.actors.egress names dispatch.internal, which the egress gateway also passes through"},
+		{"an inspected endpoint a token route names", "build.cluster.internal", "launcher-token.internal", "runtime.actors.egress names launcher-token.internal:443, which runtime.actors.token_routes.launcher names too"},
 		{"a token route on a passed-through host", "https://model-token.internal", "https://envoy.internal", "token_routes.model_gateway names envoy.internal, which the egress gateway also passes through"},
 		{"a token route on the worker stream", "https://launcher-token.internal", "https://stream.demo.legion.internal", "token_routes.launcher names stream.demo.legion.internal, which the egress gateway also passes through"},
 		{"no egress", actorsBlock[strings.Index(actorsBlock, "    egress:\n"):], "", "runtime.actors.egress is required"},
@@ -295,6 +316,11 @@ func TestTheActorsRuntimeRefusesAWorkerStopTimeoutTheShimsStopDoesNotFit(t *test
 	}
 }
 
+// rescuePlacementsBlock is the rescue_placements block of actorsOperators.
+func rescuePlacementsBlock() string {
+	return actorsOperators[strings.Index(actorsOperators, "      rescue_placements:\n"):]
+}
+
 const actorsOperators = `    operators:
       kubeconfig: /etc/legion/ops/kubeconfig
       context: agent-infra
@@ -302,11 +328,24 @@ const actorsOperators = `    operators:
       claim_writer_ca_file: /etc/legion/ops/claims-ca.pem
       claim_token_file: /var/run/secrets/actor-claim-writer/token
       rescue_image: us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-      rescue_worker_pool: substrate-mvm-8g
+      rescue_placements:
+        shared-microvm:
+          node_selector:
+            cloud.google.com/compute-class: shared-microvm
+          tolerations:
+            - {key: cloud.google.com/compute-class, operator: Equal, value: shared-microvm, effect: NoSchedule}
+            - {key: sandbox.gke.io/runtime, operator: Equal, value: microvm, effect: NoSchedule}
+        mvm-8g:
+          node_selector: {ate.theorem.dev/worker-class: mvm-8g}
+          tolerations:
+            - key: ate.dev/sandboxClass
+              operator: Equal
+              value: microvm
+              effect: NoSchedule
 `
 
-// The optional operators block sets up the operator route and a rescue's claim writer and copy;
-// a block without it serves no route.
+// The optional operators block sets up the operator route and a rescue's claim writer and copy,
+// with the rescue placement of each worker class; a block without it serves no route.
 func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
 	t.Parallel()
 	withOps := func(old, new string) string {
@@ -331,9 +370,21 @@ func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
 	want := &ActorOperators{
 		Kubeconfig: "/etc/legion/ops/kubeconfig", Context: "agent-infra",
 		ClaimWriter: "https://claims.agent-infra.internal", ClaimWriterCAFile: "/etc/legion/ops/claims-ca.pem",
-		ClaimTokenFile:   "/var/run/secrets/actor-claim-writer/token",
-		RescueImage:      "us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		RescueWorkerPool: "substrate-mvm-8g",
+		ClaimTokenFile: "/var/run/secrets/actor-claim-writer/token",
+		RescueImage:    "us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		RescuePlacements: map[string]RescuePlacement{
+			"shared-microvm": {
+				NodeSelector: map[string]string{"cloud.google.com/compute-class": "shared-microvm"},
+				Tolerations: []RescueToleration{
+					{Key: "cloud.google.com/compute-class", Operator: "Equal", Value: "shared-microvm", Effect: "NoSchedule"},
+					{Key: "sandbox.gke.io/runtime", Operator: "Equal", Value: "microvm", Effect: "NoSchedule"},
+				},
+			},
+			"mvm-8g": {
+				NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "mvm-8g"},
+				Tolerations:  []RescueToleration{{Key: "ate.dev/sandboxClass", Operator: "Equal", Value: "microvm", Effect: "NoSchedule"}},
+			},
+		},
 	}
 	if got := cfg.Runtime.Actors.Operators; !reflect.DeepEqual(got, want) {
 		t.Fatalf("Operators = %+v, want %+v", got, want)
@@ -351,7 +402,23 @@ func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
 		{"no claim token file", "      claim_token_file: /var/run/secrets/actor-claim-writer/token\n", "", "runtime.actors.operators.claim_token_file is required"},
 		{"a rescue image by tag", "tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "tar:v1", "which is not pinned by digest"},
 		{"no rescue image", "      rescue_image: us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", "", "runtime.actors.operators.rescue_image is required"},
-		{"a pool the admission refuses", "substrate-mvm-8g", "default-pool", "rescue_worker_pool is \"default-pool\", which is none of the pools"},
+		{"no rescue placements", rescuePlacementsBlock(), "", "runtime.actors.operators.rescue_placements is required"},
+		{"rescue placements that name no class", rescuePlacementsBlock(), "      rescue_placements: {}\n", "rescue_placements names no worker class"},
+		{"a class that is no DNS label", "        mvm-8g:\n", "        MVM_8g:\n", "names the worker class \"MVM_8g\", which is not a DNS label"},
+		{"a class with no node selector", "          node_selector: {ate.theorem.dev/worker-class: mvm-8g}\n", "", "rescue_placements.mvm-8g.node_selector is required"},
+		{"an empty node selector", "{ate.theorem.dev/worker-class: mvm-8g}", "{}", "rescue_placements.mvm-8g.node_selector names no node label"},
+		{"a node selector with a bad label key", "{ate.theorem.dev/worker-class: mvm-8g}", "{\"worker class\": mvm-8g}", "names \"worker class\", which is not a node label key"},
+		{"a node selector with a bad label value", "{ate.theorem.dev/worker-class: mvm-8g}", "{ate.theorem.dev/worker-class: \"mvm 8g\"}", "is \"mvm 8g\", which is not a label value"},
+		{"a class with no toleration", "          tolerations:\n            - key: ate.dev/sandboxClass\n              operator: Equal\n              value: microvm\n              effect: NoSchedule\n",
+			"          tolerations: []\n", "rescue_placements.mvm-8g.tolerations names no toleration"},
+		{"a toleration by Exists", "              operator: Equal\n", "              operator: Exists\n", "rescue_placements.mvm-8g.tolerations[0].operator is \"Exists\", not Equal"},
+		{"a toleration with no value", "              value: microvm\n", "", "rescue_placements.mvm-8g.tolerations[0].value is required"},
+		{"a toleration with no effect", "              effect: NoSchedule\n", "", "rescue_placements.mvm-8g.tolerations[0].effect is required"},
+		{"a toleration with an unknown effect", "              effect: NoSchedule\n", "              effect: NoRun\n", "tolerations[0].effect is \"NoRun\", which is none of the taint effects"},
+		{"a toleration with an unknown key", "              effect: NoSchedule\n", "              effect: NoSchedule\n              toleration_seconds: 30\n",
+			"unknown key runtime.actors.operators.rescue_placements.mvm-8g.tolerations[0].toleration_seconds"},
+		{"a class with an unknown key", "          node_selector: {ate.theorem.dev/worker-class: mvm-8g}\n",
+			"          node_selector: {ate.theorem.dev/worker-class: mvm-8g}\n          affinity: {}\n", "unknown key runtime.actors.operators.rescue_placements.mvm-8g.affinity"},
 		{"an operators block that is no mapping", actorsOperators, "    operators: [claim_writer]\n", "runtime.actors.operators must be a mapping"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

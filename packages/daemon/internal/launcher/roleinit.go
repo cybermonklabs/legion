@@ -346,7 +346,13 @@ func (c RoleCover) requiredUnder(root string) []string {
 // then builds a home layer of its own in memory and a stage of its own, and touches neither of the
 // program's, which the program holds for as long as it lives. Every other directory of the role is
 // the same as the program's, so such a command reads and writes the role's private, state,
-// agent-secrets and gh directories and the issue's disk.
+// agent-secrets and gh directories and the issue's disk. DSNFile, with DSNFD, is where the role
+// reads the session store's login (OMP_SESSION_SQL_DSN_FILE): role-init reads the login from the
+// launcher's descriptor DSNFD and writes it there, mode 0400, in a memory filesystem it mounts for
+// the role over the file's directory, a directory of its own directly under FixedRoot.
+//
+// Preloads says that Argv starts Oh My Pi itself and not the shim, so role-init gives it the preload that the
+// environment names, as the shim does (shimwire.PreloadedAgentEnv).
 type RoleInitConfig struct {
 	RoleCover
 	Role       string    `json:"role"`
@@ -355,9 +361,13 @@ type RoleInitConfig struct {
 	Argv       []string  `json:"argv"`
 	MicroVM    bool      `json:"microVM"`
 	OwnHome    bool      `json:"ownHome,omitempty"`
+	Preloads   bool      `json:"preloads,omitempty"`
+	DSNFile    string    `json:"dsnFile,omitempty"`
+	DSNFD      int       `json:"dsnFd,omitempty"`
 	Stdout     io.Writer `json:"-"`
 	Stderr     io.Writer `json:"-"`
 	launch     roleInitLauncher
+	login      shimwire.Secret
 }
 
 type roleInitLauncher func(cfg RoleInitConfig) (argv, env []string, err error)
@@ -366,8 +376,17 @@ const (
 	MicroVMFlag      = "microvm"
 	MicroVMFlagUsage = "the pod runs in a GKE Sandbox microVM rather than under gVisor"
 
+	PreloadsFlag      = "preloads"
+	PreloadsFlagUsage = "this role-init starts Oh My Pi itself and no shim, so it gives it the preload that its environment names"
+
 	OwnHomeFlag      = "own-home"
 	OwnHomeFlagUsage = "this role-init runs a command of the launcher for the role, so it builds a home layer of its own in memory and a stage of its own, and leaves the role's program's home layer and stage alone"
+
+	DSNFileFlag      = "session-dsn-file"
+	DSNFileFlagUsage = "where the role reads the session store's login: role-init writes it there, mode 0400, in a memory filesystem of the role's own over the file's directory, a directory of its own directly under the fixed root; given with --" + DSNFDFlag
+
+	DSNFDFlag      = "session-dsn-fd"
+	DSNFDFlagUsage = "the descriptor role-init reads the session store's login from, which the launcher writes and closes; given with --" + DSNFileFlag
 )
 
 func launcherUIDMap(text string) bool {
@@ -444,6 +463,27 @@ func (c RoleInitConfig) validate() error {
 		return fmt.Errorf("role-init: status descriptor %d is not one the launcher passes", c.StatusFD)
 	case len(c.Argv) == 0:
 		return errors.New("role-init: no shim argv")
+	case c.DSNFD == 0 && c.DSNFile == "":
+		return nil
+	case c.DSNFD <= roleStatusFD || c.DSNFD == c.StatusFD:
+		return fmt.Errorf("role-init: session store login descriptor %d is not one the launcher passes", c.DSNFD)
+	}
+	return c.RoleCover.checkLoginFile("role-init", c.DSNFile)
+}
+
+func (c RoleCover) checkLoginFile(command, file string) error {
+	dir := filepath.Dir(file)
+	if !filepath.IsAbs(file) || filepath.Clean(file) != file || !isOneName(filepath.Base(file)) || filepath.Dir(dir) != filepath.Clean(c.FixedRoot) {
+		return fmt.Errorf("%s: the session store's login file %q is not a file in a directory of its own directly under the fixed root %s", command, file, c.FixedRoot)
+	}
+	placed := []string{filepath.Join(c.FixedRoot, RoleTestPGLog)}
+	for _, replaced := range c.replaced() {
+		placed = append(placed, replaced.path)
+	}
+	for _, other := range placed {
+		if other != "" && overlaps(dir, other) {
+			return fmt.Errorf("%s: the session store's login directory %s holds or lies in %s, which the role's cover places", command, dir, other)
+		}
 	}
 	return nil
 }
@@ -529,6 +569,12 @@ func roleInitLaunch(cfg RoleInitConfig) (argv, env []string, err error) {
 	if cfg.OwnHome {
 		argv = append(argv, "--"+OwnHomeFlag)
 	}
+	if cfg.Preloads {
+		argv = append(argv, "--"+PreloadsFlag)
+	}
+	if cfg.DSNFD != 0 {
+		argv = append(argv, "--"+DSNFileFlag, cfg.DSNFile, "--"+DSNFDFlag, strconv.Itoa(cfg.DSNFD))
+	}
 	argv = append(argv,
 		"--role", cfg.Role, "--generation", strconv.FormatUint(cfg.Generation, 10),
 		"--status-fd", strconv.Itoa(cfg.StatusFD), "--",
@@ -555,6 +601,7 @@ type roleProcess struct {
 	cmd    *exec.Cmd
 	status *os.File
 	write  *os.File
+	login  *os.File
 	output []io.Writer
 }
 
@@ -564,6 +611,9 @@ func newRoleProcess(cfg RoleInitConfig, env []string, stdout, stderr io.Writer) 
 		return nil, err
 	}
 	cfg.StatusFD = roleStatusFD
+	if cfg.login != "" {
+		cfg.DSNFD = roleStatusFD + 1
+	}
 	launch := cfg.launch
 	if launch == nil {
 		launch = roleInitLaunch
@@ -584,12 +634,39 @@ func newRoleProcess(cfg RoleInitConfig, env []string, stdout, stderr io.Writer) 
 	if cfg.MicroVM {
 		cmd.WaitDelay = roleNamespaceDrain
 	}
-	return &roleProcess{cmd: cmd, status: read, write: write}, nil
+	process := &roleProcess{cmd: cmd, status: read, write: write}
+	if cfg.login != "" {
+		if process.login, err = loginPipe(cfg.login); err != nil {
+			_, _ = read.Close(), write.Close()
+			return nil, fmt.Errorf("role %s session store login pipe: %w", cfg.Role, err)
+		}
+		cmd.ExtraFiles = append(cmd.ExtraFiles, process.login)
+	}
+	return process, nil
+}
+
+func loginPipe(login shimwire.Secret) (*os.File, error) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	_, err = write.WriteString(string(login))
+	if closeErr := write.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = read.Close()
+		return nil, err
+	}
+	return read, nil
 }
 
 func (p *roleProcess) start() error {
 	err := p.cmd.Start()
 	_ = p.write.Close()
+	if p.login != nil {
+		_ = p.login.Close()
+	}
 	if err != nil {
 		_ = p.status.Close()
 	}

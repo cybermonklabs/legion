@@ -100,7 +100,7 @@ func TestAJobThatPassesFromProcessToProcessDoesNotOutliveTheWordThatItEnded(t *t
 	died := make(chan os.Signal, 1)
 	signal.Notify(died, syscall.SIGCHLD)
 	defer signal.Stop(died)
-	go reapOrphans(t.Context(), died, []*manager{r.m}, r.m.guard)
+	go reapOrphans(t.Context(), died, newRoster([]*manager{r.m}), r.m.guard)
 	goes := filepath.Join(t.TempDir(), "goes")
 	anyLeft := func() bool {
 		listed, err := roleDescendants(os.Getpid())

@@ -1,25 +1,40 @@
-import type { ReactNode } from "react";
-import { flushSync } from "react-dom";
-import { createRoot, type Root } from "react-dom/client";
+import { type ReactNode, useEffect, useSyncExternalStore } from "react";
 
+import { valueStore } from "../../lib/value-store";
 import { AppDialog } from "../shell/AppDialog";
+import { ErrorBoundary } from "../shell/ErrorBoundary";
 
-function PictureViewer({
-  caption,
-  onClose,
-  src,
-}: {
-  caption: string;
-  onClose: () => void;
-  src: string;
-}): ReactNode {
+export interface PictureLightbox {
+  readonly close: () => void;
+}
+
+interface ShownPicture extends PictureLightbox {
+  readonly caption: string;
+  readonly src: string;
+}
+
+const shown = valueStore<ShownPicture | undefined>(undefined);
+
+export function openPictureLightbox(src: string, caption: string): PictureLightbox {
+  const picture: ShownPicture = {
+    caption,
+    close: () => {
+      if (shown.get() === picture) shown.set(undefined);
+    },
+    src,
+  };
+  shown.set(picture);
+  return picture;
+}
+
+function PictureViewer({ caption, close, src }: ShownPicture): ReactNode {
   return (
     <AppDialog
       backdrop={80}
       data-testid="picture-lightbox"
       label={caption === "" ? "Picture" : caption}
-      onClickCapture={onClose}
-      onClose={onClose}
+      onClickCapture={close}
+      onClose={close}
       placement="picture"
     >
       <img alt={caption} className="max-h-full max-w-full object-contain" src={src} />
@@ -27,50 +42,12 @@ function PictureViewer({
   );
 }
 
-export interface PictureLightbox {
-  readonly close: () => void;
-}
-
-let viewer: { readonly host: HTMLElement; readonly root: Root } | undefined;
-let shown: PictureLightbox | undefined;
-let opened = 0;
-
-function rootIn(document: Document): Root {
-  if (viewer === undefined || !viewer.host.isConnected) {
-    viewer?.root.unmount();
-    shown = undefined;
-    const host = document.createElement("div");
-    document.body.append(host);
-    viewer = { host, root: createRoot(host) };
-  }
-  return viewer.root;
-}
-
-export function openPictureLightbox(
-  document: Document,
-  src: string,
-  caption: string
-): PictureLightbox | undefined {
-  const root = rootIn(document);
-  if (shown !== undefined) return undefined;
-  const lightbox: PictureLightbox = {
-    close: () => {
-      if (shown !== lightbox) return;
-      shown = undefined;
-      root.render(null);
-    },
-  };
-  shown = lightbox;
-  opened += 1;
-  flushSync(() => {
-    root.render(
-      <PictureViewer
-        caption={caption}
-        key={opened}
-        onClose={() => flushSync(lightbox.close)}
-        src={src}
-      />
-    );
-  });
-  return lightbox;
+export function PictureViewerHost(): ReactNode {
+  const picture = useSyncExternalStore(shown.subscribe, shown.get);
+  useEffect(() => () => shown.set(undefined), []);
+  return (
+    <ErrorBoundary onDismiss={picture?.close} region="the picture" resetKey={picture}>
+      {picture === undefined ? null : <PictureViewer {...picture} />}
+    </ErrorBoundary>
+  );
 }

@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -85,6 +86,12 @@ func (c Config) CheckCodex() error {
 		env = c.Runtime.Tmux.PaneEnv
 		if path := env[runtime.CodexTokenFileVariable]; !filepath.IsAbs(path) || path != filepath.Clean(path) {
 			return fmt.Errorf("%s: runtime.tmux.pane_env.%s must name the gateway token file by a clean absolute path", field, runtime.CodexTokenFileVariable)
+		}
+	case c.Runtime.Actors != nil:
+		env = c.Runtime.Actors.Env
+		if u, err := url.Parse(env[runtime.CodexURLVariable]); err != nil || u.Scheme != "https" {
+			return fmt.Errorf("%s: runtime.actors.env.%s must name the Responses gateway by an https URL: each actor's model token goes to it",
+				field, runtime.CodexURLVariable)
 		}
 	}
 	for _, key := range c.ProviderKeys {

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -344,17 +345,21 @@ func (try relayTry) String() string {
 }
 
 var (
-	messageTry = `
-		select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
-		from message_deliveries d
-		join delivery_intents i on i.post_kind = 'message' and i.post_id = d.message_id and i.attempt = d.attempt
-		where d.message_id = $1 and d.attempt = 1`
+	messageTry = messageTryAt(1)
 	mentionTry = `
 		select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
 		from comment_deliveries d
 		join delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id and i.target = d.target and i.attempt = d.attempt
 		where d.comment_id = $1 and d.target = $2 and d.attempt = 1`
 )
+
+func messageTryAt(attempt int) string {
+	return `
+		select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
+		from message_deliveries d
+		join delivery_intents i on i.post_kind = 'message' and i.post_id = d.message_id and i.attempt = d.attempt
+		where d.message_id = $1 and d.attempt = ` + strconv.Itoa(attempt)
+}
 
 func tried(try relayTry) bool { return try.attempt.State != "pending" || try.tries > 0 }
 
@@ -385,7 +390,7 @@ func (rig *dispatchSendRig) Claim(t *testing.T, key, sessionID, title string) *h
 func (rig *dispatchSendRig) awaitBroadcastDeliveries(t *testing.T, broadcastID string) {
 	t.Helper()
 	testwait.Until(t, "every recipient of broadcast "+broadcastID+" to have a settled attempt", func() (string, bool) {
-		read := rig.asHuman(t, http.MethodGet, "/api/v1/broadcasts/"+broadcastID, nil)
+		read := rig.asHuman(t, http.MethodGet, "/api/v2/broadcasts/"+broadcastID, nil)
 		if read.Code != http.StatusOK {
 			t.Fatalf("read the broadcast: status=%d body=%s", read.Code, read.Body.String())
 		}
@@ -424,7 +429,7 @@ func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
 	planner := rig.server.Register(t, "ses_planner", "Planner", rigCapabilities...)
 	tester := rig.server.Register(t, "ses_tester", "Tester", rigCapabilities...)
 
-	response := rig.asHuman(t, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	response := rig.asHuman(t, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "Stand down and report status.", "delivery": rigDeliveryMode, "session_ids": []string{planner.ID, tester.ID},
 	})
 	if response.Code != http.StatusCreated {
@@ -505,7 +510,7 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	})
 	key := rig.issueKey(t, "A mention while the bucket cannot be read")
 
-	response := rig.asHuman(t, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	response := rig.asHuman(t, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "Stand down and report status.", "delivery": rigDeliveryMode, "session_ids": []string{"ses_planner", "ses_tester"},
 	})
 	if response.Code != http.StatusServiceUnavailable {

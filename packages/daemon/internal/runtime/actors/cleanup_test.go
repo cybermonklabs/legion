@@ -1,6 +1,7 @@
 package actors
 
 import (
+	"context"
 	"errors"
 	"os"
 	"slices"
@@ -352,6 +353,39 @@ func TestCleanupClosesTheRecordOfARefusedCreate(t *testing.T) {
 	}
 	if reads := g.reads.Load() - before; reads != 0 {
 		t.Fatalf("the cleanup read actor state %d times, want none", reads)
+	}
+}
+
+// A role of a slot that a later adoption added to the actor's launcher, a plan agent's, holds the
+// delete of its actor while it runs, as a role of the issue does. The control is the delete once it
+// stopped.
+func TestARunningPlanAgentsSlotHoldsTheDeleteOfItsActor(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, func(o *Options) {
+		o.PlanAgents = func(context.Context, string) (map[claim.Agent]claim.Role, error) {
+			return map[claim.Agent]claim.Role{"reviewer-2": claim.RoleReviewer}, nil
+		}
+	})
+	tester, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	g.rolesConnected(owner.UID)
+	g.stopRole(tester)
+	agent := g.spec(testIssue, claim.RoleReviewer, 1)
+	agent.Claim = g.claimOf(testIssue, "reviewer-2")
+	loc, err := g.r.Spawn(g.ctx, agent)
+	if err != nil {
+		t.Fatalf("the spawn of the plan agent reviewer-2 = %v, want its slot added to the live actor", err)
+	}
+	var held *runtime.ActorHeldError
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); !errors.As(err, &held) || !strings.Contains(held.Reason, "reviewer-2 runs generation 1") {
+		t.Fatalf("DeleteRescuedIssueActor while reviewer-2 runs = %v, want an ActorHeldError naming reviewer-2 and its generation 1", err)
+	}
+	g.stopRole(loc)
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
+		t.Fatalf("control: DeleteRescuedIssueActor once reviewer-2 stopped = %v, want the actor deleted", err)
 	}
 }
 

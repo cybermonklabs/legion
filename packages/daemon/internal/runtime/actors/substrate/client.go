@@ -45,7 +45,8 @@ func (s State) String() string {
 // actor's atespace. ActivationUID names the actor's current activation: it is set while the actor
 // runs, and empty once the actor is SUSPENDED or CRASHED. Volumes are the names of the
 // ExternalVolumes that back the template's external volumes; Agent Substrate names them at the
-// actor's first resume, also one that finds no worker.
+// actor's first resume, also one that finds no worker. WorkerPool is the WorkerPool of the worker
+// the actor is assigned to, and empty while it has none.
 type Actor struct {
 	Ref
 	Version       string
@@ -53,6 +54,7 @@ type Actor struct {
 	State         State
 	ActivationUID string
 	Volumes       []string
+	WorkerPool    string
 }
 
 // RuleKind is the protocol of one egress rule.

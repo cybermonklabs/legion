@@ -20,6 +20,11 @@ import (
 // `cipherTokenUrl`, the https origin of the route that gives the actor its token for Cipher's
 // audience. An actor's launcher answers `launcher_saved_list` with an `error` and no list until the
 // issue volume is mounted at /legion, and the daemon holds the actor and its volume on that error.
+// `launcher_hello` carries `activationUid`, the activation its launcher runs in, and an actor's hello
+// carries `adoptedIssue`, the issue of its launcher's first adoption once that adoption's provision
+// succeeded. The daemon admits a role's hello only in the activation of its actor's open link, once
+// that link's launcher is adopted: by the daemon's adoption on that connection, or by the issue its
+// hello names.
 // No daemon before this entry takes an actor link: such a daemon refuses `runtime: actors`, so no
 // launcher of this entry meets one that lacks the frame.
 //
