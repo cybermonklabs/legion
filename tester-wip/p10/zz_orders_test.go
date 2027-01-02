@@ -1,0 +1,266 @@
+//go:build testhooks
+
+package integration_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/jackc/pgx/v5"
+)
+
+var zzProjects = []string{"ALFA", "BETA", "CETA"}
+
+const zzEach = 7
+
+func zzNumber(name string, otherwise int) int {
+	if n, err := strconv.Atoi(os.Getenv(name)); err == nil {
+		return n
+	}
+	return otherwise
+}
+
+func zzSeed(t *testing.T, rig *orderRig, draw *rand.Rand) {
+	statuses := []string{"todo", "in_progress", "backlog", "triage", "icebox", "testing", "done"}
+	for p, project := range zzProjects {
+		storedSQL(fmt.Sprintf(`insert into projects (key, name, default_assignee, next_number) values ('%s', '%s', 'alice', %d)`, project, project, zzEach+1))(t, rig, strings.NewReplacer())
+		for n := 1; n <= zzEach; n++ {
+			status := statuses[draw.IntN(len(statuses))]
+			storedSQL(fmt.Sprintf(`insert into issues (key, project_key, number, title, created_by, rank, status, closed_at) values ('%s-%d', '%s', %d, 'Issue', '{"kind":"user","id":"alice"}', '%c%c', '%s', case when '%s' = 'done' then now() end)`,
+				project, n, project, n, rune('b'+draw.IntN(20)), rune('b'+p*7+n), status, status))(t, rig, strings.NewReplacer())
+		}
+	}
+}
+
+func zzKey(draw *rand.Rand) string {
+	return fmt.Sprintf("%s-%d", zzProjects[draw.IntN(len(zzProjects))], 1+draw.IntN(zzEach))
+}
+
+func zzWrite(draw *rand.Rand) (string, string, string, string) {
+	status := func() string {
+		return []string{"backlog", "todo", "in_progress", "testing", "done", "icebox", "triage", "done", "todo"}[draw.IntN(9)]
+	}
+	key := zzKey(draw)
+	v1, v2 := "/api/v1/issues/"+key, "/api/v2/issues/"+key
+	project := key[:4]
+	peer := fmt.Sprintf("%s-%d", project, 1+draw.IntN(zzEach))
+	switch draw.IntN(14) {
+	case 0, 1:
+		return "status v1", http.MethodPatch, v1, fmt.Sprintf(`{"status":%q}`, status())
+	case 2:
+		return "status v2", http.MethodPatch, v2, fmt.Sprintf(`{"status":%q}`, status())
+	case 3:
+		return "state", http.MethodPut, v2 + "/state", fmt.Sprintf(`{"state":%q}`, status())
+	case 4:
+		return "state with children", http.MethodPut, v2 + "/state", fmt.Sprintf(`{"state":%q,"include_children":true}`, status())
+	case 5, 6:
+		return "rank", http.MethodPatch, v1, fmt.Sprintf(`{"rank":{%q:%q}}`, []string{"before", "after"}[draw.IntN(2)], peer)
+	case 7:
+		return "parent", http.MethodPatch, v1, fmt.Sprintf(`{"parent":%q}`, zzKey(draw))
+	case 8:
+		return "no parent", http.MethodPatch, v1, `{"parent":null}`
+	case 9:
+		return "needs_add", http.MethodPatch, v1, fmt.Sprintf(`{"needs_add":[%q]}`, zzKey(draw))
+	case 10:
+		return "needs_remove", http.MethodPatch, v1, fmt.Sprintf(`{"needs_remove":[%q]}`, zzKey(draw))
+	case 11:
+		return "blocked_by", http.MethodPatch, v1, fmt.Sprintf(`{"blocked_by":[%q,%q]}`, zzKey(draw), zzKey(draw))
+	case 12:
+		return "status and blocker", http.MethodPatch, v1, fmt.Sprintf(`{"status":%q,"blocked_by":[%q]}`, status(), zzKey(draw))
+	default:
+		return "create", http.MethodPost, "/api/v1/issues", fmt.Sprintf(`{"project":%q,"title":"New %d","force":true,"blocked_by":[%q]}`, project, draw.Int64(), zzKey(draw))
+	}
+}
+
+func zzPublish(t *testing.T, rig *orderRig) {
+	t.Helper()
+	if err := api.ServerPublishRankOrdersForTest(testserver.DirectServer(core.Deps{Store: rig.db, Events: events.NewBroker()}), t.Context()); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+}
+
+func zzRead(t *testing.T, rig *orderRig, project string) deliveryrank.ProjectOrder {
+	t.Helper()
+	tx, err := rig.db.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	order, err := deliveryrank.ReadProjectOrder(t.Context(), tx, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return order
+}
+
+func zzCheckEvents(t *testing.T, rig *orderRig, what, project string, from int) int {
+	t.Helper()
+	got := apitest.RankOrderPublications(t, rig.db, project)
+	for i := max(from, 1); i < len(got); i++ {
+		if got[i].Payload.RankOrder.Revision <= got[i-1].Payload.RankOrder.Revision {
+			t.Errorf("%s: %s event %d has revision %d after %d", what, project, i, got[i].Payload.RankOrder.Revision, got[i-1].Payload.RankOrder.Revision)
+		}
+		if got[i].Actor.Kind != "system" || got[i].Actor.ID != "dispatch" {
+			t.Errorf("%s: %s event %d is signed %+v", what, project, i, got[i].Actor)
+		}
+	}
+	if len(got) == 0 {
+		t.Fatalf("%s: %s has no event", what, project)
+	}
+	if want := zzRead(t, rig, project); want.Unread == nil && !slices.Equal(got[len(got)-1].Payload.RankOrder.Keys, want.Keys) {
+		t.Errorf("%s: %s newest event %v, the order is %v", what, project, got[len(got)-1].Payload.RankOrder.Keys, want.Keys)
+	}
+	return len(got)
+}
+
+func TestZZEachSaveBringsItsOrder(t *testing.T) {
+	t.Parallel()
+	for seed := range zzNumber("ZZ_SEEDS", 20) {
+		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
+			t.Parallel()
+			draw := rand.New(rand.NewPCG(uint64(seed), 77))
+			rig := newOrderRig(t, seed%2 == 1)
+			zzSeed(t, rig, draw)
+			storedSQL(`insert into delivery_rank_order_wakes (project_key) select unnest(array['ALFA','BETA','CETA'])`)(t, rig, strings.NewReplacer())
+			zzPublish(t, rig)
+			counts, orders := map[string]int{}, map[string][]string{}
+			for _, project := range zzProjects {
+				counts[project] = zzCheckEvents(t, rig, "the seed", project, 0)
+				orders[project] = zzRead(t, rig, project).Keys
+			}
+			type tally struct{ taken, moved, told, same, refused int }
+			seen := map[string]*tally{}
+			codes := map[string]int{}
+			for step := range zzNumber("ZZ_STEPS", 120) {
+				kind, method, target, body := zzWrite(draw)
+				response := send(t, rig.handler, method, target, json.RawMessage(body), false)
+				name := fmt.Sprintf("seed %d step %d %s: %s %s %s -> %d", seed, step, kind, method, target, body, response.Code)
+				if seen[kind] == nil {
+					seen[kind] = &tally{}
+				}
+				row := seen[kind]
+				if response.Code >= 500 {
+					t.Errorf("%s %s", name, response.Body.String())
+				}
+				waiting := apitest.CountRows(t, rig.db, `select count(*) from delivery_rank_order_wakes`)
+				if response.Code >= 400 {
+					var refusal struct{ Code string }
+					_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+					codes[fmt.Sprintf("%d %s", response.Code, refusal.Code)]++
+					row.refused++
+					if waiting != 0 {
+						t.Errorf("%s: a refused write staged %d rows", name, waiting)
+					}
+				} else {
+					row.taken++
+				}
+				zzPublish(t, rig)
+				for _, project := range zzProjects {
+					now := zzCheckEvents(t, rig, name, project, counts[project])
+					keys := zzRead(t, rig, project).Keys
+					added, moved := now-counts[project], !slices.Equal(keys, orders[project])
+					if added > 1 {
+						t.Errorf("%s: %s got %d events", name, project, added)
+					}
+					if moved {
+						row.moved++
+					}
+					row.told += added
+					if added == 1 && !moved {
+						row.same++
+					}
+					if added == 1 && len(keys) == 0 && len(orders[project]) == 0 {
+						t.Errorf("%s: %s holds no issue in its order, before or after, and got an event", name, project)
+					}
+					counts[project], orders[project] = now, keys
+				}
+				if t.Failed() {
+					return
+				}
+			}
+			for kind, row := range seen {
+				fmt.Printf("ZZTALLY %q taken %d refused %d moved %d events %d of them same keys %d\n", kind, row.taken, row.refused, row.moved, row.told, row.same)
+			}
+			for code, n := range codes {
+				fmt.Printf("ZZCODE %q %d\n", code, n)
+			}
+		})
+	}
+}
+
+func TestZZWritersTogether(t *testing.T) {
+	t.Parallel()
+	for seed := range zzNumber("ZZ_TOGETHER", 6) {
+		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
+			rig := newOrderRig(t, false)
+			zzSeed(t, rig, rand.New(rand.NewPCG(uint64(seed), 78)))
+			storedSQL(`insert into delivery_rank_order_wakes (project_key) select unnest(array['ALFA','BETA','CETA'])`)(t, rig, strings.NewReplacer())
+			ctx, cancel := context.WithCancel(t.Context())
+			var publishers sync.WaitGroup
+			for range 2 {
+				wake := make(chan struct{}, 1)
+				run := api.ServerRunRankOrdersFuncForTest(testserver.DirectServer(core.Deps{Store: rig.db, Events: events.NewBroker()}))
+				publishers.Go(func() { run(ctx, wake) })
+				publishers.Go(func() {
+					for ctx.Err() == nil {
+						select {
+						case wake <- struct{}{}:
+						default:
+						}
+						time.Sleep(15 * time.Millisecond)
+					}
+				})
+			}
+			var lock sync.Mutex
+			codes := map[string]int{}
+			var writers sync.WaitGroup
+			for w := range 8 {
+				writers.Go(func() {
+					draw := rand.New(rand.NewPCG(uint64(seed), uint64(100+w)))
+					for range zzNumber("ZZ_STEPS", 120) / 3 {
+						_, method, target, body := zzWrite(draw)
+						response := send(t, rig.handler, method, target, json.RawMessage(body), false)
+						var refusal struct{ Code string }
+						_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+						lock.Lock()
+						codes[fmt.Sprintf("%d %s", response.Code, refusal.Code)]++
+						lock.Unlock()
+						if response.Code >= 500 && refusal.Code != "WRITE_CONFLICT" && refusal.Code != "PARENT_CONTENDED" {
+							t.Errorf("%s %s %s: %d %s", method, target, body, response.Code, response.Body.String())
+						}
+					}
+				})
+			}
+			writers.Wait()
+			for end := time.Now().Add(20 * time.Second); apitest.CountRows(t, rig.db, `select count(*) from delivery_rank_order_wakes`) != 0 && time.Now().Before(end); {
+				time.Sleep(50 * time.Millisecond)
+			}
+			cancel()
+			publishers.Wait()
+			if left := apitest.CountRows(t, rig.db, `select count(*) from delivery_rank_order_wakes`); left != 0 {
+				t.Errorf("%d rows still wait 20 s after the last save", left)
+			}
+			for _, project := range zzProjects {
+				n := zzCheckEvents(t, rig, "writers together", project, 0)
+				fmt.Printf("ZZTOGETHER seed %d %s events %d\n", seed, project, n)
+			}
+			fmt.Printf("ZZCODES together %v\n", codes)
+		})
+	}
+}
