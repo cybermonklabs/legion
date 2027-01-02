@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  In the actions that GET /api/v2/going-actions lists, an upload (dispatch_artifact) is POST /api/v2/artifacts, and a route whose owner is a query parameter has it in its pattern: /api/v2/artifacts?issue={key}, /api/v2/artifacts?project={key} and /api/v2/artifacts?agent={session_id}. They were POST /api/v2/issues/{key}/artifacts, POST /api/v2/projects/{key}/artifacts and POST /api/v2/agents/{session_id}/artifacts.
+time: 2027-01-02T05:30:00Z
+custom:
+  Issue: INFRA-10464

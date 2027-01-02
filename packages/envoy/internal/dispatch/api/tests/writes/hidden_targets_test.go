@@ -366,7 +366,7 @@ func goingPathArgument(t *testing.T, catalogue core.GoingCatalogue, tool string,
 		t.Fatalf("going catalogue holds no action %q for %s %s", tool, route.Method, route.Pattern)
 	}
 	for _, candidate := range entry.Routes {
-		if candidate.Method == route.Method && candidate.Pattern == route.Pattern {
+		if servesRow(route, candidate) {
 			for _, arg := range core.GoingRoutePathForTest(&candidate) {
 				if arg != goingtools.CallerSession {
 					return arg, candidate
@@ -718,15 +718,27 @@ func writeTargetDrives(targets hiddenTargetFixtures) map[string]writeTargetDrive
 			pathArgs: map[string]any{"phase": "implement", "body": `{"note": "A handoff."}`},
 			refused:  map[string]any{"phase": "implement", "body": "[1]"},
 		},
-		"POST /api/v2/issues/{key}/artifacts": {
-			tool:     "dispatch_artifact",
-			pathArgs: map[string]any{"name": "matrix-hidden.md", "content": ""},
-			refused:  map[string]any{"name": longArtifactName, "content": ""},
-		},
-		"POST /api/v2/projects/{key}/artifacts": {
-			tool:     "dispatch_artifact",
-			pathArgs: map[string]any{"name": "matrix-hidden.md", "content": ""},
-			refused:  map[string]any{"name": longArtifactName, "content": ""},
+		"POST /api/v2/artifacts": {
+			tool:            "dispatch_artifact",
+			noRefusedReason: "each owner carries its own pre-read refusal policy",
+			bodyTargets: []writeBodyTarget{
+				{
+					name:     "issue",
+					argument: "issue",
+					pair:     issuePair,
+					valueOf:  asString,
+					base:     map[string]any{"name": "matrix-hidden.md", "content": ""},
+					refused:  map[string]any{"name": longArtifactName},
+				},
+				{
+					name:     "project",
+					argument: "project",
+					pair:     projectPair,
+					valueOf:  asString,
+					base:     map[string]any{"name": "matrix-hidden.md", "content": ""},
+					refused:  map[string]any{"name": longArtifactName},
+				},
+			},
 		},
 	}
 }
@@ -760,6 +772,12 @@ func checkHiddenMissingBodyPair(t *testing.T, rig testserver.WriteRig, class api
 	})
 }
 
+// servesRow says whether route serves row, whose pattern can name an owner in its query.
+func servesRow(route *core.ApiRouteForTest, row core.GoingRoute) bool {
+	address, _, _ := strings.Cut(row.Pattern, "?")
+	return row.Method == route.Method && address == route.Pattern
+}
+
 func usesCallerSession(route core.GoingRoute) bool {
 	for _, arg := range core.GoingRoutePathForTest(&route) {
 		if arg == goingtools.CallerSession {
@@ -789,7 +807,7 @@ func sendPlannedWrite(t *testing.T, rig testserver.WriteRig, class apitest.Crede
 	}
 	given := apitest.GoingArguments(t, sent)
 	chosen, path, ok := apigoing.ChooseGoingRoute(entry, given, session)
-	if !ok || chosen.Method != route.Method || chosen.Pattern != route.Pattern {
+	if !ok || !servesRow(route, chosen) {
 		t.Fatalf("%s with %v takes %s %s, want %s %s", tool, sent, chosen.Method, chosen.Pattern, route.Method, route.Pattern)
 	}
 	if route.Body.Kind == requestkit.BodyNoneForTest {
