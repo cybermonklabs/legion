@@ -136,7 +136,8 @@ func (s *Server) SettleEndedMergeDutyCI(ctx context.Context, tx pgx.Tx, issue st
 		return nil, err
 	}
 	attempt := workflow.Attempt(end.Attempt)
-	if attempt == nil || attempt.Definition.Role != "merger" && !workflowstore.GeneratedMerger(attempt.TaskKey) && !workflow.HasRetroOrigin(attempt) {
+	if attempt == nil || attempt.Definition.Role != "merger" && !workflowstore.GeneratedMerger(attempt.TaskKey) &&
+		!workflowstore.GeneratedRetro(attempt.TaskKey) && !workflow.HasRetroOrigin(attempt) {
 		return nil, nil
 	}
 	return s.settleHeldCI(ctx, tx, workflow, actor, "", end)

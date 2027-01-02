@@ -141,12 +141,13 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 		if !w.byTaskKey[slot.Key].retainedRetro {
 			return false
 		}
-		attempt := w.TaskResultAttempt(slot)
-		if duty, source := w.retroOrigin(attempt); source != nil {
-			slot.Role, slot.Serves, slot.MergeOccurrence = generatedRetro, new(duty.serves), new(duty.occurrence(w.Issue))
-			if slot.Attempt == attempt.ID {
-				w.deriveHeldTaskSlot(slot, attempt)
-			}
+		slot.Role = generatedRetro
+		if held := w.Attempt(slot.Attempt); held != nil {
+			w.deriveHeldTaskSlot(slot, held)
+			slot.ReleaseRequired = slot.ReleaseRequired || !w.HasRetroOrigin(held)
+		}
+		if duty, source := w.retroOrigin(w.TaskResultAttempt(slot)); source != nil {
+			slot.Serves, slot.MergeOccurrence = new(duty.serves), new(duty.occurrence(w.Issue))
 		}
 		return true
 	}
@@ -251,8 +252,10 @@ func (w *TaskWorkflow) HeldRetro(attempt *TaskAttempt) bool {
 	if w.cancelledClose || attempt == nil || !attempt.Current || w.RevokedByFold(attempt) {
 		return false
 	}
-	_, source := w.retroOrigin(attempt)
-	return source != nil && (source.Delivered || source.PassStands || w.byAttempt[attempt.ID].imported)
+	if !w.byAttempt[attempt.ID].imported {
+		return IsGeneratedRetro(attempt)
+	}
+	return w.HasRetroOrigin(attempt)
 }
 
 // HasRetroOrigin reports whether an attempt names the work its retrospective can hold.

@@ -185,7 +185,7 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		task, found := bySlug[attempt.Task]
 		oldRetro := found && task.Role == generatedRetro && convertedRetroImport(input.ID, attempt)
 		if !found || oldRetro {
-			duty, source, err := importedRetroSource(ctx, tx, w.Issue, actor.ID, &written, input.Attempts, attempt, nil, oldRetro)
+			duty, source, err := importedRetroSource(ctx, tx, w.Issue, actor.ID, &written, input.Attempts, attempt, nil, oldRetro, true)
 			if err != nil {
 				return answer, false, err
 			}
@@ -327,7 +327,7 @@ func convertedRetroImport(importID string, attempt TaskImportAttempt) bool {
 	return err == nil && attempt.Task == "converted-"+uuid.NewSHA1(id, []byte("retro/"+attempt.LegacyTask)).String()
 }
 
-func importedRetroSource(ctx context.Context, q store.Queryer, issue, writer string, plan *Plan, attempts []TaskImportAttempt, retro TaskImportAttempt, reported *report.Receipt, old bool) (generatedTask, *TaskImportAttempt, error) {
+func importedRetroSource(ctx context.Context, q store.Queryer, issue, writer string, plan *Plan, attempts []TaskImportAttempt, retro TaskImportAttempt, reported *report.Receipt, old, importing bool) (generatedTask, *TaskImportAttempt, error) {
 	var duty generatedTask
 	var sourceID string
 	if old {
@@ -356,12 +356,12 @@ func importedRetroSource(ctx context.Context, q store.Queryer, issue, writer str
 	if err != nil {
 		return duty, nil, err
 	}
-	if writer != "" && run.Writer != writer || run.Kind != "retro" || run.Place != 0 || run.Task != retro.LegacyTask ||
+	if run.Writer != writer || run.Kind != "retro" || run.Place != 0 || run.Task != retro.LegacyTask ||
 		run.Generation < 1 || run.Generation > plan.Generation || !old && run.Generation != duty.generation {
 		return duty, nil, nil
 	}
 	if run.Ended && run.Result != ResultPassed {
-		if writer != "" && retro.Decision == string(report.TaskPass) && retro.Report != nil && retro.Report.Status == report.Applied {
+		if importing && retro.Decision == string(report.TaskPass) && retro.Report != nil && retro.Report.Status == report.Applied {
 			return duty, nil, ErrTaskStale
 		}
 		return duty, nil, nil
@@ -383,7 +383,7 @@ func importedRetroSource(ctx context.Context, q store.Queryer, issue, writer str
 	var ambiguous bool
 	for i := range attempts {
 		candidate := &attempts[i]
-		if sourceID != "" && candidate.ID != sourceID || candidate.ID == retro.ID || candidate.LegacyTask != run.Task ||
+		if candidate.ID == retro.ID || candidate.LegacyTask != run.Task ||
 			candidate.LegacyPlace <= 0 || !importedRetroHasPassingReport(candidate) {
 			continue
 		}
@@ -416,7 +416,7 @@ func importedRetroSource(ctx context.Context, q store.Queryer, issue, writer str
 			ambiguous = true
 		}
 	}
-	if ambiguous {
+	if ambiguous || sourceID != "" && (source == nil || source.ID != sourceID) {
 		return duty, nil, nil
 	}
 	return duty, source, nil
@@ -448,7 +448,10 @@ func (w *TaskWorkflow) readRetainedConvertedRetros(ctx context.Context, q store.
 		return nil
 	}
 	var body []byte
-	err := q.QueryRow(ctx, `select contents from workflow_task_imports where issue_key = $1`, w.Issue).Scan(&body)
+	var writer string
+	err := q.QueryRow(ctx, `select i.contents, coalesce(n.made_by->>'id', '')
+		from workflow_task_imports i left join workflow_nodes n on n.kind = $2 and n.id = i.plan_id::text
+		where i.issue_key = $1`, w.Issue, KindPlan).Scan(&body, &writer)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -466,18 +469,20 @@ func (w *TaskWorkflow) readRetainedConvertedRetros(ctx context.Context, q store.
 		if a == nil || a.Task != retro.Task || a.Definition.Role != generatedRetro || !convertedRetroImport(input.ID, retro) {
 			continue
 		}
-		var reported *report.Receipt
-		if a.Decision == report.TaskPass {
-			reported = a.Report
-		}
-		duty, source, err := importedRetroSource(ctx, q, w.Issue, "", &plan, input.Attempts, retro, reported, true)
-		if err != nil {
-			return err
-		}
 		state := w.byAttempt[a.ID]
 		state.retainedRetro = &retainedRetroDuty{}
-		if source != nil {
-			state.retainedRetro = &retainedRetroDuty{generatedTask: duty, source: source.ID}
+		if writer != "" {
+			var reported *report.Receipt
+			if a.Decision == report.TaskPass {
+				reported = a.Report
+			}
+			duty, source, err := importedRetroSource(ctx, q, w.Issue, writer, &plan, input.Attempts, retro, reported, true, false)
+			if err != nil {
+				return err
+			}
+			if source != nil {
+				state.retainedRetro = &retainedRetroDuty{generatedTask: duty, source: source.ID}
+			}
 		}
 		w.byAttempt[a.ID] = state
 		if slot, found := w.byTaskKey[a.TaskKey]; found {
