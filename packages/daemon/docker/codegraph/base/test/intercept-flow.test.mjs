@@ -64,3 +64,35 @@ test("intercept routes each full build of a listed checkout, and never runs init
   assert.match(none.stderr, /CodeGraph base: base-missing for/);
   assert.deepEqual(said(), [], "no full build when no base is usable");
 });
+
+// The launcher puts the cgcow preload first in NODE_OPTIONS (codegraph-launcher.sh); codegraph-base must pass it on to
+// every CLI it starts, or CodeGraph opens the index without cgcow. A preload here records each Node program it starts.
+test("intercept passes NODE_OPTIONS on to CodeGraph's CLI: the stock sync of a listed checkout, the pass-through of another", () => {
+  const e = env();
+  const { dir, commits } = repo(HISTORY);
+  assert.equal(publish(e, dir, commits[0]).code, 0);
+  const home = tmpdir();
+  const log = path.join(home, "preloaded");
+  const preload = path.join(home, "preload.cjs");
+  fs.writeFileSync(
+    preload,
+    'const { argv, env } = process;\nconst line = require("node:path").basename(argv[1]) + " " + argv[2] + "\\n";\nrequire("node:fs").appendFileSync(env.PRELOAD_LOG, line);\n'
+  );
+  const pe = { ...e, NODE_OPTIONS: `--require="${preload}"`, PRELOAD_LOG: log };
+  const started = () => {
+    const lines = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n") : [];
+    fs.rmSync(log, { force: true });
+    return lines;
+  };
+
+  const fresh = checkoutAt(dir, commits[1]);
+  const init = run(["intercept", "init", "--yes", fresh], pe);
+  assert.equal(init.code, 0, init.stderr);
+  assert.match(init.stderr, /CodeGraph base: ready for/);
+  assert.deepEqual(started(), ["codegraph-base.mjs intercept", "codegraph sync"]);
+
+  const other = repo(HISTORY, { origin: "https://github.com/example/unlisted.git" });
+  const passed = run(["intercept", "init", other.dir], pe);
+  assert.equal(passed.code, 0, passed.stderr);
+  assert.deepEqual(started(), ["codegraph-base.mjs intercept", "codegraph init"]);
+});
