@@ -19,6 +19,7 @@ func NewSearchDeps(input SearchDepsInput) core.SearchDeps {
 		SearchOneKeywordList:    input.SearchOneKeywordList,
 		SearchOneListRestricted: input.SearchOneListRestricted,
 		SearchLiveMean:          input.SearchLiveMean,
+		SearchConditionStops:    input.SearchConditionStops,
 		SearchItemsWorkerRuns:   input.SearchItemsWorkerRuns,
 	}
 }
@@ -34,7 +35,7 @@ type SearchDepsInput struct {
 	// where it does not run. See Deps.EmbedKeepWarmInterval.
 	EmbedKeepWarmInterval time.Duration
 	EmbedKeepWarmIdentity string
-	MeaningVectorArms     bool
+	MeaningVectorArms     core.MeaningVectorArms
 	MeaningSlots          int
 	SearchAddedIssues     bool
 	SearchReranking       core.SearchReranking
@@ -44,6 +45,7 @@ type SearchDepsInput struct {
 	// Deps.SearchOneListRestricted.
 	SearchOneListRestricted bool
 	SearchLiveMean          bool
+	SearchConditionStops    bool
 	// SearchItemsWorkerRuns says a worker process of the same database runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 }

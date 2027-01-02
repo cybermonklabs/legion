@@ -156,6 +156,24 @@ func seedDuePush(exec func(string, ...any), project string, device webpushtest.S
 		duePushAsk, duePushRecipient, device.Endpoint)
 }
 
+const pastBlockTextShortened = `select exists (select from document_block_texts t join artifacts a on a.id = t.artifact_id
+	where a.slug = 'past-block-text' and t.version = 1 and t.kept_text is null and t.shortened_version = 1)`
+
+func seedPastBlockText(exec func(string, ...any), issue string) {
+	exec(`insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		select key, project_key, 'past-block-text', 'past-block-text.md', 'doc', '{"kind":"user","id":"alice"}' from issues where key = $1`, issue)
+	for i, text := range []string{strings.Repeat("A long past paragraph. ", 250), "The newest text."} {
+		exec(`with version as (
+			insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+			select id, $1::int, $2::text, '[]', now() - interval '13 hours' from artifacts where slug = 'past-block-text'
+			returning artifact_id, number
+		)
+		insert into document_block_text_store (artifact_id, block_id, version, kept_text)
+		select artifact_id, 'past', number, $2::text from version`, i+1, text)
+	}
+	exec(`update document_block_text_compaction set paused = false`)
+}
+
 func requireOneDuePush(t *testing.T, service *webpushtest.Service, device webpushtest.Subscription) {
 	t.Helper()
 	requests := service.Requests()
