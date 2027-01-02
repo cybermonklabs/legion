@@ -307,6 +307,33 @@ func renderingThatReadsBack(t *testing.T, valid pmdoc.ValidDocument) *pmdoc.Rend
 	}
 }
 
+func TestATickedItemThatAReplacementSplitsIsPlacedByItsNewSize(t *testing.T) {
+	t.Parallel()
+	tree, err := pmdoc.Parse("- [ ] alpha beta gamma\n- [ ] one two\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := pmdoc.ValidateDocument(tree, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := []model.EditOp{
+		{Op: "replace", Find: "alpha", With: "[x] delta\n\nepsilon"},
+		{Op: "replace", Find: "two", With: "three"},
+	}
+	whole, err := runBatch(newBatchTree(tree.Clone()), ops, onADocumentOfItsOwn, nil, notInTransaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := runBatch(validatedBatchTree(valid), ops, nil, nil, notInTransaction)
+	if got, want := describedBatch(batch, err), describedBatch(whole, nil); got != want {
+		t.Errorf("the batch answers\n%s\nwant what it answers where each change reads the whole document\n%s", got, want)
+	}
+	if text := pmdoc.QuotableText(whole.tree); !strings.Contains(text, "epsilon beta gamma") || !strings.Contains(text, "one three") {
+		t.Errorf("the batch wrote %q, so nothing here is tested", text)
+	}
+}
+
 func TestABlockMovedToItsOwnPlaceBehindADeletedOneIsNamed(t *testing.T) {
 	t.Parallel()
 	tree, err := pmdoc.Parse("Before.\n\nDeleted.\n\nMoved.\n\nAfter.\n")
