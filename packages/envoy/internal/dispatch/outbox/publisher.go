@@ -1567,7 +1567,7 @@ type recordQueryer interface {
 }
 
 func inRaisedEpochs(ctx context.Context, database *store.Store, reached *graphWrite, record func(recordQueryer) error) error {
-	if len(reached.epochs) == 0 {
+	if len(reached.epochs) >= 0 {
 		return record(database.Pool)
 	}
 	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
