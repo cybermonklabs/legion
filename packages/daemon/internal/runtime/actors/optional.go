@@ -179,6 +179,44 @@ func (r *Runtime) NativeTaskScopeEnd(ctx context.Context, loc runtime.Locator, g
 	return r.launchers.NativeScopeEnded(loc.Claim, loc.Actor.UID, generation, false), nil
 }
 
+// ReadPreparedTaskStart reads, after a restart, what became of a task start that the daemon prepared
+// in an actor (loc, with the launcher connection it was prepared on, PreparedOn) and whose process
+// the claim did not record, as the Agent Sandbox runtime reads one prepared in a pod. It is found
+// while the role's launcher runs or last ran the generation. It is absent when the actor has no
+// owner record, or a record of another actor, and when the same launcher, on a later connection than
+// the start was prepared on, holds no start of the generation and answers a stop that proves the
+// generation's scope ended. Otherwise it is neither: the connection the start was prepared on, or a
+// launcher that is not connected, proves nothing.
+func (r *Runtime) ReadPreparedTaskStart(ctx context.Context, loc runtime.Locator) (found, absent bool, err error) {
+	if err := r.checkOwnLocator(loc); err != nil {
+		return false, false, err
+	}
+	owner, ok, err := r.owners.ByUID(ctx, loc.Actor.UID)
+	switch {
+	case err != nil:
+		return false, false, fmt.Errorf("prepared task %s: cannot read the owner record of actor %s: %w", loc.Claim, loc.Actor.UID, err)
+	case !ok || owner.Name != loc.Actor.Name:
+		return false, true, nil
+	}
+	generation := loc.Actor.RoleGeneration
+	running, exited, empty := r.launchers.PreparedTaskStart(loc.Claim, loc.Actor.UID, generation, loc.PreparedOn)
+	switch {
+	case running || exited:
+		return true, false, nil
+	case empty == nil:
+		return false, false, nil
+	}
+	proving, cancel := context.WithTimeout(ctx, launchBound+r.stopGrace)
+	defer cancel()
+	return false, r.launchers.ProvePreparedTaskScopeEnd(proving, empty, r.stopFrame(generation)), nil
+}
+
+// ReadLegacyTaskStart answers that no legacy task start is absent: the daemon saved a locator with
+// each task start it ever prepared in an actor, so no actor holds a start saved without one.
+func (r *Runtime) ReadLegacyTaskStart(context.Context, claim.Token) (bool, error) {
+	return false, nil
+}
+
 // TaskScopeEnd says whether the generation's process scope has ended, from its launcher's report.
 // An actor with no live record has ended every scope in it.
 func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64) (bool, error) {

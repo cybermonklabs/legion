@@ -204,6 +204,81 @@ func TestABootEndsATaskStartPreparedInAnActorAsOneInAPod(t *testing.T) {
 	}
 }
 
+// preparedAbsenceAtBoot is a runtime at the daemon's boot whose launcher reports no run of the
+// generation of a task start it prepared (a clean miss), and which reads that prepared start as the
+// runtime of a pod or an actor does (runtime.PreparedTaskPodReader): absent when its launcher, on a
+// later connection, proved that nothing of it was left.
+type preparedAbsenceAtBoot struct {
+	*fake.Runtime
+	loc    runtime.Locator
+	absent bool
+	read   []runtime.Locator
+}
+
+func (r *preparedAbsenceAtBoot) FindTaskProcess(context.Context, claim.Token, uint64) (runtime.Locator, bool, error) {
+	return runtime.Locator{}, false, nil
+}
+
+func (r *preparedAbsenceAtBoot) ReadPreparedTaskStart(_ context.Context, loc runtime.Locator) (found, absent bool, err error) {
+	r.read = append(r.read, loc)
+	return false, r.absent && reflect.DeepEqual(loc, r.loc), nil
+}
+
+func (r *preparedAbsenceAtBoot) ReadLegacyTaskStart(context.Context, claim.Token) (bool, error) {
+	return false, nil
+}
+
+// At its boot the daemon finds a task start that it prepared and bound in an actor, on a connection of
+// the role's launcher, and whose launcher now reports no run of that generation. When the runtime
+// reads the prepared start absent (actors.Runtime.ReadPreparedTaskStart), the boot clears the launch,
+// so that the task can start again, as for a start in a pod. When the runtime proves nothing, the
+// launch stays bound to its prepared start, and the error says that the launcher has not accounted
+// for it. The pod is the control.
+func TestABootClearsATaskStartPreparedInAnActorThatTheRuntimeReadsAbsent(t *testing.T) {
+	t.Parallel()
+	for _, place := range []taskRunPlace{sandboxTaskRun, actorTaskRun} {
+		for _, tc := range []struct {
+			name   string
+			absent bool
+		}{{"the runtime reads it absent", true}, {"the runtime proves nothing", false}} {
+			t.Run(place.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				r := newTaskStartRecovery(t, supervise.StateQueued, 1, custodyTestIssue)
+				loc := place.at(r.launch.Claim, claim.RoleImplementer, 1)
+				loc.PreparedOn = &runtime.LauncherConnection{LauncherID: "role-implementer-" + place.uid, ConnectionID: "connection-1",
+					PreparedAt: time.Unix(1_800_000_000, 0).UTC()}
+				if err := r.st.BindPreparedTaskPod(ctx, r.launch, loc); err != nil {
+					t.Fatalf("bind the start prepared in %s: %v", loc.Label(), err)
+				}
+				runs := &preparedAbsenceAtBoot{Runtime: r.rt, loc: loc, absent: tc.absent}
+				r.boot = &supervision{log: quietLogger(), supervisor: r.sup, runtime: runs}
+				m, found := r.sup.Machine(r.launch.Claim)
+				if !found {
+					t.Fatal("the supervisor holds no machine of the claim")
+				}
+				_, err := r.boot.recoverUnfinishedTaskProcess(ctx, m, true)
+				launch, _ := r.saved()
+				if len(runs.read) != 1 || !reflect.DeepEqual(runs.read[0], loc) {
+					t.Fatalf("the boot read the prepared starts %+v, want the one prepared in %s", runs.read, loc.Label())
+				}
+				if tc.absent {
+					if err != nil || launch.ProcessGeneration != 0 || launch.PreparedPod != nil || launch.EndedAt != nil {
+						t.Fatalf("the boot left the start prepared in %s, which the runtime read absent, as the launch %+v (%v), "+
+							"want it cleared with no end, so that the task starts again", loc.Label(), launch, err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), "has not accounted for bound task launch") ||
+					launch.ProcessGeneration != 1 || !reflect.DeepEqual(launch.PreparedPod, &loc) || launch.EndedAt != nil {
+					t.Fatalf("the boot left the start prepared in %s, of which the runtime proved nothing, as the launch %+v and the error %v, "+
+						"want the launch bound to its prepared start and an error that it is not accounted for", loc.Label(), launch, err)
+				}
+			})
+		}
+	}
+}
+
 // An actor task's process that could not prepare its checkout passes its recovery notice on to the
 // next launch, as one in a pod does: see testTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch.
 func TestActorTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch(t *testing.T) {

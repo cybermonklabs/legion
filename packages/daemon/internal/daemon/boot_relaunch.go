@@ -436,8 +436,11 @@ func (s *supervision) readPreparedTaskStarts(ctx context.Context, c supervise.Cl
 		pod := preparedTaskPod(c, launch)
 		if pod == nil {
 			prior := launch.PreparedPod
-			older := prior != nil && !prior.OutsideTask && prior.Claim == c.Token && prior.Sandbox != nil &&
-				prior.Sandbox.Generation > 0 && prior.Sandbox.Generation < c.Generation
+			older := false
+			if prior != nil && !prior.OutsideTask && prior.Claim == c.Token {
+				generation, launched := prior.LauncherGeneration()
+				older = launched && generation > 0 && generation < c.Generation
+			}
 			if legacyMiss && (prior == nil || older) && launch.Issue == c.Issue &&
 				launch.ProcessGeneration == c.Generation && launch.ProcessLocator == nil && launch.EndedAt == nil {
 				if !readLegacy {

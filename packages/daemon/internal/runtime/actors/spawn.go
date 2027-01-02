@@ -182,8 +182,15 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	}
 	loc = r.locatorFor(spec.Claim, spec.Role, owner, spec.Generation)
 	loc.OutsideTask = spec.TaskScope
+	prepared := loc
 	if spec.PrepareTaskPodStart != nil {
-		if err := spec.PrepareTaskPodStart(starting, loc); err != nil {
+		// The start is prepared with the connection of the role's launcher, as a pod's is: after a restart,
+		// or after a start that failed once sent, the same launcher on a later connection that holds no
+		// start of the generation can then prove that nothing of it was left (ReadPreparedTaskStart).
+		connection := session.ConnectionIdentity()
+		connection.PreparedAt = r.now().UTC()
+		prepared.PreparedOn = &connection
+		if err := spec.PrepareTaskPodStart(starting, prepared); err != nil {
 			return fail("confirm the task in its selected role slot", errors.Join(runtime.ErrTaskPreparation, err))
 		}
 	}
@@ -197,6 +204,11 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchBound+r.stopGrace)
 		defer cancel()
 		stopErr := r.launchers.Stop(stopping, spec.Claim, owner.UID, r.stopFrame(spec.Generation))
+		if prepared.PreparedOn != nil && !errors.Is(err, runtime.ErrNoProcessStarted) {
+			// The start may have reached the launcher. Its next connection is a later one than the start
+			// was prepared on, so the daemon can prove the start's end there, as in a pod.
+			session.Close()
+		}
 		return fail("start through its launcher", errors.Join(err, stopErr))
 	}
 	r.record(loc)
