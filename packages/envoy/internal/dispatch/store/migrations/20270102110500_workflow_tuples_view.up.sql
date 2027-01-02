@@ -26,6 +26,7 @@ end $$;
 insert into public.key_fills (table_name, done_at) values ('workflow_tuples', now())
 on conflict (table_name) do update set done_at = coalesce(key_fills.done_at, excluded.done_at);
 
+-- legion-envoy-v103.0.0 reads and writes workflow_tuples, and the view of this name keeps both.
 -- squawk-ignore ban-drop-table
 drop table public.workflow_tuples;
 create view workflow_tuples with (security_invoker = true) as
@@ -293,6 +294,7 @@ begin
 end
 $function$;
 
+-- legion-envoy-v103.0.0 names these functions in the triggers of the dropped table alone.
 -- squawk-ignore ban-drop-function
 drop function public.workflow_sync_step_link(), public.workflow_truncate_step_order();
 

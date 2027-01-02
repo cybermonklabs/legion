@@ -35,6 +35,7 @@ do $$ declare differ bigint; begin
   end if;
 end $$;
 
+-- legion-envoy-v103.0.0 reads and writes priority_nodes, and the view of this name keeps both.
 -- squawk-ignore ban-drop-table
 drop table public.priority_nodes;
 create view priority_nodes with (security_invoker = true) as

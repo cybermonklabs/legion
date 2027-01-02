@@ -125,7 +125,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20270101230813_drop_event_delivery_rollout": {},
 		"20270102110000_cancellation_answers_of_graph_nodes": {
-			"graph_nodes":                        {"ShareRowExclusiveLock"},
+			"graph_nodes":                        {"RowShareLock", "ShareRowExclusiveLock"},
 			"workflow_plan_cancellation_answers": {"ShareRowExclusiveLock"},
 		},
 		"20270102110100_cancellation_answers_leave_workflow_nodes": {

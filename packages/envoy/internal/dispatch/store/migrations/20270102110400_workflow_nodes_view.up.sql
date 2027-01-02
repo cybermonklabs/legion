@@ -40,6 +40,7 @@ do $$ declare differ bigint; unsaved bigint; begin
   end if;
 end $$;
 
+-- legion-envoy-v103.0.0 reads and writes workflow_nodes, and the view of this name keeps both.
 -- squawk-ignore ban-drop-table
 drop table public.workflow_nodes;
 create view workflow_nodes with (security_invoker = true) as
@@ -147,5 +148,6 @@ AS $function$
   from public.graph_nodes where kind = 'step' and id = p_id
 $function$;
 
+-- legion-envoy-v103.0.0 names these functions in the triggers of the dropped table alone.
 -- squawk-ignore ban-drop-function
 drop function public.workflow_sync_step_node(), public.merge_window_workflow_rows();

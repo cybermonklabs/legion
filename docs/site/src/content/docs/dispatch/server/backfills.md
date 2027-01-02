@@ -305,7 +305,7 @@ So a database whose four tables hold rows has to run that release first, until i
 Without the proof, the migration of the first of these tables that holds rows stops with `… holds rows that the graph is not proved to hold`, and the tables stay as they are.
 An empty database needs no copy.
 
-In the release before, triggers named `graph_store_copy` copy each new write in its own transaction, whichever build makes it.
+From `legion-envoy-v103.0.0` until this release, triggers named `graph_store_copy` copy each new write in its own transaction, whichever build makes it.
 The job `graph copy` (`graphstore.CopyStores`) of each process with the `worker` role copies the rows from before the triggers.
 
 A node keeps its kind and id.
