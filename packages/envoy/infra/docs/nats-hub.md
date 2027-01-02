@@ -43,12 +43,17 @@ Go in this order:
 
 1. Deploy this release's auth service on every deployment that answers the hub's sign-ins.
    The run's rights come from the one that answers it, and an older one refuses the calls on these stores, which ends the run with an error.
-2. On a hub with [an account layout](#the-account-layout), deploy the hub from this release.
-   Its accounts file gets the imports for the run's calls on these stores.
-3. Set the login level that denies `notifications.envoy.mailbox.>` to every client that is no writer of it ([The login level](#the-login-level)).
-   No run looks at that.
+2. Deploy the servers with [`accountLayout: native`](#the-layout-of-new-servers) from this release.
+   Their accounts file gets the imports for the run's calls on the seven stores there.
+   The two `envoy_role_groups` buckets can be made only on a hub with no layout step.
+   At the step `first-hold` the run makes them but cannot write their records, so it fails, and so does each later one.
+   At `containment` it cannot make them.
+3. Set [the login level](#the-login-level) to 4 or higher.
+   From level 1 on, `notifications.envoy.mailbox.>` is denied to every client that is no writer of it, and only from level 4 on are both `envoy_role_groups` buckets denied to every other login too.
+   No run looks at the level.
 4. Run `envoy-infra topology apply` on each set of servers, and give the run that makes the two `envoy_role_groups` buckets `ENVOY_COPIED_BUCKET_REPAIR=first:envoy_role_groups` in its environment.
 5. Start the role service ([Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back)).
+   On a hub with two sets of servers this waits for a release whose role service connects to both: this one opens all nine stores over the connection to `NATS_URLS`.
 6. On a hub with two sets of servers, take the variable out before a group moves to the role service.
    With `--set one` it can stay.
 
@@ -79,7 +84,8 @@ More about the two buckets:
 - Do not make one of the other seven alone on a hub with one set, as `--stores` can: each later run then takes the two buckets for lost.
 
 Each run with `--set native`, and each with `--set one` where the two buckets stand or are lost, makes each of the other seven that is missing, also one that the hub has lost, and it comes back empty.
-So while one of them is lost, or both `envoy_role_groups` buckets are, keep the topology Job from running until you have followed [When one store is lost](../../cmd/role-service/README.md#when-one-store-is-lost).
+So while one of them is lost, keep the topology Job from running until you have followed [When one store is lost](../../cmd/role-service/README.md#when-one-store-is-lost).
+While both `envoy_role_groups` buckets are lost, keep it from running until you have followed [The two buckets of the groups' records](../../cmd/role-service/README.md#the-two-buckets-of-the-groups-records).
 
 The seven add 27.41 GiB of file store on each native server, and the two buckets 0.14 GiB on each of today's servers.
 `--max-store-bytes` makes them smaller where a run makes them.
@@ -111,7 +117,7 @@ The deploy job of this release reads no such value, and it makes a lost store of
 So with this release stop nothing and delete nothing, and keep that job from running while one is lost ([The stores of the role service](#the-stores-of-the-role-service)).
 
 The steps are for [the clustered hub](#the-clustered-hub-gcpclusterednatshub): `envoy-infra barrier-read`, which they need, refuses a hub on one machine.
-Without the setting the deploy job makes none of the nine again.
+Without the setting, the deploy job of such a release makes none of the nine again.
 **Before you stop or delete anything,** check each of these.
 While one does not hold, stop nothing, delete nothing, and wait:
 

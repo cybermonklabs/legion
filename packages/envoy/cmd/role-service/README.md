@@ -429,7 +429,7 @@ When both buckets are gone, or a key in both of them, no program writes the reco
 Whoever installs the stores can say in the metadata of the stream `KV_envoy_role_groups` that the records are not written yet, with `envoy_group_keys` set to `unwritten`.
 While it says so, the service does not start and names the entry, since it cannot tell such a bucket from one that has lost its records.
 Take the entry out once both records are written.
-The first run of `envoy-infra topology apply` does all of this, and each run that finds the entry writes the records that are missing and takes it out.
+The first run of `envoy-infra topology apply` with `ENVOY_COPIED_BUCKET_REPAIR=first:envoy_role_groups` does all of this, and each run that finds the entry writes the records that are missing and takes it out.
 
 ## Sends
 

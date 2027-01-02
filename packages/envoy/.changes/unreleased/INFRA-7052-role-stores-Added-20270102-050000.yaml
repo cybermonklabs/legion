@@ -7,9 +7,9 @@ body: |-
   nine.
 
   **Before you run it,** deploy this release's auth service on every deployment that answers the hub, and then
-  each hub with an account layout from this release. The run's rights come from the first, and the accounts'
-  imports from the second. Set the login level that denies `notifications.envoy.mailbox.>` first, since no run
-  looks at it.
+  the servers with `accountLayout: native` from this release. The run's rights come from the first, and the
+  accounts' imports from the second. Set the login level to 4 or higher first, since no run looks at it. The two
+  buckets `envoy_role_groups` and `envoy_role_groups_copy` can be made only on a hub with no layout step.
 
   **Set `ENVOY_COPIED_BUCKET_REPAIR=first:envoy_role_groups` where the hub gets its first role service,** for the
   run on today's servers or the one with `--set one`. That run makes the two buckets and writes the first record
