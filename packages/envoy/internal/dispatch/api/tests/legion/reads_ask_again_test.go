@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -39,7 +40,7 @@ func (source *eventfulReplay) Replay(ctx context.Context, sessionID string) (age
 
 // recordAgainRuns records a run of againStays and one of againUnplaced on the issue of SEEN. Only the live view of againStays
 // answers.
-func recordAgainRuns(t *testing.T, f *testserver.SightFixture) *eventfulReplay {
+func recordAgainRuns(t *testing.T, f *routedrives.SightFixture) *eventfulReplay {
 	t.Helper()
 	daemon := testserver.NewBrokerCaller(t)
 	token := "steps-daemon-" + daemon.Jkt
@@ -60,19 +61,22 @@ func recordAgainRuns(t *testing.T, f *testserver.SightFixture) *eventfulReplay {
 
 var readsOfConversations = []string{"/api/v1/issues/{key}/steps", "/api/v2/issues/{key}/runs?include=conversation_sessions"}
 
-func recordFirstMessage(t *testing.T, f *testserver.SightFixture) {
+func recordFirstMessage(t *testing.T, f *routedrives.SightFixture) {
 	t.Helper()
-	apitest.SeedExec(t, f.Rig.Database, "the first message to the session", `insert into messages (id, issue_key, author, body, target)
-		values ($1, $2, '{"kind":"user","id":"alice"}', 'A first message.', 'session:' || $3::text)`, uuid.NewString(), f.Seen.Issue, againStays)
+	message := uuid.NewString()
+	apitest.SeedExec(t, f.Rig.Database, "the first message to the session", `insert into comments (id, issue_key, author, body)
+		values ($1, $2, '{"kind":"user","id":"alice"}', 'A first message.')`, message, f.Seen.Issue)
+	apitest.SeedExec(t, f.Rig.Database, "the message's mention of the session", `insert into comment_mentions (comment_id, target, delivery)
+		values ($1, 'session:' || $2::text, 'steer')`, message, againStays)
 }
 
-func makeTheMembersOwn(t *testing.T, f *testserver.SightFixture) {
+func makeTheMembersOwn(t *testing.T, f *routedrives.SightFixture) {
 	t.Helper()
 	apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `update session_projects set project_key = $2 where session_id = $1`, againStays, apitest.SightSeen)
 	apitest.SeedExec(t, f.Rig.Database, "tie the session to the member", `insert into session_owners (session_id, login) values ($1, $2)`, againStays, apitest.SightOutsider)
 }
 
-func memberOfAnotherKind(t *testing.T, f *testserver.SightFixture) {
+func memberOfAnotherKind(t *testing.T, f *routedrives.SightFixture) {
 	t.Helper()
 	apitest.AccessWrite(t, f.Rig.Database, "change the kind of the member", func(tx pgx.Tx) error {
 		_, err := access.SetMemberKind(t.Context(), tx, apitest.SightOutsider, model.MemberRestricted)
@@ -169,7 +173,7 @@ func TestASendAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 			"body": "Which of you holds the lock?", "delivery": "btw", "session_ids": []string{againStays, againTwice, againUnplaced}}, apitest.SightOutsider)
 	}
 	sent := func() (to []string) {
-		rows, err := f.Rig.Database.Pool.Query(t.Context(), `select target from messages where broadcast_id is not null order by target`)
+		rows, err := f.Rig.Database.Pool.Query(t.Context(), `select 'session:' || direct_session_id from comments where broadcast_id is not null order by direct_session_id`)
 		if err == nil {
 			to, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		}
@@ -198,7 +202,7 @@ func TestASendAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 	}
 }
 
-func ofSeen(f *testserver.SightFixture, target string) string {
+func ofSeen(f *routedrives.SightFixture, target string) string {
 	return strings.NewReplacer("{key}", f.Seen.Issue, "{id}", f.Seen.Document).Replace(target)
 }
 

@@ -148,7 +148,7 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 					name, versions.EndsMissing, read, lookedUp, ofKind, looks(ofProject), ofProject)
 			}
 			without := strings.ReplaceAll(sql, searchkit.SearchAsOfTextsOfProject, "")
-			without = strings.ReplaceAll(without, "v.kind in ('"+name+"')", "not (v."+searchkit.SearchKindsExclusionForTest(parameters.Kinds)+")")
+			without = strings.ReplaceAll(without, "v.stored_kind in ('"+name+"')", "not (v."+searchkit.SearchKindsExclusionForTest(parameters.Kinds)+")")
 			if read, lookedUp, _ := planned(without, parameters); read != all || lookedUp != looks(withWords) {
 				t.Errorf("the control without the two conditions, ends missing %t, reads %v versions for %s and looks for a newer one of %v, want all %v and %v, of the %v with one of the words",
 					versions.EndsMissing, read, name, lookedUp, all, looks(withWords), withWords)
@@ -164,7 +164,7 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 		return *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Project: built.project, Limit: searchkit.SearchDefaultLimit,
 			Kinds: kinds, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	}
-	for _, left := range [][]int{nil, {searchkit.SearchDocumentKindForTest}, {searchkit.SearchIssueKindForTest, searchkit.SearchMessageKindForTest}} {
+	for _, left := range [][]int{nil, {searchkit.SearchDocumentKindForTest}, {searchkit.SearchIssueKindForTest, searchkit.SearchAskKindForTest}} {
 		parameters := searched(left...)
 		if _, _, byKind := planned(searchkit.SearchAsOfWordsQueryForTest(at, parameters.Kinds), parameters); len(byKind) != 0 {
 			t.Errorf("a search that reads comments and leaves out the kinds %v finds the versions by their kind, want no index condition on it, since comments are most versions: %v", left, byKind)
@@ -192,9 +192,9 @@ type cutIssueSearch struct {
 func cutIssueSearches() []cutIssueSearch {
 	_, vocabulary := asOfSyntheticItems()
 	return []cutIssueSearch{
-		{"an exclusion alone", "-absentword", "", false, []string{"c", "k", "m"}},
-		{"words with a status", strings.Join(vocabulary[:100], " OR "), model.IssueStatusTriage, false, []string{"c", "k", "m"}},
-		{"words with no filter, where each text has one rank", "absentword OR -otherabsentword", "", true, []string{"c", "k", "m", "d"}},
+		{"an exclusion alone", "-absentword", "", false, []string{"c", "k"}},
+		{"words with a status", strings.Join(vocabulary[:100], " OR "), model.IssueStatusTriage, false, []string{"c", "k"}},
+		{"words with no filter, where each text has one rank", "absentword OR -otherabsentword", "", true, []string{"c", "k", "d"}},
 	}
 }
 
@@ -221,7 +221,7 @@ func (s cutIssueSearch) joining(t *testing.T, legs ...string) func(sql string) s
 				t.Fatalf("a search of %s does not look up the issue of its leg %s", s.name, leg)
 			}
 			sql = strings.ReplaceAll(sql, lookup, `
-    left join lateral (select x.*, x.key as at_cut from text_issues x where x.key = `+leg+`.issue_key) held on true
+    left join lateral (select x.* from text_issues x where x.key = `+leg+`.issue_key) held on true
     cross join lateral (select held.project_key, held.title, held.status, held.updated_at) i`)
 		}
 		return sql
@@ -279,8 +279,7 @@ func TestASearchAtACutGivesEachTextItsIssueAsAJoinDoes(t *testing.T) {
 	storetest.PastTheTriggers(t, built.database, "write past the triggers",
 		`
 		update public.issues i set updated_at = '2001-01-01'::timestamptz + n.place * interval '1 microsecond', title = case when n.place % 3 = 0 then '' else i.title end
-		from (select key, row_number() over (order by md5(key)) as place from public.issues where updated_at <= '`+built.cut.String()+`'::timestamptz) n where n.key = i.key`,
-		`delete from public.issues where key = (select issue_key from public.messages group by 1 order by count(*) desc, 1 limit 1)`)
+		from (select key, row_number() over (order by md5(key)) as place from public.issues where updated_at <= '`+built.cut.String()+`'::timestamptz) n where n.key = i.key`)
 	for _, search := range cutIssueSearches() {
 		read := func(change func(sql string) string) apitest.StatementAnswer {
 			t.Helper()
@@ -299,27 +298,6 @@ func TestASearchAtACutGivesEachTextItsIssueAsAJoinDoes(t *testing.T) {
 		}
 		if search.status == "" && (alone == 0 || untitled == 0) {
 			t.Errorf("a search of %s finds %d comments with no issue and %d whose issue has an empty title, want some of both", search.name, alone, untitled)
-		}
-		withoutIssue := func(items []string) (messages int) {
-			t.Helper()
-			if err := built.database.Pool.QueryRow(ctx, `select count(*) from public.messages m
-				where 'message/' || m.id = any($1) and not exists (select from public.issues i where i.key = m.issue_key)`, items).Scan(&messages); err != nil {
-				t.Fatal(err)
-			}
-			return messages
-		}
-		if found := withoutIssue(got.Items); found != 0 {
-			t.Errorf("a search of %s finds %d messages whose issue is not there, want none", search.name, found)
-		}
-		unowned := read(func(sql string) string {
-			const owned = "held.at_cut is not null"
-			if strings.Count(sql, owned) != 1 {
-				t.Fatalf("a search of %s asks %d times whether a text has its issue, want once, of the messages", search.name, strings.Count(sql, owned))
-			}
-			return strings.Replace(sql, owned, "true", 1)
-		})
-		if search.status == "" && withoutIssue(unowned.Items) == 0 {
-			t.Errorf("the control, a search of %s that asks no message for its issue, finds none without it", search.name)
 		}
 		rounded := read(func(sql string) string {
 			const time = `(held.at_cut ->> 3)::timestamptz`
@@ -582,10 +560,8 @@ func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.S
 func statementRead(text string) string {
 	nearest, words := strings.Contains(text, "select held from nearest"), strings.Contains(text, wordsStatement)
 	switch {
-	case nearest && strings.Contains(text, "from meaning_message found("):
-		return "the nearest messages"
 	case nearest:
-		return "the nearest texts of the other kinds"
+		return "the nearest texts"
 	case words && strings.Contains(text, "document_matched as materialized"):
 		return "the words of the documents"
 	case words:
@@ -645,22 +621,21 @@ func rowsOnTwoConnections(t *testing.T, w *searchAtCutWorld, cut asof.Cut) func(
 	}
 }
 
-// TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach: the rows that a search by meaning at a cut
-// reads to rank its words and to build its page, of every table together, do not grow with the asks
-// and the messages of its project: 500 more of each on another issue, half before the cut and half
-// after it, which hold none of its words and whose texts are not embedded. Nor does it write a
-// temporary file. On two connections every statement of the request counts, on either connection. The
-// first count is of a database that already holds as many of each. The planner
-// can take other scans of the same rows, so a count may rise by less than half a group. The ask and
-// the message of the answer stand behind the others in their tables: each is read alone and by its id,
-// so a scan of the whole table that met it first would stop there and count as short.
-func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
+// TestASearchAtACutTestsNoAskItsTextsDoNotReach: the rows that a search by meaning at a cut reads to
+// rank its words and to build its page, of every table together, do not grow with the asks of its
+// project: 500 more on another issue, half before the cut and half after it, which hold none of its
+// words and whose texts are not embedded. Nor does it write a temporary file. On two
+// connections every statement of the request counts, on either connection. The first count is of a
+// database that already holds as many. The planner can take other scans of the same rows, so a count
+// may rise by less than half a group. The ask of the answer stands behind the others in its table: it
+// is read alone and by its id, so a scan of the whole table that met it first would stop there and
+// count as short.
+func TestASearchAtACutTestsNoAskItsTextsDoNotReach(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASWK", "Survey the shoals", "The survey's notes.")
-	ask, message := apitest.CreateSearchAsk(t, w.handler, w.issue, "Do we sound the eastern shoal, "+searchAtCutQuery+"?", "Yes", "No"), w.Message(t, "The western shoal is sounded, "+searchAtCutQuery+".")
-	w.embedPost(t, "message", message, apitest.AngledVector(0.9, 2))
-	apitest.EmbedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["ask"], refs.ItemKind("ask").WindowOwnerKey(ask), apitest.AngledVector(0.85, 3))
+	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Do we sound the eastern shoal, "+searchAtCutQuery+"?", "Yes", "No")
+	apitest.EmbedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["ask"], refs.ItemAsk.WindowOwnerKey(ask), apitest.AngledVector(0.85, 3))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	other := apitest.AsOfIssue(t, w.handler, map[string]any{"project": "ASWK", "title": "Another issue"}).Key
 	cut := w.Cut(t)
@@ -668,20 +643,20 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
 	const added = 250
 	search := "/api/v1/search/results?" + meaning(searchAtCutQuery).Encode()
-	everything, oneProject, withoutDocuments := search, search+"&project=ASWK", search+"&kind=ask&kind=message"
-	hits := []string{"ask " + ask, "message " + message}
+	everything, oneProject, withoutDocuments := search, search+"&project=ASWK", search+"&kind=ask"
+	hits := []string{"ask " + ask}
 	onBoth := rowsOnTwoConnections(t, w, cut)
 	apitest.RequireNoMoreWork(t, []string{
 		everything, oneProject, withoutDocuments, everything + onTwoConnections, oneProject + onTwoConnections, withoutDocuments + onTwoConnections,
 	}, added/2, func(target string) apitest.RowsRead {
 		if target, two := strings.CutSuffix(target, onTwoConnections); two {
-			statements := []string{"the nearest messages", "the nearest texts of the other kinds", "the words of the other kinds", "the page"}
+			statements := []string{"the nearest texts", "the words of the other kinds", "the page"}
 			if target != withoutDocuments {
 				statements = append(statements, "the words of the documents")
 			}
 			return onBoth(target, statements, hits)
 		}
-		took := searchRowsAtTheCut(t, w, statements, cut, target, "meaning_message_candidates", *searchkit.SearchMeaningScanForTest, hits)
+		took := searchRowsAtTheCut(t, w, statements, cut, target, cutMeaningStatementMarker, *searchkit.SearchMeaningScanForTest, hits)
 		words := searchRowsAtTheCut(t, w, statements, cut, target, wordsStatement, []string{searchkit.SearchWordsMemory}, hits)
 		took.Rows, took.Scans = took.Rows+words.Rows, append(took.Scans, words.Scans...)
 		return took
@@ -689,12 +664,10 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 		t.Helper()
 		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
 			apitest.SeedExec(t, w.database, "asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
-			apitest.SeedExec(t, w.database, "messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
 		}
-		apitest.SeedExec(t, w.database, "the ask and the message of the answer, behind the others", `
-			with paused as materialized (select set_config('session_replication_role', 'replica', true)),
-			asked as (update asks set question = question from paused where id = $1)
-			update messages set body = body from paused where id = $2`, ask, message)
+		apitest.SeedExec(t, w.database, "the ask of the answer, behind the others", `
+			with paused as materialized (select set_config('session_replication_role', 'replica', true))
+			update asks set question = question from paused where id = $1`, ask)
 		if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
 		}
@@ -788,6 +761,11 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 	w.Fill(t, cut)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
 	apitest.SeedExec(t, w.database, "documents of which three in four hold the words", documentsMostlyOfTheSameWords, "ASWO", 1500, cut.Time().Add(-10*time.Minute))
+	apitest.SeedExec(t, w.database, "the words of those documents", `
+		with made as (
+		  update artifact_versions set search = document_version_words(markdown)
+		   where search is null and mime is null returning artifact_id, number, search)
+		update document_search d set search = made.search from made where d.artifact_id = made.artifact_id and d.number = made.number`)
 	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 		t.Fatal(err)
 	}
@@ -888,6 +866,7 @@ func TestASearchAtACutReadsTheTextOfEachHitOnce(t *testing.T) {
 		document := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, fmt.Sprintf("rigging-%d.md", index), fmt.Sprintf("The marlinspike of locker %d lies aft.\n", index)).ID
 		hits = append(hits, "document "+document)
 	}
+	storetest.MakeVersionWords(t, w.database)
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
@@ -1004,10 +983,6 @@ func cutReadsFilters(t *testing.T, database *store.Store, project string, cut as
 		    left join public.issues i on i.key = k.issue_key
 		    left join public.artifacts a on a.id = k.artifact_id
 		   where k.created_at <= `+at+` and coalesce(i.project_key, a.project_key) = $1
-		  union all
-		  select 'message', coalesce(`+searchkit.SearchAsOfEditedAtForTest("messages", "m.id")+`, m.created_at)
-		    from public.messages m join public.issues i on i.key = m.issue_key
-		   where m.deleted_at is null and m.created_at <= `+at+` and i.project_key = $1
 		), median as (
 		  select percentile_disc(0.5) within group (order by at) as at from written
 		)
@@ -1040,7 +1015,7 @@ func cutReadsFilters(t *testing.T, database *store.Store, project string, cut as
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the median of the times the posts of %s were last written at the cut: %v", project, err)
 	}
-	for _, kind := range []string{"comment", "ask", "message"} {
+	for _, kind := range []string{"comment", "ask"} {
 		if !split[kind] {
 			t.Fatalf("%s holds no %s at the cut, want some written at or after the median of its posts' times and some before", project, kind)
 		}
@@ -1174,6 +1149,7 @@ func buildCutReadsCorpus(t testing.TB, database *store.Store, counts asOfSynthet
 		}
 	}
 	setTableTriggers(t, ctx, database, "embeddings", "enable", cutReadsMirrorTriggers...)
+	requireCorpusPostsCarried(t, database)
 	apitest.FillMeaningVectors(t, ctx, database)
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the corpus's meaning_vectors partitions: %v", err)
@@ -1214,6 +1190,19 @@ func buildCutReadsCorpus(t testing.TB, database *store.Store, counts asOfSynthet
 		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, maintenance); err != nil {
 			t.Fatalf("vacuum the corpus database: %v", err)
 		}
+	}
+}
+
+func requireCorpusPostsCarried(t testing.TB, database *store.Store) {
+	t.Helper()
+	var messages, uncarried int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*), count(*) filter (where not exists (select from public.comments c where c.id = m.id and c.moved))
+		  from public.messages m`).Scan(&messages, &uncarried); err != nil {
+		t.Fatalf("read whether the corpus's messages are carried: %v", err)
+	}
+	if messages == 0 || uncarried != 0 {
+		t.Fatalf("the corpus holds %d messages, %d of them with no moved comment, want every message carried", messages, uncarried)
 	}
 }
 

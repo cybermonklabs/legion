@@ -81,7 +81,7 @@ var subcommands = []subcommand{
 		return deployPointerCommand(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "project-owner", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+		return giveProject(ctx, args, env, stdout, stderr)
 	}},
 	{name: "key-fill", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return keyFill(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
@@ -337,6 +337,20 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 	return database, true
 }
 
+const recipientsAtCommitSetting = "DISPATCH_RECIPIENTS_AT_COMMIT"
+
+func recipientsByLookup(env settingValues) (bool, error) {
+	return fillOff(env, recipientsAtCommitSetting)
+}
+
+func commandBroker(env settingValues) (*events.Broker, error) {
+	byLookup, err := recipientsByLookup(env)
+	if err != nil {
+		return nil, err
+	}
+	return newBroker(byLookup), nil
+}
+
 func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) int {
 	database, ok := openMigrated(ctx, "backfill-graph-store", databaseURL, out)
 	if !ok {
@@ -489,6 +503,6 @@ func rebuildRefs(ctx context.Context, databaseURL, serverURL string, origins tex
 }
 
 func writeRebuildRefsReport(out io.Writer, report refs.Rebuild) {
-	fmt.Fprintf(out, "rebuild-refs: documents=%d asks=%d comments=%d messages=%d orphans=%d edges=%d blocks_owed=%d items_owed=%d\n",
-		report.Documents, report.Asks, report.Comments, report.Messages, report.Orphans, report.Edges, report.BlocksOwed, report.ItemsOwed)
+	fmt.Fprintf(out, "rebuild-refs: documents=%d asks=%d comments=%d orphans=%d edges=%d blocks_owed=%d items_owed=%d\n",
+		report.Documents, report.Asks, report.Comments, report.Orphans, report.Edges, report.BlocksOwed, report.ItemsOwed)
 }

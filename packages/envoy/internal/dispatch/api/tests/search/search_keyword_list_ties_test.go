@@ -596,7 +596,7 @@ func TestEqualScoresOfAKindsIndexAreNoTieWhereTheSharedIndexTellsThemApart(t *te
 		{kind: "comment", project: "HOME", text: "aurora aurora tidewater " + filler, at: keywordRowsEpoch.Add(time.Hour)},
 	}
 	for range 12 {
-		rows = append(rows, keywordRow{kind: "message", project: "HOME", text: keywordText(1, 0, 12, draw), at: keywordRowsEpoch})
+		rows = append(rows, keywordRow{kind: "ask", project: "HOME", text: keywordText(1, 0, 12, draw), at: keywordRowsEpoch})
 		rows = append(rows, keywordRow{kind: "comment", project: "HOME", text: keywordFiller(12, draw), at: keywordRowsEpoch})
 	}
 	database := newKeywordListWorld(t, rows, "HOME")
@@ -645,7 +645,7 @@ func TestTextsWithAndWithoutStoredWordsStandAsEquals(t *testing.T) {
 			}
 			rows := []keywordRow{row(strings.Repeat("aurora tidewater ", 4), 0), row(text(1000), 2), row(text(1050), stored)}
 			for range 30 {
-				rows = append(rows, row(keywordFiller(80, draw), 0), keywordRow{kind: "message", project: "HOME", text: keywordText(1, 0, 60, draw), at: keywordRowsEpoch})
+				rows = append(rows, row(keywordFiller(80, draw), 0), keywordRow{kind: "ask", project: "HOME", text: keywordText(1, 0, 60, draw), at: keywordRowsEpoch})
 			}
 			database := newKeywordListWorld(t, rows, "HOME")
 			var want []string
@@ -715,7 +715,7 @@ func TestTheExactScoreLiesWithinItsMarginOfTheIndexs(t *testing.T) {
 				text := strings.Repeat("harbor ", draw.IntN(4)) + keywordText(draw.IntN(7), draw.IntN(7), 1+draw.IntN(3<<(at%11)), draw)
 				rows = append(rows, keywordRow{kind: "comment", project: "HOME", text: text, at: keywordRowsEpoch})
 			}
-			own := []string{"comment", "message"}
+			own := []string{"comment", "ask"}
 			for at := range min(max(16, 100_000/others), 4000) {
 				rows = append(rows, keywordRow{kind: own[at%2], project: "HOME", text: differentWords(others), at: keywordRowsEpoch})
 			}

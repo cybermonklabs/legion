@@ -53,7 +53,13 @@ import { blankPlaces, withFontlessPage } from "./fontless";
 import { nextFrames, settledScrollTop } from "./frames";
 import { untilRoutesSeeRequests } from "./held-press";
 import { drawer } from "./inbox-drawer";
-import { firstWordPlace, openCardMore, openFootConversation } from "./inbox-pane";
+import {
+  firstWordPlace,
+  openCardMore,
+  openFootConversation,
+  paneScroller,
+  readingView,
+} from "./inbox-pane";
 import {
   asSession,
   OTHER_SESSION,
@@ -819,7 +825,7 @@ test("Show more of the Threads tab is the page's shared control, its last page g
 });
 
 // SLOW(>=2s): it seeds an issue with one live agent for each of two widths, then opens New thread twice on each.
-test("New thread writes a message to the agent the reader chooses: it opens that thread, the agent's reply comes back in it, and Close shuts New thread with Message picked, beside the list and on a phone", async ({
+test("New thread writes a comment to the agent the reader chooses: it opens that thread, the agent's reply comes back in it, and Close shuts New thread with Message picked, beside the list and on a phone", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -864,14 +870,14 @@ test("New thread writes a message to the agent the reader chooses: it opens that
       const stored = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
-          new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/messages`
+          new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/comments`
       );
       await composer.getByRole("button", { exact: true, name: "Send" }).click();
       const response = await stored;
-      expect(response.status(), `${width} px: the message is stored`).toBe(201);
+      expect(response.status(), `${width} px: the comment is stored`).toBe(201);
       expect(response.request().postDataJSON(), `${width} px: what New thread sent`).toMatchObject({
         body: words,
-        target,
+        mentions: [{ target }],
       });
       const answer: unknown = await response.json();
       const id =
@@ -883,7 +889,7 @@ test("New thread writes a message to the agent the reader chooses: it opens that
         .toBe(buildIssuePath({ key: issue.key, kind: "threads", record: id }));
       await expect(pane(page).getByText(words)).toBeVisible();
       const replyWords = `On my way, at ${width} px.`;
-      await createMessage(issue.key, { body: replyWords, in_reply_to: id }, asSession());
+      await createComment(issue.key, { body: replyWords, reply_to: id }, asSession());
       await expect(
         pane(page).getByText(replyWords),
         `${width} px: the agent's reply comes back in the thread`
@@ -2667,6 +2673,70 @@ test("by touch, a swipe on the list shuts More with View open in it, gives More 
   }
 });
 
+/** Swipes one finger `way` across the middle of the open thread, from one side to the other. */
+async function swipeThread(page: Page, way: "left" | "right"): Promise<void> {
+  const box = await paneScroller(page).boundingBox();
+  if (box === null) throw new Error("the open thread has no box");
+  const down = box.y + box.height / 2;
+  const [near, far] = [box.x + 40, box.x + box.width - 40];
+  const [from, to] = way === "left" ? [far, near] : [near, far];
+  await touchDrag(page, { x: from, y: down }, { x: to, y: down }, 0);
+}
+
+// SLOW(>=2s): it seeds three threads and opens their Threads tab by touch in two windows.
+test("in one column, a swipe across the open thread opens the thread beside it, as Previous and Next do, at 390 and 1000 px", async ({
+  browser,
+}) => {
+  const { key } = await seedMirrors(3);
+  for (const width of [390, 1000]) {
+    const alice = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 844, width },
+    });
+    try {
+      const page = await alice.newPage();
+      await page.goto(threadsAt(key));
+      const rows = list(page).locator("[data-inbox-row]");
+      await expect(rows).toHaveCount(3);
+      const [first = "", middle = "", last = ""] = await rows.evaluateAll((drawn) =>
+        drawn.map((each) => each.getAttribute("data-inbox-row") ?? "")
+      );
+      const view = readingView(page);
+      const opens = async (act: () => Promise<void>, id: string, what: string) => {
+        await act();
+        await expect(view, `${width} px: ${what}`).toHaveAttribute("data-inbox-reading-row", id);
+      };
+      await opens(
+        () => rows.nth(1).locator("time").first().click(),
+        middle,
+        "a press on the middle row opens it in one column"
+      );
+      await opens(
+        () => swipeThread(page, "left"),
+        last,
+        "a swipe to the left opens the next thread"
+      );
+      await opens(
+        () => swipeThread(page, "right"),
+        middle,
+        "a swipe to the right opens the previous thread"
+      );
+      await opens(
+        () => swipeThread(page, "right"),
+        first,
+        "a second swipe to the right opens the first thread"
+      );
+      await opens(
+        () => page.getByRole("button", { exact: true, name: "Next item" }).click(),
+        middle,
+        "Next item opens the next thread"
+      );
+    } finally {
+      await alice.close();
+    }
+  }
+});
+
 const IMPLEMENTER = {
   id: "e2e-threads-implementer",
   kind: "session" as const,
@@ -2939,7 +3009,6 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
 
 async function seedAgentThreads(count: number): Promise<{
   readonly key: string;
-  readonly messages: readonly string[];
   readonly named: string;
   readonly newest: readonly string[];
   readonly person: string;
@@ -2957,7 +3026,6 @@ async function seedAgentThreads(count: number): Promise<{
     asSession()
   );
   const created: string[] = [];
-  const messages: string[] = [];
   for (let index = 1; index <= count; index += 1) {
     if (index % 2 === 0) {
       const comment = await createComment(
@@ -2977,7 +3045,6 @@ async function seedAgentThreads(count: number): Promise<{
         asSession(OTHER_SESSION)
       );
       created.push(message.id);
-      messages.push(message.id);
     }
   }
   const daemon = {
@@ -2989,14 +3056,13 @@ async function seedAgentThreads(count: number): Promise<{
   }
   return {
     key: issue.key,
-    messages: [...messages].reverse(),
     named: named.id,
     newest: [...created].reverse(),
     person: person.id,
   };
 }
 
-async function expectAgentsListBothKinds(
+async function expectAgentsListTheirThreads(
   browser: Browser,
   size: { readonly height: number; readonly width: number }
 ): Promise<void> {
@@ -3011,8 +3077,8 @@ async function expectAgentsListBothKinds(
     await expect
       .poll(() => rowKeys(page), `the first 20 rows under Agents ${at}`)
       .toEqual(keys.slice(0, 20));
-    const [newestMessage, newestComment] = seeded.newest;
-    for (const id of [newestMessage, newestComment]) {
+    const [newestToAgent, newestToNobody] = seeded.newest;
+    for (const id of [newestToAgent, newestToNobody]) {
       if (id === undefined) throw new Error("the seed holds fewer than two threads");
       await expect(
         row(page, id).getByRole("img", { exact: true, name: "Unread" }),
@@ -3040,22 +3106,11 @@ async function expectAgentsListBothKinds(
     await page.reload();
     const panel = page.locator("#issue-threads-panel");
     await expect(panel.getByText("Couldn't load some of this issue's threads.")).toBeVisible();
-    const drawnMessages = seeded.messages.slice(0, 20).map(replyRowId);
-    await expect
-      .poll(
-        () => rowKeys(page),
-        `the agents' messages stay when their comments cannot be read ${at}`
-      )
-      .toEqual(drawnMessages);
     await page.unroute(agentComments);
     await panel.getByRole("button", { exact: true, name: "Retry" }).click();
-    const oldestDrawn = keys.indexOf(drawnMessages[drawnMessages.length - 1] ?? "");
     await expect
-      .poll(
-        () => rowKeys(page),
-        `the comments come back among the messages drawn before Retry ${at}`
-      )
-      .toEqual(keys.slice(0, oldestDrawn + 1));
+      .poll(() => rowKeys(page), `the newest 20 rows come back after Retry ${at}`)
+      .toEqual(keys.slice(0, 20));
     await expect(panel.getByText("Couldn't load some of this issue's threads.")).toHaveCount(0);
 
     await page.goto(threadsAt(seeded.key));
@@ -3071,17 +3126,17 @@ async function expectAgentsListBothKinds(
 }
 
 // SLOW(>=2s): it seeds 43 agent threads and 21 notices of the daemon, and reads every page of Agents.
-test("Agents lists the agents' comments beside their messages, 20 at a time across both, with the unread mark and a Retry for a failed read, and All holds none of them, at 1440 px", async ({
+test("Agents lists the agents' comments, those to another agent and those to nobody, 20 at a time with the unread mark and a Retry for a failed read, and All holds none of them, at 1440 px", async ({
   browser,
 }) => {
-  await expectAgentsListBothKinds(browser, { height: 900, width: 1440 });
+  await expectAgentsListTheirThreads(browser, { height: 900, width: 1440 });
 });
 
 // SLOW(>=2s): it seeds 43 agent threads and 21 notices of the daemon, and reads every page of Agents.
-test("Agents lists the agents' comments beside their messages, 20 at a time across both, with the unread mark and a Retry for a failed read, and All holds none of them, at 390 px", async ({
+test("Agents lists the agents' comments, those to another agent and those to nobody, 20 at a time with the unread mark and a Retry for a failed read, and All holds none of them, at 390 px", async ({
   browser,
 }) => {
-  await expectAgentsListBothKinds(browser, { height: 844, width: 390 });
+  await expectAgentsListTheirThreads(browser, { height: 844, width: 390 });
 });
 
 // SLOW(>=2s): it waits out the retries of a refused read, and the dwell that marks a thread read.
@@ -3135,7 +3190,7 @@ test("a reply that a thread's failed read leaves out is not marked read, and whe
   }
 });
 
-// SLOW(>=2s): it seeds a comment, a message and an ask, and reads the tab at three widths.
+// SLOW(>=2s): it seeds a comment and an ask, and reads the tab at three widths.
 test("a failed read of one kind of thread leaves the other threads in the list, with one line and one Retry, at each width", async ({
   browser,
 }, testInfo) => {
@@ -3144,11 +3199,6 @@ test("a failed read of one kind of thread leaves the other threads in the list, 
   const comment = await createComment(issue.key, {
     body: "Mirror 1 caught up after the restart.",
   });
-  const message = await createMessage(
-    issue.key,
-    { body: "The ledger copy for the restart test is rebuilt and matches the live digest." },
-    asSession()
-  );
   const ask = await createAsk(
     issue.key,
     { question: "Ship the atomic checkpoint writer today, after the nightly build?" },
@@ -3176,7 +3226,6 @@ test("a failed read of one kind of thread leaves the other threads in the list, 
         page.getByText("Couldn't load this issue's threads."),
         "the whole list does not fail"
       ).toHaveCount(0);
-      await expect(row(page, message.id)).toBeVisible();
       await expect(row(page, ask.id, { ask: ask.id })).toBeVisible();
       await expect(row(page, comment.id)).toHaveCount(0);
       await picture(page, testInfo, `threads-part-failed-${width}.png`);
@@ -4213,6 +4262,13 @@ test("an ask's head names its urgency only while the ask is open: an answered, d
           await expect(head.locator("[data-ask-head-urgency]"), `${at}: its urgency`).toHaveText(
             "High"
           );
+        } else if (state === "answered") {
+          await expect(
+            card.first().locator("[data-ask-result-headline]"),
+            `${at}: its answer`
+          ).toBeVisible();
+          await expect(head.locator("[data-ask-state]"), `${at}: no end word`).toHaveCount(0);
+          await expect(head.locator("[data-ask-head-urgency]"), `${at}: no urgency`).toHaveCount(0);
         } else {
           await expect(head.locator("[data-ask-state]"), `${at}: its state`).toBeVisible();
           await expect(head.locator("[data-ask-head-urgency]"), `${at}: no urgency`).toHaveCount(0);

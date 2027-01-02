@@ -1497,7 +1497,7 @@ func CapExceeded(w http.ResponseWriter, r *http.Request, field string, length, l
 //
 // A value uuid.Parse reads in one of its other spellings reaches here already rewritten to the
 // canonical one: the prefix layer canonicalizes the {id} of every route that takes one
-// (canonicalizeUUIDPath), so this parse only decides whether the value is an id at all.
+// (CanonicalizeUUIDPath), so this parse only decides whether the value is an id at all.
 func RequireUUIDPath(w http.ResponseWriter, r *http.Request, kind string, code apicode.Code) bool {
 	if _, err := uuid.Parse(r.PathValue("id")); err != nil {
 		WriteError(w, r, code, apiform.IDPathProblem(kind))
@@ -1581,9 +1581,6 @@ func ReadJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 		return nil, UnreadableBody(r, err)
 	}
 	if err != nil {
-		return nil, err
-	}
-	if err := CheckCommentAfterBody(r); err != nil {
 		return nil, err
 	}
 	return body, nil
@@ -1691,7 +1688,7 @@ func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, messa
 	if writeFenceRefusal(w, r, code) {
 		return
 	}
-	apirefusal.Write(w, r, RequestRefusalForm(r), code, message)
+	apirefusal.Write(w, r, RequestRefusalForm(r), messageRouteCode(r, code), message)
 }
 
 // writeErrorAt is writeError for a code whose status is the call's (apicode.AnswerNotKept takes
@@ -1701,14 +1698,14 @@ func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, sta
 	if writeFenceRefusal(w, r, code) {
 		return
 	}
-	apirefusal.WriteAt(w, r, RequestRefusalForm(r), code, status, message)
+	apirefusal.WriteAt(w, r, RequestRefusalForm(r), messageRouteCode(r, code), status, message)
 }
 
 func WriteBody(w http.ResponseWriter, r *http.Request, code apicode.Code, callStatus int, build func(name string) any) {
 	if writeFenceRefusal(w, r, code) {
 		return
 	}
-	apirefusal.WriteBody(w, r, RequestRefusalForm(r), code, callStatus, build)
+	apirefusal.WriteBody(w, r, RequestRefusalForm(r), messageRouteCode(r, code), callStatus, build)
 }
 
 func EncodeJSON(value any) ([]byte, error) {
@@ -1816,7 +1813,7 @@ func (s *Server) PollClock() clock.Clock {
 	return clock.Real()
 }
 
-// begin opens a transaction of the shared pool. Under a BoundedTransaction context it sets
+// Begin opens a transaction of the store that the request's statements use (StoreOf). Under a BoundedTransaction context it sets
 // Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
 // caller's first lock.
 func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -1824,10 +1821,11 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 }
 
 func (s *Server) BeginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
+	held := s.StoreOf(ctx)
+	if held == nil || held.Pool == nil {
 		return nil, Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, options)
+	tx, err := held.Pool.BeginTx(ctx, options)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
@@ -1838,10 +1836,11 @@ func (s *Server) BeginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 	return docs.FenceTransactionSchema(ctx, tx), nil
 }
 
-// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn). Under
-// WithTransactionBound each transaction that it opens has Postgres's limits from before its first lock.
+// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn), on the store that the
+// request's statements use (StoreOf). Under WithTransactionBound each transaction that it opens has Postgres's limits from
+// before its first lock.
 func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.openingPool(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1861,7 +1860,7 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 // BeginInTurnLoading is BeginInTurn for a write that loads something first
 // (store.Pool.BeginInTurnLoading). It sets no bound of WithTransactionBound.
 func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.openingPool(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1875,13 +1874,20 @@ func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, op
 func (s *Server) BeginInTurnAt(
 	ctx context.Context, level pgx.TxIsoLevel, opening func(ctx context.Context, tx pgx.Tx) error,
 ) (pgx.Tx, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.openingPool(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
 		return pool.BeginInTurnAt(ctx, level, opening)
 	})
+}
+
+func (s *Server) openingPool(ctx context.Context) (*store.Pool, error) {
+	if _, err := s.ReadyPool(); err != nil {
+		return nil, err
+	}
+	return s.StoreOf(ctx).Pool, nil
 }
 
 type turnOpening = func(ctx context.Context, tx pgx.Tx) error

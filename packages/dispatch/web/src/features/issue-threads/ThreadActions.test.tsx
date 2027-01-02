@@ -61,7 +61,7 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-function turnOf(comment: Comment, kind: ThreadTurn["kind"] = "comment"): ThreadTurn {
+function turnOf(comment: Comment): ThreadTurn {
   return {
     author: comment.author,
     body: comment.body,
@@ -70,7 +70,6 @@ function turnOf(comment: Comment, kind: ThreadTurn["kind"] = "comment"): ThreadT
     edited: null,
     id: comment.id,
     issue: ISSUE,
-    kind,
     questionDocument: null,
   };
 }
@@ -343,7 +342,7 @@ test("a failed Resolve says why beside the button and Retry sends it again", asy
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
-test("a reply offers no action, and the root of a closed issue's thread or of a message thread offers only Pin", () => {
+test("a reply offers no action, and the root of a closed issue's thread or of a thread whose comment is not read yet offers only Pin", () => {
   const reply = { ...ROOT, id: "reply-1", reply_to: ROOT.id };
   drawActions(seeded(ROOT), turnOf(reply));
   expect(screen.getByTestId("actions").textContent).toBe("");
@@ -355,9 +354,9 @@ test("a reply offers no action, and the root of a closed issue's thread or of a 
   ]);
   cleanup();
 
-  drawActions(seeded(ROOT), turnOf({ ...ROOT, id: "m-1" }, "message"), {
-    kind: "message",
-    thread_id: "m-1",
+  drawActions(seeded(ROOT), { ...turnOf(ROOT), id: "unread" }, {
+    kind: "comment",
+    thread_id: "unread",
   } as MyReplyRow);
   expect(screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
     "Pin",

@@ -93,6 +93,7 @@ func insertWholeVersion(t *testing.T, db *store.Store, artifactID string, number
 	if _, err := db.Pool.Exec(context.Background(), stmt, args...); err != nil {
 		t.Fatalf("insert whole version %d: %v", number, err)
 	}
+	storetest.MakeVersionWords(t, db)
 }
 
 func storedAuthors(t *testing.T, db *store.Store, artifactID string, number int) string {
@@ -735,6 +736,7 @@ func TestNewestAndSQLFragments(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, stmt, args...); err != nil {
 		t.Fatalf("exec Insert: %v", err)
 	}
+	storetest.MakeVersionWords(t, db)
 
 	got, stored, docUpdateVersion, err := versions.Newest(ctx, db.Pool, artifactID)
 	if err != nil {
@@ -825,6 +827,8 @@ func TestInsertWritesTheFormRowInItsOneStatement(t *testing.T) {
 		{"a with clause", versions.InsertParams{
 			With:    `with slot as (select 2 as number)`,
 			Columns: `artifact_id, number, authors`, Values: `$1::uuid, (select number from slot), '[]'`}},
+		{"a returning list", versions.InsertParams{
+			Columns: `artifact_id, number, authors`, Values: `$1::uuid, 3, '[]'`, Returning: `number`}},
 	} {
 		number, schemaVersion := index+1, index+2
 		text := fmt.Sprintf("version %d 日本語\n", number)
@@ -837,9 +841,16 @@ func TestInsertWritesTheFormRowInItsOneStatement(t *testing.T) {
 		if strings.Contains(stmt, ";") {
 			t.Errorf("%s: the statement is more than one: %s", shape.name, stmt)
 		}
-		tag, err := db.Pool.Exec(ctx, stmt, args...)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Errorf("%s: the statement answered (%v, %v), want one row written", shape.name, tag, err)
+		if params.Returning != "" {
+			var returned int
+			if err := db.Pool.QueryRow(ctx, stmt, args...).Scan(&returned); err != nil || returned != number {
+				t.Errorf("%s: the statement answered (%d, %v), want the version's number %d", shape.name, returned, err, number)
+			}
+		} else {
+			tag, err := db.Pool.Exec(ctx, stmt, args...)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Errorf("%s: the statement answered (%v, %v), want one row written", shape.name, tag, err)
+			}
 		}
 		forms := formRowsOf(t, db, artifactID, number)
 		if len(forms) != 1 {

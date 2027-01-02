@@ -1,3 +1,4 @@
+import type { Agent, AgentPodRow } from "@legion/contracts";
 import {
   Checkbox,
   Chip,
@@ -7,8 +8,6 @@ import {
 } from "@legion/design/ui";
 import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
-
-import type { Agent, AgentPodRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -143,10 +142,7 @@ export function AgentRow({
     const held = heldSends.get(agentSendKey(agent.session_id))?.request;
     return held === undefined || held.replyTo === null
       ? null
-      : {
-          issueKey: held.owner.kind === "issue" ? held.owner.issueKey : null,
-          target: held.replyTo,
-        };
+      : { owner: held.owner, target: held.replyTo };
   });
   const detailsId = useId();
 
