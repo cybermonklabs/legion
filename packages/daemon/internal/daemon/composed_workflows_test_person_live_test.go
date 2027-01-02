@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	composedTestPersonRef = "3cca3c06bcd405d3eb3b2eeb462ae8767d65efc4"
+	composedTestPersonRef = "b01a9ff47b6877230941cdb637ae7666e564a7d2"
 	composedTestPersonDir = "packages/dispatch/e2e/test-person"
 )
 
