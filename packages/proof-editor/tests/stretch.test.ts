@@ -85,6 +85,13 @@ describe("a stretch of a paragraph", () => {
     expect(answer?.counts.after).toEqual(answer?.counts.before as TextCounts);
   });
 
+  test("is taken only if its stored text holds the blanks at its start", () => {
+    const whole = { starts: true, ends: true };
+    const line = lineOf("  one");
+    expect(upload("&#x20; two", whole, "&#x20; one", line)?.markdown).toBe("&#x20; two");
+    expect(upload("two", whole, "one", line)).toBeUndefined();
+  });
+
   test.each([" two **three** ", " **two** ", " **two** three ", " two[^a] ", " `two`, a\\* "])(
     "grows by as much as its paragraph: %p",
     (sent) => {

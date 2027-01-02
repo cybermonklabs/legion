@@ -812,6 +812,34 @@
     "needs": "nothing"
   },
   {
+    "name": "list: an item that begins with two blanks changes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n- a first item\n- &#x20; every rain falls\n- a last item\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n- a first item\n- &#x20; every snow falls\n- a last item\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n- a first item\n- &#x20; every snow falls\n- a last item\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "text: a paragraph that begins with two blanks changes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n&#x20; every rain falls\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n&#x20; every snow falls\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n&#x20; every snow falls\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "text: a paragraph that begins with U+FEFF changes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n\ufeffevery rain falls\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n\ufeffevery snow falls\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n\ufeffevery snow falls\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: its first paragraph begins with U+FEFF and changes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n\ufeffevery rain falls\n\nInside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n\ufeffevery snow falls\n\nInside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n\ufeffevery snow falls\n\nInside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
     "name": "text: its last line has no end",
     "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
     "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.",

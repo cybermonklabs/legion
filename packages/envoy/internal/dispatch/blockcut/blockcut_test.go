@@ -156,6 +156,7 @@ func TestAParagraphWithoutEveryBackslashIsCutWhole(t *testing.T) {
 		{"a cell", "| h one | h two |\n| --- | --- |\n| the first words here | other |", "first", "the first words here"},
 		{"a cell with its own line", "| h one | h two |\n| --- | --- |\n| a \\| b and the first words | other |", "first", "a \\| b and the first words"},
 		{"an item of two lines", "- one plain item\n- another item\\\n  with words in it", "words", ""},
+		{"an item that begins with two blanks", "- one plain item\n- &#x20; another item with words in it", "with", "&#x20; another item with words in it"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
