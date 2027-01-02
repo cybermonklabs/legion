@@ -1846,7 +1846,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 				return
 			}
 			stopped := includes(include, sessionStateStopped)
-			recordFirst := scope == nil && asked && !hold.mayHide()
+			recordFirst := false
 			if recordFirst && writeRecordedSession(ctx, w, d, hold, sessionID, entry, sought.known, sought.recorded, stopped) {
 				return
 			}
