@@ -35,13 +35,18 @@ func (s *server) rowRulesNotStated() (statingWhatNoneCan, leavingOut []string) {
 		if row.KeyedFor != nil && operation.Hooks.KeyedFor == nil {
 			leavingOut = append(leavingOut, name+" (KeyedFor)")
 		}
+		if row.Keyed().Resumes && !operation.Resumes {
+			leavingOut = append(leavingOut, name+" (Resumes)")
+		}
 		for _, rule := range []struct {
 			field  string
 			stated bool
 		}{
 			{"Recovery", row.Recovery.Handler != nil},
+			{"BeforeClaim", row.Recovery.Keyed.ReplayBeforeClaim != nil},
 			{"Reread", row.Reread != nil},
 			{"AuthorizeBeforeRun", row.AuthorizeBeforeRun != nil},
+			{"KeepsDecision", row.KeepsDecision != nil},
 		} {
 			if rule.stated {
 				statingWhatNoneCan = append(statingWhatNoneCan, name+" ("+rule.field+")")
