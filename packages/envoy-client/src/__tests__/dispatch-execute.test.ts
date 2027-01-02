@@ -926,16 +926,16 @@ describe("executeDispatchTool", () => {
     const documentAsk = `dispatch://CORE/artifact/runbook-md/ask/${askID}`;
 
     expect(await problemsOf("dispatch_comment", { ref: ask, body: "Shipped." })).toEqual([
-      `ref ${ask} names an ask on DSP-42; dispatch comment would act on DSP-42 and drop the ask: reply under it with reply_to_ask ${askID} and issue DSP-42`,
+      `ref ${ask} names an ask on DSP-42; dispatch comment create would act on DSP-42 and drop the ask: reply under it with reply_to_ask ${askID} and issue DSP-42`,
     ]);
     expect(await problemsOf("dispatch_comment", { ref: comment, body: "Agreed." })).toEqual([
-      `ref ${comment} names a comment on DSP-42; dispatch comment would act on DSP-42 and drop the comment: reply in its thread with reply_to ${commentID} and issue DSP-42`,
+      `ref ${comment} names a comment on DSP-42; dispatch comment create would act on DSP-42 and drop the comment: reply in its thread with reply_to ${commentID} and issue DSP-42`,
     ]);
     expect(await problemsOf("dispatch_comment", { ref: message, body: "Seen." })).toEqual([
-      `ref ${message} names a message on DSP-42; dispatch comment would act on DSP-42 and drop the message: read it with dispatch read, or name DSP-42 with issue DSP-42`,
+      `ref ${message} names a message on DSP-42; dispatch comment create would act on DSP-42 and drop the message: read it with dispatch read, or name DSP-42 with issue DSP-42`,
     ]);
     expect(await problemsOf("dispatch_doc_read", { ref: documentAsk })).toEqual([
-      `ref ${documentAsk} names an ask on CORE/runbook-md; dispatch doc-read would act on CORE/runbook-md and drop the ask: read it with dispatch read, or name CORE/runbook-md with project CORE and artifact runbook-md`,
+      `ref ${documentAsk} names an ask on CORE/runbook-md; dispatch read would act on CORE/runbook-md and drop the ask: read it with dispatch read, or name CORE/runbook-md with project CORE and artifact runbook-md`,
     ]);
     expect(
       await problemsOf("dispatch_suggest", {
@@ -944,7 +944,7 @@ describe("executeDispatchTool", () => {
         replace_with: "new line",
       })
     ).toEqual([
-      `ref ${ask} names an ask on DSP-42; dispatch suggest would act on DSP-42 and drop the ask: read it with dispatch read, or name DSP-42 with issue DSP-42 and artifact <the document's slug>`,
+      `ref ${ask} names an ask on DSP-42; dispatch comment suggest would act on DSP-42 and drop the ask: read it with dispatch read, or name DSP-42 with issue DSP-42 and artifact <the document's slug>`,
     ]);
     expect(
       await problemsOf("dispatch_doc_edit", {
@@ -1431,7 +1431,7 @@ describe("executeDispatchTool", () => {
 
     if (!(error instanceof ToolInputError)) throw new Error("expected ToolInputError");
     expect(error.problems).toEqual([
-      `in_reply_to ${comment} names a block of a comment, but a message reply answers a block of a message (dispatch://KEY/message/<id>#b-<block id>); answer it with dispatch comment --reply-to '${comment}'`,
+      `in_reply_to ${comment} names a block of a comment, but a message reply answers a block of a message (dispatch://KEY/message/<id>#b-<block id>); answer it with dispatch comment reply '${comment}'`,
     ]);
   });
 
@@ -1575,7 +1575,7 @@ describe("executeDispatchTool", () => {
     expect(reply.details).toMatchObject({ message: "reply-1", in_reply_to: parent, posted: true });
     expect(reply.text).toBe(
       `Replied to message ${parent} with message reply-1. ` +
-        `dispatch read --message ${parent} reads the conversation back.`
+        `dispatch read ${parent} reads the conversation back.`
     );
     expect(onIssue.details).toMatchObject({ issue: "LEGION-3", message: "message-9" });
     expect(byRef.details).toMatchObject({ issue: "LEGION-3", message: "message-9" });
@@ -1682,7 +1682,7 @@ describe("executeDispatchTool", () => {
     });
     expect(result.text).toBe(
       `Replied to message ${parent} with message reply-2, a follow-up threaded under your ` +
-        `reply reply-1. dispatch read --message ${parent} reads the conversation back.`
+        `reply reply-1. dispatch read ${parent} reads the conversation back.`
     );
   });
 
@@ -1918,7 +1918,7 @@ describe("executeDispatchTool", () => {
     ]);
     expect(result.details).toEqual({ session: "ses-b", comment: "comment-9", delivery: "sent" });
     expect(result.text).toStartWith(
-      "Posted comment comment-9 to session ses-b; it reached that session as aside. dispatch read --comment comment-9 reads the conversation back."
+      "Posted comment comment-9 to session ses-b; it reached that session as aside. dispatch read comment-9 reads the conversation back."
     );
   });
 
@@ -1948,7 +1948,7 @@ describe("executeDispatchTool", () => {
       comment: "comment-10",
       reply_to: NAMED_COMMENT,
     });
-    expect(result.text).toContain(`dispatch read --comment ${NAMED_COMMENT} reads`);
+    expect(result.text).toContain(`dispatch read ${NAMED_COMMENT} reads`);
   });
 
   test("dispatch comment --session with a mention sends it and prints the server's 400", async () => {
@@ -1990,7 +1990,7 @@ describe("executeDispatchTool", () => {
     ]);
     expect(result.details).toEqual({ comment: "reply-1", reply_to: NAMED_COMMENT, posted: true });
     expect(result.text).toBe(
-      `Replied to comment ${NAMED_COMMENT} with comment reply-1. dispatch read --comment ${NAMED_COMMENT} reads the conversation back.`
+      `Replied to comment ${NAMED_COMMENT} with comment reply-1. dispatch read ${NAMED_COMMENT} reads the conversation back.`
     );
   });
 
@@ -2006,8 +2006,8 @@ describe("executeDispatchTool", () => {
           : response({ error: "try again", code }, status)
       );
     const onIssue = { issue: "DSP-1", body: "On it." };
-    const readsComment = `To look first: dispatch read --comment ${NAMED_COMMENT} reads the conversation back.`;
-    const readsMessage = `To look first: dispatch read --message ${NAMED_COMMENT} reads the conversation back.`;
+    const readsComment = `To look first: dispatch read ${NAMED_COMMENT} reads the conversation back.`;
+    const readsMessage = `To look first: dispatch read ${NAMED_COMMENT} reads the conversation back.`;
 
     for (const { answer, tool, args, told } of [
       {
@@ -2072,7 +2072,7 @@ describe("executeDispatchTool", () => {
     const result = await sessionCall("dispatch_comment", bareReply("On it."), dispatch.fetchImpl);
 
     expect(result.text).toBe(
-      `Replied to comment ${NAMED_COMMENT} with comment reply-1. dispatch read --comment ${first} reads the conversation back.`
+      `Replied to comment ${NAMED_COMMENT} with comment reply-1. dispatch read ${first} reads the conversation back.`
     );
   });
 
@@ -8692,7 +8692,7 @@ describe("executeDispatchTool", () => {
     // If this test fails because it is brittle, delete it.
     test("comment refuses a document it would post past without a quote", async () => {
       const dropped = (document: string) =>
-        `dispatch comment posts on the issue unless quote anchors it in a document, so document ${document} would be dropped: add --quote to comment on a passage of it, or name only the issue`;
+        `dispatch comment create posts on the issue unless quote anchors it in a document, so document ${document} would be dropped: add --quote to comment on a passage of it, or name only the issue`;
       expect(
         await problemsOf("dispatch_comment", { issue: "DSP-42", artifact: "notes.md", body: "x" })
       ).toEqual([dropped("notes.md")]);
@@ -8713,7 +8713,7 @@ describe("executeDispatchTool", () => {
           body: "x",
         })
       ).toEqual([
-        "dispatch comment acts on the live document, so the version ref dispatch://DSP-42/artifact/notes-md@v2 names would be dropped: drop its @v2",
+        "dispatch comment create acts on the live document, so the version ref dispatch://DSP-42/artifact/notes-md@v2 names would be dropped: drop its @v2",
       ]);
     });
 
@@ -8726,7 +8726,7 @@ describe("executeDispatchTool", () => {
           question: releaseQuestion,
         })
       ).toEqual([
-        `dispatch ask opens the ask on the issue unless anchor quotes a document, so artifact notes.md would be dropped: add --anchor-json '{"artifact":"notes.md","quote":"<exact text>"}' to ask about a passage of it, or drop --artifact`,
+        `dispatch ask create opens the ask on the issue unless anchor quotes a document, so artifact notes.md would be dropped: add --anchor-json '{"artifact":"notes.md","quote":"<exact text>"}' to ask about a passage of it, or drop --artifact`,
       ]);
       expect(
         await problemsOf("dispatch_ask", {
@@ -8763,13 +8763,13 @@ describe("executeDispatchTool", () => {
     // If this test fails because it is brittle, delete it.
     test("doc-read refuses a list ref, two owners, two documents and two versions", async () => {
       expect(await problemsOf("dispatch_doc_read", { ref: "dispatch://DSP-42/log" })).toEqual([
-        "ref dispatch://DSP-42/log names the event log on DSP-42; dispatch doc-read would act on DSP-42 and drop the log: read it with dispatch read, or name DSP-42 with issue DSP-42",
+        "ref dispatch://DSP-42/log names the event log on DSP-42; dispatch read would act on DSP-42 and drop the log: read it with dispatch read, or name DSP-42 with issue DSP-42",
       ]);
       expect(await problemsOf("dispatch_doc_read", { ref: "dispatch://DSP-42/children" })).toEqual([
-        "ref dispatch://DSP-42/children names the children on DSP-42; dispatch doc-read would act on DSP-42 and drop the children: read it with dispatch read, or name DSP-42 with issue DSP-42",
+        "ref dispatch://DSP-42/children names the children on DSP-42; dispatch read would act on DSP-42 and drop the children: read it with dispatch read, or name DSP-42 with issue DSP-42",
       ]);
       expect(await problemsOf("dispatch_doc_read", { ref: "dispatch://DSP-42/comments" })).toEqual([
-        "ref dispatch://DSP-42/comments names the comments on DSP-42; dispatch doc-read would act on DSP-42 and drop the comments: read it with dispatch read, or name DSP-42 with issue DSP-42",
+        "ref dispatch://DSP-42/comments names the comments on DSP-42; dispatch read would act on DSP-42 and drop the comments: read it with dispatch read, or name DSP-42 with issue DSP-42",
       ]);
       expect(
         await problemsOf("dispatch_doc_read", {
@@ -8808,25 +8808,25 @@ describe("executeDispatchTool", () => {
       }[] = [
         {
           tool: "dispatch_doc_read",
-          named: "doc-read",
+          named: "read",
           hint: " and artifact <the document's slug>",
           input: (ref) => ({ ref }),
         },
         {
           tool: "dispatch_doc_edit",
-          named: "doc-edit",
+          named: "artifact edit",
           hint: " and artifact <the document's slug>",
           input: (ref) => ({ ref, ops }),
         },
         {
           tool: "dispatch_comment",
-          named: "comment",
+          named: "comment create",
           hint: "",
           input: (ref) => ({ ref, body: "Seen." }),
         },
         {
           tool: "dispatch_suggest",
-          named: "suggest",
+          named: "comment suggest",
           hint: " and artifact <the document's slug>",
           input: (ref) => ({ ref, quote: "old line", replace_with: "new line" }),
         },
@@ -9628,7 +9628,7 @@ describe("executeDispatchTool", () => {
       expect(
         await problemsOf("dispatch_comment", { ref: "dispatch://CORE-1/spec#b-x", body: "Agreed." })
       ).toEqual([
-        "ref dispatch://CORE-1/spec#b-x names block x on CORE-1; dispatch comment would act on CORE-1 and drop the block: read it with dispatch read, or name CORE-1 with issue CORE-1",
+        "ref dispatch://CORE-1/spec#b-x names block x on CORE-1; dispatch comment create would act on CORE-1 and drop the block: read it with dispatch read, or name CORE-1 with issue CORE-1",
       ]);
       const notesBlock = "dispatch://CORE-1/artifact/notes-md#b-x@v2";
       expect(
@@ -9637,11 +9637,11 @@ describe("executeDispatchTool", () => {
           ops: [{ op: "replace", find: "old line", with: "new line" }],
         })
       ).toEqual([
-        `ref ${notesBlock} names block x on CORE-1; dispatch doc-edit would act on CORE-1 and drop the block: read it with dispatch read, or name CORE-1 with issue CORE-1 and artifact notes-md`,
+        `ref ${notesBlock} names block x on CORE-1; dispatch artifact edit would act on CORE-1 and drop the block: read it with dispatch read, or name CORE-1 with issue CORE-1 and artifact notes-md`,
       ]);
       const handbookBlock = "dispatch://CORE/artifact/handbook-md#b-x";
       expect(await problemsOf("dispatch_doc_read", { ref: handbookBlock })).toEqual([
-        `ref ${handbookBlock} names block x on CORE/handbook-md; dispatch doc-read would act on CORE/handbook-md and drop the block: read it with dispatch read, or name CORE/handbook-md with project CORE and artifact handbook-md`,
+        `ref ${handbookBlock} names block x on CORE/handbook-md; dispatch read would act on CORE/handbook-md and drop the block: read it with dispatch read, or name CORE/handbook-md with project CORE and artifact handbook-md`,
       ]);
       expect(
         await problemsOf("dispatch_read", {
@@ -9948,7 +9948,7 @@ describe("executeDispatchTool", () => {
           }
         );
         expect(refused).toEqual([
-          `ref ${commentRef}#b-b2 names block b2 of a comment on CORE-1; dispatch comment would act on CORE-1 and drop the block: reply in its thread with reply_to ${comment} and issue CORE-1`,
+          `ref ${commentRef}#b-b2 names block b2 of a comment on CORE-1; dispatch comment create would act on CORE-1 and drop the block: reply in its thread with reply_to ${comment} and issue CORE-1`,
         ]);
       });
     });
@@ -10162,10 +10162,10 @@ describe("executeDispatchTool", () => {
           );
 
         expect(await refused(`${askRef}#b-b2`)).toEqual([
-          `ref ${askRef}#b-b2 names block b2 of an ask on CORE-1; dispatch comment would act on CORE-1 and drop the block: reply under it with reply_to_ask ${askRef}#b-b2 and issue CORE-1`,
+          `ref ${askRef}#b-b2 names block b2 of an ask on CORE-1; dispatch comment create would act on CORE-1 and drop the block: reply under it with reply_to_ask ${askRef}#b-b2 and issue CORE-1`,
         ]);
         expect(await refused(`${askRef}#b-b2@v2`)).toEqual([
-          `ref ${askRef}#b-b2@v2 names block b2 of an ask on CORE-1; dispatch comment would act on CORE-1 and drop the block: reply under it with reply_to_ask ${askRef}#b-b2 and issue CORE-1`,
+          `ref ${askRef}#b-b2@v2 names block b2 of an ask on CORE-1; dispatch comment create would act on CORE-1 and drop the block: reply under it with reply_to_ask ${askRef}#b-b2 and issue CORE-1`,
         ]);
       });
     });
@@ -13092,13 +13092,15 @@ describe("executeDispatchTool", () => {
       );
       const lines = refusal.split("\n");
       expect(lines.slice(0, 4)).toEqual([
-        "dispatch request-approval was not called: spec.md (version 4) has 4 open ask blocks. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
+        "dispatch approval-request create was not called: spec.md (version 4) has 4 open ask blocks. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
         '- "Question of b-1?" (block b-1, ask ask-b-1)',
         "- block b-2, whose ask Dispatch has not opened yet",
         "- block b-3, which version 4 does not hold yet",
       ]);
       expect(lines[4]).toContain('"Question of b-4?" (block b-4, ask ask-b-4)');
-      expect(cliRefusals(refusal)).toEqual([{ line: lines[0], command: "request-approval" }]);
+      expect(cliRefusals(refusal)).toEqual([
+        { line: lines[0], command: "approval-request create" },
+      ]);
       expect(lines[4]).toContain("answered but still open in version 4");
       expect(lines[4]).not.toContain("doc-edit");
       expect(refusal).toContain("even when a human asked for it");
@@ -13551,7 +13553,7 @@ describe("executeDispatchTool", () => {
         (error: Error) => error.message
       );
       expect(refusal.split("\n").slice(0, 2)).toEqual([
-        "dispatch request-approval was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
+        "dispatch approval-request create was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
         '- "Question of b-1?" (block b-1, ask ask-b-1)',
       ]);
       expect(posts).toEqual([]);
@@ -13668,7 +13670,7 @@ describe("executeDispatchTool", () => {
         (error: Error) => error.message
       );
       expect(refusal.split("\n").slice(0, 2)).toEqual([
-        "dispatch request-approval was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
+        "dispatch approval-request create was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
         '- "Question of b-1?" (block b-1, ask ask-b-1)',
       ]);
       expect(refusal).not.toContain("block b-2");
@@ -13790,7 +13792,7 @@ describe("executeDispatchTool", () => {
         (error: Error) => error.message
       );
       expect(refusal.split("\n").slice(0, 2)).toEqual([
-        "dispatch request-approval was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
+        "dispatch approval-request create was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
         '- "Question of b-1?" (block b-1, ask ask-b-1), answered but still open in version 4: it settles into a version on its own in about two seconds; wait for that version',
       ]);
       expect(refusal).not.toContain("block b-2");
@@ -13912,12 +13914,12 @@ describe("executeDispatchTool", () => {
       ]) {
         const { outcome, reads, edits } = edit(ops);
         expect((await outcome).split("\n")).toEqual([
-          "dispatch doc-edit was not called: it would remove an ask block whose ask is still open, and the human's question would leave their Inbox unanswered.",
+          "dispatch artifact edit was not called: it would remove an ask block whose ask is still open, and the human's question would leave their Inbox unanswered.",
           '- "Where should the nightly file be written?" (block b-1, ask ask-b-1)',
           "An answered ask block stays in its document (an agent's removal or retype of one is refused 409 ANSWERED_ASK_KEPT); only a resolved one may be removed. While an ask is open, reword its block with replace, relocate it with move, or change its question, options, urgency or multiple with dispatch edit-ask if you asked it; each keeps it.",
         ]);
         const [line] = (await outcome).split("\n");
-        expect(cliRefusals(await outcome)).toEqual([{ line, command: "doc-edit" }]);
+        expect(cliRefusals(await outcome)).toEqual([{ line, command: "artifact edit" }]);
         expect(reads).toEqual([
           "/api/v2/artifacts/artifact-42",
           "/api/v1/issues/DSP-42/asks?state=open",
@@ -18804,7 +18806,7 @@ describe("executeDispatchTool", () => {
           fetchImpl: fetchImpl as typeof fetch,
         })
       ).rejects.toThrow(
-        "create it first with dispatch issue --external 'owner/repo#999' --project <key> --title <title>"
+        "create it first with dispatch issue create --external 'owner/repo#999' --project <key> --title <title>"
       );
       expect(
         requests.filter(
@@ -19943,7 +19945,7 @@ describe("executeDispatchTool", () => {
           throw new Error("network must not be called");
         }) as unknown as typeof fetch,
       })
-    ).rejects.toThrow(`host session id is required for dispatch ${command}`);
+    ).rejects.toThrow(`host session id is required for dispatch ask ${command}`);
   });
 
   test.each([
@@ -20184,7 +20186,7 @@ describe("executeDispatchTool", () => {
           fetchImpl: fetchImpl as typeof fetch,
         });
 
-      expect((await write()).text).toContain(`dispatch unfollow --comment ${thread}`);
+      expect((await write()).text).toContain(`dispatch comment unfollow ${thread}`);
       joined = undefined;
       expect((await write()).text).not.toContain("unfollow");
     }
@@ -20289,7 +20291,7 @@ describe("executeDispatchTool", () => {
     ]);
     const part = `dispatch://DSP-1/ask/${parent}#b-b3`;
     expect(await problems(part)).toEqual([
-      `reply_to ${part} names a block of an ask, but a comment reply answers a block of a comment (dispatch://KEY/comment/<id>#b-<block id>); answer it with dispatch comment --reply-to-ask '${part}'`,
+      `reply_to ${part} names a block of an ask, but a comment reply answers a block of a comment (dispatch://KEY/comment/<id>#b-<block id>); answer it with dispatch ask reply '${part}'`,
     ]);
   });
 
@@ -20318,7 +20320,7 @@ describe("executeDispatchTool", () => {
     const block = `dispatch://DSP-1/comment/${parent}#b-b2`;
 
     expect(await problems(block)).toEqual([
-      `reply_to_ask ${block} names a block of a comment, but reply_to_ask answers a part of the ask it names (dispatch://KEY/ask/<id>#b-<block id>); answer it with dispatch comment --reply-to '${block}'`,
+      `reply_to_ask ${block} names a block of a comment, but reply_to_ask answers a part of the ask it names (dispatch://KEY/ask/<id>#b-<block id>); answer it with dispatch comment reply '${block}'`,
     ]);
     expect(await problems(`dispatch://DSP-1/ask/${parent}#b-b2@v2`)).toEqual([
       `reply_to_ask dispatch://DSP-1/ask/${parent}#b-b2@v2 names revision 2 of the block, but a reply answers the block whatever its text becomes: drop @v2`,
@@ -22804,7 +22806,7 @@ describe("executeDispatchTool", () => {
         []
       );
       const unread = (direction: string) =>
-        `- mentions: not read, the whole list took too long. A mention can join a node listed here too. This command reads the nodes that only a mention joins, under the same time limit, so it can fail too: dispatch read --issue DSP-42 --references ${direction} --offset 0`;
+        `- mentions: not read, the whole list took too long. A mention can join a node listed here too. This command reads the nodes that only a mention joins, under the same time limit, so it can fail too: dispatch read DSP-42 --references ${direction} --offset 0`;
 
       expect(sections).toBe(
         [
@@ -23051,12 +23053,12 @@ describe("executeDispatchTool", () => {
               `- mentions,${kind} artifact dispatch://DSP-40/artifact/deliberate-${index} · via artifact artifact-checks`
           ),
           ...out.map((link) => `- mentions comment ${link.node.ref} · via comment ${ownComment}`),
-          "- mentions: 50 of 1204 listed here, newest first. The rest: dispatch read --issue DSP-42 --references out --offset 50",
+          "- mentions: 50 of 1204 listed here, newest first. The rest: dispatch read DSP-42 --references out --offset 50",
           ...between,
           "Referenced by:",
           ...incoming.map((link) => `- mentions from comment ${link.node.ref} · to issue DSP-42`),
           ...structuralInLines,
-          "- mentions: 50 of 14032 listed here, newest first. The rest: dispatch read --issue DSP-42 --references in --offset 50",
+          "- mentions: 50 of 14032 listed here, newest first. The rest: dispatch read DSP-42 --references in --offset 50",
           ...linksSection,
         ].join("\n")
       );
@@ -23081,7 +23083,7 @@ describe("executeDispatchTool", () => {
           "Referenced by:",
           ...incoming.map((link) => `- mentions from comment ${link.node.ref} · to issue DSP-42`),
           "- blocks issue dispatch://DSP-45 (Waiting work · 2026-08-01T10:00:00Z)",
-          "- mentions: 50 of 201 listed here, newest first. The rest: dispatch read --issue DSP-42 --references in --offset 50",
+          "- mentions: 50 of 201 listed here, newest first. The rest: dispatch read DSP-42 --references in --offset 50",
           ...linksSection,
         ].join("\n")
       );
@@ -23102,7 +23104,7 @@ describe("executeDispatchTool", () => {
           ...visible.map(
             (link) => `- mentions comment ${link.node.ref} · via comment ${ownComment}`
           ),
-          "- mentions: 50 of 1204 listed here, newest first. The rest: dispatch read --issue DSP-42 --references out --offset 50",
+          "- mentions: 50 of 1204 listed here, newest first. The rest: dispatch read DSP-42 --references out --offset 50",
           ...between,
           "Referenced by:",
           ...structuralInLines,
@@ -23130,7 +23132,7 @@ describe("executeDispatchTool", () => {
         [
           "Referenced by, mentions 51 to 150 of 14032, newest first:",
           ...items.map((link) => `- mentions from comment ${link.node.ref} · to issue DSP-42`),
-          "- the rest: dispatch read --issue DSP-42 --references in --offset 150",
+          "- the rest: dispatch read DSP-42 --references in --offset 150",
         ].join("\n")
       );
       expect(result.refused).not.toBe(true);
@@ -23159,7 +23161,7 @@ describe("executeDispatchTool", () => {
           `- mentions artifact dispatch://CORE/artifact/a-md · via comment ${ownComment}`,
           `- mentions artifact dispatch://CORE/artifact/c-md · via comment ${ownComment} · also references this issue`,
           `- mentions issue dispatch://DSP-50 · via comment ${ownComment}`,
-          "- the rest: dispatch read --issue DSP-42 --references out --offset 53",
+          "- the rest: dispatch read DSP-42 --references out --offset 53",
         ].join("\n")
       );
       expect(referenceReads).toEqual([`${pagePath}?relation=mentions_out&limit=100&offset=50`]);
@@ -23231,7 +23233,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect(result.text).toBe(
-        `- mentions: not read (unavailable: REFERENCES_TIMEOUT: ${refusal}). Try again: dispatch read --issue DSP-42 --references in --offset 250`
+        `- mentions: not read (unavailable: REFERENCES_TIMEOUT: ${refusal}). Try again: dispatch read DSP-42 --references in --offset 250`
       );
       expect(result.refused).toBe(true);
       expect(requests).toEqual([pagePath]);
