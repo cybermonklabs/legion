@@ -552,7 +552,7 @@ func (r *reader) issues(read *storedKeys) {
 			{"TreeTold", func(ctx context.Context, tx pgx.Tx) error { return got(s.TreeTold(ctx, tx, tree)) }},
 			{"OpenProductionChecksOfTree", func(ctx context.Context, tx pgx.Tx) error { return got(s.OpenProductionChecksOfTree(ctx, tx, tree)) }},
 			{"TreeMembersRun", func(ctx context.Context, tx pgx.Tx) error { return got(s.TreeMembersRun(ctx, tx, tree)) }},
-			{"ReadmittedApproval", func(ctx context.Context, tx pgx.Tx) error { return got2(s.ReadmittedApproval(ctx, tx, tree)) }},
+			{"ReadmittedApprovals", func(ctx context.Context, tx pgx.Tx) error { return got(s.ReadmittedApprovals(ctx, tx, tree)) }},
 		})
 	})
 	r.each(len(read.tasks), func(r *reader, i int) {
