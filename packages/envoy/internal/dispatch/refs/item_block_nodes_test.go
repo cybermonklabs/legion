@@ -317,9 +317,22 @@ func TestAnAskOptionsLinkJoinsItsIssuesClosure(t *testing.T) {
 
 func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	w := newEditionsWorld(t)
+	var comment string
+	var ask *model.Ask
+	w.save(func(s *editionsSave) {
+		comment = s.post("First, the plan.\n\nShip it on Monday.\n\nThen tell support.")
+		s.index(comment)
+		ask = s.open("Which day do we ship?", "Monday", "Tuesday"+askOptionJoin+"before the freeze")
+	})
+	w.save(func(s *editionsSave) {
+		s.reword(comment, "First, the plan.\n\nShip it on Tuesday, after the freeze.\n\nThen tell support.")
+		s.index(comment)
+		s.rewordAsk(ask, ask.Question, "Monday", "Tuesday"+askOptionJoin+"after the freeze")
+	})
+
 	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
+	tx, err := w.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin fixture transaction: %v", err)
 	}
@@ -338,21 +351,6 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, 2, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("index version 2 of the document: %v", err)
 	}
-
-	written := "First, the plan.\n\nShip it on Monday.\n\nThen tell support."
-	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", written)
-	edited := "First, the plan.\n\nShip it on Tuesday, after the freeze.\n\nThen tell support."
-	var editedAt time.Time
-	if err := tx.QueryRow(ctx, `update comments set body = $2, edited_at = now() where id = $1::uuid returning edited_at`, comment, edited).Scan(&editedAt); err != nil {
-		t.Fatalf("edit the comment: %v", err)
-	}
-	indexItemAsAWriteDoes(t, tx, ItemComment, comment, edited, testOrigins, editedAt)
-
-	ask := insertAsk(t, tx, "CORE-1", "Which day do we ship?",
-		model.AskOption{Label: "Monday"}, model.AskOption{Label: "Tuesday", Description: "before the freeze"})
-	indexAskPartsAt(t, tx, ask, 1)
-	writeAskOptions(t, tx, &ask, model.AskOption{Label: "Monday"}, model.AskOption{Label: "Tuesday", Description: "after the freeze"})
-	indexAskPartsAt(t, tx, ask, 2)
 
 	long := strings.TrimSpace(strings.Repeat("The rollout waits on the freeze. ", 20))
 	if runes := len([]rune(long)); runes <= BlockExcerptRunes {
