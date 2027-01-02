@@ -25,6 +25,7 @@ import (
 
 type taskPullReads struct {
 	observed      map[report.ResultPullRequest]*delivery.PullRequestHead
+	removed       map[taskArchivePull]bool
 	inherited     string
 	callerProject core.ProjectTie
 	locked        []string
@@ -73,7 +74,7 @@ func (pulls originalTaskPulls) read(ctx context.Context, s *core.Server, ref rep
 	return pull.head, pull.err
 }
 
-func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, callerProject core.ProjectTie, tasks []workflowstore.PlanTask,
+func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, callerProject core.ProjectTie, previous *workflowstore.Plan, tasks []workflowstore.PlanTask,
 	pulls originalTaskPulls, prepareSlots func([]workflowstore.PlanTask),
 ) (taskPullReads, error) {
 	pool := s.Deps.Store.Pool
@@ -81,6 +82,11 @@ func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, call
 	reads := taskPullReads{inherited: inherited, callerProject: callerProject}
 	preview := slices.Clone(tasks)
 	prepareSlots(preview)
+	var err error
+	reads.removed, err = readRemovedTaskPulls(ctx, pool, issue, previous, preview)
+	if err != nil {
+		return reads, err
+	}
 	for i, task := range preview[:until] {
 		if task.PullRequest == 0 {
 			continue
@@ -137,15 +143,19 @@ func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, call
 }
 
 func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
-	repositories, args := make([]string, 0, len(reads.observed)), make([]string, 0, len(reads.observed))
-	for ref := range reads.observed {
-		repositories = append(repositories, ref.Repository)
-		args = append(args, store.PullRequestHeadLockArg(ref.Repository, ref.Number))
+	pulls := make([]report.ResultPullRequest, 0, len(reads.removed)+len(reads.observed))
+	for pull := range reads.removed {
+		pulls = append(pulls, report.ResultPullRequest{
+			Repository: pull.repository, Number: pull.number, RepositoryID: pull.repositoryID, PullID: pull.id,
+		})
 	}
-	if err := delivery.LockRepositoryHeadWrites(ctx, tx, repositories); err != nil {
-		return err
+	for ref, observed := range reads.observed {
+		if observed != nil {
+			ref.RepositoryID, ref.PullID = observed.PullRepositoryID, observed.PullRequestID
+		}
+		pulls = append(pulls, ref)
 	}
-	return store.LockAdvisories(ctx, tx, store.PullRequestHeadAdvisoryKey, args)
+	return delivery.LockPullRequestHeadWrites(ctx, tx, pulls)
 }
 
 func (reads taskPullReads) issuesToTell(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
