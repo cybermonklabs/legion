@@ -18,7 +18,7 @@ const (
 	typingHeadroomBytes    = 64 << 10
 )
 
-const recordNewMessageFacts = false
+const recordNewMessageFacts = true
 
 type textLimitRefusal struct {
 	text     int
