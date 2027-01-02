@@ -2,7 +2,7 @@ name: Kind check proofs
 
 on:
   push:
-    branches: [infra-3570/kind-checks]
+    branches: [infra-3570/kind-checks, infra-3570/project-release-combined-ci]
     paths:
       - .github/workflows/infra-3570-kind-checks.yaml
       - packages/daemon/internal/daemon/project_release_*live_test.go
@@ -107,6 +107,7 @@ jobs:
 
   worker:
     needs: case-l
+    if: github.ref_name != 'infra-3570/project-release-combined-ci'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -277,6 +278,7 @@ jobs:
           retention-days: 14
 
   bazel:
+    if: github.ref_name != 'infra-3570/project-release-combined-ci'
     uses: ./.github/workflows/test-target-run.yaml
     with:
       tested_sha: ${{ inputs.tested_sha || github.sha }}
@@ -287,7 +289,7 @@ jobs:
   count:
     name: infra-3570/v-project-release
     needs: [case-l, worker, proof, bazel]
-    if: always()
+    if: always() && github.ref_name != 'infra-3570/project-release-combined-ci'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
