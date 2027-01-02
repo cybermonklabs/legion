@@ -6,6 +6,7 @@ import {
   sessionInvalidationsUnavailable,
   sessionInvalidationTable,
   sessionsBeingAddedSource,
+  spanMembershipSource,
 } from "../../../shared/contract";
 import { labelExperimentId } from "../../../shared/experiment-label";
 import { nanosPerMs } from "../../../shared/experiment-window";
@@ -1376,11 +1377,12 @@ const replicaMember: Record<string, keyof Notices> = {
 /**
  * The page's coverage lines the item has no receipt for, in the page's own words: a replica
  * notice reaches the reason of the member its source feeds (as the collection words it), new
- * sessions being added reach `sessions_unknown`, saved history the replica check did not verify
- * is a note in the replica notices' words, and the tool-day cut limit is a note beside the
- * reader's own notes. Those already hold the line on the experiment's tool time and model cost
- * word for word: its hold, or the store's failed check of the saved tool time, is the cost's
- * reason or a note of its own.
+ * sessions being added and a span membership line that is not complete reach `sessions_unknown`
+ * (the v1 reader's `sessions_partial`), saved history the replica check did not verify is a note
+ * in the replica notices' words, and the tool-day cut limit is a note beside the reader's own
+ * notes. Those already hold the line on the experiment's tool time and model cost word for word:
+ * its hold, or the store's failed check of the saved tool time, is the cost's reason or a note of
+ * its own.
  */
 function coverageNotices(
   coverage: Experiment["receipt"]["coverage"],
@@ -1399,6 +1401,8 @@ function coverageNotices(
       else if (source !== "events.graded_runs") notes.push(words);
     } else if (source === sessionsBeingAddedSource)
       add("sessions", detail ?? "New sessions are being added to this data set.");
+    else if (source === spanMembershipSource && state !== "complete" && detail !== null)
+      add("sessions", detail);
     else if (state === "unknown" && detail === uncheckedSurfaceHistory)
       notes.push(`${source}. ${uncheckedSurfaceHistory}`);
     else if (source === toolDaySource && detail !== null && !notes.includes(detail))

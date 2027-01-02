@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
+import { spanMembershipSource } from "../../../shared/contract";
 import { experimentItemSchema } from "../../../shared/experiment-api";
 import { nanosPerMs } from "../../../shared/experiment-window";
 import { workTimeClassification } from "../../../shared/timeline";
@@ -10,6 +11,7 @@ import { createHandler, HttpError } from "../../http";
 import type { Model } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
 import { withSelection } from "../../selection";
+import { spanReadDetail } from "../../sources/spans";
 import type { StoreReader } from "../../sources/store";
 import { readyReplicaProjection } from "../../sources/store.fixture";
 import type { SurfaceDependencies } from "../../surface-modules";
@@ -2299,6 +2301,34 @@ test.each([
     );
   }
 );
+
+test("a span membership line that is not complete reaches sessions_unknown beside the count, as new sessions being added do", async () => {
+  using model = provedMeasuredDay();
+  const quiet = await get(model, idItem, window);
+  model.db.run("INSERT OR REPLACE INTO coverage VALUES (?, NULL, NULL, 'partial', ?, NULL)", [
+    spanMembershipSource,
+    spanReadDetail,
+  ]);
+  const spans = await get(model, idItem, window);
+  // Control: the sessions-being-added line reaches the same member.
+  model.db.run("DELETE FROM coverage WHERE source = ?", [spanMembershipSource]);
+  model.db.run(
+    "INSERT INTO coverage VALUES ('sessions being added', NULL, NULL, 'partial', ?, NULL)",
+    ["Twelve sessions wait for the next refresh."]
+  );
+  const adding = await get(model, idItem, window);
+  expect(
+    [quiet, spans, adding].map(({ status, body }) => [
+      status,
+      body.total.sessions,
+      body.total.sessions_unknown,
+    ])
+  ).toEqual([
+    [200, 1, null],
+    [200, 1, spanReadDetail],
+    [200, 1, "Twelve sessions wait for the next refresh."],
+  ]);
+});
 
 test("saved history the replica check did not verify, and the store's failed check of the saved tool time, reach the notes word for word", async () => {
   using model = provedMeasuredDay();
