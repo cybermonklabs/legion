@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -344,4 +346,383 @@ func TestAGenerationDrainDischargesOnlyItsOwnIncarnationsRight(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A drain discharges a consumed right only when the report comes from the right's own
+// incarnation, answers the challenge the log issued to that incarnation, and that challenge names
+// the right's own generation. An exec_failed close takes a consumed right only on a call leaf that
+// is not the right's own cgroup. Each case below consumes call-1 of incarnation A in generation 1,
+// then puts one wrong report or close against it through the executor's own login, and reads the
+// row: the right stays consumed, A still owes evidence, and the stop is refused. Where the log
+// raises, the case checks the exact refusal; where it writes the report, the case checks that the
+// report discharged nothing.
+//
+// Controls: A's own report, answering its own challenge, discharges the right and the stop then
+// completes; an exec_failed close, and its adoption by a restart, on a leaf that is not the
+// right's cgroup closes it. So each check below can see a discharge in the setup it runs in.
+func TestOnlyItsOwnDrainAnswerDischargesAConsumedRight(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn := testdb.Database(t, "legion_sessionlog")
+	l, _ := openLogAt(t, dsn, time.Minute)
+	executor := OpenLoginForTest(t, ctx, l, dsn, "agentsession_executor")
+	const (
+		notCurrent  = "executor credential or reported incarnation is not current"
+		noChallenge = "stale_report: the report answers no challenge of this instance"
+		failedExec  = "call-1 failed its exec: exec format error"
+	)
+
+	// held is one session whose call-1 right incarnation A (holder) consumed in generation 1,
+	// cgroup 77, through the reaper's recorded tuple.
+	type held struct {
+		name    string
+		sid     uuid.UUID
+		holder  ExecutorCredential
+		right   LaunchRequest
+		epoch   int64
+		request int64
+	}
+	consumed := func(t *testing.T, name string) *held {
+		t.Helper()
+		sid, start := registeredToolWorkspace(t, l, name)
+		holder := reporterOf(t, start)
+		epoch := acquire(t, l, sid, "driver")
+		planCall(t, l, sid, epoch, 1, "call-1")
+		return &held{name: name, sid: sid, holder: holder, epoch: epoch,
+			right: reserveAndConsume(t, l, sid, holder, epoch, "call-1")}
+	}
+	// stop ends the turn as the live driver does and requests the stop that the right holds.
+	stop := func(t *testing.T, h *held) {
+		t.Helper()
+		settleByDriver(t, l, h.sid, h.epoch, 1, "call-1")
+		h.request = requestStop(t, l, h.sid, "stop-"+h.name)
+	}
+	// challenge is the drain the log issues for the holder's instance, asked for by the
+	// credential by: one generation when cgroup is 0, the retired session cgroup otherwise.
+	challenge := func(t *testing.T, h *held, by ExecutorCredential, generation int64, cgroup uint64) Drain {
+		t.Helper()
+		drain, err := executor.ConfirmDrained(ctx, h.sid, by, DrainRequest{RequestSeq: h.request,
+			Incarnation: h.holder.Incarnation, Generation: generation, CgroupID: cgroup})
+		if err != nil {
+			t.Fatalf("the challenge for generation %d, cgroup %d: %v", generation, cgroup, err)
+		}
+		return drain
+	}
+	who := func(h *held) event.Incarnation {
+		return event.Incarnation{ExecutorID: h.holder.ExecutorID, Incarnation: h.holder.Incarnation}
+	}
+	// answer is the report that answers drain exactly, as the holder's reaper writes it.
+	answer := func(h *held, drain Drain) event.ProcessesEnded {
+		body := event.ProcessesEnded{Incarnation: who(h), Generation: drain.Generation,
+			RequestSeq: drain.RequestSeq, Cutoff: drain.Cutoff, DrainID: &drain.DrainID}
+		if drain.CgroupID != 0 {
+			body.Scope, body.CgroupID = "session_cgroup", drain.CgroupID
+		}
+		return body
+	}
+	// report writes body through the executor's own login, under the credential as.
+	report := func(t *testing.T, h *held, as ExecutorCredential, body event.ProcessesEnded) (int64, error) {
+		t.Helper()
+		return executor.AppendEvidence(ctx, h.sid, as, mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor, body))
+	}
+	evidence := func(t *testing.T, h *held, kind event.Kind, body any) {
+		t.Helper()
+		if _, err := l.AppendEvidence(ctx, h.sid, h.holder, mustEvent(t, kind, event.AuthorExecutor, body)); err != nil {
+			t.Fatalf("the holder's %s: %v", kind, err)
+		}
+	}
+	lose := func(t *testing.T, h *held) {
+		t.Helper()
+		evidence(t, h, event.KindProcessesLost, event.ProcessesLost{Incarnation: who(h), Generation: 1,
+			Reason: "the reaper does not answer"})
+	}
+	// loseAndReopen records generation 1 lost and opens generation 2 on the same incarnation, as
+	// a reaper that stopped answering is replaced. The consumed right stays in generation 1.
+	loseAndReopen := func(t *testing.T, h *held) {
+		t.Helper()
+		lose(t, h)
+		reapGeneration(t, l, h.sid, h.holder, h.epoch, 2, 78)
+	}
+	// retire records the holder's session cgroup retired for the pending stop.
+	retire := func(t *testing.T, h *held) {
+		t.Helper()
+		evidence(t, h, event.KindCgroupRetired, event.CgroupRetired{Incarnation: who(h),
+			CgroupID: h.right.CgroupID, RequestSeq: h.request})
+	}
+	// refused checks the sessionlog error and the words the SQL raised.
+	refused := func(t *testing.T, err, want error, words string) {
+		t.Helper()
+		if !errors.Is(err, want) || !strings.Contains(err.Error(), words) {
+			t.Errorf("the log answered %v; want %v raised as %q", err, want, words)
+		}
+	}
+	// recorded checks that the log wrote the report, so the right is all that shows what it did.
+	recorded := func(t *testing.T, seq int64, err error) {
+		t.Helper()
+		if err != nil || seq <= 0 {
+			t.Errorf("the log answered %d, %v; want the report written", seq, err)
+		}
+	}
+	// stillOwed reads the row, the stop status and the stop after the wrong report or close.
+	stillOwed := func(t *testing.T, h *held) {
+		t.Helper()
+		if state, reason := ticketState(t, l, h.right.AttemptID); state != "consumed" {
+			t.Errorf("the right is %s/%s; want it still consumed", state, reason)
+		}
+		if !owes(t, l, h.sid, h.holder.Incarnation) {
+			t.Errorf("incarnation %s owes no evidence; want it to owe for its consumed right", h.holder.Incarnation)
+		}
+		if err := completeStop(t, l, h.sid, h.epoch, h.request, "stop-"+h.name); !errors.Is(err, ErrStopNotDone) {
+			t.Errorf("the stop: %v; want ErrStopNotDone while the right is consumed", err)
+		}
+	}
+	closedAs := func(t *testing.T, attempt uuid.UUID, want string) {
+		t.Helper()
+		if state, reason := ticketState(t, l, attempt); state != "closed" || reason != want {
+			t.Fatalf("the right is %s/%s; want closed/%s", state, reason, want)
+		}
+	}
+
+	t.Run("its_own_drain_answer", func(t *testing.T) {
+		h := consumed(t, "own-answer")
+		stop(t, h)
+		seq, err := report(t, h, h.holder, answer(h, challenge(t, h, h.holder, 1, 0)))
+		if err != nil || seq <= 0 {
+			t.Fatalf("the right's own report: %d, %v", seq, err)
+		}
+		closedAs(t, h.right.AttemptID, "discharged")
+		if at := closedAt(t, l, h.right.AttemptID); at != seq {
+			t.Fatalf("the right closed at %d; want the report's row %d", at, seq)
+		}
+		if owes(t, l, h.sid, h.holder.Incarnation) {
+			t.Fatal("the incarnation still owes evidence after its right was discharged")
+		}
+		if err := completeStop(t, l, h.sid, h.epoch, h.request, "stop-"+h.name); err != nil {
+			t.Fatalf("the stop after the discharge: %v", err)
+		}
+	})
+
+	// (a) The credential is not the right's incarnation's own.
+	t.Run("another_executor_id", func(t *testing.T) {
+		h := consumed(t, "stranger-report")
+		stop(t, h)
+		drain := challenge(t, h, h.holder, 1, 0)
+		reg := testRegistration(Executor{ID: h.name + "-stranger", URL: "http://127.0.0.1:1", Token: "test"})
+		if _, err := l.RegisterExecutor(ctx, reg); err != nil {
+			t.Fatal(err)
+		}
+		stranger := ExecutorCredential{ExecutorID: reg.ID, Incarnation: reg.Incarnation, Token: reg.Token}
+		// The stranger names itself, so the Go wrapper passes the body to the log, and claims the
+		// holder's incarnation and drain.
+		body := answer(h, drain)
+		body.ExecutorID = stranger.ExecutorID
+		_, err := report(t, h, stranger, body)
+		refused(t, err, ErrFenced, notCurrent)
+		stillOwed(t, h)
+	})
+	t.Run("a_relayed_report_from_another_incarnation", func(t *testing.T) {
+		h := consumed(t, "relayed-report")
+		restart := registerOn(t, l, h.holder.ExecutorID, "host:test:b1")
+		stop(t, h)
+		seq, err := report(t, h, restart, answer(h, challenge(t, h, restart, 1, 0)))
+		recorded(t, seq, err)
+		stillOwed(t, h)
+	})
+	t.Run("a_stale_token", func(t *testing.T) {
+		h := consumed(t, "stale-token")
+		stop(t, h)
+		drain := challenge(t, h, h.holder, 1, 0)
+		stale := h.holder
+		stale.Token = "test-replaced"
+		_, err := report(t, h, stale, answer(h, drain))
+		refused(t, err, ErrFenced, notCurrent)
+		stillOwed(t, h)
+	})
+	t.Run("a_superseded_incarnation", func(t *testing.T) {
+		h := consumed(t, "superseded")
+		stop(t, h)
+		drain := challenge(t, h, h.holder, 1, 0)
+		registerOn(t, l, h.holder.ExecutorID, "host:test:b1")
+		_, err := report(t, h, h.holder, answer(h, drain))
+		refused(t, err, ErrFenced, notCurrent)
+		stillOwed(t, h)
+	})
+
+	// (b) The generation is not the right's, or the log holds it lost.
+	t.Run("a_report_for_a_later_generation", func(t *testing.T) {
+		h := consumed(t, "later-generation")
+		loseAndReopen(t, h)
+		stop(t, h)
+		seq, err := report(t, h, h.holder, answer(h, challenge(t, h, h.holder, 2, 0)))
+		recorded(t, seq, err)
+		stillOwed(t, h)
+	})
+	t.Run("a_report_for_a_lost_generation", func(t *testing.T) {
+		h := consumed(t, "lost-generation")
+		lose(t, h)
+		stop(t, h)
+		_, err := report(t, h, h.holder, answer(h, challenge(t, h, h.holder, 1, 0)))
+		refused(t, err, ErrStaleReport, "stale_report: generation 1 cutoff 0, this generation started 0")
+		stillOwed(t, h)
+	})
+
+	// (c) The answer matches no challenge the log issued. Each setup lets the other checks of the
+	// report pass, so the challenge is what refuses it.
+	t.Run("a_wrong_drain_id", func(t *testing.T) {
+		h := consumed(t, "wrong-drain")
+		stop(t, h)
+		body := answer(h, challenge(t, h, h.holder, 1, 0))
+		stray := uuid.New()
+		body.DrainID = &stray
+		_, err := report(t, h, h.holder, body)
+		refused(t, err, ErrStaleReport, noChallenge)
+		stillOwed(t, h)
+	})
+	t.Run("a_wrong_request_seq", func(t *testing.T) {
+		h := consumed(t, "wrong-request")
+		stop(t, h)
+		body := answer(h, challenge(t, h, h.holder, 1, 0))
+		body.RequestSeq++
+		_, err := report(t, h, h.holder, body)
+		refused(t, err, ErrStaleReport, noChallenge)
+		stillOwed(t, h)
+	})
+	t.Run("a_wrong_incarnation", func(t *testing.T) {
+		h := consumed(t, "wrong-incarnation")
+		// The restart opens its own generation 1, so the log holds a reaper of its own for the
+		// report to name; the report then names the restart but echoes the holder's challenge.
+		restart := registerOn(t, l, h.holder.ExecutorID, "host:test:b1")
+		reapGeneration(t, l, h.sid, restart, h.epoch, 1, 78)
+		stop(t, h)
+		body := answer(h, challenge(t, h, restart, 1, 0))
+		body.Incarnation.Incarnation = restart.Incarnation
+		_, err := report(t, h, restart, body)
+		refused(t, err, ErrStaleReport, noChallenge)
+		stillOwed(t, h)
+	})
+	t.Run("a_wrong_generation", func(t *testing.T) {
+		h := consumed(t, "wrong-generation")
+		// The log records generation 2 as the incarnation's current one, so a report naming it
+		// passes the reaper rules; it echoes the challenge of generation 1.
+		loseAndReopen(t, h)
+		stop(t, h)
+		body := answer(h, challenge(t, h, h.holder, 1, 0))
+		body.Generation = 2
+		_, err := report(t, h, h.holder, body)
+		refused(t, err, ErrStaleReport, noChallenge)
+		stillOwed(t, h)
+	})
+	t.Run("a_wrong_scope", func(t *testing.T) {
+		h := consumed(t, "wrong-scope")
+		stop(t, h)
+		// The cgroup is retired for this stop, so a session_cgroup report of it passes the reaper
+		// rules; it echoes the generation's challenge.
+		retire(t, h)
+		body := answer(h, challenge(t, h, h.holder, 1, 0))
+		body.Scope, body.CgroupID = "session_cgroup", h.right.CgroupID
+		_, err := report(t, h, h.holder, body)
+		refused(t, err, ErrStaleReport, noChallenge)
+		stillOwed(t, h)
+	})
+	t.Run("a_wrong_cutoff", func(t *testing.T) {
+		h := consumed(t, "wrong-cutoff")
+		stop(t, h)
+		body := answer(h, challenge(t, h, h.holder, 1, 0))
+		body.Cutoff++
+		_, err := report(t, h, h.holder, body)
+		refused(t, err, ErrStaleReport, noChallenge)
+		stillOwed(t, h)
+	})
+	// A session_cgroup report answers its own group challenge and is written, but the instance it
+	// read empty does not hold the reaper, so it discharges no right.
+	t.Run("a_group_answer_to_its_own_group_challenge", func(t *testing.T) {
+		h := consumed(t, "group-answer")
+		stop(t, h)
+		retire(t, h)
+		seq, err := report(t, h, h.holder, answer(h, challenge(t, h, h.holder, 1, h.right.CgroupID)))
+		recorded(t, seq, err)
+		stillOwed(t, h)
+	})
+
+	// (d) An exec_failed close whose leaf the log cannot take as the clone's own empty call leaf.
+	t.Run("exec_failed_on_another_leaf", func(t *testing.T) {
+		// Control for the close: a leaf that is not the right's cgroup closes it.
+		h := consumed(t, "leaf-control")
+		stop(t, h)
+		if err := executor.ExecFailedLaunchTicket(ctx, h.sid, h.holder, h.right.AttemptID, h.right.LauncherID,
+			failedExec, 99001); err != nil {
+			t.Fatalf("an exec_failed close on another leaf: %v", err)
+		}
+		closedAs(t, h.right.AttemptID, "exec_failed")
+	})
+	t.Run("exec_failed_on_the_rights_own_cgroup", func(t *testing.T) {
+		h := consumed(t, "leaf-own-cgroup")
+		stop(t, h)
+		if err := executor.ExecFailedLaunchTicket(ctx, h.sid, h.holder, h.right.AttemptID, h.right.LauncherID,
+			failedExec, h.right.CgroupID); !errors.Is(err, ErrNoTicket) {
+			t.Errorf("an exec_failed close on the right's own cgroup: %v; want ErrNoTicket", err)
+		}
+		stillOwed(t, h)
+	})
+	t.Run("exec_failed_naming_no_leaf", func(t *testing.T) {
+		h := consumed(t, "leaf-none")
+		stop(t, h)
+		err := executor.ExecFailedLaunchTicket(ctx, h.sid, h.holder, h.right.AttemptID, h.right.LauncherID, failedExec, 0)
+		refused(t, err, ErrWriter, "only a failed exec closes on a call leaf, and it names no child")
+		stillOwed(t, h)
+	})
+	t.Run("exec_failed_on_a_right_never_consumed", func(t *testing.T) {
+		// A reserved right would be revoked by a stop, so this one is closed with no stop pending.
+		sid, start := registeredToolWorkspace(t, l, "leaf-reserved")
+		holder := reporterOf(t, start)
+		epoch := acquire(t, l, sid, "driver")
+		planCall(t, l, sid, epoch, 1, "call-1")
+		right := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "call-1",
+			Generation: 1, CgroupID: 77, LauncherID: uuid.New(), WorkspaceDir: start.WorkspaceDir}
+		if _, err := l.ReserveToolAttempt(ctx, sid, holder, epoch, right); err != nil {
+			t.Fatalf("reserve call-1: %v", err)
+		}
+		if err := executor.ExecFailedLaunchTicket(ctx, sid, holder, right.AttemptID, right.LauncherID,
+			failedExec, 99001); !errors.Is(err, ErrNoTicket) {
+			t.Errorf("an exec_failed close of a right never consumed: %v; want ErrNoTicket", err)
+		}
+		if state, reason := ticketState(t, l, right.AttemptID); state != "reserved" {
+			t.Errorf("the right is %s/%s; want it still reserved", state, reason)
+		}
+		if head, err := l.Head(ctx, sid); err != nil || !head.AwaitingEvidence {
+			t.Errorf("the session awaits evidence: %v, %v; want it to owe for the open right", head.AwaitingEvidence, err)
+		}
+	})
+	t.Run("adopted_exec_failed_on_another_leaf", func(t *testing.T) {
+		// Control for the adoption: a restart on the same boot adopts the close on a leaf that is
+		// not the right's cgroup, on the surviving reaper's tuple.
+		h := consumed(t, "adopt-control")
+		restart := registerOn(t, l, h.holder.ExecutorID, "host:test:b1")
+		stop(t, h)
+		if err := executor.AdoptExecFailedLaunchTicket(ctx, h.sid, restart, h.holder.Incarnation, h.right.AttemptID,
+			h.right.LauncherID, failedExec, reaperForker(), 99001); err != nil {
+			t.Fatalf("an adopted exec_failed close on another leaf: %v", err)
+		}
+		closedAs(t, h.right.AttemptID, "exec_failed")
+	})
+	t.Run("adopted_exec_failed_on_the_rights_own_cgroup", func(t *testing.T) {
+		h := consumed(t, "adopt-own-cgroup")
+		restart := registerOn(t, l, h.holder.ExecutorID, "host:test:b1")
+		stop(t, h)
+		if err := executor.AdoptExecFailedLaunchTicket(ctx, h.sid, restart, h.holder.Incarnation, h.right.AttemptID,
+			h.right.LauncherID, failedExec, reaperForker(), h.right.CgroupID); !errors.Is(err, ErrNoTicket) {
+			t.Errorf("an adopted exec_failed close on the right's own cgroup: %v; want ErrNoTicket", err)
+		}
+		stillOwed(t, h)
+	})
+	t.Run("adopted_exec_failed_naming_no_leaf", func(t *testing.T) {
+		h := consumed(t, "adopt-leaf-none")
+		restart := registerOn(t, l, h.holder.ExecutorID, "host:test:b1")
+		stop(t, h)
+		if err := executor.AdoptExecFailedLaunchTicket(ctx, h.sid, restart, h.holder.Incarnation, h.right.AttemptID,
+			h.right.LauncherID, failedExec, reaperForker(), 0); !errors.Is(err, ErrNoTicket) {
+			t.Errorf("an adopted exec_failed close naming no leaf: %v; want ErrNoTicket", err)
+		}
+		stillOwed(t, h)
+	})
 }
