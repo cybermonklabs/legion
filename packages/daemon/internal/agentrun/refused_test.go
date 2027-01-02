@@ -235,6 +235,54 @@ func TestTheAgentHearsNotToReportAgainWhenDispatchHoldsOtherFactsOfItsLaunch(t *
 	})
 }
 
+func TestTheAgentHearsOfARefusedCorrectionAlsoWhenTheReportThatItCorrectsCounts(t *testing.T) {
+	t.Parallel()
+	const invalid = `{"code":"RUN_REPORT_INVALID","error":"a fail names the checks that failed"}`
+	for name, refused := range map[string]bool{"Dispatch takes the correction": false, "Dispatch refuses the correction for what it says": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				var first, correction, taken string
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					r.daemon.set(func(*daemon) { first, correction = r.save(report()), r.save(report()) })
+					return agentruntest.Outcome{}
+				}
+				r.daemon.answerReport = func(saved launcherwire.SavedReport) (int, string, error) {
+					switch {
+					case refused && saved.Key == correction:
+						return http.StatusBadRequest, invalid, nil
+					case taken == "" || taken == saved.Key:
+						taken = saved.Key
+						return http.StatusOK, accepted, nil
+					}
+					return http.StatusConflict, lost, nil
+				}
+				r.daemon.dispatchAway(true)
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				pass(time.Hour)
+				r.daemon.dispatchAway(false)
+				pass(time.Hour)
+				counts, heard := correction, []string{"Do it."}
+				if refused {
+					counts, heard = first, append(heard, "a fail names the checks that failed")
+				}
+				r.daemon.set(func(*daemon) {
+					if taken != counts {
+						t.Errorf("Dispatch took the report %s, want %s: the correction goes out first", taken, counts)
+					}
+				})
+				wantPrompts(t, r, heard...)
+				if refused && (!strings.Contains(r.prompts()[1], r.savedPath(correction)) || !r.keeps(correction)) {
+					t.Fatalf("the agent heard %q, want the file of the refused correction, which stays: %t", r.prompts()[1], r.keeps(correction))
+				}
+			})
+		})
+	}
+}
+
 func TestAReportThatNobodyCanReadIsToldAndHoldsNothingBack(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

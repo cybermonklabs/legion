@@ -394,23 +394,38 @@ func TestTheReportsGoOutWithoutTheJournalAndTheAgentStillHearsOfARefusal(t *test
 	})
 }
 
-func TestTheReportsGoOutInTheOrderInWhichTheyWereSaved(t *testing.T) {
+func TestAfterAnOutageTheNewestReportOfALaunchGoesOutFirst(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
-		var want []string
+		var saved, sent []string
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
-			for _, clock := range []time.Duration{5, 2, 4, 1, 3} {
-				want = append(want, r.save(reportOf("a1", 1, clock*time.Millisecond)))
-			}
+			r.daemon.set(func(*daemon) {
+				for i, clock := range []time.Duration{5, 2, 4, 1, 3} {
+					saved = append(saved, r.save(reportOf("a1", 1, clock*time.Millisecond)))
+					if i == 0 {
+						saved = append(saved, r.save(reportOf("a1", 2, 0)))
+					}
+				}
+			})
 			return agentruntest.Outcome{}
 		}
+		r.daemon.answerReport = func(report launcherwire.SavedReport) (int, string, error) {
+			sent = append(sent, report.Key)
+			return 200, receipt, nil
+		}
+		r.daemon.dispatchAway(true)
 		r.launch()
 		r.turn("m1", "Do it.").next()
-		pass(time.Minute)
-		if !slices.Equal(r.daemon.reports, want) {
-			t.Errorf("the reports went out in the order %q, want %q", r.daemon.reports, want)
-		}
+		pass(time.Hour)
+		r.daemon.dispatchAway(false)
+		pass(time.Hour)
+		want := []string{saved[1], saved[5], saved[4], saved[3], saved[2], saved[0]}
+		r.daemon.set(func(*daemon) {
+			if !slices.Equal(sent, want) {
+				t.Errorf("the reports went out in the order %q, want %q: of each launch the newest first, and the report of launch 2 in its place", sent, want)
+			}
+		})
 	})
 }
