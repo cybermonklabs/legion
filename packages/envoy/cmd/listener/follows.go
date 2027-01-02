@@ -20,7 +20,7 @@ type follows struct {
 }
 
 func (f *follows) Followed(ctx context.Context, subject string) (bool, error) {
-	return f.lists.Follows(ctx, subject, f.renames.FormerTopic(subject))
+	return f.lists.Follows(ctx, subject, f.renames.FormerTopic(subject)), nil
 }
 
 func (f *follows) names(p mergestate.PullRequest) []mergestate.PullRequest {

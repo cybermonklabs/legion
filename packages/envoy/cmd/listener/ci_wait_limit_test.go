@@ -292,7 +292,7 @@ func TestCIWaitCountsAServicesIdentityAndBrokerTokensAsOneCaller(t *testing.T) {
 		return ciphertoken.Caller{Service: service}
 	})
 	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client, checkWaitLimits: limits}, "ci-wait-limit", logging.New("ci-wait-limit"))
+	registerV1Routes(mux, &listenerDeps{client: client, checkWaitLimits: limits}, logging.New("ci-wait-limit"))
 	identity := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mux.ServeHTTP(w, r.WithContext(withVerifiedPrincipal(r.Context(), service)))
 	})
@@ -455,7 +455,7 @@ func TestCIWaitLegionWaitsOutACallersFullLimitAndAsksGitHubNothing(t *testing.T)
 	}
 	client := setupPublishTestClient(t)
 	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client, checkWaitLimits: newCheckWaitLimits(1, 8)}, "ci-wait-limit-cli", logging.New("ci-wait-limit-cli"))
+	registerV1Routes(mux, &listenerDeps{client: client, checkWaitLimits: newCheckWaitLimits(1, 8)}, logging.New("ci-wait-limit-cli"))
 	var mu sync.Mutex
 	var asked []time.Time
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -537,7 +537,7 @@ func ciWaitLimitRoutes(client *bus.Client, limits *checkWaitLimits) http.Handler
 
 func ciWaitLimitRoutesAs(client *bus.Client, limits *checkWaitLimits, caller func(*http.Request) ciphertoken.Caller) http.Handler {
 	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client, checkWaitLimits: limits}, "ci-wait-limit", logging.New("ci-wait-limit"))
+	registerV1Routes(mux, &listenerDeps{client: client, checkWaitLimits: limits}, logging.New("ci-wait-limit"))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := withBrokerCaller(r.Context(), caller(r))
 		ctx = context.WithValue(ctx, checkWaitCredentialRefreshKey{}, func(context.Context) error { return nil })

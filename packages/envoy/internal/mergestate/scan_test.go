@@ -58,7 +58,7 @@ var passes = []pass{
 	{"scan", (*Listener).Scan},
 	{"refresh at start", func(l *Listener) error { return l.RefreshSubscribed(context.Background()) }},
 	{"push to the base", func(l *Listener) error {
-		return l.basePushed(context.Background(), testPR.Owner, testPR.Repo, "main")
+		return l.basePushed(context.Background(), l.Subscribers.Read, testPR.Owner, testPR.Repo, "main")
 	}},
 }
 
@@ -401,7 +401,6 @@ func TestAScanThatStoredNoRenewalStillOwesTheFreshRead(t *testing.T) {
 	}
 }
 
-// listsAway answers as staticSubscribers, without the sessions that only the log knows.
 type listsAway struct{ staticSubscribers }
 
 func (s listsAway) Read(context.Context, ...PullRequest) (Followers, error) { return s, nil }
