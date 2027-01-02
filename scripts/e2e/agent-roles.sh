@@ -811,10 +811,13 @@ EOF
 
   test_finish() {
     local fails held made
-    for fails in none put_back cleanup issue; do
-      [ "$fails" = issue ] && made='' || made=',"capture --label end","cleanup --abort"'
+    for fails in none put_back cleanup issue time; do
+      made=',"capture --label end","cleanup --abort"'
+      [ "$fails" != issue ] || made=''
+      [ "$fails" != time ] || made=',"cleanup --abort"'
       held=$(
-        at=$(mktemp -d) undo=(first put_back) code=0
+        at=$(mktemp -d) undo=(first put_back) code=0 hurry=''
+        [ "$fails" != time ] || hurry=30
         mkdir "$at/run" && echo '{}' >"$at/evidence.json"
         [ "$fails" = issue ] || echo '{}' >"$at/run/manifest.json"
         first() { echo first >>"$at/calls"; }
@@ -824,8 +827,24 @@ EOF
         jq -c --rawfile calls "$at/calls" --argjson code "$code" '[($calls | split("\n")[:-1]), (.absent // [] | length), $code]' "$at/evidence.json"
         rm -r "$at"
       )
-      gives "the end of a run where $fails fails" . "$held" "[[\"first\",\"put_back\"$made],$([[ $fails = none || $fails = issue ]] && echo 0 || echo 1),3]"
+      gives "the end of a run where $fails fails" . "$held" "[[\"first\",\"put_back\"$made],$([[ $fails = put_back || $fails = cleanup ]] && echo 1 || echo 0),3]"
     done
+  }
+
+  test_within() {
+    local what limit hurry wanted
+    while IFS='|' read -r what limit hurry wanted; do
+      gives "$what" . "$(
+        at=$(mktemp -d) SECONDS=0 waited=0
+        sleep() { SECONDS=$((SECONDS + $1)) waited=$((waited + $1)); }
+        within "$limit" 'never' false || echo "$waited"
+        rm -r "$at"
+      )" "$wanted"
+    done <<'EOF'
+a wait for what never comes|900||900
+a long wait after a signal|900|30|60
+a short wait after a signal|20|30|20
+EOF
   }
 
   test_resume() {
@@ -889,12 +908,17 @@ EOF
         drive_off() { exit 5; }
         drive_unread() { :; }
         drive_stopped() { exit 130; }
+        drive_signal() {
+          local own=$BASHPID
+          kill -TERM "$(ps -o ppid= -p "$own" | tr -d ' ')" && sleep 1
+        }
         judge_right() { :; }
         judge_wrong() { echo 'a fault'; }
         judge_gap() { echo 'UNKNOWN a gap'; }
         judge_off() { jq -r '.absent[]? | "UNKNOWN \(.)"' "$1"; }
         judge_unread() { return 1; }
         judge_stopped() { judge_off "$1"; }
+        judge_signal() { :; }
         said=$(run_cases) || code=$?
         jq -nc --arg said "$said" --argjson code "$code" '[$code, ($said | split("\n") | map(select(startswith("==") or startswith("   ") | not)) | join("; "))]'
         rm -r "$dir"
@@ -909,6 +933,7 @@ FAIL a wrong; a fault; UNKNOWN a gap; UNKNOWN a gap|1|wrong gap
 UNKNOWN a off; UNKNOWN the run broke off|2|off
 UNKNOWN a off; UNKNOWN the run broke off; ok a right|2|off right
 UNKNOWN a stopped; UNKNOWN the run broke off|2|stopped right
+ok a signal|2|signal right
 UNKNOWN a unread; UNKNOWN nobody can read what the run recorded|2|unread
 EOF
   }
@@ -948,6 +973,7 @@ EOF
   test_turn_ends
   test_has_file
   test_finish
+  test_within
   test_resume
   test_order
   test_cases
@@ -961,14 +987,15 @@ EOF
 
 reach=(--kubeconfig /dev/null)
 [ -z "${AGENT_ROLES_CONTEXT:-}" ] || reach=(--context "$AGENT_ROLES_CONTEXT")
-cluster() { timeout 300 kubectl "${reach[@]}" --namespace "$AGENT_ROLES_NAMESPACE" "$@"; }
+hurry=''
+cluster() { timeout "${hurry:-300}" kubectl "${reach[@]}" --namespace "$AGENT_ROLES_NAMESPACE" "$@"; }
 daemon() { cluster exec -i "deployment/$AGENT_ROLES_DAEMON" -- "$@"; }
 operator() { daemon legion "$@" --config "$config_path" --operator-token-file "$token_file" </dev/null; }
 runner() {
   local run=("$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$at/run" "${@:2}")
   if [ -n "$kill_after" ]; then timeout --signal=KILL "$kill_after" bun "${run[@]}" </dev/null; else bun "${run[@]}" </dev/null; fi
 }
-model() { timeout 300 "$AGENT_ROLES_MODEL" "$@" </dev/null; }
+model() { timeout "${hurry:-300}" "$AGENT_ROLES_MODEL" "$@" </dev/null; }
 store() {
   daemon bash -c 'export PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=60000"
     exec psql -XqAt -v ON_ERROR_STOP=1 -c "$1" "${LEGION_POSTGRES_DSN%%\?*}"' bash "$1" </dev/null
@@ -986,7 +1013,9 @@ lack() {
 executable() { [ -x "${!1:-}" ] || lack "$1 names no executable"; }
 
 within() {
-  local until=$((SECONDS + $1)) what=$2
+  local limit=$1 until what=$2
+  [ -z "$hurry" ] || [ "$limit" -le $((2 * hurry)) ] || limit=$((2 * hurry))
+  until=$((SECONDS + limit))
   shift 2
   until "$@" 2>>"$at/errors"; do
     [ "$SECONDS" -lt "$until" ] || return 1
@@ -1484,14 +1513,15 @@ finish() {
   trap '' INT TERM HUP
   for each in "${undo[@]}"; do ("$each") >>"$at/runner" 2>&1 || lack "AFTER THE RUN: $each failed, see $at/runner" || true; done
   if [ -e "$at/run/manifest.json" ]; then
-    runner capture --label end >>"$at/runner" 2>&1 || true
+    [ -n "$hurry" ] || runner capture --label end >>"$at/runner" 2>&1 || true
     kill_after='' && runner cleanup --abort >>"$at/runner" 2>&1 || lack "AFTER THE RUN: the cleanup of the issue in $at/run/manifest.json failed" || true
   fi
   exit "$status"
 }
 
 run_cases() {
-  local case at wrong got code ended=0
+  local case at wrong got code ended=0 stopped=''
+  trap 'stopped=yes' INT TERM HUP
   for case in "${cases[@]}"; do
     at=$dir/$case
     mkdir "$at"
@@ -1501,7 +1531,7 @@ run_cases() {
     (
       issue='' pod='' sent='' reply='' failed='[]' helper_sent='' told_controller='' kill_after='' replicas='' daemon_pods='' undo=()
       trap finish EXIT
-      trap 'exit 130' INT TERM HUP
+      trap 'hurry=30; exit 130' INT TERM HUP
       "drive_${case//-/_}"
     ) || code=$?
     [ "$code" = 0 ] || lack "the run broke off" || true
@@ -1515,6 +1545,10 @@ run_cases() {
     esac
     [ "$got" = 0 ] || [ "$ended" = 1 ] || ended=$got
     [ "$code" != 130 ] || break
+    [ -z "$stopped" ] || {
+      [ "$ended" != 0 ] || ended=2
+      break
+    }
   done
   return "$ended"
 }

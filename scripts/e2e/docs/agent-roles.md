@@ -79,7 +79,9 @@ Else it ends as `UNKNOWN`, so a wrong `AGENT_ROLES_DAEMON` pauses or stops no ot
 
 `whole-issue` pauses the project for a moment, and resumes it at the end if the controller did not.
 When the case breaks off after the order to pause, it first waits up to 15 minutes for the controller to end that turn, because the pause can come later than the break.
-End the script with `Ctrl-C`, which no further case follows: `kill` on its process ID ends only the script, and the running case goes on to its own end.
+End the script with `Ctrl-C`, which no further case follows. `kill` on its process ID lets the running case go on to its own end.
+`Ctrl-C` and the limit of `timeout` reach the running case too. Then the end takes at most about 3 minutes: each wait is at most 1 minute, each call 30 seconds, and the last reading of the issue is left out.
+Give `timeout` a `--kill-after` of 240 seconds or more, or the project can stay paused.
 `model-errors` scales the daemon's Deployment to zero for the time of one try, and deletes the pod of its own issue.
 It puts both the daemon and the model route back, also when it breaks off.
 So these two cases need a time in which nobody else uses the project.
