@@ -41,9 +41,10 @@ type fakeReader struct {
 	// base is the carry base; its zero value reads main at trunk. answers holds the worker's answer
 	// for a range; a range it lacks is answered as an ordinary commit: it does not carry. asked holds
 	// the pairs of each Carries call.
-	base    *Base
-	answers map[conflicts.ForwardMergePair]CarryAnswer
-	asked   [][]conflicts.ForwardMergePair
+	base     *Base
+	answers  map[conflicts.ForwardMergePair]CarryAnswer
+	asked    [][]conflicts.ForwardMergePair
+	leaveOut bool
 }
 
 func (f *fakeReader) err(read string) error {
@@ -96,7 +97,9 @@ func (f *fakeReader) Carries(_ context.Context, _, _ string, pairs []conflicts.F
 	f.asked = append(f.asked, slices.Clone(pairs))
 	answers := make(map[conflicts.ForwardMergePair]CarryAnswer, len(pairs))
 	for _, pair := range pairs {
-		answers[pair] = f.answers[pair]
+		if !f.leaveOut {
+			answers[pair] = f.answers[pair]
+		}
 	}
 	return answers, f.err("carries")
 }

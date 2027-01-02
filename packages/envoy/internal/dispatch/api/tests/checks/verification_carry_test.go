@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/verification"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -283,20 +285,48 @@ func TestTheVerificationDecisionCarriesNothingWithNoConflictWorker(t *testing.T)
 	if decided.Pass || !missingHas(decided, "is unread: Dispatch has no conflict worker") {
 		t.Fatalf("with no conflict worker: the decision %+v; want a failure naming the unread carry", decided)
 	}
+	if retry := r.decidedRetry(t); retry != "" {
+		t.Fatalf("with no conflict worker: the decision asks for a retry %q; want a failure that a writer stores and posts", retry)
+	}
+}
+
+// decidedRetry decides #70 at its stored head as GET /api/v2/verification does, through the served
+// deps, and answers the decision's Retry: what a writer reads to store and post nothing for now.
+func (r taskVerificationRig) decidedRetry(t *testing.T) string {
+	t.Helper()
+	var head, headRef string
+	if err := r.Database.Pool.QueryRow(t.Context(), `select head_sha, head_ref from pull_request_heads where lower(repo) = lower($1) and number = $2`,
+		apitest.SettlementRepo, apitest.SettlementPull).Scan(&head, &headRef); err != nil {
+		t.Fatalf("read the stored head of #%d: %v", apitest.SettlementPull, err)
+	}
+	decision, err := verification.Decide(t.Context(), apiDelivery.NewVerificationReader(*api.ServerDepsForTest(r.Served)), r.Issue.Key,
+		verification.PR{Repo: apitest.SettlementRepo, Number: apitest.SettlementPull, Head: head, HeadRef: headRef})
+	if err != nil {
+		t.Fatalf("decide #%d at %s: %v", apitest.SettlementPull, head, err)
+	}
+	if decision.Retry != "" && decision.Pass {
+		t.Fatalf("the decision at %s passes and asks for a retry %q", head, decision.Retry)
+	}
+	return decision.Retry
 }
 
 // TestTheVerificationDecisionReadsNoCarryAgainstABaseDispatchCannotRead moves #70's head past every
 // task's report where Dispatch holds no base to read the carry against. Each case fails, names the
 // unread base, and asks the worker nothing: no commit of main, the all-zero commit that a push
-// deleting main writes through the window's push record, a base branch that no open pull request of
-// the repository has as its head branch, one that only a fork's pull request has, one that two
-// proven pull requests have, and a base branch whose newest push Dispatch kept is not the stored
-// head of its pull request, or deleted it.
+// deleting main writes through the window's push record, a base branch for which Dispatch holds no
+// pull request, no kept push and no base commit on #70's own row, one that only a fork's pull
+// request has, one that two proven pull requests have, a base branch whose newest push Dispatch kept
+// is not the stored head of its pull request or disagrees with the base commit on #70's row, a base
+// commit on #70's row that an earlier head or event supplied, and a base branch a push deleted.
+// Where two events of one second named different base branches of #70, the base is unread until
+// GitHub is read again, so the decision also asks a writer to store and post nothing for now; no
+// other case does.
 func TestTheVerificationDecisionReadsNoCarryAgainstABaseDispatchCannotRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		setup func(t *testing.T, r taskVerificationRig)
+		retry bool
 	}{
 		{name: "no commit of main", setup: func(t *testing.T, r taskVerificationRig) {
 			r.exec(t, `update merge_window_repositories set base_sha = '' where repo = $1`, apitest.SettlementRepo)
@@ -315,7 +345,7 @@ func TestTheVerificationDecisionReadsNoCarryAgainstABaseDispatchCannotRead(t *te
 				t.Fatalf("after the push that deletes main, main is at %q (%v); want the all-zero commit", stored, err)
 			}
 		}},
-		{name: "a base branch with no pull request", setup: func(t *testing.T, r taskVerificationRig) {
+		{name: "a base branch with no pull request, no kept push and no base commit on the row", setup: func(t *testing.T, r taskVerificationRig) {
 			r.onStackedBase(t)
 		}},
 		{name: "a base branch that only a fork's pull request has", setup: func(t *testing.T, r taskVerificationRig) {
@@ -339,6 +369,28 @@ func TestTheVerificationDecisionReadsNoCarryAgainstABaseDispatchCannotRead(t *te
 			r.exec(t, `insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ($1, $2, null, now())`,
 				apitest.SettlementRepo, carryStackedRef)
 		}},
+		{name: "a deleted base branch with no pull request", setup: func(t *testing.T, r taskVerificationRig) {
+			r.onStackedBase(t)
+			r.holdRowBase(t, carryResolved)
+			r.exec(t, `insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ($1, $2, null, now())`,
+				apitest.SettlementRepo, carryStackedRef)
+		}},
+		{name: "a kept push that disagrees with the base commit on the row", setup: func(t *testing.T, r taskVerificationRig) {
+			r.onStackedBase(t)
+			r.holdRowBase(t, carryResolved)
+			r.exec(t, `insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ($1, $2, $3, now())`,
+				apitest.SettlementRepo, carryStackedRef, carryMovedTip)
+		}},
+		{name: "a base commit on the row that an earlier head supplied", setup: func(t *testing.T, r taskVerificationRig) {
+			r.onStackedBase(t)
+			r.holdRowBase(t, carryResolved)
+			r.exec(t, `update pull_request_heads set base_sha_head = $3 where repo = $1 and number = $2`,
+				apitest.SettlementRepo, apitest.SettlementPull, taskVerificationHead)
+		}},
+		{name: "two events of one second that named different base branches", retry: true, setup: func(t *testing.T, r taskVerificationRig) {
+			r.exec(t, `update pull_request_heads set base_sha_unordered = true where repo = $1 and number = $2`,
+				apitest.SettlementRepo, apitest.SettlementPull)
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -349,6 +401,54 @@ func TestTheVerificationDecisionReadsNoCarryAgainstABaseDispatchCannotRead(t *te
 			worker.requireNoRead(t, row.name)
 			if decided.Pass || len(countedKinds(decided, "acceptance")) != 0 || !missingHas(decided, "is unread: the base ") {
 				t.Fatalf("%s: the decision %+v; want a failure that counts no acceptance and names the unread base", row.name, decided)
+			}
+			if retry := r.decidedRetry(t); (retry != "") != row.retry {
+				t.Fatalf("%s: the decision asks for a retry %q; want a retry %t", row.name, retry, row.retry)
+			}
+		})
+	}
+}
+
+// holdRowBase stores sha as the base commit on #70's row, read at its current head, base branch
+// and event: the four conditions under which the task evidence trusts that commit.
+func (r taskVerificationRig) holdRowBase(t *testing.T, sha string) {
+	t.Helper()
+	r.exec(t, `update pull_request_heads
+		set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at, base_sha_unordered = false
+		where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull, sha)
+}
+
+// TestTheVerificationDecisionCarriesOnABaseBranchWithNoPullRequest moves #70, whose base is a branch
+// that no open pull request has as its head branch, past every task's report. The decision reads
+// the carry against the commit that Dispatch holds for that branch (spec R41): the branch's kept
+// push, or the base commit on #70's own row, read at its current head, base branch and event, or
+// both where they agree. It counts the reports the worker's answer carries.
+func TestTheVerificationDecisionCarriesOnABaseBranchWithNoPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, tip, rowBase, base string
+	}{
+		{name: "a kept push of the branch", tip: carryMovedTip, base: carryMovedTip},
+		{name: "the base commit on the row", rowBase: carryResolved, base: carryResolved},
+		{name: "a kept push and a base commit on the row that agree", tip: carryMovedTip, rowBase: carryMovedTip, base: carryMovedTip},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, worker := passEveryTaskAtTheHead(t, cleanMerge)
+			apitest.WriteHead(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.NewHeadCommit, "open", r.Issue.Key)
+			r.onStackedBase(t)
+			if row.tip != "" {
+				r.exec(t, `insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ($1, $2, $3, now())`,
+					apitest.SettlementRepo, carryStackedRef, row.tip)
+			}
+			if row.rowBase != "" {
+				r.holdRowBase(t, row.rowBase)
+			}
+			decided := r.decided(t)
+			worker.requireOneRead(t, row.base, movedPair)
+			if accepted := countedKinds(decided, "acceptance"); !decided.Pass || len(accepted) != 1 || accepted[0].Carried == nil ||
+				*accepted[0].Carried != (verificationCarried{From: taskVerificationHead, Answer: carryForwardMergeOnly}) {
+				t.Fatalf("%s: the decision %+v; want a pass that counts accept's acceptance carried from %s", row.name, decided, taskVerificationHead)
 			}
 		})
 	}
@@ -508,7 +608,9 @@ func TestTheVerificationDecisionCarriesNoAcceptanceThatNamesNoPullRequest(t *tes
 // TestTheVerificationDecisionReadsAFailedWorkerOrTokenReadAsAnUnreadCarry moves #70's head past
 // every task's report where the conflict worker answers HTTP 500, or where GitHub refuses the
 // contents token that the worker's read takes. The carry is unread, no decision read fails, the
-// decision fails and names why, and with no token the worker is asked nothing.
+// decision fails and names why, and with no token the worker is asked nothing. Both reads failed
+// for now, so the decision asks a writer to store and post nothing and to decide again later (spec
+// R27).
 func TestTheVerificationDecisionReadsAFailedWorkerOrTokenReadAsAnUnreadCarry(t *testing.T) {
 	t.Parallel()
 	t.Run("the conflict worker answers 500", func(t *testing.T) {
@@ -521,6 +623,9 @@ func TestTheVerificationDecisionReadsAFailedWorkerOrTokenReadAsAnUnreadCarry(t *
 		if decided.Pass || len(countedKinds(decided, "acceptance")) != 0 || !missingHas(decided, "is unread: the conflict worker did not answer") {
 			t.Fatalf("with a worker that answers 500: the decision %+v; want a failure that counts no acceptance and names the unread carry", decided)
 		}
+		if retry := r.decidedRetry(t); !strings.Contains(retry, "the conflict worker did not answer") {
+			t.Fatalf("with a worker that answers 500: the decision asks for the retry %q; want one that names the worker's failed call", retry)
+		}
 	})
 	t.Run("GitHub refuses the contents token", func(t *testing.T) {
 		t.Parallel()
@@ -532,6 +637,9 @@ func TestTheVerificationDecisionReadsAFailedWorkerOrTokenReadAsAnUnreadCarry(t *
 		if decided.Pass || len(countedKinds(decided, "acceptance")) != 0 ||
 			!missingHas(decided, "is unread: Dispatch holds no contents token of "+apitest.SettlementRepo) {
 			t.Fatalf("with no contents token: the decision %+v; want a failure that counts no acceptance and names the unread carry", decided)
+		}
+		if retry := r.decidedRetry(t); !strings.Contains(retry, "Dispatch holds no contents token of "+apitest.SettlementRepo) {
+			t.Fatalf("with no contents token: the decision asks for the retry %q; want one that names the token", retry)
 		}
 	})
 }
