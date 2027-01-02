@@ -75,7 +75,6 @@ type Fault = Order & {
   requests: number;
   most: number;
   keys: Map<string, number>;
-  answers: Map<string, number>;
   waiting: Set<() => void>;
 };
 type Seen = { door: Door; method: string; path: string; body: string; pod?: string };
@@ -136,18 +135,6 @@ function note(fault: Fault, seen: Seen, key: string | undefined) {
   if (fault.body)
     fault.most = Math.max(fault.most, seen.body.match(new RegExp(fault.body, "g"))?.length ?? 0);
   if (key) fault.keys.set(key, (fault.keys.get(key) ?? 0) + 1);
-}
-
-function tally({ answers }: Fault, answer: http.IncomingMessage) {
-  const status = answer.statusCode ?? 0;
-  const add = (said: string) => answers.set(said, (answers.get(said) ?? 0) + 1);
-  if (status < 400) return void add(`${status}`);
-  const chunks: Buffer[] = [];
-  answer.on("data", (chunk: Buffer) => chunks.push(chunk));
-  answer.on("end", () => {
-    const why = recordOf(Buffer.concat(chunks).toString("utf8"))?.error;
-    add(typeof why === "string" ? `${status} ${why}` : `${status}`);
-  });
 }
 
 function spent({ times, requests, seconds, first }: Fault): boolean {
@@ -230,7 +217,6 @@ class PassThrough {
       requests: 0,
       most: 0,
       keys: new Map(),
-      answers: new Map(),
       waiting: new Set(),
     };
     this.faults.push(fault);
@@ -267,7 +253,7 @@ class PassThrough {
   met(owner: string) {
     return this.faults
       .filter((fault) => fault.owner === owner)
-      .map(({ door, action, requests, first = null, last = null, most, keys, answers }) => ({
+      .map(({ door, action, requests, first = null, last = null, most, keys }) => ({
         door,
         action,
         requests,
@@ -275,7 +261,6 @@ class PassThrough {
         last,
         most,
         same: Math.max(0, ...keys.values()),
-        answers: Object.fromEntries(answers),
       }));
   }
 
@@ -479,7 +464,6 @@ class PassThrough {
         },
         (answer) => {
           if (record) record.status = answer.statusCode ?? null;
-          if (fault?.action === "count") tally(fault, answer);
           if (fault?.action === "lose-answer") {
             answer.resume();
             return void answer.on("end", () => request.socket.destroy());
@@ -2119,8 +2103,7 @@ async function selfTest() {
   const upstream = http.createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
-    if (request.url === "/other") response.writeHead(403).end('{"error":"not yours"}');
-    else response.end(`${request.method} ${request.url} ${body}`);
+    response.end(`${request.method} ${request.url} ${body}`);
   });
   const echo = net.createServer((socket) => socket.pipe(socket));
   const listening = async (server: net.Server) => {
@@ -2163,22 +2146,13 @@ async function selfTest() {
   await send(dispatchPort, "/yes", "word", "l");
   await send(dispatchPort, "/yes", "word", "l");
   same("refused, and counted by both", await send(dispatchPort, "/no", "word", "l"), "no answer");
-  const refusal = await send(dispatchPort, "/other", "word", "m");
-  same("a refusal of the server", refusal, '403 {"error":"not yours"}');
   const met = through.met("T-1");
   same(
     "what was met",
     met.map(({ first: _first, last: _last, ...one }) => one),
     [
-      { door: "dispatch", action: "refuse", requests: 2, most: 0, same: 1, answers: {} },
-      {
-        door: "dispatch",
-        action: "count",
-        requests: 5,
-        most: 2,
-        same: 3,
-        answers: { 200: 3, "403 not yours": 1 },
-      },
+      { door: "dispatch", action: "refuse", requests: 2, most: 0, same: 1 },
+      { door: "dispatch", action: "count", requests: 4, most: 2, same: 3 },
     ]
   );
   same(

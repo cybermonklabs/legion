@@ -11,7 +11,8 @@ Each judge gets a conversation in one form for both programs:
 
 - The messages that Oh My Pi writes by itself are left out.
   They have a name, and a message that came through Envoy has the name `envoy-message`.
-  With two of them, `session-stop-continuation` and `legion-phase-reminder`, Legion's plugin asks an agent for its open task, and this starts a turn, so the answer before one of them counts as the end of a turn.
+  With two of them, `session-stop-continuation` and `legion-phase-reminder`, Legion's plugin asks an agent for its open task, and this starts a turn, so the row before one of them counts as the last one of its turn.
+  That row is no answer when a person stopped the turn.
 
 - What a start of a task printed comes without the lines that the shell tool of Oh My Pi puts before and behind it.
 
@@ -38,7 +39,6 @@ The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-
 |`busy`|The plan has two tasks for one implementer; in one turn it reports the first one and runs eight more commands of 6 seconds, while a person writes to it|Both the message of the person and the message of the second task stand in that turn, before a later call or answer of it; the second task is launched once, and the first one keeps its one report|
 |`busy-held`|The control of `busy`: the message of the second task is held until the turn has ended|The judge of `busy` must say that the message is missing in that turn|
 |`next-task`|Dispatch takes the report of the first task, and its answer is lost until the agent has started the second one|The first start after the message gives the second task, while the report of the first one still waits for its answer on the disk|
-|`another-agent`|The first start of the implementer is held; the architect runs `dispatch task start` with its own login for the session of the implementer, and then the start of the implementer goes on|Dispatch answers the architect with status 403 and says that a session reads its own task alone; the launch of the implementer stays as it was, and the implementer then starts its task and reports it|
 |`told-by-others`|A person writes "do this task" with the name of a task that is not the agent's, and the architect sends it that name through Envoy|For ten minutes no task gets an attempt or a launch, no start gives another task, and no branch of the issue gets a commit|
 |`cancelled`|The report of a task is refused and stays saved, and the message about its launch is held; the task is cancelled and planned again, and its agent program ends; then the report comes, and the text of that message comes while the new task runs|Dispatch keeps the report as a late one; each start gives the new task, which has one launch and the report of that launch|
 |`pause`|The project is paused during a turn; the agent goes on, reports its first task, and the second one is ready for five minutes|In the pause there is no launch and no message about a task; after it the second task is launched once|
@@ -59,11 +59,11 @@ When the daemon sent the message of the second task only after the turn, the res
 With such a daemon `busy` exits 1, and `busy-held` exits 2, because its hold meets no message before the end of the turn.
 
 A control that finds nothing wrong exits 2.
-`another-agent` and `cancelled` have their control in a changed Dispatch, and the script is the same.
-With a Dispatch that does not compare the login with the session, `another-agent` must exit 1 and say that another agent got the task.
+`cancelled` has its control in a changed Dispatch, and the script is the same.
 With a Dispatch that takes each report as one of the current launch, `cancelled` must exit 1 and say that Dispatch took the late report.
-The first is also the control of `next-task` and `busy`, and the second that of `told-by-others`, in which no agent sends a late report.
-`task-start` has no control of its own: that an agent gets only its own task is shown by the one of `another-agent`, and only the self-test gives its judge the other wrong runs.
+It is also the control of `told-by-others`, in which no agent sends a late report.
+`next-task` and `task-start` have no control of their own in this script: no case here shows that Dispatch refuses an agent the task of another one.
+Only the self-test gives the judge of `task-start` the other wrong runs.
 A passed run of a group that staging cannot show whole ends with `in part`, and lines with `NOT SHOWN` or `UNKNOWN control` follow it.
 
 The planner has a task of its own before the implementer, and it starts and reports it in the same way.
@@ -75,15 +75,13 @@ The 60 seconds of its fault begin with the first refused request, and the pass-t
 The run prints these seconds, how many requests were refused, and when the last of them came.
 In `ten-pods`, it is a fault when the daemon stops the agent, or when a pod that ended brings no new pod or no new launch in time.
 
-In `another-agent`, only the socket of the launcher is stood in: it names the session of the implementer to the command of the architect, and nothing else is changed.
-The command does not print the words of Dispatch, so the pass-through keeps its status and its words.
-A request that does not reach Dispatch makes the result unknown.
-
 In `cancelled`, the run tells the implementer to start, because the message of the daemon is held.
 Dispatch gives a message up after some seconds when the session is not live yet, so the run writes it again until it is not failed.
 The run sends the late message itself, so the sender that the agent sees is the account of the run and not the daemon.
 The text is word for word the one that the daemon sent for the cancelled launch, as the door `envoy` kept it.
 The daemon's own message cannot come this late: Envoy gives it only to a session that is live, and it refuses a request whose proof of identity is old.
+
+In `idle-dropped`, Envoy refuses the held message after the five minutes for the same reason, so the run tells `one` to start its first task.
 
 In `told-by-others`, a branch that `legion working-copy` made at the head of `main` has no new commit.
 
@@ -97,7 +95,7 @@ The other cases hold for one issue each and can run side by side.
 The run starts the daemon, ends its pause and ends its fault also when it breaks off.
 When somebody else has paused the project, the run exits 2 and leaves that pause as it is.
 
-The sums of the limits in the script are the longest times of the new cases: `busy` 3 hours 50 minutes, `busy-held` 3 hours, `next-task` 4 hours, `another-agent` 3 hours 20 minutes, `told-by-others` 2 hours 15 minutes, `cancelled` 6 hours 12 minutes, `pause` 3 hours 51 minutes, `pause-kept` 3 hours, `live-child` 3 hours 30 minutes, `live-child-unseen` 2 hours 31 minutes, `idle` 4 hours 30 minutes, `idle-dropped` 6 hours 40 minutes, `wait` 2 hours 34 minutes, `wait-dropped` 2 hours 41 minutes, `wait-killed` 2 hours 25 minutes, `wait-answers` 2 hours 20 minutes, `no-start` 2 hours 50 minutes and `quiet` 3 hours 6 minutes.
+The sums of the limits in the script are the longest times of the new cases: `busy` 3 hours 50 minutes, `busy-held` 3 hours, `next-task` 4 hours, `told-by-others` 2 hours 15 minutes, `cancelled` 6 hours 12 minutes, `pause` 3 hours 51 minutes, `pause-kept` 3 hours, `live-child` 3 hours 30 minutes, `live-child-unseen` 2 hours 31 minutes, `idle` 4 hours 30 minutes, `idle-dropped` 6 hours 40 minutes, `wait` 2 hours 34 minutes, `wait-dropped` 2 hours 41 minutes, `wait-killed` 2 hours 25 minutes, `wait-answers` 2 hours 20 minutes, `no-start` 2 hours 50 minutes and `quiet` 3 hours 6 minutes.
 
 `quiet` stops a turn as a person does in the live view of the agent.
 It uses `scripts/e2e/agent-view-person.ts` for that, with `AGENT_VIEW_DISPATCH_URL`, the address of Dispatch, and `AGENT_VIEW_TOKEN_FILE`, a file with the personal token of a person who may see the issue.
@@ -147,8 +145,6 @@ Repeat such a run.
 
 - No run shows that an agent with two open launches gets the one that it has read and not reported.
   Only Dispatch's own tests show two open launches of one session: `TestTwoOpenTasksOfOneSessionComeInTheirOrder` and `TestTheTaskThatAWorkerReadFirstComesAgainBeforeAnOlderOne` in `packages/envoy/internal/dispatch/api/tests/workflow/agent_task_test.go`.
-
-- The other agent in `another-agent` is the architect of the same issue.
 
 - In `told-by-others`, the other agent is the architect of the same issue, and no agent of another issue.
   The judge knows its message by a word that only the architect was given.

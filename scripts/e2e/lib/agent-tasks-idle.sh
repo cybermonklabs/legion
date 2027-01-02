@@ -171,6 +171,7 @@ run_idle() {
     dropped first
     first=$(judge_idle "$dir" 0) || unknown "the observations cannot be read"
     let_go
+    within 900 "the agent \"one\" has the message to start" told_to_start one || unknown "Dispatch did not reach the agent \"one\""
     within 7200 "the agent \"two\" has its task" told_of_two || unknown "the first task did not end after its message came"
     drop_next
     dropped second

@@ -4,7 +4,7 @@
 judge_no_start() {
   local file files=()
   for file in last work published starts looked; do files+=(--slurpfile "$file" "$1/$file.json"); done
-  jq -rn --arg issue "$2" "${files[@]}" "$acts$of_waits$two_tasks"'
+  jq -rn --arg issue "$2" "${files[@]}" "$of_waits$two_tasks"'
     ($said | message(of_task($second))) as $at |
     (if $at == null then null else $said | end_of($at) end) as $end |
     ($said | rows(asks) | map(select($at != null and . > $at))) as $asked |
@@ -33,7 +33,7 @@ judge_no_start() {
 judge_quiet() {
   local file files=()
   for file in last work looked stop architect; do files+=(--slurpfile "$file" "$1/$file.json"); done
-  jq -rn --arg mark "$2" "${files[@]}" "$acts$of_waits"'
+  jq -rn --arg mark "$2" "${files[@]}" "$of_waits"'
     def after($row; $until): [range($row + 1; $until // ($said | length))];
     def first_ask: first(.[] | select($said[.] | asks)) // null;
     def worked($ask): any(.[] | select($ask == null or . < $ask); $said[.] | works);
@@ -50,7 +50,8 @@ judge_quiet() {
     (if $report == null then null else $said | end_of($report) end) as $done |
     (if $rest == null then [] else after($rest; $stopped) end) as $waiting |
     (if $stopped == null then [] else after($stopped; $wanted) | map(select($said[.].at > $stop[0].at + 2)) end) as $cancelled |
-    (if $stopped == null then null else after($stopped; $wanted) | first_ask end) as $asked_stopped |
+    (if $stopped == null then [] else after($stopped; $wanted) | map(select($said[.] | asks)) end) as $asks_there |
+    (first($asks_there[] | select($said[.].at >= $stop[0].asked)) // null) as $asked_stopped |
     (if $done == null then [] else after($done; null) end) as $idle |
     ($architect[0] | turns) as $of_architect |
     if $job == null then "UNKNOWN the agent did not start long-job as a background job of its shell tool"
@@ -72,6 +73,7 @@ judge_quiet() {
     elif $stop[0].outcome != "stopped" then "UNKNOWN the person stopped no turn of the agent"
     elif $cancelled | worked($asked_stopped) then "UNKNOWN the agent worked on after a person had stopped its turn"
     elif $asked_stopped != null then "the agent was asked \([$said[$asked_stopped].at - $stop[0].at, 0] | max | floor) seconds after a person had stopped its turn"
+    elif $asks_there != [] then "UNKNOWN the agent was asked before a person stopped its turn"
     elif $wanted == null then "UNKNOWN the message that wants the report is not in the conversation"
     elif $said[$wanted].at - $stop[0].at < 240 then "UNKNOWN the agent was idle for only \($said[$wanted].at - $stop[0].at | floor) seconds after the stop"
     elif all($attempts[]; .report == null) then "UNKNOWN the task has no report"
@@ -87,11 +89,11 @@ judge_quiet() {
 silence_not_shown() {
   [ "$case" = quiet ] || return 0
   printf '   NOT SHOWN: a turn that ends with max_tokens. No fault changes an answer of the model. Shown only by TestAWorkerIsAskedOnceAboutATaskThatItLeavesOpen in packages/daemon/internal/agentrun/open_task_test.go\n'
-  printf '   UNKNOWN control: it needs a launcher that asks at each end of a turn. Only --self-test gives the judge a question after the report. In this run, the judge found the one question that had to come.\n'
+  printf '   UNKNOWN control: it needs a launcher that asks at each end of a turn, which staging does not have. On the copy of the system such a launcher turns the case red, and --self-test gives the judge a question after the report. In this run, the judge found the one question that had to come.\n'
 }
 
 test_silence() {
-  local first told question job asked_first waits stop cancelled report kept
+  local first told question job asked_first waits stop cancelled aborted report kept
   silent() { jq -cn --argjson at "$1" --arg key "$2" --arg to "${3:-notifications.role.legion-acme-x-1-architect}" '{$at, $to, $key, status: 200, payload: {reason: "The implementer of X-1 stopped work on its task second (X-1, attempt b, launch 1). Legion asked it, and it ended that turn without an answer too."}}'; }
   to_start() { line_at "$1" message 'A task of yours waits, and you have not started it. Run `dispatch task start` now, and do the task that it prints.'; }
   first="$(waits_for 1 a),$(call_at 2 'dispatch task start'),$(call_at 20 'dispatch report'),$(line_at 30 answer 'It is done.')"
@@ -130,10 +132,11 @@ test_silence() {
   asked_first="$(asked 14),$waits"
   stop="$(line_at 320 message 'Run the command sleep 100. stop-mark-1'),$(call_at 325 'sleep 100')"
   cancelled=$(line_at 340 message '[Request interrupted by user for tool use]')
+  aborted="$stop,$(result_at 341 $'[cancelled]\n')"
   report="$(line_at 640 message 'It is time for the report. report-mark-1'),$(call_at 700 'dispatch report'),$(line_at 710 answer 'It is done.')"
   kept="$(of_wait w1 00:00:17 02:30:16 true)"
   one=quiet
-  files last "[$job,$asked_first,$stop,$cancelled,$report]" looked 1310 stop '{"at":340,"outcome":"stopped"}' architect "[$(line_at 1 message 'Plan it.'),$(line_at 5 answer 'I planned it.')]" \
+  files last "[$job,$asked_first,$stop,$cancelled,$report]" looked 1310 stop '{"asked":338,"at":340,"outcome":"stopped"}' architect "[$(line_at 1 message 'Plan it.'),$(line_at 5 answer 'I planned it.')]" \
     work "$(waits_in "$kept" "$(work_with "$(task a r1)")")"
   expect "judge_quiet mark-1" ""
   expect "judge_quiet mark-1" "" last "[${job/run_in_background/async},$asked_first,$stop,$report]"
@@ -154,19 +157,25 @@ test_silence() {
   expect "judge_quiet mark-1" "the agent was asked 2 seconds after its turn, and its wait for its own job stood" last "[$job,$asked_first,$(asked 22),$(line_at 23 answer x),$stop,$cancelled,$report]"
   expect "judge_quiet mark-1" "UNKNOWN the message before the stop is not in the conversation" last "[$job,$asked_first]"
   expect "judge_quiet mark-1" "UNKNOWN the agent waited only 239 seconds for its job" last "[$job,$asked_first,$(line_at 259 message 'stop-mark-1'),$cancelled,$report]"
-  expect "judge_quiet mark-1" "UNKNOWN the person stopped no turn of the agent" stop '{"at":340,"outcome":"nothing_to_stop"}'
+  expect "judge_quiet mark-1" "UNKNOWN the person stopped no turn of the agent" stop '{"asked":338,"at":340,"outcome":"nothing_to_stop"}'
   expect "judge_quiet mark-1" "UNKNOWN the agent worked on after a person had stopped its turn" last "[$job,$asked_first,$stop,$cancelled,$(call_at 350 date),$(asked 360),$(line_at 361 answer x),$report]"
   expect "judge_quiet mark-1" "the agent was asked 3 seconds after a person had stopped its turn" last "[$job,$asked_first,$stop,$cancelled,$(asked 343),$(line_at 350 answer x),$report]"
   expect "judge_quiet mark-1" "the agent was asked 1 seconds after a person had stopped its turn" last "[$job,$asked_first,$stop,$cancelled,$(asked 341),$(line_at 350 answer x),$report]"
   expect "judge_quiet mark-1" "the agent was asked 2 seconds after a person had stopped its turn" last "[$job,$asked_first,$stop,$cancelled,$(asked 342),$report]"
   expect "judge_quiet mark-1" "the agent was asked 0 seconds after a person had stopped its turn" last "$(talked "$job,$asked_first,$stop,$(line_at 339 answer x),$(by_plugin 340),$(line_at 350 answer x),$report")"
   expect "judge_quiet mark-1" "" last "[$job,$asked_first,$stop,$cancelled,$(line_at 342 answer x),$report]"
+  expect "judge_quiet mark-1" "" last "$(talked "$job,$asked_first,$aborted,$report")"
+  expect "judge_quiet mark-1" "the agent was asked 5 seconds after a person had stopped its turn" last "$(talked "$job,$asked_first,$aborted,$(by_plugin 345),$(line_at 350 answer x),$report")"
+  expect "judge_quiet mark-1" "the agent was asked 5 seconds after a person had stopped its turn" last "$(talked "$job,$asked_first,$aborted,$(by_plugin 345),$report")"
+  expect "judge_quiet mark-1" "the agent was asked 5 seconds after a person had stopped its turn" last "$(talked "$job,$asked_first,$stop,$(by_plugin 345),$report")"
+  expect "judge_quiet mark-1" "UNKNOWN the agent was asked before a person stopped its turn" last "[$job,$asked_first,${stop%%,\{*},$(line_at 321 answer x),$(asked 322),$(call_at 325 'sleep 100'),$(result_at 341 '[cancelled]'),$report]"
+  expect "judge_quiet mark-1" "the agent was asked 1 seconds after a person had stopped its turn" last "[$job,$asked_first,${stop%%,\{*},$(line_at 321 answer x),$(asked 322),$(call_at 325 'sleep 100'),$(asked 341),$report]"
   expect "judge_quiet mark-1" "the plugin in Oh My Pi asked the agent for its task" last "$(talked "$job,$(by_plugin 13),$asked_first,$stop,$cancelled,$report")"
-  expect "judge_quiet mark-1" "the agent was asked 0 seconds after its turn, and its wait for its own job stood" last "$(talked "$job,$asked_first,$(by_plugin 21),$(line_at 23 answer x),$stop,$cancelled,$report")"
-  expect "judge_quiet mark-1" "the agent was asked 0 seconds after the turn of its report" last "$(talked "$job,$asked_first,$stop,$cancelled,$report,$(by_plugin 711),$(line_at 713 answer x)")"
+  expect "judge_quiet mark-1" "the agent was asked 1 seconds after its turn, and its wait for its own job stood" last "$(talked "$job,$asked_first,$(by_plugin 21),$(line_at 23 answer x),$stop,$cancelled,$report")"
+  expect "judge_quiet mark-1" "the agent was asked 1 seconds after the turn of its report" last "$(talked "$job,$asked_first,$stop,$cancelled,$report,$(by_plugin 711),$(line_at 713 answer x)")"
   expect "judge_quiet mark-1" "the architect was asked about its work" architect "$(talked "$(line_at 5 answer 'I planned it.'),$(by_plugin 6)")"
   expect "judge_quiet mark-1" "UNKNOWN the message that wants the report is not in the conversation" last "[$job,$asked_first,$stop,$cancelled]"
-  expect "judge_quiet mark-1" "UNKNOWN the agent was idle for only 239 seconds after the stop" stop '{"at":401,"outcome":"stopped"}'
+  expect "judge_quiet mark-1" "UNKNOWN the agent was idle for only 239 seconds after the stop" stop '{"asked":399,"at":401,"outcome":"stopped"}'
   expect "judge_quiet mark-1" "UNKNOWN the task has no report" work "$(waits_in "$kept" "$(work_with "$(task a '')")")"
   expect "judge_quiet mark-1" "UNKNOWN the turn in which the agent sent its report has no end" last "[$job,$asked_first,$stop,$cancelled,$(line_at 640 message 'report-mark-1'),$(call_at 700 'dispatch report')]"
   expect "judge_quiet mark-1" "UNKNOWN the agent had another turn after its report" last "[$job,$asked_first,$stop,$cancelled,$report,$(line_at 800 message 'Hello.'),$(line_at 801 answer x)]"
@@ -178,10 +187,10 @@ test_silence() {
 
 can_stop_turn() { [ -r "$root/scripts/e2e/agent-view-person.ts" ] && [ -n "${AGENT_VIEW_DISPATCH_URL:-}" ] && [ -r "${AGENT_VIEW_TOKEN_FILE:-}" ]; }
 stop_turn() {
-  local session
+  local session asked
   session=$(jq -er '[.attempts[] | select(.definition.role == "implementer") | .launches[].session // empty] | last' "$dir/work.json") &&
-    bun "$root/scripts/e2e/agent-view-person.ts" stop "$session" >"$dir/stopped.json" &&
-    jq --argjson at "$(date +%s)" '{$at, outcome}' "$dir/stopped.json" >"$dir/stop.json"
+    asked=$(date +%s) && bun "$root/scripts/e2e/agent-view-person.ts" stop "$session" >"$dir/stopped.json" &&
+    jq --argjson asked "$asked" --argjson at "$(date +%s)" '{$asked, $at, outcome}' "$dir/stopped.json" >"$dir/stop.json"
 }
 says() { staging "do" "$issue" say "$1" >/dev/null || unknown "the message was not written"; }
 
@@ -220,7 +229,7 @@ goes_on() {
   [[ $wrong = *"$3"* ]] || end_case "$program $case" "${wrong:-UNKNOWN nobody can read the agent}"
 }
 run_quiet() {
-  echo '{"at":0,"outcome":null}' >"$dir/stop.json"
+  echo '{"asked":0,"at":0,"outcome":null}' >"$dir/stop.json"
   echo '[]' >"$dir/architect.json"
   at_work
   goes_on 1200 "the agent was asked, and waits for its job" 'the message before the stop is not in the conversation'
