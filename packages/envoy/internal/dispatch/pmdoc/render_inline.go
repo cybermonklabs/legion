@@ -728,27 +728,11 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 	if position.atTextStart {
 		textLineStart = 0
 	}
-	plainTo := len(value)
-	if context.flankLast {
-		plainTo = max(0, plainTo-utf8.UTFMax)
-		for plainTo > 0 && !utf8.RuneStart(value[plainTo]) {
-			plainTo--
-		}
-	}
-	if writesEachCharacter() {
-		plainTo = 0
-	}
 	for byteOffset := 0; byteOffset < len(value); {
-		if first := value[byteOffset]; (plainBytes[first] || first == ' ') && r.addresses == nil && lineStart < 0 && (byteOffset > 0 || r.b.Len() > 0 && !context.flankFirst) {
-			to := plainTo
-			if len(context.cuts) > 0 {
-				to = min(to, context.cuts[0].offset)
-			}
-			if end := plainRunEnd(value, byteOffset, to, max(0, textLineStart)); end > byteOffset {
-				byteOffset = end
-				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
-				continue
-			}
+		if end := r.plainRunEnd(value, byteOffset, lineStart, textLineStart, &context); end > byteOffset {
+			byteOffset = end
+			position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
+			continue
 		}
 		char, size := utf8.DecodeRuneInString(value[byteOffset:])
 		if len(context.cuts) > 0 && context.cuts[0].offset == byteOffset {
@@ -759,7 +743,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		width := utf8.RuneLen(char)
 		context.textLineStart = textLineStart
 		context.afterMarker = position.afterMarker
-		escape := mayNeedEscape(char) && needsInlineEscape(value, byteOffset, char, &context) || char == '<' && r.escapesOpener(node, byteOffset)
+		escape := needsInlineEscape(value, byteOffset, char, &context) || char == '<' && r.escapesOpener(node, byteOffset)
 		if r.addresses != nil {
 			escape = r.escapesTyped(node, byteOffset, char, value[segmentStart:byteOffset], escape)
 		}
@@ -814,12 +798,25 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 	r.writeText(value[segmentStart:])
 }
 
-func plainRunEnd(value string, from, to, lineStart int) int {
+func (r *renderer) plainRunEnd(value string, from, lineStart, textLineStart int, context *escapeContext) int {
+	if lineStart >= 0 || from == 0 && (r.b.Len() == 0 || context.flankFirst) || r.addresses != nil || writesEachCharacter() {
+		return from
+	}
+	to := len(value)
+	if context.flankLast {
+		to = max(0, to-utf8.UTFMax)
+		for to > 0 && !utf8.RuneStart(value[to]) {
+			to--
+		}
+	}
+	if len(context.cuts) > 0 {
+		to = min(to, context.cuts[0].offset)
+	}
 	for ; from < to; from++ {
 		if plainBytes[value[from]] {
 			continue
 		}
-		if value[from] != ' ' || from == lineStart || from+1 == to || !plainBytes[value[from+1]] {
+		if value[from] != ' ' || from == max(0, textLineStart) || from+1 == to || !plainBytes[value[from+1]] {
 			break
 		}
 	}

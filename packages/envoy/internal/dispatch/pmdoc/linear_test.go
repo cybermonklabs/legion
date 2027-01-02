@@ -284,7 +284,7 @@ var runsAndLabelsReadings = map[string]linearReading{
 	"a run of ~/Parse":                                      {512, countedReading{past: 182, most: 189.31640625, scanMost: 1.999755859375, pastMost: 230.10057910156252, bytesPastMost: 7.523557142857144, targetC: 0.011598326365152995, bytesTargetC: 0.0009509819878472223}},
 	"a run of ~/Render":                                     {512, countedReading{past: 509, most: 527.869140625, scanMost: 6.001953125, pastMost: 645.677413671875, bytesPastMost: 27.206875, targetC: 0.03295655229356554, bytesTargetC: 0.0020143296983506946}},
 	"a\\~~ repeated/ParseRendering":                         {128, countedReading{past: 668.015625, most: 695.859375, scanMost: 5, pastMost: 831.23026640625, bytesPastMost: 812.4658285714286, targetC: 0.15742152913411459, bytesTargetC: 0.15077788628472222}},
-	"a paragraph of many short code texts/RenderWithLayout": {64, countedReading{past: 0, targetC: 5, bytesTargetC: 20}},
+	"a paragraph of many short code texts/RenderWithLayout": {64, countedReading{past: 1780, most: 1784.734375, pastMost: 4372, bytesPastMost: 16964.107142857145, targetC: 5, bytesTargetC: 20}},
 	"a paragraph of many short runs/RenderWithLayout":       {64, countedReading{past: 18403.046875, most: 18524.578125, scanMost: 118.59375, pastMost: 28771.046875, bytesPastMost: 89771.07142857143, targetC: 20, bytesTargetC: 50}},
 	"line feeds/Render":                                     {256, countedReading{past: 286, most: 287.15234375, pastMost: 371.799206640625, bytesPastMost: 466.2229107142857, targetC: 0.029802858140733506, bytesTargetC: 0.060497300889756946}},
 }

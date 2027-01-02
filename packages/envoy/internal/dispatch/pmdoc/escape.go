@@ -50,10 +50,6 @@ var plainBytes = func() (plain [256]bool) {
 	return plain
 }()
 
-func mayNeedEscape(char rune) bool {
-	return char < utf8.RuneSelf && !plainBytes[char]
-}
-
 func needsInlineEscape(value string, offset int, char rune, context *escapeContext) bool {
 	textLineStart := context.textLineStart
 	switch char {
