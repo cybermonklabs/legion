@@ -108,7 +108,7 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 	if servers == "" || hub.TokenFile == "" {
 		return wrong("--servers and --token-file are required")
 	}
-	if hub.Servers, why = hubServers(servers); why != "" {
+	if hub.Servers, why = hubServers("--servers", servers); why != "" {
 		return wrong(why)
 	}
 	failed := func(err error) int {
@@ -185,13 +185,13 @@ func namedSession(flags *flag.FlagSet, session string) (named, why string) {
 	return session, ""
 }
 
-func hubServers(servers string) (named []string, why string) {
+func hubServers(flag, servers string) (named []string, why string) {
 	if strings.ContainsAny(servers, "@?") {
-		return nil, "--servers must hold no credential and no query; --token-file names the token"
+		return nil, flag + " must hold no credential and no query; --token-file names the token"
 	}
 	named, _, why = natsurl.Check(strings.Split(servers, ","))
 	if why != "" || !sessionmail.NamesHub(named) {
-		return nil, "--servers must name the hub's hosts as nats, tls, ws or wss URLs"
+		return nil, flag + " must name the hub's hosts as nats, tls, ws or wss URLs"
 	}
 	return named, ""
 }
