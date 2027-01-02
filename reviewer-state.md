@@ -139,3 +139,11 @@ Closed: #22171 had landed the same file on main.
   - Checked and sound: `questionMap` and `ScopeChange.Keep` for a document that is gone; no `*-ref-repair` mark outside migrations; the deleted tests `TestAWriteLeavesNothingOwed` and `TestADocumentVersionLeavesItsScopeOwed` are covered by `TestAWriteLeavesNothingOwedInTheFormsQueue`.
   - Deep review: subagent DeepReview21499, started 13:38Z.
 - #20148: long run 20270102T124134Z-97387af8ef5c-b054 (on g0102-5b): 18 of 556 targets red. What I need at the real head went to the implementer at 13:43Z (d30a925bb32d2b6d681e69fd51cf9e49): the two open causes (`closes_test` shard 1, `dispatch_test` shard 15), the nine time limits and the seven others green at the head, or red on `main` too. One line on top of what I read: `legion_fence_activation` leaves `store/storetest/trigger_function_indexes_test.go`, because of migration 20270101033000.
+
+## 14:02Z: the record of #21499 is published
+
+- Record: dispatch://INFRA-10507/comment/5b66b151-3e39-4e9c-af2f-9c5a50604544 (text in `save/record-21499.md`). Sent to reviewer-8 (role topic; verdict is theirs), the architect and implementer-8. Small point (c) above is by plan ("this build leaves the rows in the old queue alone"), so it is not in the record.
+- Open with the architect: accept that an older `rebuild-refs` deletes `scope` rows.
+- To do when DeepReview21499 reports: check each finding at the source, `dispatch edit-comment` the record, tell reviewer-8, the architect and implementer-8.
+- `main` at aeb5d83dd172 (13:45Z): 35 members of g0102-5b are on it as squashes (trailer `Train-Landing: group g0102-5b`). #22573 merged as cbb0570cc660. #21499 conflicts there in four files.
+- #20148's real head comes after the members of g0102-6 are on `main` (implementer, 13:41Z).
