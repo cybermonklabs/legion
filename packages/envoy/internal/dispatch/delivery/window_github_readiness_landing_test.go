@@ -1,7 +1,6 @@
 package delivery
 
 import (
-	"fmt"
 	"testing"
 	"time"
 )
@@ -241,7 +240,7 @@ func TestAWaitingLandingPullRequestRidesInABatchTheRepairSendsAnyway(t *testing.
 	if want := 4*time.Second + 30*time.Second; run.next != want {
 		t.Fatalf("after #7 rode in #8's batch at 4s the repair asked to run again at %s; want %s", run.next, want)
 	}
-	if got := fmt.Sprint(rig.conflict(t, 7), rig.conflict(t, 8)); got != "UNKNOWN MERGEABLE" {
+	if got := rig.conflict(t, 7) + " " + rig.conflict(t, 8); got != "UNKNOWN MERGEABLE" {
 		t.Fatalf("the batch stored the conflict results %s; want UNKNOWN MERGEABLE", got)
 	}
 }

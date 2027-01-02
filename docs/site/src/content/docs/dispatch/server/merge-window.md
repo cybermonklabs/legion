@@ -177,6 +177,12 @@ A member of a staging that passed has no such exception: it is about to land, so
 On another base branch, a test merge of an older commit gives no result either.
 An `UNKNOWN` answer replaces the last result and leaves that pull request’s conflict result unread.
 Where nothing else that GitHub answers keeps the pull request out, the readiness repair asks GitHub again 5 seconds later, and then later each time, at most 5 minutes apart, until GitHub answers.
+A member of a staging that passed or lands waits less, since its landing waits for the answer.
+After a read that gets `UNKNOWN` for it at its head, target branch and base, the readiness repair asks again 15 seconds later, then 30 seconds later, then every minute, until GitHub answers.
+A new head, target branch or base, or a move of the default branch since the read, also one back to the same commit, makes the member due at once, and the waits start again at 15 seconds.
+A run that reads a landing member does not make the repair run again after the wake gap: the repair runs again at the earliest time that a pull request waits for.
+A waiting pull request takes a spare place in the last batch of up to 20 that the repair sends anyway, and causes no batch of its own.
+A landing member can therefore get GitHub's answer up to a minute after GitHub computes it, where it got it within the wake gap of 2 seconds before.
 While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`, and its write of that reason replaces the reason of a row already there, a real one too.
 The snapshot takes a row's owed time, which decides when a pull request is overdue and Not judged, where `read_owed or reason <> 'mergeable'` (`read_owed` is true on each row this release writes or takes over): a row only the release before wrote whose reason is `mergeable` never makes a pull request overdue.
 The repair pass reads every row, since that reason can hide a real repair, and ends it after a whole read.
@@ -219,6 +225,10 @@ A required check run that a CI record of the head holds and the rollup does not 
 A readiness repair or sweep that writes late can clear the retry mark that a newer read set.
 This does no harm: no admission reads the mark, and the next sweep reads the pull request again.
 A sweep that leaves a retry mark wakes the readiness repair, which can run in another process and sleeps while nothing is owed.
+Where GitHub leaves a pull request out of a readiness batch or fails its part (an alias with no answer, `NOT_FOUND` included), the read records an unanswered attempt in the pull request's readiness fence.
+The repair then reads it again 30 seconds after that attempt, and twice as long after each unanswered attempt in a row at the same head, at most 10 minutes apart.
+A new head, or an invalidation or ruleset wake newer than the attempt, makes it due at once, and so does a move of the default branch for a landing member.
+Any stored answer ends the count.
 The first sweep that lists every open pull request records the repository's coverage also where GitHub's answer left a pull request out.
 For such a pull request, that sweep removes the positive evidence from an observation older than the sweep (its review, conflict result and check sets), so the pull request stays unread on its own until a read answers it.
 
