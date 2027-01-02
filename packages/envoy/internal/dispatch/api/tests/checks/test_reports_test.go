@@ -1075,6 +1075,7 @@ func TestAPullRequestReportOfTheMergeCommitDecidesItsHead(t *testing.T) {
 	if answer.Code != http.StatusCreated {
 		t.Fatalf("the bound report answered %d %s, want 201", answer.Code, answer.Body.String())
 	}
+	firstBody := answer.Body.String()
 	var commit, tested, kind, branch string
 	var pullRequest int
 	if err := rig.Database.Pool.QueryRow(context.Background(), `select commit_sha, tested_sha, run_kind, branch, pull_request from test_reports where id = $1`,
@@ -1109,14 +1110,23 @@ func TestAPullRequestReportOfTheMergeCommitDecidesItsHead(t *testing.T) {
 	}
 
 	// Dispatch prunes the head of a closed pull request: the same report sent again still answers
-	// its first receipt, which it reads before the records it was bound by.
+	// its first receipt, which it reads before the records it was bound by. The replay appends no
+	// event, so the write recipients its answer names can differ from the first answer's; the
+	// receipt, its report, refusals and stale bindings, is the same.
 	reports := rig.count(t, "test_reports")
 	if _, err := rig.Database.Pool.Exec(context.Background(), `delete from pull_request_heads where repo = $1 and number = $2`,
 		apitest.SpecResultsRepository, testReportPull); err != nil {
 		t.Fatalf("prune the head of pull request %d: %v", testReportPull, err)
 	}
-	if again := rig.send(t, pullToken(testReportMerge, 7, "97"), report(testReportMerge, 7, head, "fail")); again.Code != http.StatusCreated || again.Body.String() != answer.Body.String() {
-		t.Fatalf("the same report after its head was pruned answered %d %s, want 201 with its first receipt %s", again.Code, again.Body.String(), answer.Body.String())
+	again := rig.send(t, pullToken(testReportMerge, 7, "97"), report(testReportMerge, 7, head, "fail"))
+	var first, replayed testReportReceipt
+	if err := json.Unmarshal([]byte(firstBody), &first); err != nil {
+		t.Fatalf("decode the first receipt %s: %v", firstBody, err)
+	}
+	if err := json.Unmarshal(again.Body.Bytes(), &replayed); again.Code != http.StatusCreated || err != nil || replayed.ReportID != first.ReportID ||
+		!slices.Equal(refusedOf(replayed), refusedOf(first)) || fmt.Sprint(replayed.Stale) != fmt.Sprint(first.Stale) {
+		t.Fatalf("the same report after its head was pruned answered %d %s (%v), want 201 with the report, refusals and stale bindings of its first receipt %s",
+			again.Code, again.Body.String(), err, firstBody)
 	}
 	if after := rig.count(t, "test_reports"); after != reports {
 		t.Fatalf("the replayed report left %d reports, want the %d held before it", after, reports)

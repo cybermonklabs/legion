@@ -163,6 +163,16 @@ func resultOf(t *testing.T, check declaredCheck, id string) displaymodel.CheckRe
 	return displaymodel.CheckResult{}
 }
 
+// standingResults answers the results that a pass_stands answer stands on: its own, and those of
+// each subject it names.
+func standingResults(stands displaymodel.CheckPassStands) []string {
+	results := slices.Clone(stands.Results)
+	for _, subject := range stands.Subjects {
+		results = append(results, subject.Results...)
+	}
+	return results
+}
+
 // The carry of an agent's pass refuses a check that a test declares, at the earlier commit or
 // at the new one: CI's test reports decide such a check at each commit, and nothing is stored.
 func TestACarryOfACheckATestDeclaresIsRefused(t *testing.T) {
@@ -764,7 +774,7 @@ func TestARemovedDeclarationReturnsTheCheckToAgentEvidence(t *testing.T) {
 		seedTestReport(t, r.Database, seededReport{head: apitest.FormerB, run: 1002})
 		for _, path := range reads {
 			k1 := declaredCheckAt(t, r.Handler, path, "k1")
-			if k1.PassStands.Answer == "yes" || slices.Contains(k1.PassStands.Results, pass) {
+			if k1.PassStands.Answer == "yes" || slices.Contains(standingResults(k1.PassStands), pass) {
 				t.Errorf("%s: k1 answers pass_stands %+v, want no pass: B's list at A's tree omits a tag that A's list holds", path, k1.PassStands)
 			}
 			if kept := resultOf(t, k1, pass); !strings.Contains(kept.NotCounted, declaringTest) {
@@ -778,7 +788,7 @@ func TestARemovedDeclarationReturnsTheCheckToAgentEvidence(t *testing.T) {
 		seedTestReport(t, r.Database, seededReport{head: apitest.FormerB, run: 1003, tree: strings.Repeat("d", 40), blob: strings.Repeat("c", 40)})
 		for _, path := range reads {
 			k1 := declaredCheckAt(t, r.Handler, path, "k1")
-			if k1.PassStands.Answer != "yes" || !slices.Contains(k1.PassStands.Results, pass) || k1.Report != nil {
+			if k1.PassStands.Answer != "yes" || !slices.Contains(standingResults(k1.PassStands), pass) || k1.Report != nil {
 				t.Errorf("%s: k1 answers pass_stands %+v and report %+v, want yes from the agent's pass %s and no report", path, k1.PassStands, k1.Report, pass)
 			}
 			if kept := resultOf(t, k1, pass); kept.NotCounted != "" {
@@ -840,7 +850,7 @@ func TestACrossIssueBindingOnlyDecidesItsOwnIssue(t *testing.T) {
 	}
 	for _, path := range []string{carryPath, carryPath + "?at=" + apitest.FormerA, "/api/v2/issues/" + apitest.CarryIssue + "/checks?at=" + apitest.FormerA} {
 		k1 := declaredCheckAt(t, r.Handler, path, "k1")
-		if k1.PassStands.Answer != "yes" || !slices.Contains(k1.PassStands.Results, agent) || k1.Report != nil {
+		if k1.PassStands.Answer != "yes" || !slices.Contains(standingResults(k1.PassStands), agent) || k1.Report != nil {
 			t.Errorf("%s: %s's k1 answers pass_stands %+v and report %+v, want yes from the agent's pass and no report", path, apitest.CarryIssue, k1.PassStands, k1.Report)
 		}
 		if kept := resultOf(t, k1, agent); kept.NotCounted != "" {
@@ -866,12 +876,19 @@ func TestANamedAgentResultReadDoesNotNeedPullRequestAttribution(t *testing.T) {
 	testserver.AwaitSettledDocuments(t, r.Database)
 	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("opened", apitest.EachHeadH1, 0))
 	id := testserver.EachHeadResult(t, r.Handler, apitest.CarryIssue, "k1", "tester", "pass", apitest.EachHeadH1)
+	if k1 := declaredCheckAt(t, r.Handler, carryPath, "k1"); k1.PassStands.Answer != "yes" || !slices.Contains(standingResults(k1.PassStands), id) {
+		t.Fatalf("before the heads are made unreadable, the read at the current heads answers k1 %+v, want yes from %s", k1.PassStands, id)
+	}
 	// The rig's database is this test's own clone (storetest.Open), so the rename reaches no other test.
 	if _, err := r.Database.Pool.Exec(t.Context(), `alter table pull_request_heads rename to pull_request_heads_unreadable`); err != nil {
 		t.Fatalf("make the pull request heads unreadable: %v", err)
 	}
+	// Control: the read at the current heads needs the pull request heads, so with them unreadable it
+	// does not answer k1's pass.
 	if control := apitest.DispatchRequest(t, r.Handler, http.MethodGet, carryPath, nil, "alice"); control.Code == http.StatusOK {
-		t.Fatalf("the read at the current heads answered 200 %s with the pull request heads unreadable: the rename hides nothing the read needs", control.Body.String())
+		if k1 := declaredCheckOf(t, carryPath, control, "k1"); k1.PassStands.Answer == "yes" {
+			t.Fatalf("the read at the current heads answers k1 %+v with the pull request heads unreadable: the rename hides nothing the read needs", k1.PassStands)
+		}
 	}
 	for _, path := range []string{carryPath + "?at=" + apitest.EachHeadH1, "/api/v2/issues/" + apitest.CarryIssue + "/checks?at=" + apitest.EachHeadH1} {
 		k1 := declaredCheckAt(t, r.Handler, path, "k1")
