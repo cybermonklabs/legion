@@ -68,6 +68,8 @@ func matchOtherPolicies(t *testing.T) {
 		"migrations/20261231204200_request_tables_closed.up.sql":        {"podview_metric_cache", "push_deliveries", "push_subscriptions", "session_moves"},
 		"migrations/20270101080000_session_tables_closed.up.sql":        {"route_roster_session_projects", "session_projects", "session_reached_projects"},
 		"migrations/20270101222820_search_tables_closed.up.sql":         {"search_term_stats", "search_term_totals", "search_upkeep_counts", "search_upkeep_issues"},
+		"migrations/20270101230000_request_keys_closed.up.sql":          {"request_keys"},
+		"migrations/20270101230001_request_key_steps_closed.up.sql":     {"request_key_steps"},
 	} {
 		var policies strings.Builder
 		for _, table := range tables {
