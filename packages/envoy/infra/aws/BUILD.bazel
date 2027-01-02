@@ -106,6 +106,7 @@ go_test(
     name = "aws_test",
     size = "small",  # keep
     srcs = [
+        "aws_unchanged_test.go",
         "defaults_wired_test.go",
         "dispatch_alarms_test.go",
         "dispatch_config_check_test.go",
