@@ -266,6 +266,7 @@ func TestThePhrasesOfACopy(t *testing.T) {
 	t.Run("are neighbours in its texts in the class of their rows", func(t *testing.T) { checkPhrasesOfACopy(t, conn, pools) })
 	t.Run("hold no stand-in word of the scrub, nor do its single words", func(t *testing.T) { checkNoStandInWord(t, pools) })
 	t.Run("are weighed on fewer samples past the limit, and the report says so", func(t *testing.T) { checkTheEarlyStopIsSaid(t, conn) })
+	t.Run("are counted exactly for a limited time, and the report says so", func(t *testing.T) { checkTheControlsStopIsSaid(t, conn, *pools) })
 	t.Run("are chosen by their words alone where the profile gives no class of the phrase", func(t *testing.T) { checkPhrasesWithoutPhraseClass(t, conn) })
 	t.Run("are classed by the sample as an exact count does", func(t *testing.T) {
 		if read := pools.Reading; read.Control == 0 || read.ControlSame != read.Control {
@@ -324,6 +325,28 @@ func checkTheEarlyStopIsSaid(t *testing.T, conn *pgx.Conn) {
 		if !strings.Contains(page.String(), want) {
 			t.Errorf("the report of a weighing past its limit lacks %q", want)
 		}
+	}
+}
+
+func checkTheControlsStopIsSaid(t *testing.T, conn *pgx.Conn, pools searchPools) {
+	t.Helper()
+	tx, err := conn.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	input := quotedSearchInput(t)
+	pools.Phrases, pools.Reading = slices.Clone(pools.Phrases), &searchPhraseReading{}
+	if err := pools.countControl(t.Context(), tx, *input.Profile.Quotes, time.Now().Add(-searchPhraseControlBound)); err != nil {
+		t.Fatal(err)
+	}
+	if read := pools.Reading; read.Control != 1 || read.ControlTaken < 2 {
+		t.Fatalf("%d of %d control phrases were counted past the limit, want one of several", read.Control, read.ControlTaken)
+	}
+	var page strings.Builder
+	renderSearchMarkdown(&page, newSearchLedger(input).record(&pools))
+	if want := fmt.Sprintf("at its limit of 5m0s, after 1 of %d control phrases", pools.Reading.ControlTaken); !strings.Contains(page.String(), want) {
+		t.Errorf("the report of a count past its limit lacks %q", want)
 	}
 }
 
