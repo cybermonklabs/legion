@@ -25,6 +25,23 @@ func fakeManagerOf(t *testing.T, tester *BuildTester) *fakeManager {
 	return m
 }
 
+func managerJob(t *testing.T, m *fakeManager, name string) BuildJob {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j, ok := m.jobs[name]
+	if !ok {
+		t.Fatalf("the manager holds no Job %s", name)
+	}
+	return j.job
+}
+
+func (m *fakeManager) freshUID() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.newUID()
+}
+
 // CompleteBuildPlanForTest has the manager of tester, which a landing fixture returned, admit and
 // complete at the time at the plan Job of push of staging s, whose objects give the plan of the
 // fixture's targets, and then reads the run once, a second after at: the read creates the part
@@ -82,15 +99,8 @@ func FailBuildManagerDeletesForTest(t *testing.T, tester *BuildTester, err error
 func ReplaceBuildJobForTest(t *testing.T, tester *BuildTester, name string) string {
 	t.Helper()
 	m := fakeManagerOf(t, tester)
-	m.mu.Lock()
-	j, ok := m.jobs[name]
-	if !ok {
-		m.mu.Unlock()
-		t.Fatalf("the manager holds no Job %s", name)
-	}
-	job := j.job
-	job.UID = m.newUID()
-	m.mu.Unlock()
+	job := managerJob(t, m, name)
+	job.UID = m.freshUID()
 	m.put(job)
 	return job.UID
 }
@@ -100,12 +110,7 @@ func ReplaceBuildJobForTest(t *testing.T, tester *BuildTester, name string) stri
 func AdmitBuildJobForTest(t *testing.T, tester *BuildTester, name string) {
 	t.Helper()
 	m := fakeManagerOf(t, tester)
-	m.mu.Lock()
-	_, ok := m.jobs[name]
-	m.mu.Unlock()
-	if !ok {
-		t.Fatalf("the manager holds no Job %s", name)
-	}
+	managerJob(t, m, name)
 	m.edit(name, func(j *fakeBuildJob) {
 		j.workload = BuildWorkload{Admitted: true, AdmittedAt: time.Now().UTC(), Cluster: rigWorker}
 	})
@@ -126,14 +131,9 @@ func AnswerNoBuildCreatesForTest(t *testing.T, tester *BuildTester, on bool) {
 func RemoveBuildJobForTest(t *testing.T, tester *BuildTester, name string) BuildJob {
 	t.Helper()
 	m := fakeManagerOf(t, tester)
-	m.mu.Lock()
-	j, ok := m.jobs[name]
-	m.mu.Unlock()
-	if !ok {
-		t.Fatalf("the manager holds no Job %s", name)
-	}
+	job := managerJob(t, m, name)
 	m.remove(name)
-	return j.job
+	return job
 }
 
 // PutBuildJobForTest puts job on the manager of tester, which a landing fixture returned, as the
@@ -149,14 +149,28 @@ func PutBuildJobForTest(t *testing.T, tester *BuildTester, job BuildJob) {
 func CopyBuildJobForTest(t *testing.T, tester *BuildTester, from, name string) string {
 	t.Helper()
 	m := fakeManagerOf(t, tester)
-	m.mu.Lock()
-	j, ok := m.jobs[from]
-	if !ok {
-		m.mu.Unlock()
-		t.Fatalf("the manager holds no Job %s", from)
-	}
-	job := BuildJob{Name: name, UID: m.newUID(), Labels: maps.Clone(j.job.Labels)}
-	m.mu.Unlock()
+	job := BuildJob{Name: name, UID: m.freshUID(), Labels: maps.Clone(managerJob(t, m, from).Labels)}
 	m.put(job)
 	return job.UID
+}
+
+// LimitEndedJobsForTest sets the most Jobs of ended build runs that one staging step of tester
+// checks, and the time after which it checks no further one, in place of EndedJobDeletesPerStep and
+// EndedJobsStepBudget where each is not zero.
+func LimitEndedJobsForTest(t *testing.T, tester *BuildTester, perStep int, budget time.Duration) {
+	t.Helper()
+	tester.endedJobsPerStep, tester.endedJobsBudget = perStep, budget
+}
+
+// FailBuildManagerDeletesOfForTest makes the manager of tester, which a landing fixture returned,
+// answer each delete of the Job name with err, and delete it again where err is nil.
+func FailBuildManagerDeletesOfForTest(t *testing.T, tester *BuildTester, name string, err error) {
+	t.Helper()
+	m := fakeManagerOf(t, tester)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.deleteErrorOf == nil {
+		m.deleteErrorOf = map[string]error{}
+	}
+	m.deleteErrorOf[name] = err
 }

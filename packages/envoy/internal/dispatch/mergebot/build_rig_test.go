@@ -1,6 +1,7 @@
 package mergebot
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,7 @@ type fakeManager struct {
 	beforeGet        func()
 	getError         error
 	deleteError      error
+	deleteErrorOf    map[string]error
 }
 
 func newFakeManager() *fakeManager {
@@ -171,7 +173,7 @@ func (m *fakeManager) DeleteJob(_ context.Context, name, uid string) error {
 	}
 	m.mu.Lock()
 	m.deletes = append(m.deletes, name+"/"+uid)
-	if err := m.deleteError; err != nil {
+	if err := cmp.Or(m.deleteError, m.deleteErrorOf[name]); err != nil {
 		m.mu.Unlock()
 		return err
 	}
@@ -596,7 +598,7 @@ func (j *memJournal) BuildJobEvents(_ context.Context, repo, job string) ([]Buil
 	}
 	key := job
 	for _, e := range j.events {
-		if e.Repo == repo && (e.Kind == BuildJobCreated || e.Kind == BuildJobLost && e.UID != "") && e.Name == job {
+		if e.Repo == repo && e.bindsJob(job) {
 			key = e.Job
 			break
 		}

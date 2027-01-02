@@ -154,12 +154,21 @@ func (e BuildEvent) MarshalJSON() ([]byte, error) {
 	return nuljson.WithoutNul(encoded), nil
 }
 
+func (e BuildEvent) bindsJob(name string) bool {
+	return (e.Kind == BuildJobCreated || e.Kind == BuildJobLost && e.UID != "") && e.Name == name
+}
+
 var ErrBuildJobIntentExists = errors.New("the plan or part already has a build job intent")
 
 // ErrBuildRunEnded is a Job intent or create that the journal refused because its push's run
 // ended: the push's lost work is stored, a newer push replaced it, or its staging ended. A Job of
 // that push would run beside the next push's, or after its staging.
 var ErrBuildRunEnded = errors.New("build service: the push's run ended, so no Job of it starts")
+
+// ErrBuildResultExists is a result that the journal refused because the push of a staging in flight
+// already has one. The first result of a push decides for every reader, so a later one, as the pass of
+// a read that another bot's loss at the test limit came before, is not kept.
+var ErrBuildResultExists = errors.New("build service: the push already has a result")
 
 // BuildJournal is the build-service tester's journal.
 type BuildJournal interface {

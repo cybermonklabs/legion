@@ -22,6 +22,10 @@ const buildJobToDelete = `(c.kind='job_created' and not exists (select from merg
  and not exists (select from merge_bot_build_journal r where (r.repo,r.staging,r.push)=(c.repo,c.staging,c.push)
   and r.kind='result' and r.payload->>'Result' in ('passed','failed'))`
 
+const buildJobsToDeleteWhere = `c where c.repo=$1 and ` + buildCleanupOpenStagings + `
+ and ` + buildJobToDelete + `
+ order by c.id`
+
 // BuildJobsToDelete lists, in the order of their writes, the events that name each Job that a build
 // run of repo left on the manager after the run ended with no pass or failure: a newer push replaced
 // its push, the push's lost work is stored, or its staging has its verdict or ended. A main build,
@@ -33,9 +37,7 @@ const buildJobToDelete = `(c.kind='job_created' and not exists (select from merg
 // stagings whose cleanup is open alone, those that MarkBuildJobsCleaned has not marked, so its cost
 // follows the stagings in flight and not every build that the repository ran.
 func (s *Store) BuildJobsToDelete(ctx context.Context, repo string) ([]mergebot.BuildEvent, error) {
-	return s.buildEvents(ctx, `c where c.repo=$1 and `+buildCleanupOpenStagings+`
- and `+buildJobToDelete+`
- order by c.id`, repo)
+	return s.buildEvents(ctx, buildJobsToDeleteWhere, repo)
 }
 
 // MarkBuildJobsCleaned closes the cleanup of each build staging of repo that ended and whose journal

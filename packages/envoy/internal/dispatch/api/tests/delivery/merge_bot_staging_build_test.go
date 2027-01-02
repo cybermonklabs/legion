@@ -159,6 +159,116 @@ func TestMergeBotStagingShowsADeletedJobAsLost(t *testing.T) {
 	}
 }
 
+// A Job whose create the journal refused, or whose create got no answer, has the name and UID that
+// the API server gave it where the journal binds them with the Job's loss, so it shows them as a
+// created Job does, with the reason of its first loss. The controls: a loss with no name leaves the
+// Job with none, and a later loss with a name keeps the name of the create's answer.
+func TestMergeBotStagingShowsTheBoundJobOfALostCreate(t *testing.T) {
+	t.Parallel()
+	const refused, unanswered, bound = "the journal refused the record of the Job's create: its push's run ended",
+		"the create got no answer", "the create got no answer, and this is the one Job on the manager with its run token"
+	for _, row := range []struct {
+		name, jobName, uid, reason string
+		last                       []mergebot.BuildEvent
+	}{
+		{"refused_create", "plan-x", "uid-m", refused, []mergebot.BuildEvent{
+			{Kind: mergebot.BuildJobLost, Job: "plan", Name: "plan-x", UID: "uid-m", Reason: refused},
+			{Kind: mergebot.BuildJobDeleted, Job: "plan", Name: "plan-x", UID: "uid-m"}}},
+		{"unanswered_create_bound_later", "plan-x", "uid-m", unanswered, []mergebot.BuildEvent{
+			{Kind: mergebot.BuildJobUnknown, Job: "plan", Reason: unanswered},
+			{Kind: mergebot.BuildJobLost, Job: "plan", Name: "plan-x", UID: "uid-m", Reason: bound}}},
+		{"control_loss_with_no_name", "", "", "the manager refused the create: forbidden", []mergebot.BuildEvent{
+			{Kind: mergebot.BuildJobLost, Job: "plan", Reason: "the manager refused the create: forbidden"}}},
+		{"control_created_then_bound_loss", "plan-x", "uid-m", refused, []mergebot.BuildEvent{
+			{Kind: mergebot.BuildJobCreated, Job: "plan", Name: "plan-x", UID: "uid-m"},
+			{Kind: mergebot.BuildJobLost, Job: "plan", Name: "plan-y", UID: "uid-n", Reason: refused}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			events := append([]mergebot.BuildEvent{{Kind: mergebot.BuildJobIntent, Job: "plan", Token: "t", Role: mergebot.BuildRolePlan, Arch: "amd64"}}, row.last...)
+			job := delivery.MergeBotBuildRunOfForTest(events, nil).Jobs[0]
+			if job.Name != row.jobName || job.ManagerUID != row.uid || job.End != "lost" || job.LostReason != row.reason {
+				t.Fatalf("the Job projects as %+v; want name %q, UID %q, lost with reason %q", job, row.jobName, row.uid, row.reason)
+			}
+		})
+	}
+}
+
+// A Job whose completion the journal holds shows as complete, with no loss reason, whatever the
+// journal holds of it after the completion: a loss (job_lost), a refusal of the cluster that the
+// manager placed it on (job_refused) or a create that got no answer (job_create_unknown). A later loss
+// that binds the Job's name and UID still binds them. The control: a completion after a loss shows as
+// complete.
+func TestMergeBotStagingKeepsACompletedJobComplete(t *testing.T) {
+	t.Parallel()
+	const failed, bound = "the Job ended Failed (PodFailurePolicy)",
+		"the create got no answer, and this is the one Job on the manager with its run token"
+	digest := strings.Repeat("a", 64)
+	created := mergebot.BuildEvent{Kind: mergebot.BuildJobCreated, Job: "plan", Name: "plan-x", UID: "uid-m"}
+	complete := mergebot.BuildEvent{Kind: mergebot.BuildEvidence, Job: "plan", Digest: digest}
+	for _, row := range []struct {
+		name string
+		last []mergebot.BuildEvent
+	}{
+		{"complete_then_lost", []mergebot.BuildEvent{created, complete, {Kind: mergebot.BuildJobLost, Job: "plan", Reason: failed}}},
+		{"complete_then_refused", []mergebot.BuildEvent{created, complete, {Kind: mergebot.BuildJobRefused, Job: "plan",
+			Reason: `the manager placed the Job on cluster "elsewhere", which is not one of the workers Dispatch reads (dispatch)`}}},
+		{"complete_then_create_unknown", []mergebot.BuildEvent{created, complete, {Kind: mergebot.BuildJobUnknown, Job: "plan", Reason: "the create got no answer"}}},
+		{"complete_then_bound_loss", []mergebot.BuildEvent{complete, {Kind: mergebot.BuildJobLost, Job: "plan", Name: "plan-x", UID: "uid-m", Reason: bound}}},
+		{"control_lost_then_complete", []mergebot.BuildEvent{created, {Kind: mergebot.BuildJobLost, Job: "plan", Reason: failed}, complete}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			events := append([]mergebot.BuildEvent{{Kind: mergebot.BuildJobIntent, Job: "plan", Token: "t", Role: mergebot.BuildRolePlan, Arch: "amd64"}}, row.last...)
+			job := delivery.MergeBotBuildRunOfForTest(events, nil).Jobs[0]
+			if job.End != "complete" || job.LostReason != "" || job.ManifestDigest != digest || job.Name != "plan-x" || job.ManagerUID != "uid-m" {
+				t.Fatalf("the Job projects as %+v; want it complete with no loss reason, its evidence's digest, name plan-x and UID uid-m", job)
+			}
+		})
+	}
+}
+
+// A Job whose delete the bot refused (refusal), and whose completion the journal does not hold, does
+// not show as running: it shows as lost, with the reason of its first refusal. A run whose result is
+// none, a delete that the bot sent and the Job's own loss each give their reason before it. The
+// controls: a completion before the refusal shows as complete, a refusal of a name that the journal
+// binds to no run of the push leaves the Job running, and so does a Job with neither a refusal nor a
+// delete.
+func TestMergeBotStagingShowsARefusedDeleteAsLost(t *testing.T) {
+	t.Parallel()
+	const none, many = "the manager holds no Job with the run token of this create 10m0s after its intent",
+		"the Jobs on the manager with the run token of this create are plan-x/uid-m, plan-y/uid-n, not one Job of name prefix plan-"
+	const limit, lost = "the build had no result within its test limit", "the Job was not admitted within its limit"
+	complete := mergebot.BuildEvent{Kind: mergebot.BuildEvidence, Job: "plan", Digest: strings.Repeat("a", 64)}
+	refusal := func(reason string) mergebot.BuildEvent {
+		return mergebot.BuildEvent{Kind: mergebot.BuildRefusal, Job: "plan", Reason: reason}
+	}
+	for _, row := range []struct {
+		name, end, reason string
+		last              []mergebot.BuildEvent
+	}{
+		{"refused", "lost", none, []mergebot.BuildEvent{refusal(none)}},
+		{"refused_twice_keeps_the_first_reason", "lost", none, []mergebot.BuildEvent{refusal(none), refusal(many)}},
+		{"refused_then_complete", "complete", "", []mergebot.BuildEvent{refusal(none), complete}},
+		{"refused_in_a_run_whose_result_is_none", "lost", limit, []mergebot.BuildEvent{refusal(none), {Kind: mergebot.BuildResult, Result: "none", Reason: limit}}},
+		{"deleted_then_refused", "lost", "the bot deleted the Job", []mergebot.BuildEvent{
+			{Kind: mergebot.BuildJobDeleted, Job: "plan", Name: "plan-x", UID: "uid-m"}, refusal("the manager holds no Job of this name")}},
+		{"refused_then_lost_keeps_the_loss_reason", "lost", lost, []mergebot.BuildEvent{refusal(none), {Kind: mergebot.BuildJobLost, Job: "plan", Reason: lost}}},
+		{"control_complete_then_refused", "complete", "", []mergebot.BuildEvent{complete, refusal(none)}},
+		{"control_refusal_of_an_unbound_name", "running", "", []mergebot.BuildEvent{
+			{Kind: mergebot.BuildRefusal, Job: "plan-x", Name: "plan-x", Reason: "the manager holds no Job of this name"}}},
+		{"control_running_with_neither", "running", "", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			events := append([]mergebot.BuildEvent{{Kind: mergebot.BuildJobIntent, Job: "plan", Token: "t", Role: mergebot.BuildRolePlan, Arch: "amd64"}}, row.last...)
+			if job := delivery.MergeBotBuildRunOfForTest(events, nil).Jobs[0]; job.End != row.end || job.LostReason != row.reason {
+				t.Fatalf("the Job projects as %+v; want end %q with reason %q", job, row.end, row.reason)
+			}
+		})
+	}
+}
+
 func TestMergeBotStagingProjectsOnlyTheAdmittedWorkerJobAndItsPods(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)

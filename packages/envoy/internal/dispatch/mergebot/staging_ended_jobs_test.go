@@ -161,10 +161,8 @@ func (j *lossBeforeCreate) AppendBuildEvent(ctx context.Context, e mergebot.Buil
 // answer at the loss and answers later; the bot stopped between the loss's commit and its delete,
 // and a new process steps; a bot with no build tester stored the loss; the staging ended stalled; or
 // the delete of a Job whose create the journal refused, as another bot's loss ended the push's run
-// first, failed once. A Job whose create got no answer is found by its run token and deleted by the
-// UID that the manager then gives, after its run ended, also where the manager made it only after a
-// step that found none. In the rows of a loss, the Jobs are part Jobs that wait for admission, and
-// the next push's plan Job stays. A staging ends stalled only while its journal holds no start of a
+// first, failed once. In the rows of a loss, the Jobs are part Jobs that wait for admission, and the
+// next push's plan Job stays. A staging ends stalled only while its journal holds no start of a
 // Job, and a part Job is created only after the plan's admission, so the stalled row's Job is the
 // plan Job, which waits for admission.
 func TestStagingDeletesTheJobsThatAnEndedBuildRunLeft(t *testing.T) {
@@ -231,6 +229,10 @@ func TestStagingDeletesTheJobsThatAnEndedBuildRunLeft(t *testing.T) {
 		mergebot.FailBuildManagerGetsForTest(t, tester, nil)
 		r.step(t)
 		wantJobsDeleted(t, r, tester, s, 1, plan)
+		var closed bool
+		if err := r.p.QueryRow(t.Context(), `select build_jobs_cleaned_at is not null from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, s.ID).Scan(&closed); err != nil || !closed {
+			t.Fatalf("the step that deleted the last Job of the ended staging left its cleanup open: closed %t, %v", closed, err)
+		}
 	})
 	t.Run("a later step after the delete of a refused create failed", func(t *testing.T) {
 		t.Parallel()
@@ -271,34 +273,6 @@ func TestStagingDeletesTheJobsThatAnEndedBuildRunLeft(t *testing.T) {
 		r.b.BuildTester = tester
 		r.step(t)
 		wantJobsDeleted(t, r, tester, s, 1, refused)
-	})
-	t.Run("a later step after a create that got no answer", func(t *testing.T) {
-		t.Parallel()
-		r, tester, s, jobs, _ := unansweredPartsRig(t, "10 hours")
-		stepUntilRunsAgain(t, r)
-		r.step(t)
-		wantJobsDeleted(t, r, tester, s, 1, jobs)
-		wantPlanOnManager(t, r, tester, s, 2)
-	})
-	t.Run("a later step after the manager made the Job of a create that got no answer", func(t *testing.T) {
-		t.Parallel()
-		r, tester, s, jobs, keyOf := unansweredPartsRig(t, "1 minute")
-		var late []mergebot.BuildJob
-		for name := range jobs {
-			late = append(late, mergebot.RemoveBuildJobForTest(t, tester, name))
-		}
-		stepUntilRunsAgain(t, r)
-		r.step(t)
-		for _, e := range buildEventsOf(t, r, s, 1) {
-			if e.Kind == mergebot.BuildRefusal && slices.Contains(slices.Collect(maps.Values(keyOf)), e.Job) {
-				t.Fatalf("the bot gave up on the Job of the create %s, which got no answer a minute before, while the manager could still make it: %+v", e.Job, e)
-			}
-		}
-		for _, job := range late {
-			mergebot.PutBuildJobForTest(t, tester, job)
-		}
-		r.step(t)
-		wantJobsDeleted(t, r, tester, s, 1, jobs)
 	})
 }
 
@@ -407,28 +381,178 @@ func TestStagingJobCleanupThatKeepsFailingHoldsNoPushBack(t *testing.T) {
 	}
 }
 
-// TestStagingJobCleanupRefusesAnUnansweredCreateWhoseRunTokenTwoJobsCarry: where the manager holds
-// two Jobs that carry the run token of a create that got no answer, Dispatch's Job and a copy of it
-// under another name, the bots cannot tell which one the create made: they delete neither, and
-// journal a refusal of the create's run key (R18). They delete the Jobs of the run's other
-// unanswered creates.
-func TestStagingJobCleanupRefusesAnUnansweredCreateWhoseRunTokenTwoJobsCarry(t *testing.T) {
+func wantUnansweredRefused(t *testing.T, r *stagingRig, tester *mergebot.BuildTester, s mergebot.Staging, kept, keyOf map[string]string) {
+	t.Helper()
+	on := mergebot.BuildManagerJobsForTest(t, tester)
+	deletes := mergebot.BuildDeletesForTest(t, tester)
+	events := buildEventsOf(t, r, s, 1)
+	for name, uid := range kept {
+		if on[name] != uid {
+			t.Fatalf("the manager holds %v; want Job %s of UID %s, which carries the run token of a create that got no answer, kept (R18); logs %s", on, name, uid, r.logs.String())
+		}
+		if slices.ContainsFunc(deletes, func(d string) bool { return strings.HasPrefix(d, name+"/") }) {
+			t.Fatalf("the manager was sent a delete of Job %s (deletes %v), which carries the run token of a create that got no answer", name, deletes)
+		}
+		if slices.ContainsFunc(events, func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildJobLost && e.Name == name }) {
+			t.Fatalf("the journal binds Job %s, which carries the run token of a create that got no answer, as Dispatch's: %+v", name, events)
+		}
+		if !slices.ContainsFunc(events, func(e mergebot.BuildEvent) bool {
+			return e.Kind == mergebot.BuildRefusal && e.Job == keyOf[name] && strings.Contains(e.Reason, name+"/"+uid)
+		}) {
+			t.Fatalf("the journal holds no refusal of the create %s that names Job %s of UID %s: %+v; logs %s", keyOf[name], name, uid, events, r.logs.String())
+		}
+	}
+}
+
+// TestStagingJobCleanupRefusesTheJobsOfACreateThatGotNoAnswer: after the run of a create that got no
+// answer ended, the bots delete no Job that carries the create's run token, as the journal binds no
+// UID from the create's answer to any of them (R18): Dispatch's Job alone, a replacement of it with
+// another UID, or Dispatch's Job and a copy under another name. They journal a refusal of the
+// create's run key that names each such Job by its name and UID. Before the end grace after the
+// intent they wait while the manager holds none, as it can still make the create's Job, and after
+// it, where none carries the token, the refusal says so.
+func TestStagingJobCleanupRefusesTheJobsOfACreateThatGotNoAnswer(t *testing.T) {
 	t.Parallel()
-	r, tester, s, jobs, keyOf := unansweredPartsRig(t, "10 hours")
-	name := slices.Sorted(maps.Keys(jobs))[0]
-	copied := "copied-" + name
-	copyUID := mergebot.CopyBuildJobForTest(t, tester, name, copied)
-	stepUntilRunsAgain(t, r)
-	r.step(t)
-	if on := mergebot.BuildManagerJobsForTest(t, tester); on[name] != jobs[name] || on[copied] != copyUID {
-		t.Fatalf("the manager holds %v; want Job %s of UID %s and its copy %s of UID %s kept; logs %s", on, name, jobs[name], copied, copyUID, r.logs.String())
+	t.Run("Dispatch's Job alone carries the run token", func(t *testing.T) {
+		t.Parallel()
+		r, tester, s, jobs, keyOf := unansweredPartsRig(t, "10 hours")
+		stepUntilRunsAgain(t, r)
+		r.step(t)
+		wantUnansweredRefused(t, r, tester, s, jobs, keyOf)
+		wantPlanOnManager(t, r, tester, s, 2)
+	})
+	t.Run("a replacement of Dispatch's Job with another UID carries the run token alone", func(t *testing.T) {
+		t.Parallel()
+		r, tester, s, jobs, keyOf := unansweredPartsRig(t, "10 hours")
+		kept := map[string]string{}
+		for name := range jobs {
+			kept[name] = mergebot.ReplaceBuildJobForTest(t, tester, name)
+		}
+		stepUntilRunsAgain(t, r)
+		r.step(t)
+		wantUnansweredRefused(t, r, tester, s, kept, keyOf)
+	})
+	t.Run("Dispatch's Job and a copy under another name carry the run token", func(t *testing.T) {
+		t.Parallel()
+		r, tester, s, jobs, keyOf := unansweredPartsRig(t, "10 hours")
+		name := slices.Sorted(maps.Keys(jobs))[0]
+		copied := "copied-" + name
+		kept := maps.Clone(jobs)
+		kept[copied] = mergebot.CopyBuildJobForTest(t, tester, name, copied)
+		keyOf[copied] = keyOf[name]
+		stepUntilRunsAgain(t, r)
+		r.step(t)
+		wantUnansweredRefused(t, r, tester, s, kept, keyOf)
+	})
+	t.Run("the manager makes the Job only after a step that found none", func(t *testing.T) {
+		t.Parallel()
+		r, tester, s, jobs, keyOf := unansweredPartsRig(t, "1 minute")
+		var late []mergebot.BuildJob
+		for name := range jobs {
+			late = append(late, mergebot.RemoveBuildJobForTest(t, tester, name))
+		}
+		stepUntilRunsAgain(t, r)
+		r.step(t)
+		keys := slices.Collect(maps.Values(keyOf))
+		for _, e := range buildEventsOf(t, r, s, 1) {
+			if e.Kind == mergebot.BuildRefusal && slices.Contains(keys, e.Job) {
+				t.Fatalf("the bot gave up on the Job of the create %s, which got no answer a minute before, while the manager could still make it: %+v", e.Job, e)
+			}
+		}
+		for _, job := range late {
+			mergebot.PutBuildJobForTest(t, tester, job)
+		}
+		r.step(t)
+		wantUnansweredRefused(t, r, tester, s, jobs, keyOf)
+	})
+	t.Run("no Job carries the run token the end grace after the intent", func(t *testing.T) {
+		t.Parallel()
+		r, tester, s, jobs, keyOf := unansweredPartsRig(t, "10 hours")
+		for name := range jobs {
+			mergebot.RemoveBuildJobForTest(t, tester, name)
+		}
+		stepUntilRunsAgain(t, r)
+		r.step(t)
+		events := buildEventsOf(t, r, s, 1)
+		for _, key := range keyOf {
+			if !slices.ContainsFunc(events, func(e mergebot.BuildEvent) bool {
+				return e.Kind == mergebot.BuildRefusal && e.Job == key && strings.Contains(e.Reason, "holds no Job with the run token")
+			}) {
+				t.Fatalf("the journal holds no refusal of the create %s, whose run token no Job carries 10 hours after its intent: %+v; logs %s", key, events, r.logs.String())
+			}
+		}
+	})
+}
+
+// TestStagingJobCleanupChecksABoundedNumberOfJobsAtEachStep: one staging step of a repository checks
+// at most mergebot.EndedJobDeletesPerStep Jobs of ended build runs, and none after
+// mergebot.EndedJobsStepBudget once it checked one, so a slow manager holds back the steps of the
+// repositories after it by a bounded time; the Jobs left wait for the repository's next step, which
+// begins after the last Job that the step before checked, so a Job whose deletes keep failing holds
+// back no other. The rows set the count to one, and the time to a nanosecond.
+func TestStagingJobCleanupChecksABoundedNumberOfJobsAtEachStep(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		perStep int
+		budget  time.Duration
+	}{
+		{name: "one Job at each step", perStep: 1},
+		{name: "one Job at each step once the step's time is spent", budget: time.Nanosecond},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r, tester, s, parts := queuedPartsRig(t)
+			if len(parts) < 2 {
+				t.Fatalf("UNKNOWN: the ended run left the Jobs %v; want two or more, so a bound can show", parts)
+			}
+			tester = managerGivesNoAnswer(t, tester)
+			r.b.BuildTester = tester
+			r.step(t)
+			wantRanAgain(t, r, mergebot.BuildServiceWork, mergebot.PushRunsAgain)
+			mergebot.FailBuildManagerGetsForTest(t, tester, nil)
+			mergebot.LimitEndedJobsForTest(t, tester, c.perStep, c.budget)
+			for step := 1; step <= len(parts); step++ {
+				r.step(t)
+				on := mergebot.BuildManagerJobsForTest(t, tester)
+				left := 0
+				for name := range parts {
+					if _, kept := on[name]; kept {
+						left++
+					}
+				}
+				if left != len(parts)-step {
+					t.Fatalf("after cleanup step %d, %d of the %d Jobs of the ended run are on the manager; want %d; logs %s", step, left, len(parts), len(parts)-step, r.logs.String())
+				}
+			}
+			wantJobsDeleted(t, r, tester, s, 1, parts)
+		})
 	}
-	if !slices.ContainsFunc(buildEventsOf(t, r, s, 1), func(e mergebot.BuildEvent) bool {
-		return e.Kind == mergebot.BuildRefusal && e.Job == keyOf[name]
-	}) {
-		t.Fatalf("the journal holds no refusal of the create %s, whose run token two Jobs carry; logs %s", keyOf[name], r.logs.String())
-	}
-	rest := maps.Clone(jobs)
-	delete(rest, name)
-	wantJobsDeleted(t, r, tester, s, 1, rest)
+	t.Run("a Job whose deletes keep failing, first in the journal's order, holds back no other", func(t *testing.T) {
+		t.Parallel()
+		r, tester, s, parts := queuedPartsRig(t)
+		if len(parts) < 2 {
+			t.Fatalf("UNKNOWN: the ended run left the Jobs %v; want two or more, so one can fail before the others", parts)
+		}
+		first := ""
+		for _, e := range buildEventsOf(t, r, s, 1) {
+			if _, part := parts[e.Name]; e.Kind == mergebot.BuildJobCreated && part && first == "" {
+				first = e.Name
+			}
+		}
+		tester = managerGivesNoAnswer(t, tester)
+		r.b.BuildTester = tester
+		r.step(t)
+		wantRanAgain(t, r, mergebot.BuildServiceWork, mergebot.PushRunsAgain)
+		mergebot.FailBuildManagerGetsForTest(t, tester, nil)
+		mergebot.FailBuildManagerDeletesOfForTest(t, tester, first, errors.New("the manager refused the delete"))
+		mergebot.LimitEndedJobsForTest(t, tester, 1, 0)
+		for range 2 * (len(parts) + 1) {
+			r.step(t)
+		}
+		rest := maps.Clone(parts)
+		delete(rest, first)
+		wantJobsDeleted(t, r, tester, s, 1, rest)
+		wantOnManager(t, r, tester, map[string]string{first: parts[first]}, "the Job whose deletes fail")
+	})
 }

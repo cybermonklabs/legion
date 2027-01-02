@@ -34,6 +34,9 @@ func (d *unreadableRunListing) EventRun(ctx context.Context, repo, sha, event st
 	return d.StagingReads.EventRun(ctx, repo, sha, event, run)
 }
 
+// A bound run that GitHub deleted, so the run read answers without it and the jobs read fails, is
+// lost as the work "start" once 30 minutes have passed after its last good read
+// (StagingPush.BuildReadAt), and the third such loss ends the staging.
 func TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -51,7 +54,7 @@ func TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown(t *testing.T) 
 		if got := r.first(t); got.Cancels["start"] != n-1 {
 			t.Fatalf("missing run cancelled before its grace: %+v", got)
 		}
-		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '11 minutes' where staging=$1 and n=$2`, s.ID, n); err != nil {
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '31 minutes', build_read_at=now()-interval '31 minutes' where staging=$1 and n=$2`, s.ID, n); err != nil {
 			t.Fatal(err)
 		}
 		r.step(t)
@@ -88,6 +91,8 @@ func TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown(t *testing.T) 
 	}
 }
 
+// A run read that fails invents no loss of a bound run, also 31 minutes after its last good read;
+// the control: once the read answers without the run, the run is lost as the work "start".
 func TestStagingUnreadableRunListingDoesNotInventAStartCancel(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -97,7 +102,7 @@ func TestStagingUnreadableRunListingDoesNotInventAStartCancel(t *testing.T) {
 	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
 		t.Fatalf("the push did not bind its run: %+v", s)
 	}
-	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '11 minutes' where staging=$1`, s.ID); err != nil {
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '31 minutes', build_read_at=now()-interval '31 minutes' where staging=$1`, s.ID); err != nil {
 		t.Fatal(err)
 	}
 	r.g.noRuns = true

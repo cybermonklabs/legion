@@ -97,6 +97,10 @@ func TestBuildJobsToDeleteListsTheJobsThatEndedRunsLeft(t *testing.T) {
 		{name: "a replaced push whose run failed", start: replaced, events: []mergebot.BuildEvent{intent, created, result("failed")}},
 		{name: "a replaced push whose run had no result", start: replaced, events: []mergebot.BuildEvent{intent, created, result("none")},
 			want: []string{mergebot.BuildJobCreated}},
+		{name: "a replaced push whose first result is none and a later one a pass", start: replaced,
+			events: []mergebot.BuildEvent{intent, created, result("none"), result("passed")}, want: []string{mergebot.BuildJobCreated}},
+		{name: "a replaced push whose first result is a failure and a later one none", start: replaced,
+			events: []mergebot.BuildEvent{intent, created, result("failed"), result("none")}},
 		{name: "the last push of a staging that landed, whose run passed", start: landed(false), events: []mergebot.BuildEvent{intent, created}},
 		{name: "the main build of a staging that landed", start: landed(true), events: []mergebot.BuildEvent{intent, created}},
 		{name: "a replaced push whose Job's delete the journal holds", start: replaced, events: []mergebot.BuildEvent{intent, created,
@@ -145,10 +149,11 @@ func TestBuildJobsToDeleteListsTheJobsThatEndedRunsLeft(t *testing.T) {
 
 // TestBuildJobsCleanupClosesOnceAnEndedBuildStagingLeavesNoJob: a bot closes the cleanup of a build
 // staging (MarkBuildJobsCleaned) once the staging ended and its journal holds no Job left to delete,
-// and the store then reads that staging's journal no more, so an event written later that names a Job
-// is not listed. A staging in flight, an ended one with a Job still to delete, and one that lands with
-// its verdict stay open; a landed staging's main build keeps none open; a staging tested on GitHub is
-// never listed or closed.
+// and the store then reads that staging's journal no more, so an event written around the store
+// later that names a Job is not listed. A Job bound through the store after the close
+// (AppendBuildEvent) reopens it, unless it is the main build's. A staging in flight, an ended one
+// with a Job still to delete, and one that lands with its verdict stay open; a landed staging's main
+// build keeps none open; a staging tested on GitHub is never listed or closed.
 func TestBuildJobsCleanupClosesOnceAnEndedBuildStagingLeavesNoJob(t *testing.T) {
 	t.Parallel()
 	intent := mergebot.BuildEvent{Kind: mergebot.BuildJobIntent, Job: "part-1", Role: mergebot.BuildRolePart, Part: 1, Token: "part-token"}
@@ -197,7 +202,7 @@ func TestBuildJobsCleanupClosesOnceAnEndedBuildStagingLeavesNoJob(t *testing.T) 
 			t.Fatalf("the store lists the staging's events %q to delete; want %q", kinds, want)
 		}
 	}
-	t.Run("an ended staging whose Job the bot deleted closes, and a later Job event is not listed", func(t *testing.T) {
+	t.Run("an ended staging whose Job the bot deleted closes, and a later Job event written around the store is not listed", func(t *testing.T) {
 		t.Parallel()
 		s, p, g := sentBuildStaging(t)
 		stall(t, s, g)
@@ -251,6 +256,43 @@ func TestBuildJobsCleanupClosesOnceAnEndedBuildStagingLeavesNoJob(t *testing.T) 
 		}
 		write(t, p, g, run.Push, intent, created)
 		closes(t, s, p, g, true, "after it landed, with its main build's Job on the manager,")
+	})
+	t.Run("a Job bound after the close reopens the cleanup until its delete", func(t *testing.T) {
+		t.Parallel()
+		s, p, g := sentBuildStaging(t)
+		stall(t, s, g)
+		write(t, p, g, 1, intent, mergebot.BuildEvent{Kind: mergebot.BuildRefusal, Job: "part-1", Reason: "the manager holds no Job with the run token of this create"})
+		closes(t, s, p, g, true, "with its one create refused")
+		late := mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: mergebot.BuildJobLost, Job: "part-1", Name: "part-1-x0001", UID: "uid-1",
+			Reason: "the journal refused the record of the Job's create: its push's run ended"}
+		if err := s.AppendBuildEvent(t.Context(), late); err != nil {
+			t.Fatal(err)
+		}
+		lists(t, s, g, mergebot.BuildJobLost)
+		closes(t, s, p, g, false, "after a late create's Job was bound")
+		write(t, p, g, 1, deleted)
+		closes(t, s, p, g, true, "after that Job's delete")
+	})
+	t.Run("a lost Job of a landed staging's main build does not reopen it", func(t *testing.T) {
+		t.Parallel()
+		s, p := openStore(t)
+		g := confirmedBuildLanding(t, s, "acme/landed")
+		run, found, err := s.NextMainBuild(t.Context(), g.Repo)
+		if err != nil || !found {
+			t.Fatalf("NextMainBuild = %+v, %t, %v; want the landed staging's main build", run, found, err)
+		}
+		if ok, err := s.FinishLanding(t.Context(), g.Repo, g.ID); !ok || err != nil {
+			t.Fatalf("FinishLanding = %t, %v", ok, err)
+		}
+		closes(t, s, p, g, true, "after it landed")
+		if err := s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: run.Push, Kind: mergebot.BuildJobLost,
+			Job: "part-1", Name: "part-1-x0001", UID: "uid-1", Reason: "the Job was not admitted within its limit"}); err != nil {
+			t.Fatal(err)
+		}
+		var at *time.Time
+		if err := p.QueryRow(t.Context(), `select build_jobs_cleaned_at from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&at); err != nil || at == nil {
+			t.Fatalf("a lost Job of the main build reopened the landed staging's cleanup: closed at %v, %v", at, err)
+		}
 	})
 	t.Run("a staging tested on GitHub is never listed or closed", func(t *testing.T) {
 		t.Parallel()

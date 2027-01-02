@@ -123,36 +123,23 @@ func wantRanAgain(t *testing.T, r *stagingRig, work, reason string) {
 
 type countedChanges struct {
 	mergebot.StagingReads
-	mu      sync.Mutex
-	reads   int
+	reads   atomic.Int64
 	planted bool
 }
 
 func (c *countedChanges) Changes(ctx context.Context, repo string, number int, head string) (mergebot.MemberChange, error) {
 	if c.planted {
-		c.count1()
+		c.reads.Add(1)
 		if _, err := c.StagingReads.Changes(ctx, repo, number, head); err != nil {
 			return mergebot.MemberChange{}, err
 		}
 	}
-	c.count1()
+	c.reads.Add(1)
 	return c.StagingReads.Changes(ctx, repo, number, head)
 }
 
-func (c *countedChanges) count1() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.reads++
-}
-
-func (c *countedChanges) count() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.reads
-}
-
-func lossRequestsOver(reads, grants, members, lost int) string {
-	if reads > members*lost || grants > lost {
+func lossRequestsOver(reads, grants int64, members, lost int) string {
+	if reads > int64(members*lost) || grants > int64(lost) {
 		return fmt.Sprintf("%d change reads and %d grants, over %d and %d for %d lost runs of %d members", reads, grants, members*lost, lost, lost, members)
 	}
 	return ""
@@ -314,10 +301,13 @@ func TestStagingStartedGitHubRunThatAnotherBotReadsIsNotLostAtItsLimit(t *testin
 	r.ageSendAndRead(t, s, 1, "6 hours 31 minutes", "1 minute")
 	r.step(t)
 	wantWaiting(t, r, "6 hours 31 minutes after the send and a minute after another bot's good read,")
+	r.ageSendAndRead(t, s, 1, "6 hours 31 minutes", "30 minutes 30 seconds")
+	r.step(t)
+	wantWaiting(t, r, "30 minutes 30 seconds after another bot's stamp, whose last good read can trail it by up to a minute,")
 	if stamps, unended := counted.counts(); stamps != 0 || unended != 0 {
 		t.Fatalf("a pass whose read failed stamped %d reads and tried %d losses; want neither, as the bot's own limit holds", stamps, unended)
 	}
-	r.ageSendAndRead(t, s, 1, "6 hours 31 minutes", "31 minutes")
+	r.ageSendAndRead(t, s, 1, "6 hours 31 minutes", "32 minutes")
 	r.step(t)
 	wantRanAgain(t, r, unendedRunWork, mergebot.PushOutsideCancel)
 	if _, unended := counted.counts(); unended != 1 {
@@ -657,7 +647,10 @@ func TestStagingStartedBuildThatAnotherBotReadsIsNotLostAtItsLimit(t *testing.T)
 			r.ageSendAndRead(t, s, 1, "9 hours 31 minutes", "1 minute")
 			r.step(t)
 			wantWaiting(t, r, "9 hours 31 minutes after the send and a minute after another bot's read")
-			r.ageSendAndRead(t, s, 1, "9 hours 31 minutes", "31 minutes")
+			r.ageSendAndRead(t, s, 1, "9 hours 31 minutes", "30 minutes 30 seconds")
+			r.step(t)
+			wantWaiting(t, r, "30 minutes 30 seconds after another bot's stamp, whose last good read can trail it by up to a minute,")
+			r.ageSendAndRead(t, s, 1, "9 hours 31 minutes", "32 minutes")
 			r.step(t)
 			wantRanAgain(t, r, mergebot.BuildServiceWork, mergebot.PushRunsAgain)
 		})
@@ -839,23 +832,23 @@ func TestStagingStartedBuildLossSendsBoundedGitHubRequests(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r, s := startedLongAgoBuildRig(t, nil, managerGivesNoAnswer, "9 hours 30 minutes")
-			reads := &countedChanges{StagingReads: r.b.StagingGitHub, planted: row.planted}
-			r.b.StagingGitHub = reads
+			changes := &countedChanges{StagingReads: r.b.StagingGitHub, planted: row.planted}
+			r.b.StagingGitHub = changes
 			var grants atomic.Int64
 			r.tokens.onAccess = func() { grants.Add(1) }
 			r.ageSend(t, s, 1, "9 hours 29 minutes")
 			r.step(t)
 			wantWaiting(t, r, "9 hours 29 minutes after the send")
-			if waited := lossRequestsOver(reads.count(), int(grants.Load()), len(s.Members), 0); waited != "" {
+			if waited := lossRequestsOver(changes.reads.Load(), grants.Load(), len(s.Members), 0); waited != "" {
 				t.Fatalf("the pass that waits sent %s", waited)
 			}
 			r.ageSend(t, s, 1, "9 hours 31 minutes")
 			r.step(t)
 			wantRanAgain(t, r, mergebot.BuildServiceWork, mergebot.PushRunsAgain)
-			if reads.count() == 0 || grants.Load() == 0 {
-				t.Fatalf("UNKNOWN: the push after the loss sent %d change reads and %d grants; the counters saw no push", reads.count(), grants.Load())
+			if changes.reads.Load() == 0 || grants.Load() == 0 {
+				t.Fatalf("UNKNOWN: the push after the loss sent %d change reads and %d grants; the counters saw no push", changes.reads.Load(), grants.Load())
 			}
-			over := lossRequestsOver(reads.count(), int(grants.Load()), len(s.Members), 1)
+			over := lossRequestsOver(changes.reads.Load(), grants.Load(), len(s.Members), 1)
 			if row.planted == (over == "") {
 				t.Fatalf("the bound reports %q for %d members, with one more read planted %t", over, len(s.Members), row.planted)
 			}

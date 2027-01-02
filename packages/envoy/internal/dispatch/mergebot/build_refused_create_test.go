@@ -27,11 +27,13 @@ func TestBuildServiceJournalsARefusalWhereTheJobOfARefusedCreateChanged(t *testi
 	r.mgr.beforeDelete = func() {
 		r.mgr.mu.Lock()
 		defer r.mgr.mu.Unlock()
+		if replaced != "" {
+			return
+		}
 		for n, j := range r.mgr.jobs {
-			if replaced == "" {
-				j.job.UID = r.mgr.newUID()
-				name, replaced = n, j.job.UID
-			}
+			j.job.UID = r.mgr.newUID()
+			name, replaced = n, j.job.UID
+			break
 		}
 	}
 	r.now = r.now.Add(time.Second)

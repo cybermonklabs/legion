@@ -440,3 +440,43 @@ func TestABuildReadStampLeavesAPushWhoseRunCompleted(t *testing.T) {
 		t.Fatalf("a stamp after the run's completion moved the stamp from %v to %v; want it kept", aged, after)
 	}
 }
+
+func TestABuildReadStampLeavesAPushAfterItsTestEnded(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []string{"lost", "replaced", "decided"} {
+		t.Run(tc, func(t *testing.T) {
+			t.Parallel()
+			s, p, g := sentBuildStaging(t)
+			ctx := t.Context()
+			if err := s.RecordBuildRead(ctx, g.Repo, g.ID, 1); err != nil {
+				t.Fatal(err)
+			}
+			var stamp time.Time
+			if err := p.QueryRow(ctx, `update merge_bot_staging_pushes set build_read_at=build_read_at-interval '61 seconds'
+				where repo=$1 and staging=$2 and n=1 returning build_read_at`, g.Repo, g.ID).Scan(&stamp); err != nil {
+				t.Fatal(err)
+			}
+			switch tc {
+			case "lost":
+				if _, ok, err := s.ObserveCancels(ctx, g.Repo, g.ID, 1, 0, []string{mergebot.BuildServiceWork}, []int{}, mergebot.PushRunsAgain); !ok || err != nil {
+					t.Fatalf("ObserveCancels = %v, %v", ok, err)
+				}
+			case "replaced":
+				ref := mergebot.StagingRefPrefix(mergebot.TesterBuild) + g.ID.String() + "/2"
+				if ok, err := s.IntendPush(ctx, g.Repo, g.ID, 1, 0, mergebot.StagingPush{N: 2, Ref: ref, Reason: mergebot.PushRunsAgain}); !ok || err != nil {
+					t.Fatalf("IntendPush = %v, %v", ok, err)
+				}
+			case "decided":
+				if ok, err := s.EndStaging(ctx, g.Repo, g.ID, 1, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
+					t.Fatalf("EndStaging = %v, %v", ok, err)
+				}
+			}
+			if err := s.RecordBuildRead(ctx, g.Repo, g.ID, 1); err != nil {
+				t.Fatal(err)
+			}
+			if got := inFlight(t, s, g.Repo).Pushes[0].BuildReadAt; !got.Equal(stamp) {
+				t.Fatalf("a replica's late read of the %s push moved the stamp from %v to %v", tc, stamp, got)
+			}
+		})
+	}
+}

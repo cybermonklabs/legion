@@ -30,6 +30,10 @@ type BuildTester struct {
 
 	mu      sync.Mutex
 	watched buildWatched
+
+	endedJobsPerStep int
+	endedJobsBudget  time.Duration
+	endedJobsFrom    map[string]int
 }
 
 func (t *BuildTester) Kind() string { return TesterBuild }

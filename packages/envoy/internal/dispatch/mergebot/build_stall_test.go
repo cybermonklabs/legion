@@ -341,8 +341,9 @@ func TestMergeBotBuildStallLetsAHealthyReplicaClaimTheStagingStep(t *testing.T) 
 
 // The longer wait for the staging step belongs to the build staging that the bot could not read: a
 // bot whose failed passes ended its staging claims the next step at the staging interval, where
-// the staging ended stalled and where its third run ended lost at its test limit
-// (cancelled_three_times).
+// the staging ended stalled, where its third run ended lost at its test limit
+// (cancelled_three_times), and where that loss committed and the write of the verdict after it
+// failed, as the next pass acts on the stored loss and reads no build.
 func TestMergeBotBuildStallEndsTheLongerClaimWithItsStaging(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -358,6 +359,13 @@ func TestMergeBotBuildStallEndsTheLongerClaimWithItsStaging(t *testing.T) {
 			r.thirdPushPastItsTestLimit(b)
 			if err := r.stallPass(b); err != nil || len(store.stalled) != 0 || !slices.Equal(store.ended, []StagingVerdict{StagingCancelledThrice}) {
 				t.Fatalf("at the third push's test limit: error %v, stalls %q, ends %v; want the staging cancelled three times", err, store.stalled, store.ended)
+			}
+		}},
+		{"third_run_lost_at_its_test_limit_whose_verdict_write_failed", func(t *testing.T, r *buildRig, store *stallStore, b *Bot) {
+			r.thirdPushPastItsTestLimit(b)
+			store.failEnds = 1
+			if err := r.stallPass(b); err == nil || len(store.stalled) != 0 || len(store.ended) != 0 {
+				t.Fatalf("UNKNOWN: at the third push's test limit with the verdict's write failing: error %v, stalls %q, ends %v; want the write's error and no end", err, store.stalled, store.ended)
 			}
 		}},
 	} {
