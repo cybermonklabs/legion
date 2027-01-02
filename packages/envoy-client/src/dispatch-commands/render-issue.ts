@@ -345,7 +345,7 @@ export function referenceLinkLine({ kinds, node, via }: ReferenceLink, near: "vi
     node.deleted_at == null
       ? withEditedMark(address, node.edited_at)
       : `${address} · ${deletedMark(node.deleted_at, node.deleted_by)}`;
-  const words = near === "to" ? inboundWords(kinds ?? []) : (kinds ?? []).join(",");
+  const words = near === "to" ? inboundWords(kinds ?? [], node.kind) : (kinds ?? []).join(",");
   return `- ${words} ${node.kind} ${target} · ${near} ${via.kind} ${via.id}`;
 }
 
