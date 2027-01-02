@@ -1116,7 +1116,10 @@ func silentSocketRows() []permitRow {
 }
 
 func TestWritePermitTable(t *testing.T) {
-	rows := permitRows()
+	runPermitTable(t, permitRows())
+}
+
+func runPermitTable(t *testing.T, rows []permitRow) {
 	if len(rows) == 0 {
 		t.Fatal("the table has no row: UNKNOWN")
 	}
@@ -1128,10 +1131,8 @@ func TestWritePermitTable(t *testing.T) {
 				row.setup(c)
 			}
 			started := time.Now()
-			if row.kind == kindNone || c.ops == nil {
-				if !strings.HasPrefix(row.id, "B30/") {
-					c.open()
-				}
+			if c.ops == nil && !strings.HasPrefix(row.id, "B30/") {
+				c.open()
 			}
 			row.do(c)
 			c.took = time.Since(started)
