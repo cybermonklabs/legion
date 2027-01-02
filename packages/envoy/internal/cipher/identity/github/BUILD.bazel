@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "entries.go",
         "github.go",
+        "reads.go",
         "settings.go",
         "workflow.go",
     ],
@@ -26,6 +27,7 @@ go_test(
     srcs = [
         "contract_test.go",
         "deploys_test.go",
+        "reads_test.go",
         "results_test.go",
         "settings_test.go",
         "workflow_test.go",

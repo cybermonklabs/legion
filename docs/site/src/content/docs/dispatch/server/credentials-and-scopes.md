@@ -100,6 +100,12 @@ The [broker configuration reference](/legion/broker/reference/config/) gives the
 Give the recorder a fixed session with no `=`, since no row can name one that holds it, and grant its verified caller service and that session the repository and program pairs it records through `DISPATCH_DEPLOY_RECORDER_ROWS` in the [Dispatch configuration reference](/legion/dispatch/reference/configuration/).
 For the permitted routes, read the `DeploysScope` declarations and the caller-introspection routes, which declare `CallerIntrospection`, under [`internal/dispatch/api`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api); the generated [HTTP API reference](/legion/dispatch/reference/api/) and [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) give their contracts.
 
+## Read-only workflow tokens
+
+For a GitHub workflow that only reads Dispatch, such as a run that checks an answered ask before it acts, configure `BROKER_EXCHANGE_READ_WORKFLOWS` with the workflow's repository, file, branch, event, reader service and session.
+The [broker configuration reference](/legion/broker/reference/config/) gives the claims the broker compares.
+The run's token holds the OAuth scope `read` alone and names the reader service and no person, so Dispatch holds it to the read routes, as it holds every read-only token, and sees only what such a token sees.
+
 ## Approve-only tokens
 
 Approve-only tokens cannot mint or update personal tokens because that would put an approve credential on the box.

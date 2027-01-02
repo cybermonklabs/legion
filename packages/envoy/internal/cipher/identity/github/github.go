@@ -77,8 +77,28 @@ type Config struct {
 	// holds every dpop block (ProxyMintedRules): one exact host, a BROKER_PROXY_PRIVATE_UPSTREAM
 	// entry's. That its proxy block is of kind dpop is the profiles parser's rule
 	// (policy.ParseProfiles). Unset, no run is granted a placeholder.
-	Results      []ResultEntry
-	Deploys      []DeployEntry
+	Results []ResultEntry
+	Deploys []DeployEntry
+	// BROKER_EXCHANGE_READ_WORKFLOWS: the GitHub workflows whose runs exchange their token for one
+	// that only reads, whitespace-separated <repository>=<workflow path>=<ref>=<event>=<service>=<session>
+	// entries, every field required and the session everything after the fifth "=", such as
+	// example-org/example-repo=.github/workflows/runbook.yaml=refs/heads/main=workflow_dispatch=example-reader=example-reader.
+	// A run is the entry's only where its repository claim is the entry's repository, its ref claim
+	// is the entry's ref, its workflow_ref is <repository>/<workflow path>@<ref>, its job_workflow_ref
+	// is that same workflow_ref (the job is written in the entry's workflow, not in a reusable
+	// workflow it calls), and its event_name is the entry's event; each is compared exactly. The
+	// workflow path names a literal .yml or .yaml file in .github/workflows/, the ref one branch
+	// spelled whole (refs/heads/<name>, no wildcard), and the event a GitHub event's name, such as
+	// workflow_dispatch, so a push, a schedule or a pull_request_target run of the same workflow on
+	// the same branch is not the entry's. The token names the service and no person, carries no
+	// project, holds the project scope none and the OAuth scope read alone, and carries the entry's
+	// session; a run that names another session or any project is refused. A run of the workflow
+	// whose job is written in a result entry's workflow stays that entry's. Refused at start: an entry
+	// not of that form, a workflow listed twice, and a workflow any other workflow setting lists at
+	// any ref, since one workflow mints one kind of token. Needs BROKER_EXCHANGE_GITHUB_ISSUER and
+	// BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present. Unset, no workflow exchanges for
+	// a token that only reads.
+	Reads        []ReadEntry
 	ProfilesFile string
 }
 
@@ -88,6 +108,7 @@ type Provider struct {
 	deploys    map[resultKey]DeployEntry
 	results    map[string][]ResultEntry
 	resultRefs map[resultKey]string
+	reads      map[resultKey]ReadEntry
 	listings   []exchange.Listing
 }
 
@@ -100,6 +121,7 @@ func New(c Config) (*Provider, error) {
 		deploys:    make(map[resultKey]DeployEntry, len(c.Deploys)),
 		results:    make(map[string][]ResultEntry, len(c.Results)),
 		resultRefs: make(map[resultKey]string, len(c.Results)),
+		reads:      make(map[resultKey]ReadEntry, len(c.Reads)),
 	}
 	spelledBy := map[string]string{}
 	exactly := map[resultKey]string{}
@@ -181,6 +203,9 @@ func New(c Config) (*Provider, error) {
 		p.results[job] = append(listed, entry)
 	}
 	if err := p.addDeploys(c.Deploys, spelledBy, exactly, takenBy); err != nil {
+		return nil, err
+	}
+	if err := p.addReads(c.Reads); err != nil {
 		return nil, err
 	}
 	return p, nil
