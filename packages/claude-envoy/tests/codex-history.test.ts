@@ -1,6 +1,6 @@
 import { heapStats } from "bun:jsc"
 import { beforeAll, describe, expect, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
+import { appendFileSync, existsSync, readFileSync } from "node:fs"
 import {
   appendFile,
   mkdir,
@@ -32,7 +32,7 @@ import {
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
-import { followRollout } from "../src/codex/codex-history"
+import { followRollout, stopFollowing } from "../src/codex/codex-history"
 import {
   type CodexInboxItem,
   codexInboxDirectory,
@@ -228,8 +228,7 @@ function viewer(startedAt?: number, now = NOW) {
       return read
     },
     async stop(): Promise<void> {
-      follower?.stop()
-      stream.stop()
+      await stopFollowing(follower, stream)
       await nats.close()
     },
   }
@@ -935,6 +934,27 @@ describe("a Codex command that runs on in the background", () => {
       "move and back": [["in_progress"], ["in_progress"], ["in_progress"], ["failed", ENDED]],
       stop: [["in_progress"], ["incomplete", STOPPED], ["in_progress"], ["failed", ENDED]],
     })
+  })
+
+  test("keeps the end that Codex recorded before the session stopped, read by then or not", async () => {
+    const shown: Record<string, Cell> = {}
+    for (const end of ["read", "unread"] as const) {
+      const directory = directories()
+      const path = join(directory, "rollout.jsonl")
+      await writeFile(path, rollout(started))
+      const host = viewer(NOW, RECORDED + 1_000)
+      try {
+        await host.watch()
+        await host.follow(path, join(directory, "inbox"))
+        appendFileSync(path, rollout([ended(4)]))
+        if (end === "read") await host.read()
+      } finally {
+        await host.stop()
+      }
+      const last = results(host.frames()).at(-1)?.result
+      shown[end] = [last?.status, last?.endedAt]
+    }
+    expect(shown).toEqual({ read: ["failed", ENDED], unread: ["failed", ENDED] })
   })
 
   test("a command that prints the words of a running process, and a write to a running process, read done at their result", async () => {
