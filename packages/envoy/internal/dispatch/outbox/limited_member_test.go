@@ -43,7 +43,7 @@ func TestACopyOfALimitedMembersEventGoesOnlyToLoginsThatNameItsProject(t *testin
 		name            string
 		actor           model.Actor
 		states          []string
-		small, recorded bool
+		small           bool
 		askedFor        string
 		answer          string
 		replaced        string
@@ -54,10 +54,8 @@ func TestACopyOfALimitedMembersEventGoesOnlyToLoginsThatNameItsProject(t *testin
 		onTopic, direct string
 	}{
 		{name: "a full member", actor: alice},
-		{name: "a full member, and the write recorded who gets a copy", actor: alice, recorded: true},
 		{name: "a limited member", actor: limited, onTopic: ofTheLogin, direct: ofTheLogin},
 		{name: "a limited member, and only a small copy fits", actor: limited, small: true, onTopic: ofTheLogin, direct: ofTheLogin},
-		{name: "a limited member, and the write recorded who gets a copy", actor: limited, recorded: true, onTopic: ofTheLogin, direct: ofTheLogin},
 		{name: "a limited member, and both projects are private", actor: limited, states: []string{projectClosed, otherPrivate},
 			onTopic: ofTheLogin, direct: `,"protected_projects":["OTHER","TT","login:TT"]`},
 		{name: "an agent of a full member", actor: agentOf(new("alice"))},
@@ -112,9 +110,6 @@ func TestACopyOfALimitedMembersEventGoesOnlyToLoginsThatNameItsProject(t *testin
 				`insert into project_access (project_key, principal_kind, principal, added_by) values ('TT', 'person', 'limited', '{"kind":"user","id":"alice"}')`,
 				`insert into ask_followers (ask_id, session_id) select id, unnest('{with-login,without-login}'::text[]) from asks`)
 			broker := events.NewBroker()
-			if !test.recorded {
-				broker.LeaveRecipients()
-			}
 			said := func(login, text string) *model.AskAnswer {
 				if login == "" {
 					return nil

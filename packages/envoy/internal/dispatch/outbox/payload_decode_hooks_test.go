@@ -37,11 +37,7 @@ func TestAnUndeliveredEventOfTheControllerReachesNoOwner(t *testing.T) {
 		if (len(topics) == 0) != tc.withhold {
 			t.Errorf("%s: owner subjects=%q, want withheld=%v", name, topics, tc.withhold)
 		}
-		item := &batchEvent{pendingEvent: pendingEvent{event: event}, item: frame}
-		destinations, err := eventDestinations(item, &lookups{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		destinations := eventDestinations(&batchEvent{pendingEvent: pendingEvent{event: event}, item: frame})
 		if (len(destinations.list) == 0) != tc.withhold {
 			t.Errorf("%s: destinations=%+v, want withheld=%v", name, destinations.list, tc.withhold)
 		}

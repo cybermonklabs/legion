@@ -3,13 +3,13 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -200,7 +200,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			deliveries: map[string]string{"session-writer": "failed"},
 			wantAgents: []string{"notifications.agent.session-claimant", "notifications.agent.session-writer"},
 			wantKeys: map[string]string{
-				"notifications.agent.session-claimant": "dispatch-100",
+				"notifications.agent.session-claimant": "the event's own",
 				"notifications.agent.session-writer": contracts.AgentSendDedupeKey("session-writer",
 					model.CommentMentionIdempotencyKey("00000000-0000-0000-0000-000000000016", "session:session-writer", "steer", 1)),
 			},
@@ -225,8 +225,8 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			deliveries: map[string]string{"session-writer": "failed"},
 			wantAgents: []string{"notifications.agent.session-claimant", "notifications.agent.session-writer"},
 			wantKeys: map[string]string{
-				"notifications.agent.session-claimant": "dispatch-100",
-				"notifications.agent.session-writer":   "dispatch-100",
+				"notifications.agent.session-claimant": "the event's own",
+				"notifications.agent.session-writer":   "the event's own",
 			},
 		},
 		{
@@ -275,20 +275,20 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			seedIssue(t, database, "T-1", nil)
+			if tc.claimant != "" {
+				claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: tc.claimant})
+			}
 			event, slug := tc.arrange(t, database)
-			event.ID = 100
-			event.Project = "TT"
 			comment, _ := commentOf(event)
 			for sessionID, outcome := range tc.deliveries {
 				seedMentionDelivery(t, database, comment.ID, sessionID, outcome)
 			}
-			event.CreatedAt = fixtureTime
-			event.Notify = events.NewBroker().Notify(event)
+			event = writeEvent(t, database, event)
 			if event.Type == "comment.created" && len(tc.deliveries) > 0 {
 				seedIntents(t, database, event, comment.ID)
 			}
 			publisher := &recordingPublisher{}
-			if err := publish(context.Background(), Deps{Store: database, Publisher: publisher}, event, slug, routing{claimant: tc.claimant}, map[string]struct{}{}); err != nil {
+			if err := publish(context.Background(), Deps{Store: database, Publisher: publisher}, event, slug); err != nil {
 				t.Fatalf("publish %s: %v", event.Type, err)
 			}
 			topics := topicsOf(publisher.all())
@@ -300,6 +300,9 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 				for _, item := range publisher.all() {
 					if strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix) {
 						keys[item.Topic] = item.DedupeKey
+						if item.DedupeKey == fmt.Sprintf("dispatch-%d", event.ID) {
+							keys[item.Topic] = "the event's own"
+						}
 					}
 				}
 				if !maps.Equal(keys, tc.wantKeys) {
@@ -307,24 +310,6 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestAddAuthorRoutesSkipsTheCommenterAmongTheDocumentsWriters(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedIssue(t, database, "T-1", nil)
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
-	editor := model.Actor{Kind: "session", ID: "session-editor"}
-	doc := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer, editor})
-	event := model.Event{
-		IssueKey: new("T-1"),
-		Type:     "comment.created",
-		Actor:    writer,
-		Payload:  model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000012", Anchor: anchorOn(doc)}},
-	}
-	if got := routeTopics(t, database, event, addAuthorRoutes); !slices.Equal(got, []string{"notifications.agent.session-editor"}) {
-		t.Fatalf("author routes = %v, want the document's other writer alone", got)
 	}
 }
 
@@ -337,19 +322,18 @@ func TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce(t *testing.T) {
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
 	editor := model.Actor{Kind: "session", ID: "session-editor"}
 	spec := seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer}, []model.Actor{editor, writer}, []model.Actor{alice})
-	event := model.Event{
-		ID: 100, CreatedAt: fixtureTime, IssueKey: new("T-1"), Project: "TT", Type: "artifact.human_edited", Actor: alice,
+	event := writeEvent(t, database, model.Event{
+		IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: alice,
 		Payload: model.ArtifactHumanEditedEventPayload{
 			ArtifactID: spec, Name: "spec.md", FromVersion: 2, ToVersion: 3,
 			Editors: []string{alice.ID}, Diff: "--- previous\n+++ current\n",
 		},
-	}
-	event.Notify = events.NewBroker().Notify(event)
+	})
 	if !event.Notify {
 		t.Fatal("a person's artifact.human_edited does not notify, so no route would carry it")
 	}
 	publisher := &recordingPublisher{}
-	if err := publish(context.Background(), withHeldRoles(Deps{Store: database, Publisher: publisher}), event, "", routing{route: &route}, map[string]struct{}{}); err != nil {
+	if err := publish(context.Background(), withHeldRoles(Deps{Store: database, Publisher: publisher}), event, ""); err != nil {
 		t.Fatalf("publish artifact.human_edited: %v", err)
 	}
 	topics := topicsOf(publisher.all())
@@ -380,17 +364,15 @@ func TestAPersonsSpecEditOnAClaimedIssueStillReachesEachSessionThatWroteIt(t *te
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
 	editor := model.Actor{Kind: "session", ID: "session-editor"}
 	spec := seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer}, []model.Actor{editor})
-	event := model.Event{
-		ID: 100, CreatedAt: fixtureTime, IssueKey: new("T-1"), Project: "TT", Type: "artifact.human_edited", Actor: alice,
+	event := writeEvent(t, database, model.Event{
+		IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: alice,
 		Payload: model.ArtifactHumanEditedEventPayload{
 			ArtifactID: spec, Name: "spec.md", FromVersion: 1, ToVersion: 2,
 			Editors: []string{alice.ID}, Diff: "--- previous\n+++ current\n",
 		},
-	}
-	event.Notify = events.NewBroker().Notify(event)
+	})
 	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher}
-	if err := publish(context.Background(), deps, event, "", routing{claimant: claimant.ID}, map[string]struct{}{}); err != nil {
+	if err := publish(context.Background(), Deps{Store: database, Publisher: publisher}, event, ""); err != nil {
 		t.Fatalf("publish artifact.human_edited: %v", err)
 	}
 	topics := topicsOf(publisher.all())

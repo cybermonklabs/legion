@@ -576,65 +576,49 @@ func published(t *testing.T, f checkInFixture, event int64) {
 	})
 }
 
-func TestACheckInChangeAndRemovalReachTheSameSessionsWithRecipientsAtCommit(t *testing.T) {
+func TestACheckInChangeAndRemovalReachTheSessionsTheirWritesRecorded(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
-		name   string
-		stored bool
-	}{
-		{name: "outbox lookup"},
-		{name: "recipients at commit", stored: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{RecipientsByLookup: !test.stored})
-			view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
-			target := checkInTarget(f.Issue)
-			requireStatus(t, "change the assigned session", f.send(t, http.MethodPatch, target, checkInBody(map[string]any{"session_id": apitest.AnswersOther}), "bob"), http.StatusOK, "")
-			f.clock.Advance(2 * time.Hour)
-			f.recorded(t, "record a due reminder", f.Issue, view.ID, apitest.AnswersOther)
-			requireStatus(t, "remove the check-in", f.send(t, http.MethodPatch, target, checkInBody(nil), "bob"), http.StatusOK, "")
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+	target := checkInTarget(f.Issue)
+	requireStatus(t, "change the assigned session", f.send(t, http.MethodPatch, target, checkInBody(map[string]any{"session_id": apitest.AnswersOther}), "bob"), http.StatusOK, "")
+	f.clock.Advance(2 * time.Hour)
+	f.recorded(t, "record a due reminder", f.Issue, view.ID, apitest.AnswersOther)
+	requireStatus(t, "remove the check-in", f.send(t, http.MethodPatch, target, checkInBody(nil), "bob"), http.StatusOK, "")
 
-			agent := eventOf(t, f, model.CheckInChanged, "change", model.CheckInChangeAgent)
-			removed := eventOf(t, f, model.CheckInChanged, "change", model.CheckInChangeRemoved)
-			reminded := eventOf(t, f, model.CheckInReminded, "check_in_id", view.ID)
-			for _, want := range []struct {
-				event    int64
-				sessions []string
-			}{
-				{event: agent, sessions: []string{apitest.AnswersOther, apitest.AnswersSession}},
-				{event: removed, sessions: []string{apitest.AnswersOther}},
-				{event: reminded},
-			} {
-				published(t, f, want.event)
-				var subjects []string
-				var marked bool
-				if err := f.Database.Pool.QueryRow(t.Context(), `
-					select published_destinations,
-					       exists (select from event_recipients_written where event_id = d.id)
-					from event_delivery d where id = $1`, want.event).Scan(&subjects, &marked); err != nil {
-					t.Fatal(err)
-				}
-				var expected []string
-				for _, session := range want.sessions {
-					expected = append(expected, contracts.AgentTopicPrefix+session)
-				}
-				if !slices.Equal(subjects, expected) || marked != test.stored {
-					t.Errorf("event %d published to %v, marked %t, want %v, marked %t", want.event, subjects, marked, expected, test.stored)
-				}
-				rows := storetest.ReadRecipientRows(t, f.Database, []int64{want.event})[want.event]
-				var sessions []string
-				for _, row := range rows {
-					if row.PersonWords || row.AtCommit != test.stored {
-						t.Errorf("event %d has recipient row %+v, want a delivery row with at_commit=%t", want.event, row, test.stored)
-					}
-					sessions = append(sessions, row.Addressee)
-				}
-				if !slices.Equal(sessions, want.sessions) {
-					t.Errorf("event %d has recipient rows for %v, want %v", want.event, sessions, want.sessions)
-				}
+	agent := eventOf(t, f, model.CheckInChanged, "change", model.CheckInChangeAgent)
+	removed := eventOf(t, f, model.CheckInChanged, "change", model.CheckInChangeRemoved)
+	reminded := eventOf(t, f, model.CheckInReminded, "check_in_id", view.ID)
+	for _, want := range []struct {
+		event    int64
+		sessions []string
+	}{
+		{event: agent, sessions: []string{apitest.AnswersOther, apitest.AnswersSession}},
+		{event: removed, sessions: []string{apitest.AnswersOther}},
+		{event: reminded},
+	} {
+		published(t, f, want.event)
+		var subjects []string
+		if err := f.Database.Pool.QueryRow(t.Context(), `select published_destinations from event_delivery where id = $1`, want.event).Scan(&subjects); err != nil {
+			t.Fatal(err)
+		}
+		var expected []string
+		for _, session := range want.sessions {
+			expected = append(expected, contracts.AgentTopicPrefix+session)
+		}
+		if !slices.Equal(subjects, expected) {
+			t.Errorf("event %d published to %v, want %v", want.event, subjects, expected)
+		}
+		var sessions []string
+		for _, row := range storetest.ReadRecipientRows(t, f.Database, []int64{want.event})[want.event] {
+			if row.PersonWords || !row.AtCommit {
+				t.Errorf("event %d has recipient row %+v, want a delivery row written at the commit", want.event, row)
 			}
-		})
+			sessions = append(sessions, row.Addressee)
+		}
+		if !slices.Equal(sessions, want.sessions) {
+			t.Errorf("event %d has recipient rows for %v, want %v", want.event, sessions, want.sessions)
+		}
 	}
 }
 
