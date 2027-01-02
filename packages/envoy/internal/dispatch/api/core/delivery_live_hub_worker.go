@@ -29,6 +29,7 @@ func (h *DeliveryHub) work(g *hubGeneration) {
 			timer.Stop()
 		}
 	}()
+	fired := make(chan struct{}, 1)
 	for {
 		for h.startDue(g, &reads) {
 		}
@@ -40,12 +41,23 @@ func (h *DeliveryHub) work(g *hubGeneration) {
 			timer = nil
 		}
 		if ok {
-			timer = h.Clock.At(next, func() { Signal(g.wakeWork) })
+			timer = h.Clock.At(next, func() {
+				select {
+				case fired <- struct{}{}:
+				default:
+				}
+				Signal(g.wakeWork)
+			})
 		}
 		select {
 		case <-g.ctx.Done():
 			return
 		case <-g.wakeWork:
+			select {
+			case <-fired:
+				time.Sleep(30 * time.Millisecond)
+			default:
+			}
 		}
 	}
 }
