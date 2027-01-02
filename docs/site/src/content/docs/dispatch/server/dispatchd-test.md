@@ -46,3 +46,7 @@ It starts each with none of the `DISPATCH_TEST_*` settings and no test hook, as 
 A case that sets one fails and names it, and the runner names that case for its manifest's `source-only` list.
 Each row of that manifest, `packages/envoy/scripts/release-pairs-bundle-cases.tsv`, names the directions its case tests, `forward`, `rollback` or both.
 A run of one direction starts only the cases of that direction, and it fails when it would start none or would not start a case that its caller expects.
+
+The workflow `.github/workflows/release-pairs-runner.yaml` checks the runner on a pull request that changes it, with `packages/envoy/scripts/release-pairs-fixture-control.sh`.
+That script builds two fixture images, one of the tested commit and one of a commit that adds a migration the previous release cannot read, and it records their digests as it builds them.
+The runner takes each image by digest beside a published release: the first image passes both directions, and the second fails at the older build's read.
