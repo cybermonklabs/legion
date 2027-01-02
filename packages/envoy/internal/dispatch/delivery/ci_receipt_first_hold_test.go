@@ -39,9 +39,10 @@ func TestAFirstReceiptHoldsItsContextUntilTheIntakeAppliesAReceiptAMinuteLater(t
 		t.Fatal(err)
 	}
 	defer r.startDedicated()()
-	// Each lane marks every issue with an open head once after its bind; a mark counted below is none of those.
-	testwait.Until(t, "every lane's marks of the issues with an open head after its bind", func() (string, bool) {
-		return r.logs.String(), len(r.logged("dispatch ci intake: marked every issue with an open head after the bind")) >= len(dedicatedCILanes)
+	// The copy lane, the one lane with a replayer, marks every issue with an open head once after its bind
+	// (CIIntake.tryBind); a mark counted below is not that one.
+	testwait.Until(t, "the copy lane's marks of the issues with an open head after its bind", func() (string, bool) {
+		return r.logs.String(), len(r.logged("dispatch ci intake: marked every issue with an open head after the bind")) >= 1
 	})
 	exec := func(sql string, args ...any) {
 		t.Helper()

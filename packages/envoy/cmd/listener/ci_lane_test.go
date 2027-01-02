@@ -808,8 +808,10 @@ func TestTheListenerPublishesCICopiesOnlyWhenEnabled(t *testing.T) {
 					t.Fatalf("copying off stored %d raw messages and %d receipts", len(raw), len(receipts))
 				}
 			} else if len(raw) != 1 || raw[0].Subject != "envoy.ci.copies.scrubbed-login-2.Hello-World.workflow_job.completed" || raw[0].Header.Get("Nats-TTL") != "" ||
-				len(receipts) != 1 || receipts[0].Subject != "envoy.ci.receipts.scrubbed-login-2.Hello-World.workflow_job.completed" || receipts[0].Header.Get("Nats-TTL") != "" {
-				t.Fatalf("copying on stored %v, %v; want one raw workflow job and one Dispatch receipt with no Nats-TTL", raw, receipts)
+				len(receipts) != 2 || slices.ContainsFunc(receipts, func(m *natsgo.RawStreamMsg) bool {
+				return m.Subject != "envoy.ci.receipts.scrubbed-login-2.Hello-World.workflow_job.completed" || m.Header.Get("Nats-TTL") != ""
+			}) {
+				t.Fatalf("copying on stored %v, %v; want one raw workflow job and its two Dispatch receipts (first, then copy accepted) with no Nats-TTL", raw, receipts)
 			}
 		})
 	}

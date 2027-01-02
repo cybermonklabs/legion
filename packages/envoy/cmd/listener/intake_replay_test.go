@@ -500,9 +500,9 @@ func TestIntakeReplayConcurrentCheckRunCopiesPublishOnce(t *testing.T) {
 	if writes := publisher.writes.Load(); writes != 1 {
 		t.Errorf("the two queue copies made %d CI publication attempts, want one", writes)
 	}
-	for _, stream := range []string{topology.CICopiesStream, topology.CIReceiptsStream} {
-		if n := len(streamMessages(t, client.JS(), stream)); n != 1 {
-			t.Errorf("%s has %d messages, want one", stream, n)
+	for stream, want := range map[string]int{topology.CICopiesStream: 1, topology.CIReceiptsStream: 2} {
+		if n := len(streamMessages(t, client.JS(), stream)); n != want {
+			t.Errorf("%s has %d messages, want %d", stream, n, want)
 		}
 	}
 }

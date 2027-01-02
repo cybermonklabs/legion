@@ -1273,6 +1273,7 @@ go_test(
         "hub_entrance_test.go",
         "intake_ack_test.go",
         "intake_lifecycle_test.go",
+        "intake_replay_copy_epoch_test.go",
         "intake_replay_test.go",
         "intake_settings_test.go",
         "interest_key_refused_list_test.go",

@@ -2,7 +2,8 @@
 -- cannot lose a column in place, so the file makes ci_receipt_uncovered again without copy_seq, as
 -- 20261224000932_ci_receipt_copy_stream made it, and ci_repair_needs, which reads it, as
 -- 20261230123000_ci_repair_gap_reads made it, with their grants to the read role dispatch_reader.
--- The view reads ci_event_positions.applied_receipt_published_at, so the column goes after it.
+-- The view reads ci_event_positions.applied_receipt_published_at and ci_receipt_withdrawals, so the
+-- column and the table go after it.
 set local lock_timeout = '1s';
 
 drop view ci_repair_needs;
@@ -349,6 +350,8 @@ end
 $$;
 
 drop function ci_receipt_exact_copy_seq(bigint, bigint);
+
+drop table ci_receipt_withdrawals;
 
 alter table ci_receipt_debts
     drop column copy_seq,

@@ -19,6 +19,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "first_receipt_test.go",
         "githubfacts_test.go",
         "main_test.go",
     ],

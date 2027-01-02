@@ -73,6 +73,9 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 	}
 	object := lanerepair.Object{Kind: r.Kind, Repo: strings.ToLower(r.Repository.FullName), HeadSHA: r.HeadSHA,
 		ID: int64(r.ObjectID), Attempt: int(attempt), Name: r.Context}
+	if r.Withdrawn {
+		return withdrawReceipt(ctx, tx, msg, rawStream, object)
+	}
 	var claimed int64
 	err := tx.QueryRow(ctx, `insert into ci_receipt_debts
 		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
