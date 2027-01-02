@@ -173,16 +173,18 @@ After a push to the default branch, the last result of a pull request into it co
 Where the default branch moves faster than GitHub computes test merges, GitHub answers `MERGEABLE` with a test merge that joins the current head to an older commit of the branch, hours behind its tip.
 Where GitHub names the default branch as the pull request's base and its comparison places that commit in the history of the tip that the read saw, the read keeps the answer as the result at that commit (`base_behind_read`), and the same exception counts it.
 A test merge on a commit outside that history, as one that GitHub kept from the branch that a retargeted pull request left, gives no result, and neither does one where the comparison fails.
-A member of a staging that passed has no such exception: it is about to land, so it counts only at the tip that its read saw, and the readiness repair reads it again at once.
+A member of a staging that passed has no such exception: it is about to land, so it counts only at the tip that its read saw, and the readiness repair reads it again at once, then with the landing waits below.
 On another base branch, a test merge of an older commit gives no result either.
 An `UNKNOWN` answer replaces the last result and leaves that pull request’s conflict result unread.
 Where nothing else that GitHub answers keeps the pull request out, the readiness repair asks GitHub again 5 seconds later, and then later each time, at most 5 minutes apart, until GitHub answers.
-A member of a staging that passed or lands waits less, since its landing waits for the answer.
-After a read that gets `UNKNOWN` for it at its head, target branch and base, the readiness repair asks again 15 seconds later, then 30 seconds later, then every minute, until GitHub answers.
-A new head, target branch or base, or a move of the default branch since the read, also one back to the same commit, makes the member due at once, and the waits start again at 15 seconds.
-A run that reads a landing member does not make the repair run again after the wake gap: the repair runs again at the earliest time that a pull request waits for.
+A member of a staging that passed or lands, into the default branch, waits less, since its landing waits for the answer.
+GitHub sends no event when it finishes computing a pull request's mergeability, so the readiness repair keeps asking until GitHub answers.
+After a read that leaves such a member owed at its head, target branch and base (an `UNKNOWN` answer, or a result at another commit than the default branch's tip that the window knows, `base_behind_read` included), the readiness repair asks again 2 seconds later, then 4, 8, 16 and 32 seconds later, then every minute.
+An answer that GitHub gives within a few seconds is therefore read at the same times as by a read on every wake, 2 seconds apart.
+A new head, target branch or base, or a move of the default branch since the read, also one back to the same commit, makes the member due at once, and the waits start again at 2 seconds.
+A read that stores nothing for a landing member, as where a check lands during the read, leaves no count to wait by, so the repair runs again after the wake gap of 2 seconds.
 A waiting pull request takes a spare place in the last batch of up to 20 that the repair sends anyway, and causes no batch of its own.
-A landing member can therefore get GitHub's answer up to a minute after GitHub computes it, where it got it within the wake gap of 2 seconds before.
+An answer that takes GitHub longer reaches the window later than by a read on every wake: for answers from 4 to 80 seconds after a push, 56 seconds later at worst and 17 seconds later on average.
 While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`, and its write of that reason replaces the reason of a row already there, a real one too.
 The snapshot takes a row's owed time, which decides when a pull request is overdue and Not judged, where `read_owed or reason <> 'mergeable'` (`read_owed` is true on each row this release writes or takes over): a row only the release before wrote whose reason is `mergeable` never makes a pull request overdue.
 The repair pass reads every row, since that reason can hide a real repair, and ends it after a whole read.

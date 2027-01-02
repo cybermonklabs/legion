@@ -893,20 +893,27 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	var invalidated, settled *time.Time
 	var settlement, view []byte
 	var checkVersion, viewVersion *int64
-	observed := ""
+	var member bool
+	var trunkTip *string
+	var trunkMoved *time.Time
+	observed, observedRef := "", ""
 	if o != nil {
-		observed = o.Head
+		observed, observedRef = o.Head, o.BaseRef
 	}
 	if err := tx.QueryRow(ctx, `
 		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version, e.settlement, e.version,
 			(select max(p.recorded_at) + $4::float8 * interval '1 second'
-				from merge_window_readiness_policy_fences p where p.repo = f.repo)
+				from merge_window_readiness_policy_fences p where p.repo = f.repo),
+			coalesce(w.default_branch = $5 and exists (select from (`+windowReadinessLandingMembers+`) l
+				where l.number = f.number and l.head = $3), false), w.base_sha, w.base_moved_at
 		from pull_request_window_facts f left join pull_request_window_checks c
 			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
 		left join pull_request_event_window_checks e
 			on e.repo = f.repo and e.number = f.number and e.head_sha = $3 and not e.unread and (select serving from ci_lane_serving)
+		left join merge_window_repositories w on w.repo = f.repo
 		where f.repo = $1 and f.number = $2 for update of f`,
-		repo.full, p.Number, observed, mergewindow.RulesSettle.Seconds()).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &view, &viewVersion, &settled); err != nil {
+		repo.full, p.Number, observed, mergewindow.RulesSettle.Seconds(), observedRef).Scan(&held, &fence, &invalidated, &settlement, &checkVersion,
+		&view, &viewVersion, &settled, &member, &trunkTip, &trunkMoved); err != nil {
 		return false, err
 	}
 	previous := repo.mergedReviews[p.Number]
@@ -994,33 +1001,31 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	// each time in a row later than the time before (windowReadinessRetry), until a read covers it.
 	owed := invalidated != nil || settled != nil
 	pending := covered && o != nil && o.MergeabilityPending && !o.NonCandidate
-	landing, baseMoved, err := landingUnknown(ctx, tx, repo.full, p, o, held)
-	if err != nil {
-		return false, err
-	}
+	landing := member && o != nil && p.State == "OPEN" && landingOwed(o, trunkTip)
+	baseMoved := held != nil && trunkMoved != nil && trunkMoved.After(held.ReadAt)
 	if o != nil && (!covered && owed || pending || landing) && fence == nil {
 		fence = &windowReadinessFence{Head: o.Head}
 	}
 	if fence != nil {
 		fence.answered()
 		switch {
-		case landing && newerHeld && fence.LandingUnknown > 0:
+		case landing && newerHeld && fence.LandingOwed > 0:
 			// The newer read counted its answer already.
 		case landing:
-			// The waits grow only while GitHub keeps computing the same test merge: a new head,
-			// target branch or base, or a move of the default branch since the stored read, also one
-			// back to the same commit, starts them again (windowLandingUnknownRetry).
-			if fence.LandingUnknown > 0 && held != nil && held.Conflict == "UNKNOWN" && !baseMoved &&
+			// The waits grow only while GitHub keeps answering the same way: a new head, target
+			// branch or base, or a move of the default branch since the stored read, also one back
+			// to the same commit, starts them again (windowLandingRetry).
+			if fence.LandingOwed > 0 && held != nil && !baseMoved &&
 				held.Head == o.Head && held.BaseRef == o.BaseRef && held.Base == o.Base {
-				fence.LandingUnknown++
+				fence.LandingOwed++
 			} else {
-				fence.LandingUnknown = 1
+				fence.LandingOwed = 1
 			}
-			fence.Retry, fence.Retries = true, fence.LandingUnknown
-			fence.RetryAt = r.clock.Now().Add(windowLandingUnknownRetry.Ceiling(fence.LandingUnknown)).Truncate(time.Microsecond)
+			fence.Retry, fence.Retries = true, fence.LandingOwed
+			fence.RetryAt = r.clock.Now().Add(windowLandingRetry.Ceiling(fence.LandingOwed)).Truncate(time.Microsecond)
 		default:
-			if fence.LandingUnknown > 0 {
-				fence.LandingUnknown, fence.Retries = 0, 0
+			if fence.LandingOwed > 0 {
+				fence.LandingOwed, fence.Retries = 0, 0
 			}
 			wait := windowReadinessRetry
 			if pending {
@@ -1083,27 +1088,18 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	return covered, tx.Commit(ctx)
 }
 
-// landingUnknown answers whether o, GitHub's answer for p, leaves the conflict result of a landing
-// pull request unknown: p is a member, at the head it lands, of a staging that passed or lands, into
-// the default branch. moved is whether the default branch moved after held, the stored read, began.
-func landingUnknown(ctx context.Context, tx pgx.Tx, full string, p windowGitHubPull, o, held *mergewindow.GitHubReadiness) (landing, moved bool, err error) {
-	if o == nil || o.Conflict != "UNKNOWN" || p.State != "OPEN" {
-		return false, false, nil
-	}
-	var heldAt *time.Time
-	if held != nil {
-		heldAt = &held.ReadAt
-	}
-	err = tx.QueryRow(ctx, `select exists (select from (`+windowReadinessLandingMembers+`) l
-			join merge_window_repositories w on w.repo = $1 and w.default_branch = $4
-			where l.number = $2 and l.head = $3),
-		coalesce((select w.base_moved_at > $5::timestamptz from merge_window_repositories w where w.repo = $1), false)`,
-		full, p.Number, o.Head, o.BaseRef, heldAt).Scan(&landing, &moved)
-	return landing, moved, err
+// landingOwed answers whether o, GitHub's answer for a landing pull request (a member, at the head
+// it lands, of a staging that passed or lands, into the default branch), leaves it owed another
+// read: o holds no conflict result, or one at another commit than tip, the default branch's head the
+// window knows, as one behind the tip the read saw (the reasons windowReadinessDue owes it).
+func landingOwed(o *mergewindow.GitHubReadiness, tip *string) bool {
+	return o.Conflict == "UNKNOWN" || o.BaseBehindRead || tip == nil || *tip != o.Base
 }
 
 // started is on the database's clock, as the invalidations and policy fences that end the wait
-// early are; the wait's end is on the repair's clock, as the time it selects the due reads by.
+// early are; the wait's end is on the repair's clock, as the time it selects the due reads by. A
+// pull request whose stored read began at or after started was answered by that newer read, so this
+// read counts nothing for it.
 func (r *WindowReconcile) recordReadinessUnanswered(ctx context.Context, full string, numbers []int, started time.Time) error {
 	if len(numbers) == 0 {
 		return nil
@@ -1117,7 +1113,8 @@ func (r *WindowReconcile) recordReadinessUnanswered(ctx context.Context, full st
 		cross join lateral (select head_sha, state from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number
 			order by event_at desc nulls last, checked_at desc nulls last, repo collate "C" limit 1) h
 		where f.repo = $1 and f.number = any($2) and h.state = 'open'
-		order by f.number for update of f`, full, numbers)
+			and coalesce((f.github_readiness->>'read_at')::timestamptz < $3, true)
+		order by f.number for update of f`, full, numbers, started)
 	if err != nil {
 		return err
 	}

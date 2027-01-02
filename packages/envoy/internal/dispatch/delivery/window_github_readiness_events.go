@@ -229,15 +229,17 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 }
 
 // windowReadinessFence holds what review and status events said about a pull request until a
-// GitHub read proves it. Retry marks facts that a read left uncovered after an invalidation, or with
-// no conflict result, which the readiness repair reads again with no event to come: Retries counts
-// such reads in a row, and RetryAt, on the repair's clock, is the earliest time the repair reads them
-// again (windowReadinessRetry, windowConflictRetry, windowLandingUnknownRetry). LandingUnknown counts
-// the reads in a row of a landing pull request that got no conflict result at the same head, target
-// branch and base with no move of the default branch between them. Unanswered counts the reads in a
-// row at UnansweredHead that GitHub did not answer (an alias it left out or failed), the last begun
-// at UnansweredRead on the database's clock; the repair waits for UnansweredUntil, on its own clock,
-// to read them again (windowUnansweredRetry), and any stored answer ends the count.
+// GitHub read proves it. Retry marks facts that a read left uncovered after an invalidation, with no
+// conflict result, or, for a landing pull request, owed another read, which the readiness repair
+// reads again with no event to come: Retries counts such reads in a row, and RetryAt, on the repair's
+// clock, is the earliest time the repair reads them again (windowReadinessRetry, windowConflictRetry,
+// windowLandingRetry). LandingOwed counts the reads in a row of a landing pull request that left it
+// owed (no conflict result, or one at another commit than the default branch's head the window
+// knows) at the same head, target branch and base, with no move of the default branch between them.
+// Unanswered counts the reads in a row at UnansweredHead that GitHub did not answer (an alias it left
+// out or failed), the last begun at UnansweredRead on the database's clock; the repair waits for
+// UnansweredUntil, on its own clock, to read them again (windowUnansweredRetry), and any stored
+// answer ends the count.
 type windowReadinessFence struct {
 	Head            string                         `json:"head,omitempty"`
 	Review          bool                           `json:"review,omitempty"`
@@ -247,7 +249,7 @@ type windowReadinessFence struct {
 	Retry           bool                           `json:"retry,omitempty"`
 	Retries         int                            `json:"retries,omitempty"`
 	RetryAt         time.Time                      `json:"retry_at,omitzero"`
-	LandingUnknown  int                            `json:"landing_unknown,omitempty"`
+	LandingOwed     int                            `json:"landing_owed,omitempty"`
 	Unanswered      int                            `json:"unanswered,omitempty"`
 	UnansweredHead  string                         `json:"unanswered_head,omitempty"`
 	UnansweredRead  time.Time                      `json:"unanswered_read,omitzero"`
@@ -256,7 +258,7 @@ type windowReadinessFence struct {
 
 func (f *windowReadinessFence) atHead(head string) {
 	if f.Head != head {
-		f.Head, f.Review, f.Statuses, f.Retries, f.RetryAt, f.LandingUnknown = head, false, nil, 0, time.Time{}, 0
+		f.Head, f.Review, f.Statuses, f.Retries, f.RetryAt, f.LandingOwed = head, false, nil, 0, time.Time{}, 0
 	}
 }
 

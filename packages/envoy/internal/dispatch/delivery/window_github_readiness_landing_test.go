@@ -1,6 +1,8 @@
 package delivery
 
 import (
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -92,37 +94,42 @@ func (rig *landingCensusRig) conflict(t *testing.T, number int) string {
 	return conflict
 }
 
+// landingWaits is the readiness repair's waits, in order, after reads in a row that leave a landing
+// pull request owed: the wake gap, doubling to a minute.
+var landingWaits = []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second,
+	time.Minute, time.Minute}
+
 // A landing pull request (a member of a staging that passed, at the head it lands, into the default
-// branch) whose conflict result GitHub has not computed after a push to that branch is read again 15 s
-// after the read that got UNKNOWN, then 30 s, then every minute, and not before. A second move of the
-// default branch, also one away and back to the commit of the last read, starts the waits again at
-// 15 s.
+// branch) whose conflict result GitHub has not computed after a push to that branch is read again 2 s
+// after the read that got UNKNOWN, then 4, 8, 16 and 32 s, then every minute, and not before. A
+// second move of the default branch, also one away and back to the commit of the last read, starts
+// the waits again at 2 s.
 //
 // Fails where a landing pull request whose conflict result is UNKNOWN is due at each run of the
 // repair, and each run that reads it asks to run again after windowWakeGap: GitHub is asked about it
-// every 2 seconds until it answers.
-func TestALandingPullRequestGitHubAnswersUnknownIsReadAgainAfter15And30SecondsThenEachMinute(t *testing.T) {
+// every 2 seconds until it answers. Fails too where the waits start at 15 s.
+func TestALandingPullRequestGitHubAnswersUnknownIsReadAgainAfter2SecondsDoublingTo1Minute(t *testing.T) {
 	t.Parallel()
 	rig := startLandingCensusRig(t, true, 7)
 	rig.pushBase(t, "base-2")
 	rig.answerAll("UNKNOWN")
-	at := rig.followWaits(t, 7, 0, []time.Duration{15 * time.Second, 30 * time.Second, time.Minute, time.Minute})
+	at := rig.followWaits(t, 7, 0, landingWaits)
 	at += 5 * time.Second
 	rig.pushBase(t, "base-3")
 	rig.answerAll("UNKNOWN")
-	at = rig.followWaits(t, 7, at, []time.Duration{15 * time.Second, 30 * time.Second})
+	at = rig.followWaits(t, 7, at, landingWaits[:3])
 	at += 5 * time.Second
 	rig.pushBase(t, "base-away")
 	rig.pushBase(t, "base-3")
 	rig.answerAll("UNKNOWN")
-	rig.followWaits(t, 7, at, []time.Duration{15 * time.Second})
+	rig.followWaits(t, 7, at, landingWaits[:2])
 }
 
 // An UNKNOWN conflict result stored before the pull request starts to land holds no landing wait:
-// the repair reads the new landing pull request at once, then waits 15 s and 30 s.
+// the repair reads the new landing pull request at once, then waits 2 s and 4 s.
 //
 // Fails where a landing pull request whose conflict result is UNKNOWN is read at each run of the
-// repair, which asks to run again after windowWakeGap.
+// repair, which asks to run again after windowWakeGap, or where the waits start at 15 s.
 func TestAnUnknownConflictResultStoredBeforeAPullRequestLandsHoldsNoLandingWait(t *testing.T) {
 	t.Parallel()
 	rig := startLandingCensusRig(t, false, 7)
@@ -133,28 +140,120 @@ func TestAnUnknownConflictResultStoredBeforeAPullRequestLandsHoldsNoLandingWait(
 			run.reads[7], rig.conflict(t, 7))
 	}
 	rig.stage(t, 7)
-	rig.followWaits(t, 7, time.Second, []time.Duration{15 * time.Second, 30 * time.Second})
+	rig.followWaits(t, 7, time.Second, landingWaits[:2])
 }
 
 // A landing pull request that waits for GitHub's conflict result is read at once at a new head, and
-// the waits start again at 15 s.
+// the waits start again at 2 s.
 //
 // Fails where a landing pull request whose conflict result is UNKNOWN is read at each run of the
-// repair, which asks to run again after windowWakeGap.
-func TestALandingPullRequestsNewHeadIsReadAtOnceAndWaits15Seconds(t *testing.T) {
+// repair, which asks to run again after windowWakeGap, or where the waits start at 15 s.
+func TestALandingPullRequestsNewHeadIsReadAtOnceAndWaits2Seconds(t *testing.T) {
 	t.Parallel()
 	rig := startLandingCensusRig(t, true, 7)
 	rig.pushBase(t, "base-2")
 	rig.answerAll("UNKNOWN")
-	if run := rig.runAt(t, 0); run.reads[7] == 0 {
-		t.Fatal("setup: the repair did not read #7 after the push")
-	}
+	at := rig.followWaits(t, 7, 0, landingWaits[:3])
+	at += time.Second
 	rig.moveHead(t, 7, "head-7b")
-	rig.followWaits(t, 7, 5*time.Second, []time.Duration{15 * time.Second})
+	rig.followWaits(t, 7, at, landingWaits[:1])
 	var head string
 	if err := rig.r.pool.QueryRow(t.Context(), `select github_readiness->>'head' from pull_request_window_facts
 		where repo = 'acme/widgets' and number = 7`).Scan(&head); err != nil || head != "head-7b" {
 		t.Fatalf("the read at the new head stored head %q (%v); want head-7b", head, err)
+	}
+}
+
+// A landing pull request that GitHub answers at an older commit of the default branch than the one
+// the window knows, as where GitHub's answer lags a push or its test merge lags the tip it read, is
+// owed another read, and waits for it as one whose conflict result is unknown: 2 s after that read,
+// doubling to a minute. A move of the default branch makes it due at once and starts the waits again;
+// GitHub's answer at the new commit ends them.
+//
+// Fails where such a pull request is read at each run of the repair, which asks to run again after
+// windowWakeGap, or where the repair waits a minute after each read (windowReadinessRetryAfter).
+func TestALandingPullRequestGitHubAnswersAtAnOlderBaseIsReadAgainAfter2SecondsDoublingTo1Minute(t *testing.T) {
+	t.Parallel()
+	for name, behind := range map[string]bool{"an older tip": false, "a test merge behind the tip": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := startLandingCensusRig(t, true, 7)
+			older := func(merge string) {
+				tip := merge
+				if behind {
+					tip = rig.base
+				}
+				rig.answerOlder(tip, merge)
+			}
+			rig.pushBase(t, "base-2")
+			older("base")
+			at := rig.followWaits(t, 7, 0, landingWaits[:6])
+			var stored struct {
+				conflict, base string
+				behind         bool
+			}
+			if err := rig.r.pool.QueryRow(t.Context(), `select github_readiness->>'conflict', github_readiness->>'base',
+					coalesce((github_readiness->>'base_behind_read')::boolean, false)
+				from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&stored.conflict, &stored.base, &stored.behind); err != nil ||
+				stored.conflict != "MERGEABLE" || stored.base != "base" || stored.behind != behind {
+				t.Fatalf("the reads stored %+v (%v); want MERGEABLE at base, behind the tip read %t", stored, err, behind)
+			}
+			at += 5 * time.Second
+			rig.pushBase(t, "base-3")
+			older("base-2")
+			at = rig.followWaits(t, 7, at, landingWaits[:2])
+			rig.answerAll("MERGEABLE")
+			at += landingWaits[2]
+			if run := rig.runAt(t, at); run.reads[7] == 0 || !rig.answered(t) {
+				t.Fatalf("the repair at %s read #7 %d times and stored no answer at base-3", at, run.reads[7])
+			}
+			if run := rig.runAt(t, at+landingWaits[0]); run.asked || run.next >= 0 {
+				t.Fatalf("after the answer at base-3 the repair at %s sent GitHub a request (%t) or asked to run again at %s",
+					at+landingWaits[0], run.asked, run.next)
+			}
+		})
+	}
+}
+
+// A landing pull request whose read stores nothing, as where an invalidation comes during the read,
+// keeps no count of reads to wait by, so the repair runs again after windowWakeGap, as for any
+// landing pull request it read before the waits, not after windowReadinessRetryAfter.
+//
+// Fails where the repair waits windowReadinessRetryAfter after a run that left a landing pull request
+// due: its landing waits that long for the next read.
+func TestALandingPullRequestWhoseReadStoresNothingIsReadAgainAfterTheWakeGap(t *testing.T) {
+	t.Parallel()
+	rig := startLandingCensusRig(t, true, 7)
+	rig.pushBase(t, "base-2")
+	rig.answerAll("UNKNOWN")
+	var once sync.Once
+	var invalidated error
+	rig.fake.mu.Lock()
+	count := rig.fake.readinessQueryTime
+	rig.fake.readinessQueryTime = func(repo, query string) {
+		count(repo, query)
+		if strings.Contains(query, "p0:pullRequest") && strings.Contains(query, "readinessHead:statusCheckRollup") {
+			once.Do(func() {
+				_, invalidated = rig.r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
+					where repo = 'acme/widgets' and number = 7`)
+			})
+		}
+	}
+	rig.fake.mu.Unlock()
+	run := rig.runAt(t, 0)
+	if invalidated != nil {
+		t.Fatal(invalidated)
+	}
+	if run.reads[7] == 0 || rig.conflict(t, 7) != "MERGEABLE" {
+		t.Fatalf("setup: the repair read #7 %d times and stored the conflict result %q; want a read that stores nothing",
+			run.reads[7], rig.conflict(t, 7))
+	}
+	if run.next != windowWakeGap {
+		t.Fatalf("after a read of the landing #7 that stored nothing the repair asked to run again at %s; want %s", run.next, windowWakeGap)
+	}
+	if run := rig.runAt(t, windowWakeGap); run.reads[7] == 0 || rig.conflict(t, 7) != "UNKNOWN" {
+		t.Fatalf("the repair at %s read #7 %d times and stored the conflict result %q; want a read that stores UNKNOWN",
+			windowWakeGap, run.reads[7], rig.conflict(t, 7))
 	}
 }
 
@@ -215,7 +314,7 @@ func TestAPullRequestGitHubLeavesUnansweredIsReadAgainAfter30SecondsDoublingTo10
 // repair sends anyway for another pull request, and its next wait counts from that read.
 //
 // Fails where a landing pull request whose conflict result is UNKNOWN is read at each run of the
-// repair, which asks to run again after windowWakeGap.
+// repair, which asks to run again after windowWakeGap, or where the waits start at 15 s.
 func TestAWaitingLandingPullRequestRidesInABatchTheRepairSendsAnyway(t *testing.T) {
 	t.Parallel()
 	rig := startLandingCensusRig(t, false, 7, 8)
@@ -227,18 +326,19 @@ func TestAWaitingLandingPullRequestRidesInABatchTheRepairSendsAnyway(t *testing.
 		}
 		return "MERGEABLE"
 	})
-	if run := rig.runAt(t, 0); run.reads[7] == 0 || run.next != 15*time.Second {
-		t.Fatalf("the repair read #7 %d times after the push and asked to run again at %s; want a read and 15s", run.reads[7], run.next)
+	if run := rig.runAt(t, 0); run.reads[7] == 0 || run.next != landingWaits[0] {
+		t.Fatalf("the repair read #7 %d times after the push and asked to run again at %s; want a read and %s",
+			run.reads[7], run.next, landingWaits[0])
 	}
 	batches := rig.batches.Load()
 	invalidateReadinessTest(t, rig.r, 8)
-	run := rig.runAt(t, 4*time.Second)
+	run := rig.runAt(t, time.Second)
 	if run.reads[7] != 1 || run.reads[8] != 1 || rig.batches.Load()-batches != 1 {
-		t.Fatalf("the repair at 4s read #7 %d times and #8 %d times in %d readiness batches; want one read of each in one batch",
+		t.Fatalf("the repair at 1s read #7 %d times and #8 %d times in %d readiness batches; want one read of each in one batch",
 			run.reads[7], run.reads[8], rig.batches.Load()-batches)
 	}
-	if want := 4*time.Second + 30*time.Second; run.next != want {
-		t.Fatalf("after #7 rode in #8's batch at 4s the repair asked to run again at %s; want %s", run.next, want)
+	if want := time.Second + landingWaits[1]; run.next != want {
+		t.Fatalf("after #7 rode in #8's batch at 1s the repair asked to run again at %s; want %s", run.next, want)
 	}
 	if got := rig.conflict(t, 7) + " " + rig.conflict(t, 8); got != "UNKNOWN MERGEABLE" {
 		t.Fatalf("the batch stored the conflict results %s; want UNKNOWN MERGEABLE", got)

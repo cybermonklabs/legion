@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -105,6 +106,20 @@ func (rig *landingCensusRig) answerAll(mergeable string) {
 	rig.answer(func(int) string { return mergeable })
 }
 
+// answerOlder has GitHub answer each of the rig's pull requests MERGEABLE with a test merge of its
+// head on merge, an older commit of the default branch, and tip as the branch's tip.
+func (rig *landingCensusRig) answerOlder(tip, merge string) {
+	rig.answerAll("MERGEABLE")
+	rig.fake.mu.Lock()
+	defer rig.fake.mu.Unlock()
+	for _, n := range rig.numbers {
+		p := rig.fake.direct[n]
+		p["baseRef"] = map[string]any{"target": map[string]any{"oid": tip}}
+		p["potentialMergeCommit"].(map[string]any)["parents"] = map[string]any{"nodes": []any{
+			map[string]any{"oid": merge}, map[string]any{"oid": p["headRefOid"]}}}
+	}
+}
+
 // stage puts numbers, at their heads head-<number>, in a merge bot staging that passed.
 func (rig *landingCensusRig) stage(t *testing.T, numbers ...int) {
 	t.Helper()
@@ -186,6 +201,9 @@ type landingCensusPath struct {
 	script   func(t *testing.T, rig *landingCensusRig, at time.Duration)
 	// charged and total are the most requests the path may cost.
 	charged, total int64
+	// reads, where set, are the times the path must read at: main's, where the head must send the
+	// reads main sends at main's times. The census marks such a path for the comparison of the times.
+	reads []time.Duration
 }
 
 type landingCensusRun struct {
@@ -229,14 +247,14 @@ func runLandingCensusPath(t *testing.T, p landingCensusPath) landingCensusRun {
 }
 
 // landingPushScript pushes the default branch from base to base-2 at 0, where GitHub answers
-// UNKNOWN, and answers MERGEABLE from answerAt (never where zero).
+// UNKNOWN, and answers MERGEABLE from answerAt (never where zero), at the first wake from then.
 func landingPushScript(answerAt time.Duration) func(*testing.T, *landingCensusRig, time.Duration) {
 	return func(t *testing.T, rig *landingCensusRig, at time.Duration) {
 		switch {
 		case at == 0:
 			rig.pushBase(t, "base-2")
 			rig.answerAll("UNKNOWN")
-		case answerAt > 0 && at == answerAt:
+		case answerAt > 0 && at >= answerAt && at-windowWakeGap < answerAt:
 			rig.answerAll("MERGEABLE")
 		}
 	}
@@ -244,20 +262,47 @@ func landingPushScript(answerAt time.Duration) func(*testing.T, *landingCensusRi
 
 // TestLandingReadRequestsPerPath counts the requests GitHub receives from the readiness repair, woken
 // every windowWakeGap, on each path: landing pull requests after a push to the default branch while
-// GitHub computes their merge, and pull requests whose read GitHub leaves out or fails. charged
-// counts the installation token's GraphQL queries and REST reads, total those and the token
-// requests. It also measures how long after GitHub's answer the stored facts hold it. With
-// REQUEST_CENSUS_OUT set it appends each count, the wakes it ran, the reads and each delay to that
-// file instead of checking them, over a wider grid of answer times, so the same test measures any
-// build; REQUEST_CENSUS_PLANT adds one query of its own to each path.
+// GitHub computes their merge or answers at an older commit, and pull requests whose read GitHub
+// leaves out or fails. charged counts the installation token's GraphQL queries and REST reads, total
+// those and the token requests. It also measures how long after GitHub's answer the stored facts
+// hold it, and, on a path that sets reads, the times it reads at. With REQUEST_CENSUS_OUT set it
+// appends each count, the wakes it ran, the reads and each delay to that file instead of checking
+// them, over a wider grid of answer times, so the same test measures any build; REQUEST_CENSUS_PLANT
+// adds one query of its own to each path.
 func TestLandingReadRequestsPerPath(t *testing.T) {
 	t.Parallel()
 	out := os.Getenv("REQUEST_CENSUS_OUT")
+	omitted := func(answerAt time.Duration) func(*testing.T, *landingCensusRig, time.Duration) {
+		return func(t *testing.T, rig *landingCensusRig, at time.Duration) {
+			switch {
+			case at == 0:
+				rig.fake.mu.Lock()
+				rig.fake.omitDirect = map[int]bool{7: true}
+				rig.fake.mu.Unlock()
+				invalidateReadinessTest(t, rig.r, 7)
+			case answerAt > 0 && at == answerAt:
+				rig.fake.mu.Lock()
+				rig.fake.omitDirect = nil
+				rig.fake.mu.Unlock()
+			}
+		}
+	}
+	failed := func(t *testing.T, rig *landingCensusRig, at time.Duration) {
+		if at == 0 {
+			rig.fake.mu.Lock()
+			rig.fake.nodeRefused, rig.fake.refuseInternal = map[int]string{7: "."}, true
+			rig.fake.mu.Unlock()
+			invalidateReadinessTest(t, rig.r, 7)
+		}
+	}
 	for _, p := range []landingCensusPath{
 		{name: "a base push with 3 landing pull requests answered from 60 s", landing: true, numbers: []int{7, 8, 9},
-			span: 2 * time.Minute, answerAt: time.Minute, script: landingPushScript(time.Minute), charged: 8, total: 8},
+			span: 2 * time.Minute, answerAt: time.Minute, script: landingPushScript(time.Minute), charged: 12, total: 12},
+		{name: "a landing pull request GitHub answers 3 s after the base push", landing: true, numbers: []int{7},
+			span: 30 * time.Second, answerAt: 3 * time.Second, script: landingPushScript(3 * time.Second), charged: 4, total: 4,
+			reads: []time.Duration{2 * time.Second, 4 * time.Second}},
 		{name: "a landing pull request after a second base push at 60 s, answered from 100 s", landing: true, numbers: []int{7},
-			span: 150 * time.Second, answerAt: 100 * time.Second, charged: 12, total: 12,
+			span: 150 * time.Second, answerAt: 100 * time.Second, charged: 22, total: 22,
 			script: func(t *testing.T, rig *landingCensusRig, at time.Duration) {
 				switch at {
 				case 0:
@@ -271,7 +316,7 @@ func TestLandingReadRequestsPerPath(t *testing.T) {
 				}
 			}},
 		{name: "a landing pull request GitHub never answers, over 3 min", landing: true, numbers: []int{7},
-			span: 3 * time.Minute, script: landingPushScript(0), charged: 10, total: 10},
+			span: 3 * time.Minute, script: landingPushScript(0), charged: 14, total: 14},
 		{name: "2 landing pull requests unknown from 2 s and 4 s, answered from 6 s", landing: true, numbers: []int{7, 8},
 			span: 40 * time.Second, answerAt: 6 * time.Second, charged: 6, total: 6,
 			script: func(t *testing.T, rig *landingCensusRig, at time.Duration) {
@@ -292,7 +337,7 @@ func TestLandingReadRequestsPerPath(t *testing.T) {
 				}
 			}},
 		{name: "a landing pull request whose readiness sweep at 70 s stores unknown while it waits, over 200 s", landing: true, numbers: []int{7},
-			span: 200 * time.Second, charged: 14, total: 14,
+			span: 200 * time.Second, charged: 20, total: 20,
 			script: func(t *testing.T, rig *landingCensusRig, at time.Duration) {
 				landingPushScript(0)(t, rig, at)
 				if at == 70*time.Second {
@@ -303,39 +348,33 @@ func TestLandingReadRequestsPerPath(t *testing.T) {
 					}
 				}
 			}},
-		{name: "a pull request whose alias GitHub omits, over 10 min of wakes, answered from 3 min", numbers: []int{7},
-			span: 10 * time.Minute, answerAt: 3 * time.Minute, charged: 8, total: 8,
+		{name: "a landing pull request GitHub answers with a test merge behind the tip until 40 s, then at the tip", landing: true,
+			numbers: []int{7}, span: 2 * time.Minute, answerAt: 40 * time.Second, charged: 17, total: 17,
 			script: func(t *testing.T, rig *landingCensusRig, at time.Duration) {
 				switch at {
 				case 0:
-					rig.fake.mu.Lock()
-					rig.fake.omitDirect = map[int]bool{7: true}
-					rig.fake.mu.Unlock()
-					invalidateReadinessTest(t, rig.r, 7)
-				case 3 * time.Minute:
-					rig.fake.mu.Lock()
-					rig.fake.omitDirect = nil
-					rig.fake.mu.Unlock()
+					rig.pushBase(t, "base-2")
+					rig.answerOlder("base-2", "base")
+				case 40 * time.Second:
+					rig.answerAll("MERGEABLE")
 				}
 			}},
+		{name: "a pull request whose alias GitHub omits, over 10 min of wakes, answered from 3 min", numbers: []int{7},
+			span: 10 * time.Minute, answerAt: 3 * time.Minute, charged: 8, total: 8, script: omitted(3 * time.Minute)},
 		{name: "a pull request whose alias GitHub fails, never answered, over 10 min of wakes", numbers: []int{7},
-			span: 10 * time.Minute, charged: 10, total: 10,
-			script: func(t *testing.T, rig *landingCensusRig, at time.Duration) {
-				if at == 0 {
-					rig.fake.mu.Lock()
-					rig.fake.nodeRefused, rig.fake.refuseInternal = map[int]string{7: "."}, true
-					rig.fake.mu.Unlock()
-					invalidateReadinessTest(t, rig.r, 7)
-				}
-			}},
+			span: 10 * time.Minute, charged: 10, total: 10, script: failed},
+		{name: "a pull request whose alias GitHub omits, never answered, over 1 hour of wakes every 2 s", numbers: []int{7},
+			span: time.Hour, charged: 20, total: 20, script: omitted(0)},
+		{name: "a pull request whose alias GitHub fails, never answered, over 1 hour of wakes every 2 s", numbers: []int{7},
+			span: time.Hour, charged: 20, total: 20, script: failed},
 	} {
 		t.Run(p.name, func(t *testing.T) {
 			t.Parallel()
 			run := runLandingCensusPath(t, p)
 			want := int(p.span / windowWakeGap)
 			if out != "" {
-				appendLandingCensus(t, out, fmt.Sprintf("path=%s\tcharged=%d\ttotal=%d\twakes=%d\twant_wakes=%d\tstored_at=%s\treads=%v",
-					p.name, run.charged, run.total, run.wakes, want, landingCensusSeconds(run.stored), run.reads))
+				appendLandingCensus(t, out, fmt.Sprintf("path=%s\tcharged=%d\ttotal=%d\twakes=%d\twant_wakes=%d\tstored_at=%s\tsame_reads=%t\treads=%v",
+					p.name, run.charged, run.total, run.wakes, want, landingCensusSeconds(run.stored), p.reads != nil, run.reads))
 				return
 			}
 			if run.wakes != want {
@@ -344,6 +383,9 @@ func TestLandingReadRequestsPerPath(t *testing.T) {
 			if run.charged > p.charged || run.total > p.total {
 				t.Errorf("GitHub received %d charged requests and %d in all, with reads at %v; want at most %d and %d",
 					run.charged, run.total, run.reads, p.charged, p.total)
+			}
+			if p.reads != nil && !slices.Equal(run.reads, p.reads) {
+				t.Errorf("the repair read at %v; want main's reads at %v", run.reads, p.reads)
 			}
 			if p.answerAt > 0 && (run.stored < 0 || run.stored > p.answerAt+time.Minute) {
 				t.Errorf("GitHub's answer from %s was stored at %s; want it within a minute", p.answerAt, run.stored)
