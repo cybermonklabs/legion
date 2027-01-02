@@ -116,6 +116,7 @@ go_test(
         "main_test.go",
         "member_state_test.go",
         "mint_backoff_replicas_test.go",
+        "minute_wait_test.go",
         "named_test.go",
         "observed_rank_test.go",
         "pass_retry_test.go",
