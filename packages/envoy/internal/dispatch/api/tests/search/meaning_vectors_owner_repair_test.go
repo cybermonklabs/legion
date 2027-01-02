@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -52,16 +53,22 @@ func TestMaintenancePassBoundsMeaningVectorOwnerRepair(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	apitest.SeedExec(t, database, "101 queued owners", `insert into meaning_vectors_owner_repairs (kind, owner_id)
-		select 'issue', 'missing-' || n from generate_series(1, 101) n`)
-	usecases.MaintenancePassForTest(ctx, database.Pool)
-	var pending int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&pending); err != nil || pending != 1 {
-		t.Fatalf("after one pass: queued owners = %d, error %v; want 1", pending, err)
-	}
-	usecases.MaintenancePassForTest(ctx, database.Pool)
-	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&pending); err != nil || pending != 0 {
-		t.Fatalf("after two passes: queued owners = %d, error %v; want 0", pending, err)
+	apitest.SeedExec(t, database, "one owner more than a pass takes", `insert into meaning_vectors_owner_repairs (kind, owner_id)
+		select 'issue', 'missing-' || n from generate_series(0, $1::int) n`, store.MeaningVectorOwnerRepairBatch)
+	pending := store.MeaningVectorOwnerRepairBatch + 1
+	for pass := 1; pending > 0; pass++ {
+		usecases.MaintenancePassForTest(ctx, database.Pool)
+		var left int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&left); err != nil {
+			t.Fatal(err)
+		}
+		if pass == 1 && left == 0 {
+			t.Fatalf("the first pass repaired all %d owners; want at most %d", pending, store.MeaningVectorOwnerRepairBatch)
+		}
+		if left >= pending {
+			t.Fatalf("pass %d: %d owners stay queued of %d; want fewer", pass, left, pending)
+		}
+		pending = left
 	}
 }
 

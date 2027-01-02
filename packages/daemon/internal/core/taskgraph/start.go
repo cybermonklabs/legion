@@ -229,7 +229,8 @@ const (
 	ReadPredecessor
 	ReadImportedPull
 	ReadSessionFit
-	// DropMessage retires a message that the agent does not need, because it reads its task from Dispatch.
+	// DropMessage retires a message that the agent does not need, because it reads its task from Dispatch, or
+	// because a new session replaces the one that the recovery notice is for.
 	DropMessage
 	// SendMessage lets the held message of this launch go on.
 	SendMessage
@@ -492,6 +493,7 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 		held = f.Dispatch.Session
 	}
 	endedQueued := w.State == WorkerQueued && w.Process == ProcessEnded
+	kept := w.State == WorkerQueued && w.Process == ProcessNone && !l.Prepared
 	unbound := l.Generation == 0 && held == ""
 	if free && f.Outside && (!w.OwnsLaunch || f.Place == PlaceDiffers) {
 		return waits
@@ -500,7 +502,7 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 	switch {
 	case free && f.Place == PlaceDiffers:
 		replace = otherWorkspace
-	case !f.Outside && unbound && w.Session != "" && (free || endedQueued):
+	case !f.Outside && unbound && w.Session != "" && (free || endedQueued || kept):
 		if !f.Fit.Read {
 			return StartStep{Do: ReadSessionFit}
 		}
@@ -526,7 +528,7 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 		return startWaits(MissingPodRound)
 	}
 	if (step.Notice || step.NoticeOnly) && replace != "" {
-		return startWaits(MissingMessageEnd)
+		return StartStep{Do: DropMessage}
 	}
 	boundSession := f.Dispatch.ReportRoute && f.Dispatch.Session == w.Session
 	keyed := attach && (f.Dispatch.KeyBound || f.RunsWithKey && !boundSession)

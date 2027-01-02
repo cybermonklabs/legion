@@ -2,7 +2,7 @@ import type { RefObject } from "react";
 import { ROW_OWNER_SELECTOR } from "../../components/list-pane/row-pane-keys";
 import type { ListMarks } from "../../components/MultiSelect";
 import type { SelectionOverflow } from "../../components/SelectionBar";
-import { type KeyBinding, takesText } from "../shell/keymap";
+import { type KeyBinding, takesText } from "../../hooks/keymap";
 import { outsideAskCard } from "./ask-card";
 import { askCardActions } from "./ask-card-keys";
 import { DONE_AGREE_SELECTOR, DONE_CHANGE_SELECTOR } from "./DoneControls";

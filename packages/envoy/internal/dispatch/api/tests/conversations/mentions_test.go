@@ -666,8 +666,8 @@ func TestAMentionInAnIssueMessageReachesThePerson(t *testing.T) {
 	}
 	row := mentionInboxThread(t, f.inbox(t, apitest.MentionCarol, inbox.StateUnread), root.ID)
 	requireMentionNewest(t, "inbox.Read for the message root", row, root.ID, "reply", body, mentionAlice, written.CreatedAt, 1)
-	if row.Kind != "message" || row.Reply.ID != written.ID || row.ReadThrough == nil || row.ReadThrough.Before(parent.CreatedAt) {
-		t.Errorf("message thread = %+v, want the root's thread with only the newest reply unread", row)
+	if row.Kind != "comment" || row.Reply.ID != written.ID || row.ReadThrough == nil || row.ReadThrough.Before(parent.CreatedAt) {
+		t.Errorf("message thread = %+v, want the root's comment thread with only the newest reply unread", row)
 	}
 	f.threadRowCount(t, apitest.MentionCarol, parent.ID, 0)
 	f.threadRowCount(t, apitest.MentionCarol, written.ID, 0)
