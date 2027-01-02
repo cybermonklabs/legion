@@ -534,7 +534,8 @@ self_test() {
   expect lost-answer "the receipt changed" after.json "${counts/'"r"'/'"s"'}" later.json "${counts/'"r"'/'"s"'}"
   expect killed "the receipt changed" later.json "${counts/'"r"'/'"s"'}"
   printf '{"attempts":[{"id":"a","definition":{"role":"implementer"},"launches":[{"number":1}],"report":{"id":"r","launch":1,"status":"applied","summary":"s","commit":"c1","pull_request":{"number":3}}},
-    {"id":"t","definition":{"role":"tester"},"launches":[],"report":null}]}' >"$work/workflow.json"
+    {"id":"d","task_key":"default/implementer","definition":{"role":"implementer"},"launches":[{"number":1}],"report":null},
+    {"id":"t","definition":{"role":"tester"},"launches":[],"report":null}]}' | of_plan >"$work/workflow.json"
   if [ "$(work_of "$work/workflow.json" | jq -c .)" != '[{"id":"a","launches":1,"receipt":"r","from":1,"status":"applied","facts":["s","","c1",3]}]' ]; then
     printf 'FAIL self-test, the implementer of an answer of Dispatch: %s\n' "$(work_of "$work/workflow.json" | jq -c .)" >&2
     faults=1
@@ -852,7 +853,7 @@ self_test >/dev/null || unknown "the judge does not see its own faults"
 trap - EXIT
 
 work_now() {
-  staging read "$issue" work >"$dir/workflow.json" || return 1
+  staging read "$issue" work | of_plan >"$dir/workflow.json" || return 1
   agents=$(agents_in "$dir/workflow.json")
   work_of "$dir/workflow.json" >"$1"
 }
