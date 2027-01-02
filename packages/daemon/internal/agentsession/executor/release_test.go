@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +21,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
@@ -807,6 +810,161 @@ func (l *reaperKillingLog) ConfirmIdle(ctx context.Context, sid uuid.UUID, repor
 		}
 	}
 	return drain, err
+}
+
+func TestADrainedReaperIsTakenForGoneOnlyOnCertainEvidence(t *testing.T) {
+	const thisBoot, otherBoot = "8c6f3a0e-3b5d-4e44-9a7c-1d2e3f405162", "1f0e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"
+	const noProcess = 1<<22 + 1
+	put := func(t *testing.T, path, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type proc struct {
+		root   string
+		forker sessionlog.Forker
+	}
+	status := func(state string, start int) func(*testing.T, *proc) {
+		return func(t *testing.T, p *proc) {
+			put(t, filepath.Join(p.root, strconv.Itoa(p.forker.PID), "stat"),
+				fmt.Sprintf("%d (legion-toolreap) %s%s %d\n", p.forker.PID, state, strings.Repeat(" 0", 18), start))
+		}
+	}
+	unproven := func(edit func(*testing.T, *proc)) func(*testing.T, *proc) {
+		return func(t *testing.T, p *proc) {
+			p.forker.PID = noProcess
+			edit(t, p)
+		}
+	}
+	bootRead := func(data string) func(*testing.T, *proc) {
+		return unproven(func(t *testing.T, p *proc) { put(t, filepath.Join(p.root, "sys", "kernel", "random", "boot_id"), data) })
+	}
+	remove := func(parts ...string) func(*testing.T, *proc) {
+		return func(t *testing.T, p *proc) {
+			if err := os.Remove(filepath.Join(append([]string{p.root}, parts...)...)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	thread := 0
+	if tasks, err := os.ReadDir("/proc/self/task"); err == nil {
+		for _, task := range tasks {
+			if tid, err := strconv.Atoi(task.Name()); err == nil && tid != os.Getpid() && (thread == 0 || tid < thread) {
+				thread = tid
+			}
+		}
+	}
+	if thread == 0 {
+		t.Fatal("this test process shows no thread but its leader; the thread case shows nothing")
+	}
+	cases := []struct {
+		name        string
+		edit        func(*testing.T, *proc)
+		gone, known bool
+	}{
+		{"a_running_reaper_is_not_gone", status("S", 777), false, true},
+		{"an_exited_reaper_awaiting_its_parent_is_gone", status("Z", 777), true, true},
+		{"a_pid_a_later_process_took_is_gone", status("S", 778), true, true},
+		{"a_pid_the_kernel_has_no_process_at_is_gone", unproven(func(*testing.T, *proc) {}), true, true},
+		{"a_live_pid_that_proc_hides_stays_pending", func(*testing.T, *proc) {}, false, false},
+		{"an_unreadable_status_stays_pending", func(t *testing.T, p *proc) {
+			if err := os.MkdirAll(filepath.Join(p.root, strconv.Itoa(p.forker.PID), "stat"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, false, false},
+		{"a_partial_status_stays_pending", func(t *testing.T, p *proc) {
+			put(t, filepath.Join(p.root, strconv.Itoa(p.forker.PID), "stat"), fmt.Sprintf("%d (legion-toolreap) S 1", p.forker.PID))
+		}, false, false},
+		{"a_pid_the_kernel_refuses_to_open_stays_pending", func(t *testing.T, p *proc) {
+			p.forker.PID = thread
+			status("S", 778)(t, p)
+		}, false, false},
+		{"an_unconfirmed_proc_numbering_stays_pending", func(t *testing.T, p *proc) {
+			status("S", 778)(t, p)
+			remove("self", "fdinfo")(t, p)
+			if err := os.Mkdir(filepath.Join(p.root, "self", "fdinfo"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, false, false},
+		{"a_blank_boot_read_stays_pending", bootRead(""), false, false},
+		{"a_truncated_boot_read_stays_pending", bootRead(thisBoot[:13]), false, false},
+		{"a_boot_read_that_names_no_boot_stays_pending", bootRead("boot-a\n"), false, false},
+		{"an_unreadable_boot_stays_pending", unproven(remove("sys", "kernel", "random", "boot_id")), false, false},
+		{"a_reaper_recorded_under_another_boot_stays_pending", unproven(func(_ *testing.T, p *proc) { p.forker.BootID = otherBoot }), false, false},
+		{"a_recorded_boot_that_names_no_boot_stays_pending", unproven(func(_ *testing.T, p *proc) { p.forker.BootID = "boot-a" }), false, false},
+		{"another_pid_namespace_stays_pending", unproven(func(_ *testing.T, p *proc) { p.forker.PIDNamespace++ }), false, false},
+		{"an_unreadable_pid_namespace_stays_pending", unproven(remove("self", "ns", "pid")), false, false},
+		{"an_identity_without_its_start_stays_pending", unproven(func(_ *testing.T, p *proc) { p.forker.StartTicks = 0 }), false, false},
+		{"an_identity_without_its_namespace_stays_pending", unproven(func(_ *testing.T, p *proc) { p.forker.PIDNamespace = 0 }), false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := proc{root: t.TempDir()}
+			put(t, filepath.Join(p.root, "sys", "kernel", "random", "boot_id"), thisBoot+"\n")
+			put(t, filepath.Join(p.root, "self", "ns", "pid"), "")
+			if err := os.Symlink("/proc/self/fdinfo", filepath.Join(p.root, "self", "fdinfo")); err != nil {
+				t.Fatal(err)
+			}
+			var ns unix.Stat_t
+			if err := unix.Stat(filepath.Join(p.root, "self", "ns", "pid"), &ns); err != nil {
+				t.Fatal(err)
+			}
+			p.forker = sessionlog.Forker{PID: os.Getpid(), StartTicks: 777, BootID: thisBoot, PIDNamespace: ns.Ino}
+			tc.edit(t, &p)
+			gone, err := forkerGone(p.root, p.forker)
+			if gone != tc.gone || (err == nil) != tc.known {
+				t.Fatalf("forkerGone = %v, %v; want gone %v with the evidence known %v", gone, err, tc.gone, tc.known)
+			}
+		})
+	}
+}
+
+func TestAStartedReaperIsGoneOnlyOnceItsExitIsWaitable(t *testing.T) {
+	cmd := exec.Command("/bin/sh", "-c", "read line; exit 0")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = in.Close()
+		_ = cmd.Wait()
+	})
+	gen := &generation{reaper: cmd, forker: sessionlog.Forker{PID: cmd.Process.Pid}}
+	if gone, err := reaperExited(gen); gone || err != nil {
+		t.Fatalf("a running reaper reads gone %v (%v); want running", gone, err)
+	}
+	named := &generation{reaper: cmd, forker: sessionlog.Forker{PID: cmd.Process.Pid + 1}}
+	if gone, err := reaperExited(named); gone || err == nil {
+		t.Fatalf("a reaper the log names by another pid reads gone %v (%v); want its exit unknown", gone, err)
+	}
+	if err := in.Close(); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the started reaper's exit to be waitable", func() bool {
+		gone, err := reaperExited(gen)
+		return gone && err == nil
+	})
+	if !gen.markCollected() {
+		t.Fatal("the reaper was marked collected before its parent collected it")
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("the exit check collected the reaper itself: %v", err)
+	}
+	asked := 0
+	reused := func(int) (bool, error) {
+		asked++
+		return true, nil
+	}
+	if gone, err := gen.childExited(reused); gone || err == nil || asked != 0 {
+		t.Fatalf("a collected reaper reads gone %v (%v) after %d waits on its pid; want its exit unknown with no wait on a pid another process may hold", gone, err, asked)
+	}
 }
 
 type refusedIdleAnswer struct {

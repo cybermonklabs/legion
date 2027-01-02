@@ -101,6 +101,9 @@ type generation struct {
 	// adopted marks a generation reached through another incarnation's reaper rather than
 	// opened here, so its client is closed when the work that adopted it is done.
 	adopted bool
+
+	collectMu sync.Mutex
+	collected bool
 }
 
 // killGroup ends every process of this generation's cgroup. It refuses outright for a shared

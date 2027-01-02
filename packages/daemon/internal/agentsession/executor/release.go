@@ -503,21 +503,16 @@ func (e *Executor) closesHold(session uuid.UUID, gen *generation) error {
 	return nil
 }
 
-func reaperGone(gen *generation) bool {
-	return gen.forker.PID > 0 && gen.forker.StartTicks != 0 && !toolwrap.Alive(gen.forker.PID, uint64(gen.forker.StartTicks))
-}
-
 func (e *Executor) loseDrained(session uuid.UUID, gen *generation, cause error) error {
 	if err := e.recordLoss(e.ctx, session, gen.number, fmt.Sprintf("%s: %v", lossUnanswered, cause)); err != nil {
 		return fmt.Errorf("%w: %w", errLossOwed, err)
 	}
-	if gen.reaper != nil {
-		if err := endReaper(gen); err != nil {
-			e.cfg.Logf("executor: reap session %s's dead reaper of generation %d: %v", session, gen.number, err)
+	if gen.reaper != nil && gen.markCollected() {
+		if _, err := gen.reaper.Process.Wait(); err != nil {
+			e.cfg.Logf("executor: collect session %s's exited reaper of generation %d: %v", session, gen.number, err)
 		}
-	} else {
-		_ = gen.launcher.Close()
 	}
+	_ = gen.launcher.Close()
 	e.removeReaperState(session, gen)
 	return nil
 }
@@ -564,7 +559,13 @@ func (e *Executor) finishDrain(session uuid.UUID, gen *generation) error {
 	default:
 		e.markDraining(session, gen)
 		if err := e.answerIdle(session, reporter, gen, drain); err != nil {
-			if errors.Is(err, errGenerationBusy) || !reaperGone(gen) {
+			if errors.Is(err, errGenerationBusy) {
+				return err
+			}
+			switch exited, why := reaperExited(gen); {
+			case why != nil:
+				return fmt.Errorf("%w; whether its reaper exited is not known: %w", err, why)
+			case !exited:
 				return err
 			}
 			return e.loseDrained(session, gen, err)
@@ -738,6 +739,7 @@ func (e *Executor) idleByLog(session uuid.UUID, gen *generation) error {
 
 func endReaper(gen *generation) error {
 	signalErr := gen.reaper.Process.Signal(syscall.SIGTERM)
+	gen.markCollected()
 	waited := make(chan error, 1)
 	go func() {
 		_, err := gen.reaper.Process.Wait()
