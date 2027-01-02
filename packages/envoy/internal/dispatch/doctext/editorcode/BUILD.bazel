@@ -1,75 +1,75 @@
-load("//bazel/bun:defs.bzl", "bun_build")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
-# gazelle:build_tags editorengine
 
-# keep
-bun_build(
-    name = "answers",
-    srcs = [
+
+
+
+        "-euc",
+        "//packages/envoy/internal/dispatch/blockwire",
+        "//packages/envoy/internal/dispatch/doctext",
+        "//packages/envoy/internal/dispatch/doctext",
         "//packages/envoy/internal/dispatch/doctext:testdata/server-text.json",
+        "//packages/envoy/internal/dispatch/doctext:testdata/server-text.json",  # keep
+        "//packages/envoy/internal/dispatch/editorengine",
+        "//packages/envoy/internal/dispatch/editorengine",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
         "//packages/proof-editor:scripts/build-engine-bundle.ts",
         "//packages/proof-editor:scripts/engine-answers.ts",
         "//packages/proof-editor:srcs",
-    ],
-    command = [
-        "sh",
-        "-euc",
-        "bun scripts/build-engine-bundle.ts --out engine.js; bun scripts/engine-answers.ts --engine engine.js --out answers/answers.json ../envoy/internal/dispatch/doctext/testdata/server-text.json",
-    ],
-    directory = "packages/proof-editor",
-    out_dir = "answers",
-)
-
-go_library(
-    name = "editorcode",
-    srcs = [
+        ":answers",  # keep
+        ":editorcode",
         "answers.go",
+        "bun scripts/build-engine-bundle.ts --out engine.js; bun scripts/engine-answers.ts --engine engine.js --out answers/answers.json ../envoy/internal/dispatch/doctext/testdata/server-text.json",
+        "bun_test.go",
         "codec.go",
+        "codec_test.go",
+        "cpu:4",
         "places.go",
+        "resources:memory:5500",
+        "sh",
+        "v8_test.go",
         "wire.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/doctext/editorcode",
-    visibility = ["//packages/envoy:__subpackages__"],
-    deps = [
-        "//packages/envoy/internal/dispatch/blockwire",
-        "//packages/envoy/internal/dispatch/doctext",
-        "//packages/envoy/internal/dispatch/editorengine",
-        "//packages/envoy/internal/dispatch/pmdoc",
     ],
-)
-
-go_test(
-    name = "editorcode_test",
-    size = "small",
-    timeout = "short",
-    srcs = [
-        "bun_test.go",
-        "codec_test.go",
-        "v8_test.go",
     ],
+    ],
+    ],
+    ],
+    ],
+    ],
+    command = [
     data = [
-        ":answers",  # keep
-        "//packages/envoy/internal/dispatch/doctext:testdata/server-text.json",  # keep
-    ],
-    shards = 1,  # keep
     deps = [
-        ":editorcode",
-        "//packages/envoy/internal/dispatch/doctext",
-        "//packages/envoy/internal/dispatch/editorengine",
-        "//packages/envoy/internal/dispatch/pmdoc",
-    ],
-)
-
-# keep
-go_tagged_test(
+    deps = [
+    directory = "packages/proof-editor",
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/doctext/editorcode",
+    name = "answers",
+    name = "editorcode",
+    name = "editorcode_test",
     name = "editorcode_v8_test",
-    timeout = "short",
     of = "editorcode_test",
+    out_dir = "answers",
+    shards = 1,  # keep
+    size = "small",
+    srcs = [
+    srcs = [
+    srcs = [
     tag = "editorengine",
     tags = [
-        "cpu:4",
-        "resources:memory:5500",
-    ],
+    timeout = "short",
+    timeout = "short",
+    visibility = ["//packages/envoy:__subpackages__"],
+# gazelle:build_tags editorengine
+# keep
+# keep
 )
+)
+)
+)
+bun_build(
+go_library(
+go_tagged_test(
+go_test(
+load("//bazel/bun:defs.bzl", "bun_build")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")

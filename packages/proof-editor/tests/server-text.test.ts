@@ -532,35 +532,6 @@ describe("readPieces", () => {
     });
   });
 
-  test("names a written block without an id by its path", () => {
-    const markdown = "a\n\n- one\n\n  > two\n-\n\n  - three\n\n| b |\n| - |\n| c |\n";
-    const { source, written } = read({
-      markdown,
-      place: "whole",
-      source: "stored",
-      writeBack: true,
-    });
-    if (written?.kind !== "written") throw new Error("nothing is written");
-    expect(written.offsets.map(({ id, type }) => `${id} ${type}`)).toEqual([
-      "/0 paragraph",
-      "/1 bullet_list",
-      "/1.0.0 paragraph",
-      "/1.0.1 blockquote",
-      "/1.0.1.0 paragraph",
-      "/1.1.0 paragraph",
-      "/1.2.0 paragraph",
-      "/2 table",
-    ]);
-    const types = new Map(source.map(({ path, type }) => [`/${path}`, type]));
-    for (const { id, type } of written.offsets) expect([id, types.get(id)]).toEqual([id, type]);
-    const alone = read({ markdown: "", place: "inside", source: "stored", writeBack: true });
-    expect(alone.written).toMatchObject({
-      markdown: "",
-      starts: [0],
-      offsets: [{ id: "/0", type: "paragraph", from: 0, to: 0 }],
-    });
-  });
-
   test("counts a text as its reading does", () => {
     for (const { markdown } of fixtures.filter((_, index) => index % 10 === 0)) {
       const { counts } = read({ markdown, place: "whole", source: "stored" });

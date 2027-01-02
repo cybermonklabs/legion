@@ -72,6 +72,26 @@ describe("the bundle's entry", () => {
     });
   });
 
+  test("reads pieces, and writes the blocks that it gave", () => {
+    const markdown = '- one\n\n:::callout{#c1 kind="note" title}\nword[^a]\n:::\n';
+    const context = { place: "inside", footnotes: ["a"] };
+    const pieces = [
+      { ...context, markdown, source: "sent" },
+      { ...context, markdown: "<div>", source: "sent" },
+    ];
+    const { readings, error } = call({ op: "read-pieces", pieces });
+    expect(error).toBeUndefined();
+    expect(readings).toMatchObject([
+      { kind: "answered", starts: [0, 7] },
+      { kind: "refused", refused: { kind: "html" } },
+    ]);
+    const { blocks } = readings[0];
+    const run = { ...context, blocks, before: [{ type: "paragraph" }], readBack: true };
+    expect(call({ op: "write-runs", runs: [run] })).toMatchObject({
+      writings: [{ kind: "written", markdown, same: true, read: blocks }],
+    });
+  });
+
   test.each(["nothing", "toString", undefined])("names an op that no module has: %p", (op) => {
     expect(call({ op })).toMatchObject({ error: { message: `the engine has no op ${op}` } });
   });
