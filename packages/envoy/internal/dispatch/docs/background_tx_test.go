@@ -879,6 +879,55 @@ func (r *backgroundCensusRecorder) Fatalf(format string, args ...any) {
 	r.T.Fatalf(format, args...)
 }
 
+func TestTheCensusExcusesOnlyRoomOwnershipWritesOnTheCompactionPool(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	main, err := database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer main.Release()
+	pool, err := database.Pool.Compaction()
+	if err != nil {
+		t.Fatal(err)
+	}
+	compaction, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer compaction.Release()
+
+	const take = "with taken as (update doc_room_state set owner = $2 where artifact_id = $1 returning artifact_id) select artifact_id from taken"
+	const update = "update artifacts set name = $2 where id = $1"
+	for _, row := range []struct {
+		name string
+		conn *pgx.Conn
+		sql  string
+		want string
+	}{
+		{name: "ownership write on compaction", conn: compaction.Conn(), sql: take},
+		{name: "ownership write on main", conn: main.Conn(), sql: take, want: "SQL outside a bounded transaction"},
+		{name: "other write on compaction", conn: compaction.Conn(), sql: update, want: "SQL outside a bounded transaction"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			statements := []storetest.SentStatement{{SQL: row.sql, Connection: 1}}
+			trace := &backgroundWireTrace{calls: []backgroundTraceCall{{conn: row.conn, wire: 1, first: 0, end: 1, sql: []string{row.sql}}}}
+			recorder := &backgroundCensusRecorder{T: t}
+			connections, beforeBegin := trace.connections(recorder, statements, 0)
+			checkBackgroundStatements(recorder, statements, connections, beforeBegin, 0)
+			if row.want == "" {
+				if len(recorder.messages) != 0 {
+					t.Errorf("the census refused the ownership write: %q", recorder.messages)
+				}
+				return
+			}
+			if len(recorder.messages) != 1 || !strings.Contains(recorder.messages[0], row.want) {
+				t.Errorf("the census reported %q, want one error containing %q", recorder.messages, row.want)
+			}
+		})
+	}
+}
+
 func TestTheCensusExcusesAClockReadOnlyWhereItsConnectionsNextStatementIsABeginOfItsCall(t *testing.T) {
 	t.Parallel()
 	on := func(wire int, sql string) storetest.SentStatement {
@@ -997,6 +1046,11 @@ func TestTheCensusExcusesAShortFailedCallOnlyWhenItsConnectionSentAPrefixOfItsQu
 	}
 }
 
+func compactionOwnershipWrite(conn *pgx.Conn, sql string) bool {
+	return writeSQL.MatchString(sql) && ownershipSQL.MatchString(sql) && strings.Contains(sql, "update doc_room_state ") &&
+		conn.PgConn() != nil && conn.Config().RuntimeParams["application_name"] == "dispatch-compaction"
+}
+
 func checkBackgroundStatements(t testing.TB, statements []storetest.SentStatement, connections map[int]*pgx.Conn, beforeBegin map[int]bool, offset int) {
 	t.Helper()
 	type phase int
@@ -1084,6 +1138,7 @@ func checkBackgroundStatements(t testing.TB, statements []storetest.SentStatemen
 			delete(open, conn)
 		case open[conn] == outside && sql == backgroundBatchClock && !statement.Failed && beforeBegin[offset+i]:
 			clocked[statement.Connection] = true
+		case open[conn] == outside && compactionOwnershipWrite(conn, sql):
 		case open[conn] == outside:
 			t.Errorf("SQL outside a bounded transaction on %s: %q", who, sql)
 		}

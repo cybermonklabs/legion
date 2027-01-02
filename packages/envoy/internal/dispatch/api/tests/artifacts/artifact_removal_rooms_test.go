@@ -359,7 +359,7 @@ func TestAMarkedDeleteAnswersWhileTheRoomCloseWaitsForTheOwnerLock(t *testing.T)
 		return dial(ctx)
 	})
 	testwait.Receive(t, "the document service's listener hub to listen", listening)
-	holderPID := holder.Conn().PgConn().PID()
+	holderPID := store.BackendPID(holder)
 	type waitingClose struct {
 		pid   int
 		began time.Time
