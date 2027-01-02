@@ -197,8 +197,10 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 	requireSourceEvent(t, database, "settings.architecture_source.updated-writer.json", listedSource(t, handler, "CORE", "architecture-sources", "acme/infra"), false)
 	synced := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.ArchitectureSyncsPath("CORE"), nil, "alice")
 	apitest.RequireTaken(t, "sync CORE's sources", synced, http.StatusOK)
-	testserver.SyncedSources(t, synced)
-	if sources := apitest.DecodeBody[core.PageForTest[model.ArchitectureSource]](t, synced).Items; len(sources) != 2 {
+	if sources := apitest.DecodeStrict[struct {
+		core.PageForTest[model.ArchitectureSource]
+		core.WriteRecipientFieldsForTest
+	}](t, synced).Items; len(sources) != 2 {
 		t.Fatalf("the sync answered the sources %+v, want CORE's two", sources)
 	}
 	issue := apitest.CreateComponentIssue(t, handler, "Both sources", nil, map[string]any{"mode": "explicit", "ids": []string{"api", "deploy"}})
