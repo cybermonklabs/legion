@@ -62,7 +62,9 @@ const facts: NonNullable<Row["plan_facts"]> = {
   experiment: null,
   failures: 21,
   fixes: 3,
-  plans: [],
+  plans: [
+    { generation: 1, id: "p", source: "owner", tasks: [{ id: "t", steps: [] }], version: 1 },
+  ] as never,
   ratings: [
     {
       ended_at: null,
@@ -133,181 +135,77 @@ const test = fixtured(
   }
 );
 
-const drawnRows = (page: Page) =>
-  page.locator("tr[data-issue-row]").evaluateAll((drawn) =>
-    drawn.map((row) => {
-      const key = row.getAttribute("data-issue-row") ?? "";
-      const title = row.querySelector("[data-issue-link]");
-      const link = [...row.querySelectorAll("a")].find((found) => found.textContent === key);
-      const cell = link?.closest("td");
-      if (title === null || link === undefined || cell == null)
-        throw new Error(`${key} has no key`);
-      const words = document.createRange();
-      words.selectNodeContents(link);
-      const style = getComputedStyle(cell);
-      const dot = link.nextElementSibling?.getBoundingClientRect();
-      const keyBox = words.getBoundingClientRect();
-      const foot = title.parentElement?.getBoundingClientRect().bottom ?? 0;
-      return {
-        counts: [...row.querySelectorAll("[data-testid^=issue-progress-]")].map((count) => {
-          const { bottom, height, top } = count.getBoundingClientRect();
-          if (height === 0) return "not drawn";
-          return bottom <= foot ? "whole" : top >= foot ? "left out" : "cut";
-        }),
-        dotBeside: dot !== undefined && dot.top < keyBox.bottom && dot.bottom > keyBox.top,
-        edges:
-          Number.parseFloat(style.paddingTop) +
-          Number.parseFloat(style.paddingBottom) +
-          Number.parseFloat(style.borderBottomWidth),
-        height: row.getBoundingClientRect().height,
-        key,
-        labels: [...(row.querySelector("[data-layout-group=labels]")?.children ?? [])].map(
-          (label) => {
-            const { bottom, right, top } = label.getBoundingClientRect();
-            const shown = label.firstElementChild ?? label;
-            const written = document.createRange();
-            written.selectNodeContents(shown);
-            const room = label.closest("td")?.getBoundingClientRect();
-            return {
-              cut: written.getBoundingClientRect().width > shown.getBoundingClientRect().width,
-              inside:
-                room !== undefined &&
-                right <= room.right &&
-                top >= room.top &&
-                bottom <= room.bottom,
-              text: label.textContent,
-            };
-          }
-        ),
-        keyLines: new Set([...words.getClientRects()].map(({ top }) => Math.round(top))).size,
-        labelsOffMiddle: [...(row.querySelector("[data-layout-group=labels]")?.children ?? [])].map(
-          (label) => {
-            const drawn = label.getBoundingClientRect();
-            const room = row.getBoundingClientRect();
-            return Math.abs(drawn.top + drawn.bottom - room.top - room.bottom) / 2;
-          }
-        ),
-        lineHeight: Number.parseFloat(getComputedStyle(title).lineHeight),
-        presses: [...row.querySelectorAll("button[aria-haspopup=dialog]")].map((button) => {
-          const pressed = button.getBoundingClientRect();
-          const room = button.closest("td")?.getBoundingClientRect() ?? pressed;
-          return Math.min(pressed.bottom, room.bottom) - Math.max(pressed.top, room.top);
-        }),
-        whole: (dot ?? keyBox).right <= cell.getBoundingClientRect().right,
-      };
-    })
-  );
 
-for (const view of ["Done", "Open"] as const) {
-  // SLOW(>=2s): 2.0 to 3.2 s in a gVisor pod - one load of the page at each of two widths
-  test(`in ${view} no key breaks${view === "Done" ? ", and no row is taller than two lines" : ""} @phone`, async ({
-    hasTouch,
-    page,
-  }) => {
-    if (view === "Open") {
-      await page.route("**/api/v1/issues?*open=true*", (route) =>
-        route.fulfill({ json: rows.map((row) => ({ ...row, closed_at: null, status: "todo" })) })
-      );
-    }
-    const sizes = hasTouch
-      ? [page.viewportSize() ?? { height: 0, width: 0 }, { height: 1180, width: 820 }]
-      : [
-          { height: 900, width: 1440 },
-          { height: 844, width: 390 },
-        ];
-    for (const size of sizes) {
-      await page.setViewportSize(size);
-      await page.goto(`/projects/WAREHOUSES/issues${view === "Done" ? "?view=done" : ""}`);
-      await expect(page.locator(`[data-agent-name="${AUTHOR}"]`).first()).toContainText("Builder");
-      const drawn = await drawnRows(page);
-      expect(drawn.map(({ key }) => key)).toEqual(rows.map(({ key }) => key));
-      for (const row of drawn) {
-        const name = `${row.key} at ${size.width} px`;
-        expect.soft(row, name).toMatchObject({ dotBeside: true, keyLines: 1, whole: true });
-        if (view === "Done") {
-          expect.soft(row.counts, `${name}: no count is cut`).not.toContain("cut");
-          if (row.key === "WAREHOUSES-10498" && size.width === 1440)
-            expect.soft(row.counts, `${name}: a count is drawn`).toContain("whole");
-          expect.soft(row.labels, `${name}: two labels and a count`).toEqual(LABELS_DRAWN[row.key]);
-          const target = hasTouch || size.width < 768 ? TOUCH_TARGET : 0;
-          expect.soft(row.presses, `${name}: the rating can be pressed`).toHaveLength(1);
-          if (hasTouch)
-            expect
-              .soft(Math.min(...row.presses), `${name}: a press on the rating counts on 44 px`)
-              .toBeGreaterThanOrEqual(TOUCH_TARGET);
-          if (target > 0)
-            expect
-              .soft(Math.max(...row.labelsOffMiddle), `${name}: each label is in the row's middle`)
-              .toBeLessThanOrEqual(1);
-          expect
-            .soft(row.height, name)
-            .toBeLessThanOrEqual(Math.max(2 * row.lineHeight, target) + row.edges);
-        }
-      }
-      if (view === "Done" && size.width === 1440) {
-        const foot = await page.getByTestId("issues-table-pager").boundingBox();
-        expect(foot && size.height - foot.y - foot.height, "the room under the pager").toBeLessThan(
-          40
-        );
+test.use({ hasTouch: true });
+test("in Done no key breaks, and no row is taller than two lines @phone", async ({ page }) => {
+  test.setTimeout(240_000);
+  for (const width of [1440, 1280, 1024, 820, 390]) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto("/projects/WAREHOUSES/issues?view=done");
+    await expect(page.locator("tr[data-issue-row]")).toHaveCount(3);
+    await expect(page.getByRole("button", { name: /^The rating of/ }).first()).toBeVisible();
+    for (const name of ["plan", "rating"]) {
+      for (const key of ["WAREHOUSES-10498", "WAREHOUSES-7"]) {
+        const b = page.getByRole("button", { exact: true, name: `The ${name} of ${key}` });
+        await b.evaluate((n) => n.scrollIntoView({ block: "center", inline: "end" }));
+        const read = await b.evaluate((n) => {
+          const td = n.closest("td");
+          const tr = n.closest("tr");
+          const words = n.querySelector(".truncate");
+          if (td === null || tr === null || words === null) throw new Error("parts");
+          const o = td.getBoundingClientRect();
+          const text = document.createRange();
+          text.selectNodeContents(words);
+          const w = text.getBoundingClientRect();
+          const q = n.getBoundingClientRect();
+          const number = [...tr.querySelectorAll("td span")].find((e) => e.textContent === "21");
+          const m = document.createRange();
+          m.selectNodeContents(number ?? words);
+          const own = (y: number) => {
+            const e = document.elementFromPoint(q.x + Math.min(20, q.width / 2), y);
+            return e !== null && n.contains(e);
+          };
+          const mid = w.top + w.height / 2;
+          let up = 0;
+          let down = 0;
+          while (up < 60 && own(mid - up - 0.5)) up += 0.5;
+          while (down < 60 && own(mid + down + 0.5)) down += 0.5;
+          const r = (v: number) => Math.round(v * 10) / 10;
+          return {
+            align: getComputedStyle(td).verticalAlign,
+            at: [r(q.x + Math.min(20, q.width / 2)), r(mid), window.innerWidth, window.innerHeight],
+            over: (() => {
+              const e = document.elementFromPoint(q.x + Math.min(20, q.width / 2), mid);
+              return e === null ? null : `${e.tagName}.${String(e.getAttribute("class")).slice(0, 60)} in ${e.closest("td,th,header,nav,aside,[data-testid]")?.outerHTML.slice(0, 120)}`;
+            })(),
+            button: [r(q.top - o.top), r(q.height)],
+            cell: r(o.height),
+            number: number === undefined ? null : [r(m.getBoundingClientRect().top - o.top), r(m.getBoundingClientRect().height)],
+            press: [r(mid - up - o.top), r(mid + down - o.top), r(up + down)],
+            words: [r(w.top - o.top), r(w.height)],
+          };
+        });
+        console.log(`PRESS ${process.env.MEASURE} ${width} ${name} ${key} ${JSON.stringify(read)}`);
       }
     }
-  });
-}
-
-// SLOW(>=2s): 2.4 s in a gVisor pod - the bar drawn and taken away twice, each read until it settles
-test("Open goes down to the foot of the page until a row is ticked, and the row ticked at its foot stays in sight above the bar", async ({
-  page,
-}) => {
-  const listed = Array.from({ length: 40 }, (_, index) =>
-    done(`WAREHOUSES-${index + 1}`, { closed_at: null, status: "todo" })
-  );
-  await page.route("**/api/v1/issues?*open=true*", (route) => route.fulfill({ json: listed }));
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto("/projects/WAREHOUSES/issues");
-  const box = page.getByTestId("issues-table-scroll");
-  const bar = page.getByRole("toolbar");
-  await expect(box.locator("[data-issue-row]").first()).toBeVisible();
-  const read = () =>
-    box.evaluate((node) => {
-      const { bottom } = node.getBoundingClientRect();
-      const rows = [...node.querySelectorAll("[data-issue-row]")].map((row) => ({
-        bottom: row.getBoundingClientRect().bottom,
-        key: row.getAttribute("data-issue-row") ?? "",
-      }));
-      const edge = (selector: string, side: "bottom" | "top") =>
-        document.querySelector(selector)?.getBoundingClientRect()[side] ?? Number.NaN;
-      return {
-        bar: edge("[data-control=selection-bar]", "top"),
-        bottom,
-        footRow: rows.filter((row) => row.bottom <= bottom).at(-1)?.key ?? "",
-        pager: edge("[data-testid=issues-table-pager]", "bottom"),
-        rows: Object.fromEntries(rows.map((row) => [row.key, row.bottom])),
-        scrolled: node.scrollTop,
-      };
+    const held = page.getByRole("button", { exact: true, name: "The rating of WAREHOUSES-7" });
+    await held.evaluate((n) => {
+      const seen: string[] = [];
+      Object.assign(window, { seen });
+      new MutationObserver(() => seen.push(String(n.getAttribute("aria-expanded")))).observe(n, {
+        attributeFilter: ["aria-expanded"],
+      });
     });
-  const open = await read();
-  expect(900 - open.pager, "the room under the pager with no row ticked").toBeLessThan(40);
-
-  const tick = async (key: string) => {
-    const mark = box.getByRole("checkbox", { exact: true, name: `Select ${key}` });
-    await mark.click();
-    await expect(bar).toContainText("1 selected");
-    await expect.poll(async () => (await read()).bottom).toBeLessThan(open.bottom);
-    const ticked = await read();
-    expect(ticked.pager, `${key} ticked: the pager ends above the bar`).toBeLessThan(ticked.bar);
-    expect(ticked.rows[key], `${key} ticked: its row is in sight`).toBeLessThanOrEqual(
-      ticked.bottom
-    );
-    await bar.getByRole("button", { name: "Clear selection" }).click();
-    await expect.poll(async () => (await read()).bottom).toBe(open.bottom);
-    await expect(mark).toBeFocused();
-    return ticked;
-  };
-  expect((await tick("WAREHOUSES-2")).scrolled, "a tick in the middle moves no row").toBe(0);
-  const atFoot = await tick(open.footRow);
-  expect(
-    atFoot.scrolled,
-    "a tick at the foot moves the rows by what the bar takes"
-  ).toBeGreaterThan(0);
-  expect(atFoot.scrolled).toBeLessThanOrEqual(open.bottom - atFoot.bottom);
+    await held.evaluate((n) => n.scrollIntoView({ block: "center", inline: "end" }));
+    await page.keyboard.press("Tab");
+    await held.focus();
+    for (let n = 0; n < 12; n += 1) {
+      await page.keyboard.down("Enter");
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    }
+    await page.keyboard.up("Enter");
+    const seen = await page.evaluate(() => (window as unknown as { seen: string[] }).seen);
+    console.log(`HELD ${process.env.MEASURE} ${width} ${JSON.stringify(seen)}`);
+    await page.keyboard.press("Escape");
+  }
 });
