@@ -20,7 +20,7 @@ env:
 
 jobs:
   historical:
-    name: infra-3570/v-session-park
+    name: infra-3570-trial/session-park-historical
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
@@ -81,6 +81,16 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      - &nats
+        name: Start nats-server with JetStream, the version packages/envoy pins
+        run: |
+          set -euo pipefail
+          mkdir -p "$BIN" "$RT/nats"
+          (cd packages/envoy && go build -trimpath -o "$BIN/nats-server" github.com/nats-io/nats-server/v2)
+          "$BIN/nats-server" --version | tee -a "$EVIDENCE/commits.tsv"
+          nohup "$BIN/nats-server" -js -sd "$RT/nats" -a 127.0.0.1 -p 14222 -m 18222 > "$EVIDENCE/nats.log" 2>&1 &
+          timeout 30 bash -c 'until curl -fsS http://127.0.0.1:18222/healthz >/dev/null; do sleep 1; done'
+          printf 'LEGION_TEST_NATS_URL=nats://127.0.0.1:14222\nLEGION_TEST_NATS_MONITOR_URL=http://127.0.0.1:18222\n' >> "$GITHUB_ENV"
       - name: Build Dispatch at the Dispatch commit, the subject's daemon and the native daemon, unchanged
         run: |
           set -euo pipefail
@@ -121,6 +131,7 @@ jobs:
       - *commits
       - *postgres
       - *go
+      - *nats
       - name: Build the daemon and Dispatch at the job's commit, unchanged
         run: |
           set -euo pipefail
