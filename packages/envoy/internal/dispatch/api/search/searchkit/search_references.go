@@ -161,7 +161,7 @@ var searchReferencesPage = searchQOpenerIn(9, searchSince, false, searchOneProje
   select '` + searchListKeyword + `' as list, t.kind, t.id, null::timestamptz as written_at, t.rank as r
     from unnest($7::text[], $8::text[], $` + strconv.Itoa(searchSeenParam+4) + `::float8[]) as t(kind, id, rank)
 ),
-` + searchKindsCTE(searchBM25Legs(searchOneProject, searchSince, 0), "", searchSeenParam) + `legs_unique as (
+` + searchKindsCTE(searchBM25Legs(searchOneProject, searchSince, 0), "", "", searchSeenParam) + `legs_unique as (
   select * from kinds
 ),
 fused as (
