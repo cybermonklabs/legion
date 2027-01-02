@@ -1,0 +1,9 @@
+# v-wake-refresh notes
+
+- Struck: none. Historical proofs: none.
+- Merged 2.1 into 2.2: the approved sentence is "Force a restart during the wait or between turns and detect loss of the original agent", one observation. 2.2.patch (restart between turns with nothing owed) answers it. The 2.1 mutant (restart while the turn is open) was also seen red at plugin_test.go:84 and stale_contract_test.go:48; it is not handed in and is kept at /work/faults/runs/wake-2.1-mid-turn-not-handed-in.patch.
+- Merged 7.1 and 7.2 into 7: "Remove one confirmation or substitute a different attempt" is one observation. The map's existing control_case row (lost_confirmation_leaves_the_old_process_running) plants the removed confirmation, so no patch and no new row.
+- Merged 11 into 10: "Require a plugin on the converted path or restart its agent on release" is one observation. 10.patch makes the converted path need the plugin, and the failing assertion shows the release restarting its agent (the changed process).
+- 8 and 9 stay separate: the words say "Detect both violations". 8 has a mutant; 9 is an existing case (a_wrong_session).
+- 6 maps to TestTheGenerationBoundsUpgradeLetsTheSettleEndAStaleRun (outside the map: treatment and control_case rows). It plants a positional move back for an issue whose tasks Dispatch owns and asserts "no positional start for an issue the native import owns" with the refusal TASK_WORKFLOW_OWNED_BY_DISPATCH; it passes (wake-daemon-case6b.log). It replaces the first mapping (the refused-confirmation launch in TestTaskLaunchDoesNotSpawnUntilDispatchConfirms). A product mutant that skipped the confirmation step panicked, so it proves nothing and is not handed in.
+- The run text restores wake-pacing measurement files from 16bde522c8a6; they are not on main and were not added. Every row uses a test on main.
