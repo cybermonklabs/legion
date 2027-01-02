@@ -28,7 +28,7 @@ const MaxRecordedSubjectBytes = 2696
 // issue's session claimant; a credit of a document; the author of the thread, message or follow
 // the event answers; a follower of the event's ask; a party an answer names; the claimant before
 // a claim or a release; the controller role of a controller feed's project; a session named by
-// a check-in change; and an addressee the catch-up pass read from published_destinations.
+// a check-in change; and a session that published_destinations names and no other row does.
 const (
 	RecipientReasonRoute            = "route"
 	RecipientReasonClaimant         = "claimant"
