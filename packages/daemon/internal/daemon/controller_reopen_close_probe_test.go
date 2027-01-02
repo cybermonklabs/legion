@@ -81,6 +81,9 @@ func TestProbeAControllerReopenedRootCloseBeforeAdmission(t *testing.T) {
 		{name: "a comment hint, the todo hint, then the outbox", reopen: "controller", first: "comment"},
 		{name: "a late close hint read after the controller's todo", reopen: "controller", first: "close", outboxFirst: true},
 		{name: "a consumer gap read after the controller's todo", reopen: "controller", first: "gap", outboxFirst: true},
+		{name: "a consumer gap read, then a comment hint, after the controller's todo", reopen: "controller", first: "gap then comment", outboxFirst: true},
+		{name: "a give-up read, then a comment hint, after the controller's todo", reopen: "controller", first: "give-up then comment", outboxFirst: true},
+		{name: "a reload hint with no revision read after the controller's todo", reopen: "controller", first: "unnumbered reload", outboxFirst: true},
 		{name: "a comment hint read after a person's todo", reopen: "person", first: "comment", outboxFirst: true},
 		{name: "second reopen: control, the controller's todo hint first", reopen: "controller", first: "todo", outboxFirst: true, second: true},
 		{name: "second reopen: a comment hint read after the controller's todo", reopen: "controller", first: "comment", outboxFirst: true, second: true},
@@ -135,9 +138,9 @@ func TestProbeAControllerReopenedRootCloseBeforeAdmission(t *testing.T) {
 				t.Helper()
 				err := queue.reconcile(ctx, hint)
 				local := recordOf(t, w.pool, w.records, issue)
-				t.Logf("PROBE %s: hint %s event %d revision %d lifecycle %t reload %t: error %v; record generation %d readmitted %d status %s verified %t; status rows %d",
+				t.Logf("PROBE %s: hint %s event %d revision %d lifecycle %t reload %t: error %v; record generation %d readmitted %d status %s verified %t seen %d; status rows %d",
 					what, hint.Kind, hint.Event, hint.Revision, hint.Lifecycle, hint.Reload, err,
-					local.Generation, local.ReadmittedSeq, local.Status, local.VerifiedClosedRoot(), statusRowsOf(t, w.pool, issue))
+					local.Generation, local.ReadmittedSeq, local.Status, local.VerifiedClosedRoot(), local.LastDispatchSeq, statusRowsOf(t, w.pool, issue))
 			}
 			sendCloses := func(when string) {
 				t.Helper()
@@ -224,7 +227,7 @@ func TestProbeAControllerReopenedRootCloseBeforeAdmission(t *testing.T) {
 					}
 				}
 				var comment scratchEvent
-				if tc.first == "comment" {
+				if strings.HasSuffix(tc.first, "comment") {
 					dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 						map[string]string{"body": "A note posted on the closed root."}, nil)
 					comment = eventAt(current())
@@ -247,11 +250,20 @@ func TestProbeAControllerReopenedRootCloseBeforeAdmission(t *testing.T) {
 					deliver("the late close before the todo", closeEvent, false)
 				case "park":
 					deliver("the late backlog before the todo", park, true)
-				case "gap":
-					left := w.reconcileIssues(ctx, issueReconcileOnGap, nil)
+				case "unnumbered reload":
+					reconcile("a reload with no revision before the todo", intake.IssueHint{Issue: issue, Reload: true})
+				case "gap", "gap then comment", "give-up then comment":
+					cause, keys := issueReconcileOnGap, []string(nil)
+					if strings.HasPrefix(tc.first, "give-up") {
+						cause, keys = issueReconcileOnGiveUp, []string{issue}
+					}
+					left := w.reconcileIssues(ctx, cause, keys)
 					local := recordOf(t, w.pool, w.records, issue)
-					t.Logf("PROBE consumer gap read: owed %+v; record generation %d readmitted %d status %s verified %t; status rows %d",
-						left, local.Generation, local.ReadmittedSeq, local.Status, local.VerifiedClosedRoot(), statusRowsOf(t, w.pool, issue))
+					t.Logf("PROBE %s read: owed %+v; record generation %d readmitted %d status %s verified %t seen %d; status rows %d",
+						cause, left, local.Generation, local.ReadmittedSeq, local.Status, local.VerifiedClosedRoot(), local.LastDispatchSeq, statusRowsOf(t, w.pool, issue))
+					if strings.HasSuffix(tc.first, "comment") {
+						deliver("the comment after the read, before the todo", comment, false)
+					}
 				}
 				if tc.outboxFirst {
 					sendCloses("before the todo hint")
