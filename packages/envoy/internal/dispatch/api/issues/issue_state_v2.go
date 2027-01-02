@@ -512,7 +512,7 @@ func stepsThatReopen(ctx context.Context, tx pgx.Tx, steps []core.StatusChangeSt
 		return nil, fmt.Errorf("read which issues of a status change have a closing time: %w", err)
 	}
 	for _, key := range closed {
-		reopens[key] = true
+		reopens[key] = false
 	}
 	return reopens, nil
 }
