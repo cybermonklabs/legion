@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -223,6 +224,12 @@ func TestAnIssueElsewhereIsFreeOfADeletedProject(t *testing.T) {
 			apitest.WantAccess(t, "open it again", patch(parent, map[string]any{"status": "in_progress"}), http.StatusOK, apicode.Code{})
 			apitest.WantAccess(t, "close the parent alone", patch(parent, map[string]any{"status": "done"}), http.StatusOK, apicode.Code{})
 			apitest.WantAccess(t, "open the issue below GONE's closed one", patch(below, map[string]any{"status": "in_progress"}), http.StatusOK, apicode.Code{})
+			if len(ruled) > 0 {
+				repairs, err := usecases.ReadParentStatusRepairsForTest(t.Context(), f.Database.Pool, f.Deps.ParentStatusRule)
+				if err != nil || len(repairs) != 0 {
+					t.Errorf("the repair at boot would reopen %+v (%v): %s is closed over an open part of GONE, and GONE's %s over an open issue", repairs, err, parent, gone)
+				}
+			}
 			if now := rows(); !slices.Equal(now, kept) {
 				t.Errorf("the writes elsewhere made GONE's issues %q, want %q (%s is the open part)", now, kept, part)
 			}
