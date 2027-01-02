@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -292,7 +293,9 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 		day := "?repo=" + shadowRepo + "&day=" + shadowDay.Format(time.DateOnly)
 		requireSameAnswers(t, "the shadow report at its internal address", map[string]string{"shadow": outsiderAnswer(t, handler, request("/api/internal/merge-bot/shadow"+day))},
 			map[string]string{"shadow": answers["shadow"]})
-		requireSameRecords(t, stagingList.address, pagedRecords(t, handler, 2, stagingList.address+day, request), stagingList.wholeRecords(t, answers["staging"]))
+		for _, list := range recordLists {
+			requireSameRecords(t, list.address, pagedRecords(t, handler, 2, list.address+day, request), list.wholeRecords(t, answers[path.Base(list.whole)]))
+		}
 		return answers
 	}
 

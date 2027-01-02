@@ -51,8 +51,6 @@ go_library(
         "results.go",
         "results_ci.go",
         "results_deploys.go",
-        "route_api_internal_merge-bot_first-readiness+get.go",
-        "route_api_internal_merge-bot_state+get.go",
         "route_api_v1_deploys+get.go",
         "route_api_v1_merge-window_repos_{owner}_{name}_tail+get.go",
         "route_api_v2_ci-reconcile-passes+get.go",

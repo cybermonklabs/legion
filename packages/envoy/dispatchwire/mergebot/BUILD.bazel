@@ -4,6 +4,7 @@ go_library(
     name = "mergebot",
     srcs = [
         "journal.go",
+        "reports.go",
         "shadow.go",
         "staging.go",
         "target_reports.go",
@@ -11,4 +12,5 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/mergebot",
     visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/dispatchwire"],
 )

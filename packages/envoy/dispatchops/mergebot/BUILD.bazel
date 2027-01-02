@@ -3,8 +3,12 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "mergebot",
     srcs = [
+        "groups.go",
+        "journal.go",
         "mergebot.go",
+        "reports.go",
         "stagings.go",
+        "target_reports.go",
         "window.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchops/mergebot",

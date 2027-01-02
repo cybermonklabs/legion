@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -164,29 +165,39 @@ func TestMergeBotTargetReportsRouteServesAcceptedCIIntakeBatch(t *testing.T) {
 }
 
 // TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports: a build staging tests a
-// pull request that ranks by VAULT-1. Once VAULT is private, bob, whom its list does not name, reads
-// the batch's run, commit, results and member, but no target, test case or selected target of it, as
-// the staging page names him no test of a batch that holds a hidden pull request. Alice reads the
-// bytes of before, and so does bob while VAULT is public.
+// pull request that ranks by VAULT-1 on two pushes, and the list answers the batch of each on a page of
+// its own. Once VAULT is private, bob, whom its list does not name, reads each batch's run, commit,
+// results and member, but no target, test case or selected target of it, as the staging page names him
+// no test of a batch that holds a hidden pull request. Alice reads the bytes of before, and so does bob
+// while VAULT is public.
 func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports(t *testing.T) {
 	t.Parallel()
-	handler, db := testserver.NewTestHandlerWithStore(t)
+	handler, db, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	apitest.SeedPeople(t, db, "alice", "bob")
 	apitest.CreateTestProject(t, handler, "VAULT")
 	s := stageRankedForTargetReports(t, db, outsiderRank("VAULT-1"))
-	digest, items := targetReportMessages(t, s, 1, false, false)
+	sendTargetReportPush(t, db, s, 2, mergebot.PushRunsAgain)
 	var seq atomic.Uint64
-	apitest.ApplyCIEnvelopes(t, db.Pool, 1, &seq, items...)
-	recordAcceptedTargetRun(t, db, s, 1, digest)
+	for push := 1; push <= 2; push++ {
+		digest, items := targetReportMessages(t, s, push, false, false)
+		apitest.ApplyCIEnvelopes(t, db.Pool, 1, &seq, items...)
+		recordAcceptedTargetRun(t, db, s, push, digest)
+	}
 	target := "/api/v2/merge-bot/target-reports?repo=acme/widgets&commit=" + s.SHA
 	alice, bob := outsiderPerson(t, "alice"), outsiderPerson(t, "bob")
-	before := outsiderAnswer(t, handler, alice(target))
-	for _, word := range []string{targetReportFixtureLabel, "pkg.Example.ok", `"result":"PASSED"`, `"number":17`, s.Members[0].Head, s.ID.String() + "/1"} {
+	read := func(person func(target string) *http.Request) string {
+		t.Helper()
+		whole := outsiderAnswer(t, handler, person(target))
+		requireSameRecords(t, targetReportList.address, pagedRecords(t, handler, 1, targetReportList.address+"?repo=acme/widgets&commit="+s.SHA, person), targetReportList.wholeRecords(t, whole))
+		return whole
+	}
+	before := read(alice)
+	for _, word := range []string{targetReportFixtureLabel, "pkg.Example.ok", `"result":"PASSED"`, `"number":17`, s.Members[0].Head, s.ID.String() + "/1", s.ID.String() + "/2"} {
 		if !strings.Contains(before, word) {
 			t.Fatalf("the target reports lack %q before VAULT is private: %s", word, before)
 		}
 	}
-	if got := outsiderAnswer(t, handler, bob(target)); got != before {
+	if got := read(bob); got != before {
 		t.Fatalf("bob reads, before VAULT is private,\n%s\nwant\n%s", got, before)
 	}
 	makeVault := func(visibility string) {
@@ -194,10 +205,10 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports(t 
 		apitest.SeedExec(t, db, "VAULT made "+visibility, `update projects set owner = 'alice', visibility = $1 where key = 'VAULT'`, visibility)
 	}
 	makeVault("private")
-	if got := outsiderAnswer(t, handler, alice(target)); got != before {
+	if got := read(alice); got != before {
 		t.Fatalf("alice reads, once VAULT is private,\n%s\nwant\n%s", got, before)
 	}
-	outside := outsiderAnswer(t, handler, bob(target))
+	outside := read(bob)
 	for _, word := range []string{targetReportFixtureLabel, "pkg.Example.ok", "VAULT"} {
 		if strings.Contains(outside, word) {
 			t.Errorf("the target reports show bob %q of a pull request of VAULT's: %s", word, outside)
@@ -209,7 +220,7 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports(t 
 		}
 	}
 	makeVault("public")
-	if got := outsiderAnswer(t, handler, bob(target)); got != before {
+	if got := read(bob); got != before {
 		t.Fatalf("bob reads, once VAULT is public again,\n%s\nwant\n%s", got, before)
 	}
 }

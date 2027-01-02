@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 )
 
 // MergeBotOperations binds the reads of the merge bot's and the merge window's records to handlers that run
@@ -22,7 +24,12 @@ func MergeBotOperations(server func() *core.Server) []routing.Binding {
 	handle := mergeBotHandlers{server}
 	return []routing.Binding{
 		routing.Bind(mergebotops.Shadow, handle.shadow, routing.Hooks{}),
+		routing.Bind(mergebotops.Groups, handle.groups, routing.Hooks{}),
 		routing.Bind(mergebotops.Stagings, handle.stagings, routing.Hooks{}),
+		routing.Bind(mergebotops.Journal, handle.journal, routing.Hooks{}),
+		routing.Bind(mergebotops.TargetReports, handle.targetReports, routing.Hooks{}),
+		routing.Bind(mergebotops.FirstReadiness, handle.firstReadiness, routing.Hooks{}),
+		routing.Bind(mergebotops.State, handle.state, routing.Hooks{}),
 		routing.Bind(mergebotops.Decisions, handle.decisions, routing.Hooks{}),
 	}
 }
@@ -83,6 +90,114 @@ func (h mergeBotHandlers) stagings(ctx context.Context, in *mergebotops.Stagings
 		answer.Body.Items, err = mergeBotStagingRows(ctx, tx, records, stagings, left, ranked, viewer, repo)
 		return err
 	})
+}
+
+func (h mergeBotHandlers) groups(ctx context.Context, in *mergebotops.GroupsInput) (*mergebotops.GroupsAnswer, error) {
+	s := &Server{Server: h.server()}
+	caller, err := admittedActor(in.Callers())
+	if err != nil {
+		return nil, err
+	}
+	repo, day, err := s.mergeBotRecordDay(in.Repo, in.Day)
+	if err != nil {
+		return nil, err
+	}
+	if refused := mergeBotDayNotKept(day, s.Clock().Now()); refused != nil {
+		return nil, refused
+	}
+	page, err := mergebotops.GroupPaging.Open(in.Page())
+	if err != nil {
+		return nil, err
+	}
+	answer := &mergebotops.GroupsAnswer{}
+	return answer, s.readRecords(ctx, caller, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) error {
+		records := mergebotstore.On(tx)
+		groups, next, total, err := records.GroupPage(ctx, repo, day, page)
+		if err != nil {
+			return err
+		}
+		sight, err := readMergeBotGroupPageSight(ctx, tx, records, viewer, repo, day, groups)
+		if err != nil {
+			return err
+		}
+		answer.Body.Items, answer.Body.Next, answer.Body.Total = mergeBotGroupRows(groups, sight), next, total
+		return nil
+	})
+}
+
+func (h mergeBotHandlers) journal(ctx context.Context, in *mergebotops.JournalInput) (*mergebotops.JournalAnswer, error) {
+	s := &Server{Server: h.server()}
+	caller, err := admittedActor(in.Callers())
+	if err != nil {
+		return nil, err
+	}
+	repo, day, err := s.mergeBotRecordDay(in.Repo, in.Day)
+	if err != nil {
+		return nil, err
+	}
+	page, err := mergebotops.JournalPaging.Open(in.Page())
+	if err != nil {
+		return nil, err
+	}
+	answer := &mergebotops.JournalAnswer{}
+	return answer, s.readRecords(ctx, caller, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) error {
+		records := mergebotstore.On(tx)
+		merges, next, total, err := records.JournalPage(ctx, repo, day, page)
+		if err != nil {
+			return err
+		}
+		ranked, err := readMergeBotDayJournalMembers(ctx, records, viewer, repo, day)
+		if err != nil {
+			return err
+		}
+		sight, err := readMergeBotJournalSight(ctx, tx, viewer, repo, merges, ranked)
+		if err != nil {
+			return err
+		}
+		answer.Body.Items, answer.Body.Next, answer.Body.Total = mergeBotJournalRows(merges, sight, in.DrainIDs), next, total
+		return nil
+	})
+}
+
+func (h mergeBotHandlers) targetReports(ctx context.Context, in *mergebotops.TargetReportsInput) (*mergebotops.TargetReportsAnswer, error) {
+	s := &Server{Server: h.server()}
+	caller, err := admittedActor(in.Callers())
+	if err != nil {
+		return nil, err
+	}
+	repo, err := s.mergeBotTargetReportsRepo(in.Repo, in.Commit)
+	if err != nil {
+		return nil, err
+	}
+	page, err := mergebotops.TargetReportPaging.Open(in.Page())
+	if err != nil {
+		return nil, err
+	}
+	answer := &mergebotops.TargetReportsAnswer{}
+	return answer, s.readRecords(ctx, caller, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) error {
+		records := mergebotstore.On(tx)
+		batches, err := records.TargetReportBatches(ctx, repo, in.Commit)
+		if err != nil {
+			return err
+		}
+		if err := blankMergeBotTargetReports(ctx, tx, records, viewer, repo, batches); err != nil {
+			return err
+		}
+		answer.Body.Total = len(batches)
+		answer.Body.Items, answer.Body.Next = keyset.Sort(page.Page, batches, mergeBotTargetReportPlace)
+		return nil
+	})
+}
+
+func (s *Server) mergeBotRecordRepo(raw string) (string, error) {
+	if s.Deps.MergeBot == nil {
+		return "", apicode.Refuse(apicode.FeatureOff, "this Dispatch holds no merge bot records")
+	}
+	owner, name, err := reponame.Key(raw)
+	if err != nil {
+		return "", apicode.Refuse(apicode.InvalidRepository, "%s", err)
+	}
+	return owner + "/" + name, nil
 }
 
 func (s *Server) mergeBotRecordDay(rawRepo, rawDay string) (repo string, day time.Time, err error) {

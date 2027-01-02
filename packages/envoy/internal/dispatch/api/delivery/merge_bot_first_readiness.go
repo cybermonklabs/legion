@@ -1,106 +1,48 @@
 package delivery
 
 import (
-	"net/http"
+	"context"
 	"strconv"
 	"strings"
 	"time"
 
+	mergebotops "github.com/sjawhar/envoy/dispatchops/mergebot"
+	wire "github.com/sjawhar/envoy/dispatchwire/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// MergeBotFirstReadinessQuery is the query of GET /api/internal/merge-bot/first-readiness.
-type MergeBotFirstReadinessQuery struct {
-	Repo    string `query:"repo" required:"true"`
-	Numbers string `query:"numbers" required:"true"`
-}
-
-// MergeBotStateQuery is the query of GET /api/internal/merge-bot/state.
-type MergeBotStateQuery struct {
-	Repo string `query:"repo" required:"true"`
-	At   string `query:"at" required:"true"`
-}
-
-// MergeBotFirstReadiness is the handler of GET /api/internal/merge-bot/first-readiness.
-func MergeBotFirstReadiness(s *core.Server) http.HandlerFunc {
-	return (&Server{Server: s}).getMergeBotFirstReadiness
-}
-
-// MergeBotState is the handler of GET /api/internal/merge-bot/state.
-func MergeBotState(s *core.Server) http.HandlerFunc {
-	return (&Server{Server: s}).getMergeBotState
-}
-
-type mergeBotFirstReadinessV2 struct {
-	Number             int             `json:"number"`
-	FirstReadyAt       *time.Time      `json:"first_ready_at"`
-	FirstReadyGroup    *string         `json:"first_ready_group"`
-	Rank               *mergeBotRankV2 `json:"rank"`
-	FirstUnknownAt     *time.Time      `json:"first_unknown_at"`
-	FirstUnknownGroup  *string         `json:"first_unknown_group"`
-	FirstUnknownReason string          `json:"first_unknown_reason"`
-	FirstRankAt        *time.Time      `json:"first_rank_at"`
-	FirstRank          *mergeBotRankV2 `json:"first_rank"`
-	HistoryIncomplete  bool            `json:"history_incomplete"`
-}
-
-// MergeBotFirstReadinessPageV2 is the answer of GET /api/internal/merge-bot/first-readiness: one item
-// for each requested pull request with a record, all of them in one page.
-type MergeBotFirstReadinessPageV2 struct {
-	Items []mergeBotFirstReadinessV2 `json:"items" nullable:"false"`
-	Total int                        `json:"total"`
-	Next  *string                    `json:"next" description:"Always null: the caller names at most 100 pull requests and gets every one in this page."`
-}
-
-// MergeBotStateV2 is the answer of GET /api/internal/merge-bot/state.
-type MergeBotStateV2 struct {
-	FirstGroupAt   *time.Time          `json:"first_group_at"`
-	GroupAt        *mergeBotGroupV2    `json:"group_at"`
-	ActiveStagings []mergeBotStagingV2 `json:"active_stagings" nullable:"false"`
-}
-
-func (s *Server) getMergeBotFirstReadiness(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
+func (h mergeBotHandlers) firstReadiness(ctx context.Context, in *mergebotops.FirstReadinessInput) (*mergebotops.FirstReadinessAnswer, error) {
+	s := &Server{Server: h.server()}
+	caller, err := admittedActor(in.Callers())
+	if err != nil {
+		return nil, err
 	}
-	if s.Deps.MergeBot == nil {
-		core.WriteError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
-		return
-	}
-	q := core.V2Query[MergeBotFirstReadinessQuery](r)
-	repo, ok := parseReportRepo(w, r, q.Repo)
-	if !ok {
-		return
+	repo, err := s.mergeBotRecordRepo(in.Repo)
+	if err != nil {
+		return nil, err
 	}
 	var numbers []int
-	for part := range strings.SplitSeq(q.Numbers, ",") {
+	for part := range strings.SplitSeq(in.Numbers, ",") {
 		number, err := strconv.ParseInt(part, 10, 32)
 		if err != nil || number <= 0 || len(numbers) == 100 {
-			core.WriteError(w, r, apicode.InvalidQuery, "numbers must give 1 to 100 positive pull request numbers separated by commas")
-			return
+			return nil, apicode.Refuse(apicode.InvalidQuery, "numbers must give 1 to 100 positive pull request numbers separated by commas")
 		}
 		numbers = append(numbers, int(number))
 	}
 	pool, err := s.ReadyPool()
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	ctx := r.Context()
 	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	rows, err := s.Deps.MergeBot.FirstReadiness(ctx, repo, numbers)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	var ranked []mergebot.Member
 	rowNumbers := make([]int, 0, len(rows))
@@ -115,8 +57,7 @@ func (s *Server) getMergeBotFirstReadiness(w http.ResponseWriter, r *http.Reques
 	// The sight is read after the rows, so it covers every rank they hold.
 	sight, err := readMergeBotSight(ctx, pool, viewer, repo, ranked, rowNumbers)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	visibleRank := func(number int, rank *mergewindow.DeliveryRank) *mergeBotRankV2 {
 		if rank == nil {
@@ -124,7 +65,7 @@ func (s *Server) getMergeBotFirstReadiness(w http.ResponseWriter, r *http.Reques
 		}
 		return new(mergeBotRankV2Of(number, *rank, sight))
 	}
-	answer := MergeBotFirstReadinessPageV2{Items: make([]mergeBotFirstReadinessV2, 0, len(rows))}
+	page := wire.MergeBotFirstReadinessPageV2{Items: make([]mergeBotFirstReadinessV2, 0, len(rows))}
 	for _, row := range rows {
 		entry := mergeBotFirstReadinessV2{Number: row.Number, FirstReadyAt: row.ReadyAt, Rank: visibleRank(row.Number, row.Rank),
 			FirstUnknownAt: row.UnknownAt, FirstUnknownReason: row.UnknownReason, FirstRankAt: row.FirstRankAt,
@@ -135,72 +76,58 @@ func (s *Server) getMergeBotFirstReadiness(w http.ResponseWriter, r *http.Reques
 		if row.UnknownGroup != nil {
 			entry.FirstUnknownGroup = mergeBotID(*row.UnknownGroup)
 		}
-		answer.Items = append(answer.Items, entry)
+		page.Items = append(page.Items, entry)
 	}
-	answer.Total = len(answer.Items)
-	core.WriteJSON(w, http.StatusOK, answer)
+	page.Total = len(page.Items)
+	return &mergebotops.FirstReadinessAnswer{Body: page}, nil
 }
 
-func (s *Server) getMergeBotState(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
-	}
-	if s.Deps.MergeBot == nil {
-		core.WriteError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
-		return
-	}
-	q := core.V2Query[MergeBotStateQuery](r)
-	repo, ok := parseReportRepo(w, r, q.Repo)
-	if !ok {
-		return
-	}
-	at, err := time.Parse(time.RFC3339, q.At)
+func (h mergeBotHandlers) state(ctx context.Context, in *mergebotops.StateInput) (*mergebotops.StateAnswer, error) {
+	s := &Server{Server: h.server()}
+	caller, err := admittedActor(in.Callers())
 	if err != nil {
-		core.WriteError(w, r, apicode.InvalidQuery, "at must give an RFC 3339 time")
-		return
+		return nil, err
+	}
+	repo, err := s.mergeBotRecordRepo(in.Repo)
+	if err != nil {
+		return nil, err
+	}
+	at, err := time.Parse(time.RFC3339, in.At)
+	if err != nil {
+		return nil, apicode.Refuse(apicode.InvalidQuery, "at must give an RFC 3339 time")
 	}
 	if at.Before(s.Clock().Now().Add(-delivery.MergeBotRecordRetention)) {
-		core.WriteError(w, r, apicode.MergeBotDayNotKept, "merge bot group history at that time is not kept")
-		return
+		return nil, apicode.Refuse(apicode.MergeBotDayNotKept, "merge bot group history at that time is not kept")
 	}
 	pool, err := s.ReadyPool()
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	ctx := r.Context()
 	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	answer := MergeBotStateV2{}
-	if answer.FirstGroupAt, err = s.Deps.MergeBot.FirstGroupAt(ctx, repo); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	state := wire.MergeBotStateV2{}
+	if state.FirstGroupAt, err = s.Deps.MergeBot.FirstGroupAt(ctx, repo); err != nil {
+		return nil, err
 	}
 	group, found, err := s.Deps.MergeBot.GroupAtOrBefore(ctx, repo, at, nil, nil)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	if found {
 		sight, err := readMergeBotSight(ctx, pool, viewer, repo, mergeBotGroupPulls([]mergebot.Group{group}), nil)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return nil, err
 		}
-		answer.GroupAt = new(mergeBotGroupV2Of(group, sight))
+		state.GroupAt = new(mergeBotGroupV2Of(group, sight))
 	}
 	stagings, err := s.Deps.MergeBot.ActiveStagingsAt(ctx, repo, at)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	if answer.ActiveStagings, err = mergeBotStagingRows(ctx, pool, s.Deps.MergeBot, stagings, nil, mergeBotStagingMembers(stagings), viewer, repo); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if state.ActiveStagings, err = mergeBotStagingRows(ctx, pool, s.Deps.MergeBot, stagings, nil, mergeBotStagingMembers(stagings), viewer, repo); err != nil {
+		return nil, err
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	return &mergebotops.StateAnswer{Body: state}, nil
 }
