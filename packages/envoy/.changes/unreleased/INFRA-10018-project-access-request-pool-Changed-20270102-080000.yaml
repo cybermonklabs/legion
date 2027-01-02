@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Who may see a project is read and changed on the server's request pool: `GET` and `PUT /api/v2/projects/{key}/access`, and `PUT` and `DELETE /api/v2/projects/{key}/access/persons/{email}`. The database stores who made each change beside its event. No answer changes: an administrator who is not on a private project's list still reads and changes its record, and a full member who is not on it gets what a missing project gives. The record is read in the same moment as what its caller sees.
+time: 2027-01-02T08:00:00Z
+custom:
+  Issue: INFRA-10018

@@ -23,11 +23,11 @@ type projectAccessInput struct {
 }
 
 func (s *Server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
-	_, viewer, ok := s.ActingViewer(w, r)
+	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	answer, err := s.accessRecord(r, viewer)
+	answer, err := s.accessRecord(r, caller)
 	if err != nil {
 		s.writeAccessError(w, r, err)
 		return
@@ -35,19 +35,26 @@ func (s *Server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *Server) accessRecord(r *http.Request, viewer model.Viewer) (model.ProjectAccess, error) {
-	key, reads := r.PathValue("key"), viewer
-	if s.AdminReaches(r, viewer, key) {
-		reads = *model.ServerViewer
-	}
-	pool, err := s.ReadyPool()
-	if err != nil {
+func (s *Server) accessRecord(r *http.Request, caller model.Actor) (record model.ProjectAccess, err error) {
+	if _, err := s.ReadyPool(); err != nil {
 		return model.ProjectAccess{}, err
 	}
-	record, err := access.ReadProject(r.Context(), pool, key, access.VisibilityArgument(reads))
-	if err == nil && viewer.Restricted {
-		record = limitedAccessRecord(record, viewer.Person)
-	}
+	ctx, key := core.WithRequestViewer(r.Context(), caller), r.PathValue("key")
+	err = s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		reads := viewer
+		if s.AdminReaches(r, viewer, key) {
+			reads = *model.ServerViewer
+		}
+		record, err = access.ReadProject(ctx, tx, key, access.VisibilityArgument(reads))
+		if err == nil && viewer.Restricted {
+			record = limitedAccessRecord(record, viewer.Person)
+		}
+		return err
+	})
 	return record, err
 }
 
@@ -146,11 +153,7 @@ func (s *Server) accessRecordNow(r *http.Request) (model.ProjectAccess, error) {
 	if !ok {
 		return model.ProjectAccess{}, core.ErrNoAdmittedCaller
 	}
-	viewer, err := s.ViewerOf(r.Context(), caller)
-	if err != nil {
-		return model.ProjectAccess{}, err
-	}
-	return s.accessRecord(r, viewer)
+	return s.accessRecord(r, caller)
 }
 
 func (s *Server) putProjectAccessPerson(w http.ResponseWriter, r *http.Request) {
@@ -208,12 +211,15 @@ func (s *Server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (mo
 	if !ok {
 		return model.Actor{}, false
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
+	if _, err := s.ReadyPool(); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	owner, err := access.ReadOwner(r.Context(), pool, r.PathValue("key"))
+	var owner *string
+	err := store.AsOwnerIn(r.Context(), s.StoreOf(r.Context()).Pool, store.OwnerManagesProjectAccess, func(q store.Queryer) (err error) {
+		owner, err = access.ReadOwner(r.Context(), q, r.PathValue("key"))
+		return err
+	})
 	return by, s.mayChangeAccess(w, r, by, owner, err)
 }
 
@@ -239,10 +245,12 @@ func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 	write func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error)) (model.ProjectAccess, bool) {
 	ctx, key := r.Context(), r.PathValue("key")
 	var owner *string
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		owner = nil
-		owner, err = access.LockForAccessWrite(ctx, tx, key, "", removed)
-		return err
+		return store.AsOwner(ctx, tx, store.OwnerManagesProjectAccess, func(tx pgx.Tx) (err error) {
+			owner, err = access.LockForAccessWrite(ctx, tx, key, "", removed)
+			return err
+		})
 	})
 	if err != nil {
 		s.writeAccessError(w, r, err)
@@ -252,8 +260,12 @@ func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 	if !s.mayChangeAccess(w, r, by, owner, err) {
 		return model.ProjectAccess{}, false
 	}
-	answer, appended, err := write(ctx, tx, key)
-	if err != nil {
+	var answer model.ProjectAccess
+	var appended []model.Event
+	if err := store.AsOwner(ctx, tx, store.OwnerManagesProjectAccess, func(tx pgx.Tx) (err error) {
+		answer, appended, err = write(ctx, tx, key)
+		return err
+	}); err != nil {
 		s.writeAccessError(w, r, err)
 		return model.ProjectAccess{}, false
 	}
