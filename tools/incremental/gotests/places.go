@@ -217,8 +217,9 @@ func (p *plugin) places(all []flags.Ask, b *binary, temp string) *places {
 		}
 		if is, _, _ := straight(whole[0], nil); one.Verb == "absent" || one.Verb == "made" {
 			// What the first look of a process found counts where its line is the only one of the name before this one. What it makes there from then
-			// on is its own doing, with all below it.
-			if one.Verb == "absent" && looks[is] == 1 && first[is] == (look{one.By, name}) {
+			// on is its own doing, with all below it. By two dots behind a name that is not there it finds nothing, whatever stands at the whole name.
+			dots := slices.Contains(strings.Split(whole[0], "/"), "..")
+			if one.Verb == "absent" && looks[is] == 1 && first[is] == (look{one.By, name}) && !dots {
 				s.absent[is] = true
 			}
 			s.made[is] = s.made[is] || one.Verb == "made" && s.absent[is]
@@ -441,9 +442,9 @@ func (s *places) place(one named, name string) {
 			q.kind = "dir"
 		}
 		_, there := os.Lstat(at)
-		if s.again[at] || s.found[at] && !s.made[at] && errors.Is(there, fs.ErrNotExist) {
+		if s.again[at] || s.found[at] && !s.made[at] && (s.absent[at] || errors.Is(there, fs.ErrNotExist)) {
 			// Somebody beside it put that there, or it took away itself what it had found. The next time it finds something else.
-			s.lost = fmt.Sprintf("it found %s, which it had not made itself and which did not stay", at)
+			s.lost = fmt.Sprintf("it found %s, which it had not made itself and which was not there all the time", at)
 		}
 		switch {
 		case s.absent[at]:
