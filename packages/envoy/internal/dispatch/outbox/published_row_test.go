@@ -20,7 +20,7 @@ func TestAPendingCheckInChangeStillReachesTheSessionItOwes(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	actor := model.Actor{Kind: "user", ID: "alice"}
-	checkIn := insertUnmarkedEvent(t, database, model.Event{
+	checkIn := writeEvent(t, database, model.Event{
 		IssueKey: new("T-1"), Type: model.CheckInChanged, Actor: actor,
 		Payload: model.CheckInChangedPayload{
 			CheckInID: uuid.NewString(), ThreadID: uuid.NewString(), State: "active", Change: model.CheckInChangeAgent,
@@ -47,13 +47,8 @@ func TestAPendingCheckInChangeStillReachesTheSessionItOwes(t *testing.T) {
 		t.Errorf("the outbox sent to %v, want only the former session it still owed %s", sent, previous)
 	}
 	event := readEventRow(t, database, checkIn.ID)
-	if event.publishedAt == nil || !slices.Equal(event.destinations, []string{current, previous}) {
-		t.Errorf("the check-in change has published_at %v and reached %v, want it published to %s then %s",
-			event.publishedAt, event.destinations, current, previous)
-	}
-	want := []storetest.RecipientRow{
-		{Kind: "session", Addressee: "session-new", Reason: "check-in-change", Place: 1},
-		{Kind: "session", Addressee: "session-old", Reason: "check-in-change", Place: 2},
+	if reached := []string{current, unrecorded, previous}; event.publishedAt == nil || !slices.Equal(event.destinations, reached) {
+		t.Errorf("the check-in change has published_at %v and reached %v, want it published to %v", event.publishedAt, event.destinations, reached)
 	}
 	if got := storetest.ReadRecipientRows(t, database, []int64{checkIn.ID})[checkIn.ID]; !slices.Equal(got, want) {
 		t.Errorf("the check-in change has rows %+v, want ordered delivery rows %+v", got, want)
@@ -116,10 +111,7 @@ func TestAMarkedEventsDestinationsAreTheWritesRowsAloneBesideAPublishedRow(t *te
 	if item.item, err = envelope(item.event, item.slug, item.record); err != nil {
 		t.Fatalf("the envelope of event %d: %v", event.ID, err)
 	}
-	selected, err := eventDestinations(item, markedEventLookups{t: t, event: item.event})
-	if err != nil {
-		t.Fatalf("the destinations of event %d: %v", event.ID, err)
-	}
+	selected := eventDestinations(item)
 	var got []string
 	for _, dest := range selected.list {
 		got = append(got, dest.subject)
