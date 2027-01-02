@@ -113,7 +113,7 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 			atSource.Results = append(atSource.Results, result)
 		}
 	}
-	var words checkkit.CheckWordsMemo
+	var words docs.CheckWordsMemo
 	if err := words.Annotate(ctx, q, &atSource); err != nil {
 		return nil, err
 	}

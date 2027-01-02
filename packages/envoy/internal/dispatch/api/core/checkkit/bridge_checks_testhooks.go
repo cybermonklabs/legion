@@ -55,10 +55,6 @@ func CheckStateSubjectCurrentForTest(v *CheckStateSubject) bool { return v.Curre
 
 var CheckStateSubjectsForTest = CheckStateSubjects
 
-var CheckWordsMemoCheckWordsMovedForTest = (*CheckWordsMemo).checkWordsMoved
-
-type CheckWordsMemoForTest = CheckWordsMemo
-
 var CheckapplyChecksForTest = CheckapplyChecks
 
 const CiCaseAbsentForTest = CiCaseAbsent
@@ -134,8 +130,6 @@ type ComparisonForTest = comparison
 var ComparisonReaderAfterMergeInForTest = (*ComparisonReader).afterMergeIn
 
 var ComparisonReaderLearnForTest = (*ComparisonReader).Learn
-
-var EqualCheckWordsForTest = EqualCheckWords
 
 var EventAbsenceVerifiedForTest = EventAbsenceVerified
 

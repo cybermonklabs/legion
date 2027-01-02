@@ -123,7 +123,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
 	}
 
-	var words checkkit.CheckWordsMemo
+	var words docs.CheckWordsMemo
 	for index := range checks {
 		if err := words.Annotate(ctx, c.pool, &checks[index]); err != nil {
 			return computed, err

@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
@@ -56,46 +55,8 @@ const ApprovedCheckHistorySQL = `
 	) held
 	where held.present`
 
-func storedCheckVersionTree(ctx context.Context, q versions.Querier, artifactID string, version int, onlyUnindexed bool) (*pmdoc.Node, bool, error) {
-	var markdown *string
-	stored := versions.Stored{Number: version}
-	unreadable := func(cause error) error {
-		return &refs.UnreadableVersionError{ArtifactID: artifactID, Version: version, Cause: cause}
-	}
-	var indexed bool
-	err := q.QueryRow(ctx, `
-		select case when not $3 or not i.indexed then `+versions.TextOf("v")+` end,
-		       coalesce(`+versions.SchemaVersionOf("v")+`, 0), i.indexed
-		from artifact_versions v cross join lateral (select exists (
-			select 1 from document_indexed_versions i where i.artifact_id = v.artifact_id and i.version = v.number
-		) as indexed) i
-		where v.artifact_id = $1 and v.number = $2
-	`, artifactID, version, onlyUnindexed).Scan(&markdown, &stored.SchemaVersion, &indexed)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, unreadable(errors.New("Dispatch stores no such version"))
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("read Verification %s version %d: %w", artifactID, version, err)
-	}
-	if onlyUnindexed && indexed {
-		return nil, true, nil
-	}
-	if markdown == nil {
-		return nil, indexed, unreadable(errors.New("it has no stored Markdown"))
-	}
-	stored.Text = *markdown
-	if !indexed {
-		stored.Text = lineending.ToLF(stored.Text)
-	}
-	tree, err := docs.ReadStoredVersion(stored)
-	if err != nil {
-		return nil, indexed, unreadable(err)
-	}
-	return tree, indexed, nil
-}
-
 func ApprovedCheckBlocks(ctx context.Context, q core.Queryer, artifactID string, version int, blockID string, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
-	tree, indexed, err := storedCheckVersionTree(ctx, q, artifactID, version, false)
+	tree, indexed, err := docs.StoredCheckVersionTree(ctx, q, artifactID, version, false)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +202,7 @@ func stampIndexedVersion(
 	if err := completeLiveCheckIndex(ctx, q, artifactID, checks); err != nil {
 		return err
 	}
-	texts := checkTexts(markdown, offsets)
+	texts := docs.CheckTexts(markdown, offsets)
 	for i := range checks {
 		if checks[i].Version != 0 {
 			checks[i].SHA256 = refs.BlockTextSum(texts[checks[i].BlockID])
@@ -287,7 +248,7 @@ func keepIndexedWords(
 	if err := completeLiveCheckIndex(ctx, q, artifactID, checks); err != nil {
 		return err
 	}
-	texts := checkTexts(markdown, offsets)
+	texts := docs.CheckTexts(markdown, offsets)
 	var differing []string
 	for _, check := range checks {
 		if check.Version != 0 && check.SHA256 != refs.BlockTextSum(texts[check.BlockID]) {
@@ -301,17 +262,17 @@ func keepIndexedWords(
 	if err != nil {
 		return err
 	}
-	var words CheckWordsMemo
+	var words docs.CheckWordsMemo
 	for i := range checks {
 		check := &checks[i]
 		if !slices.Contains(differing, check.BlockID) || kept[check.BlockID] == check.Version {
 			continue
 		}
-		indexed, err := words.recordedCheckText(ctx, q, artifactID, check.BlockID, check.Version, check.SHA256)
+		indexed, err := words.RecordedCheckText(ctx, q, artifactID, check.BlockID, check.Version, check.SHA256)
 		if err != nil {
 			return err
 		}
-		if !EqualCheckWords(indexed, texts[check.BlockID]) {
+		if !docs.EqualCheckWords(indexed, texts[check.BlockID]) {
 			check.Version, check.SHA256 = 0, ""
 		}
 	}
@@ -330,18 +291,13 @@ func SeedPreparedCheckWords(reader *ComparisonReader, projection *IssueStateVeri
 	if err != nil {
 		return err
 	}
-	texts := checkTexts(markdown, offsets)
-	if reader.words.checks == nil {
-		reader.words.checks = make(map[checkWordsKey]checkWordsHistory)
-	}
+	texts := docs.CheckTexts(markdown, offsets)
 	for _, check := range checks {
 		text := texts[check.BlockID]
 		if check.Version == 0 || check.SHA256 != refs.BlockTextSum(text) {
 			continue
 		}
-		reader.words.checks[checkWordsKey{check.ArtifactID, check.BlockID, check.Version}] = checkWordsHistory{
-			current: []string{text},
-		}
+		reader.words.HoldWords(check.ArtifactID, check.BlockID, check.Version, text, false)
 	}
 	return nil
 }

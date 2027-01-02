@@ -22,7 +22,7 @@ import (
 type checkWordsAtTheCut struct {
 	version int
 	texts   map[string]string
-	memo    CheckWordsMemo
+	memo    docs.CheckWordsMemo
 }
 
 // The index can be written after the cut and records no write time, so it cannot prove a version or digest at the cut.
@@ -45,7 +45,7 @@ func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	}
 	AddressChecks(checks, artifact)
 	words := &checkWordsAtTheCut{version: stored.Number, texts: make(map[string]string)}
-	maps.Copy(words.texts, checkTextsOfTree(tree))
+	maps.Copy(words.texts, docs.CheckTextsOfTree(tree))
 	maps.Copy(words.texts, texts)
 	return checks, words, nil
 }
@@ -55,11 +55,7 @@ func (w *checkWordsAtTheCut) hasOrdinaryResult(ctx context.Context, q store.Quer
 		return HasOrdinaryResult(check.Results), nil
 	}
 	text := w.texts[check.BlockID]
-	key := checkWordsKey{check.ArtifactID, check.BlockID, w.version}
-	if w.memo.checks == nil {
-		w.memo.checks = make(map[checkWordsKey]checkWordsHistory)
-	}
-	w.memo.checks[key] = checkWordsHistory{current: []string{text}, stored: true, moved: make(map[checkWordStamp]bool)}
+	w.memo.HoldWords(check.ArtifactID, check.BlockID, w.version, text, true)
 	words := displaymodel.CheckBlock{
 		ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: w.version, SHA256: refs.BlockTextSum(text),
 		Results: slices.Clone(check.Results),
