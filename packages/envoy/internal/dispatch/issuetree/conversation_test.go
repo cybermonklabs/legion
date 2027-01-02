@@ -72,8 +72,8 @@ func TestTheConversationWalkReadsTheTreeByIndexAndNotTheIssue(t *testing.T) {
 	controls := map[string]string{
 		"its issue read by an expression": strings.ReplaceAll(conversationWalk, `t.to_kind = 'issue' and t.to_id = $1`, `t.to_kind || '' = 'issue' and t.to_id = $1`),
 		"its place read by an expression": strings.ReplaceAll(conversationWalk, `v.kind = 'place'`, `v.kind || '' = 'place'`),
-		"its replies read by an expression": strings.ReplaceAll(conversationWalk, `from comments r where r.reply_to = `,
-			`from comments r where coalesce(r.reply_to, r.answers) = `),
+		"its replies read by an expression": strings.ReplaceAll(conversationWalk, `join comments r on r.reply_to = `,
+			`join comments r on coalesce(r.reply_to, r.answers) = `),
 	}
 	for _, mode := range explaintest.PlanCacheModes {
 		plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, tx, statement(conversationWalk), mode, "json"))
@@ -236,11 +236,11 @@ func TestTheConversationAsksForTheWriterOnlyOfAStateThatItsReaderSees(t *testing
 	viewer := model.Viewer{Person: "alice", Open: true, Sees: []string{"CONV"}}
 	gone := []conversationRow{{kind: graphstore.KindRequirement, id: ids["r1"], aboveKind: graphstore.KindComment, aboveID: ids["post"]}}
 	server := NewStoreSource(db.Pool, conversationScaleIssue, alice, viewer)
-	if _, err := server.conversationNodes(ctx, gone, keepConversationText); err == nil || !strings.Contains(err.Error(), storetest.HiddenWriterAsked) {
+	if _, err := server.conversationNodes(ctx, gone, nil, keepConversationText); err == nil || !strings.Contains(err.Error(), storetest.HiddenWriterAsked) {
 		t.Errorf("the conversation read by the server, which sees the state: %v, want it to ask for the writer", err)
 	}
 	request := NewStoreSource(storetest.Request(t, db).Pool, conversationScaleIssue, alice, viewer)
-	nodes, err := request.conversationNodes(store.WithViewer(ctx, store.Viewer{Person: "alice", Sees: []string{"CONV"}}), gone, keepConversationText)
+	nodes, err := request.conversationNodes(store.WithViewer(ctx, store.Viewer{Person: "alice", Sees: []string{"CONV"}}), gone, nil, keepConversationText)
 	if err != nil {
 		t.Fatalf("the conversation read by a reader who does not see the state: %v, want no question for its writer", err)
 	}
