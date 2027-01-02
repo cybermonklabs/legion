@@ -147,7 +147,7 @@ func TestADocumentOpensWithTheReadingOfItsOwnStateAlone(t *testing.T) {
 			page.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "Lost. ", nil) })
 			lost := page.StateVector()
 			page.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "Still. ", nil) })
-			if _, _, err := persist.AppendGuardedUpdate(t.Context(), document.id, crdt.EncodeStateAsUpdateV1(page, lost)); err != nil {
+			if _, _, err := persist.AppendGuardedUpdate(t.Context(), document.id, BrowserUpdate{Update: crdt.EncodeStateAsUpdateV1(page, lost)}); err != nil {
 				t.Fatalf("store an edit that the server holds back: %v", err)
 			}
 			document.moveReadingToTheHead(t)

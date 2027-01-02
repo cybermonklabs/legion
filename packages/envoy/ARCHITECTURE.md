@@ -1460,8 +1460,8 @@ The six share one module, which pins their dependency versions, and one image; t
   It holds the lock of its issue, or of the document where that has none, while it reads the stored updates, so other writes there wait for that read.
 
 - `docs.LoadBeforeLock` names what an edit prepares before its transaction, and `store.Pool.BeginInTurnLoading` runs that as a step of the edit's turn, with no connection held by the turn and no lock.
-  The edit loads and renders the stored document, or copies the open one, and reads its tree.
-  Of the tree of a copy it reads only the blocks whose nodes the open document does not keep (`pmdoc.ReadUnsharedKeeping`).
+  The edit loads, reads and renders the stored document, or reads the open one where that stands.
+  Of an open document it reads only the blocks whose nodes that document does not keep (`pmdoc.ReadUnsharedKeeping`), and it copies none (`readOpen`).
   An edit waits in the one queue of its issue or document from its arrival, and loads once it may go.
   Two edits of one document never load at one time in a process: the later one waits until the earlier one's turn has ended.
   While an edit loads, neither it nor a write that waits for its document holds up a later write of the issue that needs none of their documents, so a message can pass them; after the load the edit goes on in its old place.
@@ -1472,34 +1472,50 @@ The six share one module, which pins their dependency versions, and one image; t
   An open document that holds an update which waits for a missing one is copied under the lock, because only the document itself can take the missing one.
   Where the stored rows of a closed document give more items than an edit can own, the edit's load answers a clone that joins them (`editDocument`).
   Where the history holds such an update, or the clone still has too many items, the edit folds that history before its lock (`foldedDocument`).
-  No copy holds a page's update that waits for a missing one, because the store keeps it apart as a guarded range (`doc_guarded_ranges`), and a newer row brings it once the missing one is stored.
+  No document that an edit loaded holds a page's update that waits for a missing one, because the store keeps it apart as a guarded range (`doc_guarded_ranges`), and a newer row brings it once the missing one is stored.
   So such an update makes an edit load again under its lock only where it was stored after the edit's load.
-  A copy whose room keeps no rendering under the served block schema is rendered before the lock too.
-  The ids of its blocks are counted there as well, and under the lock an edit counts again only those of the blocks that changed since.
+  An open document that keeps no rendering under the served block schema is rendered before the lock too.
+  The ids of its blocks are listed there as well, and the open document keeps that list beside its blocks for the next edit, which reads only the ids of the blocks that changed since.
+  A list never changes (`pmdoc.DistinctBlockIDs`): an edit that adds or removes a block makes a list of its own over the same one, so an edit that is refused leaves the kept list as it was.
   An opening that runs again keeps what the edit prepared, but `ApplyOps` writes into it, so a second run of the edit itself after a schema install loads its own.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
 
-- Under the lock, an edit takes only what changed since its load or its copy.
+- Under the lock, an edit of an open document writes in that document itself and copies nothing (`writeInStep`).
+  It reads the blocks that somebody changed since it read the document, decides what it writes from the tree, and only then takes the document's own lock.
+  There `crdt.Doc.Speculate` makes the changes, reads back what they wrote, encodes them as the edit's update, and puts the document back as it was, also after an error or a panic in the middle.
+  No page sees any of it: the update reaches the pages, the store's log and the rendering only after the COMMIT, as a write from a copy does (`publishLiveUpdate`).
+  No question goes to the database while the edit holds the document's own lock.
+  Each try writes under a client id of its own, because a page that saw the items of one try would take those of another with the same id and clock for them.
+  Where the document changed between the reading and the write, the edit reads it again and decides again, three times at most.
+  The edit keeps the changed blocks as it wrote them, for the last look before the COMMIT at what somebody else changed in them (`pmdoc.WrittenBlocks`), and an edit that names no changed block is refused.
+  After an edit that failed in its write, the server compares the open document with what it keeps of it, and loads the document again where they differ (`checkStepUndone`).
+
+- An edit copies the open document under its lock in these cases alone, and its request line names the case (`accesslog.EditCase`).
+  The document holds an update which waits for a missing one, so its state is not the text that it shows.
+  The block schema does not know the document, or a block has no id of its own, so the edit first stamps one.
+  A stored comment or suggestion still marks text outside its place, so the edit first removes those marks (`placesOwed`).
+  The written document is stored without the links of its images, because it is too large with them, which is a second write.
+  The document holds nine tenths of the items that one update may hold.
+  An earlier write of the same transaction changed the document, or read it through a copy.
+  The document changed during each of the three tries.
+  A mark of a comment or a suggestion is no edit of an agent, and is still written in a copy.
+
+- An edit that loaded its document, or copied it, takes under the lock only what changed since.
   Of its tree it then reads again only the top-level blocks that the change touched (`pmdoc.ReadUnsharedAfter`).
   It reads the whole tree again only after an install of another block schema, and where it copies the open document there.
-  After its write it reads only what the write made or changed (`pmdoc.UpdateEditedDocument`).
-  It reads the whole tree there where that read is in doubt: the block schema changed since the tree was read, the tree was not read from this copy, what the write left breaks a rule, or another change came with the write.
-  A guarded `delete_row` or `delete_column` is checked in the tree of the copy that the edit then changes.
-  Where the open document has changed or closed by the end of that check, the edit takes the same copy up again and brings it up to date a second time (`returnCopy`).
-  It does so too with a copy that came from the store, where an open document now holds all that the store holds, because a page can have typed there since.
+  After its write, an edit reads only what the write made or changed (`pmdoc.UpdateEditedDocument`).
+  It reads the whole tree there where that read is in doubt: the block schema changed since the tree was read, the tree was not read from this document, what the write left breaks a rule, or another change came with the write.
+  A guarded `delete_row` or `delete_column` is checked in the tree that the edit then changes.
+  Where a copy is behind by the end of that check, the edit takes the same copy up again and brings it up to date a second time (`returnCopy`).
   An edit that adds a row or a block also reads back there the blocks that it changed, or the whole document (`pmdoc.RefuseMisreadWrite`).
-  A loaded document then splices its earlier rendering, and renders whole where the splice declines; a copy takes the rendering that the room keeps for the same position.
-  Where the document's room has closed by the time the edit has the lock, or is behind the stored head, the edit keeps its copy and takes the rows stored since, as it does with a loaded document.
-  A copy before the lock does not drain the room as a fork does, because a drain can schedule a settlement, which belongs to the write under the lock.
+  A loaded document then splices its earlier rendering, and renders whole where the splice declines; an edit of an open document takes the rendering that the room keeps for the same position.
+  Where the document's room has closed by the time the edit has the lock, or is behind the stored head, the edit loads the stored document there.
+  The reading before the lock does not drain the room as a fork does, because a drain can schedule a settlement, which belongs to the write under the lock.
 
-- An edit follows the open document from before its copy until it takes the copy or its request ends: the room hands it each commit with its position, in order (`roomRendering.follow`).
-  Under the lock the edit takes the room's position and applies the commits after its copy's position up to that one.
-  What a page types after that position is concurrent with the edit, so a page that keeps typing never makes an edit start again.
-  An edit follows at most 1 MiB of commits.
-  After more, after a page's edit that waits for a missing one, and where another document is open than the one it copied, or its copy came from the store, the edit asks the open document for what the copy lacks, by the clocks that the copy holds (`differenceFrom`).
-  That difference and the position are two reads of the document, so the edit follows the commits between them and applies those too.
+- Where a document that the edit loaded is open by the time the edit has the lock, the edit asks the open document for what the loaded one lacks, by the clocks that it holds (`differenceFrom`).
+  That difference and the position are two reads of the document, so the edit follows the commits between them and applies those too (`roomRendering.follow`).
   A document that holds an update which waits for a missing one gives no difference: the edit copies it under the lock.
-  The edit reads the position of the text's authors under the lock, before it takes the later changes, because text typed after its copy must still be credited to the person who typed it.
+  The edit reads the position of the text's authors under the lock, before it takes the later changes, because text typed after its reading must still be credited to the person who typed it.
 
 - An edit that takes its document past the number of items which one update can hold is judged on a clone of its own document (`liveWrite.joinTypedText`).
   A document that took in text one letter at a time holds one item for each letter, and that clone holds one for each run of letters that still stands.
@@ -1511,11 +1527,11 @@ The six share one module, which pins their dependency versions, and one image; t
 - A committed fork supplies a loss verdict only when no room shadow measured an update on it, none can any more, and the stored generation, head and delete count still match; otherwise the verdict reads the current room or stored document.
   A shadow that measured an update stays recorded as such even when a failed apply or release clears its document, since earlier unstored page updates may already have changed the fork.
 
-- A copy can hold text that a page typed and the store has not taken yet (`roomInstance.storedThrough`).
-  The edit then stores that text first, from the open room's own list and under the names of those who typed it (`storeCopiedText`), and the page's next save leaves it out.
-  Where the store refused or lost some of it, or the copy holds a repair by the server that is not stored yet, the edit lets that copy go, because a refused text must not come back through a copy: it copies the document that is open by then, or loads the stored one.
-  Any other copy that no longer fits is let go before the edit copies or loads again, so one edit never holds two: one of a history that was replaced, or one with items or deletions that wait for a missing one.
-  Under its lock an edit loads its document, copies the open one or renders the whole of it in the six cases of `accesslog.EditCase` alone.
+- An open document that an edit read can hold text that a page typed and the store has not taken yet (`roomInstance.storedThrough`).
+  The edit then stores that text first, from the open room's own list and under the names of those who typed it (`Ledger.flushThrough`, and `storeUnstoredText` where the room has closed since), and the page's next save leaves it out.
+  Where the store refused or lost some of it, the edit drops what it read, because a refused text must not come back through an edit: it reads the document that is open by then, or loads the stored one.
+  A loaded document that no longer fits is let go before the edit copies or loads again, so one edit never holds two: one of a history that was replaced, or one with items or deletions that wait for a missing one.
+  Under its lock an edit loads its document, copies the open one or renders the whole of it in the cases of `accesslog.EditCase` alone.
   Its request line names the case, so a way to that work that names none hides a slow edit from whoever reads the log.
   An edit whose transaction PostgreSQL ended for another write runs again, and its line names the case of its last run, since an earlier one stored nothing (`accesslog.StartEdit`).
   Each case costs at most one load or one copy and one render, and a second load only where the history that it loads there holds a waiting update, or too many items also once they are joined, or where a second case follows the first.
@@ -5883,7 +5899,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Postgres ends a session of Dispatch that sits idle in a transaction for 15 seconds (`internal/dispatch/store/idle_transaction.go`), so a process that freezes or loses its link lets go of its locks.
   A transaction that waits for longer work outside Postgres first gives that work a limit of its own, and lets its session sit idle for 15 seconds more than that limit: its lock never goes free while the work that it protects still runs.
   One exception is the close of a deleted document's room: once begun, it runs to its end and may outlive the document's lock, and it closes only the room that it took.
-  Another is a write that computes the edits of a document, which no limit ends: a second after it began its edits, its session may sit idle for 75 seconds, and if the session still ends first, nothing is stored, because the edits run on a copy.
+  Another is a write that computes the edits of a document, which no limit ends: a second after it began its edits, its session may sit idle for 75 seconds, and if the session still ends first, nothing is stored and no page sees a part of it, because the edits run on a copy or are put back before the COMMIT.
   The operator's commands that read in transactions of their own have no limit on their work either: their session may sit idle for 5 minutes and 15 seconds, and holds no lock that a write waits for.
   A lock that a session holds outside a transaction has no such limit.
   A `worker` process that takes the events outbox from a process whose hold lapsed first ends the other's sessions that wait for their client inside a transaction begun before the lapse.

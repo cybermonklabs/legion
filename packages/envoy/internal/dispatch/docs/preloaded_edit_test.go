@@ -1153,12 +1153,12 @@ func TestAGuardedRowEditReadsItsDocumentOnlyBeforeTheLock(t *testing.T) {
 				if _, err := service.joinLiveWrite(joined, ledgerFrom(joined), artifactID); err != nil {
 					return err
 				}
-				checked, _, err := service.prevalidationTree(joined, artifactID)
+				checked, _, _, err := service.prevalidationTree(joined, artifactID)
 				if err != nil {
 					return err
 				}
 				if checked != copied {
-					t.Error("the row is looked up in another tree than that of the copy made before the lock")
+					t.Error("the row is looked up in another tree than the one read before the lock")
 				}
 				outcome, err = service.ApplyOps(joined, artifactID, ops, preloadedAgent, precondition)
 				return err
@@ -1733,7 +1733,7 @@ func TestAnEditsRequestLineCountsALoadThatPanics(t *testing.T) {
 			if _, err := service.joinLiveWrite(joined, ledger, artifactID); err != nil {
 				return err
 			}
-			_, _, err = service.prevalidationTree(joined, artifactID)
+			_, _, _, err = service.prevalidationTree(joined, artifactID)
 			return err
 		}},
 		{"of the stored document", func(ctx context.Context) error {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"time"
 
@@ -311,7 +310,7 @@ func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, p
 }
 
 func (s *Service) differenceFrom(edit *preloadedEdit, live *crdt.Doc) (point roomPoint, read pointRead, updates [][]byte, whole bool, err error) {
-	commits := s.renderingOf(live).follow(math.MaxInt)
+	commits := s.renderingOf(live).follow()
 	defer commits.stop()
 	from, _, err := s.pointNow(edit.artifactID, live)
 	if err != nil || parks(live) {
@@ -340,13 +339,9 @@ func (s *Service) returnCopy(ctx context.Context, write *liveWrite) {
 	}
 }
 
-const followedCommitBytes = 32
-
 type commitFollower struct {
 	rendering *roomRendering
 	commits   []followedCommit
-	bytes     int
-	limit     int
 	lost      bool
 }
 
@@ -355,8 +350,8 @@ type followedCommit struct {
 	update []byte
 }
 
-func (r *roomRendering) follow(limit int) *commitFollower {
-	follower := &commitFollower{rendering: r, limit: limit}
+func (r *roomRendering) follow() *commitFollower {
+	follower := &commitFollower{rendering: r}
 	r.deliver.Lock()
 	defer r.deliver.Unlock()
 	r.followers = append(r.followers, follower)
@@ -378,8 +373,7 @@ func (f *commitFollower) take(commit crdt.LoggedUpdate, seq uint64, noted bool) 
 	if f.lost || seq == 0 && len(commit.Parked) == 0 && len(commit.Guarded) == 0 {
 		return
 	}
-	f.bytes += len(commit.Update) + followedCommitBytes
-	if noted && len(commit.Parked) == 0 && len(commit.Guarded) == 0 && f.bytes <= f.limit {
+	if noted && len(commit.Parked) == 0 && len(commit.Guarded) == 0 {
 		f.commits = append(f.commits, followedCommit{seq: seq, update: commit.Update})
 		return
 	}

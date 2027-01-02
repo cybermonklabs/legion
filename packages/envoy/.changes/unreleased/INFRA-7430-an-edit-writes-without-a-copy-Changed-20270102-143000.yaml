@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  An agent's edit of a document that is open writes in the open document itself, and no longer copies the
+  whole document first. One changed block in a document of 1 MiB now takes about 5 MB of memory in place
+  of 35, and the people who write in that document wait at most 5 ms for it in place of 47. No page sees
+  any part of an edit before it is stored.
+time: 2027-01-02T14:30:00Z
+custom:
+  Issue: INFRA-7430
