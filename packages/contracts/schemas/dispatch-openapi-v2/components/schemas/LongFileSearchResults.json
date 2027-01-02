@@ -1,0 +1,49 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "file_bytes_searched": {
+      "type": "integer"
+    },
+    "filling": {
+      "type": "boolean"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/SearchResult"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "state": {
+      "enum": [
+        "read",
+        "timed_out",
+        "off"
+      ],
+      "type": "string"
+    },
+    "total": {
+      "type": "integer"
+    },
+    "total_capped": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "limit",
+    "offset",
+    "state",
+    "filling"
+  ],
+  "type": "object"
+}

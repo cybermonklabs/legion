@@ -1,0 +1,216 @@
+{
+  "get": {
+    "description": "The text files that q finds by what stands behind their first 64 KiB: each file once, with the passage that matches best. A file is listed when that later text holds a word of q that its first 64 KiB lack, or completes a \"phrase\" or an OR. It can stand in GET /api/v2/search-results too. q and the filters read as there: any word of q is enough, and \"phrase\", -word and OR hold over the whole file, which is its first 1 MiB. author is the actor that uploaded the file first, and from and to hold its newest version. kind without document leaves nothing. Files with more of the words come first, where a rare word counts more, and then the newest. The list has a time limit of its own, so a page asks for it beside the results and shows the results first. state says how far it was read: read, every prepared file was asked; timed_out, the time ran out first, and items holds what was found until then; off, this server searches no files. total_capped says that more files may match than total counts. filling says that files stored before the server had this list still wait to be prepared, so older files can be missing. limit 1 to 50 (default 10) and offset. A q over 1000 characters is 400 CAP_EXCEEDED. 400 INVALID_INPUT is a q under 2 characters that is not a digit, a project that is not a project key, a status or an author that is none, and a from not before to.",
+    "operationId": "getApiV2LongFileSearchResults",
+    "parameters": [
+      {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "default": 10,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "offset",
+        "in": "query",
+        "schema": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "q",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "project",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "status",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "author",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "from",
+        "in": "query",
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "to",
+        "in": "query",
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "kind",
+        "in": "query",
+        "schema": {
+          "items": {
+            "enum": [
+              "issue",
+              "document",
+              "comment",
+              "ask",
+              "message"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/LongFileSearchResults"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-list": {
+      "default_limit": 10,
+      "max_limit": 50,
+      "min_limit": 1
+    },
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "CAP_EXCEEDED": 400,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_INPUT": 400,
+      "INVALID_LIMIT": 400,
+      "INVALID_OFFSET": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401
+    }
+  }
+}

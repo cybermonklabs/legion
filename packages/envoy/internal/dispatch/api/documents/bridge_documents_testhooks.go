@@ -7,12 +7,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchwire/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
-
-// What the tests of documents alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
 
 const AgentArtifactsListMaxForTest = agentArtifactsListMax
 
@@ -30,6 +28,11 @@ var FileObjectOpenerForTest = fileObjectOpener
 
 const FileTextBacklogItemWaitForTest = fileTextBacklogItemWait
 
+func FilePiecesLanesForTest(database *store.Store, c clock.Clock) (fresh, fill duty.WokenLoop) {
+	writer := &filePiecesWriter{database: database, pause: func(context.Context) error { return nil }, clock: c}
+	return writer.fresh(nil), writer.fill()
+}
+
 var FileTextExtractorBacklogForTest = (*fileTextExtractor).backlog
 
 var FileTextExtractorFreshForTest = (*fileTextExtractor).fresh
@@ -41,6 +44,10 @@ const MaxApprovalVersionForTest = maxApprovalVersion
 
 func NewFileTextExtractorForTest(database *store.Store, commit string, c clock.Clock) *fileTextExtractor {
 	return &fileTextExtractor{database: database, commit: commit, clock: c}
+}
+
+func NewPausedFileTextExtractorForTest(database *store.Store, pause func(context.Context) error, c clock.Clock) *fileTextExtractor {
+	return &fileTextExtractor{database: database, pause: pause, clock: c}
 }
 
 var ReadArtifactMultipartHeaderForTest = readArtifactMultipartHeader
@@ -62,9 +69,6 @@ func WrittenIDsInForTest(stored string, reads func(bytes int)) *writtenIDs {
 }
 
 var WrittenIDsNamesForTest = (*writtenIDs).names
-
-// What the tests of documents alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
 
 const AgentOwnsFilesOnlyForTest = agentOwnsFilesOnly
 

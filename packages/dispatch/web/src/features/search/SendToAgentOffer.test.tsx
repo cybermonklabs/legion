@@ -13,6 +13,7 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { realClock } from "../../__tests__/fake-clock";
 import { lateEndings } from "../../__tests__/late-endings";
+import { longFilesResponse } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -129,6 +130,7 @@ function openBar(
   { answerCard, issueCached = false }: BarOptions = {}
 ): Stubs {
   const search = spyOn(api, "search").mockResolvedValue(oneHit());
+  const longFiles = spyOn(api, "searchLongFiles").mockResolvedValue(longFilesResponse());
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueDetails(claim, holderState));
   const listAgentStates = spyOn(api, "listAgentStates").mockRejectedValue(new Error("no registry"));
   const createDirectPost = spyOn(api, "createDirectPost").mockResolvedValue({
@@ -169,6 +171,7 @@ function openBar(
     restore: () => {
       for (const stub of [
         search,
+        longFiles,
         getIssue,
         listAgentStates,
         createComment,

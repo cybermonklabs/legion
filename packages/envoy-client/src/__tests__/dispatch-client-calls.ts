@@ -60,6 +60,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   getAgentArtifact: (client) => client.getAgentArtifact("session-1", "notes", AT),
   getIssueArtifact: (client) => client.getIssueArtifact("DSP-1", "notes", AT),
   search: (client) => client.search("notes", {}, AT),
+  searchLongFiles: (client) => client.searchLongFiles("notes"),
   related: (client) => client.related("DSP", { title: "A title", text: "Some text." }),
   deliveryRankAcross: (client) => client.deliveryRankAcross({ issues: ["DSP-1"] }),
   deliveryRank: (client) => client.deliveryRank("DSP", { returned: [], starting: ["DSP-1"] }),

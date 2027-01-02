@@ -667,6 +667,9 @@ test("the shell scenario answers a search from the texts it holds, with or witho
   const words = await search("q=timeout+notice+wording&keywords_only=true");
   const option = await search("q=hold");
   const none = await search("q=astrolabe&keywords_only=true");
+  const longFiles = await fetch(
+    `${running.url}/api/v2/long-file-search-results?q=mirror&offset=0&project=INFRA`
+  );
   const refused = [
     await fetch(`${running.url}/api/v2/search-results?q=-mirror`),
     await fetch(`${running.url}/api/v2/search-results?q=INFRA-7`),
@@ -706,9 +709,10 @@ test("the shell scenario answers a search from the texts it holds, with or witho
     items: [{ href: `/issues/CORE-12/asks/${lease?.id}`, kind: "ask" }],
   });
   expect(none).toMatchObject({ items: [], total: 0 });
+  expect(await longFiles.json()).toMatchObject({ items: [], state: "read", total: 0 });
   expect(refused.map(({ status }) => status)).toEqual([501, 501]);
   expect(await (await fetch(`${running.url}/__fake/report`)).json()).toEqual({
-    checked: 5,
+    checked: 6,
     hidden: [],
     offContract: [],
     unanswered: [

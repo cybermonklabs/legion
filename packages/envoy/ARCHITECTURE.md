@@ -682,7 +682,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `api` also works on the queued command-bar runs that change issues: each read and write that a run makes for the person who started it goes through the route table as that person, and only `api` has that table.
   The job table (`cmd/dispatch/roles.go`) is where each job's roles are decided, and the pool table (`internal/dispatch/store/role_pools.go`) is where each pool's are.
   A process reserves only its roles' lease callers and opens only their pools, and it refuses to start when its reservations differ from what its roles declare or a pool size is below its floor.
-  The keyword fill and the BM25 counts fill run in `worker` and pause on the load of the whole database: how many other clients are in a transaction, without the sessions that write no row (`store.WritingClientBackend`).
+  The keyword fill, the BM25 counts fill and the fill of the files stored before the process started run in `worker` and pause on the load of the whole database: how many other clients are in a transaction, without the sessions that write no row (`store.WritingClientBackend`).
 
 - A whole-document Markdown upload uses one block alignment for id carry and anchor placement, so the identity a reference follows and the block that stands for a commented one come from the same comparison.
   It compares both texts as their Markdown reads back, so typed text that Markdown writes otherwise, such as a bare web address or a line break at the end of a paragraph, counts as unchanged.
@@ -2411,6 +2411,16 @@ The six share one module, which pins their dependency versions, and one image; t
   A boot that finds the extension, or creates it, ranks with BM25 at once, and an answer is marked `indexes_building` while a search index is not built, other than `search_items_author`, whose lack leaves nothing out, and the `search_items_project_kind_*` ones, which only the lists and the counts of a filtered meaning search read, unless the question holds stop words alone or the answer's meaning half already marked it.
   So a database moves from one ranking to the other with no state of its own: the mark says what an answer can miss, as in every other index build.
   Both rankings read one table, `search_items`, and differ in one statement, so a move copies no data; what follows the candidate read does not know which ranking ran.
+
+- What stands in an uploaded text file behind its first 64 KiB is searched apart from everything else, by a route of its own (`GET /api/v2/long-file-search-results`), because long files hold so much text that one index with the other items would slow each search and change each score.
+  `file_text_pieces` holds no text and no positions, only a 64-bit number for each word of each piece, which keeps the table and its index at about half of the text's size; a phrase is tested in `file_text`, for the files that hold all its words.
+  The numbers come from `store.FilePieceWordsSQL` alone, when a piece is written and when it is searched, so a change of that function or of the text search configuration needs the pieces written again.
+  The index holds the words of each file's first 64 KiB and those of the rest (`part_words`), not those of each piece, so a word that stands in every piece costs a search two rows a file.
+  Its keys carry the number of a segment of 1,000 files in front (`store.FilePartWordSQL`), so files written one after the other change neighbouring pages of it: with bare hashes each file would change pages all over the index, and after each checkpoint the write-ahead log takes a changed page whole.
+  A search looks each word up once a segment, and rules a sequential scan out: PostgreSQL's estimate of one leaves out the words, which stand beside the rows, so at some size it would read all of them for each word.
+  The pieces of a version are written in one transaction that drops the earlier version's, and a read joins them to the version that `file_text` holds, so an earlier version's words stop finding the file at once.
+  The trigger `file_text_pieces_owe` owes the pieces in the transaction that stores the text, whichever build writes it.
+  The table is closed to requests: the server finds the files as itself, under the access rule in its own statement, and reads each name and passage as the caller.
 
 - Each search of the present turns `pg_textsearch`'s shared cache of an index's unwritten rows off for its whole transaction (`pg_textsearch.memtable_cache_enabled`), because a search that finds a row which the cache lacks waits there for every other search that reads the index.
   The search then reads those rows from the index's own pages, with the same scores.

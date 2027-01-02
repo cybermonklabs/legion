@@ -29,7 +29,7 @@ import {
   messageBody,
   versionBody,
 } from "./dispatch-command-surface-responses";
-import { fakeSearchResponse } from "./fake-search-response";
+import { fakeLongFileResults, fakeSearchResponse } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-as-of-calls");
@@ -508,6 +508,11 @@ const TABLE: readonly TableRow[] = [
     calledBy: ["search: a query"],
   },
   {
+    routes: ["GET /api/v2/long-file-search-results"],
+    kind: "no history",
+    calledAtThePresentBy: ["search: a query"],
+  },
+  {
     routes: ["GET /api/v1/agents/{session_id}/answers"],
     kind: "answers",
     calledBy: ["answers: this session's answers"],
@@ -868,6 +873,8 @@ function answerFor(
     case "GET /api/v1/search":
     case "GET /api/v1/search/results":
       return Response.json(fakeSearchResponse([]));
+    case "GET /api/v2/long-file-search-results":
+      return Response.json(fakeLongFileResults());
     case "GET /api/v1/agents/{session_id}/answers":
       return Response.json({ session_id: params["session_id"], since: AT, total: 0, items: [] });
     case "GET /api/v1/asks/open":

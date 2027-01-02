@@ -3,6 +3,7 @@ package searchkit
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,8 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -27,11 +30,14 @@ func nameSearchHitDocuments(results []displaymodel.SearchResult) {
 	}
 }
 
-// readAfterPage completes a page's hits with what their asks and comments hold beyond the page's
-// own statement: the marks of edited and deleted posts and, for a route
-// (parameters.display), the asks' states and answers and the authors. All of it comes from the one
+// readAfterPage completes a page's hits with what their asks, comments and files hold beyond the
+// page's own statement: the marks of edited and deleted posts and, for a route
+// (parameters.display), the asks' states and answers, the authors, and which files are longer than
+// what a search reads of them. All of it comes from the one
 // snapshot of openPageItems. The display trees are read once that snapshot has ended, since each is
-// named by the hash of a text that the hits hold by then.
+// named by the hash of a text that the hits hold by then, and so is how far the list of long files reads
+// those files, since the server reads it as itself, on another connection. A hit goes without that where it
+// cannot be read in time, so that no search fails or waits long for the list.
 func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameters SearchParameters, results []displaymodel.SearchResult) error {
 	if len(results) == 0 {
 		return nil
@@ -64,18 +70,32 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 	err = s.attachResolvedAnswers(ctx, items, trees)
 	items.reads.end(ctx)
 	if err == nil {
+		if unread := s.markListedFiles(ctx, items); unread != nil && ctx.Err() == nil {
+			slog.Warn("dispatch: a search does not say how far the list of long files reads its files", "error", unread)
+		}
 		trees.Resolve()
 	}
 	step.endWith(ctx, SearchFailed(ctx, err))
 	return err
 }
 
+// FileBytesSearched is how many bytes of each uploaded file a search reads, and 0 for a search that
+// reads no file: every one of a server that lets no file into the search table, one at a past time and
+// one that leaves out documents.
+func (s *Server) FileBytesSearched(parameters SearchParameters) int {
+	if s.Deps.Store.FileSearch == store.FileSearchOff || parameters.Versions != nil || parameters.Kinds&(1<<searchDocumentKind) != 0 {
+		return 0
+	}
+	return filetext.SearchLimit
+}
+
 type pageItems struct {
-	hits                   map[[2]string]*displaymodel.SearchResult
-	asks, comments         []string
-	asksRead, asksResolved []string
-	atTheCut               *asksAtTheCut
-	reads                  searchReads
+	hits                      map[[2]string]*displaymodel.SearchResult
+	asks, comments, documents []string
+	asksRead, asksResolved    []string
+	longFiles                 []string
+	atTheCut                  *asksAtTheCut
+	reads                     searchReads
 }
 
 func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
@@ -87,6 +107,8 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 			items.asks = append(items.asks, hit.ID)
 		case "comment":
 			items.comments = append(items.comments, hit.ID)
+		case "document":
+			items.documents = append(items.documents, hit.ID)
 		default:
 			continue
 		}
@@ -101,7 +123,9 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameters SearchParameters, results []displaymodel.SearchResult, display bool, trees *texttrees.Reader) (*pageItems, error) {
 	items := pageItemsOf(results)
 	posts, asked := len(items.comments) > 0, display && len(items.asks) > 0
-	if !posts && !asked {
+	fileBytes := s.FileBytesSearched(parameters)
+	files := display && fileBytes > 0 && len(items.documents) > 0
+	if !posts && !asked && !files {
 		return items, nil
 	}
 	snapshot, viewer, err := s.openSnapshot(ctx, reads)
@@ -123,6 +147,9 @@ func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameter
 			asks.QueueEndings(batch, items.asks, parameters.Who, viewer, func(found asks.Ended) {
 				items.attachAskState(found, trees)
 			})
+		}
+		if files {
+			batch.Queue(searchLongFilesQuery, items.documents, access.VisibilityArgument(viewer), fileBytes).Query(items.markLongFiles(fileBytes))
 		}
 		if cut, atCut := asof.CutFrom(ctx); atCut && asked {
 			items.atTheCut = queueAsksAtTheCut(batch, items.asks, cut)
@@ -203,6 +230,53 @@ func (p *pageItems) attachShownPosts(rows pgx.Rows) error {
 	return nil
 }
 
+func (p *pageItems) markLongFiles(searched int) func(pgx.Rows) error {
+	return func(rows pgx.Rows) error {
+		var id string
+		var size int64
+		if _, err := pgx.ForEachRow(rows, []any{&id, &size}, func() error {
+			hit := p.hits[[2]string{"document", id}]
+			hit.FileBytesSearched, hit.FileSize = searched, size
+			p.longFiles = append(p.longFiles, id)
+			return nil
+		}); err != nil {
+			return fmt.Errorf("read which files of the search are longer than it reads: %w", err)
+		}
+		return nil
+	}
+}
+
+const searchListedFilesQuery = `
+		select f.artifact_id::text from file_text f
+		where f.artifact_id = any($1::uuid[]) and f.state = 'text'
+		  and exists (select from file_text_pieces p where p.artifact_id = f.artifact_id and p.number = f.number)`
+
+const listedFilesBound = 500 * time.Millisecond
+
+func (s *Server) markListedFiles(ctx context.Context, items *pageItems) error {
+	if len(items.longFiles) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*listedFilesBound)
+	defer cancel()
+	var listed []string
+	err := readLongFiles(ctx, s.Deps.Store, min(items.reads.left(), listedFilesBound), func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, searchListedFilesQuery, items.longFiles)
+		if err != nil {
+			return err
+		}
+		listed, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("read which files the list of long files reads: %w", err)
+	}
+	for _, id := range listed {
+		items.hits[[2]string{"document", id}].FileBytesListed = filetext.TextLimit
+	}
+	return nil
+}
+
 func (s *Server) attachResolvedAnswers(ctx context.Context, items *pageItems, trees *texttrees.Reader) error {
 	if len(items.asksResolved) == 0 {
 		return nil
@@ -223,6 +297,12 @@ func (s *Server) attachResolvedAnswers(ctx context.Context, items *pageItems, tr
 	}
 	return nil
 }
+
+var searchLongFilesQuery = `
+		select a.id::text, v.size from artifacts a
+		  join file_text f on f.artifact_id = a.id and f.state = 'text'
+		  join artifact_versions v on v.artifact_id = f.artifact_id and v.number = f.number
+		where a.id = any($1::uuid[]) and v.size > $3 and ` + access.DocumentClause("a", "$2")
 
 var searchPostMarksQuery = `
 		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by from comments c

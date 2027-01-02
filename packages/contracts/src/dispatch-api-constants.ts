@@ -932,6 +932,58 @@ export function searchWordsLeftOutNotice(count: number): string {
   return `This search has too many different words, so ${left} left out of the keyword search. Items that match only what was left out can be missing from the results and the count.`;
 }
 
+export const LONG_FILES_HEADING = "Further back in long files";
+
+export const LONG_FILES_FILLING_NOTICE =
+  "Older files are still being prepared for this list, so some can be missing.";
+
+export const LONG_FILES_FAILED_NOTICE = "Long files could not be searched.";
+
+export function longFilesTimedOutNotice(found: number): string {
+  const stopped = "The time ran out before every long file was searched.";
+  return found === 0 ? stopped : `${stopped} These are the files found until then.`;
+}
+
+export function longFilesOnlyNotice(query: string): string {
+  return `No results for "${query}" except further back in long files.`;
+}
+
+function fileBytesName(bytes: number): string {
+  const kib = bytes / 1024;
+  return kib % 1024 === 0 ? `${kib / 1024} MiB` : `${kib} KiB`;
+}
+
+/** The line a client shows beside the results of a search that reads uploaded files
+ *  (`file_bytes_searched` of the answer), an empty result too. The dashboard and
+ *  `dispatch search` word it once, here. A client that also shows the list of long files passes
+ *  `file_bytes_searched` of that list where the list has it, since the two then read that much together. */
+export function searchedFilesNotice(bytes: number): string {
+  return `Only the first ${fileBytesName(bytes)} of an uploaded file is searched, so words further back are not found.`;
+}
+
+/** The line a client shows at a hit in a file that is longer than what a search reads of it
+ *  (`searchedFileBytes`). */
+export function searchedFileHitNotice(bytes: number): string {
+  return `Only the first ${fileBytesName(bytes)} of this file is searched.`;
+}
+
+/** How many bytes of a hit's file are searched, where the file is longer than that, and otherwise
+ *  `undefined`. `listRead` says that the client shows the list of long files and that the list did not
+ *  fail or run out of time. The list then reads the file as far as `file_bytes_listed`, which a file
+ *  whose pieces are not written yet does not have. */
+export function searchedFileBytes(
+  hit: {
+    readonly file_bytes_listed?: number | undefined;
+    readonly file_bytes_searched?: number | undefined;
+    readonly file_size?: number | undefined;
+  },
+  listRead: boolean
+): number | undefined {
+  const { file_bytes_listed: listed, file_bytes_searched: searched, file_size: size } = hit;
+  if (!listRead || listed === undefined || size === undefined) return searched;
+  return size > listed ? listed : undefined;
+}
+
 /** The members `GET /api/v1/search` carried before `GET /api/v1/search/results` was added.
  *  `session` is among them because every build's search accepts it, so a request carrying it is one
  *  an older build

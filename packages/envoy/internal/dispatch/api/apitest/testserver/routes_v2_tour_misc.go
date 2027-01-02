@@ -194,6 +194,10 @@ func miscTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/long-file-search-results", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"q": {"toured file"}}),
+		},
+		{
 			Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				search, hit := tour.searchRecord(t)

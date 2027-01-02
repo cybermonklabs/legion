@@ -23,6 +23,16 @@
       "format": "date-time",
       "type": "string"
     },
+    "file_bytes_listed": {
+      "type": "integer"
+    },
+    "file_bytes_searched": {
+      "type": "integer"
+    },
+    "file_size": {
+      "format": "int64",
+      "type": "integer"
+    },
     "href": {
       "type": "string"
     },

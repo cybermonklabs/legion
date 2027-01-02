@@ -229,8 +229,66 @@ A session id longer than 1,905 bytes gets no row, and the pass logs its event.
 The file text extractor claims the latest owed version first, so that a version inserted during the backfill does not wait for every older file.
 A version that the release before inserts during a roll has a lane of its own, so it is read at once.
 Where a search items worker of the release before takes that version's queue row first, search finds the file only after the roll, and only with `DISPATCH_FILE_SEARCH=all`.
-The backlog lane, which reads the files stored before this server started, pauses 30 s for each MiB of text so that it does not hold up other search writes; with thousands of files it takes days.
+The backlog lane, which reads the files stored before this server started, takes at most 250,000 bytes of text a second, so that it does not hold up other search writes.
+It counts only the text that a search reads, at most 64 KiB of each file.
+It also stands still while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the database are in a transaction, as [the two search fills](/legion/dispatch/running-dispatch/) do, and its log says when such a pause starts and ends.
 Only with `DISPATCH_FILE_SEARCH=all` does that lane also bring into the search table each stored text file that the table lacks, a file that another process left out during a roll among them.
+Of such files it takes up to 100 at once, with at most 1 MiB of such text together.
+So 200,000 files with 5 GB of such text take about six hours on a database that is not busy.
+
+### Backfilling the pieces of long files
+
+Search finds a file text longer than 64 KiB also by what stands behind its first 64 KiB, through the words of its pieces in `file_text_pieces`.
+A file whose text comes after migration `20270102041116` gets its pieces at once, whatever the fill does.
+The fill (`documents.RunFilePieces`) writes the pieces of the files stored before, the newest first, in every process with the role `worker` and at every value of `DISPATCH_FILE_SEARCH`.
+The processes take turns, one file at a time, so more processes do not make it faster.
+
+`file_text_pieces_fill` holds its one row of settings:
+
+- `paused`: while true, no process begins a file.
+
+- `duty` (default `0.25`): the share of its time that the fill works, from 0.001 to 1.
+  After a file that took one second it rests three seconds at the default.
+
+- `wal_bytes_per_second` (default `2097152`, 2 MiB): the write-ahead log rate that the fill keeps to, measured for the whole cluster with its other writers.
+  After each file it rests for the longer of the two.
+
+- `replica_behind_bytes` (default `5368709120`, 5 GiB): while a physical replication slot is further behind than this, the fill writes no file and looks again every 10 seconds.
+
+- `waits_for`: what the fill waits for, a read replica or the results; empty while it goes on.
+
+- `next_at`: when the next file can begin.
+
+- `stored_files_owed`: true once a process with the role `worker` has looked for the files stored before. The list of long files says until then that it is still being filled.
+
+With `DISPATCH_FILE_SEARCH=all` the fill begins no file while the results still have files stored before to take in (`file_text_search_owed`), so the two never load the database together, and looks again every 10 seconds.
+The fill also begins no file while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the database are in a transaction; its log says when such a pause begins and ends.
+
+To pause the fill and to go on with it, as the tables' owner:
+
+```sql
+update file_text_pieces_fill set paused = true;
+update file_text_pieces_fill set paused = false;
+```
+
+To change its pace:
+
+```sql
+update file_text_pieces_fill set duty = 0.125, wal_bytes_per_second = 1048576;
+```
+
+A change holds from the next file, with no restart.
+A rest that has begun keeps its length.
+A process that found the fill paused looks again every 30 seconds.
+
+To see how many files are left:
+
+```sql
+select count(*) from file_text_pieces_owed where stored_before;
+```
+
+A file that could not be written stays owed and is tried again after a minute, then after twice as long each time up to a day, while the fill goes on with the others.
+Its `failures` in `file_text_pieces_owed` counts the tries, and the log names the file.
 
 ### The version pass
 

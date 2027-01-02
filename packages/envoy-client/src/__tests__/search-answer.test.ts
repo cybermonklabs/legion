@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  LONG_FILES_FAILED_NOTICE,
+  LONG_FILES_FILLING_NOTICE,
+  LONG_FILES_HEADING,
+  longFilesOnlyNotice,
+  longFilesTimedOutNotice,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_PARTIAL,
@@ -9,8 +14,12 @@ import {
   type SearchResponse,
   type SearchResult,
 } from "@legion/contracts";
-import { type SearchAnswerRead, searchAnswer } from "../search-answer";
-import { fakeSearchResponse } from "./fake-search-response";
+import type {
+  LongFileSearchResults,
+  SearchResult as SearchResultV2,
+} from "@legion/contracts/dispatch-api-v2";
+import { type LongFilesRead, type SearchAnswerRead, searchAnswer } from "../search-answer";
+import { fakeLongFileResults, fakeSearchResponse } from "./fake-search-response";
 
 const hit: SearchResult = {
   kind: "comment",
@@ -571,6 +580,86 @@ describe("searchAnswer: a broadened answer", () => {
   });
 });
 
+describe("searchAnswer: a search that reads the first part of each uploaded file", () => {
+  const answer = (results: SearchResult[]): SearchResponse => ({
+    ...fakeSearchResponse(results, { took_ms: 9 }),
+    file_bytes_searched: 65536,
+  });
+  const under =
+    "Only the first 64 KiB of an uploaded file is searched, so words further back are not found.";
+  const read = (search: SearchResponse, longFiles?: LongFilesRead) =>
+    searchAnswer(search, "astrolabe", undefined, "http://dispatch.test", undefined, longFiles);
+
+  test("says so under an empty result, and carries it in the details", () => {
+    const { text, details } = read(answer([]));
+
+    expect(text).toBe(`No results for "astrolabe".\n${under}`);
+    expect(details["file_bytes_searched"]).toBe(65536);
+  });
+
+  test("says it at a hit in a longer file, and at no other hit", () => {
+    const { text } = read(answer([{ ...hit, file_bytes_searched: 65536 }, hit]));
+
+    const lines = text.split("\n");
+    expect(lines[1]).toBe(under);
+    expect(lines[3]).toBe("  Only the first 64 KiB of this file is searched.");
+    expect(lines).toHaveLength(5);
+  });
+
+  const MIB = 1_048_576;
+  const files: SearchResult[] = [
+    { ...hit, file_bytes_searched: 65536, file_bytes_listed: MIB, file_size: MIB },
+    { ...hit, file_bytes_searched: 65536, file_bytes_listed: MIB, file_size: MIB + 1 },
+    { ...hit, file_bytes_searched: 65536, file_size: 90_000 },
+  ];
+  const first = (size: string) => `  Only the first ${size} of this file is searched.`;
+  const wholeList = fakeLongFileResults([], { file_bytes_searched: MIB });
+
+  test.each<[string, LongFilesRead | undefined, string, readonly string[]]>([
+    [
+      "the list read every file",
+      wholeList,
+      under.replace("64 KiB", "1 MiB"),
+      [first("1 MiB"), first("64 KiB")],
+    ],
+    [
+      "stored files wait for the list",
+      fakeLongFileResults([], { filling: true }),
+      under,
+      [first("1 MiB"), first("64 KiB")],
+    ],
+    [
+      "the list ran out of time",
+      fakeLongFileResults([], { state: "timed_out" }),
+      under,
+      [first("64 KiB"), first("64 KiB"), first("64 KiB")],
+    ],
+    ["the list failed", "failed", under, [first("64 KiB"), first("64 KiB"), first("64 KiB")]],
+    [
+      "the list was not asked",
+      undefined,
+      under,
+      [first("64 KiB"), first("64 KiB"), first("64 KiB")],
+    ],
+  ])("where %s, names as much of a file as was searched", (_, longFiles, below, atHits) => {
+    const lines = read(answer(files), longFiles).text.split("\n");
+
+    expect(lines[1]).toBe(below);
+    expect(lines.filter((line) => line.includes("of this file is searched"))).toEqual([...atHits]);
+  });
+
+  test("says nothing of files where the list read them and the search did not", () => {
+    expect(read(fakeSearchResponse([hit], { took_ms: 9 }), wholeList).text).not.toContain("MiB");
+  });
+
+  test("says nothing where the search reads no file", () => {
+    const { text, details } = read(fakeSearchResponse([hit], { took_ms: 9 }));
+
+    expect(text).not.toContain("KiB");
+    expect(details).not.toHaveProperty("file_bytes_searched");
+  });
+});
+
 describe("searchAnswer: an answer whose keyword half left words out", () => {
   const leftOut = (words_left_out: number): SearchResponse => ({
     ...fakeSearchResponse([hit], { took_ms: 9 }),
@@ -608,5 +697,110 @@ describe("searchAnswer: an answer whose keyword half left words out", () => {
 
     expect(text).not.toContain("left out");
     expect(details).not.toHaveProperty("words_left_out");
+  });
+});
+
+describe("searchAnswer: the files found further back", () => {
+  const fileHit = (number: number): SearchResultV2 => ({
+    kind: "document",
+    owner: { kind: "issue", key: "LEGION-4", title: "Logbook", status: "done" },
+    artifact: { slug: `run-${number}-log`, name: `run-${number}.log` },
+    id: `file-${number}`,
+    snippet: "the <mark>astrolabe</mark> slipped",
+    rank: 1,
+    href: `/issues/LEGION-4/run-${number}-log`,
+  });
+  const fileLine = (number: number) =>
+    `LEGION-4 [done] Logbook - document run-${number}.log: the **astrolabe** slipped -> http://dispatch.test/issues/LEGION-4/run-${number}-log`;
+  const read = (found: number, fields: Partial<LongFileSearchResults> = {}) =>
+    fakeLongFileResults(
+      Array.from({ length: found }, (_, index) => fileHit(index + 1)),
+      fields
+    );
+  const answer = (longFiles: LongFilesRead | undefined, results: readonly SearchResult[] = [hit]) =>
+    searchAnswer(
+      fakeSearchResponse(results, { took_ms: 9 }),
+      "astrolabe",
+      undefined,
+      "http://dispatch.test",
+      undefined,
+      longFiles
+    );
+  const linesAfterResults = (longFiles: LongFilesRead) => {
+    const alone = answer(undefined).text;
+    const { text } = answer(longFiles);
+    expect(text).toStartWith(alone);
+    return text.slice(alone.length).split("\n").slice(1);
+  };
+
+  test("stand after the results, under their heading, in the form of a result, and in the details", () => {
+    const longFiles = read(2);
+
+    expect(linesAfterResults(longFiles)).toEqual([LONG_FILES_HEADING, fileLine(1), fileLine(2)]);
+    expect(answer(longFiles).details).toEqual({
+      ...answer(undefined).details,
+      long_files: longFiles,
+    });
+  });
+
+  test("say at a file that is longer than the list reads how much of it is searched", () => {
+    const whole = { ...fileHit(1), file_bytes_listed: 1_048_576, file_size: 1_048_576 };
+    const longer = { ...fileHit(2), file_bytes_listed: 1_048_576, file_size: 1_048_577 };
+
+    expect(linesAfterResults(fakeLongFileResults([whole, longer]))).toEqual([
+      LONG_FILES_HEADING,
+      fileLine(1),
+      fileLine(2),
+      "  Only the first 1 MiB of this file is searched.",
+    ]);
+  });
+
+  test("end with how many more match, and with at least that many when the count is capped", () => {
+    const exact = linesAfterResults(read(5, { total: 12 }));
+    const capped = linesAfterResults(read(5, { total: 12, total_capped: true }));
+    const uncounted = linesAfterResults(read(5, { total_capped: true }));
+
+    expect(exact).toHaveLength(7);
+    expect(exact.at(-1)).toMatch(/^7 /u);
+    expect(capped).toHaveLength(7);
+    expect(capped.at(-1)).toMatch(/^At least 7 /u);
+    expect(uncounted).toHaveLength(7);
+    expect(uncounted.at(-1)).not.toMatch(/\d/u);
+  });
+
+  test("say that the time ran out and that older files are still being prepared, found or not", () => {
+    expect(
+      linesAfterResults(read(1, { filling: true, state: "timed_out", total_capped: true }))
+    ).toEqual([
+      LONG_FILES_HEADING,
+      longFilesTimedOutNotice(1),
+      LONG_FILES_FILLING_NOTICE,
+      fileLine(1),
+    ]);
+    expect(linesAfterResults(read(0, { state: "timed_out", total_capped: true }))).toEqual([
+      LONG_FILES_HEADING,
+      longFilesTimedOutNotice(0),
+    ]);
+    expect(linesAfterResults(read(0, { filling: true }))).toEqual([
+      LONG_FILES_HEADING,
+      LONG_FILES_FILLING_NOTICE,
+    ]);
+  });
+
+  test("a read that failed is one line, and a read that found nothing is none", () => {
+    expect(linesAfterResults("failed")).toEqual([LONG_FILES_FAILED_NOTICE]);
+    expect(answer("failed").details["long_files"]).toEqual({ state: "failed" });
+    expect(linesAfterResults(read(0))).toEqual([]);
+  });
+
+  test("a search that only they answer does not say that it has no results", () => {
+    const nothing = answer(undefined, []).text;
+
+    expect(answer(read(1), []).text.split("\n")).toEqual([
+      longFilesOnlyNotice("astrolabe"),
+      LONG_FILES_HEADING,
+      fileLine(1),
+    ]);
+    expect(answer(read(0), []).text).toBe(nothing);
   });
 });

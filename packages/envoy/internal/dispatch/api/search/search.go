@@ -221,8 +221,13 @@ func searchQueryTooComplex(err error) bool {
 		s.Is(pgerrcode.ProgramLimitExceeded) && s.PgError().Message == "tsquery is too complex"
 }
 
+func errSearchQueryTooComplex() *apicode.Refused {
+	return core.Errorf(apicode.InvalidQuery,
+		"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
+}
+
 func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchkit.SearchParameters) (displaymodel.SearchResponse, error) {
-	parameters.VectorArms = r.Header.Get(searchkit.MeaningVectorArmsHeader) == "on"
+	parameters.VectorArms = searchkit.MeaningVectorArmsAsked(r.Header)
 	parameters.RerankAsked = r.Header.Get(searchkit.RerankerHeader) == "on"
 	ctx := r.Context()
 	span := searchkit.Of(s.Server).SearchSpan(ctx)
@@ -233,8 +238,7 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	reads := searchkit.Of(s.Server).SearchReads(parameters)
 	engine, err := searchkit.Of(s.Server).ReadSearchEngineOf(asof.WithoutCut(ctx), reads, parameters)
 	if searchQueryTooComplex(err) {
-		return displaymodel.SearchResponse{}, core.Errorf(apicode.InvalidQuery,
-			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
+		return displaymodel.SearchResponse{}, errSearchQueryTooComplex()
 	}
 	if err != nil {
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
@@ -245,6 +249,7 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
 	response.Query.Operators = engine.Operators()
+	response.FileBytesSearched = searchkit.Of(s.Server).FileBytesSearched(parameters)
 	trace := searchkit.SearchTraceOf(ctx)
 	if trace != nil && trace.Shape == searchkit.SearchShapeIssueKey {
 		response.Query.Operators = []string{}

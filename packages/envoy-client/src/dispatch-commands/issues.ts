@@ -22,12 +22,13 @@ import {
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
   type IssueWith,
+  type SearchOptions,
   writeOutcomeUnknown,
 } from "../dispatch-http";
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { DECISION_SUPPORT_LINE, relatedCheckLines } from "../related-check";
-import { pageSummaryText, searchAnswer } from "../search-answer";
+import { type LongFilesRead, pageSummaryText, searchAnswer } from "../search-answer";
 import { overCountMessage, ToolInputError } from "../tool-input-errors";
 import { otherAdviceLines, renderAdvice } from "./advice";
 import { printsJson } from "./as-of";
@@ -706,21 +707,42 @@ export async function searchCommand(
   const limit = optionalNumber(args, "limit");
   const offset = optionalNumber(args, "offset");
   const kind = optionalStringArray(args, "kind") as SearchResultKind[] | undefined;
-  const search = await client
+  const scope = {
+    ...(project === undefined ? {} : { project }),
+    ...(kind === undefined ? {} : { kind }),
+  };
+  const search = client
     .search(
       query,
       {
-        ...(project === undefined ? {} : { project }),
+        ...scope,
         ...(limit === undefined ? {} : { limit }),
         ...(offset === undefined ? {} : { offset }),
-        ...(kind === undefined ? {} : { kind }),
       },
       reading.cut
     )
     .catch((error: unknown) => {
       throw searchNotRun(error);
     });
-  return searchAnswer(search, query, offset, linkBase, reading.cut?.asOf);
+  const asksLongFiles =
+    (offset ?? 0) === 0 && reading.cut === undefined && (kind?.includes("document") ?? true);
+  const longFiles = asksLongFiles ? longFilesRead(client, query, scope) : undefined;
+  return searchAnswer(await search, query, offset, linkBase, reading.cut?.asOf, await longFiles);
+}
+
+const LONG_FILES_SHOWN = 5;
+
+async function longFilesRead(
+  client: DispatchClient,
+  query: string,
+  scope: Pick<SearchOptions, "kind" | "project">
+): Promise<LongFilesRead | undefined> {
+  try {
+    const read = await client.searchLongFiles(query, { ...scope, limit: LONG_FILES_SHOWN });
+    return read.state === "off" ? undefined : read;
+  } catch (error) {
+    return dispatchAnswered(error, 404) ? undefined : "failed";
+  }
 }
 
 export async function relatedCommand(context: CommandContext): Promise<DispatchToolResult> {
