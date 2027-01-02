@@ -52,14 +52,7 @@ func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	t.Parallel()
 	reference := readBrokerReference(t)
 	reference.leaveOutWhatDispatchNeverGets(t)
-	var calls []brokercall.Call
-	for _, route := range slices.Sorted(maps.Keys(testserver.V2BrokerCalls)) {
-		for _, call := range testserver.V2BrokerCalls[route] {
-			if !slices.ContainsFunc(calls, func(listed brokercall.Call) bool { return slices.Equal(listed.Routes, call.Routes) }) {
-				calls = append(calls, call)
-			}
-		}
-	}
+	calls := brokercall.Calls
 	for _, mismatch := range brokerCallMismatches(reference.Refusals, calls) {
 		t.Error(mismatch)
 	}
