@@ -86,6 +86,7 @@ type TableCopyJob struct {
 	round     tableCopyRound
 	nextRound time.Time
 	slow      map[string]tableCopySlowText
+	fillWaits bool
 
 	stage string
 	alone func(context.Context, Queryer) (bool, error)
@@ -139,7 +140,8 @@ func (j *TableCopyJob) beginStage(ctx context.Context, tx pgx.Tx, held *TableCop
 // never work on one batch, and the job takes no lease, which would cost each process a connection of its
 // own. It fills the new table with the texts that stood in the old ones, tries each text again that a
 // save could not copy, and compares both sides once the fill has ended and then once a day. It waits
-// while table_copies has no row of the copy.
+// while table_copies has no row of the copy. Until the fill has ended it takes its next step behind each
+// text that is tried again, since saves can leave texts to the job faster than it copies them.
 //
 // A text whose copy runs into the time limit is tried again after ten minutes and then once an hour, since
 // each try holds up the saves of its owner until the limit. Only the process knows that, so a new one
@@ -252,11 +254,12 @@ func (j *TableCopyJob) Step(ctx context.Context) (bool, error) {
 }
 
 func (j *TableCopyJob) step(ctx context.Context) (bool, error) {
-	if !j.clock.Now().Before(j.nextRound) {
+	if !j.fillWaits && !j.clock.Now().Before(j.nextRound) {
 		if tried, err := j.tryOpenText(ctx); tried || err != nil {
 			return true, err
 		}
 	}
+	j.fillWaits = false
 	var more bool
 	var marked *OpenTableCopyItem
 	err := j.inBackground(ctx, func(ctx context.Context, tx pgx.Tx, work tableCopyWork) error {
@@ -297,12 +300,14 @@ func (j *TableCopyJob) step(ctx context.Context) (bool, error) {
 func (j *TableCopyJob) tryOpenText(ctx context.Context) (bool, error) {
 	var item *OpenTableCopyItem
 	var failure string
-	var more bool
+	var more, filling bool
 	err := j.inBackground(ctx, func(ctx context.Context, tx pgx.Tx, work tableCopyWork) error {
 		item = nil
-		if _, err := HoldTableCopy(ctx, tx, j.name); err != nil {
+		held, err := HoldTableCopy(ctx, tx, j.name)
+		if err != nil {
 			return err
 		}
+		filling = held.CopiedAt == nil
 		items, err := j.nextOpenText(ctx, tx)
 		if err == nil {
 			err = work.sameText(items)
@@ -320,6 +325,7 @@ func (j *TableCopyJob) tryOpenText(ctx context.Context) (bool, error) {
 	if ctx.Err() != nil || item == nil && err != nil {
 		return false, err
 	}
+	j.fillWaits = filling && item != nil
 	if item != nil && more && err == nil {
 		return true, nil
 	}

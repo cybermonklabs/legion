@@ -298,16 +298,16 @@ func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 	probe.fill = func(context.Context, pgx.Tx, string) (string, int, bool, error) {
 		batches++
 		probe.now.Advance(tableCopyIdleWait / 2)
-		return `1`, 1, batches == 3, nil
+		return `1`, 1, batches == 11, nil
 	}
 	probe.job.budget, probe.job.longest = time.Hour, 200*time.Millisecond
 	probe.compare = func(string) (TableCopyCompared, error) {
 		return TableCopyCompared{Done: true, Waits: true}, nil
 	}
 	probe.tick("one tick", tableCopyIdleWait,
-		"again c1", "again c2", "again c4", "again c4", "again c4", "again c5", "again c6", "again c7",
-		"fill ", "fill 1", "again c1", "again c5", "fill 1", "compare ", "equal c3")
-	probe.now.Advance(tableCopySlowAgain - 3*tableCopyIdleWait/2 - time.Second)
+		"again c1", "fill ", "again c2", "fill 1", "again c4", "fill 1", "again c4", "fill 1", "again c4", "fill 1", "again c5", "fill 1",
+		"again c6", "fill 1", "again c7", "fill 1", "fill 1", "fill 1", "again c1", "fill 1", "again c5", "compare ", "equal c3")
+	probe.now.Advance(tableCopySlowAgain - 5*tableCopyIdleWait/2 - time.Second)
 	probe.tick("just before ten minutes", tableCopyIdleWait, "again c1", "again c5")
 	probe.now.Advance(tableCopyIdleWait)
 	probe.tick("after ten minutes", tableCopyIdleWait, "again c1", "again c5", "again c6", "again c7")
@@ -325,6 +325,32 @@ func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 	if strings.Contains(logged, "secret") {
 		t.Errorf("the log holds a word of a text:\n%s", logged)
 	}
+}
+
+// TestATableCopyFillsBesideASteadyStreamOfOpenTexts: behind each text that the job copies, a save leaves it
+// the next one.
+func TestATableCopyFillsBesideASteadyStreamOfOpenTexts(t *testing.T) {
+	t.Parallel()
+	probe := newTableCopyProbe(t)
+	const leave = `insert into table_copy_open (copy, kind, id, why, detail) values ('probe', 'comment', $1, 'to_build', '')`
+	probe.exec(leave, "c10")
+	left := 10
+	probe.again = func(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) (bool, error) {
+		probe.now.Advance(time.Second)
+		left++
+		if _, err := tx.Exec(ctx, leave, fmt.Sprintf("c%d", left)); err != nil {
+			return false, err
+		}
+		return false, CloseTableCopyOpen(ctx, tx, "probe", item)
+	}
+	batches := 0
+	probe.fill = func(context.Context, pgx.Tx, string) (string, int, bool, error) {
+		batches++
+		return fmt.Sprint(batches), 1, batches == 3, nil
+	}
+	probe.job.budget = 4 * time.Second
+	probe.tick("one tick", tableCopyTickWait, "again c10", "fill ", "again c11", "fill 1", "again c12", "fill 2", "again c13")
+	probe.row(`copied_at is not null`, "t")
 }
 
 // A save marks two texts that the comparison finds different, in the other order than the comparison

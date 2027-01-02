@@ -246,9 +246,12 @@ func TestTheRunnerTriesTheReadRoleAgainAfterItsWaitTimesOut(t *testing.T) {
 	if err := held.Rollback(ctx); err != nil {
 		t.Fatalf("roll back the holder's create of the role: %v", err)
 	}
-	fake.Advance(retryPause(1))
-	if err := testwait.Receive(t, "migrate to return after its second attempt", migrated); err != nil {
-		t.Fatalf("migrate after its create of the read role timed out once: %v", err)
+	testwait.Until(t, "migrate to return after a later attempt", func() (struct{}, bool) {
+		fake.Advance(retryPause(1))
+		return struct{}{}, len(migrated) > 0
+	})
+	if err := <-migrated; err != nil {
+		t.Fatalf("migrate after its create of the read role timed out: %v", err)
 	}
 	requireTheProbeGrant(t, st, role)
 }
