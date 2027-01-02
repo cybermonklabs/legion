@@ -987,7 +987,9 @@ async function openBoard(page: Page): Promise<void> {
 }
 
 const todoBoardRead = (url: URL) =>
-  url.pathname === "/api/v2/projects/CORE/issues" && url.searchParams.get("status") === "todo";
+  url.pathname === "/api/v2/issues" &&
+  url.searchParams.get("project") === "CORE" &&
+  url.searchParams.get("status") === "todo";
 
 // SLOW(>=2s): a save held three seconds while the board reads its list again.
 test("picker keeps a pick on screen: the priority on the project board, over a list read that answers while its save is out", async ({

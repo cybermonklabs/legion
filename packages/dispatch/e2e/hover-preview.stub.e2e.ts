@@ -15,14 +15,15 @@ import {
 } from "../web/src/features/refs/ref-preview-timing";
 import { seedReference } from "./hover-preview";
 import { pauseClock } from "./page-clock";
-import { knownMisses } from "./stub/known-misses";
+import { knownMisses, openIssueListMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
-const abortsUnanswered = knownMisses({
-  project: "stub",
-  request: "GET //stub/api/v1/issues?open=true&project=CORE",
-  row: "hovering a board card previews the issue and moving onto the card keeps it open",
-});
+const abortsUnanswered = knownMisses(
+  ...openIssueListMisses("CORE", {
+    project: "stub",
+    row: "hovering a board card previews the issue and moving onto the card keeps it open",
+  })
+);
 
 const test = stubbed(seedReference);
 

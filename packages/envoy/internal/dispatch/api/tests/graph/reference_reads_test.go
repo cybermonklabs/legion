@@ -63,6 +63,7 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 	ask := apitest.CreateIssueAsk(t, handler, other.Key, "An ask the document links?")
 	message := apitest.CreateIssueMessage(t, handler, other.Key, map[string]any{"body": "A message the document links."}, "alice")
 	document := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")
+	issueDocument := testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", "# Notes\n")
 
 	const deletedCommentText = "A comment whose words its author withdrew."
 	const deletedMessageText = "A message whose words its author withdrew."
@@ -122,6 +123,9 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 		{"/api/v2/comments/" + comment.ID, http.StatusOK},
 		{"/api/v2/messages/" + message.ID, http.StatusOK},
 		{"/api/v2/issues/" + issue.Key, http.StatusOK},
+		{"/api/v2/issues/" + issue.Key + "/artifacts?slug=spec", http.StatusOK},
+		{"/api/v2/issues/" + issue.Key + "/artifacts?slug=" + issueDocument.Slug, http.StatusOK},
+		{"/api/v2/issues/" + issue.Key + "/artifacts?slug=" + issueDocument.Name, http.StatusOK},
 		{"/api/v2/projects/CORE/architecture", http.StatusOK},
 		{"/api/v2/projects/CORE/artifacts?issue=none&slug=" + document.Slug, http.StatusOK},
 		{"/api/v2/reference-targets?" + url.Values{"ref": {"dispatch://CORE/artifact/" + document.Slug}}.Encode(), http.StatusOK},
@@ -131,6 +135,7 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 		{"/api/v2/comments/" + deletedComment.ID, http.StatusOK},
 		{"/api/v2/asks/" + uuid.NewString(), http.StatusNotFound},
 		{"/api/v2/issues/CORE-999999", http.StatusNotFound},
+		{"/api/v2/issues/CORE-999999/artifacts?slug=spec", http.StatusNotFound},
 		{"/api/v2/comments/" + comment.ID + "?undeclared=1", http.StatusBadRequest},
 	}
 	bothReads := slices.Clone(v1Reads)
@@ -196,6 +201,9 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 		"/api/v2/asks?source=",
 		"/api/v2/agents/"+apitest.AgentSession+"/artifacts",
 		"/api/v2/agents/"+apitest.AgentSession+"/artifacts?slug=",
+		"/api/v2/issues/"+issue.Key+"/artifacts",
+		"/api/v2/issues/"+issue.Key+"/artifacts?slug=",
+		"/api/v2/issues/"+issue.Key+"/artifacts?include=text",
 		"/api/v2/projects/CORE/artifacts",
 		"/api/v2/projects/CORE/artifacts?slug=design-notes",
 		"/api/v2/projects/CORE/artifacts?issue=none",
@@ -262,6 +270,51 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 	if over := testserver.ListRead(t, handler, apitest.ReferenceReadsOf("v1", past...), apitest.ListReadOptions{}); over.Code != http.StatusBadRequest ||
 		apitest.DecodeBody[apitest.RefusalAnswer](t, over).Code != "CAP_EXCEEDED" {
 		t.Errorf("%d reads answered status=%d body=%s, want 400 CAP_EXCEEDED", len(past), over.Code, over.Body.String())
+	}
+}
+
+func TestAReadOfSeveralRecordsAnswersAPrivateIssuesDocumentToItsReadersAlone(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
+	specOf := func(issue string) string {
+		return apitest.ReferenceReadsOf("v2", "/api/v2/issues/"+issue+"/artifacts?slug=spec")
+	}
+	memberOf := func(who string, response *httptest.ResponseRecorder) graph.ReferenceReadForTest {
+		t.Helper()
+		apitest.RequireTaken(t, "the read of several records, "+who, response, http.StatusOK)
+		answer := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, response)
+		if len(answer.Items) != 1 {
+			t.Fatalf("%s: the answer holds %d members, want the one read: %s", who, len(answer.Items), response.Body.String())
+		}
+		return answer.Items[0]
+	}
+	missingAsPrivate := strings.NewReplacer(apitest.MissingIssue, rig.Private.Issue, apitest.MissingProject, apitest.PrivateTestProject)
+	for _, caller := range rig.DeniedCallers(t) {
+		hidden := rig.Answer(caller, http.MethodGet, specOf(rig.Private.Issue), "", "")
+		missing := rig.Answer(caller, http.MethodGet, specOf(apitest.MissingIssue), "", "")
+		for _, difference := range apitest.AnswerDifferences(hidden, missing, missingAsPrivate) {
+			t.Errorf("%s: the private issue's spec %s", caller.Name, difference)
+		}
+		if caller.Anonymous {
+			continue
+		}
+		if member := memberOf(caller.Name, hidden); member.Status != http.StatusNotFound {
+			t.Errorf("%s: the private issue's spec answered %d %s, want 404", caller.Name, member.Status, member.Body)
+		}
+	}
+
+	shown := memberOf("the person the access list names",
+		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, specOf(rig.Private.Issue), nil, apitest.ListedPerson))
+	var documents core.PageForTest[struct {
+		IssueKey string `json:"issue_key"`
+		Slug     string `json:"slug"`
+	}]
+	if err := json.Unmarshal(shown.Body, &documents); err != nil {
+		t.Fatalf("the spec's read answered %d %s: %v", shown.Status, shown.Body, err)
+	}
+	if shown.Status != http.StatusOK || documents.Total != 1 || len(documents.Items) != 1 ||
+		documents.Items[0].IssueKey != rig.Private.Issue || documents.Items[0].Slug != "spec" {
+		t.Errorf("the person the access list names is answered %d %s, want the one spec of %s", shown.Status, shown.Body, rig.Private.Issue)
 	}
 }
 

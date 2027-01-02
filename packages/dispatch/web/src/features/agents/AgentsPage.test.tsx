@@ -47,6 +47,7 @@ import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { issueListAnswer } from "../../__tests__/issue-list-answers";
 import { pickIn } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
@@ -65,6 +66,8 @@ import {
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
 } from "../../api/client";
+import type { IssuePageQuery } from "../../api/issue-pages";
+import { routeUrl } from "../../api/paths";
 import { sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type { AgentCommentRow } from "../../api/read-shapes";
@@ -200,6 +203,14 @@ function post(body: string, overrides: Partial<Message> = {}): CommentWithTrees 
 }
 const ANSWERED_PIN_AT = "2026-09-14T12:00:00Z";
 
+const answerIssuePage = (issues: readonly IssueSummary[], query: IssuePageQuery) =>
+  issueListAnswer(issues, routeUrl("/api/v2/issues", {}, query));
+
+const firstIssuePage = [
+  { limit: 50, open: true, sort: "status" },
+  { signal: expect.any(AbortSignal) },
+] as const;
+
 function LocationProbe() {
   const location = useLocation();
   return <div data-testid="location-search">{location.search}</div>;
@@ -244,6 +255,9 @@ function renderAgents({
     rows ?? messages.map(agentRow)
   );
   const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
+  const listIssuePage = spyOn(api, "listIssuePage").mockImplementation(async (query) =>
+    answerIssuePage(issues, query)
+  );
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
   const listAgentPods = spyOn(api, "listAgentPods").mockResolvedValue(pods);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
@@ -353,6 +367,7 @@ function renderAgents({
     listen: (answer: ListenerAnswer) => {
       answerRegistry(answer, registry);
     },
+    listIssuePage,
     listIssues,
     listProjects,
     putAgentState,
@@ -371,6 +386,7 @@ function renderAgents({
       getIssueCollaborators.mockRestore();
       getArchitecture.mockRestore();
       listUsers.mockRestore();
+      listIssuePage.mockRestore();
       listIssues.mockRestore();
       listAgentComments.mockRestore();
       listAgentPods.mockRestore();
@@ -1591,8 +1607,11 @@ test("Agents loads only open issues when an optional picker is opened", async ()
     const planner = card(region, "Planner");
     await expand(user, planner, "Planner");
     expect(page.listIssues).not.toHaveBeenCalled();
+    expect(page.listIssuePage).not.toHaveBeenCalled();
     await user.click(within(planner).getByRole("button", { name: pickNamed("Choose issue") }));
-    await waitFor(() => expect(page.listIssues).toHaveBeenCalledWith({ open: true }));
+    await within(issueList(planner)).findByRole("option", { name: "No issue" });
+    expect(page.listIssuePage).toHaveBeenCalledTimes(1);
+    expect(page.listIssuePage).toHaveBeenCalledWith(...firstIssuePage);
   } finally {
     page.view.unmount();
     page.restore();
@@ -4695,7 +4714,9 @@ test("i on a row whose Issue list is open goes into its text box rather than shu
   const user = userEvent.setup();
   const page = renderAgents({ issues: [coreIssue] });
   const held = Promise.withResolvers<IssueSummary[]>();
-  page.listIssues.mockImplementation(() => held.promise);
+  page.listIssuePage.mockImplementation(async (query) =>
+    answerIssuePage(await held.promise, query)
+  );
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -4760,7 +4781,9 @@ test("an issue list that answers after a live update took away the control the r
   const user = userEvent.setup();
   const page = renderAgents({ issues: [coreIssue] });
   const held = Promise.withResolvers<IssueSummary[]>();
-  page.listIssues.mockImplementation(() => held.promise);
+  page.listIssuePage.mockImplementation(async (query) =>
+    answerIssuePage(await held.promise, query)
+  );
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -4772,7 +4795,8 @@ test("an issue list that answers after a live update took away the control the r
     await user.keyboard("i");
     const toggle = within(planner).getByRole("button", { name: pickNamed("Choose issue") });
     await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "true"));
-    await waitFor(() => expect(page.listIssues).toHaveBeenCalledWith({ open: true }));
+    await waitFor(() => expect(page.listIssuePage).toHaveBeenCalledWith(...firstIssuePage));
+    expect(page.listIssuePage).toHaveBeenCalledTimes(1);
     expect(planner).toHaveFocus();
 
     const mark = within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" });

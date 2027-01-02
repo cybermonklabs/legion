@@ -24,7 +24,7 @@ import { selectedRow } from "./inbox-pane";
 import { pressChord } from "./keyboard";
 import { modKey, openIssue } from "./keyboard-palette";
 import { searchable, searchPath, searchTerm } from "./search";
-import { knownMisses } from "./stub/known-misses";
+import { knownMisses, openIssueListMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses(
@@ -38,11 +38,10 @@ const abortsUnanswered = knownMisses(
     request: "GET //stub/api/v2/search-results?number_project=CORE&q=operations",
     row: "Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself",
   },
-  {
+  ...openIssueListMisses("CORE", {
     project: "stub",
-    request: "GET //stub/api/v1/issues?open=true&project=CORE",
     row: "a board card's row runs on the card that opened the palette",
-  },
+  }),
   {
     project: "stub",
     request: "GET //stub/api/v2/search-results?keywords_only=true&q=open+the+row",
@@ -53,11 +52,10 @@ const abortsUnanswered = knownMisses(
     request: "GET //stub/api/v2/search-results?q=open+the+row",
     row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
   },
-  {
+  ...openIssueListMisses("OPS", {
     project: "stub",
-    request: "GET //stub/api/v1/issues?open=true&project=OPS",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
-  },
+  }),
   {
     project: "stub",
     request: "GET //stub/api/v2/search-results?keywords_only=true&number_project=CORE&q=operations",

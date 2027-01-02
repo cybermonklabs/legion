@@ -1,4 +1,15 @@
-import { hashKey, type MutationKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { IssueSummary } from "@legion/contracts";
+import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+import {
+  hashKey,
+  type InfiniteData,
+  keepPreviousData,
+  type MutationKey,
+  replaceEqualDeep,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -10,10 +21,12 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
+import type { IssuePage } from "../../api/issue-pages";
 import { agentCommentsQuery } from "../../api/queries";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import type { Sending } from "../../hooks/useSending";
+import { useSettled } from "../../hooks/useSettled";
 import { focusIsLoose, focusOnDocument } from "../../lib/roving";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault } from "../../theme/shell-classes";
@@ -29,6 +42,7 @@ import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import type { AgentRow } from "../refs/agent-registry";
+import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useInHeldFoot } from "../threads/held-foot-context";
 import { LateStatus } from "../writes/LateStatus";
 import { useWriteSelection, useWrites } from "../writes/useWrites";
@@ -261,6 +275,130 @@ function OtherSessionSends({
     .map((held) => <PendingSendTurn held={held} key={held.id} sends={sends} />);
 }
 
+const ISSUE_ROWS = 50;
+const ISSUE_TEXT_MAX = 200;
+
+const chosenIssueKey = (issueKey: string) => ["agents", "issue-picker", "chosen", issueKey];
+
+type IssueChoicePages = InfiniteData<IssuePage, string>;
+
+const rowsIn = ({ items }: IssuePage): readonly IssueSummary[] => items ?? [];
+
+function inFewestPages(held: unknown, answer: unknown): unknown {
+  const read = answer as IssueChoicePages;
+  const pages: IssuePage[] = [];
+  const pageParams: string[] = [];
+  for (const [at, page] of read.pages.entries()) {
+    const last = pages.pop();
+    const items = [...(last === undefined ? [] : rowsIn(last)), ...rowsIn(page)];
+    if (last !== undefined && items.length <= MAX_ISSUE_PAGE_LIMIT) {
+      pages.push({ ...page, items });
+      continue;
+    }
+    if (last !== undefined) pages.push(last);
+    pages.push(page);
+    pageParams.push(read.pageParams[at] ?? "");
+  }
+  return replaceEqualDeep(held, { pageParams, pages });
+}
+
+const foldLabel = (label: string) => label.trim().toLowerCase();
+
+function askedText(typed: string): string {
+  const [beforeDot = "", ...afterDot] = typed.split("·");
+  const key = beforeDot.trim();
+  const title = afterDot.join("·").trim();
+  return [...(title.length > key.length ? title : key)].slice(0, ISSUE_TEXT_MAX).join("");
+}
+
+function useIssueChoices(open: boolean, issueKey: string) {
+  const queryClient = useQueryClient();
+  const [typed, setTyped] = useState("");
+  const [atEnd, setAtEnd] = useState(false);
+  const asked = askedText(typed);
+  const text = useSettled(asked, asked === "" ? 0 : SEARCH_DEBOUNCE_MS);
+  const list = useInfiniteQuery({
+    enabled: open,
+    initialPageParam: "",
+    placeholderData: keepPreviousData,
+    structuralSharing: inFewestPages,
+    queryFn: ({ pageParam, queryKey, signal }) => {
+      if (pageParam !== "") return api.nextIssuePage(pageParam, { signal });
+      const [first] = queryClient.getQueryData<IssueChoicePages>(queryKey)?.pages ?? [];
+      const limit = Math.max(ISSUE_ROWS, first === undefined ? 0 : rowsIn(first).length);
+      return api.listIssuePage(
+        { open: true, sort: "status", limit, ...(text === "" ? {} : { q: text }) },
+        { signal }
+      );
+    },
+    getNextPageParam: ({ next }) => next,
+    queryKey: ["agents", "issue-picker", "list", text],
+  });
+  const chosen = useQuery({
+    enabled: open && issueKey !== "",
+    queryFn: async ({ signal }) => {
+      const page = await api.listIssuePage(
+        { key: [issueKey], sort: "status", limit: 1 },
+        { signal }
+      );
+      return page.items?.[0] ?? null;
+    },
+    queryKey: chosenIssueKey(issueKey),
+  });
+  const rows = useMemo(
+    () => new Map((list.data?.pages ?? []).flatMap(rowsIn).map((issue) => [issue.key, issue])),
+    [list.data]
+  );
+  const closed = chosen.data === null || chosen.data?.status === "done";
+  const labelOf = (key: string): string => {
+    if (key === "") return "No issue";
+    if (key === issueKey && closed) return `${key} (closed)`;
+    const issue = rows.get(key) ?? (key === issueKey ? chosen.data : undefined);
+    return issue == null ? key : `${key} · ${issue.title}`;
+  };
+  const options =
+    !open || list.isPending
+      ? []
+      : ["", ...(issueKey === "" || rows.has(issueKey) ? [] : [issueKey]), ...rows.keys()];
+  const needle = foldLabel(typed);
+  const shown = options.filter((key) => foldLabel(labelOf(key)).includes(needle)).length;
+  const waits = asked !== text || list.isPlaceholderData;
+  const readsOn =
+    open && !waits && list.hasNextPage && (atEnd || (shown < ISSUE_ROWS && !list.isError));
+  useEffect(() => {
+    if (!readsOn || list.isFetching) return;
+    setAtEnd(false);
+    void list.fetchNextPage();
+  }, [list.fetchNextPage, list.isFetching, readsOn]);
+  return {
+    answer: list.data,
+    chosenLabel: issueKey === "" || closed ? labelOf(issueKey) : issueKey,
+    error: list.isError
+      ? "Could not load issues."
+      : chosen.isError
+        ? `Could not read ${issueKey}.`
+        : null,
+    labelOf,
+    onScrollEnd:
+      !waits && list.hasNextPage && !list.isFetchingNextPage ? () => setAtEnd(true) : undefined,
+    options,
+    pick: (key: string) => {
+      const issue = rows.get(key);
+      if (issue === undefined) return;
+      const held = queryClient.getQueryData<IssueSummary | null>(chosenIssueKey(key));
+      if (held != null && held.last_seq > issue.last_seq) return;
+      queryClient.setQueryData(chosenIssueKey(key), issue, {
+        updatedAt: held === null ? 0 : list.dataUpdatedAt,
+      });
+    },
+    reading: list.isPending || waits || readsOn || list.isFetchingNextPage,
+    search: (words: string) => {
+      setTyped(words);
+      setAtEnd(false);
+    },
+  };
+}
+
 export function AgentIssuePicker({
   box,
   issueKey,
@@ -281,28 +419,14 @@ export function AgentIssuePicker({
     if (handOff.to === "field") box.current?.querySelector("textarea")?.focus();
     else box.current?.closest<HTMLElement>(AGENT_ROW_SELECTOR)?.focus();
   }, [box, handOff]);
-  const issues = useQuery({
-    enabled: issuePickerOpen,
-    queryFn: () => api.listIssues({ open: true }),
-    queryKey: ["agents", "issue-picker"],
-  });
-  const titles = useMemo(
-    () => new Map((issues.data ?? []).map((issue) => [issue.key, issue.title])),
-    [issues.data]
-  );
-  const committedClosed = issueKey !== "" && issues.data !== undefined && !titles.has(issueKey);
-  const committedLabel = committedClosed ? `${issueKey} (closed)` : issueKey;
-  const issueOptions =
-    !issuePickerOpen || issues.isPending
-      ? []
-      : ["", ...(committedClosed ? [issueKey] : []), ...titles.keys()];
+  const issues = useIssueChoices(issuePickerOpen, issueKey);
   const opened = useLeavingWatch();
   useEffect(() => {
     if (!issuePickerOpen) {
       opened.take();
       return;
     }
-    if (issues.data === undefined || opened.held() === undefined) return;
+    if (issues.answer === undefined || opened.held() === undefined) return;
     const toggle = box.current?.querySelector(ISSUE_PICKER_SELECTOR) ?? null;
     const search = toggle === null ? null : issueSearchOf(toggle);
     if (search === null) return;
@@ -312,55 +436,54 @@ export function AgentIssuePicker({
     if (!openedOn) return;
     opened.take();
     search.focus();
-  }, [box, issuePickerOpen, issues.data, opened]);
+  }, [box, issuePickerOpen, issues.answer, opened]);
 
   return (
     <MultiSelect
       disabled={sending}
-      emptyMessage={issues.isPending ? "Loading issues…" : "No issue matches that."}
-      error={issues.isError ? "Could not load issues." : null}
-      focusOnOpen={issues.data !== undefined}
+      emptyMessage="No issue matches that."
+      error={issues.error}
+      focusOnOpen={issues.answer !== undefined}
       label="Issue"
+      loadingMessage={issues.reading ? "Loading issues…" : undefined}
       marks={ISSUE_LIST_MARKS}
       mode="single"
+      normalizeValue={foldLabel}
       onOpenChange={(open, closedBy) => {
-        if (open) {
-          if (!sendingNow()) {
-            setIssuePickerOpen(true);
-            opened.start(true, (node) => {
-              const toggle = box.current?.querySelector(ISSUE_PICKER_SELECTOR) ?? null;
-              const panel = toggle === null ? null : issuePanelOf(toggle);
-              return (
-                node === box.current?.closest(AGENT_ROW_SELECTOR) ||
-                toggle?.contains(node) === true ||
-                panel?.contains(node) === true
-              );
-            });
-          }
+        if (open && !sendingNow()) {
+          setIssuePickerOpen(true);
+          opened.start(true, (node) => {
+            const toggle = box.current?.querySelector(ISSUE_PICKER_SELECTOR) ?? null;
+            const panel = toggle === null ? null : issuePanelOf(toggle);
+            return (
+              node === box.current?.closest(AGENT_ROW_SELECTOR) ||
+              toggle?.contains(node) === true ||
+              panel?.contains(node) === true
+            );
+          });
           return;
         }
+        issues.search("");
+        if (open) return;
         setIssuePickerOpen(false);
         if (closedBy === "escape") setHandOff({ to: "row" });
       }}
       onPick={(value) => {
         if (sendingNow()) return;
+        issues.pick(value);
         onPick(value);
         setHandOff({ to: "field" });
       }}
+      onQueryChange={issues.search}
+      onScrollEnd={issues.onScrollEnd}
       open={issuePickerOpen}
-      optionLabel={(key) =>
-        key === ""
-          ? "No issue"
-          : key === issueKey && committedClosed
-            ? committedLabel
-            : `${key} · ${titles.get(key)}`
-      }
-      options={issueOptions}
+      optionLabel={issues.labelOf}
+      options={issues.options}
       searchLabel="Issue"
       triggerAriaLabel="Choose issue"
       value={issueKey}
     >
-      Issue: {issueKey === "" ? "No issue" : committedLabel}
+      Issue: {issues.chosenLabel}
     </MultiSelect>
   );
 }

@@ -2913,8 +2913,8 @@ test("only a pick of the priority puts a card into the board lane of its priorit
   const laneKey = (lane: 0 | 3) =>
     boardPageQuery(issue.project, {}, { lane, status: "todo" }).queryKey;
   const lane = (items: IssueSummary[]): BoardPages => ({
-    pageParams: [0],
-    pages: [{ items, limit: 50, offset: 0, total: items.length, next: null }],
+    pageParams: [null],
+    pages: [{ items, total: items.length, next: null }],
   });
   const client = signedInHolding(
     [laneKey(0), lane([])],
