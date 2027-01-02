@@ -113,7 +113,7 @@ var Revoke = routing.Declare(Operations, routing.Operation[RevokeInput, RevokeAn
 		ApproveOnly: true,
 		IDs:         &routing.IDRoute{Reason: "a personal token id"},
 		OwnerRules:  []ownerrule.Rule{ownerrule.ManagesPersonalTokens, ownerrule.RevokesAnyPersonalToken},
-		Refusals:    []apicode.Refusal{{Condition: apicode.AgentTokenMissing, Code: apicode.AgentTokenNotFound}},
+		Refusals:    []apicode.Refusal{valueInvalid, {Condition: apicode.AgentTokenMissing, Code: apicode.AgentTokenNotFound}},
 	},
 })
 
