@@ -4,9 +4,10 @@ body: >-
   writes nothing. It runs on the primary or on a read replica once every step of the key fill has ended, and exits
   with 0 where no key is wrong, with 1 for a wrong key or a count that is not complete, and with 4 where a roll-out, a
   lock or the fill itself is in the way for now. It exits with 5 where no key is wrong now but a server of this
-  release can still write one, so that count allows nothing yet. It passes over a table that the database no longer
-  has, and says so. Until a release judges the keys of the graph's tables too, every count ends with 1.
+  release can still write one, so that count allows nothing yet. Where rows are wrong, it prints the statement that
+  gives up to five of them in each table the keys of their sources again. It passes over a table that the database no
+  longer has, and says so. Until a release judges the keys of the graph's tables too, every count ends with 1.
   `envoy-dispatch key-fill begin-again` has the fill walk again the steps that a server of an older release can have
-  written behind it, and the count names the tables where one has. Both refuse while a server of another build runs,
-  and so does `envoy-dispatch row-security on`.
+  written behind it, and the count names the tables where one has. Both refuse while a server of another build runs.
+  `envoy-dispatch row-security on` refuses so too, once everything else holds.
 time: 2026-12-30T16:40:00Z

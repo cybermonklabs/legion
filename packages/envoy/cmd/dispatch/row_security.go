@@ -45,10 +45,7 @@ func rowSecurity(ctx context.Context, args []string, databaseURL, build string, 
 }
 
 func turnRowSecurityOn(ctx context.Context, database *store.Store, build string, stdout, stderr io.Writer) (refused bool, err error) {
-	if err := store.RequireOneBuild(ctx, database.Pool, build); err != nil {
-		return false, fmt.Errorf("row security stays as it is: %w", err)
-	}
-	since, missing, err := database.TurnRowSecurityOn(ctx)
+	since, missing, err := database.TurnRowSecurityOn(ctx, build)
 	if err != nil {
 		return false, err
 	}
@@ -76,6 +73,7 @@ func turnRowSecurityOff(ctx context.Context, database *store.Store, stdout, stde
 var (
 	byHandBeforeRowSecurity = []string{
 		"each release that protects rows is in production",
+		"`envoy-dispatch key-fill count` has ended with 0, and no server of an earlier release has run since",
 		"what \"Row security switch\" in packages/envoy/internal/dispatch/store/README.md asks of the releases that are live",
 		"each server that logged at its start that requests run as the tables' owner has started again since, and did not log it",
 	}

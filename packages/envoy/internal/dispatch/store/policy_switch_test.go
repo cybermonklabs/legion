@@ -275,7 +275,7 @@ func TestRowSecurityStaysOffWhileAConditionDoesNotHold(t *testing.T) {
 			[]string{"the key fill is paused", "the key fill of asks has not ended", "the key fill of comments has not ended", checks}},
 	} {
 		changeRow(t, database, row.change)
-		since, missing, err := database.TurnRowSecurityOn(t.Context())
+		since, missing, err := database.TurnRowSecurityOn(t.Context(), "asked")
 		missing = slices.DeleteFunc(missing, func(sentence string) bool {
 			return strings.HasPrefix(sentence, "a request can read or write every row of ")
 		})
@@ -316,7 +316,7 @@ func TestTurningOnAgainFinishesWhatTheFirstTimeLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireLimiting(t, request, "while the second transaction is missing", "not finished")
-	since, missing, err := database.TurnRowSecurityOn(t.Context())
+	since, missing, err := database.TurnRowSecurityOn(t.Context(), "asked")
 	if err != nil || len(missing) > 0 || !since.Equal(first) {
 		t.Errorf("turn it on again = since %v, %q, %v; want since %v", since, missing, err, first)
 	}
@@ -673,6 +673,73 @@ func TestNobodyIsLimitedWhileARequestOfTheOpenRoleIsOpenFromBeforeTheSwitch(t *t
 	if err := limit(); err != nil {
 		t.Errorf("once the older request has ended a write that limits a person is refused: %v, want it to go on", err)
 	}
+}
+
+// TestTurningOnAsksForTheBuildLast: a server of another build holds the switch back only where everything else holds and row
+// security is off. It starts while the command waits for the lock of the switch.
+func TestTurningOnAsksForTheBuildLast(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	const other = "00000000-0000-4000-8000-0000000000b2"
+	build := []rowSecurityCondition{oneBuildRuns("asked")}
+	serve := func(commit string) {
+		t.Helper()
+		changeRow(t, database, `delete from server_process_session_recording`)
+		changeRow(t, database, `delete from server_processes`)
+		changeRow(t, database, `insert into server_processes (instance, commit, signing_keys, owner_lock_protocol) values ($1, $2, '{fingerprint}', $3)`, other, commit, OwnerLockProtocol)
+		changeRow(t, database, `insert into server_process_session_recording (instance, session_recording) values ($1, 1)`, other)
+	}
+	type answer struct {
+		since   time.Time
+		missing []string
+		err     error
+	}
+	stays := func(when string, got answer, want string) {
+		t.Helper()
+		if got.err != nil || !got.since.IsZero() || len(got.missing) != 1 || !strings.Contains(got.missing[0], want) {
+			t.Errorf("%s turning row security on is answered %+v, want only %q", when, got, want)
+		}
+		requireSwitch(t, database, when, "off")
+	}
+	turnOn := func(stages ...[]rowSecurityCondition) (got answer) {
+		got.since, got.missing, got.err = database.turnRowSecurityOn(t.Context(), stages...)
+		return got
+	}
+
+	stays("without a server", turnOn(nil, build), "names no server")
+	serve("another")
+	stays("where a check is missing too", turnOn([]rowSecurityCondition{keyChecksMissing}, build), "no validated checks")
+	stays("beside another build", turnOn(nil, build), "the server "+other+" runs commit another")
+
+	serve("asked")
+	holder, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(t.Context(), `select from row_security_switch for update`); err != nil {
+		t.Fatal(err)
+	}
+	one, pid := singleConnection(t, database)
+	answered := make(chan answer, 1)
+	go func() {
+		since, missing, err := one.turnRowSecurityOn(t.Context(), nil, build)
+		answered <- answer{since, missing, err}
+	}()
+	if got, early := awaitBlockedBy(t, database, BackendPID(holder), pid, answered); early {
+		t.Fatalf("the command did not wait for the lock of the switch, and was answered %+v", got)
+	}
+	serve("another")
+	if err := holder.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stays("beside a server that started during the wait", testwait.Receive(t, "turning row security on behind the lock", answered), "runs commit another")
+
+	changeRow(t, database, `update row_security_switch set turned_on_at = now() - interval '1 hour'`)
+	if got := turnOn([]rowSecurityCondition{keyChecksMissing}, build); got.err != nil || got.since.IsZero() || len(got.missing) > 0 {
+		t.Errorf("finish a switch that is on already, beside another build: %+v, want it finished", got)
+	}
+	requireSwitch(t, database, "once it was finished", "on")
 }
 
 func TestTurningOnTwiceAtOnceKeepsTheFirstTime(t *testing.T) {

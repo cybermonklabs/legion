@@ -20,17 +20,50 @@ var keyCountWrittenAt = map[string]string{"doc_checkpoints": "", "post_body_hist
 //     its newest version, and a row that was made from an older one keeps what the file had then. So a version counts from the
 //     newest that the file had when the row was written, and a row of an older one than that is wrong.
 //   - Open says that the row lacks a second project or a second owner of its sources, so more people read it than them. A
-//     second project that the row stands in anyway is not missed. A row whose source is not there has to say so, unless it
-//     has kept second projects of it.
+//     second project that the row stands in anyway is not missed, and neither is one that the source got only after the row
+//     was written (asWritten). A row whose source is not there has to say so. In a table of the command bar it always has to,
+//     and elsewhere only where it has kept no second project of that source. Nobody reads a row with NobodyTarget, so that
+//     one lacks nothing.
 //   - Strict says that it has one too many, or lacks a person who may read its source, so fewer people do.
 //   - Baseless says that the row claims a source that it has not.
 type keyCountSources struct {
 	From, Astray, Follows, Open, Strict, Baseless string
 }
 
+// keyCountIssues names the column that holds the issue of a row whose writer gives it the issue's project.
+var keyCountIssues = map[string]string{"issue_facts": "issue_key", "issue_filings": "issue_key", "issue_folds": "key", "issue_last_event": "key"}
+
+// asWritten reads the second projects that row t had to take when it was written, where its source can have got one since:
+// a receipt without an error holds no word of the agent whose error the attempt got later, and a run that its writer placed
+// named no project that was there.
+type asWritten struct {
+	inPlace
+	name string
+}
+
+func (read asWritten) projects(edge RowSecurityParent, project string) string {
+	_, attempt := errorReceipts[edge.Table]
+	switch {
+	case read.name == "events" && attempt:
+		edge.On = "t.payload ->> 'error' is not null and (" + edge.On + ")"
+	case read.name == "going_runs" && edge.Table == "projects":
+		edge.On = "t.writer_decides is distinct from true and (" + edge.On + ")"
+	}
+	return read.inPlace.projects(edge, project)
+}
+
 func (l RowSecurityList) countedSources(name string) (keyCountSources, error) {
 	table := l[name]
 	asks := keyCountSources{Astray: "false", Follows: "false", Open: "false", Strict: "false", Baseless: "false"}
+	if table.Placed == issuesProject {
+		column, known := keyCountIssues[name]
+		if !known {
+			return asks, fmt.Errorf("%s takes the project of an issue, and keyCountIssues does not say which column names that", name)
+		}
+		asks.Astray = "exists (select from public.issues p where p.key = t." + column + " and p.project_key is distinct from t." + table.KeyColumn() + ")"
+	} else if name == "issues" {
+		asks.Astray = "exists (select from public.projects p where p.key = split_part(t.key, '-', 1) and p.key <> t.project_key)"
+	}
 	if table.TargetOnly || table.sourceRuled() || len(table.CustomKeyColumns) != 0 {
 		return asks, nil
 	}
@@ -75,22 +108,29 @@ func (l RowSecurityList) countedSources(name string) (keyCountSources, error) {
 			return asks, err
 		}
 	}
+	had, err := l.targetRowsFrom(name, true, asWritten{name: name})
+	if err != nil {
+		return asks, err
+	}
 	targets, key := "t."+table.TargetColumn(), "t."+table.KeyColumn()
 	guarded := "t.target_owner_required and t.target_parties <@ required.parties"
 	if l.HoldsOwner(name) {
 		guarded = "(" + guarded + ") or " + key + " is null and t." + table.PartiesColumn() + " <@ required.parties"
 	}
+	var open []string
 	if copies(table.Targets) {
-		asks.Open = `exists (select from (` + projects[1] + `) source where source.project <> '' and source.project is distinct from ` + key + ` and not source.project = any(` + targets + `))
-		or exists (select from (` + guards[1] + `) required where (` + guarded + `) is not true)`
-		missing := l.missingCopy(name, inPlace{})
-		if table.ClosedUnplaced {
-			missing = strings.Join(slices.DeleteFunc([]string{missing, l.closedCopies(name, inPlace{})}, func(one string) bool { return one == "" }), " or ")
+		open = append(open, `exists (select from (`+had+`) source where source.project <> '' and source.project is distinct from `+key+` and not source.project = any(`+targets+`))`,
+			`exists (select from (`+guards[1]+`) required where (`+guarded+`) is not true)`)
+		if missing := l.missingCopy(name, inPlace{}); missing != "" && !table.ClosedUnplaced {
+			open = append(open, `cardinality(`+targets+`) = 0 and t.target_owner_required is not true and (`+missing+`)`)
 		}
-		if missing != "" {
-			asks.Open += `
-		or cardinality(` + targets + `) = 0 and t.target_owner_required is not true and (` + missing + `)`
-		}
+	}
+	if table.ClosedUnplaced {
+		open = append(open, slices.DeleteFunc([]string{l.missingCopy(name, inPlace{}), l.closedCopies(name, inPlace{})}, func(missing string) bool { return missing == "" })...)
+	}
+	if len(open) != 0 {
+		asks.Open = `'` + NobodyTarget + `' <> all(` + targets + `) and ((` + strings.Join(open, `)
+		or (`) + `))`
 	}
 	asks.Strict += ` or exists (select from unnest(` + targets + `) held where not exists (select from (` + strings.Join(projects[:], " union all ") + `) source where source.project = held))
 		or t.target_owner_required and not exists (select from (` + strings.Join(guards[:], " union all ") + `) required)`
@@ -121,15 +161,20 @@ func (l RowSecurityList) homeOfSources(name string) (string, error) {
 		strings.Join(homes, " union all ") + ") homes order by place, project limit 1", nil
 }
 
+// followsOlderVersion excuses a row only where the file is its first source: one that names a version has the keys of that one.
 func (l RowSecurityList) followsOlderVersion(name string) string {
 	var files []string
+	first := ""
 	for _, parent := range l[name].Parents {
 		switch {
 		case !parent.Copy || parent.Second:
 		case parent.Table == "artifacts":
-			files = append(files, "select p.id from public.artifacts p where "+parent.On+" and p.session_id is not null")
+			files = append(files, "select p.id from public.artifacts p where ("+parent.On+") and p.session_id is not null"+first)
 		case parent.Table == "comments":
-			files = append(files, "select file.id from public.comments p join public.artifacts file on file.id = p.artifact_id and file.session_id is not null where "+parent.On)
+			files = append(files, "select file.id from public.comments p join public.artifacts file on file.id = p.artifact_id and file.session_id is not null where ("+parent.On+")"+first)
+		}
+		if l.gives(parent) {
+			first += " and not " + inPlace{}.present(parent)
 		}
 	}
 	if len(files) == 0 {

@@ -24,12 +24,14 @@ var ErrKeyFillsGone = errors.New("the key fill cannot read its progress or its p
 
 // keyFill is a step of the fill. Where it runs a statement of its own, the count of the keys has to know which rows that
 // would still change: picks is the beginning of the statement, which names them in picked, or compared says that the count
-// finds each of them by itself, because their keys are not those of KeysOwedSQL or RowSecurityStoredKeys.
+// finds each of them by itself, because their keys are not those of KeysOwedSQL or RowSecurityStoredKeys. restamps says that
+// a row's stamp gives what the step adds, once the row has lost its keys (KeyRepair).
 type keyFill struct {
 	table         string
 	over          string
 	picks, picked string
 	compared      bool
+	restamps      bool
 	statement     string
 	progress      string
 	firstUses     string
@@ -81,7 +83,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 			fills = append(fills, receipt.authorsIn(name))
 		}
 		if name == "definitions" {
-			fills = append(fills, keyFill{table: name, progress: "definitions_answer_author", picks: answersWithoutProject, picked: "owed", statement: projectsOfAnswers})
+			fills = append(fills, keyFill{table: name, progress: "definitions_answer_author", picks: answersWithoutProject, picked: "owed", restamps: true, statement: projectsOfAnswers})
 		}
 		if name == "events" && l.judgesReplyPreviews() {
 			fills = append(fills, l.replyPreviews())

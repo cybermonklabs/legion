@@ -985,11 +985,6 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 3. Turn it on with `envoy-dispatch row-security on`.
    It refuses, changes nothing and exits 1 while one of these holds, and says which:
 
-   - A server runs another build than the command, or records no use of agent sessions (`store.RequireOneBuild`).
-     It names each one with its instance and its commit: wait until the release has replaced them.
-     It refuses then also to finish a switch that an earlier run left half turned on.
-     Every row of `server_processes` counts, also one of a server that hung.
-
    - A role of requests (`dispatch_app` or `dispatch_open`) is missing, may not be taken by the login of this command, or can pass the policies (`requestRolesUnusable`).
      The refusal names each fault.
 
@@ -1009,8 +1004,12 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
    - The database has no validated checks of the stored keys.
 
+   - A server runs another build than the command, or records no use of agent sessions (`store.RequireOneBuild`).
+     It asks this last, once all of the others hold, and names each such server with its instance and its commit: wait until the release has replaced them.
+     Every row of `server_processes` counts, also one of a server that hung.
+
    No migration makes those checks yet, so it refuses always.
-   If the command ends before it says since when row security is on, run it again: it finishes what the first run left.
+   If the command ends before it says since when row security is on, run it again: it finishes what the first run left, and asks for none of these conditions, because the policies hold since the first run.
 
 4. Before the first limited person, read the status until Dispatch finds nothing open.
    An older transaction that it names has to end first.

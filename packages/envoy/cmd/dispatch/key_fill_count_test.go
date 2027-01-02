@@ -404,14 +404,16 @@ func TestTheKeyCountSaysWhatRepairsAWrongKey(t *testing.T) {
 		{[]store.KeyCount{{Table: "going_events", Unfinished: 2}}, nil, 1, "key-fill count: left unfinished by the fill: 2 in table going_events\nkey-fill count: 2 of 2 tables read, 5 rows\n" +
 			"key-fill count: wrong or unfinished keys in 1 of 2 tables, going_events: somebody has to look at them\n", true},
 		{[]store.KeyCount{{Table: "comment_deliveries", Behind: 1}, {Table: "comments", Differs: 1}, {Table: "events", Behind: 2}}, nil, 1, "key-fill count: 4 of 4 tables read, 5 rows\n" +
-			"key-fill count: a server of an older release wrote behind the fill in comment_deliveries, events: run `envoy-dispatch key-fill begin-again`, and count again once its steps have ended\n" +
+			"key-fill count: a server of an older release wrote behind the fill in comment_deliveries, events, or an agent got its project only after it had answered: run `envoy-dispatch key-fill begin-again`, and count again once its steps have ended\n" +
 			"key-fill count: wrong or unfinished keys in 3 of 4 tables, comment_deliveries, comments, events: somebody has to look at them\n", true},
-		{[]store.KeyCount{{Table: "comment_deliveries", Astray: 2, Open: 1, Strict: 4, Follows: 3, Some: []string{"comment_id a, attempt 1", "comment_id b, attempt 1"}}, {Table: "events", Strict: 1, Follows: 1}}, nil, 1,
+		{[]store.KeyCount{{Table: "comment_deliveries", Astray: 2, Open: 1, Strict: 4, Follows: 3, Some: []string{"comment_id = 'a' and attempt = '1'", "comment_id = 'b' and attempt = '1'"}}, {Table: "events", Strict: 1, Follows: 1}}, nil, 1,
 			"key-fill count: in another project, or with another owner or reader, than the row that it was made from: 2 in table comment_deliveries\n" +
 				"key-fill count: without a second project or owner of the row that it was made from, so more people read it: 1 in table comment_deliveries\n" +
 				"key-fill count: with a second project too many, or without a reader of the row that it was made from, so fewer people read it, and that is not wrong: 4 in table comment_deliveries\n" +
 				"key-fill count: made from an older version of a file in an agent's conversation, and in the project that the file had then, which is right: 3 in table comment_deliveries\n" +
-				"key-fill count: some of those rows of comment_deliveries that are wrong: comment_id a, attempt 1; comment_id b, attempt 1\n" +
+				"key-fill count: some of the wrong rows of comment_deliveries: comment_id = 'a' and attempt = '1'; comment_id = 'b' and attempt = '1'\n" +
+				"key-fill count: once their sources are right, this gives these rows the keys of them, run whole as the tables' owner: " +
+				store.KeyRepair("comment_deliveries", []string{"comment_id = 'a' and attempt = '1'", "comment_id = 'b' and attempt = '1'"}) + "\n" +
 				"key-fill count: with a second project too many, or without a reader of the row that it was made from, so fewer people read it, and that is not wrong: 1 in table events\n" +
 				"key-fill count: made from an older version of a file in an agent's conversation, and in the project that the file had then, which is right: 1 in table events\n" +
 				"key-fill count: 3 of 3 tables read, 5 rows\nkey-fill count: wrong or unfinished keys in 1 of 3 tables, comment_deliveries: somebody has to look at them\n", true},
@@ -463,7 +465,6 @@ func TestTheJobOfTheKeyCountFindsItsWordsAndItsLine(t *testing.T) {
 	}
 }
 
-// TestTheKeyCountKnowsWhetherARequestCarriesItsViewer compares requestsCarryTheirViewer with a write of the built server.
 // TestTheKeyCountKnowsWhetherAnAgentsAnswerCarriesItsViewer: an agent's answer to a definition is what a server can store
 // without the agent's project after the count, so the constant follows that write and no other.
 func TestTheKeyCountKnowsWhetherAnAgentsAnswerCarriesItsViewer(t *testing.T) {

@@ -98,13 +98,19 @@ func searchRecordKeys(classes RowSecurityList, table string) RowSecurityStoredKe
 		keys.Placement.WriterOrigin = "case when exists (select from public.search_records r where r.id = t.search_id) then 'parent' else 'unknown' end"
 		return keys
 	}
+	keys.ExpectedKeys = searchRecordExpectedKeys("")
+	return keys
+}
+
+// searchRecordExpectedKeys takes the projects of the issue keys in a search's words that meet named, a condition on p.
+func searchRecordExpectedKeys(named string) string {
 	kept := `coalesce(t.filters->'projects', '[]'::jsonb)`
 	keyProjects := `case when t.shape = 'issue-key' then array` + text.WrittenKeyProjectsSQL("t.words") + ` else '{}' end`
-	keys.ExpectedKeys = `select` +
+	return `select` +
 		` array(select distinct key from (` +
 		` select jsonb_array_elements_text(` + kept + `) as key` +
 		` union all select t.filters->>'number_project' where t.filters ? 'number_project'` +
-		` union all select p.key from public.projects p where p.key = any(` + keyProjects + `)` +
+		` union all select p.key from public.projects p where p.key = any(` + keyProjects + `)` + named +
 		` ) named where key is not null order by key) as key_filter_project_keys,` +
 		` coalesce((t.filters->>'project_count')::integer, 0) > jsonb_array_length(` + kept + `)` +
 		` + (select count(*) from unnest(` + keyProjects + `) as of_key (key) where not ` + kept + ` ? of_key.key) as key_filter_projects_truncated,` +
@@ -117,7 +123,6 @@ func searchRecordKeys(classes RowSecurityList, table string) RowSecurityStoredKe
 		` when exists (select from public.agent_sessions s where s.id = t.caller_id)` +
 		` then (select s.project_key from public.agent_sessions s where s.id = t.caller_id)` +
 		` else '` + EveryProjectTarget + `' end end as key_maker_project_key`
-	return keys
 }
 
 // differenceSQL is the condition under which a row t stores other keys than ExpectedKeys gives.

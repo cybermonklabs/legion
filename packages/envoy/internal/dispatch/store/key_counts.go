@@ -20,7 +20,8 @@ import (
 
 // KeyCount says how many rows of a table hold a wrong key or no complete one. Each of the numbers has to be 0 but Unjudged,
 // Strict and Follows, which are for a person to read (Wrong). Astray, Open, Strict and Follows compare a row with those that it
-// was made from (keyCountSources), and Some holds the ids of a few rows that are astray or open.
+// was made from (keyCountSources). Some holds the conditions that find a few wrong rows again, for KeyRepair: of the rows of
+// Behind only those of a step that the repair does too (keyFill.restamps).
 type KeyCount struct {
 	Table      string
 	Rows       int64
@@ -131,8 +132,8 @@ const (
 
 const keyCountShown = 5
 
-// keyCountSQL counts the rows of relation. id names a row in the answer.
-func keyCountSQL(name, relation, id, also string) (string, error) {
+// keyCountSQL counts the rows of relation. finds gives the condition that finds a row again.
+func keyCountSQL(name, relation, finds, also string) (string, error) {
 	keys, err := RowSecurityStoredKeysOf(RowSecurityClasses, name)
 	if err != nil {
 		return "", err
@@ -156,22 +157,24 @@ func keyCountSQL(name, relation, id, also string) (string, error) {
 		}
 	}
 	return fmt.Sprintf(`select count(*),
-	count(*) filter (where (not source.complete or source.writer_decides is null) and not source.owed),
+	count(*) filter (where judged.unfinished),
 	count(*) filter (where source.owed),
-	count(*) filter (where source.writer_decides and (`+keyCountElsewhere+` or source.row_project is null and (source.recipient_now is not null or judged.another_owner)) or judged.baseless),
+	count(*) filter (where judged.elsewhere),
 	count(*) filter (where source.writer_decides and source.writer_origin = 'unknown' and source.row_project is null),
 	count(*) filter (where judged.astray and not judged.follows),
 	count(*) filter (where judged.open),
 	count(*) filter (where judged.strict and (not judged.astray or judged.follows)),
 	count(*) filter (where judged.follows),
-	(array_agg(%s) filter (where judged.astray and not judged.follows or judged.open))[1:%d]%s
+	(array_agg(%s) filter (where judged.unfinished or source.owed or judged.elsewhere or judged.astray and not judged.follows or judged.open))[1:%d]%s
 from %s t
 cross join lateral (select (%s) is true as complete, (%s) is true as owed, (%s)::boolean as writer_decides, (%s)::text as writer_project, (%s)::text as row_project,
 	(%s)::text as writer_origin, (%s)::text as recipient_project, (%s)::text as recipient_now, (%s)::text as agent_project offset 0) source%s
-cross join lateral (select compared.*, compared.astray and (%s) is true as follows from (select source.complete and not source.owed and (%s) is true as astray, source.complete and not source.owed and (%s) is true as open,
+cross join lateral (select compared.*, compared.astray and (%s) is true as follows,
+	(not source.complete or source.writer_decides is null) and not source.owed as unfinished,
+	source.writer_decides and (`+keyCountElsewhere+` or source.row_project is null and (source.recipient_now is not null or compared.another_owner)) or compared.baseless as elsewhere from (select source.complete and not source.owed and (%s) is true as astray, source.complete and not source.owed and (%s) is true as open,
 	source.complete and not source.owed and (%s) is true as strict, source.complete and (%s) is true as baseless,
 	source.writer_decides and source.row_project is null and (%s) is true as another_owner offset 0) compared offset 0) judged`,
-		id, keyCountShown, also, relation, keys.Complete, owed, placement.WriterDecides, placement.WriterProject, placement.RowProject, placement.WriterOrigin, placement.RecipientProject, recipient, keyCountAgentProject(name),
+		finds, keyCountShown, also, relation, keys.Complete, owed, placement.WriterDecides, placement.WriterProject, placement.RowProject, placement.WriterOrigin, placement.RecipientProject, recipient, keyCountAgentProject(name),
 		sources.From, sources.Follows, sources.Astray, sources.Open, sources.Strict, sources.Baseless, RowSecurityClasses.ownerOfWriter(name)), nil
 }
 
@@ -192,9 +195,18 @@ var keyCountOutlived = map[string]string{
 	documentRoomState: "t.removed and not exists (select from public.artifacts p where p.id = t.artifact_id)",
 }
 
+// keyCountOwed says which rows hold other keys than the fill would give. A search for an issue key keeps the projects that
+// were there when it ran, or when the fill reached it, and one of an agent without a project says so only where Dispatch has
+// a record of that agent.
 func keyCountOwed(name string, keys RowSecurityStoredKeys) (string, error) {
 	if len(RowSecurityClasses[name].CustomKeyColumns) != 0 {
-		return keys.differenceSQL(), nil
+		owed := keys.differenceSQL()
+		if name == "search_records" {
+			keys.ExpectedKeys = searchRecordExpectedKeys(" and p.created_at <= t.searched_at")
+			owed = owed + " and " + keys.differenceSQL() + ` or t.caller_kind = 'session' and t.maker_project_key is null
+				and not exists (select from public.agent_sessions s where s.id = t.caller_id)`
+		}
+		return owed, nil
 	}
 	owed, err := RowSecurityClasses.KeysOwedSQL(name)
 	if outlived := keyCountOutlived[name]; outlived != "" {
@@ -243,22 +255,23 @@ func (key keyCountKey) pageSQL(table string) (string, error) {
 	order := strings.Join(columns, ", ")
 	page := fmt.Sprintf(`(select t.*, t.ctid as key_count_row, row_number() over (order by %[1]s) as key_count_place from %[2]s t
 	where $1::text is null or (%[1]s) > (%[3]s) order by %[1]s limit %[4]s)`, order, pgx.Identifier{"public", table}.Sanitize(), strings.Join(after, ", "), size)
-	return keyCountSQL(table, page, key.id("key_count_row"), strings.Join(last, ""))
+	return keyCountSQL(table, page, key.finds("key_count_row"), strings.Join(last, ""))
 }
 
-// id names a row without showing a word of it: a text column of a key can hold one, so only those that hold an id are shown,
-// and the row's place where the key has none. row is the column that holds the place.
-func (key keyCountKey) id(row string) string {
+// finds gives the condition that finds a row again without showing a word of it: a text column of a key can hold one, so only
+// those that hold an id are shown, and the row's place beside them where that leaves a column out. row is the column that
+// holds the place.
+func (key keyCountKey) finds(row string) string {
 	var shown []string
 	for _, column := range key {
-		if column.Type != "text" || slices.Contains([]string{"block_id", "target"}, column.Name) {
-			shown = append(shown, "'"+column.Name+" ' || t."+pgx.Identifier{column.Name}.Sanitize()+"::text")
+		if column.Type != "text" || slices.Contains([]string{"block_id", "issue_key", "key", "target"}, column.Name) {
+			shown = append(shown, "format('%I = %L', '"+column.Name+"', t."+pgx.Identifier{column.Name}.Sanitize()+")")
 		}
 	}
-	if len(shown) == 0 {
-		return "'ctid ' || t." + row + "::text"
+	if len(shown) == 0 || len(shown) < len(key) {
+		shown = append(shown, "format('ctid = %L', t."+row+")")
 	}
-	return "concat_ws(', ', " + strings.Join(shown, ", ") + ")"
+	return "concat_ws(' and ', " + strings.Join(shown, ", ") + ")"
 }
 
 func (counter KeyCounter) judge(ctx context.Context, conn *pgx.Conn, count *KeyCount) error {
@@ -267,7 +280,7 @@ func (counter KeyCounter) judge(ctx context.Context, conn *pgx.Conn, count *KeyC
 		return err
 	}
 	if len(key) == 0 || slices.Contains(keyCountKeysThatChange, count.Table) {
-		statement, err := keyCountSQL(count.Table, pgx.Identifier{"public", count.Table}.Sanitize(), key.id("ctid"), "")
+		statement, err := keyCountSQL(count.Table, pgx.Identifier{"public", count.Table}.Sanitize(), key.finds("ctid"), "")
 		if err != nil {
 			return err
 		}
@@ -352,12 +365,13 @@ func (counter KeyCounter) count(ctx context.Context, conn *pgx.Conn, table strin
 		if step.picks == "" && step.places == "" {
 			return count, fmt.Errorf("the step %s writes keys by a statement of its own, and nothing tells the count which rows that would still change (keyFill.picks)", name)
 		}
-		owed, err := counter.behind(ctx, conn, &count, step)
+		owed, places, err := counter.behind(ctx, conn, &count, step)
 		if err != nil {
 			return count, fmt.Errorf("ask what the step %s would change: %w", name, err)
 		}
 		if slices.Contains(KeyFillStepsToBeginAgain(), name) {
 			count.Behind += owed
+			count.show(places)
 		} else {
 			count.Differs += owed
 		}
@@ -366,28 +380,33 @@ func (counter KeyCounter) count(ctx context.Context, conn *pgx.Conn, table strin
 	return count, nil
 }
 
-func (counter KeyCounter) behind(ctx context.Context, conn *pgx.Conn, count *KeyCount, step keyFill) (most int64, err error) {
+func (counter KeyCounter) behind(ctx context.Context, conn *pgx.Conn, count *KeyCount, step keyFill) (most int64, places []string, err error) {
 	for range 2 {
 		leaves, err := count.leaves(ctx, conn, cmp.Or(step.over, step.table))
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		var found int64
+		places = nil
 		for _, leaf := range leaves {
 			if err := counter.walk(ctx, count, leaf, func(first, past string) error {
 				if err := limitStatement(ctx, conn, counter.Statement); err != nil {
 					return err
 				}
-				rows, err := step.leftBehind(ctx, conn, counter.Look, first, past)
-				found += rows
+				rows, shown, err := step.leftBehind(ctx, conn, counter.Look, first, past)
+				found, places = found+rows, append(places, shown...)
 				return err
 			}); err != nil {
-				return 0, err
+				return 0, nil, err
 			}
 		}
 		most = max(most, found)
 	}
-	return most, nil
+	return most, places, nil
+}
+
+func (count *KeyCount) show(rows []string) {
+	count.Some = append(count.Some, rows[:min(len(rows), keyCountShown-len(count.Some))]...)
 }
 
 func (count *KeyCount) leaves(ctx context.Context, conn *pgx.Conn, table string) ([]keyCountLeaf, error) {
@@ -476,14 +495,18 @@ func (counter KeyCounter) rest(ctx context.Context, ran time.Duration) error {
 	return counter.Clock.Sleep(ctx, time.Duration(float64(ran)*(1/counter.Duty-1)))
 }
 
-func (fill keyFill) leftBehind(ctx context.Context, q Queryer, look func(context.Context) error, first, past string) (rows int64, err error) {
+func (fill keyFill) leftBehind(ctx context.Context, q Queryer, look func(context.Context) error, first, past string) (rows int64, places []string, err error) {
 	if fill.places == "" {
-		err = q.QueryRow(ctx, fill.picks+` select count(*) from `+fill.picked, first, past).Scan(&rows)
-		return rows, err
+		shown := "null::text[]"
+		if fill.restamps {
+			shown = fmt.Sprintf("(array_agg(format('ctid = %%L', row_place)))[1:%d]", keyCountShown)
+		}
+		err = q.QueryRow(ctx, fill.picks+` select count(*), `+shown+` from `+fill.picked, first, past).Scan(&rows, &places)
+		return rows, places, err
 	}
 	var sessions []string
 	if err := q.QueryRow(ctx, fill.places, first, past).Scan(&sessions); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	waiting := make([]sessionPlace, len(sessions))
 	for index, session := range sessions {
@@ -492,16 +515,16 @@ func (fill keyFill) leftBehind(ctx context.Context, q Queryer, look func(context
 	for len(waiting) != 0 {
 		found, _, unfinished, err := readSessionPlaces(ctx, q, waiting, sessionPageEntries)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		rows, waiting = rows+int64(len(found)), unfinished
 		if look != nil && len(waiting) != 0 {
 			if err := look(ctx); err != nil {
-				return 0, err
+				return 0, nil, err
 			}
 		}
 	}
-	return rows, nil
+	return rows, nil, nil
 }
 
 func (count *KeyCount) retry(ctx context.Context, send func() error) error {
@@ -529,7 +552,7 @@ func (count *KeyCount) add(ctx context.Context, conn *pgx.Conn, limit time.Durat
 		return err
 	}
 	count.Astray, count.Open, count.Strict, count.Follows = count.Astray+astray, count.Open+open, count.Strict+strict, count.Follows+follows
-	count.Some = append(count.Some, some[:min(len(some), keyCountShown-len(count.Some))]...)
+	count.show(some)
 	count.Rows, count.Unfinished = count.Rows+rows, count.Unfinished+unfinished
 	count.Differs, count.Elsewhere, count.Unjudged = count.Differs+differs, count.Elsewhere+elsewhere, count.Unjudged+unjudged
 	return nil

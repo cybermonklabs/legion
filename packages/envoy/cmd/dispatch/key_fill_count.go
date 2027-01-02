@@ -248,7 +248,10 @@ func reportKeyCounts(counts []store.KeyCount, uncounted []string, lasts bool, st
 			}
 		}
 		if len(count.Some) != 0 {
-			fmt.Fprintf(stdout, "key-fill count: some of those rows of %s that are wrong: %s\n", count.Table, strings.Join(count.Some, "; "))
+			fmt.Fprintf(stdout, "key-fill count: some of the wrong rows of %s: %s\n", count.Table, strings.Join(count.Some, "; "))
+			if repair := store.KeyRepair(count.Table, count.Some); repair != "" {
+				fmt.Fprintf(stdout, "key-fill count: once their sources are right, this gives these rows the keys of them, run whole as the tables' owner: %s\n", repair)
+			}
 		}
 		if count.Wrong() {
 			wrong = append(wrong, count.Table)
@@ -262,7 +265,7 @@ func reportKeyCounts(counts []store.KeyCount, uncounted []string, lasts bool, st
 	}
 	fmt.Fprintf(stdout, "key-fill count: %d of %d tables read, %d rows\n", len(counts), len(counts)+len(uncounted), rows)
 	if len(behind) != 0 {
-		fmt.Fprintf(stdout, "key-fill count: a server of an older release wrote behind the fill in %s: run `envoy-dispatch key-fill begin-again`, and count again once its steps have ended\n", strings.Join(behind, ", "))
+		fmt.Fprintf(stdout, "key-fill count: a server of an older release wrote behind the fill in %s, or an agent got its project only after it had answered: run `envoy-dispatch key-fill begin-again`, and count again once its steps have ended\n", strings.Join(behind, ", "))
 	}
 	if len(wrong) != 0 {
 		fmt.Fprintf(stdout, "key-fill count: wrong or unfinished keys in %d of %d tables, %s: somebody has to look at them\n", len(wrong), len(counts), strings.Join(wrong, ", "))

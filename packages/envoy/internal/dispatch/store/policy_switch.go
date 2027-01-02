@@ -22,6 +22,17 @@ func keyChecksMissing(context.Context, Queryer) ([]string, error) {
 	return []string{"the database has no validated checks of the stored keys"}, nil
 }
 
+// oneBuildRuns is asked for after every other condition, because those judge by the lists of this build.
+func oneBuildRuns(build string) rowSecurityCondition {
+	return func(ctx context.Context, q Queryer) ([]string, error) {
+		err := RequireOneBuild(ctx, q, build)
+		if errors.As(err, new(*ServersInTheWay)) || errors.Is(err, ErrNoServer) {
+			return []string{err.Error()}, nil
+		}
+		return nil, err
+	}
+}
+
 // RequireRowSecurity answers ErrRowSecurityNotReady while a request can still run without the row policies: row security
 // is off, turning it on is not finished, or a transaction is open that began before it was seen to be on. tx itself
 // counts as such a transaction, and so does one whose start PostgreSQL does not show this login or does not keep
@@ -139,16 +150,18 @@ func missingConditions(ctx context.Context, q Queryer, conditions []rowSecurityC
 }
 
 // TurnRowSecurityOn puts the requests of each later transaction under the row policies, and answers since when they
-// are. Where a condition does not hold it changes nothing and answers what is missing.
+// are. Where a condition does not hold it changes nothing and answers what is missing. Once the others hold, every server has
+// to run build. It asks nothing where row security is on already, because the policies hold from the first write on.
 //
 // It writes the switch, and once that has committed a second transaction writes seen_at: a transaction that begins
 // between a time taken earlier and the commit does not see the switch. A call that finds the first write without the
 // second makes the second.
-func (s *Store) TurnRowSecurityOn(ctx context.Context) (since time.Time, missing []string, err error) {
-	return s.turnRowSecurityOn(ctx, rowSecurityConditions)
+func (s *Store) TurnRowSecurityOn(ctx context.Context, build string) (since time.Time, missing []string, err error) {
+	return s.turnRowSecurityOn(ctx, rowSecurityConditions, []rowSecurityCondition{oneBuildRuns(build)})
 }
 
-func (s *Store) turnRowSecurityOn(ctx context.Context, conditions []rowSecurityCondition) (since time.Time, missing []string, err error) {
+// turnRowSecurityOn asks for the conditions of a stage only where those of every earlier one hold.
+func (s *Store) turnRowSecurityOn(ctx context.Context, stages ...[]rowSecurityCondition) (since time.Time, missing []string, err error) {
 	var seen bool
 	missing, err = s.changeRowSecurity(ctx, func(tx pgx.Tx) ([]string, error) {
 		if err := ExecLockWait(ctx, tx, `select from public.row_security_switch for update`); err != nil {
@@ -166,7 +179,12 @@ func (s *Store) turnRowSecurityOn(ctx context.Context, conditions []rowSecurityC
 			returning turned_on_at`).Scan(&since); err != nil {
 			return nil, fmt.Errorf("turn row security on: %w", err)
 		}
-		return missingConditions(ctx, tx, conditions)
+		for _, conditions := range stages {
+			if missing, err := missingConditions(ctx, tx, conditions); err != nil || len(missing) > 0 {
+				return missing, err
+			}
+		}
+		return nil, nil
 	})
 	if err != nil || len(missing) > 0 {
 		return time.Time{}, missing, err
