@@ -24,7 +24,12 @@ A case is `[dep-|semantic-]TIME-HOW`:
           ended           T.B says `a + 4` now and compiles in the build: its new `.olean`, in its directory, right after its
                           `lean` ended, before the plug-in reads the file there. The build runs with a copy of the toolchain
                           whose `lean` is a wrapper that stops there (`WRAPPER`); on the build service the copy is the one that
-                          LAKE_REMOTE_EXEC_SYSROOT names. Open (`OPEN`), as `lake build` keeps such a write too
+                          LAKE_REMOTE_EXEC_SYSROOT names. `lean` put the SHA-256 of the file as it wrote it into its
+                          contribution record, so T.B has to compile once more in that build, which has to end with 0 and
+                          leave what a build from nothing leaves. HOW `each`: the wrapper writes by itself, at each compile
+                          of T.B; the build has to fail T.B, name its `.olean`, and compile nothing that imports it. HOW `c`
+                          and `ilean`: the write goes into the `.c` or the `.ilean`, of which the record has no SHA-256.
+                          These are open (`OPEN`), as `lake build` keeps such a write too
           publish-before  the same, once the plug-in read it, before it goes to its place (a stop). The build in which the
                           write came has to fail T.B and name its `.olean`, and nothing that imports T.B may compile in it
           publish-after   the same, once it is in its place and before the other files of T.B are (a stop)
@@ -223,7 +228,8 @@ CASES = (
     + [f"open-{how}" for how in IN_PLACE + SAME + ("swap", "swap-new-time")]
     + ["bounce-putback", "bounce-swap", "bounce-swap-new-time", "bounce-swap-killed", "bounce-swap-second-build"]
     + ["bounce-swap-package-build", "bounce-swap-once", "bounce-swap-twice", "bounce-swap-always"]
-    + ["ended", "publish-before", "publish-before-cp", "publish-after", "publish-after-cp", "renamed", "renamed-cp", "renamed-rename"]
+    + ["ended", "ended-each", "ended-c", "ended-ilean"]
+    + ["publish-before", "publish-before-cp", "publish-after", "publish-after-cp", "renamed", "renamed-cp", "renamed-rename"]
     + [f"semantic-{time}" for time in ("idle", "queued", "before", "open", "ended", "publish-before", "publish-after", "renamed")]
     + [f"dep-{time}-{how}" for time in ("idle", "before") for how in ("putback", "rename", "size", "churn")]
     + ["rewrite-outside", "rewrite-compiletime", "put-back"]
@@ -248,40 +254,47 @@ run_cmd do
 # what it saw of them. In a build that put back all 2,001 modules of a project, that time was 81 ms for the median file and
 # 157 ms at most (a build with debug assertions).
 SAYS = "after it, tree holds what a build from nothing of its sources leaves: "
-WRONG_B = SAYS + ".lake/build/lib/lean/T/B.olean"
-WRONG_BC = SAYS + ".lake/build/ir/T/C.c, .lake/build/lib/lean/T/B.olean, .lake/build/lib/lean/T/C.olean, messages of T/C"
-WRONG_C = SAYS + ".lake/build/ir/T/C.c, .lake/build/lib/lean/T/C.olean, messages of T/C"
-# A write into T.B's new `.olean` between the end of its `lean` and the plug-in's read of the file there, which comes right after.
-# `lake build` keeps such a write too: it reads the file right after its `lean` ended as well (`Module.lean`, the hash of the
-# staged `.olean`), and a write before that is in what it hashes. On the build service the write is there, before the service
-# takes the digest of the file, and both keep it too.
-ENDED = "a write into T.B's new .olean between the end of its `lean` and the plug-in's read of it is kept, as `lake build` keeps it"
+# A write into T.B's new `.c` or `.ilean` between the end of its `lean` and the plug-in's read of the file there, which comes
+# right after. `lean` reads back each part of the module that an importer loads, right after it wrote it, and puts its SHA-256 into
+# the contribution record: the `.olean` parts and the IR, not these two. `lake build` keeps such a write too: it hashes the files
+# right after its `lean` ended (`Module.lean`). On the build service the write is there, before the service takes the digest of
+# the file, and both keep it too.
+UNRECORDED = "a write into T.B's new .c or .ilean right after its `lean` ended is kept: its contribution record has no SHA-256 of these"
 OPEN = {
-    "ended": (ENDED, (WRONG_B,)),
-    "semantic-ended": (ENDED, (WRONG_BC, WRONG_B)),
+    "ended-c": (UNRECORDED, (SAYS + ".lake/build/ir/T/B.c",)),
+    "ended-ilean": (UNRECORDED, (SAYS + ".lake/build/lib/lean/T/B.ilean",)),
 }
 # What the engine says of an output that is not what the run left there: somebody wrote there after that was known
 LEFT_OTHER = "its output olean is not what its run left there"
-# The `lean` of the copy of the toolchain that the cases `ended` build with: it runs the real one beside it. After a compile of
-# T/B.lean that ended with 0, where `ended.hold` lies beside the toolchain's `bin`, it takes that file, writes the path after
-# `-o` to `ended.reached`, and waits for `ended.go`, a minute at most, before it ends. It needs no variable, as the plug-in starts
-# `lean` with its own alone.
+# What the plug-in says of a new file whose bytes are not those that the contribution record of its `lean` has: here, and on the
+# build service
+NOT_WRITTEN = ("is not what `lean` wrote", "on the build service is not what `lean` wrote there")
+# The `lean` of the copy of the toolchain that the cases `ended` build with: it runs the real one beside it. After each compile of
+# T/B.lean that ended with 0 it adds the path after `-o` to `ended.runs`, beside the toolchain's `bin`. Where `ended.each` lies there,
+# it writes 1 into byte 39 of that file. Else, where `ended.hold` lies there, it takes that file, writes the paths after `-o`, `-i`
+# and `-c` to `ended.reached`, one to a line, and waits for `ended.go`, a minute at most, before it ends. It needs no variable, as the
+# plug-in starts `lean` with its own alone.
 WRAPPER = r"""#!/bin/bash
 here=${0%/*}
 "$here/lean.real" "$@"
 code=$?
-hold=$here/../ended.hold
-if [ "$code" = 0 ] && [ -e "$hold" ]; then
-	b= out= prev=
-	for word in "$@"; do
-		case "$word" in *T/B.lean) b=$word ;; esac
-		[ "$prev" = -o ] && out=$word
-		prev=$word
-	done
-	if [ -n "$b" ] && [ -n "$out" ] && /bin/mv "$hold" "$hold.taken" 2>/dev/null; then
-		case "$out" in /*) ;; *) out=$PWD/$out ;; esac
-		printf '%s\n' "$out" > "$here/../ended.new" && /bin/mv "$here/../ended.new" "$here/../ended.reached"
-		for ((i = 0; i < 600; i++)); do [ -e "$here/../ended.go" ] && break; /bin/sleep 0.1; done
+up=$here/..
+b= out= ilean= c= prev=
+for word in "$@"; do
+	case "$word" in *T/B.lean) b=$word ;; esac
+	case "$prev" in -o) out=$word ;; -i) ilean=$word ;; -c) c=$word ;; esac
+	prev=$word
+done
+if [ "$code" = 0 ] && [ -n "$b" ] && [ -n "$out" ]; then
+	case "$out" in /*) ;; *) out=$PWD/$out ;; esac
+	case "$ilean" in /* | "") ;; *) ilean=$PWD/$ilean ;; esac
+	case "$c" in /* | "") ;; *) c=$PWD/$c ;; esac
+	printf '%s\n' "$out" >> "$up/ended.runs"
+	if [ -e "$up/ended.each" ]; then
+		printf '\001' | /bin/dd of="$out" bs=1 seek=39 count=1 conv=notrunc status=none
+	elif /bin/mv "$up/ended.hold" "$up/ended.hold.taken" 2>/dev/null; then
+		printf '%s\n%s\n%s\n' "$out" "$ilean" "$c" > "$up/ended.new" && /bin/mv "$up/ended.new" "$up/ended.reached"
+		for ((i = 0; i < 600; i++)); do [ -e "$up/ended.go" ] && break; /bin/sleep 0.1; done
 	fi
 fi
 exit "$code"
@@ -688,6 +701,10 @@ def one_case(case, name):
     again_as = next((end for end in AGAIN if name.endswith(f"-{end}")), None)
     end = held_as or again_as
     dep, time_, how, what = parse(name.removesuffix(f"-{end}") if end else name)
+    # In the cases `ended`: the part of T.B that is written, and whether the wrapper writes at each compile of T.B by itself
+    part, each = "olean", False
+    if time_ == "ended" and how in ("each", "c", "ilean"):
+        part, each, how = ("olean" if how == "each" else how), how == "each", "putback"
     # In `bounce-swap-package-build` T.A, T.B and T.C are in the package `dep`, where the swap takes the `.olean` of `dep-`
     package = held_as == "package-build"
     dep = dep or package
@@ -734,6 +751,8 @@ def one_case(case, name):
         return
 
     def written(bytes_):
+        if part != "olean":
+            return bytes_[:39] + (b"Y" if bytes_[39:40] == b"X" else b"X") + bytes_[40:]
         if what != "byte":
             return content[what]
         case.known("bytes 38 and 39 of the .olean are 0, so that 39 can be 1", bytes_[38:40] == b"\0\0", bytes_[30:42])
@@ -753,6 +772,14 @@ def one_case(case, name):
         done = one.build()
     elif again_as:
         return bounce_again(case, one, victim, write, how, AGAIN[again_as], swapped)
+    elif ended_at and each:
+        for mark in ("ended.reached", "ended.go", "ended.hold", "ended.hold.taken", "ended.runs"):
+            (ended_at / mark).unlink(missing_ok=True)
+        (ended_at / "ended.each").touch()
+        try:
+            done = one.build()
+        finally:
+            (ended_at / "ended.each").unlink(missing_ok=True)
     else:
         stop = STOPS.get(time_)
         if time_ == "before" and case.options.service.get("LAKE_REMOTE_EXEC"):
@@ -762,7 +789,7 @@ def one_case(case, name):
         if held_as:
             one.arm(LOOKED)
         if ended_at:
-            for mark in ("ended.reached", "ended.go", "ended.hold.taken"):
+            for mark in ("ended.reached", "ended.go", "ended.hold.taken", "ended.runs", "ended.each"):
                 (ended_at / mark).unlink(missing_ok=True)
             (ended_at / "ended.hold").touch()
         process = one.start(held=bool(stop or held_as))
@@ -788,7 +815,8 @@ def one_case(case, name):
             return
         path = victim
         if ended_at:
-            path = pathlib.Path((ended_at / "ended.reached").read_text().strip())
+            paths = (ended_at / "ended.reached").read_text().split("\n")
+            path = pathlib.Path(paths[("olean", "ilean", "c").index(part)])
         if time_ == "publish-before":
             staged = sorted((one.tree / at / ".lake/build/leanplug").glob("T.B.*.*/B.olean"))
             case.known("one staged .olean of T.B is there", len(staged) == 1, short(map(str, staged)))
@@ -826,6 +854,20 @@ def one_case(case, name):
         # What the compile left there was known before the write, and the store finds other bytes at the file's place
         case.check("it fails T.B, and names its .olean", done.code != 0 and "T.B" in done.failed and LEFT_OTHER in done.text, done.text[-900:])
         case.check("nothing that imports T.B compiles in it", not {"T.C", "T"} & set(done.ran), done)
+    if ended_at:
+        runs = (ended_at / "ended.runs").read_text().splitlines() if (ended_at / "ended.runs").exists() else []
+        case.say(f"the `lean` of T.B ran {len(runs)} times in it")
+        if each:
+            named = any(f"T/B.olean {text}" in done.text for text in NOT_WRITTEN)
+            case.check("it fails T.B, and names its .olean", done.code != 0 and "T.B" in done.failed and named, done.text[-900:])
+            case.check("nothing that imports T.B compiles in it", not {"T.C", "T"} & set(done.ran), done)
+            case.check("T.B compiled more than once in it", len(runs) > 1, runs)
+        elif part == "olean":
+            # Its contribution record has the SHA-256 of the file as `lean` wrote it
+            case.check("T.B compiled once more in it", len(runs) == 2, runs)
+            case.check("it ends with 0", done.code == 0, done.text[-900:])
+            other = differ(one.outputs() if case.options.lazy else left, clean)
+            case.check("right after it, tree holds what a build from nothing of its sources leaves", not other, short(other))
     if time_ == "idle":
         # Where the build service keeps the files, the build leaves them there, and they are brought first
         other = differ(one.outputs() if case.options.lazy else left, clean)

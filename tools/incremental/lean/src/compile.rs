@@ -99,6 +99,9 @@ pub(crate) struct Ready<'a> {
     foreign: Mutex<Vec<String>>,
 }
 
+/// What `lean` left at each file that it wrote, by part, and the bytes of its contribution record ([`Ready::left_now`]).
+type LeftNow = (BTreeMap<&'static str, Left>, Option<Vec<u8>>);
+
 impl<'a> Ready<'a> {
     /// The compile of the module at `node` of `graph`, whose imports are compiled, or why there can be none.
     pub(crate) fn of(
@@ -243,12 +246,21 @@ impl<'a> Ready<'a> {
     }
 
     /// What `lean` left at each file that it wrote, by part: the digest of its bytes in the compile's directory
-    /// ([`left_in`]). A part that it did not write has none.
-    fn left_now(&self, is_full: bool) -> Result<BTreeMap<&'static str, Left>> {
-        let mut left = BTreeMap::new();
+    /// ([`left_in`]). A part that it did not write has none. Also the bytes of its contribution record, which is read once for
+    /// both.
+    fn left_now(&self, is_full: bool) -> Result<LeftNow> {
+        let (mut left, mut record) = (BTreeMap::new(), None);
         for part in LEAN_PARTS.into_iter().chain(FULL.into_iter().filter(|_| is_full)) {
             let new = self.staged(part);
-            match left_in(&new) {
+            let read = match part {
+                "qcontrib" => std::fs::read(&new).map(|bytes| {
+                    let digest = Left::Digest(sha256(&bytes));
+                    record = Some(bytes);
+                    digest
+                }),
+                _ => left_in(&new),
+            };
+            match read {
                 Ok(digest) => {
                     left.insert(part, digest);
                 }
@@ -256,7 +268,23 @@ impl<'a> Ready<'a> {
                 Err(error) => return Err(on(&new, error)),
             }
         }
-        Ok(left)
+        Ok((left, record))
+    }
+
+    /// Why the new file of a part is not what `lean` wrote, where its contribution record has `recorded` and the file `now`
+    /// ([`not_as_recorded`]). `there` is for a compile on the build service.
+    pub(crate) fn not_as_written(&self, part: &str, recorded: &str, now: &str, there: bool) -> String {
+        let file = self.project.name(&self.files.part(part)).display().to_string();
+        match there {
+            false => format!(
+                "its new {file} is not what `lean` wrote: its contribution record has the SHA-256 {recorded}, and the file has \
+                 {now}; somebody wrote into it after `lean` did"
+            ),
+            true => format!(
+                "its {file} on the build service is not what `lean` wrote there: its contribution record has the SHA-256 \
+                 {recorded}, and the service names {now}, also in a run past its stored results"
+            ),
+        }
     }
 
     /// The same for a reason that `lean` did not give.
@@ -566,10 +594,20 @@ fn compile_once(project: &Project, graph: &Graph, node: usize, is_full: bool) ->
     if let Some(failed) = ready.failed(&ran) {
         return Ok(ready.moved(&given).map_or(failed, |why| ready.again(why)));
     }
-    // What `lean` left at each of its files, read right after it ended, as `lake build` hashes them right after its compile: a
-    // write into one of them before this read is taken as the compile's, in both. A write after it is found where the store
-    // reads the file at its place. The files are read once, and before the wait for the module's lock.
-    let known = ready.left_now(is_full)?;
+    // What `lean` left at each of its files, read right after it ended, as `lake build` hashes them right after its compile. A
+    // write after this read is found where the store reads the file at its place. The files are read once, and before the wait
+    // for the module's lock.
+    let (known, record) = ready.left_now(is_full)?;
+    // `lean` read each part that an importer loads back right after it wrote it, and put its SHA-256 into its contribution
+    // record. A part with other bytes now was written after that, and before the read above: the module compiles once more, as
+    // one whose import somebody wrote while it compiled, and fails after the last try. `lake build` keeps such a write.
+    let has = |part: &str| match known.get(part) {
+        Some(Left::Digest(digest)) => Some(digest.clone()),
+        _ => None,
+    };
+    if let Some((part, recorded, now)) = record.as_deref().and_then(|record| not_as_recorded(record, has)) {
+        return Ok(ready.again(ready.not_as_written(&part, &recorded, &now, false)));
+    }
     let handed = LazyCell::new(|| ready.setup.paths().collect::<HashSet<String>>());
     let is_handed = |path: &str| handed.contains(path);
     let used = match Record::read(&ready.staged("reads")) {
@@ -795,6 +833,18 @@ pub(crate) fn left_in(new: &Path) -> std::io::Result<Left> {
     let mut hash = Sha256::new();
     std::io::copy(&mut std::fs::File::open(new)?, &mut hash)?;
     Ok(Left::Digest(hex(&hash.finalize())))
+}
+
+/// The first part of a compile's files whose SHA-256 `now` is not the one that its contribution record has, with the record's and
+/// `now`'s, in hex. `lean` reads each part that an importer loads back right after it wrote it, and puts that into the record
+/// ([`crate::contrib::Head::outputs`]). `now` gives what a part has, where that is known. A record that can not be read, and a part
+/// that the record or `now` does not have, hold nothing against the other.
+pub fn not_as_recorded(record: &[u8], now: impl Fn(&str) -> Option<String>) -> Option<(String, String, String)> {
+    let head = crate::contrib::head(record).ok()?;
+    head.outputs.iter().find_map(|(part, sha256)| {
+        let (recorded, now) = (hex(sha256), now(part)?);
+        (recorded != now).then(|| ((*part).to_owned(), recorded, now))
+    })
 }
 
 /// The parts of a module that `lean` writes, in the order in which they go to their places. It writes each `.olean` and

@@ -5,6 +5,7 @@
 mod records;
 
 use incremental::views;
+use leanplug::compile;
 use leanplug::contrib::{self, UNVOUCHED, field, flag, kind, view};
 use leanplug::keys::{self, through};
 use leanplug::rule::{self, Uses};
@@ -382,6 +383,22 @@ fn a_damaged_contribution() {
         assert!(contrib::read(&part).is_err(), "{} bytes of {}", part.len(), file.len());
     }
     assert!(contrib::read(&[&file[..], &[0]].concat()).is_err());
+}
+
+/// The start of a record keeps the SHA-256 of each part of the module's files that `lean` read back after it wrote it, and a file
+/// with other bytes is found against it. A part that is not known, and a record that can not be read, hold nothing against.
+#[test]
+fn the_record_says_what_lean_wrote() {
+    let (olean, other) = ([9; 32], [8; 32]);
+    let file = plain("A", some).olean(olean).encode();
+    assert_eq!(contrib::head(&file).unwrap().outputs, vec![("olean", &olean[..])]);
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let has = |digest: [u8; 32]| move |part: &str| (part == "olean").then(|| hex(&digest));
+    assert_eq!(compile::not_as_recorded(&file, has(olean)), None);
+    let found = compile::not_as_recorded(&file, has(other));
+    assert_eq!(found, Some(("olean".to_owned(), hex(&olean), hex(&other))));
+    assert_eq!(compile::not_as_recorded(&file, |_| None), None);
+    assert_eq!(compile::not_as_recorded(&file[..8], has(other)), None);
 }
 
 #[test]

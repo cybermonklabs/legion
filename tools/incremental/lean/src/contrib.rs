@@ -58,6 +58,11 @@ pub struct Head<'a> {
     pub readers: Vec<Name<'a>>,
     /// Its imports, in the order in which they are written.
     pub imports: Vec<Import<'a>>,
+    /// The SHA-256 of each part of its files that an importer loads, by part, in the order of the part's name: `lean` reads each
+    /// part back right after it wrote it, and before it writes this record (`ContribHeader.outputs`). These are the `.olean`, and of
+    /// a file with the `module` header also `olean.server` and `olean.private`, and `ir.sig` and `ir` where it writes them. Not the
+    /// `.ilean`, the C code, or any record.
+    pub outputs: Vec<(&'a str, &'a [u8])>,
     /// The views that it has, each with the digest of all that is in it.
     pub views: Vec<(u8, Digest)>,
     /// The names that it declares for the kernel.
@@ -246,9 +251,9 @@ fn read_head<'a>(from: &mut Dec<'a>) -> Result<Head<'a>> {
     for _ in 0..from.count()? {
         imports.push(Import { module: from.name()?, flags: from.byte()? });
     }
+    let mut outputs = Vec::new();
     for _ in 0..from.count()? {
-        from.text()?;
-        from.bytes()?;
+        outputs.push((from.text()?, from.bytes()?));
     }
     let mut views = Vec::new();
     for _ in 0..from.count()? {
@@ -264,7 +269,8 @@ fn read_head<'a>(from: &mut Dec<'a>) -> Result<Head<'a>> {
     if merges.kinds.len() != declared.iter().count() || merges.statements.len() != stated * STATEMENT {
         return Err(incremental::Error::new("its start does not say one thing of each name that it declares"));
     }
-    Ok(Head { module, flags, readers, imports, views, declared, merges, unsearched: from.hashes()? })
+    let unsearched = from.hashes()?;
+    Ok(Head { module, flags, readers, imports, outputs, views, declared, merges, unsearched })
 }
 
 /// The start of a record.

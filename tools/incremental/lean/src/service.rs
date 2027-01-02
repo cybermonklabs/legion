@@ -678,9 +678,27 @@ impl Compiler for Service {
                 is_new = true;
                 continue;
             }
+            // `lean` read each part that an importer loads back right after it wrote it there, and put its SHA-256 into its
+            // contribution record, which came here. The service names what it took of each file after `lean` ended, also of one
+            // that stays there: other bytes were written into it between the two. So the service runs the compile once more, past
+            // the results that it has, and the module fails where that differs too.
+            let digests: HashMap<&String, &String> = said.outputs.iter().map(|(name, digest)| (name, digest)).collect();
+            let named = |part: &str| {
+                let (_, name) = parts.iter().find(|(one, _)| *one == part)?;
+                Some(sha256_of(digests.get(name)?).to_owned())
+            };
+            let record = std::fs::read(ready.staged("qcontrib")).ok();
+            if let Some((part, recorded, now)) =
+                record.as_deref().and_then(|record| compile::not_as_recorded(record, named))
+            {
+                if !is_new {
+                    is_new = true;
+                    continue;
+                }
+                return Ok(ready.fails(ready.not_as_written(&part, &recorded, &now, true)));
+            }
             let count = if said.cached { &self.cached } else { &self.compiled };
             count.fetch_add(1, Ordering::Relaxed);
-            let digests: HashMap<&String, &String> = said.outputs.iter().map(|(name, digest)| (name, digest)).collect();
             let imported = parts.iter().filter(|(part, _)| IMPORTED.contains(part));
             let made: Vec<String> = imported.filter_map(|(_, name)| Some((*digests.get(name)?).clone())).collect();
             let stayed: Vec<(&'static str, String)> =
