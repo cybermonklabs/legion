@@ -346,7 +346,8 @@ test("at 390 px a note's table of sixteen columns scrolls inside its row, and th
   await phase(browser, seedWideNote, async (page, seeded) => {
     await page.setViewportSize(PHONE);
     await openIssue(page, seeded.key);
-    const table = rowWords(nodeRow(page, seeded.note)).locator("table");
+    const scrollBox = rowWords(nodeRow(page, seeded.note)).locator("[data-markdown-table-scroll]");
+    const table = scrollBox.locator(":scope > table");
     await expect
       .poll(
         async () => {
@@ -367,7 +368,7 @@ test("at 390 px a note's table of sixteen columns scrolls inside its row, and th
     expect(widths.scroll, "the note's table makes the page wider than the screen").toBe(
       widths.client
     );
-    const own = await table.evaluate((element) => {
+    const own = await scrollBox.evaluate((element) => {
       const box = { client: element.clientWidth, scroll: element.scrollWidth };
       element.scrollLeft = element.scrollWidth;
       return { ...box, left: element.scrollLeft };

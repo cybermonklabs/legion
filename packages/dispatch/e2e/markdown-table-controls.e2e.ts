@@ -1229,9 +1229,9 @@ test("a comment table searches and filters at the 20-value boundary @phone", asy
   });
 });
 
-async function copyCommentTable(page: Page, table: Locator) {
+async function copyCommentSelection(page: Page, contents: Locator) {
   await page.evaluate(() => navigator.clipboard.writeText("No table copied yet."));
-  await table.evaluate((element) => {
+  await contents.evaluate((element) => {
     const document = element.ownerDocument;
     const focused = document.activeElement;
     if (focused instanceof HTMLElement) focused.blur();
@@ -1255,7 +1255,7 @@ async function copyCommentTable(page: Page, table: Locator) {
 
 async function expectCommentTablePaste(
   page: Page,
-  table: Locator,
+  contents: Locator,
   title: string,
   headings: readonly string[],
   identifyingColumn: number,
@@ -1266,9 +1266,14 @@ async function expectCommentTablePaste(
     spec: `${title} follows.\n`,
     title,
   });
-  const clipboard = await copyCommentTable(page, table);
+  const clipboard = await copyCommentSelection(page, contents);
   const frameWords =
-    /Search and filter|Sorted by|Sort by|Rows per page|Page \d+ of \d+|\b\d+ (?:of \d+ )?rows\b|\bColumns\b/u;
+    /Search and filter|Sorted by|Sort by|Rows per page|Page \d+ of \d+|\b\d+ (?:of \d+ )?rows?\b|\bColumns\b/u;
+  expect({
+    control: clipboard.html.match(/<(?:button|input)\b/u)?.[0],
+    frame: clipboard.html.match(/\bdata-markdown-table-[\w-]+/u)?.[0],
+    text: clipboard.text.match(frameWords)?.[0],
+  }).toEqual({ control: undefined, frame: undefined, text: undefined });
   const expected = [headings[identifyingColumn], ...values];
   const plainTables = engineTables(clipboard.text);
   expect(plainTables).toHaveLength(1);
@@ -1276,9 +1281,7 @@ async function expectCommentTablePaste(
   expect(plainTables[0].map((row) => row[identifyingColumn])).toEqual(expected);
   expect(clipboard.rows[0]).toEqual(headings);
   expect(clipboard.rows.map((row) => row[identifyingColumn])).toEqual(expected);
-  expect(clipboard.text).not.toMatch(frameWords);
   expect(clipboard.html).not.toMatch(frameWords);
-  expect(clipboard.html).not.toMatch(/<button|<input/u);
 
   await page.goto(`/issues/${receiver.key}/spec`);
   await expect(connectedDot(page)).toHaveText("connected");
@@ -1296,13 +1299,51 @@ async function expectCommentTablePaste(
   return { clipboard, stored };
 }
 
-// SLOW(>=2s): copies two filtered comments through Chromium and reads both saved pastes.
+// SLOW(>=2s): copies three comments through Chromium and reads the saved pastes.
 test("copy from a sorted and filtered comment preserves every row the view keeps", async ({
   context,
   page,
 }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const { comment, issue, references } = await seedWideComment();
+  await test.step("paste a resting table with its surrounding prose and reference", async () => {
+    const reference = references[0];
+    const address = `dispatch://${reference.key}`;
+    const headings = ["Check", "Result"];
+    const tableText = tableMarkdown(
+      headings,
+      [["**Ready**", "[Release notes](https://example.invalid/release)"]],
+      ["---", "---:"]
+    );
+    const shortComment = await createComment(issue.key, {
+      body: `Before the table, see ${address}\n\n${tableText}\n\nAfter the table.`,
+    });
+    const card = await openTableComment(page, issue.key, shortComment.id);
+    const body = card.locator(".dispatch-markdown:not([data-markdown-preview])").filter({
+      has: page.getByRole("table"),
+    });
+    await expectIssueReference(body.locator(`a[data-dispatch-ref="${address}"]`), reference);
+    await expect(tableFrame(body.getByRole("table")).getByText("1 row", { exact: true })).toBeVisible();
+    const { clipboard, stored } = await expectCommentTablePaste(
+      page,
+      body,
+      "Copied resting release check",
+      headings,
+      0,
+      ["Ready"]
+    );
+    expect(clipboard.text.trim()).toMatch(
+      new RegExp(`^Before the table, see ${address}\\s+\\| Check[\\s\\S]*After the table\\.$`, "u")
+    );
+    expect(clipboard.text).toContain("**Ready**");
+    expect(clipboard.html).toContain(`<strong>Ready</strong>`);
+    expect(clipboard.html).toContain('href="https://example.invalid/release"');
+    expect(clipboard.html).toContain(`/issues/${reference.key}`);
+    expect(stored).toContain("Before the table, see");
+    expect(stored).toContain("After the table.");
+    expect(stored).toContain("**Ready**");
+  });
+
   await test.step("paste the seven selected rows", async () => {
     const card = await openTableComment(page, issue.key, comment.id);
     const table = card.locator(POST_TABLE);

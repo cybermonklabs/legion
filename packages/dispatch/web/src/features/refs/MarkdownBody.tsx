@@ -354,7 +354,7 @@ function PaintedBody({
   softBreaks = "space",
   source,
   standaloneParagraphs = false,
-  tableKey,
+  tableKey = source === undefined ? undefined : sourceTableKey(source),
   taskComments,
   tree,
   variant = "block",
@@ -366,7 +366,6 @@ function PaintedBody({
   const inline = variant === "inline";
   const asEditor = variant === "editor";
   const bodyId = useId();
-  const tables = tableKey ?? (source === undefined ? `body${bodyId}` : sourceTableKey(source));
   const classifier = useContext(StandaloneParagraphClassifier);
   const classifyParagraph =
     standaloneParagraphs && !inline && !asEditor && hostLinksReferences(host)
@@ -456,7 +455,7 @@ function PaintedBody({
       rawHtml: "text",
       references,
       softBreaks,
-      tableKey: inline ? undefined : tables,
+      tableKey: inline ? undefined : (tableKey ?? `body${bodyId}`),
       tracksDrawnReferences: gathered,
       taskComments,
       transformReferences: drawChips ? takeIssueLinks : undefined,
