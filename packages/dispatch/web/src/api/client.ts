@@ -1900,8 +1900,8 @@ export class DispatchApiClient {
     );
   }
 
-  createIssue(input: Body<"/api/v1/issues", "post">, bounds: WriteBounds) {
-    return this.post("/api/v1/issues", {}, input, bounds);
+  createIssue(input: Body<"/api/v2/issues", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/issues", {}, input, bounds);
   }
 
   getIssue(key: string, query?: Query<"/api/v1/issues/{key}", "get">) {
