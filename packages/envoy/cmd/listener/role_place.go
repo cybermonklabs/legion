@@ -57,19 +57,30 @@ type roleLine struct {
 
 type waitingRoleMail struct {
 	mu    sync.Mutex
-	lines map[roleLine]map[uint64]time.Time
+	lines map[roleLine]map[uint64]waitingMessage
 }
 
-func (w *waitingRoleMail) waits(line roleLine, sequence uint64, until time.Time) {
+type waitingMessage struct {
+	until time.Time
+	tries uint64
+}
+
+func (w *waitingRoleMail) tries(line roleLine, sequence uint64) uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.lines[line][sequence].tries
+}
+
+func (w *waitingRoleMail) waits(line roleLine, sequence uint64, until time.Time, tries uint64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.lines == nil {
-		w.lines = map[roleLine]map[uint64]time.Time{}
+		w.lines = map[roleLine]map[uint64]waitingMessage{}
 	}
 	if w.lines[line] == nil {
-		w.lines[line] = map[uint64]time.Time{}
+		w.lines[line] = map[uint64]waitingMessage{}
 	}
-	w.lines[line][sequence] = until
+	w.lines[line][sequence] = waitingMessage{until: until, tries: tries}
 }
 
 func (w *waitingRoleMail) left(line roleLine, sequence uint64) {
@@ -84,12 +95,12 @@ func (w *waitingRoleMail) left(line roleLine, sequence uint64) {
 func (w *waitingRoleMail) behind(line roleLine, sequence uint64, now time.Time) (until time.Time, waits bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	maps.DeleteFunc(w.lines[line], func(_ uint64, until time.Time) bool { return now.After(until.Add(roleOrderGrace)) })
+	maps.DeleteFunc(w.lines[line], func(_ uint64, one waitingMessage) bool { return now.After(one.until.Add(roleOrderGrace)) })
 	for earlier, back := range w.lines[line] {
 		if earlier < sequence {
 			waits = true
-			if back.After(until) {
-				until = back
+			if back.until.After(until) {
+				until = back.until
 			}
 		}
 	}
