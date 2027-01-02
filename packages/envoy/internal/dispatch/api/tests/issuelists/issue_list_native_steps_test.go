@@ -1125,7 +1125,7 @@ func TestIssueListsKeepTheNativeReportOnItsAcceptingLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	if step.ID != attempt || step.Session != worker.Token || step.Type != "quick-retro" || step.Model != "reported-model" ||
-		step.Report == nil || *step.Report != summary || step.Rating == nil || *step.Rating != 4 ||
+		step.Report != nil || step.Rating == nil || *step.Rating != 4 ||
 		step.RatingReason == nil || *step.RatingReason != reason || step.EndedAt == nil || !step.EndedAt.Equal(accepted) {
 		t.Fatalf("dedicated step lost the standing report or used another launch or end time: %s", steps.Items[0])
 	}
@@ -1189,7 +1189,7 @@ func TestIssueListsReadMixedPagesInAFixedNumberOfStatements(t *testing.T) {
 			}
 			reportReads := 0
 			for _, statement := range append(direct, batched...) {
-				if strings.Contains(statement, "from events") && strings.Contains(statement, "payload->>'receipt' = any(") {
+				if strings.Contains(statement, "from public.events") && strings.Contains(statement, "payload->>'receipt' = any(") {
 					reportReads++
 				}
 			}

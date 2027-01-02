@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -105,7 +106,7 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.Reach = &reach
 	}
 	if wants("legion") {
-		state, err := s.ReadLegionIssue(r.Context(), key, &parts.Issue)
+		state, err := s.ReadLegionIssue(r.Context(), s.Deps.Store.Pool, key, &parts.Issue)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -116,6 +117,13 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if wants("blocker_evidence") {
 		answer.BlockerEvidence, err = (&apiissues.Server{Server: s.Server}).ReadIssueBlockerEvidence(r.Context(), key, parts.Issue.LastSeq, parts.Issue.CreatedAt)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	if wants("check_in") || wants("check_in_reminders") {
+		answer.CheckIn, answer.CheckInReminders, err = (&apiissues.Server{Server: s.Server}).IssueCheckInParts(r.Context(), key, wants("check_in"), wants("check_in_reminders"))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -137,7 +145,7 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]displaymodel.AskV2, error) {
@@ -196,5 +204,5 @@ func (s *Server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		}
 		answer.OpenQuestions = &questions
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }

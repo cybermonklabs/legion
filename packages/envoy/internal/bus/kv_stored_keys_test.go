@@ -226,6 +226,39 @@ func TestNoReadTakesAnotherMessage(t *testing.T) {
 	}
 }
 
+func TestAMessageFromBeforeTheTimeIsPassedBy(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.agent.ses_passed_by"
+	uri, ctx := testnats.URL(t), testwait.Context(t)
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	var stored [2]StoredMessage
+	for i := range stored {
+		if _, err := owner.JS().Publish(topic, nil); err != nil {
+			t.Fatalf("publish on %s: %v", topic, err)
+		}
+		if stored[i], err = owner.LastStoredMessage(ctx, topic); err != nil {
+			t.Fatalf("read the newest message on %s: %v", topic, err)
+		}
+	}
+	early, since := stored[0], stored[1].Time
+	body, err := json.Marshal(map[string]any{"message": map[string]any{"subject": early.Subject, "seq": early.Sequence, "time": early.Time}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answerer := nats.NewInbox()
+	testnats.RespondOn(t, testnats.Connect(t, uri), answerer, string(body))
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("STREAM.MSG.GET", Stream))
+	client := serverClient(t, relay.URL())
+	relay.Misdirect(0, 1, answerer)
+	if got, err := client.FirstStoredMessageSince(ctx, topic, since); err != nil || got.Sequence != stored[1].Sequence {
+		t.Fatalf("the first message since %s, after an answer with message %d of %s, is %d (%v); want %d", since, early.Sequence, early.Time, got.Sequence, err, stored[1].Sequence)
+	}
+}
+
 func TestStoredKeysListsEveryKeyTheStreamHoldsAMessageOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_stored_keys"

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -210,9 +211,10 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 }
 
 func (s *Server) refuseSeenSessionOfAnotherPerson(ctx context.Context, w http.ResponseWriter, acting model.Actor, sessionID string) error {
-	seen, err := s.SeesAgent(ctx, w, sessionID)
-	if err != nil || !seen {
-		return err
+	if !core.NamesDaemonSession(sessionID) {
+		if seen, err := s.SeesAgent(ctx, w, sessionID); err != nil || !seen {
+			return err
+		}
 	}
 	return core.PathSessionPersonRefusal(ctx, s.Database(), acting, sessionID)
 }
@@ -354,7 +356,7 @@ func (s *Server) UnsubscribeSession(
 					apirefusal.LogFields(err)...)...)
 		}
 	}
-	core.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
+	routing.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
 }
 
 func (s *Server) unlistUnlessReported(ctx context.Context, actor model.Actor, own core.Owner, requestID int64, sessionID string, topics []string) error {
@@ -391,7 +393,7 @@ func (s *Server) unsubscribeRequestOpen(ctx context.Context, own core.Owner, req
 
 func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) ([]Subscriber, bool) {
 	return s.OwnerSubscribers(w, r, own, func(ctx context.Context, ids []string) (map[string]bool, error) {
-		visibility, err := s.AgentRosterVisibility(ctx, w, ids, false)
+		visibility, err := s.AgentRosterVisibility(ctx, w, ids, nil)
 		return visibility.Seen, err
 	}, subjects...)
 }

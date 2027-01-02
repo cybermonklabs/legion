@@ -292,9 +292,10 @@ test("insert: the spec of a closed issue offers no menu", async ({ page }) => {
   await expect(blank).toHaveText("");
   await blank.click();
   await page.keyboard.press("/");
-  await expect(insertButton(page)).toBeHidden();
-  await expect(insertMenu(page)).toHaveCount(0);
-  await expect(blank).toHaveText("");
+  const reading = { behindDialog: true };
+  await expect(insertButton(page, reading)).toBeHidden();
+  await expect(insertMenu(page, reading)).toHaveCount(0);
+  await expect(documentEditor(page, reading).locator(":scope > p").nth(1)).toHaveText("");
   await expectSaved(page, document, paragraphsWithEmptyLine);
 });
 

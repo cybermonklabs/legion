@@ -1,3 +1,4 @@
+import type { SearchOperator } from "@legion/contracts";
 import {
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_OR,
@@ -5,8 +6,6 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { Badge } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
-import type { SearchOperator } from "../../api/types";
 import { surfaceMutedBg, textMutedOnSurface } from "../../theme/shell-classes";
 
 const operatorForms: readonly { form: string; name: SearchOperator; what: string }[] = [

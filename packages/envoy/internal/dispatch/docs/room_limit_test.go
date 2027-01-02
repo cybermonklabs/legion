@@ -260,6 +260,38 @@ func TestAPageThatComesWhileItsDocumentClosesIsHeldToTheLimit(t *testing.T) {
 	}
 }
 
+func TestAPageWaitsForTheSpaceOfADocumentThatCloses(t *testing.T) {
+	t.Parallel()
+	service, server := newTestServiceInstance(t, storetest.Open(t))
+	service.srv.RoomIdleTimeout = time.Hour
+	ids := denseDocuments(t, service, 2, 1)
+	openWithNoPage(t, service, ids[0])
+	waiting, closed, letClose := holdAClose(t, service, ids[0])
+
+	page := dialSocketAsync(t, server.URL, ids[1])
+	testwait.UntilBeforeAnswer(t, "the page of the other document to wait for the close", "the page", page, func() (bool, bool) {
+		select {
+		case <-waiting:
+			return true, true
+		default:
+			return false, false
+		}
+	})
+	letClose()
+	if err := testwait.Receive(t, "the close to end", closed); err != nil {
+		t.Fatalf("close the unused document: %v", err)
+	}
+	opened := testwait.Receive(t, "the page to open once the other document closed", page)
+	if opened.err != nil {
+		t.Fatalf("open the page: %v", opened.err)
+	}
+	testcleanup.Add(t, func() { _ = opened.connection.Close() })
+	_ = opened.connection.SetReadDeadline(socketDeadline(t))
+	if _, _, err := opened.connection.ReadMessage(); err != nil {
+		t.Errorf("the page's first frame: %v, want the document's sync", err)
+	}
+}
+
 func TestAFullLimitRefusesOnlyAPageThatOpensAnotherDocument(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
@@ -318,7 +350,11 @@ func TestAPageWhoseDocumentIsSweptBeforeItJoinsKeepsTheSpace(t *testing.T) {
 	testwait.Receive(t, "a page to be let in to the open document", admitted)
 	beforeLoad := storedLogOf(t, service, ids[0]).charge()
 	sweepIdleRoomsNow(service)
-	testwait.Until(t, "the idle sweep to unload the document", func() (bool, bool) {
+	if !service.roomLoadedHere(ids[0]) {
+		t.Error("the idle pass closed a document that a page is joining, want it left open")
+	}
+	service.srv.SweepIdleRooms(time.Now().Add(service.srv.RoomIdleTimeout))
+	testwait.Until(t, "ygo's sweep, which counts no joining page, to unload the document", func() (bool, bool) {
 		loaded := service.roomLoadedHere(ids[0])
 		return loaded, !loaded
 	})
@@ -406,22 +442,13 @@ func TestAPageThatLeavesWhileItWaitsForSpaceIsNotRefused(t *testing.T) {
 
 func TestAPageThatLeftTakesNoSpace(t *testing.T) {
 	t.Parallel()
-	for name, turnTaken := range map[string]bool{"while it waited for the turn": true, "before it took the turn": false} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			service := New(Deps{})
-			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-			if turnTaken {
-				service.limitTurn <- struct{}{}
-				testcleanup.Add(t, func() { <-service.limitTurn })
-			}
-			page, leave := context.WithCancel(t.Context())
-			leave()
-			fits, _ := service.makeSpace(page, page.Done(), "a document", roomHeapFixed)
-			if charged := chargedSum(service); fits || charged != 0 {
-				t.Errorf("a page that left takes space %t with %d bytes charged, want none", fits, charged)
-			}
-		})
+	service := New(Deps{})
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	page, leave := context.WithCancel(t.Context())
+	leave()
+	fits, err := service.takeSpace(page, "a document", roomHeapFixed)
+	if charged := chargedSum(service); fits || !errors.Is(err, context.Canceled) || charged != 0 {
+		t.Errorf("a page that left takes space %t (%v) with %d bytes charged, want none and its page's end", fits, err, charged)
 	}
 }
 

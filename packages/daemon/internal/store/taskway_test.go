@@ -52,14 +52,49 @@ func TestAClaimKeepsItsNewestRunWithAnAgentProgram(t *testing.T) {
 	}
 }
 
+func TestARunKeepsTheTaskThatItsNewestEndNames(t *testing.T) {
+	t.Parallel()
+	ctx, s := context.Background(), taskwayStore(t)
+	launch := func(attempt string) claim.TaskLaunch {
+		return claim.TaskLaunch{Issue: "LEGION-301", Task: "build", Attempt: attempt, Launch: 1}
+	}
+	if err := s.RecordTaskwayRun(ctx, TaskwayRun{Claim: taskwayToken, Generation: 3}, at(1)); err != nil {
+		t.Fatal(err)
+	}
+	for number, step := range []struct {
+		turn       string
+		generation uint64
+		worked     []string
+		want       claim.TaskLaunch
+	}{
+		{"a turn of the run before", 2, []string{"attempt-0"}, claim.TaskLaunch{}},
+		{"a turn without a task", 3, nil, claim.TaskLaunch{}},
+		{"the first task", 3, []string{"attempt-1"}, launch("attempt-1")},
+		{"the next task, with the report of the first", 3, []string{"attempt-2", "attempt-1"}, launch("attempt-2")},
+		{"a later turn without a task", 3, nil, launch("attempt-2")},
+	} {
+		ended := shimwire.LauncherTurnEnded{ID: step.turn, Generation: step.generation, Session: "ses-1",
+			End: shimwire.LauncherTurnEnd{Turn: step.turn, Number: uint64(number + 1), At: at(number)}}
+		for _, attempt := range step.worked {
+			ended.End.Launches = append(ended.End.Launches, shimwire.LauncherTaskLaunch{TaskLaunch: launch(attempt), BindingID: uuid.NewString()})
+		}
+		if _, err := s.SaveTurnEnd(ctx, taskwayToken, ended, at(number)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.TaskwayRuns(ctx, []claim.Token{taskwayToken}); err != nil || got[taskwayToken].Begun != step.want {
+			t.Fatalf("after %s the run has begun %+v, %v; want %+v", step.turn, got[taskwayToken].Begun, err, step.want)
+		}
+	}
+}
+
 func TestTheEndOfATurnIsSavedOnceWithAllThatTheLauncherSaid(t *testing.T) {
 	t.Parallel()
 	ctx, s := context.Background(), taskwayStore(t)
 	retryable := true
 	ended := shimwire.LauncherTurnEnded{ID: "send-1", Generation: 3, Session: "ses-1", End: shimwire.LauncherTurnEnd{
 		Turn: "turn-1", Number: 1, Reason: "failed", At: at(2), Model: "a-model", CostUSD: 0.5, NextTry: at(3),
-		Launch: &shimwire.LauncherTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: "LEGION-301", Task: "build", Attempt: "attempt-1", Launch: 2}, BindingID: "binding-1"},
-		Error:  &shimwire.LauncherTurnError{Code: "overloaded", Message: "cut \x00 here", Retryable: &retryable},
+		Launches: []shimwire.LauncherTaskLaunch{{TaskLaunch: claim.TaskLaunch{Issue: "LEGION-301", Task: "build", Attempt: "attempt-1", Launch: 2}, BindingID: "binding-1"}},
+		Error:    &shimwire.LauncherTurnError{Code: "overloaded", Message: "cut \x00 here", Retryable: &retryable},
 	}}
 	if saved, err := s.SaveTurnEnd(ctx, taskwayToken, ended, at(4)); err != nil || !saved {
 		t.Fatalf("the first send = %t, %v; want it saved", saved, err)
@@ -79,7 +114,7 @@ func TestTheEndOfATurnIsSavedOnceWithAllThatTheLauncherSaid(t *testing.T) {
 	if err := json.Unmarshal(record, &got); err != nil {
 		t.Fatal(err)
 	}
-	if rows != 1 || got.Model != "a-model" || !got.NextTry.Equal(at(3)) || got.Launch == nil || *got.Launch != *ended.End.Launch ||
+	if rows != 1 || got.Model != "a-model" || !got.NextTry.Equal(at(3)) || !slices.Equal(got.Launches, ended.End.Launches) ||
 		got.Error == nil || got.Error.Retryable == nil || !*got.Error.Retryable {
 		t.Fatalf("%d rows, the first holds %s; want one row with the first send whole", rows, record)
 	}
@@ -116,6 +151,8 @@ func TestALaunchGetsTheModelOfItsFirstTurnThatNamesOne(t *testing.T) {
 	review, _ := launch("review")
 	foreign := build
 	foreign.BindingID = uuid.NewString()
+	asTheAgentKnowsIt := review
+	asTheAgentKnowsIt.Task = ""
 
 	models := func() [2]string {
 		t.Helper()
@@ -134,12 +171,12 @@ func TestALaunchGetsTheModelOfItsFirstTurnThatNamesOne(t *testing.T) {
 		want  [2]string
 	}{
 		{name: "a turn of no task", end: shimwire.LauncherTurnEnd{Turn: "turn-1", Model: "model-of-no-task"}},
-		{name: "a turn that failed before a model answered", end: shimwire.LauncherTurnEnd{Turn: "turn-2", Reason: "failed", Launch: &build}},
-		{name: "a launch that is not this one", end: shimwire.LauncherTurnEnd{Turn: "turn-3", Model: "model-of-another", Launch: &foreign}},
-		{name: "the new try", end: shimwire.LauncherTurnEnd{Turn: "turn-4", Model: "model-a", Launch: &build}, want: [2]string{"model-a"}},
-		{name: "the same end after a restart", end: shimwire.LauncherTurnEnd{Turn: "turn-4", Model: "model-a", Launch: &build}, again: true, want: [2]string{"model-a"}},
-		{name: "a later turn of the same task", end: shimwire.LauncherTurnEnd{Turn: "turn-5", Model: "model-b", Launch: &build}, want: [2]string{"model-a"}},
-		{name: "the first turn of the next task", end: shimwire.LauncherTurnEnd{Turn: "turn-6", Model: "model-b", Launch: &review}, want: [2]string{"model-a", "model-b"}},
+		{name: "a turn that failed before a model answered", end: shimwire.LauncherTurnEnd{Turn: "turn-2", Reason: "failed", Launches: []shimwire.LauncherTaskLaunch{build}}},
+		{name: "a launch that is not this one", end: shimwire.LauncherTurnEnd{Turn: "turn-3", Model: "model-of-another", Launches: []shimwire.LauncherTaskLaunch{foreign}}},
+		{name: "the new try", end: shimwire.LauncherTurnEnd{Turn: "turn-4", Model: "model-a", Launches: []shimwire.LauncherTaskLaunch{build}}, want: [2]string{"model-a"}},
+		{name: "the same end after a restart", end: shimwire.LauncherTurnEnd{Turn: "turn-4", Model: "model-a", Launches: []shimwire.LauncherTaskLaunch{build}}, again: true, want: [2]string{"model-a"}},
+		{name: "a later turn of the same task", end: shimwire.LauncherTurnEnd{Turn: "turn-5", Model: "model-b", Launches: []shimwire.LauncherTaskLaunch{build}}, want: [2]string{"model-a"}},
+		{name: "a turn on both tasks", end: shimwire.LauncherTurnEnd{Turn: "turn-6", Model: "model-b", Launches: []shimwire.LauncherTaskLaunch{build, asTheAgentKnowsIt}}, want: [2]string{"model-a", "model-b"}},
 	} {
 		step.end.Number, step.end.At = uint64(i+1), at(i+1)
 		saved, err := st.SaveTurnEnd(ctx, worker.Token, shimwire.LauncherTurnEnded{ID: "send", Generation: worker.Generation, Session: worker.Session, End: step.end}, at(i+2))

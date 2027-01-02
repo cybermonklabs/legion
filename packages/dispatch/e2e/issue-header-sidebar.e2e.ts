@@ -28,6 +28,7 @@ import { countOf, waitingOf } from "./dashboard-support";
 import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
 import { closeDetails, gotoIssue, issuePage, openDetails, phase } from "./issue-page";
+import { expectOpeningLanded } from "./issue-page-g";
 import { detailsRow } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import {
@@ -202,6 +203,7 @@ async function settleHead(page: Page, seeded: HeaderSeed): Promise<void> {
 async function openSettled(page: Page, seeded: HeaderSeed, width: number): Promise<void> {
   await openHead(page, `/issues/${seeded.key}/conversation`, width);
   await settleHead(page, seeded);
+  await expectOpeningLanded(page);
 }
 
 interface Box {
@@ -961,7 +963,7 @@ test("Agents following in the head's menu shows no number until the agents are r
   await phase(browser, seedFollowedHead, async (page, seeded) => {
     const read = Promise.withResolvers<void>();
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${seeded.key}/subscribers`,
+      (url) => url.pathname === `/api/v2/issues/${seeded.key}/subscribers`,
       async (route) => {
         if (route.request().method() === "GET") await read.promise;
         await route.fallback();

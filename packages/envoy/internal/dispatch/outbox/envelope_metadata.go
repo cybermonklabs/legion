@@ -25,7 +25,10 @@ func envelopeMetadata(event model.Event, slug string, record *recordIssue) (cont
 		}
 		topic = contracts.DispatchDocumentSubject(event.Project, slug, event.Type)
 	} else if event.IssueKey != nil {
-		topic = contracts.LegacyDispatchIssueSubject(*event.IssueKey, event.Type)
+		if event.Project == "" {
+			return contracts.Envelope{}, fmt.Errorf("issue event requires a project")
+		}
+		topic = contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)
 	} else if event.Project != "" {
 		topic = contracts.DispatchProjectSubject(event.Project, event.Type)
 	} else {

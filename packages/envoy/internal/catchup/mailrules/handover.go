@@ -141,6 +141,7 @@ func JudgeReplacement(f ReplacementFacts) ReplacementDecision {
 // BehindKnown distinguishes an absent mark from an unread one; no mark position is needed.
 // Place is the higher of the mailbox's two places.
 // GapsOpen, LateOpen and ReplayOpen name the mailbox's unconfirmed obligations, and UnseenOpen that UnseenLosses names one.
+// MoveOpen says that no page has judged yet what a move of the session lost on the old side.
 type MailboxFinishFacts struct {
 	LeadsHere    bool
 	FanoutPassed uint64
@@ -155,6 +156,7 @@ type MailboxFinishFacts struct {
 	LateOpen     bool
 	ReplayOpen   bool
 	UnseenOpen   bool
+	MoveOpen     bool
 	Now          int64
 	MustAsk      []CopyQuestion
 }
@@ -164,6 +166,9 @@ type MailboxFinishFacts struct {
 func MailboxFinished(f MailboxFinishFacts) bool {
 	if !f.LeadsHere {
 		return true
+	}
+	if f.MoveOpen {
+		return false
 	}
 	if !f.BehindKnown || (f.BehindChange != nil && *f.BehindChange == f.Change) {
 		return false
@@ -185,12 +190,17 @@ func MailboxFinished(f MailboxFinishFacts) bool {
 	return true
 }
 
-// HandledElsewhere says whether another session can have handled the copy at seq of record's mailbox. It never attributes
-// a daemon instruction to another host. Whoever has passed a number of NotedLost may never have got its copy.
-func HandledElsewhere(record MailboxNumbers, seq uint64, own, daemon bool) string {
-	others := record.OthersPlace.Seq
+// HandledElsewhere says whether another session can have handled copied, a copy of record's mailbox. It never attributes
+// a daemon instruction to another host. Whoever has passed a number of NotedLost may never have got its copy. byTopic
+// says that the copy came by an open topic (CameByTopic) and does not mention the session: up to FormerHandled, the
+// former reader can have handled such an event in another mailbox. It is called only for an own copy up to there.
+func HandledElsewhere(record MailboxNumbers, copied Position, own, daemon bool, byTopic func() bool) string {
+	seq, others := copied.Seq, record.OthersPlace.Seq
 	if daemon {
 		return ""
+	}
+	if own && seq > others && (LogPosition{copied.LogID, copied.LogSeq}).NotAbove(record.FormerHandled) && byTopic() {
+		return "maybe"
 	}
 	if own && others == 0 {
 		return "no"
@@ -203,4 +213,17 @@ func HandledElsewhere(record MailboxNumbers, seq uint64, own, daemon bool) strin
 		return "yes"
 	}
 	return "no"
+}
+
+// NoteFormerHandled notes in the record of a session that wakes how far its former reader has come in the log: handled is
+// the highest number that this reader has handled, or has confirmed in its own mailbox. An event of a topic has the same
+// number in the mailbox of each session that gets it. So the reader may have handled the woken session's copy of one up to
+// there, but it can also have such an event open, or never have got it. A number that the session's own place has reached
+// is not noted, and a lower one does not replace a higher one of the same log.
+func NoteFormerHandled(record MailboxNumbers, handled LogPosition) MailboxNumbers {
+	own := LogPosition{LogID: record.Place.LogID, LogSeq: record.Place.LogSeq}
+	if handled.LogSeq != 0 && !handled.NotAbove(own) && !handled.NotAbove(record.FormerHandled) {
+		record.FormerHandled = handled
+	}
+	return record
 }

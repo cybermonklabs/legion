@@ -19,8 +19,7 @@ Change it in the same pull request when one of those changes, never for a new fi
 Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which the root `ARCHITECTURE.md` lists.
 
-- `packages/daemon/`: the daemon, the `legion` CLI, the role prompts it embeds (`internal/prompts/roles/`) and the worker image (`docker/`);
-  `docs/kubernetes.md` says how it runs.
+- `packages/daemon/`: the daemon, the `legion` CLI, the role prompts it embeds (`internal/prompts/roles/`) and the worker image (`docker/`).
 
 - `packages/envoy/` (guide): the Envoy listener, Dispatch's server and the secrets broker, in Go;
   `cmd/dispatch/` has a guide, and so does `infra/`, the Pulumi components.

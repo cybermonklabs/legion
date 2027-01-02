@@ -35,9 +35,14 @@ func admitReceipts(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
+func deployByPointer(ctx context.Context, pool *store.Pool, program string) (model.Deploy, error) {
+	return scanCurrent(pool.QueryRow(ctx, `select `+deployColumns+` from deploys
+		where repo = 'acme/widgets' and program = $1 and current`, program))
+}
+
 func pointerOf(t *testing.T, ctx context.Context, pool *store.Pool, program string) int64 {
 	t.Helper()
-	deploy, err := CurrentDeployByPointer(ctx, pool, "acme/widgets", program)
+	deploy, err := deployByPointer(ctx, pool, program)
 	if err != nil {
 		t.Fatalf("read the pointer of %s: %v", program, err)
 	}
@@ -181,7 +186,7 @@ func TestAnOldServersWriteIsReconciledBeforeTheSwitch(t *testing.T) {
 	if err != nil || !done.Switched || len(done.Reconciled) != 1 || done.Reconciled[0].Latest != plantedID {
 		t.Fatalf("the switch with a reconcile answered %+v, %v; want the planted pair corrected and the switch thrown", done, err)
 	}
-	byPointer, err := CurrentDeployByPointer(ctx, pool, "acme/widgets", "renderer")
+	byPointer, err := deployByPointer(ctx, pool, "renderer")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,13 +3,13 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import * as api from "./api";
 import { LARGE_FONT, setDefaultFont } from "./default-font";
 import { seedNavColumn, visitNavigation } from "./nav-seed";
+import { NAVIGATION, NAVIGATION_DRAWER } from "./page-column";
 import { stubbed } from "./stub/stub-test";
 import { navigationShortcuts } from "./tooltip-expected/nav";
 
 const test = stubbed(() => seedNavColumn(api));
 
 const HEADER = "header:has([aria-label^='Peek at the inbox'])";
-const DRAWER = 'aside[role="dialog"][aria-label="Navigation"]';
 
 function outOfPlace(page: Page, bar: string): Promise<string[]> {
   return page.locator(bar).evaluate((area) => {
@@ -84,9 +84,9 @@ function columnColours(nav: Locator): Promise<unknown> {
 }
 
 function columnPlaces(nav: Locator): Promise<unknown> {
-  return nav.evaluate((column) => {
-    const frame = column.closest("aside")?.getBoundingClientRect();
-    if (frame === undefined) throw new Error("The column stands in no aside");
+  return nav.evaluate((column, navigation) => {
+    const frame = column.closest(navigation)?.getBoundingClientRect();
+    if (frame === undefined) throw new Error("The column stands in no navigation");
     const between = (parts: readonly Element[]) =>
       parts.slice(1).map((part, at) => {
         const above = parts[at]?.getBoundingClientRect().bottom ?? 0;
@@ -108,7 +108,7 @@ function columnPlaces(nav: Locator): Promise<unknown> {
       ],
       width: Math.round(frame.width),
     };
-  });
+  }, NAVIGATION);
 }
 
 async function expectPeekInPlaceOfTheCount(page: Page, nav: Locator, peek: Locator): Promise<void> {
@@ -149,7 +149,7 @@ for (const width of [1440, 1024, 390]) {
     await visitNavigation(page, "/", width);
     const nav = page.getByRole("navigation", { name: "Navigation" });
     await expect(nav).toBeVisible();
-    const quick = page.locator('aside[aria-label="Navigation"] button[aria-keyshortcuts]');
+    const quick = page.locator(NAVIGATION).locator("button[aria-keyshortcuts]");
     await expect(quick).toHaveCount(2);
     await expect(quick.locator("kbd")).toHaveCount(0);
     const inbox = nav.getByRole("link", { name: /^Inbox/ });
@@ -206,8 +206,9 @@ for (const width of [1440, 1024, 390]) {
     ).toHaveCSS("fill", /^(?!none)/);
     for (const theme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: theme });
-      await inbox.evaluate((node) =>
-        node.closest("aside")?.scrollTo({ top: 0, behavior: "instant" })
+      await inbox.evaluate(
+        (node, column) => node.closest(column)?.scrollTo({ top: 0, behavior: "instant" }),
+        NAVIGATION
       );
       await expect
         .poll(() => columnColours(nav), { message: `the column's colours in ${theme}` })
@@ -224,7 +225,7 @@ for (const width of [1440, 1024, 390]) {
         });
       }
     }
-    const column = page.locator('aside[aria-label="Navigation"]');
+    const column = page.locator(NAVIGATION);
     const unpin = "Unpin Planner from the sidebar";
     for (const { key, label, name, trigger } of [
       {
@@ -290,7 +291,10 @@ for (const width of [1440, 1024, 390]) {
       }
     }
     await visitNavigation(page, "/no-such-page", width);
-    const peek = page.getByRole("button", { name: "Peek at the inbox without leaving this page" });
+    const peek = page.getByRole("button", {
+      includeHidden: true,
+      name: "Peek at the inbox without leaving this page",
+    });
     for (const [side, size] of [
       ["padding-left", "8px"],
       ["padding-right", "8px"],
@@ -308,7 +312,9 @@ for (const width of [1440, 1024, 390]) {
       await page.setViewportSize({ height: 844, width: narrow });
       await setDefaultFont(page, font);
       const at = `${narrow} px with a ${font} px font`;
-      await expect.poll(() => outOfPlace(page, DRAWER), `the drawer at ${at}`).toEqual([]);
+      await expect
+        .poll(() => outOfPlace(page, NAVIGATION_DRAWER), `the drawer at ${at}`)
+        .toEqual([]);
       await expect.poll(() => outOfPlace(page, HEADER), `the header bar at ${at}`).toEqual([]);
     }
   });

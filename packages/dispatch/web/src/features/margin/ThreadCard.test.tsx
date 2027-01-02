@@ -3,7 +3,7 @@ import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { type ComponentProps, type ReactNode, useState } from "react";
+import { type ComponentProps, type ComponentType, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -19,6 +19,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { seedChunk } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { answerThreadReads } from "../../__tests__/send-answers";
@@ -35,6 +36,9 @@ import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
+import { runningAgent } from "../credentials/agent-fixture";
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { namesValues } from "../refs/agent-registry-data";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { seedUnread } from "../threads/replies-fixture";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
@@ -131,7 +135,8 @@ function renderCard(
   overrides: Partial<ComponentProps<typeof ThreadCard>> = {},
   queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  })
+  }),
+  wrapper?: ComponentType<{ children: ReactNode }>
 ) {
   return render(
     <MemoryRouter>
@@ -153,7 +158,8 @@ function renderCard(
           {...overrides}
         />
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper }
   );
 }
 
@@ -248,6 +254,133 @@ test("a collapsed preview flattens a list-only body onto one line with no nested
     view.unmount();
   }
 });
+
+test("a folded card says who wrote it and when above its words, once", async () => {
+  const editedRoot = comment("root-1", "Root comment", root.created_at, {
+    edited_at: "2026-09-10T00:04:00Z",
+  });
+  const view = renderCard(thread({ root: { comment: editedRoot, kind: "comment" } }), {
+    expanded: false,
+  });
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    const words = await within(card).findByText("Root comment");
+    const times = card.querySelectorAll(`time[datetime="${root.created_at}"]`);
+    expect(times, "the folded card draws its comment's time once").toHaveLength(1);
+    const byline = times[0]?.closest("p");
+    expect(byline, "the folded card draws no line with its comment's time").not.toBeNull();
+    expect(byline?.textContent).toStartWith("alice · ");
+    const quote = within(card).getByText("selected text");
+    for (const [what, below] of [
+      ["the quote", quote],
+      ["the words", words],
+    ] as const) {
+      expect(
+        byline?.compareDocumentPosition(below) ?? 0,
+        `the byline does not stand above ${what}`
+      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+    expect(card.textContent?.match(/edited/g) ?? []).toHaveLength(1);
+    expect(within(card).getByRole("button", { expanded: false })).toContainElement(byline ?? null);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a folded card names an agent's comment by the name the comment carries, with no read", async () => {
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agentRoot = comment("root-1", "Root comment", root.created_at, {
+    author: { id: "agent-1", kind: "session", origin: { session_title: "Reviewer" } },
+  });
+  const view = renderCard(thread({ root: { comment: agentRoot, kind: "comment" } }), {
+    expanded: false,
+  });
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    await within(card).findByText("Root comment");
+    const byline = card.querySelector(`time[datetime="${root.created_at}"]`)?.closest("p");
+    expect(byline?.textContent).toStartWith("Reviewer · ");
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(listAgentStates, "the folded card read its agent's live state").not.toHaveBeenCalled();
+    expect(listAgents, "the folded card read the list of agents").not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    listAgentStates.mockRestore();
+    listAgents.mockRestore();
+  }
+});
+
+for (const [where, wrapper, unnamed] of [
+  ["today's page", undefined, "session:01234567…"],
+  ["the new issue page", NoTooltips, "An agent"],
+] as const) {
+  for (const [whom, account, shown] of [
+    ["a person", { owner: "alice" }, " (for alice)"],
+    ["a service", { service: "system:serviceaccount:legion:dispatch" }, " (as legion/dispatch)"],
+  ] as const) {
+    test(`on ${where} a folded card says for whom an agent without a name wrote, for ${whom}`, async () => {
+      const agentRoot = comment("root-1", "Root comment", root.created_at, {
+        author: { id: "0123456789abcdef", kind: "session", ...account },
+      });
+      const view = renderCard(
+        thread({ root: { comment: agentRoot, kind: "comment" } }),
+        { expanded: false },
+        undefined,
+        wrapper
+      );
+      try {
+        const card = screen.getByTestId("margin-comment-root-1");
+        const byline = card.querySelector(`time[datetime="${root.created_at}"]`)?.closest("p");
+        expect(byline?.textContent).toStartWith(`${unnamed}${shown} · `);
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+}
+
+for (const [where, wrapper, tooltip] of [
+  ["today's page", undefined, "0123456789abcdef"],
+  ["the new issue page", NoTooltips, null],
+] as const) {
+  test(`on ${where} a folded card with no words of its own shows that its agent is running`, async () => {
+    const agentRoot = comment("root-1", "Hidden note.", root.created_at, {
+      anchor: null,
+      author: { id: "0123456789abcdef", kind: "session" },
+    });
+    const client = newQueryClient();
+    seedChunk(client, namesValues({ sessions: ["0123456789abcdef"] }), [
+      runningAgent({ session_id: "0123456789abcdef", title: "" }),
+    ]);
+    const view = renderCard(
+      thread({
+        anchor: null,
+        replies: [],
+        root: { comment: { ...agentRoot, body_tree: snippetTree("") }, kind: "comment" },
+      }),
+      { expanded: false },
+      client,
+      wrapper
+    );
+    try {
+      const card = screen.getByTestId("margin-comment-root-1");
+      const byline = card.querySelector<HTMLElement>(`p:has(time[datetime="${root.created_at}"])`);
+      await waitFor(() =>
+        expect(
+          within(byline ?? card).getByRole("img", { name: /^Running/ }),
+          "the folded card does not say that its agent is running"
+        ).toBeVisible()
+      );
+      const name = byline?.querySelector('[data-agent-name="0123456789abcdef"]');
+      expect(name?.getAttribute("title") ?? null).toBe(tooltip);
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
 test("a resolved comment thread names its resolver and exposes Reopen", async () => {
   const user = userEvent.setup();
   const onAction = spyOn({ call: () => {} }, "call");
@@ -418,7 +551,6 @@ test("an expanded text thread can keep its posts visible with Reply closed", asy
     onToggle,
     reply: {
       close: () => {},
-      focus: false,
       isOpen: false,
       mutationKey: undefined,
       open: () => undefined,
@@ -1292,6 +1424,28 @@ test("an orphaned suggestion shows its diff and Text changed but offers neither 
     } finally {
       view.unmount();
     }
+  }
+});
+
+test("an open suggestion card shows the words it replaces once, struck out beside the new words, and a comment keeps its quote", () => {
+  const suggested = renderCard(suggestionThread());
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    expect(card.querySelector("del")).toHaveTextContent("selected text");
+    expect(card.querySelector("ins")).toHaveTextContent("Replacement");
+    expect(
+      within(card).getAllByText("selected text"),
+      "the replaced words stand again as a quote above their struck-out copy"
+    ).toHaveLength(1);
+  } finally {
+    suggested.unmount();
+  }
+  const commented = renderCard(thread());
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    expect(card.querySelector("blockquote")).toHaveTextContent("selected text");
+  } finally {
+    commented.unmount();
   }
 });
 

@@ -333,6 +333,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick = o.controllerFirstWake, o.idleTick
 		workflow.outboxSweep, workflow.owedRest = o.outboxSweep, o.owedRest
+		if o.retainedRelistAfter > 0 && workflow.retainedRelist != nil {
+			workflow.retainedRelist.after = o.retainedRelistAfter
+		}
+		if o.readRetry != nil {
+			reads := workflow.reads()
+			reads.retry = *o.readRetry
+			workflow.readBounds = &reads
+		}
 		if workflow.rateEvents != nil {
 			workflow.rateEvents.firstTick = o.rateEventsFirstTick
 		}
@@ -372,6 +380,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.reportTaskText = workflow.reportTaskText
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.recordStartFailure = workflow.startFailures.record
+		plan.podTriesStopped = workflow.podTriesStopped
 		if workflow.taskIssues != nil {
 			plan.checkProcessStart = workflow.checkProcessStart
 			plan.orderProcessStart = workflow.orderArchitectStart
@@ -383,6 +392,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		publishRecordStates(workflow, runID)
 		workflow.stateRun = runID
 		st.PublishWorkerEvents(workflow.queueWorkerEvent)
+		st.QueueNewsLooks(workflow.queueNewsAgain)
+		st.QueueStoppedSteps(workflow.queueStoppedStep)
 		plan.workerEvent = workflow.enqueueWorkerEvent
 		plan.workerEventsWith = workflow.writeWithWorkerEvents
 		plan.workerPrompt = workflow.enqueueWorkerPrompt
@@ -398,6 +409,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 		workflow.pauses = pauses
+		if plan.podFailures != nil {
+			plan.podFailures.workflow.Store(workflow)
+		}
 		if plan.memoryGuardKills != nil {
 			plan.memoryGuardKills.bind(workflow.pool, workflow.handlers)
 		}
@@ -408,6 +422,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			workflow.stopLaunchMarks = plan.launchMarks.bind(ctx, workflow.enqueueGatewayClass, log)
 		}
 	}
+	planRole = planRole.withOpenPlans(st)
 	if cfg.Runtime.Name == "tmux" {
 		var paneEnvPath string
 		if block := cfg.Runtime.Tmux; block != nil {
@@ -494,6 +509,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	s.reportCapabilities()
 	if workflow != nil {
 		workflow.taskIssues.beforeSnapshot = o.beforeTaskSnapshot
+		if o.taskQueue != nil {
+			o.taskQueue(workflow.taskIssues)
+		}
 		workflow.logCapabilities = func() { s.reportCapabilities() }
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		workflow.noteRepositoryCachesOf(s.runtime)

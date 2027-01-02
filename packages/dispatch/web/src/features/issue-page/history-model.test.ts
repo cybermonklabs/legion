@@ -1,7 +1,4 @@
 import { describe, expect, spyOn, test } from "bun:test";
-
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type {
   Actor,
   Artifact,
@@ -11,7 +8,9 @@ import type {
   IssueSteps,
   MessageRead,
   StepRecord,
-} from "../../api/types";
+} from "@legion/contracts";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { buildActivityItems, dayLabel } from "../activity/activity-model";
 import { keptForRoleWait, queuedWait } from "../conversation/delivery";
 import { buildIssuePath } from "../refs/page-routes";

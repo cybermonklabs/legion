@@ -58,6 +58,7 @@ func TestTheEvaluatorPostsWhatTheQueueCapSettingDecides(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
+	h.Evaluator.FactWait = -1
 	setting("o/r=1")
 	h.Pass()
 	unread := func(n int) string { return fmt.Sprintf("Not judged: #%d waits for the merge queue of o/r", n) }
@@ -533,6 +534,7 @@ func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *t
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
+	h.Evaluator.FactWait = -1
 	setting("o/r=1")
 	h.Reconcile()
 	group := h.Enqueue(3)

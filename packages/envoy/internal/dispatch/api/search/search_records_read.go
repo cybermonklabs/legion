@@ -17,9 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var realCallerClientPrefixes = []string{"dispatch/", "pi-envoy/", "claude-envoy/", "codex-envoy/", "Bun/"}
@@ -55,7 +57,7 @@ func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
 	}
 	everyProject := access.EveryProjectClause(viewerParam)
 	directKey := alias + `.shape = ` + store.QuoteLiteral(searchkit.SearchShapeIssueKey)
-	keyProjects := SearchKeyProjectsSQL(alias + ".words")
+	keyProjects := text.WrittenKeyProjectsSQL(alias + ".words")
 	caller, kind := alias+".caller_id", alias+".caller_kind"
 	ownPerson := caller + ` = (` + access.ViewerPerson(viewerParam) + `)`
 	ownSession := caller + ` = (` + viewerParam + `::jsonb->>'session')`
@@ -77,9 +79,9 @@ func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
 	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) + case when ` + directKey + `
 		then (select count(*) from ` + keyProjects + ` as of_key (key) where not ` + kept + ` ? of_key.key) else 0 end or ` + everyProject + `)
 	and (not ` + directKey + ` or exists (
-		select from public.projects of_key where of_key.key in ` + keyProjects + ` and (` + seen("of_key.key") + `))
+		select from public.projects of_key where of_key.key = any(array` + keyProjects + `) and (` + seen("of_key.key") + `))
 		and not exists (
-			select from public.projects of_key where of_key.key in ` + keyProjects + ` and not (` + seen("of_key.key") + `)))
+			select from public.projects of_key where of_key.key = any(array` + keyProjects + `) and not (` + seen("of_key.key") + `)))
 	and (case
 		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then
 			case when ` + open + ` then ` + access.SessionClause(caller, viewerParam) + `
@@ -91,9 +93,9 @@ func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
 		else false end))`
 }
 
-var searchRecordsList = core.ListBoundsForAPI{Default: 100, Max: 500}
+var searchRecordsList = routing.ListBounds{Default: 100, Max: 500}
 
-var searchedAtPosition = core.PositionFieldForAPI{Field: "searched_at,id", Type: core.PositionTimeAndID}
+var searchedAtPosition = routing.PositionField{Field: "searched_at,id", Type: routing.PositionTimeAndID}
 
 const searchRecordsWindowMax = 24 * time.Hour
 
@@ -184,11 +186,11 @@ type searchedPosition struct {
 	id string
 }
 
-func readSearchedPosition(r *http.Request, name string, raw *string) (*searchedPosition, error) {
+func readSearchedPosition(name string, raw *string) (*searchedPosition, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	refusal := core.Errorf(positionRefusalCode(r),
+	refusal := core.Errorf(apicode.PositionInvalid,
 		"%s reads the search records' %s, an RFC3339 time and a record's id joined by a comma; %q is none",
 		name, searchedAtPosition.Field, *raw)
 	at, id, found := strings.Cut(*raw, ",")
@@ -206,13 +208,6 @@ func readSearchedPosition(r *http.Request, name string, raw *string) (*searchedP
 	return &searchedPosition{at: when, id: parsed.String()}, nil
 }
 
-func positionRefusalCode(r *http.Request) apicode.Code {
-	if core.RequestAPIVersion(r) == core.ApiV2 {
-		return apicode.PositionInvalid
-	}
-	return apicode.InvalidQuery
-}
-
 func (s *Server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
@@ -223,12 +218,12 @@ func (s *Server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	after, err := readSearchedPosition(r, "after", query.After)
+	after, err := readSearchedPosition("after", query.After)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	before, err := readSearchedPosition(r, "before", query.Before)
+	before, err := readSearchedPosition("before", query.Before)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -253,7 +248,7 @@ func (s *Server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(records, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(records, total, query.PageQuery))
 }
 
 func (s *Server) searchRecordsReach(r *http.Request, raw string, after searchedPosition, viewer model.Viewer) error {
@@ -264,7 +259,7 @@ func (s *Server) searchRecordsReach(r *http.Request, raw string, after searchedP
 		return fmt.Errorf("read the newest search record: %w", err)
 	}
 	if !reached {
-		return core.Errorf(positionRefusalCode(r),
+		return core.Errorf(apicode.PositionInvalid,
 			"after is %q, above the newest search record's %s: no search was recorded at or after it", raw, searchedAtPosition.Field)
 	}
 	return nil

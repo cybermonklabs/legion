@@ -200,6 +200,9 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {
 		return false, nil
 	}
+	if landed, err := holdsLandedHead(ctx, tx, staging); err != nil || landed {
+		return false, err
+	}
 	var deadline any
 	if at, ok := ctx.Deadline(); ok {
 		deadline = at
@@ -453,6 +456,5 @@ func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uu
 	return err
 }
 func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging',now()) on conflict(repo,kind) do update set claimed_at=excluded.claimed_at where merge_bot_marks.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond'`, repo, interval.Microseconds())
-	return tag.RowsAffected() == 1, err
+	return s.claimStep(ctx, repo, "staging", interval)
 }

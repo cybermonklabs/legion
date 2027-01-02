@@ -29,6 +29,7 @@ Dispatch records the person of each session a secrets-broker token proves (`sess
 A token of an earlier person does not give the session back while another person holds its name.
 A personal token that names a session acting for another person is `403 ACTOR_SESSION_MISMATCH`, which names neither the session nor its person and points at `GET /api/v1/whoami`.
 A session of the token's own person is taken from any machine, and so is a session no broker token proved.
+A Legion daemon's session, `legion-daemon:<PROJECT>`, is the exception: no personal token may name one, and each gets the same `403 ACTOR_SESSION_MISMATCH`, whether or not the project or its daemon exists.
 The events of a direct conversation carry its words, so the event log (`GET /api/v1/events/log`, `GET /api/v2/events`) and the events view of `GET /ws/live` follow the same rule for a credential that names a person and lacks the person scope: they leave out each event of a direct conversation with a session that acts for another person, with no refusal.
 A secrets-broker token still reads the events its own session took part in: a conversation with that session, an event the session wrote, or a message delivered to it.
 The shared token and a service-account token name no person, so this rule does not judge them.
@@ -129,6 +130,7 @@ A write to a project's object by a broker token of project scope `named`, or of 
 A token that acts for a person is refused the same way where its target is in a private project that the person does not see, although the token names that project.
 A results token writes for the project, so this check does not ask what the person of its entry sees.
 A Legion daemon's own token sees the project that it names in every read and every write, whoever the person of its entry is, and no other private project.
+A route that refuses a restricted member refuses the daemon whose entry names that member too.
 A personal token that lists one project, or a person's own broker token of project scope `person`, is not refused there.
 A `named` token that lost its one project stays held to that rule: it is refused each write of the whole deployment, and it reaches public projects at most.
 A lost project is one that the broker's answer names in `issued_projects` and leaves out of `projects`.

@@ -340,6 +340,52 @@ test("a document opened at a comment draws its diagram and shows the comment's w
   }
 });
 
+// SLOW(>=2s): a document that draws a diagram is opened at two comments of its source, one after the other.
+test("choosing another comment on the source of a diagram opens the source the reader closed @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const quotes = ["Ledger", "Mirror"];
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `# Runbook\n\n\`\`\`mermaid\ngraph TD\n  ${DIAGRAM_STEP}\n\`\`\``,
+    title: "Mirror cold start",
+  });
+  const roots = [];
+  for (const quote of quotes) {
+    const root = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote },
+      body: `What does "${quote}" keep?`,
+    });
+    await createComment(issue.key, { body: ANCHORED_REPLY, reply_to: root.id }, asSession());
+    roots.push(root);
+  }
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await holdReadMarks(page);
+    await page.goto("/");
+    const pane = inboxPane(page);
+    const source = pane.locator("summary", { hasText: "Mermaid source" });
+    for (const { anchor, id } of roots) {
+      await selectRow(page, replyRowId(id));
+      const words = pane.locator(`[data-id="${anchor?.mark_id}"] .dispatch-mark-active`).first();
+      await expect(
+        pane.getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+      ).toBeVisible();
+      await restingColumn(page);
+      await expect(words).toBeVisible();
+      await expect(words).toBeInViewport();
+      await source.click();
+      await expect(words).toBeHidden();
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 test("an anchored comment has one level-two heading with its subject while its document is read and once the document is drawn", async ({
   browser,
 }) => {

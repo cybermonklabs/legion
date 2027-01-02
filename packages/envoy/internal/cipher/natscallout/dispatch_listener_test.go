@@ -74,6 +74,8 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 			"$JS.API.INFO", "$JS.API.STREAM.NAMES", "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"), true, true},
 		{"the-listeners-own-reader", reader("ENVOY_NOTIFICATIONS", "listener-example-dispatch", "INFO", "CREATE"), true, true},
 		{"the-delivery-lease", append(calls("KV_envoy_listener", "INFO", "CREATE", "UPDATE"), "$KV.envoy_listener.lease.listener-example-dispatch"), true, true},
+		{"the-last-seen-records", append(calls("KV_envoy_last_seen", "INFO", "UPDATE"),
+			"$KV.envoy_last_seen.seen.ses_a", "$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.ses_a"), true, true},
 		{"the-copied-buckets", slices.Concat(
 			calls("KV_envoy_interests", "INFO", "UPDATE", "PURGE"), keys("envoy_interests"),
 			calls("KV_envoy_roles", "INFO", "UPDATE"), keys("envoy_roles"),
@@ -93,6 +95,7 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 			"notifications.dispatch.agent", "notifications.dispatch.agent.ses_a", "notifications.dispatch.agent.INFRA.ses_a.more",
 			"notifications.dispatch.unknown", "notifications.dispatch.unknown.a", "notifications.dispatch.unknown.a.b.c",
 		}, true, false},
+		{"dispatchs-lane-in-a-family-that-nobody-names-with-the-tokens-of-a-copy", []string{"notifications.dispatch.unknown.a.b"}, true, true},
 		{"githubs-lane", []string{"notifications.github.acme.widgets.ci.repair"}, true, false},
 		{"the-ci-lane", []string{"notifications.ci.acme.widgets.1"}, true, false},
 		{"dispatchs-voice-at-the-role-service", []string{
@@ -113,12 +116,12 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		), true, false},
 		{"the-merge-bots-reader", reader("ENVOY_NOTIFICATIONS", "merge-bot-runner-events", "INFO", "CREATE", "MSG.NEXT"), true, false},
 		{"the-webhook-redelivery-sweep", append(calls("KV_envoy_webhook_redelivery", "INFO", "CREATE", "UPDATE"), keys("envoy_webhook_redelivery")...), true, false},
-		{"the-control-store", calls("ENVOY_CONTROL", "INFO", "MSG.GET"), true, false},
-		{"the-reads-of-presence", append(calls("KV_envoy_presence", "INFO", "MSG.GET"), "$JS.API.DIRECT.GET.KV_envoy_presence"), true, false},
+		{"the-reads-of-presence", calls("KV_envoy_presence", "INFO", "MSG.GET"), true, true},
+		{"the-direct-read-of-presence", []string{"$JS.API.DIRECT.GET.KV_envoy_presence"}, true, false},
 		{"the-records-of-ci-and-merges", slices.Concat(keys("envoy_ci_state"), keys("envoy_merge_state")), true, false},
 		{"the-spent-proofs", keys("envoy_dpop_proofs"), true, false},
 		{"the-refusal-history", append(calls("KV_envoy_refusals", "INFO", "CREATE", "UPDATE"), "$KV.envoy_refusals.refusal.listener-example-dispatch.digest.ses_a"), true, false},
-		{"the-last-seen-records", append(calls("KV_envoy_last_seen", "INFO", "CREATE", "UPDATE"), "$KV.envoy_last_seen.seen.ses_a"), true, false},
+		{"the-create-of-the-last-seen-records", calls("KV_envoy_last_seen", "CREATE"), true, false},
 
 		{"a-listeners-calls-to-the-role-service", []string{
 			"envoy.roles.v1.send.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.claim.listener.example-dispatch." + dispatchListenerContext,

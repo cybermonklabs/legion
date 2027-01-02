@@ -113,15 +113,20 @@ func mailHubOver(t *testing.T, log, mail *hub) *mailHub {
 
 func (h *mailHub) staysOn(i int) {
 	h.t.Helper()
-	h.hub = hubOf(h.t, h.store, h.members[i])
+	if h.log == h.hub {
+		h.hub = hubOf(h.t, h.store, h.members[i])
+		h.log = h.hub
+	} else {
+		h.hub = hubWithoutPresences(h.t, h.store, h.members[i])
+	}
 	h.url = h.store.URLs()[i]
-	h.log = h.hub
 }
 
 var lossStores = map[string]string{native.FanoutLossStoreLog: bus.Stream, native.FanoutLossStoreMailboxes: native.MailboxStream}
 
 var servedVerbs = []string{
 	native.HeartbeatVerb, native.SessionCallVerbList, native.SessionCallVerbMail, native.SessionCallVerbReceipt, native.SessionCallVerbRefuse,
+	native.SessionCallVerbRead,
 }
 
 func mailGrant(session string) natsgrant.Permissions {
@@ -152,15 +157,17 @@ func (h *mailHub) compared() {
 }
 
 type runsAs struct {
-	url       string
-	logURL    string
-	mayFollow []string
-	duties    bool
-	prepare   func(*catchup.Service)
-	old       chains.Old
-	ahead     time.Duration
-	unready   bool
-	oneClock  bool
+	url         string
+	logURL      string
+	mayFollow   []string
+	sourceCheck bool
+	duties      bool
+	noOldMail   bool
+	prepare     func(*catchup.Service)
+	old         chains.Old
+	ahead       time.Duration
+	unready     bool
+	oneClock    bool
 }
 
 func (h *mailHub) run(with runsAs) *replica {
@@ -177,9 +184,12 @@ func (h *mailHub) run(with runsAs) *replica {
 	if with.mayFollow == nil {
 		with.mayFollow = []string{topics.EveryTopic}
 	}
-	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token}
+	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token, SourceCheck: with.sourceCheck, OldMailBytes: benchOldMailBytes}
 	if h.log != h.hub {
 		settings.NATSURLs, settings.NativeNATSURLs = strings.Split(cmp.Or(with.logURL, h.log.url), ","), settings.NATSURLs
+	}
+	if with.noOldMail {
+		settings.OldMailBytes = 0
 	}
 	r.service = catchup.NewFollowing(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits, with.mayFollow)
 	if !with.oneClock {

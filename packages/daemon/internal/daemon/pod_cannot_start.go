@@ -1,0 +1,215 @@
+package daemon
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
+)
+
+const podFreezesCountFor = 24 * time.Hour
+
+// podFailures hands what the runtime says of failed pods to the workflow, which is built after it.
+type podFailures struct {
+	workflow atomic.Pointer[workflowRuntime]
+
+	// recording lets each record count the ones before it.
+	recording sync.Mutex
+}
+
+// failed records the failure. At an error a frozen pod is not recorded, and the runtime does not end it then,
+// so its next look asks again. Nothing asks again about a failed start, so that one is tried until it is recorded.
+func (p *podFailures) failed(ctx context.Context, f runtime.PodFailure) error {
+	w := p.workflow.Load()
+	if w == nil {
+		return errors.New("the daemon has not read its issues yet")
+	}
+	if round, begun := w.podRounds.Load(f.Claim); begun {
+		f.Round = round.(int64)
+	}
+	recorded := func(ctx context.Context) error {
+		p.recording.Lock()
+		defer p.recording.Unlock()
+		ctx, cancel := context.WithTimeout(ctx, readyReleaseTimeout)
+		defer cancel()
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error { return w.recordPodFailure(ctx, tx, f) }); err != nil {
+			return err
+		}
+		w.wakeOutbox(f.Issue, record.OutboxKindControllerNotice)
+		return nil
+	}
+	if f.Frozen {
+		return recorded(pg.Worker(ctx, pg.ClassSupervise))
+	}
+	go retryUntilApplied(pg.Worker(w.lifetime(), pg.ClassSupervise), w.log, alertRetryFirst, alertRetryMost, "record the failed start of an issue's pod", recorded)
+	return nil
+}
+
+type podCount struct{ inRow, updates, freezes int }
+
+func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f runtime.PodFailure) error {
+	limit := w.limits.LaunchFailures
+	if f.Issue == "" || limit <= 0 {
+		return nil
+	}
+	round, since, err := record.PodCount(ctx, tx, f.Issue)
+	if err != nil {
+		return err
+	}
+	if f.Round != 0 && f.Round != round {
+		return nil
+	}
+	var ready, turn, stopped, told time.Time
+	if err := tx.QueryRow(ctx, `select coalesce(max(last_ready), 'epoch'),
+		coalesce(max((session_run->>'turnFinishedAt')::timestamptz), 'epoch'),
+		(select coalesce(max(processed_at), 'epoch') from processed_events where source = $2 and event_id = $1),
+		(select coalesce(max(processed_at), 'epoch') from processed_events where source = $3 and event_id = $1)
+		from claims where issue = $1`, f.Issue, record.PodTriesStoppedSource, record.PodTroubleToldSource).
+		Scan(&ready, &turn, &stopped, &told); err != nil {
+		return fmt.Errorf("read what the agents of %s did since its pod failed: %w", f.Issue, err)
+	}
+	if stopped.Unix() > 0 && ready.After(stopped) {
+		if err := record.ForgetPodFailuresBefore(ctx, tx, f.Issue, ready); err != nil {
+			return err
+		}
+		stopped, since = ready, ready
+	}
+	if !f.At.After(since) {
+		return nil
+	}
+	at := f.At.UTC().Format(time.RFC3339Nano)
+	source, key := record.PodStartFailedSource, strings.Join([]string{string(f.Claim), f.WaitedIn, at}, "/")
+	switch {
+	case f.Update:
+		source, key = record.PodUpdateFailedSource, at
+	case f.Frozen && turn.After(f.Created):
+		source, key = record.PodFrozeLaterSource, f.PodUID
+	case f.Frozen:
+		source, key = record.PodFrozeSource, f.PodUID
+	}
+	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) select $1, $2, $3
+		where not exists (select 1 from processed_events where source in ($4, $5) and event_id = $2) on conflict do nothing`,
+		source, f.Issue+"/"+key, f.At, record.PodFrozeSource, record.PodFrozeLaterSource); err != nil {
+		return fmt.Errorf("record a failure of the pod of %s: %w", f.Issue, err)
+	}
+	if stopped.After(ready) {
+		return nil
+	}
+	count, err := countPodFailures(ctx, tx, f.Issue, latest(turn, stopped, since), latest(ready, told, since), latest(f.At.Add(-podFreezesCountFor), told, since))
+	if err != nil {
+		return err
+	}
+	var notice string
+	switch {
+	case count.inRow >= limit:
+		if err := record.StopPodTries(ctx, tx, f.Issue, f.At); err != nil {
+			return err
+		}
+		notice = fmt.Sprintf("The pod of %s failed %d times in a row, so the daemon starts nothing of this issue any more, its architect included.", f.Issue, count.inRow)
+	case told.After(ready):
+		return nil
+	case count.updates >= limit:
+		notice = fmt.Sprintf("An update of the pod of %s failed %d times in a row, because the old pod does not go.", f.Issue, count.updates)
+	case count.freezes >= limit:
+		notice = fmt.Sprintf("%d pods of %s stopped answering within a day, and the daemon ends each such pod. It goes on with the issue in a new pod.", count.freezes, f.Issue)
+	default:
+		return nil
+	}
+	if err := record.PodTroubleTold(ctx, tx, f.Issue, f.At); err != nil {
+		return err
+	}
+	notice += fmt.Sprintf(" Pod: %s, UID %s. Node: %s. The last error: %s\n\n"+
+		"You may delete that pod, retire the node, and tell the people of the issue. You need no order for it. "+
+		"Look first: a pod with another UID is a later one, and a delete ends every agent in the pod.",
+		f.Pod, cmp.Or(f.PodUID, "none"), cmp.Or(f.Node, "none"), storetext.FarSideError(f.Cause))
+	if count.inRow >= limit {
+		notice += fmt.Sprintf(" Then let the tries go on with `legion controller retry --issue %s`, or with `legion controller retry --all` "+
+			"for each stopped issue of the project. A retry of one agent of the issue does the same. The architect and each worker then go on with their tasks.", f.Issue)
+	}
+	slot, _ := f.Claim.Slot()
+	row, err := record.NewOutboxRow(f.Issue, record.ControllerNotice{Kind: "worker-died", Role: claim.Role(slot), Reason: notice}, w.clockNow())
+	if err != nil {
+		return err
+	}
+	return w.records.Enqueue(ctx, tx, row)
+}
+
+func countPodFailures(ctx context.Context, tx pgx.Tx, issue string, inRow, updates, freezes time.Time) (count podCount, err error) {
+	if _, err := tx.Exec(ctx, `delete from processed_events where starts_with(event_id, $1 || '/') and (
+		source = $2 and processed_at <= $6 or source = $3 and processed_at <= least($6, $8) or
+		source = $4 and processed_at <= $8 or source = $5 and processed_at <= $7)`, issue,
+		record.PodStartFailedSource, record.PodFrozeSource, record.PodFrozeLaterSource, record.PodUpdateFailedSource,
+		inRow, updates, freezes); err != nil {
+		return podCount{}, fmt.Errorf("forget the earlier failures of the pod of %s: %w", issue, err)
+	}
+	if err := tx.QueryRow(ctx, `with failed as (
+			select source, processed_at, string_to_array(event_id, '/') as part from processed_events
+			where source in ($2, $3, $4, $5) and starts_with(event_id, $1 || '/')),
+		starts as (select part[2] as agent, part[3] as pod from failed where source = $2 and processed_at > $6),
+		froze as (select part[2] as pod from failed where source = $3 and processed_at > $6),
+		agents as (select agent, count(*) as n from starts group by agent)
+		select greatest((select count(*) from froze), (select max(n + (select count(*) from froze
+				where not exists (select 1 from starts where starts.agent = agents.agent and starts.pod = froze.pod))) from agents)),
+			(select count(*) from failed where source = $5 and processed_at > $7),
+			(select count(*) from failed where source in ($3, $4) and processed_at > $8)`, issue,
+		record.PodStartFailedSource, record.PodFrozeSource, record.PodFrozeLaterSource, record.PodUpdateFailedSource,
+		inRow, updates, freezes).Scan(&count.inRow, &count.updates, &count.freezes); err != nil {
+		return podCount{}, fmt.Errorf("count the failures of the pod of %s: %w", issue, err)
+	}
+	return count, nil
+}
+
+func latest(at ...time.Time) time.Time { return slices.MaxFunc(at, time.Time.Compare) }
+
+var errPodTriesStopped = errors.New("its pod failed too often in a row")
+
+func (w *workflowRuntime) waitsForFailedPod(snapshot dispatch.WorkflowSnapshot, err error) bool {
+	if !errors.Is(err, runtime.ErrPodFailed) && !errors.Is(err, errPodTriesStopped) {
+		return false
+	}
+	if w.taskIssues != nil {
+		w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+	}
+	return true
+}
+
+func (w *workflowRuntime) podTriesStopped(ctx context.Context, c supervise.Claim) error {
+	if c.Issue == "" {
+		return nil
+	}
+	var round int64
+	stopped, err := store.ReadOnly(ctx, w.pool, "read whether the tries to start an issue's pod stopped", func(ctx context.Context, tx pgx.Tx) (stopped bool, err error) {
+		if stopped, err = record.PodTriesStopped(ctx, tx, c.Issue); err != nil || stopped {
+			return stopped, err
+		}
+		round, err = record.PodRound(ctx, tx, c.Issue)
+		return false, err
+	})
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: %w", supervise.ErrLaunchWaits, err)
+	case stopped:
+		return wait.Routine(fmt.Errorf("nothing of %s starts, because %w, until the controller or a person lets the tries go on: %w",
+			c.Issue, errPodTriesStopped, supervise.ErrLaunchWaits))
+	}
+	w.podRounds.Store(c.Token, round)
+	return nil
+}

@@ -280,8 +280,12 @@ func (m *sessionRelays) sendRoleCopyReceipt(ctx context.Context, sessionID strin
 	if !m.cfg.roleMail.done(ctx, sessionID, copied) {
 		result = roleReceiptNotStored
 	}
-	counted, answer := m.receiptResult(sessionID, record, identity, frame, result)
+	counted, answer, left := m.receiptResult(sessionID, record, identity, frame, result)
 	attrs := []slog.Attr{slog.String("session_id", sessionID), slog.String("role", copied.held.Role), slog.String("copy", copied.id)}
+	if left {
+		m.logger.Warn(roleReceiptLeftLine, attrs...)
+		return "", time.Time{}
+	}
 	switch counted {
 	case roleReceiptAgain:
 		m.logger.Info("listener could not tell the role service that a session has taken a role's message; it tells it again and does not send the message again", attrs...)

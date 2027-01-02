@@ -1,3 +1,0 @@
--- replaces: 20261130131133_pull_request_reads_owed_unreadable.up.sql sha256:767f4c7df39a3b78105d67811ac5ce16c1bde72282e661bed25a25c68a54a03d
--- replaces: 20261130131133_pull_request_reads_owed_unreadable.up.sql sha256:4bcbe22b216917db11801174b7c4b54a1e4702c761936a16e4983895a16f9de0
-alter table pull_request_reads_owed add column unreadable_revision bigint;

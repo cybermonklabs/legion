@@ -60,8 +60,7 @@ func (r *reader) MaySee(ctx context.Context, c rolemailbox.Copy) rolemailbox.Ans
 	if err != nil {
 		return r.passOver(ctx, c, err)
 	}
-	answer := rolelease.MaySee(record.Mentions, r.by, r.public(ctx))
-	if answer != rolelease.Yes || r.page == nil {
+	if answer := rolelease.MaySee(record.Mentions, r.by, r.public(ctx)); answer != rolelease.Yes {
 		return rolemailbox.Answer(answer)
 	}
 	if _, err := native.ParsePublicationDigest(string(c.ID)); err != nil {
@@ -75,6 +74,8 @@ func (r *reader) MaySee(ctx context.Context, c rolemailbox.Copy) rolemailbox.Ans
 		return r.passOver(ctx, c, verdict.Err)
 	case verdict.Answer == visible.Withheld:
 		return rolemailbox.No
+	case r.page == nil:
+		return rolemailbox.Yes
 	}
 	project := r.facts.Lease.Role.Project
 	if project == contracts.NoProject {
@@ -88,8 +89,10 @@ func (r *reader) MaySee(ctx context.Context, c rolemailbox.Copy) rolemailbox.Ans
 }
 
 func (r *reader) passOver(ctx context.Context, c rolemailbox.Copy, why error) rolemailbox.Answer {
-	r.signals.passedOver.Inc()
-	r.logger.ErrorContext(ctx, "a copy cannot be read, and its reader reads on after it", "role", r.facts.Lease.Role.Key(), "copy", c.ID, "error", why)
+	if r.page != nil {
+		r.signals.passedOver.Inc()
+		r.logger.ErrorContext(ctx, "a copy cannot be read, and its reader reads on after it", "role", r.facts.Lease.Role.Key(), "copy", c.ID, "error", why)
+	}
 	return rolemailbox.No
 }
 
@@ -166,7 +169,7 @@ func (e *Engine) page(ctx context.Context, by rolelease.Caller, ask native.RoleC
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}
-	ctx, end, group, err := e.begin(ctx, role, false)
+	ctx, end, group, err := e.begin(ctx, role, true)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}
@@ -176,7 +179,7 @@ func (e *Engine) page(ctx context.Context, by rolelease.Caller, ask native.RoleC
 		return native.RoleCatchupAnswer{}, err
 	}
 	r := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch, may: rolelease.MayDecide, page: map[rolemailbox.ID]native.RoleMailCopy{}}
-	page, err := e.mail.Page(ctx, rolemailbox.Name(role.Mailbox()), r, ask.After, ask.Limit)
+	page, err := e.mail.Page(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role, group.Side), ask.After, ask.Limit)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}

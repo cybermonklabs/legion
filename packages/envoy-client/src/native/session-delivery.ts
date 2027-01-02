@@ -18,7 +18,6 @@ import {
   leavePassedNumbers,
   reread,
   saveGap,
-  shownAt,
 } from "./mailbox";
 import {
   boxOfCopy,
@@ -46,18 +45,21 @@ import {
   takeWord,
 } from "./row";
 import { allEntries, giveAgain, wordAgain } from "./session-again";
+import { awaitsText } from "./session-ci";
 import { hearRemovals, isOfLost } from "./session-lost";
 import { changedStore, forgetOwnMail, isOwnMail, othersFirst } from "./session-moves";
 import { isGapBeingSaved } from "./session-news";
-import { refusalOf, remember, restore as restoreRefusals, seen } from "./session-refusals";
+import { refusalOf, remember, seen } from "./session-refusals";
 import { later, type Queued, type Session, type Turn, update } from "./session-state";
 
 const openCalls = (state: Session): number =>
   allEntries(state).entries.filter(({ place }) => place.kind === "open").length;
 
 export function free(state: Session): boolean {
-  const waiting = state.row.entries.flatMap(({ item, place }) =>
-    "mail" in item && place.kind !== "open" ? [{ store: item.store, seq: item.mail.seq }] : []
+  const waiting = new Set(
+    state.row.entries.flatMap(({ item, place }) =>
+      "mail" in item && place.kind !== "open" ? [item.mail.message_id] : []
+    )
   );
   return openCalls(state) + takenSlots(state, waiting) < state.limits.hostCalls;
 }
@@ -105,13 +107,7 @@ function refuse(
   store: string,
   reason: SessionRefuseReason
 ): void {
-  const { mailbox } = turn.state;
-  let refusals = remember(turn.state.refusals, mail.message_id, store, reason, turn.now);
-  if (mailboxOf(turn.state, store) === undefined) {
-    refusals = restoreRefusals(refusals, mailbox.store ?? "", turn.now);
-    if (shownAt(mailbox, mail.message_id) !== undefined && mailbox.store !== undefined)
-      refusals = seen(refusals, mail.message_id, mailbox.store, turn.now);
-  }
+  const refusals = remember(turn.state.refusals, mail.message_id, store, reason, turn.now);
   const isRefused = (id: string): boolean => id === mail.message_id;
   update(turn, {
     refusals,
@@ -254,6 +250,9 @@ function ingest(
         store,
         mail,
         item: item.kind === "message" ? messageItem(turn.state.name, item) : item,
+        ...(item.kind === "message" && item.reference !== undefined
+          ? { reference: item.reference }
+          : {}),
         ...(modes === "any" ? {} : { isOnlyLive: true }),
       });
   }
@@ -430,13 +429,17 @@ export function give(turn: Turn): void {
   );
   if (own !== -1) later(turn, ownMailAt(turn));
   const result = giveNext(turn.state.row, turn.now, own === -1 ? entries.length : own);
-  update(turn, { row: result.row });
   later(turn, result.at);
   if (result.give === undefined) {
     giveAgain(turn);
     return;
   }
   const { call, item } = result.give;
+  if ("mail" in item && item.reference !== undefined) {
+    if (!awaitsText(turn, item.mail.message_id, item.mail, item.reference)) give(turn);
+    return;
+  }
+  update(turn, { row: result.row });
   turn.acts.push({
     kind: "give",
     call,

@@ -24,8 +24,6 @@ const (
 	idleAfter   = 7 * 24 * time.Hour
 )
 
-var Rules = []string{ruleDone, ruleBacklog, ruleIdle}
-
 type candidate struct {
 	repo                              string
 	number                            int

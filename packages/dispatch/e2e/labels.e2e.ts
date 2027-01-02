@@ -1,5 +1,6 @@
 /** @stack real label writes and a server-filtered list; writes labels, then reloads and measures */
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
+import { expectPickerInPageColours, seedCompactPopover } from "./compact-popover";
 import { expectFieldRow } from "./design-audits";
 import { filterPicker, pickFilterOption } from "./filters";
 import { expect, type Locator, test } from "./test";
@@ -389,4 +390,13 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
   } finally {
     await context.close();
   }
+});
+
+// SLOW(>=2s): an issue with two labels, its new page loaded once in each theme, and its label picker opened.
+test("on the new issue page the label picker's head, rows and Clear have that page's colours in both themes", async ({
+  page,
+}) => {
+  const { long } = await seedCompactPopover();
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await expectPickerInPageColours(page, long);
 });

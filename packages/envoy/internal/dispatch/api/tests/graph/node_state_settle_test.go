@@ -104,7 +104,7 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 	if response := routes.WriteStateAs(t, rig.Handler, issue.Key, requirement("r-shared"), graphstore.StateProposed, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("alice marks r-shared proposed: status=%d body=%s", response.Code, response.Body.String())
 	}
-	lensWritten := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+	lensWritten := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", map[string]any{
 		"on": spec, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor,
 	}, "alice")
 	if lensWritten.Code != http.StatusCreated {
@@ -127,7 +127,7 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 	}
 	requireRefusedSettle := func(name, blockID string, response *httptest.ResponseRecorder, status int, code string) {
 		t.Helper()
-		refusal := apitest.RequireRefusedNaming(t, name, response, status, code)
+		refusal := apitest.RequireRefused(t, response, status, code)
 		if !strings.Contains(refusal.Error, requirement(blockID)) {
 			t.Fatalf("%s is refused %q, which does not name the node %s", name, refusal.Error, requirement(blockID))
 		}
@@ -306,7 +306,7 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 	agentLens := func(body map[string]any) issues.LensInvokedForTest {
 		t.Helper()
 		body["on"], body["kind"] = spec, graphstore.LensKindPreMortem
-		written := asFirst(http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", body)
+		written := asFirst(http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", body)
 		if written.Code != http.StatusCreated {
 			t.Fatalf("the first agent's pre-mortem: status=%d body=%s", written.Code, written.Body.String())
 		}
@@ -330,7 +330,9 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 	answered := map[string]string{}
 	for _, lens := range []issues.LensInvokedForTest{ownOnly, holding} {
 		response := asFirst(routes.State(issue.Key, lens.Address, graphstore.StateGone))
-		apitest.RequireRefusedNaming(t, "the first agent's gone on its own lens "+lens.Address, response, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), lens.Address)
+		t.Run("the first agent's gone on its own lens "+lens.Address, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), lens.Address)
+		})
 		answered[lens.ID] = strings.ReplaceAll(response.Body.String(), lens.ID, "<lens>")
 		if state := testserver.StoredNodeOf(t, rig.Database, lens.Address).State; state != graphstore.StateLive {
 			t.Errorf("the first agent's refused gone left its lens %s at %s, want live", lens.Address, state)
@@ -393,7 +395,7 @@ func aTokenThatProvesNoIDOfItsOwnSettlesWhatItWroteOn(t *testing.T, routes apite
 	}
 	propose := func(by writer, visibility string, madeBy model.Actor) string {
 		t.Helper()
-		written := send(by, http.MethodPost, routes.Under(issue.Key, "/lenses"), map[string]any{"on": spec, "kind": "trade-off", "visibility": visibility})
+		written := send(by, http.MethodPost, routes.Lenses(issue.Key), map[string]any{"on": spec, "kind": "trade-off", "visibility": visibility})
 		if written.Code != http.StatusCreated {
 			t.Fatalf("%s's %s lens: status=%d body=%s", by.name, visibility, written.Code, written.Body.String())
 		}
@@ -418,7 +420,7 @@ func aTokenThatProvesNoIDOfItsOwnSettlesWhatItWroteOn(t *testing.T, routes apite
 	refused := func(as writer, address, whose string) {
 		t.Helper()
 		response := settle(as, address)
-		refusal := apitest.RequireRefusedNaming(t, as.name+"'s settle of "+whose, response, http.StatusForbidden, apicode.SettleNotPermitted.V1Name())
+		refusal := apitest.RequireRefused(t, response, http.StatusForbidden, apicode.SettleNotPermitted.V1Name())
 		if !strings.Contains(refusal.Error, address) {
 			t.Fatalf("%s's settle of %s is refused %q, which does not name the node %s", as.name, whose, refusal.Error, address)
 		}
@@ -457,7 +459,7 @@ func aTokenThatProvesNoIDOfItsOwnSettlesWhatItWroteOn(t *testing.T, routes apite
 	podsOwn := propose(workerA, graphstore.VisibilityAuthor, model.Actor{Service: &subject})
 	sharedProject := propose(shared, graphstore.VisibilityProject, model.Actor{Kind: "session", ID: shared.session})
 
-	claimed := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+	claimed := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", map[string]any{
 		"on": spec, "kind": "trade-off",
 		"actor": map[string]any{"kind": "session", "id": workerA.session, "proven": true},
 	}, workerA.token)
@@ -549,7 +551,7 @@ func aBrokerSessionOfAWorkloadIsNotThatWorkloadOn(t *testing.T, routes apitest.N
 		session("the workload's second broker session", "ses_workload_second", "the-workload's-second-token"),
 	}
 
-	written := pod.send(http.MethodPost, "/api/v1/issues/"+issue+"/lenses", map[string]any{
+	written := pod.send(http.MethodPost, "/api/v2/issues/"+issue+"/lenses", map[string]any{
 		"on": spec, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor,
 	})
 	if written.Code != http.StatusCreated {
@@ -578,8 +580,10 @@ func aBrokerSessionOfAWorkloadIsNotThatWorkloadOn(t *testing.T, routes apitest.N
 		requireAnswersAsALensNobodyWrote(t, as.name+"'s read of the pod's lens", lens, func(address string) *httptest.ResponseRecorder {
 			return read(as, address)
 		})
-		apitest.RequireRefusedNaming(t, as.name+"'s settle of the pod's lens", as.send(routes.Settle(issue, lens)),
-			http.StatusForbidden, contracts.DispatchSignInRequired, workload)
+		settle := as.send(routes.Settle(issue, lens))
+		t.Run(as.name+"'s settle of the pod's lens", func(t *testing.T) {
+			apitest.RequireRefused(t, settle, http.StatusForbidden, contracts.DispatchSignInRequired, workload)
+		})
 		if state := testserver.StoredNodeOf(t, rig.Database, lens).State; state != graphstore.StateProposed {
 			t.Fatalf("%s's refused settle left the pod's lens at %s, want proposed", as.name, state)
 		}

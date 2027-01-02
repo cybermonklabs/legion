@@ -118,9 +118,7 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 			tx.Rollback(ctx)
 		}
 		if err == nil {
-			for _, event := range changed {
-				broker.Publish(event)
-			}
+			broker.Publish(changed...)
 			e.mu.Lock()
 			if e.lendingTold == nil {
 				e.lendingTold = map[string]bool{}
@@ -175,21 +173,23 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 			repo, l.PullRequest.Number, l.Issue, l.LenderPullRequest.Number, l.Lender, l.Stack.Number, l.Stack.Trunk, passAt)
 		edges[i] = model.StackLendingEdge{Lower: l.PullRequest.Number, Lender: l.LenderPullRequest.Number, Stack: l.Stack.Number, Trunk: l.Stack.Trunk}
 	}
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return nil, err
-	}
 	slices.SortFunc(edges, func(a, b model.StackLendingEdge) int {
 		if a.Lower != b.Lower {
 			return a.Lower - b.Lower
 		}
 		return a.Lender - b.Lender
 	})
-	if told && slices.Equal(stored, edges) {
-		return nil, nil
+	var projects []string
+	if !told || !slices.Equal(stored, edges) {
+		if projects, err = broker.LockRepositoryProjects(ctx, tx, repo); err != nil {
+			return nil, err
+		}
 	}
-	projects, err := events.RepositoryProjects(ctx, tx, repo)
-	if err != nil || len(projects) == 0 {
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
+	}
+	if len(projects) == 0 {
+		return nil, nil
 	}
 	var pass int64
 	if err := tx.QueryRow(ctx, `select nextval('merge_window_judgements')`).Scan(&pass); err != nil {
@@ -314,11 +314,7 @@ func (j publicationJournal) confirmPublication(ctx context.Context, lease *pgxpo
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err = j.storeVerdict(ctx, tx, repo, head, row, `
-		insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
-		values ($1,$2,$3,$4,$5,$6,$7,$8)
-		on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
-			title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`); err != nil {
+	if err = j.storeVerdict(ctx, tx, repo, head, row); err != nil {
 		return err
 	}
 	if _, err = j.exec(ctx, tx, `update merge_window_post_attempts set unresolved=false where id=$1/*check*/`, attempt); err != nil {
@@ -546,11 +542,7 @@ func (j publicationJournal) recoverLostCreates(e *Evaluator, ctx context.Context
 	latest.confirmed = observed.highestID <= latest.id && !held
 	latest.postedAt = now
 	if adopt {
-		if err := j.storeVerdict(ctx, tx, repo, head, latest, `
-			insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
-			values ($1,$2,$3,$4,$5,$6,$7,$8)
-			on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
-				title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`); err != nil {
+		if err := j.storeVerdict(ctx, tx, repo, head, latest); err != nil {
 			return nil, err
 		}
 	}

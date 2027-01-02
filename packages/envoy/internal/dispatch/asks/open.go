@@ -41,7 +41,8 @@ type New struct {
 	Under    *Under
 
 	// Project is whose people may see the ask in the graph. Without one, the ask's owner says who.
-	Project string
+	Project       string
+	everyoneReads bool
 	// Beside, where set, queues the caller's own rows about the new ask, between the ask's row
 	// and its follower and links.
 	Beside func(Ask) error
@@ -73,8 +74,8 @@ func NewFor(ctx context.Context, u *Unsent, issueKey, artifactID *string) (New, 
 	}
 	var spec *string
 	new := New{IssueKey: issueKey, ArtifactID: artifactID}
-	if err := u.writes.Tx().QueryRow(ctx, `select gen_random_uuid()::text, now(), `+refs.IssueSpec(`$1::text`), issueKey).
-		Scan(&new.ID, &new.At, &spec); err != nil {
+	if err := u.writes.Tx().QueryRow(ctx, `select gen_random_uuid()::text, now(), `+EveryoneReadsSQL+`, `+refs.IssueSpec(`$1::text`), issueKey).
+		Scan(&new.ID, &new.At, &new.everyoneReads, &spec); err != nil {
 		return New{}, fmt.Errorf("start a new ask: %w", err)
 	}
 	if spec != nil {
@@ -192,7 +193,7 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 		return Ask{}, nil, fmt.Errorf("index the new ask %s: %w", ask.ID, err)
 	}
 	scope := refs.AskScopeOf(ask.Wire(), new.Spec)
-	u.open(ask, scope, marked)
+	u.open(ask, scope, project, marked)
 	payload := model.NewAskEventPayload(ask.Wire(), changes, scope)
 	if new.Under != nil {
 		payload.Under = new.Under.Address

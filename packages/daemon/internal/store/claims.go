@@ -249,7 +249,8 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 	holders, left := s.queuesRoleHolders(c), s.queuesLeftSessionRelease(c)
 	worker := s.queuesWorker(c)
 	failure := s.architectFailureAtLimit(c)
-	if !holders && !left && worker == nil && failure == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+	news := s.newsLookOf(c)
+	if !holders && !left && worker == nil && failure == nil && news == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() {
 		over, err := save(ctx, tx, c)
 		return over, false, err
 	}
@@ -274,6 +275,11 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 			if err := failure.queue(ctx, tx, c, true); err != nil {
 				return false, false, fmt.Errorf("queue the death notice of %s: %w", c.Token, err)
 			}
+		}
+	}
+	if news != nil && supervise.IsGone(stored.state) && !over {
+		if err := news(ctx, tx, c.Tree); err != nil {
+			return false, false, fmt.Errorf("put claim %s: queue the look at the news of tree %s, since the claim left %s: %w", c.Token, c.Tree, stored.state, err)
 		}
 	}
 	if holders && (roleHolder(c.State, c.Session) != roleHolder(stored.state, stored.session) || over != stored.over) {
@@ -1190,21 +1196,90 @@ func RecordClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, sto
 // claim write keeps the greater of the stored mark and its own (upsertClaim), so that a save from a snapshot older
 // than a stop does not lower it; a lift is this write of its own. It lowers only a stored mark no newer than mark,
 // the one the lift read: a stop recorded after it (RecordClaimStartStop, or a later stop's own mark) still holds.
+//
+// A start at or before the stop finished without acting, so a lift queues again the step of an architect that such a
+// start would have brought (QueueStoppedSteps), and the look at the news. The step comes first: its start tells the news.
 func (s *Store) LiftClaimStop(ctx context.Context, token claim.Token, mark int64) error {
-	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `update claims set stopped_start_row = 0
-			where token = $1 and stopped_start_row <> 0 and stopped_start_row <= greatest($2::bigint, 0)`,
-			string(token), mark); err != nil {
+	steps := s.stoppedStepsOf(token)
+	lift := func(ctx context.Context, tx pgx.Tx) error {
+		var issue, tree string
+		err := tx.QueryRow(ctx, `update claims set stopped_start_row = 0
+			where token = $1 and stopped_start_row <> 0 and stopped_start_row <= greatest($2::bigint, 0)
+			returning issue, tree`, string(token), mark).Scan(&issue, &tree)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			return fmt.Errorf("lift stop mark %d of claim %s: %w", mark, token, err)
 		}
+		if steps != nil && issue != "" {
+			if err := (*steps)(ctx, tx, issue, token); err != nil {
+				return fmt.Errorf("lift stop mark %d of claim %s: queue the step of %s that the stop cancelled: %w", mark, token, issue, err)
+			}
+		}
+		if queue := s.newsLooks.Load(); queue != nil && tree != "" {
+			if err := (*queue)(ctx, tx, tree); err != nil {
+				return fmt.Errorf("lift stop mark %d of claim %s: queue the look at the news of tree %s: %w", mark, token, tree, err)
+			}
+		}
 		return nil
-	})
+	}
+	if steps != nil {
+		return TransactKept(ctx, s.pool, "lift the stop of an architect", lift)
+	}
+	return Transact(ctx, s.pool, lift)
 }
 
+const claimStopHolds = `select stopped_start_row <> 0 and last_start_row <= greatest(stopped_start_row, 0) from claims where token = $1`
+
+// ClaimStopHolds reads the stored claim as supervise.Claim.StopHolds does.
+func ClaimStopHolds(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+	return readClaimStopHolds(ctx, tx, token, claimStopHolds)
+}
+
+// KeepClaimStop answers as ClaimStopHolds does, and no write lifts the stop before tx ends.
+func KeepClaimStop(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+	return readClaimStopHolds(ctx, tx, token, claimStopHolds+" for share")
+}
+
+// ClaimWasGivenRow says whether the claim took a task or a message from that row of the outbox.
+func ClaimWasGivenRow(ctx context.Context, tx pgx.Tx, token claim.Token, row int64) (given bool, err error) {
+	err = tx.QueryRow(ctx, `select $2 = any(delivered_rows) from claims where token = $1`, string(token), row).Scan(&given)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether claim %s was given outbox row %d: %w", token, row, err)
+	}
+	return given, nil
+}
+
+func readClaimStopHolds(ctx context.Context, tx pgx.Tx, token claim.Token, query string) (holds bool, err error) {
+	err = tx.QueryRow(ctx, query, string(token)).Scan(&holds)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether the stop of claim %s holds: %w", token, err)
+	}
+	return holds, nil
+}
+
+const claimStartStop = `select stopped_start_row from claims
+	where token = $1 and stopped_start_row > 0 and stopped_start_row >= $2`
+
 func ClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, start int64) (int64, error) {
+	return readClaimStartStop(ctx, tx, claimStartStop, token, start)
+}
+
+// KeepClaimStartStop answers as ClaimStartStop does, and no write lifts that stop before tx ends.
+func KeepClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, start int64) (int64, error) {
+	return readClaimStartStop(ctx, tx, claimStartStop+" for share", token, start)
+}
+
+func readClaimStartStop(ctx context.Context, tx pgx.Tx, query string, token claim.Token, start int64) (int64, error) {
 	var stop int64
-	err := tx.QueryRow(ctx, `select stopped_start_row from claims
-		where token = $1 and stopped_start_row > 0 and stopped_start_row >= $2`, string(token), start).Scan(&stop)
+	err := tx.QueryRow(ctx, query, string(token), start).Scan(&stop)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}
@@ -1239,7 +1314,12 @@ func (s *Store) claimWhere(ctx context.Context, where string, arg any) (supervis
 }
 
 func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
-	return s.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error { return putDelivery(ctx, tx, token, d) })
+	return s.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.lookOnceTaken(ctx, tx, token, d); err != nil {
+			return err
+		}
+		return putDelivery(ctx, tx, token, d)
+	})
 }
 
 type storedTaskLaunch struct {
@@ -1392,6 +1472,9 @@ func (s *Store) PutClaimAndDeliveryResultTx(ctx context.Context, tx pgx.Tx, c su
 	if stale && replaysPauseStop(ctx, c) {
 		return over, false, nil
 	}
+	if err := s.lookOnceTaken(ctx, tx, c.Token, d); err != nil {
+		return over, false, err
+	}
 	if err := putDelivery(ctx, tx, c.Token, d); err != nil {
 		return false, false, err
 	}
@@ -1410,16 +1493,22 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 		}
 		var assignmentID, phaseName, planTask string
 		var assignmentRevision, issueGeneration, assignmentEntry int64
+		var untaken bool
 		err = tx.QueryRow(ctx,
 			`delete from pending_task_deliveries where claim_token=$1 and delivery_id=$2
-			 returning phase_assignment_id, phase_assignment_revision, generation, phase, plan_task, phase_assignment_entry`,
+			 returning phase_assignment_id, phase_assignment_revision, generation, phase, plan_task, phase_assignment_entry, confirmed_at is null`,
 			string(c.Token), deliveryID,
-		).Scan(&assignmentID, &assignmentRevision, &issueGeneration, &phaseName, &planTask, &assignmentEntry)
+		).Scan(&assignmentID, &assignmentRevision, &issueGeneration, &phaseName, &planTask, &assignmentEntry, &untaken)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fencedRefusal(ctx, tx, c.Token, fmt.Sprintf("retire delivery %s on %s", deliveryID, c.Token))
 		}
 		if err != nil {
 			return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, err)
+		}
+		if news := s.newsLookOf(c); news != nil && untaken {
+			if err := news(ctx, tx, c.Tree); err != nil {
+				return fmt.Errorf("retire delivery %s on %s: queue the look at the news of tree %s: %w", deliveryID, c.Token, c.Tree, err)
+			}
 		}
 		if completion := c.CompletionWrite; completion.Revision != 0 &&
 			(assignmentID != deliveryID || uint64(completion.Revision) != uint64(assignmentRevision) ||

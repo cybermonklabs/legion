@@ -141,7 +141,12 @@ func (s *Server) writeNearCopyCheckApart(ctx context.Context, row NearCopyCheckR
 	if err := s.WriteNearCopyCheck(ctx, tx, row, check); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	err = tx.Commit(ctx)
+	if store.CommitHadNoAnswer(err) {
+		store.AttemptFrom(ctx).RecordDurable("the near-copy check's record may be stored: its COMMIT had no answer")
+		answerConflictWith(ctx, core.NearCopyConflict)
+	}
+	return err
 }
 
 func (s *Server) RecordNearCopyRefusal(ctx context.Context, row NearCopyCheckRow, check *NearCopyCheck) bool {

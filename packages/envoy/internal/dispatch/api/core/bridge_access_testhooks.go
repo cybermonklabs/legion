@@ -71,8 +71,6 @@ type LiveStreamFrameFieldsForTest struct {
 	From  *LiveSubscriptionStream
 }
 
-type MountKeyForTest = MountKey
-
 func NewIssueWaitsInputForTest(f IssueWaitsInputFieldsForTest) *IssueWaitsInput {
 	return &IssueWaitsInput{Field: f.Field, Provided: f.Provided, Targets: f.Targets}
 }
@@ -114,15 +112,11 @@ type ParentStatusConflictIssueForTest = ParentStatusConflictIssue
 
 var ProjectKeptIssueKeysForTest = ProjectKeptIssueKeys
 
-var ReadNoHistoryForTest = ReadNoHistory
-
 type RefusedBatchFieldsForTest struct {
 	Err error
 }
 
 const RelationParentForTest = RelationParent
-
-var ReplayedBodyForTest = ReplayedBody
 
 func RuleCallerSessionForTest(v *RuleCaller) string { return v.Session }
 
@@ -176,5 +170,3 @@ var WithoutAuthTimeForTest = WithoutAuthTime
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-const StoredOwnRefusalForTest = StoredOwnRefusal

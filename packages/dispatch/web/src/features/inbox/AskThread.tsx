@@ -1,3 +1,4 @@
+import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "@legion/contracts";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
@@ -5,7 +6,6 @@ import { memo, type ReactNode, useContext, useRef, useState } from "react";
 import { type ArtifactOwner, apiErrorMessage, type WriteMethod } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
-import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -63,14 +63,17 @@ import {
 import { RepliesHead } from "../threads/RepliesHead";
 import { useSteadyThreadLayout } from "../threads/thread-layout";
 import { type ThreadOrder, useThreadOrder } from "../threads/thread-order";
+import { emptyDraftRefusal } from "../writes/draft-store";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { retryCanHelp, stoppedNote } from "../writes/keyed-write";
+import { useReadWait } from "../writes/read-hold";
+import { useAskSubmitGuard, useHeldPress } from "../writes/second-press";
 import { keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { REPLY_SEND_WORDS } from "../writes/write-words";
 import { AskAnswerArea, AskAnswerNotes } from "./AskAnswerArea";
 import { AskReaches } from "./AskRecipients";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
-import { emptyDraftRefusal } from "./draft-store";
 import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
 import { heldPressWords } from "./held-press-words";
 import { INBOX_NOT_REFRESHED, readInboxAfterSend } from "./inbox-read-back";
@@ -88,7 +91,6 @@ import {
   useReplyDraft,
   useReplyDraftSelected,
 } from "./reply-drafts";
-import { useAskSubmitGuard, useHeldPress } from "./second-press";
 import { useSendFormRef } from "./send-form-landing";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
@@ -223,9 +225,8 @@ const UNSENT_REPLY_WHY =
   "This question opened again before you sent your reply, so it was not sent. Your text is here to copy.";
 
 export const REPLY_WORDS = {
+  ...REPLY_SEND_WORDS,
   failed: "Could not post your reply.",
-  made: "posted",
-  what: "your reply",
 } as const;
 
 export function replySubject(askId: string): string {
@@ -404,7 +405,8 @@ export function AskReplyComposer({
     kind: ask.kind === "approval" ? "request" : "question",
   });
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
-  const refusal = emptyDraftRefusal(draft.text);
+  const readWait = useReadWait();
+  const refusal = emptyDraftRefusal(draft.text) ?? readWait;
   const replySent = useReplySent(
     draft.text,
     submit.isSuccess ? submit.submittedAt : 0,

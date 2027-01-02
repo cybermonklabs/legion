@@ -1,13 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
+import type { IssueSteps } from "@legion/contracts";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
-
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import { issueStepsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type { IssueSteps } from "../../api/types";
 import { type StepsCatchUpStart, useStepsCatchUp } from "./steps-catch-up";
 
 /**

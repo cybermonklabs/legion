@@ -510,11 +510,11 @@ pass result "a check nobody has run says no result is recorded for it"
 
 refused_result result "a check id no Verification document in reach holds" "$root" \
   "$(jq -cn --arg s "$session" --arg c "$commit_one" \
-    '{actor: {kind: "session", id: $s}, check: "no-such-check", role: "tester", verdict: "pass", commit: $c}')" \
+    '{actor: {kind: "session", id: $s}, check: "no-such-check", verdict: "pass", commit: $c}')" \
   UNKNOWN_CHECK 400
 refused_result result "a pass counting a skipped case" "$root" \
   "$(jq -cn --arg s "$session" --arg c "$commit_one" \
-    '{actor: {kind: "session", id: $s}, check: "c1", role: "tester", verdict: "pass", commit: $c, skipped: 1}')" \
+    '{actor: {kind: "session", id: $s}, check: "c1", verdict: "pass", commit: $c, skipped: 1}')" \
   RESULT_CONTRADICTS 400
 
 
@@ -526,7 +526,7 @@ record closed "record a pass for the after-merge check on the closed $child" "$c
   --negative-control "Stopped the production route and the check failed."
 refused_result closed "a result for a before-merge check on a closed issue" "$child" \
   "$(jq -cn --arg s "$session" --arg c "$commit_two" \
-    '{actor: {kind: "session", id: $s}, check: "cbefore", role: "tester", verdict: "pass", commit: $c}')" \
+    '{actor: {kind: "session", id: $s}, check: "cbefore", verdict: "pass", commit: $c}')" \
   ISSUE_CLOSED 409
 
 printf 'A note the closed issue must refuse.\n' >"$work/note.md"
@@ -717,7 +717,7 @@ else
 
   refused_result reading "a result at a commit $driven_repo does not hold" "$root" \
     "$(jq -cn --arg s "$session" --arg c "$commit_unknown" \
-      '{actor: {kind: "session", id: $s}, check: "c1", role: "tester", verdict: "pass", commit: $c}')" \
+      '{actor: {kind: "session", id: $s}, check: "c1", verdict: "pass", commit: $c}')" \
     RESULT_COMMIT_UNKNOWN 400
 fi
 

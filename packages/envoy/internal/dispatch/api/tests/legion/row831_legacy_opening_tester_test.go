@@ -194,12 +194,12 @@ func TestLegacyOpeningTesterRequiresCurrentRepositoryProof(t *testing.T) {
 			if tc.claim {
 				wrongBinding := binding
 				wrongBinding.BindingID = uuid.NewString()
-				apitest.RequireRefusedNaming(t, "refuse a different binding for the same session while proof is unread",
+				apitest.RequireRefused(t,
 					rig.Call(t, http.MethodPut, path, rig.Daemon, wrongBinding), http.StatusConflict, "RUN_REPORT_CONFLICT")
 				apitest.SeedExec(t, rig.Database, "move the unread original pull to a different head", `
 					update pull_request_heads set head_sha = $3 where repo = $1 and number = $2`,
 					repo, number, strings.Repeat("a", len(head.HeadSHA)))
-				apitest.RequireRefusedNaming(t, "refuse replay after the unread original changes head",
+				apitest.RequireRefused(t,
 					rig.Call(t, http.MethodPut, path, rig.Daemon, binding), http.StatusConflict, "RUN_REPORT_CONFLICT")
 				if pullReads.Load() != 0 {
 					t.Fatalf("the refused replays read GitHub %d times, want zero", pullReads.Load())

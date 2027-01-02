@@ -81,7 +81,7 @@ func (e *Engine) passGroups(ctx context.Context) (Groups, error) {
 	e.signals.clock.Set(apart.Seconds())
 	e.signals.sideOf("small", answer.Small.Side)
 	e.signals.sideOf("rest", answer.Rest.Side)
-	if apart > clockLimit {
+	if apart > ClockLimit {
 		return Groups{}, errClock
 	}
 	return answer, nil
@@ -157,9 +157,7 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	var untold int
 	ends := box.Due && group.StartedAt.IsZero()
 	if ends {
-		var ended int
-		ended, untold, expired = e.mail.Expire(ctx, box.Name, e.ender(role, group.Side))
-		e.signals.ended.Add(int64(ended), endedByAge)
+		untold, expired = e.mail.Expire(ctx, box.Name, e.ender(role, group.Side))
 	}
 	if ends && group.Side != SideListener {
 		var err error

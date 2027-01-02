@@ -15,7 +15,7 @@ import type {
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
 import { attemptShown, CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
 import type { ChannelNotifier } from "./envoy-channel-server"
-import { ModRequestGoneError } from "./mod-link"
+import { ModRequestUnansweredError } from "./mod-link"
 import type { ModSession } from "./mod-session"
 import {
   createMailHarness,
@@ -140,7 +140,7 @@ function createClaudeMailHarness(
           },
           () => write(given.text, mayWrite),
         ).catch((error: unknown) => {
-          if (error instanceof ModRequestGoneError) {
+          if (error instanceof ModRequestUnansweredError) {
             runtime.mayHaveShown(given.identity)
             forgetCard(given.identity)
           }
@@ -155,8 +155,8 @@ function createClaudeMailHarness(
 
   const card: MailHarnessWays["card"] = (message, text) => {
     const { identity, rendered } = message
-    const { delivery, envelope, payloadShownAsText } = rendered
-    const eventId = envelope?.event_id
+    const { delivery, payloadShownAsText } = rendered
+    const { eventId } = identity
     const messageId =
       isTargetedPost(delivery) && payloadShownAsText === undefined ? delivery.id : undefined
     const write = (content: string, mayWrite: MayWrite): Promise<Shown> => {

@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The list of holders that `envoy-role-service` answers leaves out no role that has a lease because one server of the hub cannot read a part of the leases. The service reads by itself each lease that the hub's leader lists and its copy lacks, and answers `unavailable` where the leader does not return one. Before, the list could be short for as long as the copy lived, and nothing said so.
+  The list of holders that `envoy-role-service` answers leaves out no role that has a lease because one server of the hub cannot read a part of the leases. The service reads by itself each lease that the hub's leader lists and its copy lacks, and names its role in `unreadable` where the leader does not return it. Before, the list could be short for as long as the copy lived, and nothing said so.
 time: 2026-12-31T19:20:00Z
 custom:
   Issue: INFRA-8535

@@ -3,9 +3,11 @@ import { type ReactNode, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
+import { LoadingLine } from "../../components/LoadingLine";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
-import { textMutedOnCanvas } from "../../theme/classes";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
+import { standsFailed } from "../refs/reference-target";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET, useContentsPaneWidth } from "./contents-frame";
@@ -61,7 +63,9 @@ export function IssueOutlinePage(): ReactNode {
  * but by adding. The copy goes with INFRA-1196's last step, which removes today's page.
  */
 function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-  const issue = useQuery(issueQuery(route.key, true));
+  const read = issueQuery(route.key, true);
+  const issue = useQuery(read);
+  const failed = useFailedRead(read.queryKey);
   const [body, setBody] = useState<HTMLDivElement | null>(null);
   const contentsWidth = useContentsPaneWidth(body);
   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
@@ -76,11 +80,11 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
 
   // The shell gives the page's column no padding of its own (`app.tsx`), so what the page draws
   // in place of its slots takes the inset its header would.
-  if (issue.isError) {
+  if (issue.isError || standsFailed(issue)) {
     return (
       <IssueLoadError
         className={`pt-2 ${PAGE_INSET}`}
-        error={issue.error}
+        error={failed?.error ?? issue.error}
         issueKey={route.key}
         onRetry={() => issue.refetch()}
         retrying={issue.isFetching}
@@ -88,7 +92,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
     );
   }
   if (issue.data === undefined) {
-    return <p className={`pt-2 ${PAGE_INSET} ${textMutedOnCanvas}`}>Loading issue…</p>;
+    return <LoadingLine className={`pt-2 ${PAGE_INSET}`}>Loading issue…</LoadingLine>;
   }
 
   // The slots, each given the same props: the header and the view row across the page; then the

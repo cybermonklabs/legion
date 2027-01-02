@@ -138,12 +138,20 @@ describe("each read command with and without --as-of", () => {
   test("read of an issue leaves out the graph, the coverage and liveness, and says nothing present of its route or claim", async () => {
     const { present, past } = await readBothWays(READ_FORMS.issue, {
       noHistory: [
-        "GET /api/v1/agents",
         "GET /api/v1/issues/{key}/coverage",
         "GET /api/v1/references",
+        "GET /api/v2/agents/states",
+        "GET /api/v2/issues/{key}",
         "GET /api/v2/issues/{key}/reference-summary",
+        "GET /api/v2/references",
       ],
-      parts: [LEFT_OUT.graph, LEFT_OUT.issueReferences, LEFT_OUT.coverage, LEFT_OUT.liveness],
+      parts: [
+        LEFT_OUT.graph,
+        LEFT_OUT.issueReferences,
+        LEFT_OUT.coverage,
+        LEFT_OUT.legion,
+        LEFT_OUT.liveness,
+      ],
       fields: ISSUE_FIELDS,
     });
     expect(body(present.stdout)).toEqual(
@@ -151,6 +159,7 @@ describe("each read command with and without --as-of", () => {
         `Claimed by: ${HOLDER_TITLE} since ${AT}`,
         `Route: role:implementer (held by ${HOLDER_TITLE})`,
         "Components: cli",
+        "Legion: has not started it: it waits for the approval of its tree's design",
         "- a5c00001-0000-4000-8000-000000000001: Which way should the release go?",
       ])
     );
@@ -162,6 +171,7 @@ describe("each read command with and without --as-of", () => {
         `Route: role:implementer (whether it reaches anyone is left out at ${CUT})`,
         `Components: left out at ${CUT}`,
         `Coverage: left out at ${CUT}`,
+        `Legion: left out at ${CUT}`,
         `- a5c00001-0000-4000-8000-000000000001: left out at ${CUT}`,
       ])
     );
