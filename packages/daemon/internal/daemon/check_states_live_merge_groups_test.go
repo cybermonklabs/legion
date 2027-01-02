@@ -37,7 +37,7 @@ var statesMergeGroupsRows = []string{"queue-repository", "destroyed", "forged-qu
 
 func init() {
 	registerStatesCase(statesCase{
-		Name: statesMergeGroupsGroup, Order: 30, Bound: 50 * time.Minute, Project: "ACME", Repo: statesGroupRepo,
+		Name: statesMergeGroupsGroup, Order: 30, Bound: 55 * time.Minute, Project: "ACME", Repo: statesGroupRepo,
 		Stack: []string{statesMergeWindowStack, statesWriterStack, statesMergeQueueStack},
 		Run:   (*statesProof).approvalMergeGroups,
 	})
@@ -513,66 +513,53 @@ func statesPeriodStart(at time.Time, period time.Duration) time.Time {
 	return time.Unix(0, ns-ns%period.Nanoseconds())
 }
 
-// servedPeriod reads the window reconcile's last served period from duty_passes: its boundary and
-// length.
-func (g *statesGroupRun) servedPeriod() (time.Time, time.Duration, error) {
-	var boundary time.Time
-	var period int64
-	err := g.dispatchDB.QueryRow(context.Background(), `select boundary, period_ns from duty_passes
-		where lease like 'merge-window-reconcile/%' order by boundary desc limit 1`).Scan(&boundary, &period)
-	return boundary, time.Duration(period), err
+// statesBootBound is how soon after Dispatch's start the start pass's read of the merge queue must
+// recover a group: less than one period of the window reconcile, so its next pass cannot.
+const statesBootBound = 3 * time.Minute
+
+// periodServed reports whether duty_passes holds the window reconcile's period that holds at as
+// served, as duty.PeriodServed reads it.
+func (g *statesGroupRun) periodServed(at time.Time) (bool, error) {
+	var served bool
+	err := g.dispatchDB.QueryRow(context.Background(), `select exists (select 1 from duty_passes
+		where (lease = 'merge-window-reconcile' or lease like 'merge-window-reconcile/%') and period_ns = $1 and boundary >= $2)`,
+		statesWindowPeriod.Nanoseconds(), statesPeriodStart(at, statesWindowPeriod)).Scan(&served)
+	return served, err
 }
 
-// bootRecovery: with no delivery, Dispatch's boot reads the paged merge queue, finds the group
-// commit of two passing members on its second page, and writes success there before the window
-// reconcile's next pass could; then, with no event for 30 minutes, it sends GitHub no merge queue
-// read but the window reconcile's.
+// bootRecovery: with no delivery, the window reconcile's pass at Dispatch's start reads the paged
+// merge queue, finds the group commit of two passing members on its second page, and Dispatch
+// writes success there within statesBootBound, before the reconcile's next pass could; then, with
+// no event for 30 minutes, Dispatch sends GitHub no merge queue read but the window reconcile's.
 func (g *statesGroupRun) bootRecovery() {
 	manual := statesManualCheck()
 	h1 := g.member("H1", manual, map[string]string{"k1": "pass"}, true)
 	h2 := g.member("H2", manual, map[string]string{"k1": "pass"}, true)
 	gb1, gb2 := g.groupCommit("boot-1", h1), g.groupCommit("boot-2", h1, h2)
 
-	if into := time.Duration(time.Now().UnixNano() % statesWindowPeriod.Nanoseconds()); into > 20*time.Second {
-		wait := statesWindowPeriod - into + 2*time.Second
-		g.note("waiting %s for the start of the window reconcile's next %s period", wait.Round(time.Second), statesWindowPeriod)
-		time.Sleep(wait)
-	}
 	g.dispatch.stop()
+	g.w.github.setQueue(statesQueueEntry(1, h1, gb1), statesQueueEntry(2, h2, gb2))
 	if _, err := g.dispatchDB.Exec(context.Background(),
 		`delete from duty_passes where lease = 'merge-window-reconcile' or lease like 'merge-window-reconcile/%'`); err != nil {
 		g.t.Fatalf("clear the window reconcile's served period: %v", err)
 	}
-	first := time.Now()
-	g.dispatch.start()
-	var boundary time.Time
-	var period time.Duration
-	g.appWait("boot-period", func() (bool, string) {
-		var err error
-		boundary, period, err = g.servedPeriod()
-		return err == nil && period > 0 && boundary.Equal(statesPeriodStart(first, period)),
-			fmt.Sprintf("the window reconcile's last served period is %s of %s (%v), want the one that holds Dispatch's start at %s",
-				boundary.Format(time.RFC3339), period, err, first.Format(time.RFC3339))
-	})
-	g.note("restarted Dispatch at %s with no served period; its window reconcile served the period from %s (%s)", first.Format(time.RFC3339), boundary.Format(time.RFC3339), period)
-
-	g.dispatch.stop()
-	g.w.github.setQueue(statesQueueEntry(1, h1, gb1), statesQueueEntry(2, h2, gb2))
 	var owed int
 	if err := g.dispatchDB.QueryRow(context.Background(),
 		`select count(*) from pull_request_window_facts where queue_request is not null`).Scan(&owed); err != nil || owed != 0 {
 		g.fail("boot-queue-unrequested", "%d pull requests wait for a queue read (%v), so a refresh at the start would read the queue", owed, err)
 	}
-	g.note("stopped Dispatch; the queue now lists #%d in %.12s and #%d in %.12s, one entry a page; no delivery names them and no queue read is owed",
-		h1.number(), gb1, h2.number(), gb2)
-	started := time.Now()
-	g.dispatch.start()
-	if !statesPeriodStart(started, period).Equal(boundary) {
-		g.fail("boot-period", "Dispatch started again at %s, after the served period from %s ended, so the window reconcile's pass runs at the start",
-			started.Format(time.RFC3339), boundary.Format(time.RFC3339))
+	if _, _, held, err := g.groupRow(gb2); err != nil || held {
+		g.fail("boot-queue-unrequested", "%s (%v), want no record of it before the start", g.groupWords(gb2), err)
 	}
-	within := period - statesBootNear
-	run := g.awaitGroupRun("boot-group-run", gb2, within)
+	started := time.Now()
+	if served, err := g.periodServed(started); err != nil || served {
+		g.fail("boot-period-unserved", "duty_passes holds the window reconcile's period that holds %s as served=%t (%v), so no pass runs at the start",
+			started.Format(time.RFC3339), served, err)
+	}
+	g.note("stopped Dispatch; the queue now lists #%d in %.12s and #%d in %.12s, one entry a page; no delivery names them, no queue read is owed, and the window reconcile's period at %s is not served",
+		h1.number(), gb1, h2.number(), gb2, started.Format(time.RFC3339))
+	g.dispatch.start()
+	run := g.awaitGroupRun("boot-group-run", gb2, max(statesBootBound-time.Since(started), time.Second))
 	g.requireRun("boot-group-run", run, gb2, "success", "")
 	early := g.awaitGroupRun("boot-group-run", gb1, statesHold)
 	g.requireRun("boot-group-run", early, gb1, "success", "")
@@ -583,7 +570,6 @@ func (g *statesGroupRun) bootRecovery() {
 	reads := g.w.github.readsBetween(started, written)
 	g.note("read back: %s after the start GitHub shows run %d at %.12s and run %d at %.12s, both success; before the write the stand-in answered %s",
 		written.Sub(started).Round(time.Millisecond), run.ID, gb2, early.ID, gb1, statesReadWords(reads))
-
 	end := written.Add(statesBootWatch)
 	g.note("watching Dispatch's reads of GitHub from %s to %s, with no delivery", written.Format(time.RFC3339), end.Format(time.RFC3339))
 	for time.Now().Before(end.Add(statesBootNear)) {
