@@ -307,7 +307,7 @@ func (s *server) goingWithdrawal(ctx context.Context, requestID string, state go
 	return goingEvent{Sequence: ending, Event: graphstore.RunWithdrawal}, nil
 }
 
-func (s *server) recordGoingSources(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
+func (s *server) recordGoingSources(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body, counted []string) error {
 	if len(hits) == 0 {
 		return nil
 	}
@@ -324,6 +324,9 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 		case refs.ItemMessage:
 			messages = append(messages, hit.ID)
 		}
+	}
+	for _, key := range counted {
+		kinds, ids = append(kinds, "issue"), append(ids, key)
 	}
 	_, err := s.deps.Store.Pool.Exec(ctx, `
 		with sources as (

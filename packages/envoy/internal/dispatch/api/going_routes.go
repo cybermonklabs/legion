@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -25,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/poolguard"
@@ -82,7 +83,7 @@ type textModelSetting struct {
 }
 
 func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, caller model.Actor, input createGoingRequestInput) {
-	words := strings.TrimSpace(pmdoc.LineFeeds(input.Words))
+	words := strings.TrimSpace(lineending.ToLF(input.Words))
 	if words == "" {
 		writeError(w, r, apicode.GoingInput, "words is required: the question to answer")
 		return
@@ -217,7 +218,7 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 		Words:  request.Words,
 		Page:   page,
 		Search: search,
-		Bodies: s.goingBodies(request.ID),
+		Bodies: s.goingBodies(request.ID, caller),
 		Named:  s.goingNamed(request.Project, caller),
 		OnOutcome: func(outcome going.Outcome) error {
 			record.Card = &modelrun.CardRun{ModelCalls: outcome.ModelCalls, Searches: outcome.Searches, SeedBodyChars: outcome.SeedBodyChars}
@@ -242,19 +243,19 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 	}
 }
 
-func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
-	return func(ctx context.Context, q string) ([]going.Hit, error) {
+func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) (going.Found, error) {
+	return func(ctx context.Context, q string) (going.Found, error) {
 		ctx = withRequestViewer(ctx, caller)
 		viewer, err := s.requestViewer(ctx)
 		if err != nil {
-			return nil, err
+			return going.Found{}, err
 		}
 		parameters := searchParameters{text: q, project: project, limit: searchDefaultLimit, who: author, viewer: viewer, waitForMeaning: true}
 		found, err := s.runSearch(ctx, origin, parameters)
 		if err != nil {
-			return nil, err
+			return going.Found{}, err
 		}
-		return goingHits(found), nil
+		return going.Found{Hits: goingHits(found), Incomplete: found.Degraded != ""}, nil
 	}
 }
 
@@ -283,13 +284,17 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 	return result.Owner.Name
 }
 
-func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit) (map[string]going.Body, error) {
+func (s *server) goingBodies(requestID string, caller model.Actor) func(context.Context, []going.Hit) (map[string]going.Body, error) {
 	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
-		texts, err := goingItemText(ctx, s.deps.Store.Pool, hits, contracts.GoingHitRuneMax)
+		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
 		if err != nil {
 			return nil, err
 		}
-		if err := s.recordGoingSources(ctx, requestID, hits, texts); err != nil {
+		texts, counted, err := goingItemText(ctx, s.deps.Store.Pool, viewer, hits, contracts.GoingHitRuneMax)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.recordGoingSources(ctx, requestID, hits, texts, counted); err != nil {
 			return nil, err
 		}
 		return texts, nil
@@ -336,6 +341,11 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	after := goingResumeFrom(r)
+	var answer *goingAnswerTree
+	read := after
+	if wantsDisplayTrees(r) {
+		answer, read = &goingAnswerTree{}, 0
+	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -357,10 +367,18 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	defer done()
 	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
 	for {
-		frames, state, err := s.readGoingStream(ctx, id, after)
+		frames, state, err := s.readGoingStream(ctx, id, read)
 		if err != nil || ctx.Err() != nil {
 			return
 		}
+		if len(frames) != 0 {
+			read = frames[len(frames)-1].Sequence
+		}
+		if err := answer.streamed(frames); err != nil {
+			slog.Warn("dispatch going: read an answer for its tree", "request", id, "error", err)
+			return
+		}
+		frames = slices.DeleteFunc(frames, func(frame goingEvent) bool { return frame.Sequence <= after })
 		if !state.Withdrawn && len(frames) != 0 {
 			visible, err := s.canReplayShortCard(ctx, id, actor)
 			if err != nil {

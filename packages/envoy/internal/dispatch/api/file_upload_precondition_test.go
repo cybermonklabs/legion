@@ -363,11 +363,12 @@ func TestFileUploadNamingABlocksBaseIsRefused(t *testing.T) {
 
 func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	t.Parallel()
+	logs, logger := serverLog()
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now()), metrics: registry})
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now()), metrics: registry, logger: logger})
 	issue := createArtifactIssue(t, handler)
 	c := fileUpload{handler: handler, database: database, file: uploadedFiles[0], owner: uploadOwners[0], issue: issue}
-	_, token := c.create(t)
+	artifactID, token := c.create(t)
 	if sample := counterSampleLine(t, registry, unguardedFileReplacementsMetric); sample != "" {
 		t.Fatalf("after a first upload the counter reads %q, want no replacement counted", sample)
 	}
@@ -382,5 +383,9 @@ func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	}
 	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 0"; sample != want {
 		t.Fatalf("the documents' counter reads %q, want %q: no document replacement counted", sample, want)
+	}
+	logged := logs.Lines(unguardedFileReplacementMessage)
+	if strings.Count(logged, "\n") != 1 || !strings.Contains(logged, "artifact="+artifactID) || !strings.Contains(logged, "file="+issue.Key+"/notes-txt") {
+		t.Fatalf("the lines logging the replacement naming no token = %q, want one naming artifact %s and file %s/notes-txt", logged, artifactID, issue.Key)
 	}
 }

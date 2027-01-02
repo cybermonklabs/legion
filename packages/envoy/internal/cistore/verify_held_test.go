@@ -62,6 +62,7 @@ func holdCached(t *testing.T, writer *Writer, s *Store, fake *clocktest.Fake, re
 
 // If this test fails because it is brittle, delete it.
 func TestARequestDispatchHoldsLogsNoErrorUntilItStopsHolding(t *testing.T) {
+	t.Parallel()
 	const minute = time.Minute
 	for _, tc := range []struct {
 		name         string
@@ -115,6 +116,7 @@ func TestARequestDispatchHoldsLogsNoErrorUntilItStopsHolding(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestATakeoverCountsNoHoldWrittenBeforeIt(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -153,6 +155,7 @@ func TestATakeoverCountsNoHoldWrittenBeforeIt(t *testing.T) {
 }
 
 func TestAHoldWritesOnlyANewerHoldOnARecordTheBucketHolds(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -187,6 +190,7 @@ func TestAHoldWritesOnlyANewerHoldOnARecordTheBucketHolds(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAHoldReadInABucketSinceCreatedAgainBlocksNoLaterHold(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		race bool
@@ -275,7 +279,7 @@ func newBucketRig(t *testing.T) *bucketRig {
 	for i := range 40 {
 		other := recordRunsCheck("lint", uint64(i+1), "queued", "", "2026-11-22T00:05:00Z")
 		other.SHA = "1111111111111111111111111111111111111111"
-		if err := r.s.Record(context.Background(), other); err != nil {
+		if _, err := r.s.Record(context.Background(), other); err != nil {
 			t.Fatalf("record another head: %v", err)
 		}
 	}
@@ -309,6 +313,7 @@ func (r *bucketRig) holdAcrossRecreate(t *testing.T, during func()) {
 
 // If this test fails because it is brittle, delete it.
 func TestAHoldOfAnEarlierBucketDoesNotDelayANewWaitsError(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		stale        bool
@@ -360,6 +365,7 @@ func TestAHoldOfAnEarlierBucketDoesNotDelayANewWaitsError(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAStreamTheListenerCannotReadLeavesTheHeadAlerting(t *testing.T) {
+	t.Parallel()
 	const minute = time.Minute
 	for _, tc := range []struct {
 		name            string

@@ -53,6 +53,30 @@ func TestASessionRegistryGivenNoRequestWaitHasTenSeconds(t *testing.T) {
 	}
 }
 
+// The listener gives neither store a clock.
+func TestAStoreGivenNoClockReadsTheMachines(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t)
+	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionRequestWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1))...)
+	if err != nil {
+		t.Fatalf("open known-session store: %v", err)
+	}
+	t.Cleanup(known.StopWatch)
+
+	for store, now := range map[string]func() time.Time{"registry": registry.now, "known-session store": known.now} {
+		before := time.Now()
+		read := now()
+		if after := time.Now(); read.Before(before) || read.After(after) {
+			t.Errorf("the %s's clock read %v between %v and %v on the machine's", store, read, before, after)
+		}
+	}
+}
+
 // A listener gives its known store no clock. In a testing/synctest bubble the store's default clock is
 // the bubble's, so the attempt's limit shows to the nanosecond on a machine of any speed.
 func TestAKnownStoreGivenNoClockEndsAnUnansweredAttemptAtThirtySeconds(t *testing.T) {

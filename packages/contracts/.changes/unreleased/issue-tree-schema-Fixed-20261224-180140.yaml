@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The Dispatch v2 issue tree schema no longer lists nested ask and decision details that the response does not return. The ask and decisions routes still return those details.
-time: 2026-12-24T18:01:40Z
-custom:
-    Issue: INFRA-6469

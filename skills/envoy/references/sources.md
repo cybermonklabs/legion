@@ -6,8 +6,11 @@
 - **Choose channel or thread.** A channel topic is `notifications.slack.<team>.<channel>.message` or `.mention`. The `.mention` topic carries Slack's `app_mention` events.
   A thread is `notifications.slack.<team>.<channel>.thread.<ts>.>`. Use `thread_ts` for `<ts>`, with its dot replaced by `_`.
 - **Read the payload.** Read `subtype` for edits, deletes and bot messages, `thread_ts` for replies, and `bot_id` and `bot_name` when a bot sent it.
-- **If you reply, use the thread.** In a Legion daemon controller or worker pod, use `slack_post`, which posts as the Legion Slack app with its token.
-  In other sessions, use the Slack secret and tool your deployment names.
+- **If you reply, use the thread.** Use `slack_post`. It posts as the Slack bot whose broker secret your deployment names in `SLACK_POST_SECRET_NAME`; in a Legion daemon controller or worker pod, that is the Legion Slack app.
+  Where `slack_post` refuses because `SLACK_POST_SECRET_NAME` is unset, empty or not an uppercase secret name, it posted nothing: use the Slack tool your deployment's instructions name.
+- **Post only in a channel.** Legion never sends a person a direct message. `slack_post` refuses a direct message (`D...`), a person (`U...`, `W...`), a `G...` ID and a conversation that Slack calls a direct message or a group direct message.
+  Behind the airlock, the secrets broker carries the bot token only on a few reads, that one post to a channel, and a file's download.
+  To reach a person, mention them in the channel or its thread.
 
 ```text
 envoy_subscribe(["notifications.slack.T01234567.C01234567.thread.1_000.>"])

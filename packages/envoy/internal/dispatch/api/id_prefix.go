@@ -36,7 +36,7 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 }
 
 func (route apiRoute) answersAmbiguousID() bool {
-	if route.IDs != nil && route.IDs.resolves() {
+	if route.IDs != nil && resolves(*route.IDs) {
 		return true
 	}
 	return slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool {
@@ -88,7 +88,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		}
 		who := actor.Recorded()
 		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen, Documents: true}
-		if !resolved || viewerSeesEveryRow(seen) {
+		if !resolved || access.SeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}
 		if id != "" {

@@ -15,6 +15,7 @@ go_library(
         "dispatch_frame_generated.go",
         "dispatch_issue_event.go",
         "dispatch_status_comment.go",
+        "dispatch_stop_event.go",
         "generated.go",
         "github_authority_event.go",
         "github_body.go",
@@ -55,7 +56,9 @@ go_test(
         "ci_repair_test.go",
         "ci_unattributed_test.go",
         "dedupe_test.go",
+        "dispatch_artifact_event_test.go",
         "dispatch_frame_test.go",
+        "dispatch_issue_event_test.go",
         "export_test.go",
         "flow_fixture_test.go",
         "generated_test.go",
@@ -106,6 +109,8 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/claim:__pkg__",
+        # dispatch_read_test resolves a refusal code named by a constant of this package
+        "//scripts/search-measure:__pkg__",
     ],
 )
 

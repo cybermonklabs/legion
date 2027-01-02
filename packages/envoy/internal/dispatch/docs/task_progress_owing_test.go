@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -34,7 +36,10 @@ func TestAVersionAnOlderBuildWritesUncountedIsCountedOnItsNotify(t *testing.T) {
 	key := seedUncountedIssue(t, database, 1, oneOfTwo)
 	_, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	hub := hubtest.New(t, database)
 	owed, membership := taskProgressWakes(hub)
 	hub.Start()
@@ -145,8 +150,9 @@ func TestAVersionThisBuildCountsOwesNothing(t *testing.T) {
 }
 
 // A count a stamp of another rule vouches for is owed at the loop's boot: no trigger follows a
-// stamp, so nothing owes it before, and the boot round counts it again by this build's rule. The
-// control, an issue counted and stamped by this build, is not written.
+// stamp, so nothing owes it before, and the first round that leaves no drift has counted it again
+// by this build's rule. That is the boot round unless a limit ended its owe step on a slow machine.
+// The control, an issue counted and stamped by this build, is not written.
 func TestAStampOfAnotherRuleIsOwedAtBoot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -163,13 +169,13 @@ func TestAStampOfAnotherRuleIsOwedAtBoot(t *testing.T) {
 
 	service, _ := hookedTaskProgressService(t, database, Deps{})
 	loop := runTaskProgressLoop(t, service)
-	loop.awaitRounds(t, 1, "the loop to end its boot round")
+	loop.awaitNoDriftLeft(t, "the loop to end a round with no drift left")
 	requireCounted(t, database, stale, 1, 2, 1)
 	requireCounted(t, database, control, 1, 2, 1)
 	if after := rowXmin(t, database, "issue_task_progress_rules", "issue_key", control); after != controlStamp {
 		t.Errorf("the control's stamp was written again (xmin %s, was %s)", after, controlStamp)
 	}
-	requireTaskOwed(t, database, "after the boot round,")
+	requireTaskOwed(t, database, "after the round with no drift left,")
 }
 
 // A count a stamp of another rule vouches for, written after the loop's boot, is owed once a
@@ -196,10 +202,7 @@ func TestAStampOfAnotherRuleIsOwedWhenAProcessLeaves(t *testing.T) {
 		values (gen_random_uuid(), '{fingerprint}', $1) returning instance::text`, store.OwnerLockProtocol).Scan(&instance); err != nil {
 		t.Fatalf("register a process: %v", err)
 	}
-	_, logger := testLogger(slog.LevelInfo)
-	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	service, fake := newTaskProgressServiceOn(t, database)
 	var owed atomic.Int64
 	waits := make(chan loopWait, 1024)
 	service.taskProgressTest = &taskProgressTest{rulesOwed: func() { owed.Add(1) }, waiting: recordWaits(service, waits)}
@@ -340,7 +343,10 @@ func TestAMissedNotifyIsCaughtByTheHubsReconnectWake(t *testing.T) {
 		Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true,
 		Clock: clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)), NoCompactionQueue: true,
 	})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	waits := make(chan loopWait, 64)
 	service.taskProgressTest = &taskProgressTest{waiting: recordWaits(service, waits)}
 	runServedTaskProgress(t, service, owed, membership)

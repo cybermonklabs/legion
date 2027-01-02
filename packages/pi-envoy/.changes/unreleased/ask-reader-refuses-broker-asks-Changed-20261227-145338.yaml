@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  `asking-well` tells an agent not to ask a person to approve a secrets-broker request, renew a
-  broker grant or open the broker's approval page: a request that waits for a person is already
-  in their Dispatch Inbox. The fresh reader of a draft ask, now started with the skill, refuses
-  such a draft, and the agent reads the decision with `agent-secrets status` instead.
-time: 2026-12-27T14:53:38Z
-custom:
-  Issue: ask-reader-refuses-broker-asks

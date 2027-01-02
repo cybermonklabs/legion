@@ -251,18 +251,18 @@ func LineFeedAttrs(attrs map[string]any) map[string]any {
 	for name, value := range attrs {
 		switch value := value.(type) {
 		case string:
-			out[name] = LineFeeds(value)
+			out[name] = lineending.ToLF(value)
 		case []string:
 			items := make([]string, len(value))
 			for index, item := range value {
-				items[index] = LineFeeds(item)
+				items[index] = lineending.ToLF(item)
 			}
 			out[name] = items
 		case []any:
 			items := make([]any, len(value))
 			for index, item := range value {
 				if text, ok := item.(string); ok {
-					item = LineFeeds(text)
+					item = lineending.ToLF(text)
 				}
 				items[index] = item
 			}
@@ -360,7 +360,7 @@ func parseMarkdownSource(
 	}
 	sortNodeMarks(doc)
 	if err := validateWithin(doc, within); err != nil {
-		return nil, err
+		return nil, withTypedContentLocation(err, root, source, at.line)
 	}
 	if read != nil {
 		read(doc, root, source, rest, offsets)
@@ -704,7 +704,7 @@ func textOutside(paragraph ast.Node, source []byte) string {
 	return rest
 }
 
-func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, bool, error) {
+func parseTableRows(markdown string, width int, labels []string, budget *WriteBudget) ([]*Node, bool, error) {
 	if width == 0 {
 		return nil, false, nil
 	}
@@ -731,12 +731,23 @@ func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, b
 
 	header := syntheticTableHeader(width)
 	firstLine := 1 + strings.Count(markdown[:start], "\n") - strings.Count(header, "\n")
-	parsed, err := parseStampedAt(header+markdown[start:end]+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, mintBlockID)
+	parse := func(rows string, budget *WriteBudget) (*Node, error) {
+		return parseStampedAt(header+rows+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, mintBlockID)
+	}
+	before := *budget
+	parsed, err := parse(markdown[start:end], budget)
 	if wide := (wideRow{}); errors.As(err, &wide) && wide.firstBlock {
 		return nil, true, fmt.Errorf("%w: got %d cells, table has %d", ErrTableWidth, wide.cells, wide.width)
 	}
 	if err != nil {
 		return nil, false, err
+	}
+	if referred := referredLabels(markdown[start:end], labels); len(referred) > 0 {
+		if doc, err := parse(WithStandInDefinitions(markdown[start:end], referred), &before); err == nil {
+			if kept, ok := withoutStandIns(doc, referred); ok && sameButReferences(parsed.Children, kept.Children) {
+				parsed, *budget = kept, before
+			}
+		}
 	}
 	if len(parsed.Children) != 1 || parsed.Children[0].Type != "table" {
 		return nil, false, nil
@@ -959,11 +970,12 @@ func parseTypedDirective(directive *typedDirective, source []byte, footnotes map
 	}
 	_, fill := directive.Attribute(displayFillAttr)
 	opensAdmitted := len(children) > 0 && AdmitsAfterContent(directive.Name, children[0].Type)
-	return &Node{
+	directive.converted = &Node{
 		Type:     directive.Name,
 		Attrs:    directive.values,
 		Children: emptyParagraphFirst(children, fill || opensAdmitted || opensWithAParagraph(directive.Name)),
-	}, nil
+	}
+	return directive.converted, nil
 }
 
 func opensWithAParagraph(name string) bool {
@@ -1160,6 +1172,9 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 				}
 			}
 			children = appendTextPiece(children, parseTextValue(current, raw, active), active)
+			if soft && keepsLineBreak(current) && !insideImage(current) {
+				hard, soft = true, false
+			}
 			if hard {
 				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
 			}

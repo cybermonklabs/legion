@@ -6,7 +6,7 @@ import {
   tokenFilesSet,
 } from "../dispatch-config";
 import type { DispatchHost } from "../dispatch-cwd";
-import { sessionDirectory } from "../dispatch-session-directory";
+import { registeredCodexSession, sessionDirectory } from "../dispatch-session-directory";
 import { formatDispatchWarning } from "../dispatch-warning";
 import type { EnvoyConfig, SectionOff } from "../envoy-config";
 import { messageFor } from "../errors";
@@ -60,7 +60,7 @@ function hostSession(
           "ENVOY_SESSION_ID or CLAUDE_CODE_SESSION_ID",
         ]
       : host === "codex"
-        ? [env.CODEX_THREAD_ID, "CODEX_THREAD_ID"]
+        ? [registeredCodexSession(env) ?? env.CODEX_THREAD_ID, "CODEX_THREAD_ID"]
         : [env.DISPATCH_SESSION_ID, "DISPATCH_SESSION_ID"];
   if (sessionId === undefined) {
     return {

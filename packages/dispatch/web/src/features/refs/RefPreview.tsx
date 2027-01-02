@@ -394,7 +394,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         <span className={`ml-2 font-normal ${textPrimaryOnSurface}`}>{issue.title}</span>
       </Heading>
       <span className="mt-2 flex flex-wrap items-center gap-2">
-        <StatusPill>{statusText(issue.status)}</StatusPill>
+        <StatusPill status={issue.status}>{statusText(issue.status)}</StatusPill>
         <PriorityBadge priority={priority} />
         <LabelsInline labels={issue.labels ?? []} />
         {(issue.open_asks ?? []).length === 0 ? null : (

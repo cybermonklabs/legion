@@ -176,16 +176,28 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 	}
 }
 
+// subscribes is admitsPlain for a grant none of whose subscribe entries carries a queue group, which
+// admitsPlain skips and a grant that must not hold one would then hide.
 func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool {
 	t.Helper()
 	for _, entry := range slices.Concat(grant.Subscribe, grant.SubscribeDeny) {
-		require.Len(t, strings.Fields(entry), 1,
-			"subscribe entry %q carries a queue group, which subscribes does not model", entry)
+		require.Len(t, strings.Fields(entry), 1, "subscribe entry %q carries a queue group", entry)
 	}
-	if slices.ContainsFunc(grant.SubscribeDeny, func(deny string) bool { return natsserver.SubjectsCollide(subject, deny) }) {
-		return false
+	return admitsPlain(grant, subject)
+}
+
+// admitsPlain reports whether grant lets a connection make a subscription of subject with no queue
+// group. nats-server admits one only through an allow entry with no queue group that covers it; a
+// deny entry with no queue group that overlaps it refuses it here, which is stricter than the
+// server, whose deny refuses only a subscription it covers.
+func admitsPlain(grant natsgrant.Permissions, subject string) bool {
+	plain := func(entries []string, matches func(subject, entry string) bool) bool {
+		return slices.ContainsFunc(entries, func(entry string) bool {
+			fields := strings.Fields(entry)
+			return len(fields) == 1 && matches(subject, fields[0])
+		})
 	}
-	return slices.ContainsFunc(grant.Subscribe, func(allow string) bool { return natsserver.SubjectMatchesFilter(subject, allow) })
+	return !plain(grant.SubscribeDeny, natsserver.SubjectsCollide) && plain(grant.Subscribe, natsserver.SubjectMatchesFilter)
 }
 
 func admits(entries []string, subject string) bool {
@@ -572,6 +584,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
+		{"audit-drill", natsgrant.AuditDrill(), natsgrant.AuditDrillInbox, nil},
+		{"audit-drill-control", natsgrant.AuditDrillControl(), natsgrant.AuditDrillControlInbox, nil},
 		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
 		{"edge", edge(t, "m", "PRIV"), "", []string{"_INBOX_envoy_edge_m.>"}},
@@ -912,14 +926,21 @@ func TestNamesSystemSubject(t *testing.T) {
 				system = append(system, entry)
 			}
 		}
-		require.Equal(t, []string{natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz, natsgrant.HoldCensusKick}, system, name)
+		require.Equal(t, []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"}, system, name)
 		require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grant.Subscribe, name)
 	}
 }
 
+var tableProjects = []string{"PRIV"}
+
+const (
+	tableDaemonAccount = "system:serviceaccount:example:daemon-priv"
+	tableGeneration    = "0123456789abcdefghijkl"
+)
+
 func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
-	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, []string{"PRIV"})
+	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, tableProjects, tableDaemonAccount, tableGeneration)
 	require.NoError(t, err)
 	return grants
 }

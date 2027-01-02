@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -122,6 +123,30 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		got := relays(row.copied).privateWithholds(row.session, bus.SessionMessage{Subject: row.subject, Data: row.data})
 		if got.action != row.want {
 			t.Errorf("%s: action %d (%q), want %d", row.name, got.action, got.reason, row.want)
+		}
+	}
+}
+
+func TestThePrivateRuleCutsWhatItsReaderMayNotSee(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	subject := contracts.DispatchIssueSubject("PUB", "PUB-1", "issue.updated")
+	data := routed(t, issueEvent("PUB", "issue.updated", model.IssueEventPayload{
+		Issue:     model.Issue{Key: "PUB-1", Title: "open", Status: "todo", BlockedBy: []string{"PRIV-2", "PUB-3"}},
+		Ancestors: []string{"PRIV-9"},
+	}), subject, "")
+	relays := &sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV")}
+	for sessionID, projects := range map[string][]string{"ses_without": {"INFRA"}, "ses_with": {"INFRA", "PRIV"}} {
+		if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: projects, BrokerToken: true}); err != nil {
+			t.Fatal(err)
+		}
+		verdict := relays.privateWithholds(sessionID, bus.SessionMessage{Subject: subject, Data: data})
+		seen := string(verdict.data(data))
+		if verdict.action != framePass || !strings.Contains(seen, "PUB-3") {
+			t.Errorf("%s: action %d, reason %q, frame %s", sessionID, verdict.action, verdict.reason, seen)
+		}
+		if whole := slices.Contains(projects, "PRIV"); strings.Contains(seen, "PRIV-2") != whole || strings.Contains(seen, "PRIV-9") != whole {
+			t.Errorf("%s names PRIV: %t, and gets %s", sessionID, whole, seen)
 		}
 	}
 }
@@ -240,6 +265,55 @@ func TestASuccessorReceivesAPrivateNoticeOnlyWhenItsTokenNamesTheOriginProject(t
 			received := rig.watch(t, taker, gateClaimant, gateRole, want...)
 			if got := received[item.EventID]; (got > 0) != (project == "PRIV") {
 				t.Errorf("the %s successor received the private notice %d times, want delivery only for PRIV", project, got)
+			}
+		})
+	}
+}
+
+func TestThePrivateRulePassesADirectPostToItsOwnSession(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}); err != nil {
+		t.Fatal(err)
+	}
+	m := &sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV")}
+	const other = "ses_w"
+	own, ownScoped := contracts.LegacyAgentSubject(payloadSession), contracts.AgentSubject("INFRA", payloadSession)
+	target := "session:" + payloadSession
+	unread := frameDrops(withheldDispatchProjectUnread)
+	mention := func(issue string) []byte {
+		return sent(t, apiEvent(issue, "comment.created", comment(issue, "@ses_v please look")),
+			map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target},
+			model.CommentMentionIdempotencyKey(commentID, target, "steer"), "")
+	}
+	type verdictCase struct {
+		name    string
+		subject string
+		data    []byte
+		want    frameVerdict
+	}
+	cases := []verdictCase{
+		{"a comment of an issue of the private project", own, mention("PRIV-1"), frameDrops(withheldPrivateProject)},
+		{"control: today's direct message", own, sent(t, apiEvent("", "message.created", message("", "Look at the build.", target)),
+			map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), framePasses()},
+		{"control: a comment of an issue of the token's project", own, mention("INFRA-1"), framePasses()},
+	}
+	for _, frame := range directPostFrames() {
+		cases = append(cases,
+			verdictCase{frame.name, own, directPost(t, frame.frame), framePasses()},
+			verdictCase{frame.name + ", on the session's new-form subject", ownScoped, directPost(t, frame.frame), framePasses()},
+			verdictCase{frame.name + ", on another session's subject", contracts.LegacyAgentSubject(other), directPost(t, frame.frame), unread},
+			verdictCase{frame.name + ", on another session's new-form subject", contracts.AgentSubject("INFRA", other), directPost(t, frame.frame), unread},
+			verdictCase{frame.name + ", to another session", own, directPost(t, frame.frame, payloadSet("direct_session_id", other)), unread},
+			verdictCase{frame.name + ", whose delivery line is aimed at another session", own, directPost(t, frame.frame, deliverySet("target", "session:"+other)), unread},
+			verdictCase{frame.name + ", with a payload key no such frame carries", own, directPost(t, frame.frame, payloadSet("thread_logins", []string{"alice"})), unread})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			verdict := m.privateWithholds(payloadSession, bus.SessionMessage{Subject: tc.subject, Data: tc.data})
+			if verdict != tc.want {
+				t.Fatalf("privateWithholds(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
+					tc.subject, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
 			}
 		})
 	}
@@ -505,6 +579,73 @@ func TestPrivateRelayUsesRegistrationFromAnotherReplica(t *testing.T) {
 	}
 }
 
+func TestRelayProjectsPlanReferencesAgainstCurrentPrivacy(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const subject = "notifications.dispatch.issue.INFRA.INFRA-1.plan.recorded"
+	const hiddenIssue = "PRIV-42"
+	const hiddenRef = "dispatch://PRIV-42/artifact/plan-md#b-produce@v3"
+	const publicRef = "dispatch://OPEN-7"
+	const localNeed = "local-work"
+	public := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	approved := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, subject), http.StatusOK, "subscribe without the producer project")
+	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "INFRA", "PRIV"), privOwner, subject), http.StatusOK, "subscribe with the producer project")
+	event := issueEvent("INFRA", "plan.recorded", map[string]any{
+		"issue": "INFRA-1", "source": "owner", "tasks": []map[string]any{
+			{"id": "dependent", "needs": []string{localNeed, hiddenRef, publicRef},
+				"qualified_needs": []map[string]string{
+					{"reference": hiddenRef, "issue": hiddenIssue, "task_key": "plan-md#produce@v3"},
+					{"reference": publicRef, "issue": "OPEN-7"},
+				},
+				"dependency_inputs": []map[string]string{
+					{"issue": hiddenIssue, "task_key": "plan-md#produce@v3", "evidence": "private-proof"},
+					{"issue": "OPEN-7", "evidence": "public-proof"},
+				},
+			},
+			{"id": "delegated", "child_issue": hiddenIssue},
+		},
+	})
+	publish := func(key string) {
+		t.Helper()
+		if _, err := rig.harness.client.JS().Publish(subject, routed(t, event, subject, key)); err != nil {
+			t.Fatalf("publish a stored plan: %v", err)
+		}
+	}
+	check := func(standIn *sessionStandIn, delivery string, visible bool) {
+		t.Helper()
+		frame := receiveFrames(t, standIn, 1)[0]
+		if frame.item.DedupeKey != delivery {
+			t.Fatalf("read delivery %q, want %q", frame.item.DedupeKey, delivery)
+		}
+		for _, text := range []string{"dependent", "delegated", localNeed, publicRef, "public-proof"} {
+			if !strings.Contains(frame.item.Payload, text) {
+				t.Errorf("delivery %s lost visible plan data %q", delivery, text)
+			}
+		}
+		for _, text := range []string{hiddenRef, hiddenIssue, "private-proof"} {
+			if present := strings.Contains(frame.item.Payload, text); present != visible {
+				if present {
+					t.Errorf("relay disclosed a newly private plan reference %q in %s", text, delivery)
+				} else {
+					t.Errorf("delivery %s hid authorized plan data %q", delivery, text)
+				}
+			}
+		}
+	}
+	prior, known := rig.private.current()
+	if !known || slices.Contains(prior, "PRIV") {
+		t.Fatalf("the original visibility reading is not public: %v, known=%t", prior, known)
+	}
+	publish("plan-before-private")
+	check(public, "plan-before-private", true)
+	check(approved, "plan-before-private", true)
+	rig.makePrivate(t, "PRIV")
+	publish("plan-after-private")
+	check(public, "plan-after-private", false)
+	check(approved, "plan-after-private", true)
+}
+
 func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWithThatProject(t *testing.T) {
 	t.Parallel()
 	const role, sender = "lead-reviewer", "ses_priv_role_sender"
@@ -591,10 +732,14 @@ func TestARoleMessageOnAWildcardOrMalformedSubjectLeavesNoKeptCopyForARoleNobody
 		coreNATSDeliveryHandler(rig.harness.config)(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + subject, Data: marshalListenerEnvelope(t, item)})
 		return item.EventID
 	}
-	for _, refused := range []string{"PRIV.*", "PRIV.>", "PRIV.." + role, "PRIV. " + role} {
+	refusals := []string{"PRIV.*", "PRIV.>", "PRIV.." + role, "." + role, role + ".", "PRIV. " + role, "PRIV.\t" + role}
+	for i, refused := range refusals {
 		eventID, subject := deliver(refused), contracts.RoleTopicPrefix+refused
 		if lines := linesIn(rig.harness.logs.String(), roleSubjectRefusedLine, map[string]any{"level": "WARN", "event_id": eventID, "subject": subject}); len(lines) != 1 {
 			t.Errorf("the lane logged %v for the message on %q, want one line", lines, subject)
+		}
+		if skipped := counterValue(t, metricsBody(t, rig.harness), deliveredSeries("skipped")); skipped != int64(i+1) {
+			t.Errorf("the lane counts %d messages skipped after the one on %q, want %d", skipped, subject, i+1)
 		}
 	}
 	want := []string{deliver("PRIV." + role), deliver(role)}

@@ -1,14 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# gazelle:build_tags testhooks
-
 go_library(
     name = "startup",
-    srcs = [
-        "cutover_notesthooks.go",  # keep
-        "cutover_testhooks.go",
-        "started.go",
-    ],
+    srcs = ["started.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/startup",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -36,7 +30,7 @@ go_test(
     ],
     embed = [":startup"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",

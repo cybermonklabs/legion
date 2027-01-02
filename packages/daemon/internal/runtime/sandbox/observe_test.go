@@ -366,6 +366,15 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			want:     runtime.Gone, detail: []string{"reports generation 1 exited (code 143, signal terminated)"},
 		},
 		{
+			row:     "8 the launcher reports the recorded generation exited and cannot tell that nothing of it still runs",
+			objects: withPod(modeRunning, nil, recorded, sandboxUID, running),
+			launcher: &shimwire.LauncherState{
+				Child:    &shimwire.LauncherChild{Generation: 1, PID: 42},
+				LastExit: &shimwire.LauncherExit{Generation: 1, Code: -1, Signal: "killed"},
+			},
+			want: runtime.Gone, detail: []string{"reports generation 1 exited (code -1, signal killed)"},
+		},
+		{
 			row:      "8 the launcher reports the recorded generation failed before its shim started",
 			objects:  withPod(modeRunning, nil, recorded, sandboxUID, running),
 			launcher: &shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: shimwire.LauncherExitSetupFailed}},

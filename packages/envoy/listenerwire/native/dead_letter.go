@@ -8,8 +8,22 @@ import (
 
 var (
 	deadLetterKeys = []string{"form", "identity", "recipient", "mailbox_stream_id", "reason", "sender_routing"}
-	holderKeys     = []string{"holder", "holder_generation", "holder_epoch"}
+	holderKeys     = []string{"holder", "holder_epoch"}
 )
+
+func nonempty(s string) bool { return s != "" && utf8.ValidString(s) }
+
+func (r *recordReader) deadLetterReason() DeadLetterReason {
+	r.keys([]string{"kind"}, "case")
+	reason := DeadLetterReason{Kind: r.matching("kind", nonempty, "a refusal reason")}
+	if r.has("case") {
+		reason.Case = r.word("case", agentInputRefusalCases)
+	}
+	if (reason.Kind == AgentInputRefused) != (reason.Case != "") {
+		r.fail("agent_input_refused requires its case, and other reasons carry none")
+	}
+	return reason
+}
 
 func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 	r := readRecord("dead letter", body, 0)
@@ -44,9 +58,8 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 			r.fail("role identity does not name its recipient's mailbox")
 		}
 		d.DeadLetterHolder = &DeadLetterHolder{
-			Holder:           r.session("holder"),
-			HolderGeneration: r.integer("holder_generation", JSONSequenceMax),
-			HolderEpoch:      r.integer("holder_epoch", JSONSequenceMax),
+			Holder:      r.session("holder"),
+			HolderEpoch: r.integer("holder_epoch", JSONSequenceMax),
 		}
 	} else {
 		recipient.keys([]string{"session_id", "context"})
@@ -64,16 +77,7 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 		}
 	}
 	d.MailboxStreamID = r.streamIdentity("mailbox_stream_id")
-	reason := r.object("reason", r.fields["reason"])
-	reason.keys([]string{"kind"}, "case")
-	nonempty := func(s string) bool { return s != "" && utf8.ValidString(s) }
-	d.Reason.Kind = reason.matching("kind", nonempty, "a refusal reason")
-	if reason.has("case") {
-		d.Reason.Case = reason.word("case", agentInputRefusalCases)
-	}
-	if (d.Reason.Kind == AgentInputRefused) != (d.Reason.Case != "") {
-		r.fail("agent_input_refused requires its case, and other reasons carry none")
-	}
+	d.Reason = r.object("reason", r.fields["reason"]).deadLetterReason()
 	routing := r.object("sender_routing", r.fields["sender_routing"])
 	routing.keys([]string{"session_id", "subject"})
 	d.SenderRouting.SessionID = routing.matching("session_id", nonempty, "a sender session id")

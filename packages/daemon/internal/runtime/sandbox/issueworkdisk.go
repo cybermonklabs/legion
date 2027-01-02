@@ -17,9 +17,17 @@ const (
 	workDiskStatePath    = "/var/run/workdisk"
 	workDiskFormat       = "legion.dev/workdisk-format"
 	workDiskLeanDir      = "/work/.legion-lean"
-	workDiskHelper       = "workdisk"
+	workDiskMounter      = "workdisk-mount"
+	workDiskFill         = "workdisk"
 	workDiskSeed         = "workdisk-seed"
 	workDiskSeedDeadline = 3 * time.Minute
+	workDiskLauncher     = "/usr/local/libexec/legion-workdisk-launcher"
+	workDiskSeedTool     = "/usr/local/libexec/legion-seed-lean"
+)
+
+const (
+	blockWorkProbeName   = "legion-block-work-probe"
+	blockWorkProbeScript = `seed=$1; shift; for tool in "$seed" "$1"; do test -x "$tool" || { printf 'the worker image Block work runs has no executable %s\n' "$tool" >&2; exit 1; }; done; exec "$@"`
 )
 
 func (l launch) blockWork() *BlockWork {
@@ -27,10 +35,14 @@ func (l launch) blockWork() *BlockWork {
 		return nil
 	}
 	cfg := l.microVM.BlockWork
-	if cfg == nil || len(cfg.Issues) != 0 && !slices.Contains(cfg.Issues, l.spec.Issue) {
+	if !cfg.selectsIssue(l.spec.Issue) {
 		return nil
 	}
 	return cfg
+}
+
+func (cfg *BlockWork) selectsIssue(issue string) bool {
+	return cfg != nil && (len(cfg.Issues) == 0 || slices.Contains(cfg.Issues, issue))
 }
 
 func (cfg *BlockWork) workerImage(projectImage string) string {
@@ -115,7 +127,7 @@ func (r *Runtime) withIssueBlockWork(l launch, cfg *BlockWork, spec *corev1.PodS
 	checkout.Command = append([]string{"/bin/sh", "-ec",
 		`"$@" && date -u +%Y-%m-%dT%H:%M:%S.%NZ > /legion/.legion-workspace-ready`, "workspace-init"}, checkout.Command...)
 	main := &spec.Containers[0]
-	main.Command = append([]string{"/usr/local/libexec/legion-workdisk-launcher"}, main.Command...)
+	main.Command = append([]string{workDiskLauncher}, main.Command...)
 	main.VolumeMounts = append(main.VolumeMounts, workDiskMount(workDiskPath, corev1.MountPropagationHostToContainer))
 	main.Env = slices.DeleteFunc(main.Env, func(e corev1.EnvVar) bool {
 		return e.Name == "ELAN_HOME" || e.Name == "LEGION_WORKDISK_RECORD" || e.Name == "LEGION_WORKDISK_POD_UID"
@@ -125,15 +137,14 @@ func (r *Runtime) withIssueBlockWork(l launch, cfg *BlockWork, spec *corev1.PodS
 		corev1.EnvVar{Name: "LEGION_WORKDISK_RECORD", Value: workDiskLeanDir},
 		workDiskClaimOwnerEnv("LEGION_WORKDISK_POD_UID", "metadata.uid"),
 	)
-	helperResources := corev1.ResourceList{
+	mountResources := corev1.ResourceList{
 		corev1.ResourceCPU:              resource.MustParse("100m"),
 		corev1.ResourceMemory:           resource.MustParse("256Mi"),
 		corev1.ResourceEphemeralStorage: resource.MustParse("128Mi"),
 	}
-	helper := corev1.Container{
-		Name: workDiskHelper, Image: cfg.Image, Command: []string{"/usr/local/bin/workdisk", "issue"},
-		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
-		Resources:     corev1.ResourceRequirements{Requests: helperResources, Limits: helperResources.DeepCopy()},
+	mounter := corev1.Container{
+		Name: workDiskMounter, Image: cfg.Image, Command: []string{"/usr/local/bin/workdisk", "issue"},
+		Resources: corev1.ResourceRequirements{Requests: mountResources, Limits: mountResources.DeepCopy()},
 		SecurityContext: &corev1.SecurityContext{
 			Privileged: new(true), RunAsUser: new(int64(0)), RunAsGroup: new(int64(0)), RunAsNonRoot: new(false),
 		},
@@ -146,14 +157,24 @@ func (r *Runtime) withIssueBlockWork(l launch, cfg *BlockWork, spec *corev1.PodS
 			workDiskMount(workDiskPath, corev1.MountPropagationBidirectional),
 			{Name: workDiskStateVolume, MountPath: workDiskStatePath},
 		},
-		StartupProbe: &corev1.Probe{
-			ProbeHandler:  corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"test", "-f", workDiskStatePath + "/ready"}}},
-			PeriodSeconds: 1, FailureThreshold: 120,
-		},
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+	}
+	fillResources := corev1.ResourceList{
+		corev1.ResourceCPU:              resource.MustParse("50m"),
+		corev1.ResourceMemory:           resource.MustParse("64Mi"),
+		corev1.ResourceEphemeralStorage: resource.MustParse("64Mi"),
+	}
+	fill := corev1.Container{
+		Name: workDiskFill, Image: cfg.Image, Command: []string{"/usr/local/bin/workdisk", "fill"},
+		RestartPolicy:            new(corev1.ContainerRestartPolicyAlways),
+		Resources:                corev1.ResourceRequirements{Requests: fillResources, Limits: fillResources.DeepCopy()},
+		SecurityContext:          restrictedContainer(),
+		Env:                      []corev1.EnvVar{workDiskClaimOwnerEnv("WORKDISK_POD_UID", "metadata.uid")},
+		VolumeMounts:             []corev1.VolumeMount{workDiskMount(workDiskPath, corev1.MountPropagationHostToContainer)},
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 	}
 	seed := corev1.Container{
-		Name: workDiskSeed, Image: workerImage, Command: []string{"/usr/local/libexec/legion-seed-lean"},
+		Name: workDiskSeed, Image: workerImage, Command: []string{workDiskSeedTool},
 		Env: []corev1.EnvVar{
 			workDiskClaimOwnerEnv("LEGION_WORKDISK_POD_UID", "metadata.uid"),
 			{Name: "LEGION_ISSUE", Value: l.spec.Issue},
@@ -165,6 +186,5 @@ func (r *Runtime) withIssueBlockWork(l launch, cfg *BlockWork, spec *corev1.PodS
 		Resources: l.kind.resources(r), SecurityContext: restrictedContainer(),
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 	}
-	spec.InitContainers = slices.Concat([]corev1.Container{helper}, spec.InitContainers, []corev1.Container{seed})
-	*spec.TerminationGracePeriodSeconds += 30
+	spec.InitContainers = slices.Concat([]corev1.Container{mounter, fill}, spec.InitContainers, []corev1.Container{seed})
 }

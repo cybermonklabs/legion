@@ -409,6 +409,7 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "BOUND", title, "Routine upkeep notes.")
 	endSearchStatementsAt(t, served, 100*time.Millisecond)
+	served.searchFallbackBudget = pastTheRun
 	release := holdMeaningStatements(t, database)
 	answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(t.Context(), "/api/v1/search", "q="+query))
 	release()
@@ -1026,8 +1027,8 @@ func boundLeftBetween(seen []backendStatement, fromAt, at int, from string) stri
 // under its bound and the same connection check as a search of the present. The
 // keyword scan's bound is the server's 15 s, and the meaning scan's 9 s, the 15 s less the 6 s a
 // search at a cut keeps for the keyword statement its meaning timeout falls back to
-// (searchBoundsAtACut). At a cut the store refuses the list of statements beginSearchScan sends
-// the settings in at the present (asof.Bind), so it sends each of them in an Exec of its own
+// (searchBoundsAtACut). At a cut the decorator refuses the list of statements beginSearchScan
+// sends the settings in at the present (asof.Bind), so it sends each of them in an Exec of its own
 // there: a scan whose settings went in one Exec would fail to begin here. Each scan is begun on a
 // context that carries a cut, and the bound and the check are read with `show` inside it, and
 // the server's own defaults on the pool after
@@ -1236,7 +1237,7 @@ const keywordStatementAtACutHeld = 3 * time.Second
 // read (searchPageAndTailReading), so the fallback's statement waits too. Once Postgres shows the
 // backend that runs that statement waiting on a lock, the row holds message_blocks
 // keywordStatementAtACutHeld longer, or until the search answers, and then lets it go. The
-// statement is told by its text, bound to the cut as the store sends it, and its backend by the
+// statement is told by its text, bound to the cut as the decorator sends it, and its backend by the
 // tracer (statementTrace); a keywords-only search at the cut shows the text is the one the
 // fallback runs.
 // If this test fails because it is brittle, delete it.
@@ -1331,6 +1332,25 @@ func statementWaitsOrSearchAnswers(t *testing.T, database *store.Store, trace *s
 		return fmt.Sprintf("backend %d runs it, %s, waiting on a lock: %t", pid, state, waiting), waiting
 	})
 	return pid, answer
+}
+
+func endHeldMeaningStatement(t *testing.T, database *store.Store, trace *statementTrace, mark int,
+	meaning, keyword string, hedged bool, answered <-chan *httptest.ResponseRecorder,
+) {
+	t.Helper()
+	pid, early := statementWaitsOrSearchAnswers(t, database, trace, mark, meaning, answered)
+	if early != nil {
+		t.Fatalf("the search answered %d %s before its meaning statement waited on embeddings", early.Code, early.Body.String())
+	}
+	if hedged {
+		testwait.Until(t, "the keyword statement the hedge started to answer beside the held meaning statement", func() (string, bool) {
+			return "it has not answered", statementTraceAt(trace.recorded()[mark:], keyword, true) >= 0
+		})
+	}
+	var cancelled bool
+	if err := database.Pool.QueryRow(t.Context(), `select pg_cancel_backend($1)`, int64(pid)).Scan(&cancelled); err != nil || !cancelled {
+		t.Fatalf("cancel the meaning statement on backend %d: cancelled %t, %v", pid, cancelled, err)
+	}
 }
 
 func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder, answered <-chan *httptest.ResponseRecorder,
