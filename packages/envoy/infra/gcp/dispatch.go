@@ -159,10 +159,10 @@ type DispatchArgs struct {
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
 
-	GitHubReadBrokerProfile          string `pulumi:"githubReadBrokerProfile,optional"`
-	GitHubReadRepository             string `pulumi:"githubReadRepository,optional"`
-	GitHubReadBrokerService          string `pulumi:"githubReadBrokerService,optional"`
-	MergeWindowContentsBrokerProfile string `pulumi:"mergeWindowContentsBrokerProfile,optional"`
+	GitHubReadBrokerProfile          string
+	GitHubReadRepository             string
+	GitHubReadBrokerService          string
+	MergeWindowContentsBrokerProfile string
 
 	BrokerUrl            string  `pulumi:"brokerUrl,optional"`
 	BrokerProxyUrl       string  `pulumi:"brokerProxyUrl,optional"`
@@ -283,14 +283,6 @@ type DispatchArgs struct {
 
 // Annotate supplies descriptions for the inline inputs; infer does not read field comments.
 func (a *DispatchArgs) Annotate(an infer.Annotator) {
-	an.Describe(&a.GitHubReadBrokerProfile,
-		"Broker profile that releases a GitHub App installation token directly for githubReadRepository. "+
-			"Set with githubReadRepository, githubReadBrokerService, agentSecretsUrl and agentSecretsAudience. "+
-			"Leave the primary GitHub App's appPrivateKeySecretName and appPrivateKeySecretKey unset. "+
-			"Merge-group cancellation uses a separate App and still needs the primary App's key for event intake.")
-	an.Describe(&a.GitHubReadRepository, "The one GitHub repository (owner/name) the broker reader may read.")
-	an.Describe(&a.GitHubReadBrokerService, "Broker service already assigned to Dispatch's projected account for GitHub reads.")
-	an.Describe(&a.MergeWindowContentsBrokerProfile, "Separate broker profile restricted to Contents read for the named repository. Required when the broker-backed GitHub reader runs a merge window. The conflict worker uses this profile to fetch commits.")
 	an.Describe(&a.VerdictAppId, "ID of the App that writes legion-verdict. Use with the primary GitHub App or a broker-backed GitHub reader. Give a decimal ID from 1 through 9223372036854775807 with no leading zero.")
 	an.Describe(&a.BrokerServiceAccount,
 		"Google service account already served by the broker as dispatch-writer. "+
