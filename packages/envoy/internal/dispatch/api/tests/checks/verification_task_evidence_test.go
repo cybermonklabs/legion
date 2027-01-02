@@ -783,7 +783,7 @@ func TestTheVerificationDecisionCountsANeededTasksReviewOfItsOwnPullRequest(t *t
 	r := newTaskVerificationRig(t, ownerTaskPlan(t, base, baseReview, join, reviewTask("review"), acceptTask()))
 	made := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "base"))
 	implementer := r.Worker(t, "session-base")
-	r.reports71(t, made, r.ConfirmAt(t, made, implementer, taskVerificationHead), implementer, "")
+	r.reports71(t, made, r.ConfirmAt(t, made, implementer, taskVerificationHead), implementer, `{"summary":"Made base on #71."}`)
 	attempt := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "base-review"))
 	reviewer := r.Worker(t, "session-base-review")
 	reviewed := r.reports71(t, attempt, r.ConfirmAt(t, attempt, reviewer, taskVerificationHead), reviewer, "{}")
