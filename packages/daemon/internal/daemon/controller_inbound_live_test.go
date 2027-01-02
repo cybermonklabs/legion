@@ -52,6 +52,11 @@ type controllerInboundRig struct {
 
 func startControllerInboundRig(t *testing.T, script, project string, shared *controllerInboundRig, controllerTopics ...string) *controllerInboundRig {
 	t.Helper()
+	return startControllerInboundRigWithSetup(t, script, project, shared, nil, controllerTopics...)
+}
+
+func startControllerInboundRigWithSetup(t *testing.T, script, project string, shared *controllerInboundRig, beforeBoot func(*controllerInboundRig), controllerTopics ...string) *controllerInboundRig {
+	t.Helper()
 	opts := rigOptions{script: script, model: rigModelStandin, project: project}
 	if shared == nil {
 		issuer, identity := firstMessageIdentity(t)
@@ -120,6 +125,9 @@ func startControllerInboundRig(t *testing.T, script, project string, shared *con
 			}
 			return []string{"ENVOY_ROLE_TOPICS=" + string(roleTopics)}
 		}
+	}
+	if beforeBoot != nil {
+		beforeBoot(r)
 	}
 	r.boot()
 	session := r.controllerSession()
