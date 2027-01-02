@@ -861,15 +861,28 @@ func (s *runServer) profileHeap(collect bool) (heapProfile, error) {
 	if err != nil {
 		return heapProfile{}, err
 	}
+	return heapRooms(read, index), nil
+}
+
+func heapRooms(read *profile.Profile, index int) heapProfile {
 	var heap heapProfile
 	byRoom := map[string]int64{}
+	rooms := map[*profile.Function]bool{}
 	for _, sample := range read.Sample {
 		value := sample.Value[index]
 		heap.total += value
 		for _, location := range sample.Location {
 			matched := ""
 			for _, line := range location.Line {
-				if line.Function != nil && runBoundsRooms.MatchString(line.Function.Name) {
+				if line.Function == nil {
+					continue
+				}
+				room, known := rooms[line.Function]
+				if !known {
+					room = runBoundsRooms.MatchString(line.Function.Name)
+					rooms[line.Function] = room
+				}
+				if room {
 					matched = line.Function.Name
 					break
 				}
@@ -887,7 +900,7 @@ func (s *runServer) profileHeap(collect bool) (heapProfile, error) {
 		top = append(top, fmt.Sprintf("%s %d MiB", name, byRoom[name]>>20))
 	}
 	heap.roomsTop = strings.Join(top, ", ")
-	return heap, nil
+	return heap
 }
 
 type runRest struct {
