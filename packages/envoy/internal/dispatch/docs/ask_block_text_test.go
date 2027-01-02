@@ -11,6 +11,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -26,7 +27,7 @@ func TestSetAskBlockTextWritesAMarkdownQuestionWithItsPicture(t *testing.T) {
 	seedServiceText(t, service, artifactID, flipDecision)
 	settleCurrentGeneration(t, service, artifactID)
 
-	question, err := AskBlockQuestionMarkdown(liveMarkdownOf(t, service, artifactID), "flip")
+	question, err := AskBlockQuestionMarkdown(t.Context(), doctext.Go(), liveMarkdownOf(t, service, artifactID), "flip")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +118,7 @@ func TestAskBlockQuestionMarkdownLeavesOutTheReadingsABlockClosesWith(t *testing
 		"Should the audit run first? See [the run](https://ci.test/runs/7)\n\n" +
 		"- Ship: Release it\n- Hold: Wait for review\n\n" +
 		":::reading{#r1}\nThe agent reads it as [Ship](https://ci.test/ship).\n:::\n::::\n"
-	question, err := AskBlockQuestionMarkdown(markdown, "flip")
+	question, err := AskBlockQuestionMarkdown(t.Context(), doctext.Go(), markdown, "flip")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +163,7 @@ func TestAnUnchangedRewriteAnswersWithTheStoredDocumentBesideAMisplacedMark(t *t
 	if err != nil || !owes {
 		t.Fatalf("the premise: the document owes a move of its comment's mark: %v, %v", owes, err)
 	}
-	question, err := AskBlockQuestionMarkdown(liveMarkdownOf(t, service, d.artifactID), "flip")
+	question, err := AskBlockQuestionMarkdown(t.Context(), doctext.Go(), liveMarkdownOf(t, service, d.artifactID), "flip")
 	if err != nil {
 		t.Fatal(err)
 	}

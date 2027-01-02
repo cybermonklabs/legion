@@ -1,14 +1,17 @@
 package docs
 
 import (
+	"context"
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func LostOptionWords(markdown, blockID string, options []model.AskOption) error {
-	tree, err := pmdoc.Parse(markdown)
+// LostOptionWords is why options cannot replace those of the block blockID in markdown, a stored document
+// (ErrAskBlockUnrepresentable). Where codec gave no answer, it is that error (doctext.ErrNoAnswer).
+func LostOptionWords(ctx context.Context, codec doctext.Codec, markdown, blockID string, options []model.AskOption) error {
+	tree, _, err := doctext.ReadStored(ctx, codec, markdown, nil)
 	if err != nil {
 		return fmt.Errorf("parse the document: %w", err)
 	}
@@ -16,5 +19,9 @@ func LostOptionWords(markdown, blockID string, options []model.AskOption) error 
 	if err != nil {
 		return err
 	}
-	return refuseLostOptionWords(block, AskBlockEdit{Options: &options})
+	edited, err := editAsk(ctx, codec, block, AskBlockEdit{Options: &options})
+	if err != nil {
+		return err
+	}
+	return edited.refuseLostOptionWords(ctx)
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"unicode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -221,31 +222,43 @@ func TestADecisionBlockKeepsTheOptionLinesItsDocumentHolds(t *testing.T) {
 			{Label: "Ship", Description: "Release it"}, {Label: "Hold", Description: "see the memo"},
 		}},
 		Document: &Document{Name: "plan", Markdown: markdown, Holds: true, BlockID: "blk"},
+		codec:    doctext.Go(),
+	}
+	optionLines := func(record Record, rewrite Text) *NotApplied {
+		t.Helper()
+		if got := Preserve(record, "", rewrite); got != nil {
+			return got
+		}
+		got, err := keepOptionLines(t.Context(), record, rewrite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
 	}
 	plain := record.Text
 	plain.Options = []model.AskOption{{Label: "Ship", Description: "Release it today"}, {Label: "Hold", Description: "see the memo"}}
-	if got := Preserve(record, "", plain); got != nil {
+	if got := optionLines(record, plain); got != nil {
 		t.Errorf("a rewrite of a plain option line: %v", got)
 	}
 	marked := record.Text
 	marked.Options = []model.AskOption{{Label: "Ship", Description: "Release it"}, {Label: "Hold", Description: "wait for the memo"}}
-	got := Preserve(record, "", marked)
+	got := optionLines(record, marked)
 	if got == nil || got.Rule != KeepOptionLines || !strings.Contains(got.Reason, `the edit rewrites the line of the option "Hold", which holds more than its plain text`) {
 		t.Fatalf("Preserve = %+v, want the option line the document keeps", got)
 	}
 
 	fewer := record.Text
 	fewer.Options = fewer.Options[:1]
-	if got := Preserve(record, "", fewer); got == nil || got.Rule != KeepOptionCount {
+	if got := optionLines(record, fewer); got == nil || got.Rule != KeepOptionCount {
 		t.Errorf("Preserve = %+v, want the option count", got)
 	}
 	// A record without the block's document weighs no option line; the write weighs it again.
-	if got := Preserve(Record{Text: record.Text}, "", marked); got != nil {
+	if got := optionLines(Record{Text: record.Text}, marked); got != nil {
 		t.Errorf("Preserve with no document = %v", got)
 	}
 	missing := record
 	missing.Document = &Document{Markdown: "# Plan\n", Holds: true, BlockID: "blk"}
-	if got := Preserve(missing, "", marked); got == nil || got.Rule != KeepOptionLines || !strings.HasPrefix(got.Reason, "the decision block cannot be read in its document") {
+	if got := optionLines(missing, marked); got == nil || got.Rule != KeepOptionLines || !strings.HasPrefix(got.Reason, "the decision block cannot be read in its document") {
 		t.Errorf("Preserve of a block its document lacks = %+v", got)
 	}
 }

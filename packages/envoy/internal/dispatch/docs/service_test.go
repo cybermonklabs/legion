@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -3361,10 +3362,10 @@ func TestRestoringADecidedWordingDropsAnOptionTheDecisionNeverHeld(t *testing.T)
 }
 
 // An option line a caller sends is the caller's own text, so one write may make no more of it
-// than of any other text it sends: an ask edit writes its question and its options on one budget
-// (askBlockChildren), and the items the caller sent are charged to it (editedOptionList). What
-// the document already holds under an option is no caller's text, and is charged to the merged
-// list's own budget, so an edit of one option's line is taken beside a preserved sub-list of
+// than of any other text it sends: an ask edit's question and the items the caller sent are read
+// together (readBack), so one limit counts both. What
+// the document already holds under an option is no caller's text, and is counted with the merged
+// list alone, so an edit of one option's line is taken beside a preserved sub-list of
 // thousands of items whatever the question sent with it took of the write's.
 func TestAskOptionsEditChargesTheItemsItSendsToTheWritesBudget(t *testing.T) {
 	t.Parallel()
@@ -3382,7 +3383,11 @@ func TestAskOptionsEditChargesTheItemsItSendsToTheWritesBudget(t *testing.T) {
 		for index := range count {
 			options = append(options, model.AskOption{Label: fmt.Sprintf("Option %d", index), Description: "Pick it"})
 		}
-		_, err = askBlockChildren(block, AskBlockEdit{Question: &question, Options: &options}, pmdoc.NewWriteBudget())
+		edited, err := editAsk(t.Context(), doctext.Go(), block, AskBlockEdit{Question: &question, Options: &options})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = edited.children(t.Context())
 		if !errors.Is(err, pmdoc.ErrTooManyElements) || !strings.Contains(err.Error(), "this write's markdown makes more than") {
 			t.Fatalf("an edit sending %d new options beside its question = %v, want the refusal of what one write may make", count, err)
 		}
@@ -3404,7 +3409,11 @@ func TestAskOptionsEditChargesTheItemsItSendsToTheWritesBudget(t *testing.T) {
 			{Label: "Ship", Description: "Release it today"},
 			{Label: "Hold", Description: "Wait for review"},
 		}
-		children, err := askBlockChildren(block, AskBlockEdit{Question: &question, Options: &options}, pmdoc.NewWriteBudget())
+		edited, err := editAsk(t.Context(), doctext.Go(), block, AskBlockEdit{Question: &question, Options: &options})
+		if err != nil {
+			t.Fatal(err)
+		}
+		children, err := edited.children(t.Context())
 		if err != nil {
 			t.Fatalf("an edit of one option's line beside a preserved sub-list of %d items: %v", count, err)
 		}

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -168,7 +169,7 @@ func patchPendingBrowserEdits(t *testing.T, rows []pendingPatch) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				wording, err := docs.AskBlockQuestionMarkdown(apitest.RenderDocument(t, loaded.Doc), "decision")
+				wording, err := docs.AskBlockQuestionMarkdown(t.Context(), doctext.Go(), apitest.RenderDocument(t, loaded.Doc), "decision")
 				if err != nil {
 					t.Fatal(err)
 				}

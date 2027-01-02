@@ -260,11 +260,16 @@ const plainTextSyntax = "\\*_~`[]<"
 
 const lineFeedWeight = (blockWeight + inlineWeight) / 2
 
+// PlainTextLineFeedWeight is what a line feed counts in RefusePlainText.
 func PlainTextLineFeedWeight() int { return lineFeedWeight }
 
+// PlainTextEscapeWeight is what a character that Markdown escapes counts in RefusePlainText.
 func PlainTextEscapeWeight() int { return escapeWeight }
 
-func (b *WriteBudget) RefusePlainText(texts ...string) error {
+// RefusePlainText refuses texts that hold so many line feeds and escaped characters that no Markdown of
+// them fits into one write, which has made spent elements already. It is a bound before the texts are
+// written, and not their count.
+func RefusePlainText(spent int, texts ...string) error {
 	weight := 0
 	for _, text := range texts {
 		for index := range len(text) {
@@ -276,11 +281,11 @@ func (b *WriteBudget) RefusePlainText(texts ...string) error {
 			}
 		}
 	}
-	if b.elements.made+weight <= b.elements.limit {
+	if spent+weight <= MaxDocumentElements {
 		return nil
 	}
 	return fmt.Errorf("%w: this write's text weighs at least %d elements as markdown - its line feeds and the characters its markdown writes escaped or reads as syntax (%s) - past the %d one write may make (%s); shorten it, or split the document",
-		ErrTooManyElements, weight, plainTextSyntax, b.elements.limit, weights)
+		ErrTooManyElements, weight, plainTextSyntax, MaxDocumentElements, weights)
 }
 
 func nextInTree(root, node ast.Node) ast.Node {
