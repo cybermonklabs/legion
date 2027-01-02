@@ -14,7 +14,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "SERVICES", "service_data", "service_env", "service_test_tags", "without")
 load(":timed_service.bzl", "timed_service_test")
 
-_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
+_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky", "exec_properties"]
 
 REQUIRES_DOCKER = "requires-docker"
 
