@@ -161,6 +161,7 @@ type decider struct {
 	decision Decision
 	steps    []workflowstore.StepRead
 	workflow *workflowstore.TaskWorkflow
+	own      []string
 }
 
 func (d *decider) classify() error {
@@ -226,7 +227,7 @@ func (d *decider) checks() error {
 			continue
 		}
 		for _, result := range check.Results {
-			record := Record{Kind: KindCheck, ID: check.ID, Commit: result.Commit, Source: result.Source, Detail: result.Detail}
+			record := Record{Kind: KindCheck, ID: check.ID + "/" + result.ID, Commit: result.Commit, Source: result.Source, Detail: result.Detail}
 			if result.CarriedFrom != "" {
 				record.Carried = &Carry{From: result.CarriedFrom}
 			}
@@ -253,6 +254,7 @@ func (d *decider) attestations(plan *workflowstore.Plan) error {
 		return nil
 	}
 	own := d.ownTasks(plan, d.steps)
+	d.own = own
 	if len(own) == 0 {
 		d.miss(KindAttestation, "no run of plan generation %d names #%d", plan.Generation, d.pr.Number)
 		return nil
@@ -365,9 +367,12 @@ func (d *decider) attestation(plan *workflowstore.Plan, sessions map[string]stri
 		Detail: fmt.Sprintf("task %s, %s, %s", task, step, newest.Verdict)})
 }
 
+// countsFor reports whether a counts for the pull request. An attestation that names a pull request
+// counts where it names this one, or where a is of a task that the pull request's own task needs and
+// names that task's own pull request (R25 (2)).
 func (d *decider) countsFor(a *workflowstore.Attestation) bool {
 	if a.PullRequest != nil {
-		return d.names(a.PullRequest)
+		return d.names(a.PullRequest) || !slices.Contains(d.own, a.Task) && d.taskOwns(a.Task, a.Generation, a.PullRequest)
 	}
 	attesterRead, taskNamesPR := false, false
 	for _, step := range d.steps {
@@ -380,6 +385,15 @@ func (d *decider) countsFor(a *workflowstore.Attestation) bool {
 		taskNamesPR = taskNamesPR || step.Generation == a.Generation && step.Task == a.Task && step.MadeByDaemon() && d.names(step.PullRequest)
 	}
 	return attesterRead && taskNamesPR
+}
+
+// taskOwns reports whether Dispatch attributes pull to task: a run of task in generation, from a
+// proven Legion daemon session, names it.
+func (d *decider) taskOwns(task string, generation int64, pull *workflowstore.StepPullRequest) bool {
+	return slices.ContainsFunc(d.steps, func(step workflowstore.StepRead) bool {
+		return step.Generation == generation && step.Task == task && step.MadeByDaemon() && step.PullRequest != nil &&
+			step.PullRequest.Number == pull.Number && strings.EqualFold(step.PullRequest.Repo, pull.Repo)
+	})
 }
 
 func attestedHead(a *workflowstore.Attestation) string {

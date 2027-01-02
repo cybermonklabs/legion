@@ -4,6 +4,10 @@
 # named in the pull request, shows which assertion catches the code it guards.
 # Run as bash scripts/red-at-base.sh --base <commit> --list scripts/e2e/t-v-decide.red.txt
 go packages/envoy/internal/dispatch/verification ^TestDecidePassesALegionPRWithEveryRecordAtItsHead$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideNamesEachCheckResultItCounts$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideCountsANeededTasksAttestationThatNamesItsOwnPullRequest$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideCountsNoNeededTasksAttestationOfAThirdPullRequest$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideCountsNoAttestationOfTheOwnTaskThatNamesANeededTasksPullRequest$ packages/envoy/internal/dispatch/verification/decide_test.go
 go packages/envoy/internal/dispatch/verification ^TestDecideRefusesALegionPRWhoseDesignGateIsClosed$ packages/envoy/internal/dispatch/verification/decide_test.go
 go packages/envoy/internal/dispatch/verification ^TestDecideReadsNoDesignGateOffLegion$ packages/envoy/internal/dispatch/verification/decide_test.go
 go packages/envoy/internal/dispatch/verification ^TestDecideRefusesACheckThatFailedAtTheHead$ packages/envoy/internal/dispatch/verification/decide_test.go
