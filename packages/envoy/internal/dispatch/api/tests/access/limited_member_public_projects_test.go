@@ -117,11 +117,7 @@ func TestALimitedMemberWhileNoProjectIsPrivate(t *testing.T) {
 			}
 		}
 	})
-	t.Run("list v1 is refused", func(t *testing.T) {
-		if body := send(t, limited, http.MethodGet, "/api/v1/issues?project="+seen, nil, http.StatusForbidden); !strings.Contains(body, "RESTRICTED_MEMBER") {
-			t.Errorf("the refusal: %s", body)
-		}
-	})
+	t.Run("list v1", func(t *testing.T) { requireRead(t, "/api/v1/issues?project="+seen) })
 	t.Run("list v2", func(t *testing.T) { requireRead(t, "/api/v2/issues?project="+seen) })
 
 	for _, version := range []string{"v1", "v2"} {

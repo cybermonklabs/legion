@@ -888,8 +888,7 @@ Its savepoints keep those refusals.
 Its middle batches and rows have the same refusals.
 Where a request's viewer is resolved in the snapshot, the first batch takes a round trip of its own.
 `Commit` and `Rollback` return the connection.
-`TakeReadSnapshot` takes the checked connection first and `Begin` sends the opening batch; there `Commit` ends only the transaction.
-`Release` returns the connection, so a streamed issue list shapes its final display trees under its connection hold and gives the connection back before writing its final block.
+After `HoldUntilRelease`, `Commit` ends only the transaction and `Release` returns the connection, so a streamed issue list shapes its final display trees under its connection hold and gives the connection back before writing its final block.
 `InSnapshot` commits a read callback only when it succeeds.
 `ConnectSnapshots` owns a dedicated connection that exposes only Snapshot transactions.
 `Pool.Rooms`, `Pool.DocumentChecks` and `Pool.Compaction` return a `SeparatePool`, which gives document work judged single reads, Snapshots and background transactions without the shared pool's nested-acquire guard.

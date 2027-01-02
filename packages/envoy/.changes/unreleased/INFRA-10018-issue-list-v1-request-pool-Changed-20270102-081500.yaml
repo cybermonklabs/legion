@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A limited member lists the issues of the projects that name them at `GET /api/v1/issues` too, which the `dispatch` command reads. They get no strategic priority (`advances`), and a filter by one answers as for one that nobody made, as at `GET /api/v2/issues`. An inherited priority from P0 to P3 stays, without its source where they don't see it.
+  The list is read on the server's request pool, where the row policies hold the read while row security is on or a member is limited. No answer changes for a full member.
+time: 2027-01-02T08:15:00Z
+custom:
+  Issue: INFRA-10018

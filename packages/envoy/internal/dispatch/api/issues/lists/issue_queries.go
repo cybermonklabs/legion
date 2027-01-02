@@ -125,8 +125,14 @@ func listingQueryAtCut(filters, projectFilter, childSeen, order string, paramete
 		select (select m.key from matched m limit 1), false where not exists (select 1 from page)
 	)`, order, param(), param())
 	}
+	changed := listingChangedTermAtCut(cut, projectFilter, `$4::timestamptz is not null`, apiissues.ListingClosedAskedAtCut)
 	reads := listingReadsAtCut
-	return `with recursive ` + reads.filterTerms + `, ` + listingChangedTermAtCut(cut, projectFilter, `$4::timestamptz is not null`, apiissues.ListingClosedAskedAtCut) + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
+	filterTerms := reads.filterTerms + `, ` + changed + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter)
+	if childSeen != "" {
+		reads = listingReadsAtCutLimited
+		filterTerms = changed + `, ` + inheritedFilterTermsAtCut(rows, projectFilter)
+	}
+	return `with recursive ` + filterTerms + `, matched as (
 		select i.key, i.status, i.rank, i.created_at
 		from ` + rows + ` i
 		` + filters + `
@@ -167,6 +173,26 @@ var listingReadsAtCut = listingReads{
 	valueTerms: issueComponentsTermsAtCutOn(listingChainAtCut) + `, ` + refs.IssueRepoTermsOn(listingChainAtCut) + `, ` +
 		refs.IssuePriorityTermsOn(listingChainAtCut),
 	values: listingValuesWalked,
+}
+
+var listingReadsAtCutLimited = listingReads{
+	advancesTerms: inheritedValuesTerm("subject_values", `select array_agg(s.key) as keys from subjects s`) + `, advances as (
+		select issue_key, ids, revision, inherited from subject_values
+	)`,
+	walk: listingReadsAtCut.walk,
+	valueTerms: issueComponentsTermsAtCutOn(listingChainAtCut) + `, ` + refs.IssueRepoTermsOn(listingChainAtCut) + `, priority_resolved as (
+		select issue_key as key, priority, priority_source as source from subject_values
+	)`,
+	values: listingValuesWalked,
+}
+
+func inheritedValuesTerm(term, asked string) string {
+	return term + ` as materialized (
+		select inherited.*
+		from (` + asked + `) asked
+		cross join lateral dispatch_issue_inherited_values(asked.keys, ` + store.CutArgument + `) inherited
+		where asked.keys is not null
+	)`
 }
 
 const issueListRowColumns = `i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
@@ -261,6 +287,23 @@ func issuePriorityFilterTermsAtCut(rows, cut, projectFilter string) string {
 			asof.IssueThen("present_parent", cut, "p", "key", "parent_key", "priority")) + `, priority_none as (
 		select s.key from priority_candidates s
 		where $8::boolean and not exists (select 1 from priority_inherited p where p.key = s.key)
+	)`
+}
+
+func inheritedFilterTermsAtCut(rows, projectFilter string) string {
+	return inheritedValuesTerm("filter_values", `
+			select array_agg(i.key) as keys from `+rows+` i
+			where (cardinality($7::smallint[]) > 0 or $8::boolean or cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
+			  and `+projectFilter+` and `+issueListOpenFilterAtCut) + `, priority_inherited as (
+		select issue_key as key, priority from filter_values where priority is not null
+	), priority_none as (
+		select issue_key as key from filter_values where $8::boolean and priority is null
+	), advancing as (
+		select issue_key as key, (ids || inherited) && $11::text[] as named
+		from filter_values where not $15::boolean and (ids || inherited) <> '{}'
+	), advances_originating as (
+		select issue_key as key, origins && $11::text[] as named
+		from filter_values where $15::boolean and origins <> '{}'
 	)`
 }
 
