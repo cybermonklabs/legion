@@ -1,0 +1,27 @@
+{
+  "buckets": {
+    "us-west1": "theorem-codegraph-bases",
+    "us-central1": "theorem-codegraph-bases-us-central1"
+  },
+  "builderIdentity": "codegraph-base-builder@theorem-agent-infra.iam.gserviceaccount.com",
+  "testBuilderIdentity": "codegraph-bases-acceptance@theorem-agent-infra.iam.gserviceaccount.com",
+  "testBuckets": {
+    "us-west1": "theorem-codegraph-bases-test",
+    "us-central1": "theorem-codegraph-bases-test-us-central1"
+  },
+  "sources": {
+    "revision": 1,
+    "sources": [
+      {
+        "repositoryId": 1146927990,
+        "repo": "github.com/cybermonklabs/legion",
+        "defaultBranch": "main"
+      },
+      {
+        "repositoryId": 1418087578,
+        "repo": "github.com/theorem-labs/agent-infra",
+        "defaultBranch": "main"
+      }
+    ]
+  }
+}

@@ -1,0 +1,882 @@
+// prepare: a new checkout of a listed repository starts from the newest usable base of its default branch that passes
+// the digest checks (R14); stock sync then parses the checkout's own differences. No local full build runs, whatever
+// happens. The content check is the check command's, not a gate here.
+import { execFileSync, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { pipeline } from "node:stream/promises";
+import zlib from "node:zlib";
+import { alignStats, differences } from "./check.mjs";
+import { bucketOrder, loadConfig } from "./config.mjs";
+import { withDeadline } from "./deadline.mjs";
+import { copyDigest, digestFile } from "./digest.mjs";
+import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
+import { ensureGcLoop } from "./gc.mjs";
+import { metadataRegion } from "./gcs.mjs";
+import {
+  indexName,
+  manifestEngineHash,
+  newestSources,
+  objectNames,
+  SOURCES_NAME,
+  usableEntries,
+} from "./model.mjs";
+import { classify } from "./origin.mjs";
+import {
+  basesDir,
+  claimCandidate,
+  removeTree,
+  repositoryDir,
+  storedBases,
+  storeRoot,
+  withLock,
+} from "./podstore.mjs";
+import { errorReason } from "./reason.mjs";
+import { openBackend, readJson } from "./store.mjs";
+import { pausePoint } from "./testhooks.mjs";
+
+export const EXIT = {
+  ready: 0,
+  error: 2,
+  "base-missing": 3,
+  "disk-low": 4,
+  "check-failed": 5,
+  unlisted: 10,
+};
+const RESERVE = 4 * 1024 ** 3;
+
+// Bounds that keep a cold prepare within R16's 5 minutes (300 s from the start of the pod step). The base of HEAD, the
+// case R16 names, is tried first and needs no fetch; an older candidate's commit may need one.
+// - FETCH_TIMEOUT_MS: one `git fetch` of one commit. A fetch of one commit from GitHub takes a few seconds; 20 s cuts a
+//   hung connection.
+// - FETCH_BUDGET_MS: all fetches of one prepare together. Past 40 s, a candidate whose commit the checkout lacks is
+//   refused as commit-missing, with no fetch.
+// - LOCK_WAIT_S: the wait for the repository's store lock, which another prepare in this pod holds while it downloads
+//   and installs its base. 120 s; the store's copy, the sync and the reads of the lists, the metadata server and the
+//   indexes take the rest of the 300 s.
+// CODEGRAPH_BASES_FETCH_TIMEOUT_MS, CODEGRAPH_BASES_FETCH_BUDGET_MS and CODEGRAPH_BASES_LOCK_WAIT_S replace them (tests).
+const FETCH_TIMEOUT_MS = 20_000;
+const FETCH_BUDGET_MS = 40_000;
+const LOCK_WAIT_S = 120;
+
+function bound(value, fallback) {
+  const n = Number(value);
+  return value !== undefined && value !== "" && Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+// CodeGraph 1.6.4's .gitignore for its directory (directory.js GITIGNORE_CONTENT).
+export const GITIGNORE = `# CodeGraph data files — local to each machine, not for committing.
+# Ignore everything in .codegraph/ except this file itself, so transient
+# files (the database, daemon.pid, sockets, logs) never show up in git.
+*
+!.gitignore
+`;
+
+class Outcome extends Error {
+  constructor(state, fields = {}) {
+    super(state);
+    this.state = state;
+    this.fields = fields;
+  }
+}
+
+function timer() {
+  const times = {};
+  const start = Date.now();
+  return {
+    times,
+    async step(name, fn) {
+      const t = Date.now();
+      try {
+        return await fn();
+      } finally {
+        times[name] = (times[name] ?? 0) + (Date.now() - t);
+      }
+    },
+    total() {
+      times.total = Date.now() - start;
+      return times;
+    },
+  };
+}
+
+const LIST_TIMEOUT_MS = 5000;
+// The wait for the store's list lock. The holder only reads and renames one small file.
+const LIST_LOCK_WAIT_S = 10;
+
+const validList = (list) =>
+  Boolean(list) && Number.isSafeInteger(list.revision) && Array.isArray(list.sources);
+
+// v1/sources.json of bucket within timeoutMs: the list, or null when it is missing, unreadable, late or malformed. A
+// late read is aborted, with its storage request.
+async function readList(backend, bucket, timeoutMs) {
+  try {
+    const got = await withDeadline(
+      (signal) => readJson(backend, bucket, SOURCES_NAME, { signal }),
+      timeoutMs
+    );
+    return validList(got?.value) ? got.value : null;
+  } catch {
+    return null;
+  }
+}
+
+function readHeld(root) {
+  try {
+    const list = JSON.parse(fs.readFileSync(path.join(root, "sources.json"), "utf8"));
+    return validList(list) ? list : null;
+  } catch {
+    return null;
+  }
+}
+
+// Writes list as the held copy <root>/sources.json only when the held copy has a lower revision (or there is none),
+// comparing and writing under the store's list lock, so a reader that fetched an older revision never puts it back over
+// a newer one that another reader wrote meanwhile. Returns the held list after.
+async function holdList(root, list) {
+  try {
+    fs.mkdirSync(root, { recursive: true });
+    return await withLock(
+      path.join(root, "sources.json.lock"),
+      async () => {
+        const held = readHeld(root);
+        if (held && held.revision >= list.revision) return held;
+        const file = path.join(root, "sources.json");
+        const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(list));
+        fsyncPath(tmp);
+        fs.renameSync(tmp, file);
+        return list;
+      },
+      { waitSeconds: LIST_LOCK_WAIT_S }
+    );
+  } catch {
+    return readHeld(root);
+  }
+}
+
+// The repository list and where it came from: the newest by revision of the bucket's v1/sources.json (the regional
+// bucket's, else the other's, each read within timeoutMs), the held copy and the baked copy; a tie goes to the bucket,
+// then the held copy. A newer bucket list becomes the held copy (holdList). Never Dispatch or the scheduler (R15).
+async function listFrom({ backend, order, config, root, timeoutMs = LIST_TIMEOUT_MS, env }) {
+  let fetched = null;
+  for (const { bucket } of order) {
+    fetched = await readList(backend, bucket, timeoutMs);
+    if (fetched) break;
+  }
+  await pausePoint("refresh-fetched", env);
+  const held = fetched ? await holdList(root, fetched) : readHeld(root);
+  let best = { sources: config.sources, from: "baked" };
+  for (const [from, list] of [
+    ["held", held],
+    ["bucket", fetched],
+  ])
+    if (validList(list) && list.revision >= best.sources.revision) best = { sources: list, from };
+  return best;
+}
+
+// The list prepare classifies with (listFrom's).
+export async function readSources(options) {
+  return (await listFrom(options)).sources;
+}
+
+// The list before a full build of a checkout that the held or baked list does not name (R10): { sources, from }, from
+// "bucket", "held" or "baked", as listFrom reads it from the pod region's bucket pair within timeoutMs per bucket.
+export async function refreshSources(env = process.env, { timeoutMs = LIST_TIMEOUT_MS } = {}) {
+  const config = loadConfig(env);
+  const backend = openBackend(env.CODEGRAPH_BASES_BACKEND || "gcs", env);
+  const order = bucketOrder(config.buckets, await metadataRegion(env));
+  return listFrom({ backend, order, config, root: storeRoot(env), timeoutMs, env });
+}
+
+// The list without a bucket read: the baked copy or the one this pod read before, whichever is newer.
+export function localSources(env, config) {
+  try {
+    return newestSources(
+      config.sources,
+      JSON.parse(fs.readFileSync(path.join(storeRoot(env), "sources.json"), "utf8"))
+    );
+  } catch {
+    return config.sources;
+  }
+}
+
+function git(root, args, options = {}) {
+  return spawnSync("git", ["-C", root, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: 120_000,
+    ...options,
+  });
+}
+
+// A fetcher of base commits for the checkout at root: fetch(commit) is whether the checkout holds commit, after at most
+// one `git fetch` from origin within the per-fetch bound and what is left of the budget. A commit that one fetch did not
+// bring is not fetched again in this prepare (isAncestor and tries both ask for it).
+function fetcher(root, env) {
+  const timeout = bound(env.CODEGRAPH_BASES_FETCH_TIMEOUT_MS, FETCH_TIMEOUT_MS);
+  let left = bound(env.CODEGRAPH_BASES_FETCH_BUDGET_MS, FETCH_BUDGET_MS);
+  const failed = new Set();
+  return (commit) => {
+    if (hasCommit(root, commit)) return true;
+    if (failed.has(commit) || left <= 0) return false;
+    const started = Date.now();
+    // No pipes: a child of git that outlives a killed fetch then holds none of ours open.
+    spawnSync(
+      "git",
+      ["-C", root, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", commit],
+      { stdio: "ignore", timeout: Math.min(timeout, left), killSignal: "SIGKILL" }
+    );
+    left -= Date.now() - started;
+    if (hasCommit(root, commit)) return true;
+    failed.add(commit);
+    return false;
+  };
+}
+
+// Whether commit is an ancestor of HEAD, fetching it when the checkout lacks it.
+function isAncestor(root, commit, fetch) {
+  const result = git(root, ["merge-base", "--is-ancestor", commit, "HEAD"]);
+  if (result.status === 0) return true;
+  if (result.status === 1 || !fetch(commit)) return false;
+  return git(root, ["merge-base", "--is-ancestor", commit, "HEAD"]).status === 0;
+}
+
+// The order to try candidates (newest first): those whose commit is HEAD, with no ancestry test and no fetch; then
+// each whose commit is an ancestor of HEAD, tested only when the ones before it have failed; then the others.
+function* tryOrder(list, head, root, fetch) {
+  yield* list.filter((c) => c.entry.commit === head);
+  const others = [];
+  for (const c of list) {
+    if (c.entry.commit === head) continue;
+    if (isAncestor(root, c.entry.commit, fetch)) yield c;
+    else others.push(c);
+  }
+  yield* others;
+}
+
+// Each candidate to try, one per generation and source, in tryOrder and then source order: { generation, commit, kind
+// ("store" or "bucket"), bucket, region, entry, base (the store's, for kind store) }. A generation whose commit the
+// checkout lacks after a fetch is refused once, as commit-missing, and yields none.
+function* tries(list, head, root, fetch, refused) {
+  for (const g of tryOrder(list, head, root, fetch)) {
+    if (!fetch(g.entry.commit)) {
+      refused.push({ generation: g.generation, reason: "commit-missing" });
+      continue;
+    }
+    for (const source of g.sources)
+      yield { generation: g.generation, commit: g.entry.commit, ...source };
+  }
+}
+
+function hasCommit(root, commit) {
+  return git(root, ["cat-file", "-e", `${commit}^{commit}`]).status === 0;
+}
+
+async function decompress(source, dest) {
+  if (typeof zlib.createZstdDecompress === "function") {
+    await pipeline(
+      fs.createReadStream(source),
+      zlib.createZstdDecompress(),
+      fs.createWriteStream(dest, { mode: 0o600 })
+    );
+  } else {
+    execFileSync("zstd", ["-q", "-d", "-f", source, "-o", dest], { stdio: "ignore" });
+  }
+}
+
+function fsyncPath(target) {
+  const fd = fs.openSync(target, "r");
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// s2's matchManifest: the manifest names the entry's repository, generation, commit, tree and parent, and its engine
+// hashes to the chain's.
+function manifestMatches(manifest, repo, engineHash, entry) {
+  return (
+    manifest.repo === repo &&
+    manifest.repositoryId === entry.repositoryId &&
+    manifest.generation === entry.generation &&
+    manifest.commit === entry.commit &&
+    manifest.tree === entry.tree &&
+    (manifest.parent ?? null) === (entry.parent ?? null) &&
+    manifestEngineHash(manifest.engine) === engineHash
+  );
+}
+
+// One object generation into dest; a failure to read it (the object is missing, the read fails) is a refusal of this
+// candidate in this bucket, so prepare goes on to the other bucket and the next candidate.
+async function fetchObject(backend, bucket, name, generation, dest) {
+  try {
+    return await backend.download(bucket, name, generation, dest);
+  } catch (error) {
+    const missing = error?.code === "ENOENT" || error?.status === 404;
+    throw new Outcome("refused", { reason: missing ? "object-missing" : "download-error" });
+  }
+}
+
+// Downloads and verifies one base into the store; the verified directory, or throws a refusal reason.
+async function download({ backend, bucket, repo, engineHash, entry, repoDir }) {
+  const bases = basesDir(repoDir);
+  fs.mkdirSync(bases, { recursive: true });
+  const staging = path.join(bases, `.staging-${entry.generation}-${process.pid}`);
+  removeTree(staging);
+  fs.mkdirSync(staging, { recursive: true });
+  try {
+    const names = objectNames(repo, entry.repositoryId, engineHash, entry.generation);
+    if (entry.manifest.object !== names.manifest || entry.database.object !== names.database)
+      throw new Outcome("refused", { reason: "object-name" });
+    const manifestFile = path.join(staging, "manifest.json");
+    const m = await fetchObject(
+      backend,
+      bucket,
+      names.manifest,
+      entry.manifest.objectGeneration,
+      manifestFile
+    );
+    if (m.size !== entry.manifest.size || m.sha256 !== entry.manifest.sha256)
+      throw new Outcome("refused", { reason: "manifest-digest" });
+    let manifest;
+    try {
+      manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
+    } catch {
+      throw new Outcome("refused", { reason: "manifest-json" });
+    }
+    if (!manifestMatches(manifest, repo, engineHash, entry))
+      throw new Outcome("refused", { reason: "manifest-identity" });
+    const compressed = path.join(staging, "codegraph.db.zst");
+    const d = await fetchObject(
+      backend,
+      bucket,
+      names.database,
+      entry.database.objectGeneration,
+      compressed
+    );
+    if (d.size !== entry.database.size || d.sha256 !== entry.database.sha256)
+      throw new Outcome("refused", { reason: "compressed-digest" });
+    await pausePoint("download-staging-partial");
+    const db = path.join(staging, "codegraph.db");
+    try {
+      await decompress(compressed, db);
+    } catch {
+      throw new Outcome("refused", { reason: "decompress" });
+    }
+    fs.rmSync(compressed);
+    const raw = digestFile(db);
+    if (raw.size !== entry.raw.size || raw.sha256 !== entry.raw.sha256)
+      throw new Outcome("refused", { reason: "raw-digest" });
+    fs.chmodSync(db, 0o400);
+    fs.writeFileSync(path.join(staging, "entry.json"), JSON.stringify({ entry, bucket }));
+    for (const name of ["codegraph.db", "manifest.json", "entry.json"])
+      fsyncPath(path.join(staging, name));
+    fsyncPath(staging);
+    const final = path.join(bases, entry.generation);
+    removeTree(final);
+    await pausePoint("before-install-rename");
+    fs.renameSync(staging, final);
+    await pausePoint("after-install-rename");
+    fsyncPath(bases);
+    return { dir: final, db: path.join(final, "codegraph.db") };
+  } catch (error) {
+    removeTree(staging);
+    throw error;
+  }
+}
+
+// The fields of an entry's integrity record (R14): each object's name, object generation, size and SHA-256, and the raw
+// database's size and SHA-256.
+const INTEGRITY = [
+  ["manifest", "object"],
+  ["manifest", "objectGeneration"],
+  ["manifest", "size"],
+  ["manifest", "sha256"],
+  ["database", "object"],
+  ["database", "objectGeneration"],
+  ["database", "size"],
+  ["database", "sha256"],
+  ["raw", "size"],
+  ["raw", "sha256"],
+];
+
+// Whether the store's base may stand for entry of bucket (R14): the store's record of it, written when its download
+// passed the digest checks, names that bucket and the entry's whole integrity record, and its database still has the
+// raw size. Else prepare downloads the entry and checks it again. The raw database's SHA-256 is checked when install
+// copies it, under the base's hold: a copy whose bytes changed at the same size is refused there.
+function storedMatches(base, entry, bucket) {
+  const record = base.entry ?? {};
+  if (base.bucket !== bucket) return false;
+  for (const [part, field] of INTEGRITY) {
+    const want = entry?.[part]?.[field];
+    if (want === undefined || record[part]?.[field] !== want) return false;
+  }
+  try {
+    return fs.statSync(base.db).size === entry.raw.size;
+  } catch {
+    return false;
+  }
+}
+
+// The candidates newest first, one per generation, each with its sources in the order to try them: the store's base
+// when its record matches the generation's entry in the bucket that the record names (tried as that bucket's source),
+// then the generation's entry in each bucket that lists it, regional first. An object failure in one source moves on to
+// the next. A generation that a readable index withdraws is no candidate. tryOrder puts them in the order to try.
+async function candidates({ backend, order, repo, repositoryId, engineHash, repoDir }) {
+  const name = indexName(repo, repositoryId, engineHash);
+  const indexes = [];
+  for (const o of order) {
+    try {
+      const got = await readJson(backend, o.bucket, name);
+      if (got) indexes.push({ ...o, index: got.value });
+    } catch {}
+  }
+  const withdrawn = (generation) =>
+    indexes.some(
+      ({ index }) =>
+        (index.withdrawn ?? []).includes(generation) ||
+        (index.entries ?? []).some((e) => e.generation === generation && e.withdrawn)
+    );
+  const byGeneration = new Map();
+  for (const { bucket, region, index } of indexes)
+    for (const entry of usableEntries(index)) {
+      if (withdrawn(entry.generation)) continue;
+      let c = byGeneration.get(entry.generation);
+      if (!c) {
+        c = { generation: entry.generation, entry, sources: [] };
+        byGeneration.set(entry.generation, c);
+      }
+      c.sources.push({ kind: "bucket", bucket, region, entry });
+    }
+  for (const base of storedBases(repoDir)) {
+    if (withdrawn(base.generation) || base.entry?.withdrawn) continue;
+    const c = byGeneration.get(base.generation);
+    if (c) {
+      const own = c.sources.find((s) => s.bucket === base.bucket);
+      if (own && storedMatches(base, own.entry, own.bucket))
+        c.sources.unshift({ ...own, kind: "store", base });
+    } else if (storedMatches(base, base.entry, base.bucket))
+      byGeneration.set(base.generation, {
+        generation: base.generation,
+        entry: base.entry,
+        sources: [{ kind: "store", base, bucket: base.bucket, region: null, entry: base.entry }],
+      });
+  }
+  return [...byGeneration.values()].sort(
+    (a, b) =>
+      (b.entry.runSequence ?? 0) - (a.entry.runSequence ?? 0) ||
+      Date.parse(b.entry.created) - Date.parse(a.entry.created)
+  );
+}
+
+function acquireWriteHolder(indexDir) {
+  const pidPath = path.join(indexDir, "rebuild.pid");
+  const info = `${JSON.stringify({ pid: process.pid, mode: "rebuild", startedAt: Date.now(), ready: false })}\n`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      fs.writeFileSync(pidPath, info, { flag: "wx", mode: 0o600 });
+      return () => {
+        try {
+          if (JSON.parse(fs.readFileSync(pidPath, "utf8")).pid === process.pid)
+            fs.unlinkSync(pidPath);
+        } catch {}
+      };
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      let holder = null;
+      try {
+        holder = JSON.parse(fs.readFileSync(pidPath, "utf8")).pid;
+      } catch {}
+      let alive = false;
+      try {
+        if (holder) process.kill(holder, 0);
+        alive = Boolean(holder);
+      } catch (e) {
+        alive = e.code === "EPERM";
+      }
+      if (alive) throw new Outcome("error", { reason: "another process rebuilds this index" });
+      fs.rmSync(pidPath, { force: true });
+    }
+  }
+  throw new Outcome("error", { reason: "cannot take rebuild.pid" });
+}
+
+function parseSync(stdout) {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: strips the ANSI color codes (ESC [ ... m) that sync prints
+  const clean = stdout.replace(/\x1b\[[0-9;]*m/g, "");
+  const count = (label) => {
+    const m = clean.match(new RegExp(`${label}: ([0-9,]+)`));
+    return m ? Number(m[1].replace(/,/g, "")) : 0;
+  };
+  return { added: count("Added"), modified: count("Modified"), removed: count("Removed") };
+}
+
+// The files of the index directory that belong to its database: stock CodeGraph's write-ahead log and its index (db/
+// index.js WAL_SIDECAR_SUFFIXES) and a rollback journal. Left beside a new database, SQLite would read them as its own.
+const SIDECARS = ["-wal", "-shm", "-journal"];
+
+// The sidecars that can hold what the database file does not: a write-ahead log and a rollback journal.
+const LOGS = ["-wal", "-journal"];
+
+// Folds the logs of the database at file into it: when it exists and has a write-ahead log or a rollback journal,
+// opens it, reads it (which rolls a hot journal back) and checkpoints its write-ahead log into it (TRUNCATE), then
+// requires both logs to be absent or empty. So no committed row is only in a file that publication sets aside. Throws
+// an Outcome error with reason when the database does not open or a log stays.
+function foldLog(file, reason) {
+  if (!fs.existsSync(file) || !LOGS.some((suffix) => fs.existsSync(`${file}${suffix}`))) return;
+  try {
+    const handle = new DatabaseSync(file);
+    try {
+      handle.prepare("SELECT count(*) FROM sqlite_master").get();
+      handle.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } finally {
+      handle.close();
+    }
+  } catch {
+    throw new Outcome("error", { reason });
+  }
+  for (const suffix of LOGS) {
+    const log = `${file}${suffix}`;
+    if (fs.existsSync(log) && fs.statSync(log).size > 0) throw new Outcome("error", { reason });
+  }
+}
+
+// The receipt's name in the index directory.
+const RECEIPT = "base-receipt.json";
+
+// The identity of the database file at file that a receipt names: its device and inode numbers, as decimal strings
+// (exact past 2^53). A rename keeps both, so the staged database's identity is the published database's.
+function databaseId(file) {
+  const stat = fs.lstatSync(file, { bigint: true });
+  return { dev: String(stat.dev), ino: String(stat.ino) };
+}
+
+// The receipt of the index in indexDir: the record in its base-receipt.json that names the device and inode of
+// indexDir's codegraph.db, without its previous field; else null. The file holds the receipt and, until the receipt's
+// publication commits, the receipt it replaces (previous, one level): between the receipt's rename and the database's,
+// the database in place is still the one that previous names. So the committed database's receipt is read, and no
+// receipt of another database: not that of a publication that stopped before its commit (it names the staged
+// database), nor one of a database that a new file replaced since, as a CodeGraph rebuild does (a new inode; a reused
+// inode number aside). Read the receipt through this, never from the file alone.
+export function receiptFor(indexDir) {
+  try {
+    const file = JSON.parse(fs.readFileSync(path.join(indexDir, RECEIPT), "utf8"));
+    const live = databaseId(path.join(indexDir, "codegraph.db"));
+    const names = (record) =>
+      record?.database?.dev === live.dev && record.database.ino === live.ino;
+    const record = names(file) ? file : names(file?.previous) ? file.previous : null;
+    if (record === null) return null;
+    const { previous: _, ...receipt } = record;
+    return receipt;
+  } catch {
+    return null;
+  }
+}
+
+// Puts the staged index into the index directory with receipt and leaves the directory's other files as they are (the
+// .gitignore, the write holder, a daemon's files, a user's files): it folds the logs of the staged database into it
+// (foldLog), checks that the receipt can take its path (no directory holds it), folds the logs of the database in
+// place into it, so setting its sidecars aside loses none of its rows, writes the receipt with the staged database's
+// identity (databaseId) and, as previous, the receipt of the database in place (receiptFor), renames the receipt into
+// place, sets the old database's sidecars aside, and renames the database into place (one atomic rename over the old
+// one). That last rename is the one commit point: before it, receiptFor reads the old database's receipt (the one in
+// place, or previous in the new one); after it, the new database's. It then writes the receipt again without
+// previous, so the file names no database but the one in place. So wherever a kill stops publication, receiptFor
+// gives the receipt of the database in place or null, never a receipt of another base, and the database in place
+// holds all its committed rows. When a rename fails, the old receipt (which a hard link in the staging directory
+// keeps until then) and the old database's sidecars go back. The index directory and the write holder in it stay at
+// their paths throughout.
+async function publishIndex(staging, indexDir, receipt, env) {
+  const db = path.join(staging, "codegraph.db");
+  foldLog(db, "the staged database's log did not fold into it");
+  const target = path.join(indexDir, "codegraph.db");
+  const placed = path.join(indexDir, RECEIPT);
+  let occupied = false;
+  try {
+    occupied = fs.lstatSync(placed).isDirectory();
+  } catch {}
+  if (occupied) throw new Outcome("error", { reason: "a directory holds the receipt's path" });
+  foldLog(target, "the index in place did not fold its log into it");
+  const staged = path.join(staging, RECEIPT);
+  const record = { ...receipt, database: databaseId(db) };
+  const prior = receiptFor(indexDir);
+  fs.writeFileSync(staged, `${JSON.stringify(prior ? { ...record, previous: prior } : record)}\n`);
+  fsyncPath(staged);
+  await pausePoint("publish", env);
+  const oldReceipt = path.join(staging, `${RECEIPT}.old`);
+  const old = path.join(staging, "codegraph.db.old");
+  let kept = false;
+  let renamed = false;
+  const aside = [];
+  try {
+    try {
+      fs.linkSync(placed, oldReceipt);
+      kept = true;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    fs.renameSync(staged, placed);
+    renamed = true;
+    await pausePoint("between-renames", env);
+    for (const suffix of SIDECARS) {
+      try {
+        fs.renameSync(`${target}${suffix}`, `${old}${suffix}`);
+        aside.push(suffix);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    }
+    await pausePoint("sidecars-aside", env);
+    fs.renameSync(db, target);
+  } catch (error) {
+    for (const suffix of aside) fs.renameSync(`${old}${suffix}`, `${target}${suffix}`);
+    if (renamed && kept) fs.renameSync(oldReceipt, placed);
+    else if (renamed) fs.rmSync(placed, { force: true });
+    throw error;
+  }
+  await pausePoint("database-renamed", env);
+  // Committed, and durable once the directory is synced. Then the receipt again without previous, which names a
+  // database no longer in place. That rewrite is best effort: where it fails, the publication stands, and receiptFor
+  // reads the receipt itself first, which names the database in place (review pass 4).
+  fsyncPath(indexDir);
+  if (prior) {
+    try {
+      fs.writeFileSync(staged, `${JSON.stringify(record)}\n`);
+      fsyncPath(staged);
+      fs.renameSync(staged, placed);
+      fsyncPath(indexDir);
+    } catch {}
+  }
+}
+
+// Installs the store's base where ({ dir, db }), of commit, into the checkout: copies where.db into a staging index
+// directory beside the index directory (a name of one component under .codegraph-, which CodeGraph's scan skips),
+// checking the copy's size and SHA-256 against raw, the entry's raw database (R14), aligns it, runs stock sync there
+// through CODEGRAPH_DIR, and publishes it in the index directory with the receipt that finish(fields) returns
+// (publishIndex). So the index directory holds no index or a ready one, never a base that sync has not
+// finished. A copy that is not the entry's bytes is refused (raw-digest), and the store's base where is deleted, since
+// it no longer holds the bytes its download verified. Returns the receipt, or throws an Outcome.
+async function install({ commit, where, raw, env, t, root, indexDir, finish }) {
+  const d = await t.step("differences", () => differences(root, commit));
+  fs.mkdirSync(indexDir, { recursive: true });
+  if (!fs.existsSync(path.join(indexDir, ".gitignore")))
+    fs.writeFileSync(path.join(indexDir, ".gitignore"), GITIGNORE);
+  const release = acquireWriteHolder(indexDir);
+  const name = `.codegraph-staging-${crypto.randomBytes(8).toString("hex")}`;
+  const staging = path.join(path.dirname(indexDir), name);
+  try {
+    fs.mkdirSync(staging, { mode: 0o755 });
+    // The .gitignore first: Git then lists no file of the directory but it.
+    fs.writeFileSync(path.join(staging, ".gitignore"), GITIGNORE);
+    const aligned = await t.step("install", () => {
+      const db = path.join(staging, "codegraph.db");
+      const copied = copyDigest(where.db, db);
+      if (copied.size !== raw.size || copied.sha256 !== raw.sha256) {
+        removeTree(where.dir);
+        throw new Outcome("refused", { reason: "raw-digest" });
+      }
+      fs.chmodSync(db, 0o644);
+      return alignStats({ db, root, differences: d });
+    });
+    const sync = await t.step("sync", () =>
+      spawnSync(codegraphCli(env), ["sync", root], {
+        cwd: root,
+        env: { ...env, CODEGRAPH_DIR: name },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        maxBuffer: 64 << 20,
+      })
+    );
+    if (sync.status !== 0)
+      throw new Outcome("error", { reason: `stock sync exited ${sync.status ?? sync.signal}` });
+    const counts = parseSync(sync.stdout || "");
+    const receipt = finish({
+      differences: d.size,
+      hidden: aligned.hidden,
+      aligned: aligned.aligned,
+      parsed: counts.added + counts.modified,
+      removed: counts.removed,
+    });
+    await publishIndex(staging, indexDir, receipt, env);
+    await pausePoint("published", env);
+    return receipt;
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+    release();
+  }
+}
+
+export async function prepare(dir, env = process.env) {
+  const t = timer();
+  const receipt = { state: "error" };
+  try {
+    const config = loadConfig(env);
+    const root = storeRoot(env);
+    const backend = openBackend(env.CODEGRAPH_BASES_BACKEND || "gcs", env);
+    const region = await t.step("region", () => metadataRegion(env));
+    const order = bucketOrder(config.buckets, region);
+    const sources = await t.step("lists", () =>
+      readSources({
+        backend,
+        order,
+        config,
+        root,
+        timeoutMs: bound(env.CODEGRAPH_BASES_LIST_TIMEOUT_MS, LIST_TIMEOUT_MS),
+        env,
+      })
+    );
+    const where = await t.step("classify", () => classify(dir, sources, env));
+    if (where.state !== "listed")
+      return { ...receipt, state: "unlisted", repo: where.repo, timesMs: t.total() };
+    const engine = readEngine(engineRoot(env), env);
+    Object.assign(receipt, {
+      repo: where.repo,
+      repositoryId: where.repositoryId,
+      engineHash: engine.hash,
+    });
+    const head = git(where.root, ["rev-parse", "HEAD"]).stdout?.trim() || null;
+    receipt.head = head;
+    ensureGcLoop(env);
+    const repoDir = repositoryDir(root, engine.hash, where.repo, where.repositoryId);
+    const refused = [];
+    receipt.refused = refused;
+    const lockWait = bound(env.CODEGRAPH_BASES_LOCK_WAIT_S, LOCK_WAIT_S);
+    return await withLock(
+      path.join(repoDir, ".lock"),
+      async () => {
+        const list = await t.step("select", () =>
+          candidates({
+            backend,
+            order,
+            repo: where.repo,
+            repositoryId: where.repositoryId,
+            engineHash: engine.hash,
+            repoDir,
+          })
+        );
+        if (list.length === 0) return { ...receipt, state: "base-missing", timesMs: t.total() };
+        // The store's copies of the generations not yet tried: a download that does not fit the store limit gives way to
+        // them (R19, H7). With none usable, a candidate skipped for the limit is downloaded above it.
+        const tried = new Set();
+        const skipped = [];
+        const cachedLeft = () =>
+          list
+            .filter((g) => !tried.has(g.generation))
+            .flatMap((g) => g.sources.filter((s) => s.kind === "store").map((s) => s.base));
+        function* attempts() {
+          yield* tries(list, head, where.root, fetcher(where.root, env), refused);
+          for (const c of skipped.splice(0)) yield { ...c, aboveLimit: true };
+        }
+        let low = null;
+        for (const c of attempts()) {
+          const reserve = env.CODEGRAPH_BASES_RESERVE_BYTES
+            ? Number(env.CODEGRAPH_BASES_RESERVE_BYTES)
+            : RESERVE;
+          tried.add(c.generation);
+          let slot = null;
+          try {
+            // The store's claim: a held stored copy, or a download with its bytes reserved (R5, R7, R19).
+            slot = await claimCandidate({
+              root,
+              repo: where.repo,
+              repositoryId: where.repositoryId,
+              engineHash: engine.hash,
+              candidate: c,
+              cached: c.aboveLimit ? [] : cachedLeft(),
+              checkoutRoot: where.root,
+              reserveBytes: reserve,
+              env,
+            });
+            if (slot.state === "disk-low") {
+              low ??= slot.needBytes;
+              continue;
+            }
+            if (slot.state === "skip") {
+              skipped.push(c);
+              continue;
+            }
+            const stored =
+              slot.state === "stored"
+                ? slot.base
+                : await t.step("download", () =>
+                    download({
+                      backend,
+                      bucket: c.bucket,
+                      repo: where.repo,
+                      engineHash: engine.hash,
+                      entry: c.entry,
+                      repoDir,
+                    })
+                  );
+            const names = objectNames(where.repo, where.repositoryId, engine.hash, c.generation);
+            const ready = await install({
+              commit: c.commit,
+              where: stored,
+              raw: c.entry.raw,
+              env,
+              t,
+              root: where.root,
+              indexDir: where.indexDir,
+              finish: (fields) => {
+                Object.assign(receipt, {
+                  state: "ready",
+                  source: slot.state === "stored" ? "store" : "bucket",
+                  bucket: c.bucket,
+                  region: c.region,
+                  object: names.database,
+                  objectGeneration: c.entry.database.objectGeneration,
+                  compressedSha256: c.entry.database.sha256,
+                  rawSha256: c.entry.raw.sha256,
+                  rawSize: c.entry.raw.size,
+                  generation: c.generation,
+                  baseCommit: c.commit,
+                  ...fields,
+                });
+                receipt.timesMs = t.total();
+                return receipt;
+              },
+            });
+            return ready;
+          } catch (error) {
+            if (!(error instanceof Outcome)) throw error;
+            if (error.state !== "refused")
+              return { ...receipt, state: error.state, ...error.fields, timesMs: t.total() };
+            refused.push({
+              generation: c.generation,
+              source: c.kind,
+              bucket: c.bucket,
+              ...error.fields,
+            });
+          } finally {
+            await slot?.release?.();
+          }
+        }
+        if (low !== null)
+          return { ...receipt, state: "disk-low", needBytes: low, timesMs: t.total() };
+        return {
+          ...receipt,
+          state: "check-failed",
+          reason: "no candidate passed its digest checks",
+          timesMs: t.total(),
+        };
+      },
+      { waitSeconds: lockWait }
+    );
+  } catch (error) {
+    return {
+      ...receipt,
+      state: "error",
+      reason: error instanceof Outcome ? error.fields.reason : errorReason(error),
+      timesMs: t.total(),
+    };
+  }
+}
+
+export function stateLine(receipt) {
+  const engine = receipt.engineHash ? receipt.engineHash.slice(0, 12) : "unknown";
+  return `CodeGraph base: ${receipt.state} for ${receipt.repo ?? "this checkout"} (engine ${engine}); no local full build runs (INFRA-6812)`;
+}

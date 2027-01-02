@@ -1,0 +1,6 @@
+{
+  "revision": 4,
+  "sources": [
+    { "repositoryId": 123456789, "repo": "github.com/example/widget", "defaultBranch": "work/new" }
+  ]
+}

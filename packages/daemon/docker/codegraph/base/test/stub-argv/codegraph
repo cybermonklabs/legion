@@ -1,0 +1,18 @@
+#!/usr/bin/env node
+// Stands in for CodeGraph's launcher in intercept's rows: appends its PID, working directory and arguments as one JSON
+// line to STUB_ARGV_LOG, then runs the fake engine's CLI (../fake-engine/libexec/codegraph) with the same arguments,
+// directory and environment, and exits as it did.
+"use strict";
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+
+const args = process.argv.slice(2);
+if (process.env.STUB_ARGV_LOG)
+  fs.appendFileSync(
+    process.env.STUB_ARGV_LOG,
+    `${JSON.stringify({ pid: process.pid, cwd: process.cwd(), args })}\n`
+  );
+const fake = path.join(__dirname, "..", "fake-engine", "libexec", "codegraph");
+const result = spawnSync(process.execPath, [fake, ...args], { stdio: "inherit" });
+process.exit(result.status ?? 1);

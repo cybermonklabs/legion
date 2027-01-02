@@ -1,0 +1,75 @@
+{
+  "engine": {
+    "hash": "c27407fd350b437894d7a8675827a2f40254bd50ab30623078e207586903ba2c",
+    "release": "v1.0.0",
+    "settings": { "CODEGRAPH_PARSE_TIMEOUT_MS": "1000" }
+  },
+  "entries": [
+    {
+      "repositoryId": 123456789,
+      "generation": "00000000-0000-4000-8000-000000000001",
+      "parent": null,
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "created": "2027-01-05T09:00:00Z",
+      "publishedAt": "2027-01-05T09:00:00Z",
+      "run": "cgb-full-example",
+      "runSequence": 1,
+      "kind": "full",
+      "manifest": {
+        "object": "v1/github.com/example/widget/repositories/123456789/engines/c27407fd350b437894d7a8675827a2f40254bd50ab30623078e207586903ba2c/generations/00000000-0000-4000-8000-000000000001/manifest.json",
+        "objectGeneration": 102,
+        "size": 1037,
+        "sha256": "91e6472cb92f6ab5623cd10f4c49f5cce2074d94ab4e9352e0c4bc9b7ee9d123"
+      },
+      "database": {
+        "object": "v1/github.com/example/widget/repositories/123456789/engines/c27407fd350b437894d7a8675827a2f40254bd50ab30623078e207586903ba2c/generations/00000000-0000-4000-8000-000000000001/codegraph.db.zst",
+        "objectGeneration": 103,
+        "size": 21,
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "raw": {
+        "size": 31,
+        "sha256": "caec299738898e150a0bd0e594a64f9ac9e260fe820851f22c09af6ebe64232f"
+      },
+      "withdrawn": true
+    },
+    {
+      "repositoryId": 123456789,
+      "generation": "00000000-0000-4000-8000-000000000002",
+      "parent": "00000000-0000-4000-8000-000000000001",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "tree": "dddddddddddddddddddddddddddddddddddddddd",
+      "created": "2027-01-05T10:00:41Z",
+      "publishedAt": "2027-01-05T10:00:41Z",
+      "run": "cgb-update-example",
+      "runSequence": 2,
+      "kind": "update",
+      "manifest": {
+        "object": "v1/github.com/example/widget/repositories/123456789/engines/c27407fd350b437894d7a8675827a2f40254bd50ab30623078e207586903ba2c/generations/00000000-0000-4000-8000-000000000002/manifest.json",
+        "objectGeneration": 104,
+        "size": 1024,
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "database": {
+        "object": "v1/github.com/example/widget/repositories/123456789/engines/c27407fd350b437894d7a8675827a2f40254bd50ab30623078e207586903ba2c/generations/00000000-0000-4000-8000-000000000002/codegraph.db.zst",
+        "objectGeneration": 105,
+        "size": 524288000,
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+      },
+      "raw": {
+        "size": 1048576000,
+        "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+      },
+      "withdrawn": false
+    }
+  ],
+  "withdrawn": ["00000000-0000-4000-8000-000000000001"],
+  "retired": [
+    {
+      "generation": "00000000-0000-4000-8000-000000000003",
+      "runSequence": 1,
+      "leftAt": "2027-01-05T10:00:00Z"
+    }
+  ]
+}

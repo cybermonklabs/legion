@@ -9,11 +9,14 @@ holds a file named deaf it ignores SIGTERM, and in one that holds a file named o
 PID it writes to orphan.pid. The scene's flock records each call's arguments, then runs the real flock(1).
 """
 
+import contextlib
+import json
 import os
 import re
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -63,23 +66,35 @@ for arg do
 		;;
 	esac
 done
-# One -- ends the options, and the command follows it. install builds the working directory's index with its init flag.
+# One -- ends the options, and the command follows it. install builds the working directory's index with its init flag,
+# unless it returns first: its action handles --print-config with a value other than "" (the last one given), then
+# --refresh, before it reads the flag.
 [ "${1-}" != "--" ] || shift
 if [ "${1-}" = install ]; then
 	init=
+	refresh=
+	printconfig=
 	shift
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--init | -i | -yi | -iy | -it) init=1 ;;
+		--refresh) refresh=1 ;;
+		--print-config=*) printconfig=${1#--print-config=} ;;
+		--print-config) printconfig=${2-} ;;
 		esac
 		case $1 in
 		-t | -l | -yl | -it | --target | --location | --print-config) shift ;;
 		esac
 		[ $# -eq 0 ] || shift
 	done
-	[ -n "$init" ] || exit 0
+	[ -n "$init" ] && [ -z "$refresh" ] && [ -z "$printconfig" ] || exit 0
 	set -- init "$PWD"
 fi
+case $1 in
+status | sync | query | search | callers | callees | impact | node | explore | files | affected | context)
+	printf '%s\n' "$*" >> @READS@
+	;;
+esac
 case $1 in
 status)
 	if [ -e "$2/.codegraph/state" ]; then
@@ -110,6 +125,50 @@ init | index)
 	printf 'end %s\n' "$2" >> @EVENTS@
 	;;
 esac
+"""
+
+# codegraph-base's classify, as the launcher runs it before a read without an index: a checkout with the file listed is
+# one that its local lists name, and one with the file bucket-listed one that only the buckets' list names, which it
+# reads with --refresh. Its index-ready DB, the launcher's test of an index before a read or a sync: a nonempty file
+# stands for a database with CodeGraph's schema, and an empty one for the database that an interrupted init leaves.
+BASE_STUB = """#!/bin/sh
+if [ "$1" = index-ready ]; then
+	[ -s "$2" ]
+	exit
+fi
+[ "$1" = classify ] || exit 2
+shift
+refresh=
+if [ "${1-}" = --refresh ]; then
+	refresh=1
+	shift
+fi
+[ ! -e "${1:-.}/listed" ] || exit 0
+[ -z "$refresh" ] || [ ! -e "${1:-.}/bucket-listed" ] || exit 0
+exit 10
+"""
+
+# codegraph-base's intercept: it records whether it ran under the pod's build lock, whether it ran before a read
+# (CODEGRAPH_BASE_INTERCEPT_READ) and its arguments. Its checkout is the first argument that is a directory, else the
+# working directory. In a checkout with the file listed or bucket-listed, init makes the index in its last argument
+# when that is a directory, or exits 3 (base-missing) in one with the file base-missing. In any other checkout it execs
+# the CLI with its arguments, or exits 10 before a read.
+INTERCEPT_STUB = """#!/bin/sh
+if @FLOCK@ -n -E 75 @LOCK@ true; then held=free; else held=held; fi
+printf 'intercept %s%s %s\\n' "$held" "${CODEGRAPH_BASE_INTERCEPT_READ:+ read}" "$*" >> @READS@
+checkout=
+last=
+for last do
+	[ -n "$checkout" ] || [ ! -d "$last" ] || checkout=$last
+done
+checkout=${checkout:-$PWD}
+if [ ! -e "$checkout/listed" ] && [ ! -e "$checkout/bucket-listed" ]; then
+	[ -z "${CODEGRAPH_BASE_INTERCEPT_READ-}" ] || exit 10
+	exec @CLI@ "$@"
+fi
+[ -d "$last" ] || exit 0
+[ ! -e "$last/base-missing" ] || exit 3
+mkdir -p -- "$last/.codegraph" && : > "$last/.codegraph/codegraph.db"
 """
 
 HOLD = """exec 9<> "$1" && "$2" -x -n 9 &&
@@ -327,11 +386,11 @@ class Scene:
     """A pod build lock of its own, the image's codegraph on PATH (or with launcher False, the fake CLI there) and the
     processes a row starts. error records a failure and lets the row go on; the scene fails the row at its end."""
 
-    def __init__(self, launcher=True):
+    def __init__(self, launcher=True, base=False):
         self.tmp = tempfile.mkdtemp(prefix="codegraph-lock.", dir=os.environ.get("TEST_TMPDIR") or None)
         self.lock = os.path.join(self.tmp, "codegraph-full-build.lock")
-        self.builds, self.events, self.flocks, self.release = (
-            os.path.join(self.tmp, name) for name in ("builds", "events", "flocks", "release")
+        self.builds, self.events, self.flocks, self.release, self.reads = (
+            os.path.join(self.tmp, name) for name in ("builds", "events", "flocks", "release", "reads")
         )
         self.bin, self.libexec = os.path.join(self.tmp, "bin"), os.path.join(self.tmp, "libexec")
         self.codegraph = os.path.join(self.bin, "codegraph")
@@ -342,13 +401,20 @@ class Scene:
         python3 = shutil.which("python3")
         if not python3:
             raise AssertionError("python3 is not on PATH, and the image's codegraph runs its lock helper with it")
-        self.path = ":".join([self.bin, os.path.dirname(python3), os.path.dirname(self.flock), "/usr/bin", "/bin"])
+        # git, where the test run has it, for the launcher's reads in a listed checkout.
+        git = shutil.which("git")
+        self.path = ":".join(
+            [self.bin, os.path.dirname(python3), os.path.dirname(self.flock), *([os.path.dirname(git)] if git else []), "/usr/bin", "/bin"]
+        )
         quoted = {
             "@BUILDS@": self.builds,
             "@EVENTS@": self.events,
             "@RELEASE@": self.release,
             "@FLOCKS@": self.flocks,
             "@FLOCK@": self.flock,
+            "@READS@": self.reads,
+            "@LOCK@": self.lock,
+            "@CLI@": os.path.join(self.libexec, "codegraph"),
         }
 
         def fill(body):
@@ -367,6 +433,10 @@ class Scene:
             ):
                 with open(os.path.join(HERE, name)) as source:
                     files[to] = source.read()
+            if base:
+                os.makedirs(os.path.join(self.libexec, "codegraph-base"))
+                files[os.path.join(self.libexec, "codegraph-base", "codegraph-base")] = fill(BASE_STUB)
+                files[os.path.join(self.libexec, "codegraph-base", "intercept")] = fill(INTERCEPT_STUB)
         else:
             files[self.codegraph] = fill(FAKE_CLI)
         for path, body in files.items():
@@ -485,6 +555,10 @@ class Scene:
 
     def happened(self):
         return said(self.events).splitlines()
+
+    def read_log(self):
+        """What the fake CLI's reads, sync and status, and the intercept stub, recorded, in order."""
+        return said(self.reads).splitlines()
 
     def waits_for_the_lock(self, nth=1):
         """Whether the image's codegraph is blocked in its nth flock -w, rather than starting a build; it reads until
@@ -1291,7 +1365,9 @@ class TheImagesCodegraphReadsItsCommandLine(unittest.TestCase):
         waits for the pod's build lock; install without it builds nothing and runs at once. commander, CodeGraph's
         parser, takes the argument after -t, -l, --target, --location and --print-config as their value, whatever it
         is, and -t or -l takes the rest of a group of one-letter flags (commander 14.0.3, as CodeGraph 1.6.4 ships it,
-        reads install -t -h -i as the target -h with init, and install -tpi as the target pi with none)."""
+        reads install -t -h -i as the target -h with init, and install -tpi as the target pi with none). install's
+        action returns for --print-config with a value other than "", and for --refresh, before it reads its init flag
+        (bin/codegraph.js), so with either it builds nothing and runs at once, whatever its flags."""
         for flags, builds in (
             (["-i"], True),
             (["--init"], True),
@@ -1301,10 +1377,18 @@ class TheImagesCodegraphReadsItsCommandLine(unittest.TestCase):
             (["-t", "-h", "-i"], True),
             (["--target", "-h", "--init"], True),
             (["-t", "--", "-i"], True),
+            (["-i", "--print-config", ""], True),
+            (["--print-config", "claude", "--print-config=", "-i"], True),
+            (["--target", "--refresh", "-i"], True),
+            (["-l", "--print-config", "-i"], True),
             (["-tpi"], False),
             (["-t", "-i"], False),
             (["-yl", "-i"], False),
             (["--print-config", "-i"], False),
+            (["--init", "--refresh"], False),
+            (["--refresh", "-yi"], False),
+            (["-i", "--print-config", "claude"], False),
+            (["--print-config=claude", "--init"], False),
             (["-y"], False),
         ):
             args = ["install", *flags]
@@ -1348,6 +1432,35 @@ class TheImagesCodegraphReadsItsCommandLine(unittest.TestCase):
                     )
                 if actions(s.started()) not in ([f"init {checkout}"], [f"init {os.path.realpath(checkout)}"]):
                     s.error(f"with the lock free, codegraph {args} built {actions(s.started())}, want init {checkout}")
+
+    def test_names_the_checkout_that_codegraph_reads_when_it_gives_up(self):
+        """Its messages name the checkout that CodeGraph's init or index works on, as commander gives their path
+        operand after CodeGraph dropped --color and --no-color: the argument after --, whatever it is, and - or a
+        negative number, which are operands. Each case gives up, since another process holds the lock."""
+        for args, name in (
+            (["init", "fresh"], "fresh"),
+            (["init", "--", "-listed"], "-listed"),
+            (["init", "--yes", "--local-only", "--no-color", "--", "-listed"], "-listed"),
+            (["index", "-"], "-"),
+            (["init", "-1.5"], "-1.5"),
+            (["init", "--", "--color"], None),
+        ):
+            with self.subTest(" ".join(args)), Scene() as s:
+                work = os.path.join(s.tmp, "work")
+                os.makedirs(work)
+                holder, _ = s.hold(os.path.join(work, "elsewhere"))
+                command = s.start(
+                    {"CODEGRAPH_BUILD_WAIT": "1"}, "/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "caller", work,
+                    s.codegraph, *args,
+                )
+                if (code := command.wait()) != 75:
+                    s.error(f"codegraph {args} exited {code} while PID {holder} held the lock, want 75")
+                checkout = os.path.join(work, name) if name else work
+                want = f"codegraph: did not {args[0]} {checkout}: another build held the pod's build lock {s.lock}"
+                if want not in command.stderr():
+                    s.error(f"codegraph {args} in {work} did not say {want!r}; stderr:\n{command.stderr()}")
+                if s.started():
+                    s.error(f"codegraph {args} built {actions(s.started())} while PID {holder} held the lock")
 
 
 class TheImagesCodegraphsCLI(unittest.TestCase):
@@ -1874,6 +1987,488 @@ class TheImagesCodegraphOnAReplacedLockFile(unittest.TestCase):
             touch(s.release)
             if (code := command.wait()) != 0:
                 s.error(f"codegraph init exited {code}; stderr:\n{command.stderr()}")
+
+
+class TheImagesCodegraphOnAListedCheckout(unittest.TestCase):
+    """On an image with codegraph-base, every full build runs codegraph-base's intercept under the pod's build lock in
+    place of CodeGraph's CLI, and intercept decides there: in a listed checkout it builds nothing, in any other it execs
+    the CLI. A read without an index in a listed checkout runs intercept's init first. Every other command, and every
+    command on an image without codegraph-base, runs as before."""
+
+    # The stub's stand-in for an index: a nonempty codegraph.db (BASE_STUB's index-ready).
+    INDEX = (".codegraph/codegraph.db", "an index\n")
+
+    def git_checkout(self, s, name, *files):
+        """A Git checkout under the scene that holds files: each a path, made empty, or (path, text)."""
+        checkout = os.path.join(s.tmp, "work", name)
+        os.makedirs(checkout)
+        subprocess.run(["git", "init", "-q", checkout], check=True)
+        for file in files:
+            file, text = file if isinstance(file, tuple) else (file, "")
+            os.makedirs(os.path.dirname(os.path.join(checkout, file)), exist_ok=True)
+            with open(os.path.join(checkout, file), "a") as out:
+                out.write(text)
+        return os.path.realpath(checkout)
+
+    def in_dir(self, s, directory, *args):
+        return s.start(None, "/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "caller", directory, s.codegraph, *args)
+
+    def test_runs_intercept_under_the_lock_in_place_of_a_full_build_of_a_listed_checkout(self):
+        # @ stands for the checkout; install works on the working directory, the checkout.
+        for args in (
+            ["init", "@"],
+            ["init", "@", "-i"],
+            ["index", "@"],
+            ["--color", "index", "@", "--force"],
+            ["--", "init", "@"],
+            ["install", "-yi"],
+            ["install", "--init"],
+        ):
+            for listed, base in ((True, True), (False, True), (True, False)):
+                name = " ".join(args) + (" listed" if listed else " CONTROL: unlisted") + ("" if base else " CONTROL: no codegraph-base")
+                with self.subTest(name), Scene(base=base) as s:
+                    checkout = s.checkout("fresh", *(["listed"] if listed else []))
+                    argv = [checkout if arg == "@" else arg for arg in args]
+                    command = self.in_dir(s, s.tmp if "@" in args else checkout, *argv)
+                    if (code := command.wait()) != 0:
+                        s.error(f"codegraph {argv} exited {code}; stderr:\n{command.stderr()}")
+                    if listed and base:
+                        if s.started():
+                            s.error(f"codegraph {argv} in a listed checkout built {actions(s.started())}, want no build")
+                        if s.read_log() != [f"intercept held {' '.join(argv)}"]:
+                            s.error(f"codegraph {argv} ran {s.read_log()}, want intercept with its arguments under the lock")
+                        continue
+                    if base:
+                        # Intercept found the checkout unlisted and ran the CLI in its place, under the same lock.
+                        if s.read_log() != [f"intercept held {' '.join(argv)}"]:
+                            s.error(f"codegraph {argv} ran {s.read_log()}, want intercept under the lock, then the CLI")
+                    elif s.read_log():
+                        s.error(f"codegraph {argv} ran {s.read_log()}, want no intercept")
+                    action = "index" if "index" in args else "init"
+                    if actions(s.started()) not in ([f"{action} {checkout}"], [f"{action} {os.path.realpath(checkout)}"]):
+                        s.error(f"codegraph {argv} built {actions(s.started())}, want {action} {checkout}")
+
+    def test_waits_for_the_pods_build_lock_before_it_runs_intercept(self):
+        with Scene(base=True) as s:
+            checkout = s.checkout("fresh", "listed")
+            holder, release = s.hold(os.path.join(s.tmp, "work", "elsewhere"))
+            command = s.direct({"CODEGRAPH_BUILD_WAIT": "1"}, "init", checkout)
+            if (code := command.wait()) != 75:
+                s.error(f"codegraph init exited {code} while PID {holder} held the lock, want 75; stderr:\n{command.stderr()}")
+            if s.read_log():
+                s.error(f"codegraph init ran {s.read_log()} while PID {holder} held the lock")
+            release()
+
+    def test_gives_the_cgcow_preload_to_codegraph_base_intercept_and_the_cli_on_every_route(self):
+        """With the cgcow preload installed, every Node program the launcher starts gets it first in NODE_OPTIONS, on
+        each command's own route: codegraph-base's gc-loop (every command), classify and index-ready, intercept (the
+        base path, and its pass-through to the CLI in an unlisted checkout), and the CLI after them (stock sync, a
+        read) or alone (status). TheImagesCodegraph covers the CLI alone."""
+        with Scene(base=True) as s:
+            preload = os.path.join(s.libexec, "cgcow", "preload.cjs")
+            os.makedirs(os.path.dirname(preload))
+            touch(preload)
+            log = os.path.join(s.tmp, "node-options")
+            touch(log)
+            # Each stand-in records its name, its arguments and its NODE_OPTIONS before it does anything else.
+            for program in ("codegraph", "codegraph-base/codegraph-base", "codegraph-base/intercept"):
+                path = os.path.join(s.libexec, program)
+                with open(path) as file:
+                    shebang, body = file.read().split("\n", 1)
+                with open(path, "w") as file:
+                    file.write(f'{shebang}\nprintf \'%s %s|%s\\n\' "${{0##*/}}" "$*" "$NODE_OPTIONS" >> {shlex.quote(log)}\n{body}')
+
+            def runs_since(start):
+                """The runs recorded after line start: [(program, command, NODE_OPTIONS)]."""
+                with open(log) as file:
+                    lines = file.read().splitlines()[start:]
+                runs = []
+                for line in lines:
+                    started, options = line.split("|", 1)
+                    program, _, args = started.partition(" ")
+                    runs.append((program, next((arg for arg in args.split() if not arg.startswith("-")), ""), options))
+                return runs
+
+            env = {"NODE_OPTIONS": "--stack-trace-limit=41"}
+            want = f'--require="{preload}" {env["NODE_OPTIONS"]}'
+            in_dir = ("/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "caller")
+            gc = ("codegraph-base", "gc-loop")
+            for name, argv, route in (
+                ("init, listed", (s.codegraph, "init", s.checkout("listed", "listed")), [("intercept", "init")]),
+                ("init, unlisted", (s.codegraph, "init", s.checkout("unlisted")), [("intercept", "init"), ("codegraph", "init")]),
+                (
+                    "sync without an index",
+                    (*in_dir, self.git_checkout(s, "synced", "listed"), s.codegraph, "sync"),
+                    [("codegraph-base", "classify"), ("intercept", "init"), ("codegraph", "sync")],
+                ),
+                (
+                    "a read without an index",
+                    (*in_dir, self.git_checkout(s, "queried", "listed"), s.codegraph, "query", "Thing"),
+                    [("codegraph-base", "classify"), ("intercept", "init"), ("codegraph", "query")],
+                ),
+                (
+                    "a read with an index",
+                    (*in_dir, self.git_checkout(s, "indexed", "listed", self.INDEX), s.codegraph, "query", "Thing"),
+                    [("codegraph-base", "index-ready"), ("codegraph", "query")],
+                ),
+                ("status", (s.codegraph, "status"), [("codegraph", "status")]),
+            ):
+                with open(log) as file:
+                    start = len(file.read().splitlines())
+                command = s.start(env, *argv)
+                if (code := command.wait()) != 0:
+                    s.error(f"{name}: exited {code}; stderr:\n{command.stderr()}")
+                # gc-loop starts in the background with every command: wait for it to record its start.
+                deadline = time.monotonic() + 10
+                while gc not in [run[:2] for run in runs_since(start)] and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                runs = runs_since(start)
+                if sorted(run[:2] for run in runs) != sorted([gc, *route]):
+                    s.error(f"{name}: ran {[run[:2] for run in runs]}, want {[gc, *route]} in any order")
+                for program, started, options in runs:
+                    if options != want:
+                        s.error(f"{name}: {program} {started} started with NODE_OPTIONS {options!r}, want {want!r}")
+
+    def test_a_read_in_a_listed_checkout_without_an_index_runs_intercepts_init_first(self):
+        for name, files, how, command_args, want_intercept in (
+            ("query in a listed checkout without an index", ["listed"], "cwd", ["query", "Thing"], True),
+            ("callers from a subdirectory", ["listed", "sub/file.go"], "sub", ["callers", "Thing"], True),
+            ("node with -p from elsewhere", ["listed"], "-p", ["node", "Thing"], True),
+            ("explore with --path= from elsewhere", ["listed"], "--path=", ["explore", "Thing"], True),
+            ("context with -pDIR from elsewhere", ["listed"], "-pDIR", ["context", "Thing"], True),
+            ("a base that is missing still runs the read", ["listed", "base-missing"], "cwd", ["impact", "Thing"], True),
+            ("a checkout that only the buckets' list names", ["bucket-listed"], "cwd", ["query", "Thing"], True),
+            ("a database that an interrupted init left is no index", ["listed", ".codegraph/codegraph.db"], "cwd", ["query", "Thing"], True),
+            ("CONTROL: an index is there", ["listed", self.INDEX], "cwd", ["query", "Thing"], False),
+            ("CONTROL: unlisted", [], "cwd", ["query", "Thing"], False),
+            ("CONTROL: status", ["listed"], "cwd", ["status"], False),
+        ):
+            with self.subTest(name), Scene(base=True) as s:
+                checkout = self.git_checkout(s, "repo", *files)
+                elsewhere = os.path.join(s.tmp, "elsewhere")
+                os.makedirs(elsewhere)
+                if how == "cwd":
+                    command = self.in_dir(s, checkout, *command_args)
+                elif how == "sub":
+                    command = self.in_dir(s, os.path.join(checkout, "sub"), *command_args)
+                elif how == "-p":
+                    command = self.in_dir(s, elsewhere, *command_args, "-p", checkout)
+                elif how == "--path=":
+                    command = self.in_dir(s, elsewhere, *command_args, f"--path={checkout}")
+                else:
+                    command = self.in_dir(s, elsewhere, *command_args, f"-p{checkout}")
+                if (code := command.wait()) != 0:
+                    s.error(f"codegraph {command_args} exited {code}; stderr:\n{command.stderr()}")
+                log = s.read_log()
+                read = [line for line in log if not line.startswith("intercept ")]
+                if len(read) != 1 or not read[0].startswith(command_args[0]):
+                    s.error(f"codegraph {command_args} ran {log}, want the command once")
+                intercepts = [line for line in log if line.startswith("intercept ")]
+                if want_intercept:
+                    # read: the launcher tells intercept that a read follows, so that it builds nothing in a checkout
+                    # that it finds unlisted under the lock.
+                    if log[:1] != [f"intercept held read init --yes {checkout}"]:
+                        s.error(f"codegraph {command_args} ran {log}, want intercept init --yes {checkout} for a read under the lock first")
+                elif intercepts:
+                    s.error(f"codegraph {command_args} ran {log}, want no intercept")
+                if s.started():
+                    s.error(f"codegraph {command_args} built {actions(s.started())}, want no build")
+
+    def test_sync_in_a_listed_checkout_without_an_index_runs_intercepts_init_first(self):
+        """c-r10: sync in a checkout of a listed repository with no index prepares the index through intercept's init
+        under the build lock, as a read does, on the checkout that sync's path operand names (after --, whatever it
+        is), else the working directory. intercept's result is the user's: sync runs once it has an index, and a base
+        that is missing ends the command with intercept's base-missing (3). @ stands for the checkout."""
+        for name, files, cwd, command_args, want in (
+            ("sync in a listed checkout without an index", ["listed"], "checkout", ["sync"], "prepared"),
+            ("sync of the checkout from elsewhere", ["listed"], "elsewhere", ["sync", "@"], "prepared"),
+            ("sync -q of the checkout from elsewhere", ["listed"], "elsewhere", ["sync", "-q", "@"], "prepared"),
+            ("sync -- of the checkout from elsewhere", ["listed"], "elsewhere", ["sync", "--", "@"], "prepared"),
+            ("--no-color sync from a subdirectory", ["listed", "sub/file.go"], "sub", ["--no-color", "sync"], "prepared"),
+            ("a checkout that only the buckets' list names", ["bucket-listed"], "checkout", ["sync"], "prepared"),
+            ("a base that is missing", ["listed", "base-missing"], "checkout", ["sync"], "base-missing"),
+            ("a base that is missing, from elsewhere", ["listed", "base-missing"], "elsewhere", ["sync", "@"], "base-missing"),
+            ("sync over a database that an interrupted init left", ["listed", ".codegraph/codegraph.db"], "checkout", ["sync"], "prepared"),
+            ("a base that is missing, over a database that an interrupted init left", ["listed", "base-missing", ".codegraph/codegraph.db"], "checkout", ["sync"], "base-missing"),
+            ("CONTROL: an index is there", ["listed", self.INDEX], "checkout", ["sync"], "stock"),
+            ("CONTROL: unlisted", [], "checkout", ["sync"], "stock"),
+            ("CONTROL: sync of elsewhere, which is no checkout", ["listed"], "checkout", ["sync", "@elsewhere"], "stock"),
+        ):
+            with self.subTest(name), Scene(base=True) as s:
+                checkout = self.git_checkout(s, "repo", *files)
+                elsewhere = os.path.join(s.tmp, "elsewhere")
+                os.makedirs(elsewhere)
+                directory = {"checkout": checkout, "elsewhere": elsewhere, "sub": os.path.join(checkout, "sub")}[cwd]
+                argv = [{"@": checkout, "@elsewhere": elsewhere}.get(arg, arg) for arg in command_args]
+                command = self.in_dir(s, directory, *argv)
+                code = command.wait()
+                log = s.read_log()
+                syncs = [line for line in log if line.startswith("sync")]
+                intercept = f"intercept held read init --yes {checkout}"
+                if want == "prepared":
+                    if code != 0 or log[:1] != [intercept] or len(syncs) != 1:
+                        s.error(f"codegraph {argv} exited {code} and ran {log}, want 0, {intercept!r}, then sync once; stderr:\n{command.stderr()}")
+                    if not os.path.exists(os.path.join(checkout, ".codegraph", "codegraph.db")):
+                        s.error(f"codegraph {argv} ran sync with no index in {checkout}")
+                elif want == "base-missing":
+                    if code != 3 or log != [intercept]:
+                        s.error(f"codegraph {argv} exited {code} and ran {log}, want intercept's base-missing (3) and no sync; stderr:\n{command.stderr()}")
+                elif code != 0 or len(syncs) != 1 or len(log) != 1:
+                    s.error(f"codegraph {argv} exited {code} and ran {log}, want sync alone; stderr:\n{command.stderr()}")
+                if s.started():
+                    s.error(f"codegraph {argv} built {actions(s.started())}, want no build")
+
+
+# The repositories of codegraph-base's lists, as the image bakes them (base/config.json).
+LEGION = {"repositoryId": 1146927990, "repo": "github.com/cybermonklabs/legion", "defaultBranch": "main"}
+AGENT_INFRA = {"repositoryId": 1418087578, "repo": "github.com/theorem-labs/agent-infra", "defaultBranch": "main"}
+LEGION_ORIGIN = "https://github.com/cybermonklabs/legion.git"
+# Git without the machine's or the user's configuration, for the rows' checkouts and for codegraph-base's reads of them.
+GIT_ALONE = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+
+
+def node_binary():
+    """The Node that runs codegraph-base, by its real path: a version manager's shim needs an environment of its own."""
+    node = shutil.which("node")
+    if not node:
+        raise AssertionError("node is not on PATH, and codegraph-base runs on it")
+    return subprocess.run([node, "-p", "process.execPath"], check=True, capture_output=True, text=True).stdout.strip()
+
+
+class TheImagesCodegraphWithCodegraphBase(unittest.TestCase):
+    """The image's codegraph with codegraph-base itself beside it (base/ in this directory, run on Node, with its fake
+    engine and no base in any bucket) and the fake CLI: which full builds run, as codegraph-base reads the checkout's
+    origins and its lists (the baked copy, the copy held in the pod store, and the buckets' v1/sources.json on a file://
+    backend). In a listed checkout intercept reports base-missing, or present where it has an index, and nothing
+    builds; in any other the CLI builds."""
+
+    def scene(self, baked):
+        """A scene with codegraph-base and its intercept, and baked as its baked list: (scene, environment)."""
+        s = Scene(base=True)
+        for name in ("codegraph-base", "intercept"):
+            link = os.path.join(s.libexec, "codegraph-base", name)
+            os.remove(link)
+            os.symlink(os.path.join(HERE, "base", name), link)
+        config = os.path.join(s.tmp, "config.json")
+        with open(config, "w") as file:
+            json.dump({"buckets": {"us-west1": "west", "us-central1": "central"}, "sources": baked}, file)
+        self.buckets = os.path.join(s.tmp, "buckets")
+        return s, {
+            "CODEGRAPH_BASE_NODE": node_binary(),
+            "CODEGRAPH_BASE_CONFIG": config,
+            "CODEGRAPH_BASE_ENGINE_ROOT": os.path.join(HERE, "base", "test", "fake-engine"),
+            "CODEGRAPH_BASE_CLI": os.path.join(s.libexec, "codegraph"),
+            "CODEGRAPH_BASES_BUCKETS": "us-west1=west,us-central1=central",
+            "CODEGRAPH_BASES_BACKEND": "file://" + self.buckets,
+            "CODEGRAPH_BASES_METADATA": "off",
+            "CODEGRAPH_BASES_STORE": os.path.join(s.tmp, "store"),
+            **GIT_ALONE,
+        }
+
+    def bucket_list(self, bucket, sources):
+        """Makes sources the live v1/sources.json of bucket on the file:// backend, as the builder writes it."""
+        objects = os.path.join(self.buckets, bucket, "objects", "v1", "sources.json")
+        os.makedirs(objects, exist_ok=True)
+        body = json.dumps(sources).encode()
+        generation = str(time.time_ns() // 1000)
+        with open(os.path.join(objects, generation), "wb") as file:
+            file.write(body)
+        with open(os.path.join(objects, generation + ".meta"), "w") as file:
+            json.dump({"size": len(body), "crc32c": ""}, file)
+
+    def checkout(self, s, name, origin, *config):
+        """A Git checkout under the scene with origin (or none) and each (key, value) of config set in it."""
+        checkout = os.path.join(s.tmp, "work", name)
+        os.makedirs(checkout)
+        env = {**os.environ, **GIT_ALONE}
+        subprocess.run(["git", "init", "-q", "--", checkout], check=True, env=env)
+        if origin:
+            subprocess.run(["git", "-C", checkout, "remote", "add", "origin", origin], check=True, env=env)
+        for key, value in config:
+            subprocess.run(["git", "-C", checkout, "config", key, value], check=True, env=env)
+        return os.path.realpath(checkout)
+
+    def run_in(self, s, env, cwd, *argv):
+        command = s.start(env, "/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "caller", cwd, s.codegraph, *argv)
+        return command.wait(), command.stderr()
+
+    def routes(self, s, env, checkout, listed, *args, cwd=None, built=None):
+        """Runs the image's codegraph with args (init CHECKOUT by default) in cwd, and errs unless the checkout is
+        listed (intercept says base-missing, exit 3, and nothing builds or makes an index), or the CLI built built
+        (CHECKOUT by default)."""
+        argv = list(args) or ["init", checkout]
+        code, stderr = self.run_in(s, env, cwd or s.tmp, *argv)
+        if listed:
+            state = f"CodeGraph base: base-missing for {LEGION['repo']} "
+            if code != 3 or state not in stderr:
+                s.error(f"codegraph {argv} exited {code}, want 3 and {state!r}; stderr:\n{stderr}")
+            if s.started():
+                s.error(f"codegraph {argv} in a listed checkout built {actions(s.started())}, want no build")
+            if os.path.exists(os.path.join(checkout, ".codegraph", "codegraph.db")):
+                s.error(f"codegraph {argv} made an index in {checkout}, want none without a base")
+            return
+        if code != 0:
+            s.error(f"codegraph {argv} exited {code}; stderr:\n{stderr}")
+        if "CodeGraph base:" in stderr:
+            s.error(f"codegraph {argv} in an unlisted checkout printed codegraph-base's state; stderr:\n{stderr}")
+        if actions(s.started()) != [f"init {built or checkout}"]:
+            s.error(f"codegraph {argv} built {actions(s.started())}, want init {built or checkout}")
+
+    def test_builds_nothing_when_the_configured_origin_is_listed_and_git_fetches_from_a_mirror(self):
+        mirror = ("url.https://mirror.example.com/cybermonklabs/.insteadOf", "https://github.com/cybermonklabs/")
+        for name, origin, config, listed in (
+            ("a listed origin that insteadOf sends to a mirror", LEGION_ORIGIN, [mirror], True),
+            ("CONTROL: the listed origin", LEGION_ORIGIN, [], True),
+            ("CONTROL: an unlisted origin sent to the mirror", "https://github.com/cybermonklabs/other.git", [mirror], False),
+        ):
+            with self.subTest(name):
+                s, env = self.scene({"revision": 1, "sources": [LEGION, AGENT_INFRA]})
+                with s:
+                    self.routes(s, env, self.checkout(s, "repo", origin, *config), listed)
+
+    def test_builds_nothing_in_a_checkout_that_only_the_regional_buckets_list_names(self):
+        baked = {"revision": 1, "sources": [AGENT_INFRA]}
+        newer = {"revision": 2, "sources": [LEGION, AGENT_INFRA]}
+        for name, origin, lists, listed in (
+            ("init of legion, named only by the us-west1 bucket's list", LEGION_ORIGIN, {"west": newer}, True),
+            ("CONTROL: init of legion with no list in a bucket", LEGION_ORIGIN, {}, False),
+            ("CONTROL: init of a repository the bucket does not name either", "https://github.com/someone/else.git", {"west": newer}, False),
+        ):
+            with self.subTest(name):
+                s, env = self.scene(baked)
+                with s:
+                    for bucket, sources in lists.items():
+                        self.bucket_list(bucket, sources)
+                    self.routes(s, env, self.checkout(s, "repo", origin), listed)
+
+    def test_a_read_without_an_index_in_a_checkout_that_only_the_buckets_list_names_runs_intercept_first(self):
+        with self.subTest("query"):
+            s, env = self.scene({"revision": 1, "sources": [AGENT_INFRA]})
+            with s:
+                self.bucket_list("west", {"revision": 2, "sources": [LEGION, AGENT_INFRA]})
+                checkout = self.checkout(s, "repo", LEGION_ORIGIN)
+                code, stderr = self.run_in(s, env, checkout, "query", "Thing")
+                state = f"CodeGraph base: base-missing for {LEGION['repo']} "
+                if code != 0 or state not in stderr:
+                    s.error(f"codegraph query exited {code}, want 0 after intercept's {state!r}; stderr:\n{stderr}")
+                if s.read_log() != ["query Thing"] or s.started():
+                    s.error(f"codegraph query ran {s.read_log()} and built {actions(s.started())}, want the read alone")
+
+    def test_sync_without_an_index_in_a_listed_checkout_says_base_missing_and_builds_nothing(self):
+        """c-r10's sync case: codegraph sync in a checkout of a listed repository with no index and no base for the
+        engine reports base-missing (3), builds nothing and makes no index; stock sync, which would only say the
+        checkout is not initialized, does not run. The checkout is sync's path operand, else the working directory."""
+        for name, origin, where in (
+            ("sync in the checkout", LEGION_ORIGIN, "checkout"),
+            ("sync CHECKOUT from elsewhere", LEGION_ORIGIN, "elsewhere"),
+            ("CONTROL: sync in an unlisted checkout", "https://github.com/someone/else.git", "checkout"),
+        ):
+            with self.subTest(name):
+                s, env = self.scene({"revision": 1, "sources": [LEGION, AGENT_INFRA]})
+                with s:
+                    checkout = self.checkout(s, "repo", origin)
+                    argv = ["sync"] if where == "checkout" else ["sync", checkout]
+                    cwd = checkout if where == "checkout" else s.tmp
+                    if origin == LEGION_ORIGIN:
+                        self.routes(s, env, checkout, True, *argv, cwd=cwd)
+                        if s.read_log():
+                            s.error(f"codegraph {argv} ran {s.read_log()}, want no stock sync without an index")
+                        continue
+                    code, stderr = self.run_in(s, env, cwd, *argv)
+                    if code != 0 or "CodeGraph base:" in stderr or s.read_log() != ["sync"] or s.started():
+                        s.error(f"codegraph {argv} exited {code}, ran {s.read_log()} and built {actions(s.started())}, want stock sync alone; stderr:\n{stderr}")
+
+    def database(self, checkout, tables):
+        """A SQLite database at the checkout's .codegraph/codegraph.db with one row in each of tables."""
+        os.makedirs(os.path.join(checkout, ".codegraph"))
+        with contextlib.closing(sqlite3.connect(os.path.join(checkout, ".codegraph", "codegraph.db"))) as db:
+            for table in tables:
+                db.execute(f"CREATE TABLE {table} (x TEXT)")
+                db.execute(f"INSERT INTO {table} VALUES ('a row')")
+            db.commit()
+
+    def test_a_database_without_codegraphs_schema_is_no_index_to_sync_or_a_read(self):
+        """Review 3-5: the launcher tests for an index as intercept does (check.mjs indexReady), so a database without
+        CodeGraph's schema, as an interrupted init leaves, does not take sync or a read past prepare: in a listed
+        checkout with no base, sync reports base-missing (3) and runs no stock sync, and a read reports it and then
+        runs. CONTROL: with no file, sync reports base-missing too; over a database with CodeGraph's schema, sync and
+        the read run stock alone."""
+        state = f"CodeGraph base: base-missing for {LEGION['repo']} "
+        for name, tables, argv, want in (
+            ("sync over a database that an interrupted init left", ["left_behind"], ["sync"], "base-missing"),
+            ("sync CHECKOUT over it from elsewhere", ["left_behind"], ["sync", "@"], "base-missing"),
+            ("query over it", ["left_behind"], ["query", "Thing"], "read after base-missing"),
+            ("CONTROL: sync with no file", None, ["sync"], "base-missing"),
+            ("CONTROL: sync over an index", ["files", "schema_versions", "project_metadata"], ["sync"], "stock"),
+            ("CONTROL: query over an index", ["files", "schema_versions", "project_metadata"], ["query", "Thing"], "stock"),
+        ):
+            with self.subTest(name):
+                s, env = self.scene({"revision": 1, "sources": [LEGION, AGENT_INFRA]})
+                with s:
+                    checkout = self.checkout(s, "repo", LEGION_ORIGIN)
+                    if tables is not None:
+                        self.database(checkout, tables)
+                    command = [checkout if arg == "@" else arg for arg in argv]
+                    code, stderr = self.run_in(s, env, s.tmp if "@" in argv else checkout, *command)
+                    log = s.read_log()
+                    if want == "base-missing" and (code != 3 or state not in stderr or log):
+                        s.error(f"codegraph {command} exited {code} and ran {log}, want 3, {state!r} and no stock command; stderr:\n{stderr}")
+                    elif want == "read after base-missing" and (code != 0 or state not in stderr or log != [" ".join(command)]):
+                        s.error(f"codegraph {command} exited {code} and ran {log}, want 0 after {state!r}, then the read; stderr:\n{stderr}")
+                    elif want == "stock" and (code != 0 or "CodeGraph base:" in stderr or log != [" ".join(command)]):
+                        s.error(f"codegraph {command} exited {code} and ran {log}, want the stock command alone; stderr:\n{stderr}")
+                    if s.started():
+                        s.error(f"codegraph {command} built {actions(s.started())}, want no build")
+                    if tables is None and os.path.exists(os.path.join(checkout, ".codegraph", "codegraph.db")):
+                        s.error(f"codegraph {command} made an index in {checkout}, want none without a base")
+
+    def test_builds_nothing_on_the_reviews_four_command_lines_in_a_listed_checkout(self):
+        """The review's reproductions of a stock full build in a listed checkout, through the launcher: a path after --,
+        a database without CodeGraph's schema, init below a top level that has an index, and install's init flag after
+        an option that takes -- as its value (CodeGraph drops --color first)."""
+        for name in ("init -- -listed", "schemaless database", "init in a subdirectory", "install -t --color -- -i"):
+            with self.subTest(name):
+                s, env = self.scene({"revision": 1, "sources": [LEGION, AGENT_INFRA]})
+                with s:
+                    self.one_of_the_four(s, env, name)
+
+    def one_of_the_four(self, s, env, name):
+        state = f"CodeGraph base: base-missing for {LEGION['repo']} "
+        want_code = 3
+        if name == "init -- -listed":
+            checkout = self.checkout(s, "-listed", LEGION_ORIGIN)
+            cwd, argv = os.path.dirname(checkout), ["init", "--yes", "--local-only", "--", "-listed"]
+        elif name == "schemaless database":
+            checkout = self.checkout(s, "repo", LEGION_ORIGIN)
+            os.makedirs(os.path.join(checkout, ".codegraph"))
+            with contextlib.closing(sqlite3.connect(os.path.join(checkout, ".codegraph", "codegraph.db"))) as db:
+                db.execute("CREATE TABLE left_behind (x TEXT)")
+                db.execute("INSERT INTO left_behind VALUES ('an interrupted init')")
+                db.commit()
+            cwd, argv = checkout, ["init", "--yes"]
+        elif name == "init in a subdirectory":
+            checkout = self.checkout(s, "repo", LEGION_ORIGIN)
+            os.makedirs(os.path.join(checkout, ".codegraph"))
+            with contextlib.closing(sqlite3.connect(os.path.join(checkout, ".codegraph", "codegraph.db"))) as db:
+                for table in ("files", "schema_versions", "project_metadata"):
+                    db.execute(f"CREATE TABLE {table} (x TEXT)")
+                db.commit()
+            cwd, argv = os.path.join(checkout, "sub"), ["init"]
+            os.makedirs(cwd)
+            state, want_code = f"CodeGraph base: present for {LEGION['repo']} ", 0
+        else:
+            checkout = self.checkout(s, "repo", LEGION_ORIGIN)
+            cwd, argv = checkout, ["install", "-t", "--color", "--", "-i", "--target", "none", "-y"]
+        code, stderr = self.run_in(s, env, cwd, *argv)
+        if code != want_code or state not in stderr:
+            s.error(f"codegraph {argv} exited {code}, want {want_code} and {state!r}; stderr:\n{stderr}")
+        if s.started():
+            s.error(f"codegraph {argv} in a listed checkout built {actions(s.started())}, want no build")
+        # No index where none may be: the working directory of each, and the checkout that has no base.
+        if name != "schemaless database":
+            for directory in {cwd, *([checkout] if want_code == 3 else [])}:
+                if os.path.exists(os.path.join(directory, ".codegraph", "codegraph.db")):
+                    s.error(f"codegraph {argv} made an index in {directory}")
 
 
 if __name__ == "__main__":
