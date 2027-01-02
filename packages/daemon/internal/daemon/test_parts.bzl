@@ -150,7 +150,8 @@ _ATTESTATION = {
     "daemon_dependency_swap_y_test": "TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport",
     "daemon_joined_checks_between_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputBetweenItsParts",
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
-    "daemon_pull_attestation_joined_test": "TestTheDaemonPublishesTheAssignedPullAttestationAndRetriesAfterRestart",
+    "daemon_pull_attestation_joined_first_test": "TestTheDaemonPublishesTheAssignedPullAttestationAndRetriesAfterRestart/first-pull",
+    "daemon_pull_attestation_joined_last_test": "TestTheDaemonPublishesTheAssignedPullAttestationAndRetriesAfterRestart/last-pull",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
 }
 
@@ -187,7 +188,7 @@ PART_TESTS = (
     + _POD_UPDATE_ORDERS
     + _DELIVERED_END_TIMEOUT
     + _MARK_LAUNCH
-    + sorted(_ATTESTATION.values())
+    + sorted({test.partition("/")[0]: None for test in _ATTESTATION.values()})
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
 )
@@ -644,6 +645,7 @@ def daemon_test_parts(daemon_test_env):
     )
 
     for name, test in _ATTESTATION.items():
+        parent, _, case = test.partition("/")
         go_test_part(
             name = name,
             size = "small",
@@ -651,7 +653,7 @@ def daemon_test_parts(daemon_test_env):
             of = "daemon_test",
             args = [
                 "-test.run",
-                anchored([test]),
+                anchored([parent]) + ("/^" + case + "$$" if case else ""),
             ],
             deadline = 60,
             images = [],
