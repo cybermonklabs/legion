@@ -321,8 +321,24 @@ func taskLaunchStands(snapshot dispatch.WorkflowSnapshot, sent dispatch.Workflow
 }
 
 func ownRetro(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) bool {
-	return slot.Role == string(claim.RoleRetro) && strings.HasPrefix(slot.Key, claim.RetroTaskPrefix) &&
-		(attempt.TeamIssue == "" || attempt.TeamIssue == snapshot.Issue)
+	return slot.Role == string(claim.RoleRetro) && (attempt.TeamIssue == "" || attempt.TeamIssue == snapshot.Issue) &&
+		(strings.HasPrefix(slot.Key, claim.RetroTaskPrefix) || importedRetroSlot(slot, attempt))
+}
+
+func importedRetroSlot(slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) bool {
+	return slot.Role == string(claim.RoleRetro) && attempt.Definition.Role == slot.Role &&
+		strings.HasPrefix(attempt.Task, "converted-") && slot.ID == attempt.Task && slot.Key == attempt.TaskKey &&
+		attempt.ID != "" && slot.Attempt == attempt.ID && attempt.TeamRun != "" && slot.TeamRun == attempt.TeamRun &&
+		slot.Serves != nil && *slot.Serves != "" && slot.MergeOccurrence != nil && *slot.MergeOccurrence != ""
+}
+
+func retainedRetroForLaunch(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) bool {
+	if !strings.HasPrefix(attempt.Task, "converted-") || attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
+		return false
+	}
+	return slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+		return importedRetroSlot(slot, attempt)
+	})
 }
 
 func retroStandsAfterClose(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, project string) bool {
@@ -873,12 +889,68 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if err != nil {
 		return err
 	}
+	retrospective := ownRetro(snapshot, slot, attempt)
+	var legacyRetro bool
 	var queued store.LegacyTaskDelivery
 	if issue == snapshot.Issue {
-		queued, err = w.importedQueuedTaskDelivery(ctx, snapshot.Issue, attempt.ID)
+		if importedRetroSlot(slot, attempt) {
+			original, retained, err := w.sealedRetrospective(ctx, issue, attempt.ID)
+			if err != nil {
+				return err
+			}
+			if retained && (!found || original.MatchesLaunch(launch)) {
+				legacyRetro = found
+				var ended bool
+				if found {
+					ended, err = store.TaskProcessEnded(ctx, w.pool, launch)
+					if err != nil {
+						return err
+					}
+				}
+				if !ended {
+					bound, err := w.confirmSealedRetrospective(ctx, client, snapshot, slot, attempt, original)
+					if errors.Is(err, store.ErrTaskCustodyChanged) || errors.Is(err, errTaskLaunchHeld) || taskCustodyRefusal(err) {
+						return nil
+					}
+					if bound || found || err != nil || len(attempt.Launches) != 0 {
+						return err
+					}
+				}
+			}
+		}
+		if found && retrospective {
+			imported, _, err := w.importedTaskAttempt(ctx, issue, attempt.ID)
+			if err != nil {
+				return err
+			}
+			legacyRetro = legacyRetro || imported != nil && imported.Task == attempt.Task &&
+				slices.ContainsFunc(imported.Launches, func(prior dispatch.TaskImportLaunch) bool {
+					return prior.Number == launch.Launch && prior.BindingID == launch.BindingID &&
+						prior.Agent == string(launch.Claim) && prior.Session == launch.Session
+				})
+		} else {
+			queued, err = w.importedQueuedTaskDelivery(ctx, issue, attempt.ID)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if retrospective && queued.RetroRun > 0 {
+		m, unpin, exists, err := sup.MachineOf(ctx, claim.Token(queued.Claim))
 		if err != nil {
 			return err
 		}
+		if exists {
+			defer unpin()
+			if err := m.DropImportedTaskDelivery(ctx, queued.ID); err != nil {
+				return err
+			}
+			if pending := m.View().Claim.Pending; pending != nil && pending.ID == queued.ID {
+				w.readTaskIssueAgain(issue)
+				return nil
+			}
+		}
+		queued = store.LegacyTaskDelivery{}
 	}
 	if found {
 		worker = launch.Claim
@@ -906,6 +978,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		w: w, client: client, snapshot: snapshot, slot: slot, attempt: attempt, worker: worker, launch: launch, found: found, queued: queued,
 		issue: issue, tree: tree, agent: agent, role: role, kind: start, outside: outsideTask, newAttempt: !found && queued.ID == "",
 		podPlacement: podPlacement, mayLaunch: mayLaunch,
+		legacyRetro: legacyRetro,
 	}
 	return s.run(ctx)
 }
@@ -1106,6 +1179,7 @@ func (w *workflowRuntime) verifyTaskPane(ctx context.Context, rt *tmux.Runtime, 
 
 func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue string, placement report.Placement) (taskLaunchSpec, error) {
 	launch := taskLaunchSpec{Definition: taskLaunchDefinition(snapshot, attempt), Placement: placement, Snapshot: snapshot, Outside: issue != snapshot.Issue, WorkerIssue: issue}
+	launch.RetainedRetro = retainedRetroForLaunch(snapshot, attempt)
 	name, err := w.importedTaskWorktree(ctx, snapshot, attempt, issue, placement, nil)
 	if err != nil {
 		return taskLaunchSpec{}, err
@@ -1437,6 +1511,68 @@ func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.Wor
 		return "", fmt.Errorf("task %q attests inputs %s in different repositories. Give each repository its own check", task, inputs)
 	}
 	return "", fmt.Errorf("task %q attests inputs %s at different revisions and none contains the others. Add a task that joins them and include it in attests, or set pull_request on the check", task, inputs)
+}
+
+func (w *workflowRuntime) sealedRetrospective(ctx context.Context, issue, attempt string) (store.SealedRetrospective, bool, error) {
+	originals, err := store.ReadSealedRetrospectives(ctx, w.pool, issue)
+	if err != nil {
+		return store.SealedRetrospective{}, false, err
+	}
+	i := slices.IndexFunc(originals, func(p store.SealedRetrospective) bool { return p.Attempt == attempt })
+	if i < 0 {
+		return store.SealedRetrospective{}, false, nil
+	}
+	return originals[i], true, nil
+}
+
+func (w *workflowRuntime) confirmSealedRetrospective(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot,
+	slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, original store.SealedRetrospective,
+) (bool, error) {
+	if !importedRetroSlot(slot, attempt) || original.Issue != snapshot.Issue || original.Task != slot.Key ||
+		original.TeamRun != attempt.TeamRun || attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
+		return false, nil
+	}
+	matches := func(l dispatch.WorkflowLaunch) bool {
+		return l.Number == original.Launch && l.BindingID == original.BindingID && l.Session == original.Worker.Session &&
+			l.Agent == original.Worker.Token && l.Placement != nil && !l.Retired
+	}
+	if len(attempt.Launches) != 0 {
+		latest := attempt.Launches[len(attempt.Launches)-1]
+		if !matches(latest) {
+			return false, nil
+		}
+		saved, err := w.bootStore.ReadTaskLaunch(ctx, original.TaskLaunch, original.TeamRun)
+		return err == nil && original.MatchesLaunch(saved), err
+	}
+	if !launchReady(slot, attempt, original.TeamRun) {
+		return false, nil
+	}
+	if err := w.taskLaunchHold(ctx, snapshot.Issue); err != nil {
+		return false, err
+	}
+	saved, err := w.bootStore.AdoptSealedRetrospective(ctx, original)
+	if errors.Is(err, store.ErrSealedRetrospectiveEnded) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	binding := report.Binding{
+		Session: saved.Session, BindingID: saved.BindingID, TeamRun: saved.TeamRun, AgentKey: string(saved.Claim),
+		Repository: cmp.Or(original.Run.PRRepo, attempt.Definition.Repository), PullRequest: original.Run.PRNumber,
+		Revision: original.Run.StartCommit, ReadinessRevision: slot.ReadinessRevision,
+	}
+	if _, err := confirmTaskLaunch(ctx, client, saved.TaskLaunch, binding); err != nil {
+		return false, err
+	}
+	readback, err := client.WorkflowSnapshot(ctx, snapshot.Issue)
+	if err != nil {
+		return false, err
+	}
+	if a, found := taskAttemptOf(readback, attempt.ID); !found || !slices.ContainsFunc(a.Launches, matches) {
+		return false, fmt.Errorf("verify retrospective adoption of %s attempt %s: original_binding_missing", snapshot.Issue, attempt.ID)
+	}
+	return true, nil
 }
 
 func (w *workflowRuntime) importedQueuedTaskDelivery(ctx context.Context, issue, attempt string) (store.LegacyTaskDelivery, error) {

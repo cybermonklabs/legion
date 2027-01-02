@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -21,12 +22,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 func TestGeneratedRetroLaunchDeliversItsExactTaskToItsAuthenticatedWorker(t *testing.T) {
@@ -34,10 +37,166 @@ func TestGeneratedRetroLaunchDeliversItsExactTaskToItsAuthenticatedWorker(t *tes
 	checkGeneratedRetroDelivery(t)
 }
 
+func TestRetainedRetroLaunchIgnoresACollidingRepositoryRole(t *testing.T) {
+	t.Parallel()
+	r := launchRetro(t, nil, "converted-original-retrospective", true)
+	checkRetroDelivery(t, r)
+	for _, kind := range r.client.roleTypes {
+		if kind != "" {
+			t.Fatalf("a retrospective launch conveyed task type %q to Dispatch", kind)
+		}
+	}
+}
+
+func TestSealedRetroKeepsItsLiveProcessAndForwardsTheOriginalReport(t *testing.T) {
+	t.Parallel()
+	for _, early := range []bool{true, false} {
+		t.Run(map[bool]string{true: "before adoption", false: "after adoption"}[early], func(t *testing.T) {
+			ctx := t.Context()
+			st, rig := taskCustodyTestStore(t), newIssueRig(t)
+			rig.sup.store, rig.sup.deps.Store = st, st
+			lifecycle, err := st.OpenTreeLifecycle(ctx, rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker, m, conn := readyExecutionWorker(t, rig, lifecycle.Epoch, "positional-retro")
+			const delivery = "outbox:70"
+			for _, event := range []supervise.Event{
+				supervise.RequestDeliver{Claim: worker, ID: delivery, Generation: 1, RetroRun: 1, PlanTask: "work", Task: "Review the plan."},
+				supervise.StreamTurnStart{Claim: worker, DeliveryID: delivery},
+			} {
+				if err := m.Handle(ctx, event); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := m.View().Claim
+			team, err := store.ReserveImportedTaskTeam(ctx, st.Pool(), custodyTestIssue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			importID := uuid.NewString()
+			alias := "converted-" + importUUID(importID, "retro/work")
+			task := "default/" + alias
+			run := store.LegacyTaskRun{Task: "work", Kind: "retro", Role: "implementer", Generation: 1, Starts: 1,
+				State: "open", Claim: string(worker), StartCommit: generatedRetroHead}
+			run.Record.ID = custodyTestAttempt
+			payload := dispatch.TaskWorkflowImport{ID: importID, Attempts: []dispatch.TaskImportAttempt{
+				{ID: custodyTestAttempt, Task: alias, TeamRun: team, Current: true, LegacyTask: "work"},
+			}}
+			if _, err := st.Pool().Exec(ctx, `insert into task_workflow_imports
+				(issue, project, import_id, generation, tasks, legacy, payload, imported_at)
+				values ($1, 'LEGION', $2::uuid, 1, '[]', jsonb_build_object('runs', $3::jsonb,
+					'claims', (select jsonb_agg(to_jsonb(c)) from claims c where c.token = $4),
+					'deliveries', (select jsonb_agg(to_jsonb(d)) from pending_task_deliveries d where d.claim_token = $4)),
+					$5::jsonb, now())`, custodyTestIssue, importID, []store.LegacyTaskRun{run}, worker, payload); err != nil {
+				t.Fatal(err)
+			}
+			view := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Status: record.DoneStatus,
+				Tasks: []dispatch.WorkflowTaskSlot{{ID: alias, Key: task, Role: "retro", Attempt: custodyTestAttempt, TeamRun: team,
+					Serves: new("default/work"), MergeOccurrence: new("original-merge"), LaunchReady: true, ReadinessRevision: 7}},
+				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, Task: alias, TaskKey: task, TeamRun: team, Current: true,
+					Definition: dispatch.WorkflowTask{ID: alias, Role: "retro"}}},
+			}
+			client := &sealedRetroAuthority{retroLaunchAuthority: retroLaunchAuthority{
+				taskConfirmationTestClient: taskConfirmationTestClient{team: team, acceptedRevision: 7}, workflow: &view,
+			}}
+			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION",
+				projectID: rig.project, outbox: &outbox{supervisor: rig.sup}}
+			if !early {
+				if err := w.launchSelectedTask(ctx, view, view.Tasks[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			facts := report.Facts{Summary: "The original retrospective.", Rating: new(4), RatingReason: new("The plan fitted the work."),
+				Commit: strings.Repeat("a", 40)}
+			if scoped, err := store.StageLegacyRetrospectiveReport(ctx, st.Pool(), custodyTestIssue, worker, c.Session, c.Generation, 1, facts); err != nil || !scoped {
+				t.Fatalf("the legacy completion did not keep its scope: %t, %v", scoped, err)
+			}
+			for range 2 {
+				if err := w.prepareTaskWorkflow(ctx, custodyTestIssue); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if client.confirmations != 1 || client.binding.Session != c.Session || client.binding.AgentKey != string(worker) ||
+				len(client.submitted) != 1 || client.submitted[0].BindingID != client.binding.BindingID ||
+				client.submitted[0].Commit != "" || client.submitted[0].Rating == nil || *client.submitted[0].Rating != 4 {
+				t.Fatalf("the original worker did not use one exact binding and rated report: %d confirmations, %+v reports",
+					client.confirmations, client.submitted)
+			}
+			if current := m.View().Claim; current.Generation != c.Generation || current.Session != c.Session ||
+				len(rig.rt.CallsOf("Spawn")) != 1 || len(conn.Prompts()) != 1 {
+				t.Fatal("adoption restarted the original process or sent its work again")
+			}
+		})
+	}
+}
+
+type sealedRetroAuthority struct {
+	retroLaunchAuthority
+	dispatch.RunReports
+	submitted []report.Submission
+}
+
+func (c *sealedRetroAuthority) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, b report.Binding) (report.Confirmation, error) {
+	answer, err := c.retroLaunchAuthority.ConfirmTaskLaunch(ctx, issue, attempt, number, b)
+	if err == nil {
+		c.workflow.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: number, BindingID: b.BindingID, Session: b.Session,
+			Agent: b.AgentKey, Placement: answer.Placement}}
+	}
+	return answer, err
+}
+
+func (c *sealedRetroAuthority) SubmitRunReport(_ context.Context, issue, attempt string, in report.Submission) (report.Receipt, error) {
+	c.submitted = append(c.submitted, in)
+	return report.Receipt{ID: uuid.NewString(), Issue: issue, Run: attempt, Launch: in.Launch, Session: in.Session,
+		Status: report.Accepted, Facts: in.Facts}, nil
+}
+
+func TestRetainedAliasNeedsDispatchRetrospectiveAuthorityAfterClose(t *testing.T) {
+	t.Parallel()
+	const issue, task, team = "LEGION-209", "converted-original-retrospective", "original-team-run"
+	attempt := dispatch.WorkflowAttempt{
+		ID: "original-retrospective", Task: task, TaskKey: "default/" + task, TeamRun: team,
+		TeamIssue: issue, Current: true, Definition: dispatch.WorkflowTask{ID: task, Role: "retro"},
+	}
+	valid := dispatch.WorkflowTaskSlot{
+		ID: task, Key: attempt.TaskKey, Role: "retro", Attempt: attempt.ID, TeamRun: team,
+		Serves: new("default/work"), MergeOccurrence: new("original-merge-occurrence"),
+	}
+	for _, tc := range []struct {
+		name   string
+		update func(*dispatch.WorkflowTaskSlot)
+		want   bool
+	}{
+		{"original duty", func(*dispatch.WorkflowTaskSlot) {}, true},
+		{"role alone", func(s *dispatch.WorkflowTaskSlot) { s.Serves, s.MergeOccurrence = nil, nil }, false},
+		{"release only", func(s *dispatch.WorkflowTaskSlot) { s.MergeOccurrence, s.ReleaseRequired = nil, true }, false},
+		{"other attempt", func(s *dispatch.WorkflowTaskSlot) { s.Attempt = "different-retrospective" }, false},
+		{"other team", func(s *dispatch.WorkflowTaskSlot) { s.TeamRun = "different-team-run" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			slot := valid
+			tc.update(&slot)
+			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Status: record.DoneStatus, Tasks: []dispatch.WorkflowTaskSlot{slot}}
+			if got := ownRetro(snapshot, slot, attempt); got != tc.want {
+				t.Fatalf("original retrospective can finish after Close: %t; want %t", got, tc.want)
+			}
+			spec := taskLaunchSpec{Definition: attempt.Definition, RetainedRetro: retainedRetroForLaunch(snapshot, attempt)}
+			if got := spec.generatedRetro(claim.RoleRetro); got != tc.want {
+				t.Fatalf("launch has the built-in retrospective role: %t; want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func checkGeneratedRetroDelivery(t *testing.T) {
 	t.Helper()
+	checkRetroDelivery(t, launchGeneratedRetro(t, nil))
+}
+
+func checkRetroDelivery(t *testing.T, r *generatedRetroLaunch) {
+	t.Helper()
 	ctx := t.Context()
-	r := launchGeneratedRetro(t, nil)
 	spec := r.spec
 	if spec.Role != "retro" || spec.Issue != custodyTestIssue || spec.Tree != custodyTestIssue || spec.Repository.String() != generatedRetroRepository ||
 		spec.ReviewHead != generatedRetroHead || spec.TaskScope || spec.ResumeSessionID != "" || spec.Claim == mustClaimToken(t, custodyTestIssue, claim.RoleImplementer) {
@@ -102,11 +261,20 @@ type generatedRetroLaunch struct {
 
 func launchGeneratedRetro(t *testing.T, handlers []intake.Handler) *generatedRetroLaunch {
 	t.Helper()
+	return launchRetro(t, handlers, generatedRetroTask, false)
+}
+
+func launchRetro(t *testing.T, handlers []intake.Handler, task string, retained bool) *generatedRetroLaunch {
+	t.Helper()
 	ctx := t.Context()
 	const revision = 7
+	key, block := task, task
+	if retained {
+		key, block = "default/"+task, ""
+	}
 	r := &generatedRetroLaunch{st: taskCustodyTestStore(t), rig: newIssueRig(t)}
 	st, rig := r.st, r.rig
-	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, generatedRetroTask, revision)
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, key, revision)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,14 +295,21 @@ func launchGeneratedRetro(t *testing.T, handlers []intake.Handler) *generatedRet
 			}
 			return runtime.GitIdentity{}, nil
 		},
+		repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
+			return []stepplan.PlanRole{{Name: "retro", Type: stepplan.TypeTesting, Prompt: "Run the repository checks."}}, nil
+		},
 	}
 	r.client = &retroLaunchAuthority{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: revision}}
 	r.w = &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: r.client, dispatchProject: "LEGION", projectID: rig.project, outbox: &outbox{supervisor: rig.sup}}
-	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: generatedRetroTask, TeamRun: take.TeamRun, Current: true,
-		Definition: dispatch.WorkflowTask{ID: generatedRetroTask, BlockID: generatedRetroTask, Role: "retro", Repository: generatedRetroRepository, PullRequest: 5}}
+	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, Task: task, TaskKey: key, TeamRun: take.TeamRun, Current: true,
+		Definition: dispatch.WorkflowTask{ID: task, BlockID: block, Role: "retro", Repository: generatedRetroRepository, PullRequest: 5}}
 	r.snapshot = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{attempt}, PullRequests: []dispatch.WorkflowPull{{Repository: generatedRetroRepository, Number: 5, Head: generatedRetroHead}}}
-	r.slot = dispatch.WorkflowTaskSlot{Key: generatedRetroTask, Role: "retro", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: revision}
+	r.slot = dispatch.WorkflowTaskSlot{ID: task, Key: key, Role: "retro", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: revision}
+	if retained {
+		r.slot.Serves, r.slot.MergeOccurrence = new("default/build"), new("the-original-merge")
+		r.snapshot.Tasks = []dispatch.WorkflowTaskSlot{r.slot}
+	}
 	if err := r.w.launchSelectedTask(ctx, r.snapshot, r.slot); err != nil {
 		t.Fatalf("launch the confirmed generated retro: %v", err)
 	}
@@ -143,7 +318,7 @@ func launchGeneratedRetro(t *testing.T, handlers []intake.Handler) *generatedRet
 		t.Fatalf("the supervisor launched %d processes, want one retro", len(spawns))
 	}
 	r.spec = spawns[0].Spec
-	launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, generatedRetroTask, custodyTestAttempt)
+	launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, key, custodyTestAttempt)
 	if err != nil || !found || launch.Claim != r.spec.Claim || launch.ProcessGeneration != r.spec.Generation {
 		t.Fatalf("the spawned retro did not retain its exact process custody: found %t, %v", found, err)
 	}
@@ -202,9 +377,11 @@ type retroLaunchAuthority struct {
 	waits     []report.TaskWait
 	declared  []report.TaskWaitDeclaration
 	ended     []report.TaskWaitEnd
+	roleTypes []string
 }
 
 func (c *retroLaunchAuthority) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	c.roleTypes = append(c.roleTypes, binding.RoleType)
 	answer, err := c.taskConfirmationTestClient.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
 	if err == nil {
 		c.placement = answer.Placement

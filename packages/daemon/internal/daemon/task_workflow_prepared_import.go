@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
@@ -470,7 +471,7 @@ func preparedImportResult(a *dispatch.TaskImportAttempt) bool {
 }
 
 func importedTaskNeedsReadback(a dispatch.TaskImportAttempt) bool {
-	return a.PreparedPlacement != nil || a.LegacyReviewID != 0 ||
+	return a.PreparedPlacement != nil || a.LegacyReviewID != 0 || strings.HasPrefix(a.Task, claim.RetroTaskPrefix) ||
 		slices.ContainsFunc(a.Launches, func(l dispatch.TaskImportLaunch) bool { return l.Placement != nil })
 }
 
@@ -496,6 +497,19 @@ func (w *workflowRuntime) verifyImportedTaskEvidence(ctx context.Context, issue 
 		actual, found := taskAttemptOf(snapshot, want.ID)
 		if !found || actual.Task != want.Task || actual.TeamRun != want.TeamRun || actual.PlanID != input.Plan.ID {
 			return fmt.Errorf("verify task import of %s attempt %s: imported_attempt_missing", issue, want.ID)
+		}
+		if strings.HasPrefix(want.Task, claim.RetroTaskPrefix) &&
+			(actual.TaskKey != want.Task || actual.Definition.Role != string(claim.RoleRetro) || !slices.Equal(actual.Inputs, want.Inputs)) {
+			return fmt.Errorf("verify retrospective import of %s attempt %s: original_source_missing", issue, want.ID)
+		}
+		if strings.HasPrefix(want.Task, claim.RetroTaskPrefix) {
+			for _, launch := range want.Launches {
+				if !slices.ContainsFunc(actual.Launches, func(got dispatch.WorkflowLaunch) bool {
+					return got.Number == launch.Number && got.BindingID == launch.BindingID && got.Session == launch.Session
+				}) {
+					return fmt.Errorf("verify retrospective import of %s attempt %s launch %d: original_binding_missing", issue, want.ID, launch.Number)
+				}
+			}
 		}
 		if want.LegacyReviewID != 0 && actual.LegacyReviewID != want.LegacyReviewID {
 			return fmt.Errorf("verify task import of %s attempt %s: legacy_review_missing", issue, want.ID)
