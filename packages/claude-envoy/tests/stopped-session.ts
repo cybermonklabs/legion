@@ -666,7 +666,7 @@ function terminal(around: Around): Claude {
       send: (event) => session.observe(event),
       sleep: () => new Promise((resolve) => sleeping.push(resolve)),
       sessionId: () => identity.id,
-      isSessionOver: async (sessionId) => endedSessions.has(sessionId),
+      isSessionOver: async (sessionId) => sessionId !== identity.id && endedSessions.has(sessionId),
       attribute,
     })
   let writer = newWriter()
