@@ -8,6 +8,8 @@ agent-messages.sh --program omp --case model-error --spec-file agent-messages-te
 agent-messages.sh --program claude-code --case model-error --spec-file agent-messages-texts/message.md
 agent-messages.sh --program omp --case model-error-body --spec-file agent-messages-texts/message.md
 agent-messages.sh --program claude-code --case model-error-body --spec-file agent-messages-texts/message.md
+agent-messages.sh --program omp --case model-error-refused --spec-file agent-messages-texts/message.md
+agent-messages.sh --program claude-code --case model-error-refused --spec-file agent-messages-texts/message.md
 agent-messages.sh --program omp --case after-last-request --spec-file agent-messages-texts/after-last.md
 agent-messages.sh --program claude-code --case after-last-request --spec-file agent-messages-texts/after-last.md
 agent-messages.sh --program omp --case turn-cancelled --spec-file agent-messages-texts/message.md

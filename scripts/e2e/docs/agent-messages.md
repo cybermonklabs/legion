@@ -17,13 +17,17 @@ Each case ends with the message once in the conversation and an answer or a call
 |`cut-after`|The message is written during such a command, the cut starts 5 seconds later and stands until the conversation has the message; then the run watches for three minutes, in which Envoy's listener sends the unconfirmed message again after 60 seconds|The message stays single|
 |`envoy-agent-killed`|`envoy-agent` is killed 5 seconds after the message was written during such a command; a second message follows once the first one is in the conversation, or after 15 minutes|The second message is in the conversation once too, with an act of the model after it, so `envoy-agent` came back|
 |`model-error`|During such a command the next request to the model from the pod is held for 40 seconds and then refused with status 400; the message is written while that request waits|The conversation has an answer `API Error:` after the message was written, and after it and the message a good answer or a call|
-|`model-error-body`|The first request to the model that holds the message is refused with status 400|The same|
+|`model-error-body`|The first request to the model that holds the message is refused with status 529, which a new try can clear|A good answer or a call comes after the message and after that refusal|
+|`model-error-refused`|The first request to the model that holds the message is refused with status 400, which no new try clears, so the agent fails; the run then starts it again with `agent-staging.ts do ISSUE retry CLAIM`, as an operator does|The conversation of the failed agent has the message once; the architect is told once that the agent failed; after the restart the conversation still has the message once, the next request to the model holds it as often as the refused one did, and the model acts after it|
 |`after-last-request`|After its report, the implementer runs `echo last-$((40+2))` as its last command; the request to the model that holds `last-42` waits 60 seconds, and the message is written in that time|The delayed request is answered without a call, the message comes after that answer, once, and the model acts after it: one new turn carries it|
 |`turn-cancelled`|A person writes the message in Dispatch's live view during such a command and stops the turn 5 seconds later; 90 seconds later the person writes a second message|The model did not act after the stop before the second message, and both messages are in the conversation once, with an act of the model after them|
 |`not-running`|The pod of the issue is ended during such a command, and the message is written as soon as the agent program is gone|A new pod runs the agent, and its conversation has the message once|
 
 A result is UNKNOWN when the fault met nothing (`met` of `agent-staging.ts` counts 0), or when the message was in the conversation too early: before the end of the cut in `cut-before`, before the cut in `cut-after`, before the kill in `envoy-agent-killed`, before the answer of the delayed request in `after-last-request`.
 It is UNKNOWN too when the case did not come about: the command of 100 seconds ended before the cut did, the conversation did not have the message when the cut ended in `cut-after`, no request to the model failed after the message was written, the delayed request was answered with a call or ended before the message was written, the model acted on the message before the stop, or an agent program ran again, or the pod stayed, when the message was written in `not-running`.
+In `model-error-refused` it is UNKNOWN when the agent did not fail or did not start again, when a second request held the message before the agent failed, or when nobody could read the architect's conversation.
+
+`model-error-body` and `model-error-refused` refuse and count only requests in which the message comes after the text of the implementer's task, because the architect runs in the same pod and can read the message in Dispatch.
 
 In `turn-cancelled`, the person writes through `agent-view-person.ts`.
 `AGENT_VIEW_DISPATCH_URL` is the address of Dispatch, and `STAGING_RUN_DISPATCH_URL` when it is not set.
@@ -48,7 +52,9 @@ The cases hold for one issue each and can run side by side.
   `after-last-request` has the same limit with its 60 seconds.
 
 - A conversation shows that the message stood in it before the model went on.
-  It does not show the request to the model itself.
+  It does not show the request to the model itself, which only `model-error-refused` counts.
+
+- `model-error-refused` does not show who starts a failed agent again, because the run does it.
 
 ## Controls
 
@@ -56,6 +62,7 @@ Two faults of the product make the judge fail, and only a build with a patch of 
 
 - The program confirms each message to the listener when it takes it, and hands it to the conversation 60 seconds later.
   `envoy-agent-killed` must then exit 1 with `the message is not in the conversation`.
+
 - The program gives each message a new name each time it takes it, and no key, so the launcher cannot know it again.
   `cut-after` and `envoy-agent-killed` must then exit 1 with `the message is 2 times in the conversation`.
 

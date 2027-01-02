@@ -46,7 +46,8 @@ A `refuse` there also cuts the connections that are open.
 `--times N` ends the effect after N requests.
 `--instead NOBODY-1` puts the fault on that issue, which does not exist, for a control that must meet nothing.
 
-`met ISSUE` prints for each fault, in the order of their start, `requests`, `same` and `most`.
+`met ISSUE` prints for each fault, in the order of their start, `requests`, `at`, `same` and `most`.
+`at` is the time of the first request that the fault met, or null.
 `same` is how often one idempotency key came, and `most` is how often `--body` was found in one request.
 A fault with 0 `requests` shows nothing about the agents, so the result of such a run is unknown and not passed.
 
@@ -90,6 +91,9 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   Then it stops the program with SIGSTOP, and reads once more whether a turn began: if none did, it ends the program, and else it lets it go on.
   A program that was stopped goes on by itself after 30 seconds, in case the order is cut off or one of its processes was gone already.
   It exits 3 when the turn went on or the agent has another start by now.
+
+- `do ISSUE retry CLAIM` starts a failed agent again as an operator, with `legion claims retry`, in the conversation that it had.
+  `CLAIM` is the name of the agent's claim, as `read ISSUE claims` prints it.
 
 ## The setting of the project
 
