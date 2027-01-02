@@ -64,7 +64,11 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   }
   requests.push({ method: request.method, path: pathname, body });
   if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/comments") {
-    return keyed(Response.json(commentAnswer(placedUnder(body)), { status: 201 }), request);
+    const marked = body?.["note"] === true && !olderServer ? { note: true } : {};
+    return keyed(
+      Response.json({ ...commentAnswer(placedUnder(body)), ...marked }, { status: 201 }),
+      request
+    );
   }
   if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/asks") {
     return keyed(
@@ -120,6 +124,49 @@ async function run(
 function posted(): Recorded[] {
   return requests.filter((request) => request.method === "POST");
 }
+
+describe("dispatch comment --note", () => {
+  const typed = ["comment", "--issue", "DSP-1", "--note", "--body", "The release is out."];
+  const lost =
+    "The comment stands under Agents in the issue's Conversation, not under All: this Dispatch server predates note. To reach a person, name them with dispatch comment --mention-person <login>.";
+
+  test("the comment carries note, and only a server that does not know it gets the line that says where the comment stands", async () => {
+    for (const older of [false, true]) {
+      requests.length = 0;
+      olderServer = older;
+      const { code, stdout } = await run(typed);
+      expect(code, stdout).toBe(0);
+      expect(stdout).toStartWith("Posted comment comment-1");
+      expect(stdout.split("\n").filter((line) => line === lost)).toHaveLength(older ? 1 : 0);
+      expect(
+        posted().map(({ path, body }) => ({ path, note: body?.["note"], body: body?.["body"] }))
+      ).toEqual([
+        { path: "/api/v2/issues/DSP-1/comments", note: true, body: "The release is out." },
+      ]);
+    }
+  });
+
+  test("a comment without it sends no note and gets no such line from an older server", async () => {
+    olderServer = true;
+    const { code, stdout } = await run(typed.filter((word) => word !== "--note"));
+    expect(code, stdout).toBe(0);
+    expect(stdout).not.toContain("under Agents");
+    expect(posted().map(({ body }) => Object.hasOwn(body ?? {}, "note"))).toEqual([false]);
+  });
+
+  test.each([
+    ["a person's name", ["--mention-person", "bob@example.com"]],
+    ["a role's name", ["--mention-role", "reviewer"]],
+    ["an answer to a comment", ["--reply-to", COMMENT]],
+    ["an answer to an ask", ["--reply-to-ask", ASK]],
+    ["a quoted passage", ["--artifact", "spec", "--quote", "A passage."]],
+  ])("with %s it is refused before anything is sent", async (_name, beside) => {
+    const { code, stdout } = await run([...typed, ...beside]);
+    expect(code, stdout).toBe(2);
+    expect(stdout).toContain("note marks a comment that is for everyone on the issue");
+    expect(requests).toEqual([]);
+  });
+});
 
 describe("dispatch comment --under", () => {
   test("under the issue, the comment carries under and the confirmation names it", async () => {

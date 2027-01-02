@@ -113,8 +113,10 @@ interface NamedCommand {
   readonly args: Readonly<Record<string, unknown>>;
 }
 
+const COMMANDS = /\bdispatch [a-z-]+(?: --(?:note|[a-z-]+ <\w+>))+/g;
+
 function commandsIn(line: string): NamedCommand[] {
-  return [...line.matchAll(/\bdispatch [a-z-]+(?: --[a-z-]+ <\w+>)+/g)].map(([command]) => {
+  return [...line.matchAll(COMMANDS)].map(([command]) => {
     const typed = command.replace(/<\w+>/g, (value) => FILLED[value] ?? value);
     const parsed = parseCommand(shellWords(typed).slice(1), noFiles);
     if (parsed.kind !== "call") throw new Error(`the line names no command: ${command}`);
@@ -129,7 +131,7 @@ describe("a command of the message", () => {
     {
       typed: ["message", "--issue", "DSP-1", "--body-file", "-"],
       use: [
-        comment({ issue: "DSP-1" }),
+        comment({ issue: "DSP-1", note: true }),
         comment({ issue: "DSP-1", mentions: ["person:bob@example.com"] }),
         comment({ reply_to: ID }),
       ],

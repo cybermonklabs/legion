@@ -470,7 +470,7 @@ const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
 };
 const COMMENT_BARE_REPLY_EXCLUDES = ["issue", "project", "artifact", "quote", "ref"] as const;
 const COMMENT_SESSION_RULE =
-  "Use session alone for a direct post. Omit issue, project, artifact, quote, ref, reply_to_ask, turn, under, after and responds_to.";
+  "Use session alone for a direct post. Omit issue, project, artifact, quote, ref, reply_to_ask, turn, under, after, responds_to and note.";
 const COMMENT_TURN_RULE =
   "turn requires reply_to_ask or an under that names an ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id or under with its address, or drop turn. With responds_to, add under with the address of the ask that the row responds_to names stands under.";
 
@@ -481,7 +481,12 @@ const COMMENT_SESSION_EXCLUDES = [
   "under",
   "after",
   "responds_to",
+  "note",
 ] as const;
+
+const COMMENT_NOTE_RULE =
+  "note marks a comment that is for everyone on the issue: name no project, artifact, quote, occurrence, reply_to, reply_to_ask or mentions with it. A comment that names a person stands under All without it.";
+const COMMENT_NOTE_EXCLUDES = [...COMMENT_UNDER_EXCLUDES, "mentions"] as const;
 
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
@@ -530,6 +535,7 @@ function commentProblem(value: unknown): string | undefined {
     readonly under?: unknown;
     readonly after?: unknown;
     readonly responds_to?: unknown;
+    readonly note?: unknown;
   };
   const mention = mentionProblem(input.mentions);
   if (input.session !== undefined) {
@@ -549,11 +555,15 @@ function commentProblem(value: unknown): string | undefined {
     [standsUnderAlone(input, COMMENT_UNDER_EXCLUDES), COMMENT_UNDER_RULE],
     [standsUnderAlone(input, COMMENT_UNDER_EXCLUDES, "responds_to"), COMMENT_RESPONDS_TO_RULE],
     [afterHasUnder(input), AFTER_RULE],
+    [
+      input.note !== true || COMMENT_NOTE_EXCLUDES.every((name) => input[name] === undefined),
+      COMMENT_NOTE_RULE,
+    ],
     [mention === undefined, mention ?? ""],
   ]);
 }
 
-const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_SESSION_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_RESPONDS_TO_RULE} ${AFTER_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_SESSION_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_RESPONDS_TO_RULE} ${AFTER_RULE} ${COMMENT_NOTE_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,

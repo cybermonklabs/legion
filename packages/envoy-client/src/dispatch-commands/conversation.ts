@@ -29,6 +29,7 @@ import {
   type CommandContext,
   type DispatchToolResult,
   defined,
+  optionalBoolean,
   optionalString,
   optionalStringArray,
   type ResolvedArtifact,
@@ -45,7 +46,7 @@ import {
   unsettledWithAccount,
   withAccount,
 } from "./failures";
-import { refuseUnplacedComment } from "./older-server";
+import { refuseUnplacedComment, unmarkedNoteLines } from "./older-server";
 import {
   commentRefOf,
   itemReplyTo,
@@ -688,6 +689,7 @@ async function ownedComment(
   const under = optionalString(args, "under");
   const after = optionalString(args, "after");
   const respondsTo = optionalString(args, "responds_to");
+  const note = optionalBoolean(args, "note") === true;
   const body = await writePictures(owner, stringArg(args, "body"));
   const commentInput: CreateCommentInput = {
     body,
@@ -700,6 +702,7 @@ async function ownedComment(
     ...(under === undefined ? {} : { under }),
     ...(after === undefined ? {} : { after }),
     ...(respondsTo === undefined ? {} : { responds_to: respondsTo }),
+    ...(note ? { note } : {}),
     actor,
   };
   const comment: Advised<CommentWriteResponse> = await (under === undefined &&
@@ -763,12 +766,14 @@ async function ownedComment(
     {
       text: [
         `Posted comment ${comment.id}${comment.under === undefined ? "" : ` under ${comment.under}`}${await notSubscribed(commentOwner, input.subscriptions)}`,
+        ...unmarkedNoteLines(comment, note),
         ...joinedThreadLines(comment),
         ...adviceLines,
       ].join("\n"),
       details: {
         ...commentDetails,
         ...(comment.under === undefined ? {} : { under: comment.under }),
+        ...(comment.note === true ? { note: true } : {}),
         ...(comment.advice === undefined ? {} : { advice: comment.advice }),
       },
     },

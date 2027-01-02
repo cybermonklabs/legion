@@ -47,7 +47,7 @@ const RETIRED_COMMANDS: readonly RetiredCommand[] = [
   {
     name: "message",
     instead:
-      "dispatch comment --issue <KEY>, or dispatch comment --issue <KEY> --mention-person <login> to reach a person, or dispatch comment --reply-to <id> to answer",
+      "dispatch comment --issue <KEY> --note for everyone on the issue, or dispatch comment --issue <KEY> --mention-person <login> to reach a person, or dispatch comment --reply-to <id> to answer",
   },
   {
     name: "send-to-agent",

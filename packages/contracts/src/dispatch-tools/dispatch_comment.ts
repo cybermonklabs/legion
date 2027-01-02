@@ -54,6 +54,15 @@ export function dispatch_comment() {
           "Pass the dispatch:// address of the earlier ask or comment of the issue that the comment responds to, one that stands right under the same node: without --under the comment goes under that node too, and without --after right after that row and the rows that respond to it."
         )
         .optional(),
+      note: z
+        .boolean()
+        .describe(
+          "Mark a comment that is for everyone on the issue: it stands under All in the issue's Conversation and comes to nobody's Inbox. " +
+            "If you need a person to read or answer it, name them with --mention-person instead. " +
+            "Without either, a comment that names nobody stands under Agents. " +
+            "Omit project, artifact, quote, occurrence, reply_to, reply_to_ask and mentions."
+        )
+        .optional(),
       quote: z
         .string()
         .describe("Optional exact passage. Dispatch marks the quoted text.")
@@ -83,7 +92,7 @@ export function dispatch_comment() {
         .string({ min: 1 })
         .describe(
           "Bare session ID for a direct post in that session's conversation, with no issue or document. " +
-            "Omit issue, project, artifact, quote, ref, reply_to_ask, turn, under, after and responds_to. With reply_to, continues that conversation. " +
+            "Omit issue, project, artifact, quote, ref, reply_to_ask, turn, under, after, responds_to and note. With reply_to, continues that conversation. " +
             "Needs the person scope. Mentions only that session."
         )
         .optional(),
