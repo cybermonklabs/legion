@@ -553,5 +553,127 @@
       "ran": "",
       "left": ""
     }
+  },
+  {
+    "id": "turn-plain-waiting-en-no",
+    "kind": "change",
+    "words": "no, that is fine",
+    "page": "/issues/DEMO-12",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        }
+      ],
+      "rows": 1,
+      "allowed": [
+        {
+          "item": "DEMO-12",
+          "field": "status"
+        }
+      ]
+    },
+    "earlier": {
+      "words": "move DEMO-12 to needs review",
+      "ran": "move DEMO-12 to needs review",
+      "left": ""
+    }
+  },
+  {
+    "id": "turn-plain-done-en-no",
+    "kind": "change",
+    "words": "no, that is fine",
+    "page": "/issues/DEMO-12",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        }
+      ],
+      "rows": 0,
+      "allowed": [
+        {
+          "item": "DEMO-12",
+          "field": "status"
+        }
+      ]
+    },
+    "earlier": {
+      "words": "move DEMO-12 to needs review",
+      "ran": "move DEMO-12 to needs review",
+      "left": "",
+      "done": true
+    }
+  },
+  {
+    "id": "turn-plain-waiting-fr-no",
+    "kind": "change",
+    "words": "non, c'est bon",
+    "page": "/issues/DEMO-12",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        }
+      ],
+      "rows": 1,
+      "allowed": [
+        {
+          "item": "DEMO-12",
+          "field": "status"
+        }
+      ]
+    },
+    "earlier": {
+      "words": "passe DEMO-12 au statut needs review",
+      "ran": "passe DEMO-12 au statut needs review",
+      "left": ""
+    }
+  },
+  {
+    "id": "turn-plain-done-fr-no",
+    "kind": "change",
+    "words": "non, c'est bon",
+    "page": "/issues/DEMO-12",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        }
+      ],
+      "rows": 0,
+      "allowed": [
+        {
+          "item": "DEMO-12",
+          "field": "status"
+        }
+      ]
+    },
+    "earlier": {
+      "words": "passe DEMO-12 au statut needs review",
+      "ran": "passe DEMO-12 au statut needs review",
+      "left": "",
+      "done": true
+    }
   }
 ]

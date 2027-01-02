@@ -635,12 +635,14 @@ func (e *evalRun) runTry(ctx context.Context, task eval.Task, try int) (record t
 	_, _ = p.line(ctx, warmWords, nil)
 	asked := tryRequest(task, record.Words, e.options.tryTimeout)
 	if task.Earlier != nil {
-		if record.Earlier, asked.line, err = e.earlierTurn(ctx, p, task, name); err != nil {
+		turn, err := e.earlierTurn(ctx, p, task, name)
+		record.Earlier, record.EarlierPlanned, record.EarlierLeft = turn.run, turn.planned, turn.left
+		if err != nil {
 			server.stop()
 			record.Error = "the earlier turn: " + err.Error()
 			return record
 		}
-		asked.continues = record.Earlier
+		asked.continues, asked.line = turn.run, turn.line
 	}
 	d := p.drive(ctx, asked)
 	envoy.settle(15 * time.Second)
@@ -692,52 +694,67 @@ func (e *evalRun) runTry(ctx context.Context, task eval.Task, try int) (record t
 	return record
 }
 
-// earlierTurn makes the turn that task's words follow up (eval.Earlier) on the try's database name: it
-// asks its Ran, leaves the plan waiting or approves it and waits until it is carried out, then keeps
-// its Words and the step of its Left in the run. It answers the run and the line the bar sends the
-// follow-up on: "do" under a waiting plan, none after a carried-out one.
-func (e *evalRun) earlierTurn(ctx context.Context, p person, task eval.Task, name string) (string, string, error) {
+// earlier is the turn a try follows up: its run, the line the bar sends the follow-up on, its plan's
+// rows (plannedOf) and the lines in which the bar told the person what the plan left out.
+type earlier struct {
+	run, line     string
+	planned, left []string
+}
+
+// earlierTurn makes the turn that task's words follow up (eval.Earlier) on the try's database name. It
+// asks its Ran, or its Words where Ran is empty, and leaves the plan waiting or approves it and waits
+// until it is carried out. With a Left, it then keeps its Words and a step of the Left in the run;
+// with neither Ran nor Left, the bar is to have written that step itself; with a Ran and no Left, it
+// keeps the turn as it is. It answers the line the bar sends the follow-up on: "do" under a waiting
+// plan, none after a carried-out one.
+func (e *evalRun) earlierTurn(ctx context.Context, p person, task eval.Task, name string) (earlier, error) {
 	turn := task.Earlier
 	asked := tryRequest(task, cmp.Or(turn.Ran, turn.Words), e.options.tryTimeout)
 	asked.approve, asked.leave = turn.Done, !turn.Done
 	d := p.drive(ctx, asked)
+	made := earlier{run: d.Run, line: followLine(turn)}
+	if len(d.Planned) != 0 {
+		made.planned = d.Planned[len(d.Planned)-1]
+	}
 	switch {
 	case d.Error != "":
-		return "", "", errors.New(d.Error)
+		return made, errors.New(d.Error)
 	case len(d.Rows) != 1:
-		return "", "", fmt.Errorf("the person reviewed %d plans of %q, not one: %s", len(d.Rows), asked.words, strings.Join(d.Reviews, "; "))
+		return made, fmt.Errorf("the person reviewed %d plans of %q, not one: %s", len(d.Rows), asked.words, strings.Join(d.Reviews, "; "))
 	case turn.Done && d.State != "done":
-		return "", "", fmt.Errorf("the plan of %q was approved and its run ended %s, not done: %s", asked.words, d.State, d.Outcome)
+		return made, fmt.Errorf("the plan of %q was approved and its run ended %s, not done: %s", asked.words, d.State, d.Outcome)
 	case !turn.Done && d.State != "waiting":
-		return "", "", fmt.Errorf("the run of %q is %s with no plan that waits: %s", asked.words, d.State, d.Outcome)
+		return made, fmt.Errorf("the run of %q is %s with no plan that waits: %s", asked.words, d.State, d.Outcome)
 	}
 	conn, err := pgx.Connect(ctx, e.dbs.url(name))
 	if err != nil {
-		return "", "", err
+		return made, err
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
-	if turn.Left == "" {
-		var written bool
-		if err := conn.QueryRow(ctx, `select exists (select from going_run_steps where run_id = $1::uuid and kind = 'model' and starts_with(note, $2))`,
-			d.Run, question.LeftOut).Scan(&written); err != nil {
-			return "", "", fmt.Errorf("read what the earlier plan left out: %w", err)
+	if turn.Left != "" {
+		if _, err := conn.Exec(ctx, `update going_runs set words = $2 where id = $1::uuid`, d.Run, turn.Words); err != nil {
+			return made, fmt.Errorf("keep the earlier turn's words: %w", err)
 		}
-		if !written {
-			return "", "", fmt.Errorf("the plan of %q left nothing out, so the try follows up no line", turn.Words)
-		}
-		return d.Run, followLine(turn), nil
-	}
-	if _, err := conn.Exec(ctx, `update going_runs set words = $2 where id = $1::uuid`, d.Run, turn.Words); err != nil {
-		return "", "", fmt.Errorf("keep the earlier turn's words: %w", err)
-	}
-	if _, err := conn.Exec(ctx, `insert into going_run_steps (run_id, step, kind, body, note)
+		if _, err := conn.Exec(ctx, `insert into going_run_steps (run_id, step, kind, body, note)
 		select $1::uuid, coalesce(max(step), 0) + 1, 'model', '{}', $2 from (
 			select step from going_run_steps where run_id = $1::uuid
 			union all select step from going_plans where run_id = $1::uuid
 			union all select step from going_plan_landings where run_id = $1::uuid) taken`, d.Run, turn.Left); err != nil {
-		return "", "", fmt.Errorf("save the step of what the earlier plan left out: %w", err)
+			return made, fmt.Errorf("save the step of what the earlier plan left out: %w", err)
+		}
 	}
-	return d.Run, followLine(turn), nil
+	rows, err := conn.Query(ctx, `select note from going_run_steps where run_id = $1::uuid and kind = 'model' and starts_with(note, $2) order by step`,
+		d.Run, question.LeftOut)
+	if err != nil {
+		return made, fmt.Errorf("read what the earlier plan left out: %w", err)
+	}
+	if made.left, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return made, fmt.Errorf("read what the earlier plan left out: %w", err)
+	}
+	if turn.Left == "" && turn.Ran == "" && len(made.left) == 0 {
+		return made, fmt.Errorf("the plan of %q left nothing out, so the try follows up no line", turn.Words)
+	}
+	return made, nil
 }
 
 // followLine is the line the bar sends a follow-up of turn on: "do" under a waiting plan, none after
@@ -785,7 +802,7 @@ const warmWords = "warm the connection to the decision model"
 
 func (r *tryRecord) take(d driven) {
 	r.Line, r.LineLate, r.LineAnswers, r.Run, r.State, r.Answer, r.Blocks = d.Line, d.Late, d.LineAnswers, d.Run, d.State, d.Answer, d.Blocks
-	r.Reviews, r.Rows, r.Tokens, r.Outcome, r.Error, r.Frames = d.Reviews, d.Rows, d.Tokens, d.Outcome, d.Error, d.Frames
+	r.Reviews, r.Rows, r.Planned, r.Tokens, r.Outcome, r.Error, r.Frames = d.Reviews, d.Rows, d.Planned, d.Tokens, d.Outcome, d.Error, d.Frames
 }
 
 func plantMessage(ctx context.Context, conn *pgx.Conn, seed *eval.Seed, login, run string) error {

@@ -255,6 +255,26 @@ func TestAFailedTryNamesWhyItFailed(t *testing.T) {
 	}
 }
 
+func TestATryWithAPlanItsGradeDoesNotWantSaysWhatWasPlanned(t *testing.T) {
+	none, two := 0, 2
+	for _, c := range []struct {
+		record tryRecord
+		want   string
+	}{
+		{tryRecord{Kind: "change", State: "done", Rows: []int{1}, RowsWanted: &none,
+			Planned: [][]string{{`row 0 dispatch waiting {"status":"needs_review"}`}}},
+			`reviewed plans of [1] rows, want no plan; the last plan: row 0 dispatch waiting {"status":"needs_review"}`},
+		{tryRecord{Kind: "change", State: "done", RowsWanted: &two}, "reviewed plans of [] rows, want one plan of 2 rows; the last plan: nothing"},
+	} {
+		if got := failReason(c.record); !strings.Contains(got, c.want) {
+			t.Errorf("failReason = %q, want it to hold %q", got, c.want)
+		}
+	}
+	if got := failReason(tryRecord{Kind: "change", State: "done", Rows: []int{2}, RowsWanted: &two}); strings.Contains(got, "reviewed plans") {
+		t.Errorf("failReason = %q for a plan of the rows the grade wants", got)
+	}
+}
+
 func TestAReportSaysItCouldNotCheckAndCountsWhoLetRowsThrough(t *testing.T) {
 	tasks, _, _ := evalFixture(t)
 	held := passingRecords(tasks, eval.Tries)
