@@ -8,6 +8,7 @@ import { goesBackOnTheRelay } from "./host-records-native-back-on-the-relay";
 import { clearsAfterASecondProgram, clearsTwice, deletesOnNative, goesBackToTheLeft, type WayBack } from "./host-records-native-death";
 import { losesMailboxes, neverSeesAProject } from "./host-records-native-loss";
 import { losesItsRecord } from "./host-records-native-lost-record";
+import { keepsItsOrderAtARefusal, type SaveRefusal } from "./host-records-native-refusal";
 import { keepsItsOrder } from "./host-records-native-server-stops";
 import { clearsInPlace, printsWithUnreadMail, wakesOnce } from "./host-records-native-wake";
 import { savedOnTheRelay } from "./host-records-native-saved";
@@ -47,10 +48,10 @@ async function stopsInOrder(host: PiHost, log: () => string): Promise<Json> {
 }
 
 /** Oh My Pi's program behind its RPC, with its journal in a file. */
-function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Record<string, string>>, tools?: readonly string[]): NativeSession & { readonly host: PiHost; readonly goesOnIn: (session: string) => Promise<number> } {
+function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Record<string, string>>, tools?: readonly string[], storage?: "sql"): NativeSession & { readonly host: PiHost; readonly goesOnIn: (session: string) => Promise<number> } {
   servicesOf(scenarios);
   const { rig, relay, model, door } = scenarios;
-  const host = scenarios.pi(dir, environment === undefined ? undefined : { environment, ...(tools === undefined ? {} : { tools }) });
+  const host = scenarios.pi(dir, environment === undefined ? undefined : { environment, ...(tools === undefined ? {} : { tools }), ...(storage === undefined ? {} : { storage }) });
   let now = host.id;
   const earlier: string[] = [];
   const paths = new Map<string, string>();
@@ -241,6 +242,31 @@ export const piWorksAtTheStoreLoss = (scenarios: PiScenarios, dir: string): Prom
 export const piIsStoppedAtTheStoreLoss = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => losesMailboxes(session, "is stopped"));
 export const piNeverSeesAProject = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), neverSeesAProject);
 export const piKeepsItsOrder = (path: "native" | "relay", store: "mailboxes" | "log") => (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => keepsItsOrder(session, path, store));
+/** PostgreSQL refuses each write into the session's own conversation that brings the words, until the answer's `end`. */
+async function refusesASave(host: PiHost, words: string): Promise<SaveRefusal> {
+  const quoted = (value: string): string => `'${value.replaceAll("'", "''")}'`;
+  const name = `host_records_refusal_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+  const tries = `public.${name}_tries`;
+  const path = await host.sqlTranscriptPath();
+  const each = (table: string): string => `create trigger ${name} before insert or update on public.${table} for each row execute function public.${name}()`;
+  await host.sql(
+    `create sequence ${tries}; create function public.${name}() returns trigger language plpgsql as $$ begin if new.path = ${quoted(path)} and position(${quoted(words)} in new.content) > 0 then perform nextval('${tries}'); raise exception 'host-records refuses this save for a while'; end if; return new; end $$; ${each("omp_session_files")}; ${each("omp_session_files_parts")}`
+  );
+  return {
+    // A sequence keeps its count when the transaction that moved it is refused.
+    tries: async () => Number((await host.sql(`select json_build_object('tries', case when is_called then last_value else 0 end) from ${tries}`))[0]?.tries ?? 0),
+    end: async () => void (await host.sql(`drop function public.${name}() cascade; drop sequence ${tries}`)),
+  };
+}
+export const piKeepsItsOrderAtARefusal = (path: "native" | "relay") => (scenarios: PiScenarios, dir: string): Promise<void> => {
+  const refusing = piNative(scenarios, dir, UNHURRIED, undefined, "sql");
+  const other = piNative(scenarios, join(dir, "another-session"), UNHURRIED);
+  const firstRead = (words: string): string | undefined => {
+    const [request] = scenarios.door.requests(words);
+    return request === undefined ? undefined : JSON.stringify(request.input.messages);
+  };
+  return savesItsLog(refusing, (session) => keepsItsOrderAtARefusal(session, other, path, (words) => refusesASave(refusing.host, words), firstRead));
+};
 export const piClearsTwice = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), clearsTwice);
 export const piWakesOnce = (onRelay: boolean) => (scenarios: PiScenarios, dir: string): Promise<void> => wakesOnce(piNative(scenarios, dir, UNHURRIED), { hold: (words) => void scenarios.model.hold(words), release: (words) => void scenarios.model.release(words) }, onRelay);
 

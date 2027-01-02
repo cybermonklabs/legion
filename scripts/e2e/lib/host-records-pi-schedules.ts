@@ -86,7 +86,7 @@ import {
 } from "./host-records-retry-in-the-other-mode";
 import { piBeginsOnNative, piClearsAgainOnNative, piClearsOnNative, piClearsWhileItsRecordsAreSilent, piTellsHowManyWait, piClearsRegisteredLate, piKilledOnNative, piMovesToNative } from "./host-records-pi-real-native";
 import { piGoesBackToTheRelay } from "./host-records-pi-way-back";
-import { piKeepsItsOrder, piClearsAfterASecondProgram, piGoesBackOnTheRelay, piGoesBackToTheLeft, piMovesThreeTimes, piWritesToARole, piSavedOnTheRelay, piEndsWithUnreadMail, piGapsOnNative, piOriginOnNative, piLosesAProject, piLosesItsRecord, piMovesThereAndBack, piQuietCards, piStopsOnNative, piClearsTwice, piDeletes, piWorksAtTheStoreLoss, piIsStoppedAtTheStoreLoss, piNeverSeesAProject, piClearsInPlace, piPrintsWithUnreadMail, piWakesOnce } from "./host-records-pi-native-checks";
+import { piKeepsItsOrder, piKeepsItsOrderAtARefusal, piClearsAfterASecondProgram, piGoesBackOnTheRelay, piGoesBackToTheLeft, piMovesThreeTimes, piWritesToARole, piSavedOnTheRelay, piEndsWithUnreadMail, piGapsOnNative, piOriginOnNative, piLosesAProject, piLosesItsRecord, piMovesThereAndBack, piQuietCards, piStopsOnNative, piClearsTwice, piDeletes, piWorksAtTheStoreLoss, piIsStoppedAtTheStoreLoss, piNeverSeesAProject, piClearsInPlace, piPrintsWithUnreadMail, piWakesOnce } from "./host-records-pi-native-checks";
 import { roleMessage } from "./host-records-role";
 
 export type PiSchedule = Schedule & { readonly host: "pi" };
@@ -294,6 +294,8 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "follows", name: "native-order-when-the-mail-server-stops", placement: ["local"], run: piKeepsItsOrder("native", "mailboxes") },
   { case: "follows", name: "native-order-when-the-log-server-stops", placement: ["local"], run: piKeepsItsOrder("native", "log") },
   { case: "follows", name: "relay-order-when-the-log-server-stops", placement: ["local"], run: piKeepsItsOrder("relay", "log") },
+  { case: "follows", name: "native-order-at-a-refusal", placement: ["local"], run: piKeepsItsOrderAtARefusal("native") },
+  { case: "follows", name: "relay-order-at-a-refusal", placement: ["local"], run: piKeepsItsOrderAtARefusal("relay") },
   { case: "follows", name: "native-wakes-once-on-the-relay", placement: ["local"], run: piWakesOnce(true) },
   { case: "follows", name: "native-origin", placement: ["local"], run: piOriginOnNative },
   { case: "follows", name: "native-lost-record", placement: ["local"], run: piLosesItsRecord },
