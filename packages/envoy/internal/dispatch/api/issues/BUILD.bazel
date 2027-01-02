@@ -46,6 +46,7 @@ go_library(
         "issue_blocker_evidence.go",
         "issue_change.go",
         "issue_change_answer.go",
+        "issue_change_claim.go",
         "issue_change_repeat.go",
         "issue_claim.go",
         "issue_close.go",

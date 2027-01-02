@@ -25,6 +25,7 @@ const (
 	setsIssueState
 	closesIssue
 	marksIssueStatus
+	changesIssueClaim
 )
 
 const closeReasonMember = "cancel_reason"
@@ -33,15 +34,17 @@ var (
 	issueStatusOptions = []string{"include_children", "unlink_children", "include_parent", "dry_run"}
 
 	membersOfIssueWrite = map[issueWrite][]string{
-		setsIssueState:   append([]string{"state", "reason", "expected_sequence", "actor"}, issueStatusOptions...),
-		closesIssue:      {"state", "request_id", "expected_revision", closeReasonMember},
-		marksIssueStatus: {"status", "write_id", "expected_sequence", "actor"},
+		setsIssueState:    append([]string{"state", "reason", "expected_sequence", "actor"}, issueStatusOptions...),
+		closesIssue:       {"state", "request_id", "expected_revision", closeReasonMember},
+		marksIssueStatus:  {"status", "write_id", "expected_sequence", "actor"},
+		changesIssueClaim: {"claim", "actor"},
 	}
 
 	namesOfIssueWrite = map[issueWrite]string{
-		setsIssueState:   "state",
-		closesIssue:      "a close, which is state done with request_id and expected_revision",
-		marksIssueStatus: "write_id",
+		setsIssueState:    "state",
+		closesIssue:       "a close, which is state done with request_id and expected_revision",
+		marksIssueStatus:  "write_id",
+		changesIssueClaim: "claim",
 	}
 
 	membersBesideState = map[string]string{
@@ -54,6 +57,8 @@ var (
 
 func issueWriteOf(body PatchIssueV2Input) issueWrite {
 	switch {
+	case len(body.Claim) != 0:
+		return changesIssueClaim
 	case body.State != nil && *body.State == "done" && (body.RequestID != nil || body.ExpectedRevision != nil):
 		return closesIssue
 	case body.State != nil:
@@ -139,6 +144,8 @@ func (s *Server) changeIssue(w http.ResponseWriter, r *http.Request) {
 		s.patchIssueClose(w, r, body)
 	case marksIssueStatus:
 		s.patchMarkedStatus(w, r, body)
+	case changesIssueClaim:
+		s.patchIssueClaim(w, r, body)
 	case changesIssueStatus:
 		s.patchIssueStatusV2(w, r, core.RecoveryHandle[core.StatusChangeRecovery]{})
 	default:
