@@ -121,13 +121,15 @@ func TestMergeBotDayReadsDistinguishExpiredHistoryFromAnEmptyDay(t *testing.T) {
 	})
 	for _, route := range []string{"groups", "shadow"} {
 		t.Run(route, func(t *testing.T) {
-			url := "/api/v2/merge-bot/" + route + "?repo=acme/widgets&day="
-			empty := apitest.DispatchRequest(t, handler, http.MethodGet, url+"2026-12-29", nil, "alice")
+			query := "/merge-bot/" + route + "?repo=acme/widgets&day="
+			empty := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2"+query+"2026-12-29", nil, "alice")
 			if empty.Code != http.StatusOK || !strings.Contains(empty.Body.String(), `"groups":[]`) {
 				t.Fatalf("retained empty day = %d %s, want 200 and empty groups", empty.Code, empty.Body.String())
 			}
-			expired := apitest.DispatchRequest(t, handler, http.MethodGet, url+"2026-11-27", nil, "alice")
-			apitest.RequireRefused(t, expired, http.StatusGone, "MERGE_BOT_DAY_NOT_KEPT")
+			for _, address := range []string{"/api/v2", "/api/internal"} {
+				expired := apitest.DispatchRequest(t, handler, http.MethodGet, address+query+"2026-11-27", nil, "alice")
+				apitest.RequireRefused(t, expired, http.StatusGone, "MERGE_BOT_DAY_NOT_KEPT")
+			}
 		})
 	}
 }

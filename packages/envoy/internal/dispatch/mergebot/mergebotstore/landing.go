@@ -429,28 +429,30 @@ func scanMerges(rows pgx.Rows, err error) ([]mergebot.MergeAction, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.MergeAction, error) {
-		var a mergebot.MergeAction
-		var staging *uuid.UUID
-		var posted, confirmed, refused, failed *time.Time
-		err := row.Scan(&a.ID, &staging, &a.Action, &a.Main, &a.IntendedAt, &posted, &confirmed, &refused, &failed, &a.RefusedKind, &a.Refused, &a.Request, &a.DrainID, &a.StackCall, &a.Layers, &a.FailurePlan)
-		if staging != nil {
-			a.Staging = *staging
-		}
-		if posted != nil {
-			a.PostedAt = *posted
-		}
-		if confirmed != nil {
-			a.ConfirmedAt = *confirmed
-		}
-		if refused != nil {
-			a.RefusedAt = *refused
-		}
-		if failed != nil {
-			a.FailurePostedAt = *failed
-		}
-		return a, err
-	})
+	return pgx.CollectRows(rows, scanMerge)
+}
+
+func scanMerge(row pgx.CollectableRow) (mergebot.MergeAction, error) {
+	var a mergebot.MergeAction
+	var staging *uuid.UUID
+	var posted, confirmed, refused, failed *time.Time
+	err := row.Scan(&a.ID, &staging, &a.Action, &a.Main, &a.IntendedAt, &posted, &confirmed, &refused, &failed, &a.RefusedKind, &a.Refused, &a.Request, &a.DrainID, &a.StackCall, &a.Layers, &a.FailurePlan)
+	if staging != nil {
+		a.Staging = *staging
+	}
+	if posted != nil {
+		a.PostedAt = *posted
+	}
+	if confirmed != nil {
+		a.ConfirmedAt = *confirmed
+	}
+	if refused != nil {
+		a.RefusedAt = *refused
+	}
+	if failed != nil {
+		a.FailurePostedAt = *failed
+	}
+	return a, err
 }
 
 func (s *Store) Merges(ctx context.Context, repo string, staging uuid.UUID) ([]mergebot.MergeAction, error) {
@@ -501,14 +503,15 @@ func (s *Store) TopHeadMovedAfter(ctx context.Context, repo string, number int, 
 	return found, err
 }
 
-func (s Reader) DayMergeJournal(ctx context.Context, repo string, day time.Time) ([]mergebot.MergeAction, error) {
-	start, end := dayBounds(day)
-	return scanMerges(s.q.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where repo=$1 and (
+const journalDay = `repo=$1 and (
 		(intended_at >= $2 and intended_at < $3) or (posted_at >= $2 and posted_at < $3) or (confirmed_at >= $2 and confirmed_at < $3)
 		or exists (select 1 from jsonb_array_elements(layers) l where (l->>'landed_at')::timestamptz >= $2 and (l->>'landed_at')::timestamptz < $3)
 		or (staging is not null and intended_at < $2 and (confirmed_at is null or confirmed_at >= $2)
-			and (action <> 'failure_posted' or failure_posted_at >= $2)))
-		order by intended_at,id`, repo, start, end))
+			and (action <> 'failure_posted' or failure_posted_at >= $2)))`
+
+func (s Reader) DayMergeJournal(ctx context.Context, repo string, day time.Time) ([]mergebot.MergeAction, error) {
+	start, end := dayBounds(day)
+	return scanMerges(s.q.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where `+journalDay+` order by intended_at,id`, repo, start, end))
 }
 
 func (s *Store) LandingFailure(ctx context.Context, repo string, staging uuid.UUID) (string, error) {

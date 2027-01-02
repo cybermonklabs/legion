@@ -36,19 +36,22 @@ const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
 const stagingSelectSuffix = `) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
  coalesce((select jsonb_object_agg(c.work,c.n) from
- (select work,count(*) as n from merge_bot_staging_cancels where repo=s.repo and staging=s.id group by work)c),'{}'::jsonb)
- from merge_bot_stagings s `
+ (select work,count(*) as n from merge_bot_staging_cancels where repo=s.repo and staging=s.id group by work)c),'{}'::jsonb)`
 
-const stagingSelect = stagingSelectPrefix + stagingSelectSuffix
+const stagingsFrom = ` from merge_bot_stagings s `
 
-// stagingHistorySelect also reads each push's retry pairs, its run's base runs, its stored cancel
+const stagingSelect = stagingSelectPrefix + stagingSelectSuffix + stagingsFrom
+
+// stagingHistoryColumns also reads each push's retry pairs, its run's base runs, its stored cancel
 // reason as stored, and its lost work row by row, ordered by work: the work, the run it was lost
 // from and when the bot stored it.
-const stagingHistorySelect = stagingSelectPrefix + `,'Retry',p.retry,'BaseRuns',coalesce(
+const stagingHistoryColumns = stagingSelectPrefix + `,'Retry',p.retry,'BaseRuns',coalesce(
  (select c.base_runs from merge_bot_run_causes c where c.repo=p.repo and c.run=p.run and c.attempt=1 and c.group_sha=s.sha),'[]'::jsonb),
  'StoredCancelReason',p.cancel_reason,
  'CancelWorks',(select jsonb_agg(jsonb_build_object('Work',c.work,'Run',c.run,'ObservedAt',c.observed_at) order by c.work)
  from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n)` + stagingSelectSuffix
+
+const stagingHistorySelect = stagingHistoryColumns + stagingsFrom
 
 type stagingRead struct {
 	staging mergebot.Staging

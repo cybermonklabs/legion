@@ -22,7 +22,9 @@ func MergeBotOperations(server func() *core.Server) []routing.Binding {
 	handle := mergeBotHandlers{server}
 	return []routing.Binding{
 		routing.Bind(mergebotops.Shadow, handle.shadow, routing.Hooks{}),
+		routing.Bind(mergebotops.Groups, handle.groups, routing.Hooks{}),
 		routing.Bind(mergebotops.Stagings, handle.stagings, routing.Hooks{}),
+		routing.Bind(mergebotops.Journal, handle.journal, routing.Hooks{}),
 	}
 }
 
@@ -51,7 +53,7 @@ func (h mergeBotHandlers) stagings(ctx context.Context, in *mergebotops.Stagings
 	if core.LegionPublisher(caller) && (in.Repo != LegionPublisherStagingRepo || in.By != LegionPublisherStagingBy) {
 		return nil, apicode.Refuse(apicode.ReadOnlyToken, "%s", s.PublisherRefusal)
 	}
-	repo, day, err := s.mergeBotRecordDay(in.Repo, in.Day)
+	repo, day, err := s.mergeBotRecordDay(&in.DayInput)
 	if err != nil {
 		return nil, err
 	}
@@ -84,11 +86,78 @@ func (h mergeBotHandlers) stagings(ctx context.Context, in *mergebotops.Stagings
 	})
 }
 
-func (s *Server) mergeBotRecordDay(rawRepo, rawDay string) (repo string, day time.Time, err error) {
+func (h mergeBotHandlers) groups(ctx context.Context, in *mergebotops.GroupsInput) (*mergebotops.GroupsAnswer, error) {
+	s := &Server{Server: h.server()}
+	caller, err := admittedActor(in.Callers())
+	if err != nil {
+		return nil, err
+	}
+	repo, day, err := s.mergeBotRecordDay(&in.DayInput)
+	if err != nil {
+		return nil, err
+	}
+	if refused := mergeBotDayNotKept(day, s.Clock().Now()); refused != nil {
+		return nil, refused
+	}
+	page, err := mergebotops.GroupPaging.Open(in.Address(), in.Limit)
+	if err != nil {
+		return nil, err
+	}
+	answer := &mergebotops.GroupsAnswer{}
+	return answer, s.readRecords(ctx, caller, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) error {
+		records := mergebotstore.On(tx)
+		groups, next, total, err := records.GroupPage(ctx, repo, day, page)
+		if err != nil {
+			return err
+		}
+		sight, err := readMergeBotGroupPageSight(ctx, tx, records, viewer, repo, day, groups)
+		if err != nil {
+			return err
+		}
+		answer.Body.Items, answer.Body.Next, answer.Body.Total = mergeBotGroupRows(groups, sight), next, total
+		return nil
+	})
+}
+
+func (h mergeBotHandlers) journal(ctx context.Context, in *mergebotops.JournalInput) (*mergebotops.JournalAnswer, error) {
+	s := &Server{Server: h.server()}
+	caller, err := admittedActor(in.Callers())
+	if err != nil {
+		return nil, err
+	}
+	repo, day, err := s.mergeBotRecordDay(&in.DayInput)
+	if err != nil {
+		return nil, err
+	}
+	page, err := mergebotops.JournalPaging.Open(in.Address(), in.Limit)
+	if err != nil {
+		return nil, err
+	}
+	answer := &mergebotops.JournalAnswer{}
+	return answer, s.readRecords(ctx, caller, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) error {
+		records := mergebotstore.On(tx)
+		merges, next, total, err := records.JournalPage(ctx, repo, day, page)
+		if err != nil {
+			return err
+		}
+		stagings, err := records.DayJournalStagings(ctx, repo, day)
+		if err != nil {
+			return err
+		}
+		sight, err := readMergeBotJournalSight(ctx, tx, records, viewer, repo, merges, stagings)
+		if err != nil {
+			return err
+		}
+		answer.Body.Items, answer.Body.Next, answer.Body.Total = mergeBotJournalRows(merges, sight, in.DrainIDs), next, total
+		return nil
+	})
+}
+
+func (s *Server) mergeBotRecordDay(in *mergebotops.DayInput) (repo string, day time.Time, err error) {
 	if s.Deps.MergeBot == nil {
 		return "", time.Time{}, apicode.Refuse(apicode.FeatureOff, "this Dispatch holds no merge bot records")
 	}
-	repo, day, refused := mergeBotDayOf(rawRepo, rawDay)
+	repo, day, refused := mergeBotDayOf(in.Repo, in.Day)
 	if refused != nil {
 		return "", time.Time{}, refused
 	}

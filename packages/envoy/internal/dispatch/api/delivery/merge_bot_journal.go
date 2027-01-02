@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/google/uuid"
 
@@ -19,18 +18,6 @@ type mergeBotJournalQuery struct {
 
 type mergeBotJournalV2 struct {
 	Entries []mergeBotJournalEntryV2 `json:"entries" nullable:"false"`
-}
-
-func mergeBotRefusedKindSentence() string {
-	kinds := make([]string, len(mergebot.Refusals))
-	for i, refusal := range mergebot.Refusals {
-		kinds[i] = refusal.Kind + " (" + refusal.Meaning + ")"
-	}
-	named := kinds[len(kinds)-1]
-	if len(kinds) > 1 {
-		named = strings.Join(kinds[:len(kinds)-1], ", ") + " or " + named
-	}
-	return "refused_kind is the kind of the row's refusal, empty for none: " + named + "; refused_reason is the refusal's words, empty for none, and a fixed sentence where the viewer cannot see a layer's pull request."
 }
 
 func (s *Server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
@@ -53,12 +40,20 @@ func (s *Server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	sight, err := readMergeBotJournalSight(r.Context(), s.Deps.Store.Pool, s.Deps.MergeBot, viewer, repo, merges)
+	stagings := make([]uuid.UUID, len(merges))
+	for i, merge := range merges {
+		stagings[i] = merge.Staging
+	}
+	sight, err := readMergeBotJournalSight(r.Context(), s.Deps.Store.Pool, s.Deps.MergeBot, viewer, repo, merges, stagings)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := mergeBotJournalV2{Entries: make([]mergeBotJournalEntryV2, len(merges))}
+	routing.WriteJSON(w, http.StatusOK, mergeBotJournalV2{Entries: mergeBotJournalRows(merges, sight, query.DrainIDs)})
+}
+
+func mergeBotJournalRows(merges []mergebot.MergeAction, sight mergeBotSight, drainIDs bool) []mergeBotJournalEntryV2 {
+	entries := make([]mergeBotJournalEntryV2, len(merges))
 	for i, a := range merges {
 		staging := ""
 		if a.Staging != uuid.Nil {
@@ -68,12 +63,12 @@ func (s *Server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 		for j, l := range a.Layers {
 			layers[j] = mergeBotJournalLayerV2{Number: l.Number, Head: l.Head, Commit: l.Commit, LandedAt: mergeBotTime(l.LandedAt)}
 		}
-		answer.Entries[i] = mergeBotJournalEntryV2{ID: a.ID, Staging: staging, Action: a.Action, MainBefore: a.Main, Layers: layers,
+		entries[i] = mergeBotJournalEntryV2{ID: a.ID, Staging: staging, Action: a.Action, MainBefore: a.Main, Layers: layers,
 			RefusedKind: a.RefusedKind, RefusedReason: sight.refusal(a), IntendedAt: a.IntendedAt.UTC(), PostedAt: mergeBotTime(a.PostedAt),
 			ConfirmedAt: mergeBotTime(a.ConfirmedAt), RefusedAt: mergeBotTime(a.RefusedAt), FailurePostedAt: mergeBotTime(a.FailurePostedAt)}
-		if query.DrainIDs && a.Action == mergebot.MergeDrained {
-			answer.Entries[i].DrainID = a.DrainID
+		if drainIDs && a.Action == mergebot.MergeDrained {
+			entries[i].DrainID = a.DrainID
 		}
 	}
-	routing.WriteJSON(w, http.StatusOK, answer)
+	return entries
 }
