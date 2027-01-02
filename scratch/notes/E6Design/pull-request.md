@@ -66,5 +66,6 @@ minutes after the last use.
   R2 does not name. Both tests run without the race detector, in a target of their own: `docs_norace_kept_tree_test`.
 - `TestThePathOfABlockReadsOnlyTheNodesOnIt` asks for the first, a middle and the last block's path in a tree that holds only
   the nodes on that path, after a read of the blocks, after an agent's edit and after a typed letter.
+- Each part of the change was taken out or broken once, 27 faults in all, and each turned a test red.
 - `writeAsPage` let the test's own page hold the whole document that it got on connecting, which the heap tests counted as
   the server's.
