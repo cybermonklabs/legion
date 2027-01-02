@@ -112,6 +112,17 @@ describe("upload", () => {
     expect(fixtures.length).toBeGreaterThan(400);
   });
 
+  test.each([["whole"], ["opens"]])(
+    "writes a rule at the start of a document so that no front matter begins there: %s",
+    (place) => {
+      for (const after of ["Text.\n\n[^note]: z", "Text.\n\n---\n\nMore."]) {
+        const written = upload({ markdown: `***\n\n${after}`, [place]: true });
+        expect(written).toMatchObject({ same: true, open: false });
+        expect(written.markdown.startsWith("***\n\nText.")).toBe(true);
+      }
+    }
+  );
+
   test("says that a part leaves its fence open, and gives no blocks for it", () => {
     const open = upload({ markdown: "Text.\n\n```go\nfunc main() {", opens: true });
     expect(open).toMatchObject({ open: true, same: false, content: [], markdown: "" });

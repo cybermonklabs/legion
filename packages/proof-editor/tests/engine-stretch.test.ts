@@ -635,9 +635,9 @@ describe("a whole paragraph", () => {
     const changes = [{ from: 4, to: 4, with: " river" }];
     for (const seat of ["line", "item", "open task", "cell"] as const) {
       const own = inside({ starts: true, ends: true, seat, markdown, block });
-      expect(
-        answer({ op: "upload", parts: [{ markdown: "one river", inside: own }] }).same
-      ).toBe(false);
+      expect(answer({ op: "upload", parts: [{ markdown: "one river", inside: own }] }).same).toBe(
+        false
+      );
       expect(answer({ op: "edit blocks", blocks: [{ block, changes, inside: own }] }).same).toBe(
         false
       );

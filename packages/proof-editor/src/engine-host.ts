@@ -495,7 +495,9 @@ export class EngineHost {
           this.#writeWith(own, part.footnotes ?? [])
         );
         step("write");
-        return { ...written, blocks: own, same: true };
+        const opens = (part.whole || part.opens) && own[0]?.type.name === "hr";
+        const markdown = opens ? written.markdown.replace(/^---/, "***") : written.markdown;
+        return { ...written, markdown, blocks: own, same: true };
       };
       let on = write(blocks);
       if (on.markdown === given) return on;
