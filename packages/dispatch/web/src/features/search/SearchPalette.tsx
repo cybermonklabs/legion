@@ -1,4 +1,3 @@
-import type { Project } from "@legion/contracts";
 import {
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
@@ -35,6 +34,7 @@ import {
 import { useNavigate } from "react-router-dom";
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import { signedInLogin } from "../../api/query-client";
+import type { ProjectV2 } from "../../api/types";
 import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
 import { StatusBadge } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -102,7 +102,7 @@ import { useTieredSearch } from "./useTieredSearch";
 const GoingCard = lazy(() => import("./GoingCard"));
 
 const emptyResults: SearchResult[] = [];
-const emptyProjects: Project[] = [];
+const emptyProjects: ProjectV2[] = [];
 const ACTIONS_GROUP_ID = "search-group-actions";
 const MORE_ACTIONS_GROUP_ID = "search-group-more-actions";
 const PROJECTS_GROUP_ID = "search-group-projects";
@@ -119,7 +119,7 @@ interface ActionRow {
 interface ProjectRow {
   id: string;
   kind: "project";
-  project: Project;
+  project: ProjectV2;
 }
 
 interface ResultRow {
@@ -351,7 +351,7 @@ function useSearchNarrowing({
 }: {
   filters: SearchBarFilters;
   onFilters: (filters: SearchBarFilters) => void;
-  projects: UseQueryResult<Project[]>;
+  projects: UseQueryResult<ProjectV2[]>;
 }): FilterTriggerProps {
   const projectList = projects.data ?? emptyProjects;
   const [open, setOpen] = useState(false);

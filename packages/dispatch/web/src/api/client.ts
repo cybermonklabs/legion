@@ -1726,7 +1726,10 @@ export class DispatchApiClient {
   }
 
   listProjects() {
-    return this.read("/api/v1/projects", {});
+    return everyListRow(
+      (page) => this.read("/api/v2/projects", {}, page),
+      (project) => project.key
+    );
   }
 
   getProjectAccess(project: string) {

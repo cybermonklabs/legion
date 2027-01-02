@@ -39,7 +39,7 @@ test("a page the fake checked no answer for fails at each size and for the run",
 test("answers the fake checked for another client during the run do not pass a page that checked none", async () => {
   let running = true;
   const traffic = (async () => {
-    while (running) await fetch(`${fixture.fake.url}/api/v1/projects`);
+    while (running) await fetch(`${fixture.fake.url}/api/v2/projects?limit=200&offset=0`);
   })();
   const taken = await fixture.shot("/unchecked.html");
   running = false;
@@ -55,7 +55,7 @@ test("answers the fake checked for another client during the run do not pass a p
 test("a server error the fake never checked, on the page's only API request, fails each size while another client's answers pass the fake's check", async () => {
   let running = true;
   const traffic = (async () => {
-    while (running) await fetch(`${fixture.fake.url}/api/v1/projects`);
+    while (running) await fetch(`${fixture.fake.url}/api/v2/projects?limit=200&offset=0`);
   })();
   const taken = await fixture.shot("/crash.html");
   running = false;
@@ -127,7 +127,7 @@ test("third-round cached replies need fresh evidence for each passing size durin
       close: (page) => fixture.pages.close(page),
       async open(size, dark, pageOrigin) {
         if (size.name === "desktop") {
-          const response = await other.get("/api/v1/projects");
+          const response = await other.get("/api/v2/projects?limit=200&offset=0");
           expect(response.status()).toBe(200);
         }
         return await fixture.pages.open(size, dark, pageOrigin);

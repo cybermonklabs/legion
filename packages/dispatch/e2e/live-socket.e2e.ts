@@ -722,7 +722,7 @@ test.describe("page names its build", () => {
     const issue = await createIssue({ project: "CORE", title: "Build header attribution" });
     await createComment(issue.key, { body: "Seeded comment for build header check" }, bob);
 
-    const bearerResponse = await fetch(`${baseUrl}/api/v1/projects`, {
+    const bearerResponse = await fetch(`${baseUrl}/api/v2/projects`, {
       headers: { Authorization: `Bearer ${e2eAgentToken}` },
     });
     expect(bearerResponse.status, "a bearer caller with no build is served").toBe(200);

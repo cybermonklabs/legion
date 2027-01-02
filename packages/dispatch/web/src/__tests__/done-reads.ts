@@ -135,11 +135,12 @@ export function answerDoneReads(
         );
   };
   answerRequests(
-    http.get("/api/v1/projects", async () => {
+    http.get("/api/v2/projects", async () => {
       server.projectReads.push(Date.now());
       await server.hold.projects;
       if (server.failingProjects) return broken();
-      return Response.json(server.access === "hidden" ? [OPS] : [CORE, OPS]);
+      const items = server.access === "hidden" ? [OPS] : [CORE, OPS];
+      return Response.json({ items, limit: 200, offset: 0, total: items.length });
     }),
     http.get("/api/v1/projects/:key/architecture-sources", () => Response.json([])),
     http.get("/api/v1/me/state", () => Response.json({})),
