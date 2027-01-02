@@ -600,8 +600,7 @@ func windowReadinessRulesRef(p windowGitHubPull) string {
 
 func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 	review, ref := windowReviewDecision(p.ReviewDecision), windowReadinessRulesRef(p)
-	if p.State != "OPEN" || p.Draft || p.conflictAtReadBase() ||
-		(review != "APPROVED" && review != "NONE") || ref == "" {
+	if p.State != "OPEN" || p.Draft || (review != "APPROVED" && review != "NONE") || ref == "" {
 		return false
 	}
 	if ref == repo.trunk {
@@ -840,7 +839,7 @@ func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHu
 	}
 	if task, native := repo.taskSubjects[p.Number]; native && (p.conflictAtReadBase() || o.Conflict == "CONFLICTING") {
 		repositoryID, pullID := p.readinessPullIDs()
-		return p.conflictAtReadBase() && o.Conflict == "CONFLICTING" &&
+		return p.conflictAtReadBase() && o.Conflict == "CONFLICTING" && (o.NonCandidate || o.Rules != nil && o.HeadChecks != nil) &&
 			o.Head == task.head && o.BaseRef == task.base && o.Base == p.ReadinessBaseOID &&
 			repositoryID > 0 && pullID > 0 && repositoryID == task.repositoryID && pullID == task.pullID &&
 			o.RepositoryID == repositoryID && o.PullID == pullID
@@ -848,14 +847,14 @@ func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHu
 	if repo.readsReviewCheckPolicy(p) {
 		return o.Rules != nil && o.HeadChecks != nil
 	}
-	if p.Draft || o.Review == "CHANGES_REQUESTED" || o.Review == "REVIEW_REQUIRED" || o.Conflict == "CONFLICTING" {
+	if p.Draft || o.Review == "CHANGES_REQUESTED" || o.Review == "REVIEW_REQUIRED" || o.Conflict == "CONFLICTING" && o.NonCandidate {
 		return true
 	}
 	ref := windowReadinessRulesRef(p)
 	if o.NonCandidate && ref != "" && repo.trunk != "" && ref != repo.trunk {
 		return true
 	}
-	return o.Rules != nil && o.HeadChecks != nil && (o.MergeabilityPending || o.Conflict == "MERGEABLE" && o.MergeChecks != nil)
+	return o.Rules != nil && o.HeadChecks != nil && (o.MergeabilityPending || o.Conflict == "CONFLICTING" || o.Conflict == "MERGEABLE" && o.MergeChecks != nil)
 }
 
 func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo windowReadinessRepo, p windowGitHubPull, started time.Time,

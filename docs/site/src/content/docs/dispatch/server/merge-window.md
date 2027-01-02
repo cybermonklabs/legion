@@ -172,8 +172,9 @@ Where GitHub names the default branch as the pull request's base and its compari
 A test merge on a commit outside that history, as one that GitHub kept from the branch that a retargeted pull request left, gives no result, and neither does one where the comparison fails.
 A member of a staging that passed has no such exception: it is about to land, so it counts only at the tip that its read saw, and the readiness repair reads it again at once.
 On another base branch, a test merge of an older commit gives no result either.
-A `CONFLICTING` answer is a conflict result only where GitHub computed it on the tip that the read saw: GitHub names that commit as `baseRefOid`, or as the first parent of the test merge.
+A `CONFLICTING` answer is a conflict result only where GitHub computed it on the tip that the read saw: GitHub names that commit as `baseRefOid`, or as the first parent of a test merge of the current head.
 Any other `CONFLICTING` answer reads as `UNKNOWN`, since GitHub can keep a conflict from a commit that the branch has left.
+The read takes the rules and the head checks of a conflicting pull request as it takes those of any other approved one, since the merge bot judges a staged member by them where its own merge of the head is clean.
 An `UNKNOWN` answer replaces the last result and leaves that pull request’s conflict result unread.
 Where nothing else that GitHub answers keeps the pull request out, the readiness repair asks GitHub again 5 seconds later, and then later each time, at most 5 minutes apart, until GitHub answers.
 While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`, and its write of that reason replaces the reason of a row already there, a real one too.

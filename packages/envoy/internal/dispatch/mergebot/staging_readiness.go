@@ -127,9 +127,6 @@ func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewi
 
 var errNoWindowAdmission = errors.New("no merge window admission at this head")
 
-// errOwnMergeUnanswered is a staged member whose conflict result the bot's own merge could not
-// check, as where the worker or its token did not answer (ownConflictResult): the member neither
-// leaves nor lands for that result, and a later step merges again.
 var errOwnMergeUnanswered = errors.New("the bot's own merge of the head on its base did not answer")
 
 func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, base string) (Readiness, []GroupTargetCheck, error) {
@@ -155,9 +152,14 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 		}
 		answered := answeredMergeable(pr)
 		if !found && !peerPending {
-			if a, ok := conflictOnlyAdmission(seen.evaluation, *s, pr, answered, member, base); ok {
-				found, gate = true, &a
+			a, ok := conflictOnlyAdmission(seen.evaluation, *s, pr, answered, member, base)
+			if !ok && r.Reason == LeftOutFactNotRead {
+				return r, nil, nil
 			}
+			if !ok {
+				return Readiness{}, nil, errNoWindowAdmission
+			}
+			found, gate = true, &a
 		}
 		if r := readyBeforeIssue(answered, gate, s.DefaultBranch, base, s.Producer.DispatchApp); !r.Ready {
 			return r, nil, nil
@@ -177,22 +179,10 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	return r, results.GroupTargets, nil
 }
 
-// keptOutByConflictResult is whether r keeps a staged member out for GitHub's conflict result
-// alone: GitHub answers CONFLICTING at the base (LeftOutNotMergeable), or has not answered its
-// result there (LeftOutFactMergeable). Such a member is judged by the bot's own merge instead
-// (readStagedMember), since GitHub can answer for a base that the branch has left: Dispatch's
-// worker merges the member's head on base, as a staging merges its members, and pushes nothing
-// (ownMergeConflicts). A conflict makes the member not_mergeable. A clean merge stands for GitHub's
-// MERGEABLE (answeredMergeable), and the member's other facts decide; where the window gave no
-// admission for that result alone, the admission that it gives otherwise stands
-// (conflictOnlyAdmission). A merge that does not answer is errOwnMergeUnanswered.
 func keptOutByConflictResult(r Readiness) bool {
 	return r.Reason == LeftOutNotMergeable || r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable
 }
 
-// answeredMergeable is pr with GitHub's conflict result answered MERGEABLE, where the bot's own
-// merge of its head on its base is clean: the checks at its head stand for those of the test merge
-// that GitHub did not answer, as View.WouldTake takes them.
 func answeredMergeable(pr mergewindow.PullRequest) mergewindow.PullRequest {
 	answered := *pr.GitHubReadiness
 	answered.Conflict, answered.MergeabilityPending = mergewindow.MergeableYes, false
@@ -203,12 +193,6 @@ func answeredMergeable(pr mergewindow.PullRequest) mergewindow.PullRequest {
 	return pr
 }
 
-// conflictOnlyAdmission is the admission that the window gives member where GitHub's conflict
-// result alone keeps it from one: the window admits only a pull request whose readiness is Ready or
-// waits on an unread fact (mergewindow.AdmissionReadiness), and pr's is not Ready on GitHub's answer
-// and Ready on answered, MERGEABLE. Its verdict at the head then decides: Free, Held, WaitsForCap
-// and WaitsForLayer stand as the window gives them, and Not judged stands as Free only where the
-// one fact it has not read is pr's own conflict result. Any other verdict, or none, gives nothing.
 func conflictOnlyAdmission(e mergewindow.Evaluation, s mergewindow.Snapshot, pr, answered mergewindow.PullRequest, member Member, base string) (mergewindow.Admission, bool) {
 	held := mergewindow.AdmissionReadiness(s, pr, base)
 	if held.Ready || held.Unread != "" && held.Fact != mergewindow.UnreadMergeability ||
@@ -239,9 +223,19 @@ func conflictOnlyAdmission(e mergewindow.Evaluation, s mergewindow.Snapshot, pr,
 	return mergewindow.Admission{}, false
 }
 
-// ownMergeConflicts is whether Dispatch's worker finds a conflict where it merges member's head on
-// base. The request pushes nothing, so the token needs no workflow access.
+type ownMerge struct {
+	base, head string
+	conflicts  bool
+}
+
 func (b *Bot) ownMergeConflicts(ctx context.Context, repo string, member Member, base string) (bool, error) {
+	key := fmt.Sprintf("%s#%d", repo, member.Number)
+	b.ownMergesMu.Lock()
+	kept, found := b.ownMerges[key]
+	b.ownMergesMu.Unlock()
+	if found && kept.base == base && kept.head == member.Head {
+		return kept.conflicts, nil
+	}
 	if b.Builder == nil || b.Tokens == nil {
 		return false, errors.New("the bot has no worker to merge with")
 	}
@@ -254,7 +248,21 @@ func (b *Bot) ownMergeConflicts(ctx context.Context, repo string, member Member,
 	if err != nil {
 		return false, err
 	}
-	return answer.Conflict != nil, nil
+	var conflicted bool
+	switch {
+	case answer.Conflict != nil && answer.Conflict.Number == member.Number:
+		conflicted = true
+	case answer.Conflict == nil && answer.SHA != "" && len(answer.Commits) == 1 && answer.Commits[0] == answer.SHA:
+	default:
+		return false, fmt.Errorf("the worker answered neither a merge of #%d nor its conflict: %+v", member.Number, answer)
+	}
+	b.ownMergesMu.Lock()
+	if b.ownMerges == nil {
+		b.ownMerges = map[string]ownMerge{}
+	}
+	b.ownMerges[key] = ownMerge{base: base, head: member.Head, conflicts: conflicted}
+	b.ownMergesMu.Unlock()
+	return conflicted, nil
 }
 
 func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.Time) bool {

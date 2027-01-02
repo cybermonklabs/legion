@@ -440,13 +440,6 @@ func (p windowGitHubPull) readinessPullIDs() (int64, int64) {
 	return repositoryID, pullID
 }
 
-// conflictAtReadBase is whether p's CONFLICTING answer is GitHub's conflict result at the tip of
-// the base branch that this read saw: GitHub names that tip as the pull request's base (baseRefOid)
-// or as the first parent of its test merge. GitHub keeps a CONFLICTING answer from the base that it
-// last computed a test merge on, and after the branch moves it can answer so for hours, with
-// baseRefOid at a commit that the branch has left and no test merge at the tip. Such an answer is
-// pending, as UNKNOWN is (githubReadiness), so the pull request is read in full (candidate) and the
-// readiness repair asks GitHub again.
 func (p windowGitHubPull) conflictAtReadBase() bool {
 	if p.Mergeable != "CONFLICTING" || p.ReadinessBase == nil || p.ReadinessBase.Target.OID == "" {
 		return false
@@ -456,7 +449,7 @@ func (p windowGitHubPull) conflictAtReadBase() bool {
 		return true
 	}
 	merge := p.ReadinessMerge.commit
-	return merge != nil && len(merge.Parents.Nodes) == 2 && merge.Parents.Nodes[0].OID == base
+	return merge != nil && len(merge.Parents.Nodes) == 2 && merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
 }
 
 func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement, view []byte) bool {
