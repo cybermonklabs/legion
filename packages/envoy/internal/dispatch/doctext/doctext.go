@@ -97,7 +97,9 @@ type Piece struct {
 // takes a Sent text refuses it, and no Stored text is refused for it.
 //
 // Written is the answer for WriteBack. It is nil where the piece is refused, and where a typed block
-// has no id: its Markdown holds the id, so the caller gives the ids and calls Write.
+// has no id: its Markdown holds the id, so the caller gives the ids and calls Write. Its Offsets hold
+// the blocks without an id too, each under its path in Blocks with a slash before it, such as /2.0.1
+// (pmdoc.SourceBlock.Path). The caller puts the ids there that it gives these blocks.
 //
 // A refused Stored piece keeps its Counts and Source, and in Blocks what can be read without the
 // refused blocks. Where its links would add more than pmdoc.MaxDocumentBytes of addresses, Blocks holds
@@ -147,6 +149,9 @@ type Run struct {
 // table. Markdown ends with a line feed. One empty paragraph that does not stand for a whole document
 // has an empty Markdown, with an offset all the same.
 //
+// Counts are what the size limits count in Markdown, where it was read back: always where Same is true.
+// A run that stands in a document adds them to the document's.
+//
 // Same says that Markdown reads back as the same blocks. Where it does not, Refused is
 // pmdoc.ErrMisreadRendering or pmdoc.ErrRenderingRefused, and the text stands beside it. A Writing
 // with any other refusal holds no text.
@@ -154,6 +159,7 @@ type Writing struct {
 	Markdown string
 	Starts   []int
 	Offsets  []pmdoc.BlockOffset
+	Counts   Counts
 	Same     bool
 	Refused  error
 }

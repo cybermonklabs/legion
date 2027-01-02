@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/yuin/goldmark/ast"
@@ -44,13 +45,15 @@ type PieceReading struct {
 
 // PieceWriting is what WritePiece writes. Starts holds the byte of Markdown where each block starts.
 // Where Markdown reads back otherwise, or cannot be read back, Same is false and Refused says why
-// (ErrMisreadRendering, ErrRenderingRefused), beside the text. Any other refusal has no text.
+// (ErrMisreadRendering, ErrRenderingRefused), beside the text. Any other refusal has no text. Elements,
+// Nodes and Cells are what the size limits count in Markdown, where it was read back.
 type PieceWriting struct {
-	Markdown string
-	Starts   []int
-	Offsets  []BlockOffset
-	Same     bool
-	Refused  error
+	Markdown               string
+	Starts                 []int
+	Offsets                []BlockOffset
+	Elements, Nodes, Cells int
+	Same                   bool
+	Refused                error
 }
 
 // ReadPiece reads a piece of Markdown. A block has an id only where the Markdown carries one. It makes
@@ -359,29 +362,56 @@ func WritePiece(blocks, before []*Node, form PieceForm) PieceWriting {
 		writing.Offsets[index].From -= from
 		writing.Offsets[index].To -= from
 	}
-	writing.Refused = form.misreadOf(doc, markdown)
-	writing.Same = writing.Refused == nil
+	counts, err := form.readBack(doc, markdown)
+	writing.Elements, writing.Nodes, writing.Cells = counts.elements, counts.nodes, counts.cells
+	writing.Same, writing.Refused = err == nil, err
 	return writing
 }
 
-func (form PieceForm) misreadOf(doc *Node, markdown string) error {
+func (form PieceForm) readBack(doc *Node, markdown string) (textCounts, error) {
 	var kept *WrittenReadBack
+	var counts textCounts
 	if !form.Whole {
 		form.Stored = true
 		back := ReadPiece(markdown, form)
+		counts = textCounts{elements: back.Elements, nodes: back.Nodes, cells: back.Cells}
 		kept = &WrittenReadBack{Markdown: markdown, Tree: documentOf(back.Blocks), refused: back.Refused, schema: ServedSchema()}
 	}
 	reading, refused, err := storedMisread(doc, markdown, kept)
 	switch {
 	case err != nil:
-		return err
+		return textCounts{}, err
 	case refused != nil:
-		return fmt.Errorf("%w: %w", ErrRenderingRefused, refused)
+		return textCounts{}, fmt.Errorf("%w: %w", ErrRenderingRefused, refused)
+	}
+	if form.Whole {
+		counts = reading.read.reading.counts
 	}
 	if found := reading.misread(); found.reason != "" {
-		return fmt.Errorf("%w (%s)", ErrMisreadRendering, found.reason)
+		return counts, fmt.Errorf("%w (%s)", ErrMisreadRendering, found.reason)
 	}
-	return nil
+	return counts, nil
+}
+
+// UnderPaths is a copy of blocks in which each block without an id has its path for one, with a slash
+// before it, such as /2.0.1. The numbers are those of SourceBlock.Path.
+func UnderPaths(blocks []*Node) []*Node { return underPaths(blocks, "/") }
+
+func underPaths(blocks []*Node, above string) []*Node {
+	named := make([]*Node, len(blocks))
+	for index, block := range blocks {
+		named[index] = block
+		if isInlineNodeType(block.Type) {
+			continue
+		}
+		path := above + strconv.Itoa(index)
+		named[index] = shallowCopy(block)
+		if block.ID() == "" {
+			named[index].SetID(path)
+		}
+		named[index].Children = underPaths(block.Children, path+".")
+	}
+	return named
 }
 
 func standInParagraph() *Node {

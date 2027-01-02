@@ -240,6 +240,9 @@ func TestABlockReadsAndWritesAloneAsInItsDocument(t *testing.T) {
 			if read.Refused != nil || read.Open {
 				t.Errorf("%s: block %d alone, %q: refused %v, open %t", name, index, alone.Markdown, read.Refused, read.Open)
 			}
+			if alone.Counts != read.Counts {
+				t.Errorf("%s: block %d alone, %q: written with the counts %+v, want %+v", name, index, alone.Markdown, alone.Counts, read.Counts)
+			}
 			counts.Elements += read.Counts.Elements
 			checked++
 		}
@@ -255,8 +258,8 @@ func TestABlockReadsAndWritesAloneAsInItsDocument(t *testing.T) {
 		if !reflect.DeepEqual(offsets, written.Offsets) {
 			t.Errorf("%s: the offsets of the blocks written alone are %+v, want %+v", name, offsets, written.Offsets)
 		}
-		if again := readOne(t, codec, doctext.Piece{Markdown: written.Markdown, Source: doctext.Stored, Place: doctext.Whole}); counts.Elements != again.Counts.Elements {
-			t.Errorf("%s: the blocks alone count %d elements, want the document's %d", name, counts.Elements, again.Counts.Elements)
+		if again := readOne(t, codec, doctext.Piece{Markdown: written.Markdown, Source: doctext.Stored, Place: doctext.Whole}); counts.Elements != again.Counts.Elements || written.Counts != again.Counts {
+			t.Errorf("%s: the blocks alone count %d elements, and the document is written with the counts %+v; want %+v", name, counts.Elements, written.Counts, again.Counts)
 		}
 	}
 	if checked < 500 {
@@ -334,6 +337,29 @@ func TestANewBlockComesBackWithoutAnID(t *testing.T) {
 				t.Errorf("%s, source %d: written as %+v, want %q", row.name, source, read.Written, row.written)
 			}
 		}
+	}
+}
+
+func TestAWriteBackNamesABlockWithoutAnIDByItsPath(t *testing.T) {
+	t.Parallel()
+	const markdown = "- a\n  - b\n\n  > c\n\n| x |\n| - |\n| y |\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nIn\n:::\n\nEnd\n"
+	read := readOne(t, doctext.Go(), doctext.Piece{Markdown: markdown, Source: doctext.Sent, Place: doctext.Whole, WriteBack: true})
+	if read.Refused != nil || read.Written == nil {
+		t.Fatalf("read with the refusal %v, written as %+v", read.Refused, read.Written)
+	}
+	pmdoc.EnsureBlockIDsWith(documentOf(read.Blocks), counter())
+	ids := map[string]string{}
+	pathsOf(read.Blocks, "", ids)
+	named := 0
+	for index, offset := range read.Written.Offsets {
+		if path, unnamed := strings.CutPrefix(offset.ID, "/"); unnamed {
+			read.Written.Offsets[index].ID = ids[path]
+			named++
+		}
+	}
+	want := writeOne(t, doctext.Go(), doctext.Run{Blocks: read.Blocks, Place: doctext.Whole})
+	if named != len(want.Offsets)-1 || !reflect.DeepEqual(*read.Written, want) {
+		t.Errorf("with %d paths replaced: %+v, want %+v", named, *read.Written, want)
 	}
 }
 

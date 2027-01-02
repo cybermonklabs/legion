@@ -47,6 +47,9 @@ func TestRespelledWritesOtherBytesThatReadTheSame(t *testing.T) {
 		}
 	}
 	back := read(writings[0].Markdown)
+	if writings[0].Counts != back.Counts || back.Counts == byGo[0].Counts {
+		t.Errorf("the text counts %+v, want the %+v of its reading, and other than the Go code's %+v", writings[0].Counts, back.Counts, byGo[0].Counts)
+	}
 	for index, start := range writings[0].Starts {
 		if start != back.Starts[index] {
 			t.Errorf("block %d starts at %d, want %d", index, start, back.Starts[index])
