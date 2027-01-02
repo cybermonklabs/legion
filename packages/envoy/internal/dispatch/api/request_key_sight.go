@@ -57,20 +57,25 @@ func (s *server) rowRulesNotStated() (statingWhatNoneCan, leavingOut []string) {
 }
 
 // A lost answer of a write that names an issue or a project passes the rule, since it has no words. A write that answers
-// from a record of its own would say them after all. A row's KeyedFor can select such an answer. An operation's cannot,
-// since a routing.KeyedRule says only whether the request takes a key.
+// from a record of its own would say them after all. A row's KeyedFor can select such an answer. What an operation's
+// selects is held to the same rule for each request (ruleFault).
 func recoveredNamingWrites(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
-		if !usecases.KeyedMethod(route) {
+		if !usecases.KeyedMethod(route) || !namesKept(route) {
 			continue
 		}
-		switch usecases.KeptAnswerOf(route) {
-		case routing.KeptIssue, routing.KeptProject, routing.KeptQuestion, routing.KeptCheck, routing.KeptRun:
-			if route.Recovery.Keyed.Replay != nil || route.Resumes || route.KeyedFor != nil && route.Hooks.KeyedFor == nil {
-				refused = append(refused, route.Method+" "+route.Pattern)
-			}
+		if route.Recovery.Keyed.Replay != nil || route.Resumes || route.KeyedFor != nil && route.Hooks.KeyedFor == nil {
+			refused = append(refused, route.Method+" "+route.Pattern)
 		}
 	}
 	return refused
+}
+
+func namesKept(route core.ApiRoute) bool {
+	switch usecases.KeptAnswerOf(route) {
+	case routing.KeptIssue, routing.KeptProject, routing.KeptQuestion, routing.KeptCheck, routing.KeptRun:
+		return true
+	}
+	return false
 }

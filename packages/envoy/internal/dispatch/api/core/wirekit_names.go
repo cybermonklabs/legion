@@ -51,6 +51,7 @@ type (
 	KeyState                = wirekit.KeyState
 	KeyedBody               = wirekit.KeyedBody
 	LargeBodies             = wirekit.LargeBodies
+	LeftOutOfKeptKey        = wirekit.LeftOutOfKeptKey
 	LegionOutageRecord      = wirekit.LegionOutageRecord
 	LinkPart                = wirekit.LinkPart
 	ListAnswerBytes         = wirekit.ListAnswerBytes
@@ -388,6 +389,10 @@ func JsonContentTypeRefusal(r *http.Request) *apicode.Refused {
 
 func KeptCut(stored []byte, cut []byte) []byte {
 	return wirekit.KeptCut(stored, cut)
+}
+
+func LeaveOutOfKept(ctx context.Context, members ...string) {
+	wirekit.LeaveOutOfKept(ctx, members...)
 }
 
 func LegionProjectOf(key string) string {

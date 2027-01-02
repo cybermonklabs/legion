@@ -48,9 +48,6 @@ const continuedRunText = "A run of the older form that an import carried on as a
 	"attempt. Once the taken run has ended or is retired, it has that run's end: ended_at, result, report, " +
 	"end_commit, rating and rating_reason, and its agent, session, model, start_commit, repo and pull_request where it names them. "
 
-const DependencyConflictText = "A write that meets other writes of the same parents or dependencies at each of its attempts " +
-	"is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. "
-
 const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
 	"carrying the record as this route answers it, but for attempt, which each read of the event counts for its own " +
 	"reader, and changed, the fields that write set; a write that sets no field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
@@ -103,22 +100,6 @@ var (
 var (
 	IssueRefInvalidRefusal = apicode.Refusal{Condition: apicode.IssueRefInvalid, Code: apicode.InvalidIssueRef}
 )
-
-func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append([]apicode.Refusal{
-		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ValuePastBoundRefusal, core.AssigneeNotSignedInRefusal, PriorityInvalidRefusal,
-		core.LabelsInvalidRefusal,
-		{Condition: apicode.PriorityZeroWithoutP0Scope, Code: apicode.OAuthScopeRequired},
-		{Condition: apicode.AdvancesInvalid, Code: apicode.AdvancesInput},
-		{Condition: apicode.BlockedByInvalid, Code: apicode.BlockedByInput},
-		{Condition: apicode.NeedsInvalid, Code: apicode.NeedsInput},
-		{Condition: apicode.ComponentsInvalid, Code: apicode.ComponentsInput},
-		{Condition: apicode.DueDateInvalid, Code: apicode.DueDateInput},
-		{Condition: apicode.IssueInputInvalid, Code: apicode.InvalidIssue},
-		{Condition: apicode.ParentInvalid, Code: apicode.ParentInput},
-		{Condition: apicode.ParentChainTooDeep, Code: apicode.ParentTooDeep},
-	}, more...)
-}
 
 var (
 	claimHolderMovedRefusal   = apicode.Refusal{Condition: apicode.ClaimHolderMoved, Code: apicode.ClaimContended}
@@ -196,19 +177,7 @@ type IssueReachV2 struct {
 	model.IssueClaimLiveness
 }
 
-type PatchIssueV2Input struct {
-	core.UpdateIssueInput `dispatch:"private"`
-	DesignGates           *[]issueDesignGateInput `json:"design_gates"`
-	DesignGatesOpen       json.RawMessage         `json:"design_gates_open"`
-	IncludeChildren       *bool                   `json:"include_children,omitempty"`
-	UnlinkChildren        *bool                   `json:"unlink_children,omitempty"`
-	DryRun                *bool                   `json:"dry_run,omitempty"`
-	IncludeParent         *bool                   `json:"include_parent,omitempty"`
-	CheckIn               json.RawMessage         `json:"check_in,omitempty"`
-	Milestones            json.RawMessage         `json:"milestones,omitempty"`
-}
-
-func (body PatchIssueV2Input) IsStatusChange() bool {
+func asksStatusOptions(body PatchIssueV2Input) bool {
 	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.IncludeParent, body.DryRun} {
 		if option != nil && *option {
 			return true
@@ -217,7 +186,7 @@ func (body PatchIssueV2Input) IsStatusChange() bool {
 	return false
 }
 
-func (body PatchIssueV2Input) CheckedDesignGates(warn func(string, ...string)) ([]core.IssueDesignGate, error) {
+func checkedDesignGates(body PatchIssueV2Input, warn func(string, ...string)) ([]core.IssueDesignGate, error) {
 	if body.DesignGates == nil {
 		return nil, nil
 	}
@@ -227,8 +196,7 @@ func (body PatchIssueV2Input) CheckedDesignGates(warn func(string, ...string)) (
 	return DesignGatesOf(*body.DesignGates, warn)
 }
 
-// CheckedGatesOpen is the design_gates_open the request sent, nil where it sent none.
-func (body PatchIssueV2Input) CheckedGatesOpen() (*core.GatesOpen, error) {
+func checkedGatesOpen(body PatchIssueV2Input) (*core.GatesOpen, error) {
 	open, sent, err := gatesOpenSent(body.DesignGatesOpen)
 	switch {
 	case !sent:
@@ -241,7 +209,7 @@ func (body PatchIssueV2Input) CheckedGatesOpen() (*core.GatesOpen, error) {
 	return &core.GatesOpen{Open: open}, nil
 }
 
-func (body PatchIssueV2Input) StatusChangeInput() (issuekit.StatusChangeInput, error) {
+func statusChangeInputOf(body PatchIssueV2Input) (issuekit.StatusChangeInput, error) {
 	fields := body.UpdateIssueInput
 	if body.CheckIn != nil {
 		return issuekit.StatusChangeInput{}, core.Errorf(apicode.StatusChangeInput, "send check_in alone, with actor at most, never beside status-change options")
@@ -470,43 +438,8 @@ func (s *Server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 	issuekit.Of(s.Server).CreateIssueFrom(w, r, core.V2Body[issuekit.CreateIssueInput](r), nil)
 }
 
-func (s *Server) patchIssueV2(statusChange, fields core.RecoveryRoute) (http.HandlerFunc, func(*http.Request) (core.KeyedRoute, bool)) {
-	pick := func(r *http.Request) core.RecoveryRoute {
-		if core.V2Body[PatchIssueV2Input](r).IsStatusChange() {
-			return statusChange
-		}
-		return fields
-	}
-	write := func(w http.ResponseWriter, r *http.Request) {
-		if !s.RequireIssueV2(w, r, r.PathValue("key")) {
-			return
-		}
-		if part, raw, ok := issuePartOf(r); ok {
-			part.write(s, w, r, raw)
-			return
-		}
-		pick(r).Handler(w, r)
-	}
-	keyedFor := func(r *http.Request) (core.KeyedRoute, bool) {
-		if part, _, ok := issuePartOf(r); ok {
-			return s.keyedIssuePart(part), true
-		}
-		body := core.V2Body[PatchIssueV2Input](r)
-		recovers, gates := body.IsStatusChange() || body.CheckAdmission, body.DesignGates != nil
-		var keyed core.KeyedRoute
-		if recovers {
-			keyed = pick(r).Keyed
-		}
-		if gates {
-			keyed.ReadsRow = s.repeatsDesignGates
-		}
-		return keyed, recovers || gates
-	}
-	return write, keyedFor
-}
-
 func (s *Server) patchIssueStatusV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.StatusChangeRecovery]) {
-	input, err := core.V2Body[PatchIssueV2Input](r).StatusChangeInput()
+	input, err := statusChangeInputOf(core.V2Body[PatchIssueV2Input](r))
 	if err != nil {
 		s.WriteStatusChangeRefusal(w, r, err, nil)
 		return
@@ -516,17 +449,17 @@ func (s *Server) patchIssueStatusV2(w http.ResponseWriter, r *http.Request, reco
 
 func (s *Server) patchIssueFieldsV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.IssueAdmissionRecovery]) {
 	body := core.V2Body[PatchIssueV2Input](r)
-	gates, err := body.CheckedDesignGates(apiform.LoneCRWarner(r.Context()))
+	gates, err := checkedDesignGates(body, apiform.LoneCRWarner(r.Context()))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	open, err := body.CheckedGatesOpen()
+	open, err := checkedGatesOpen(body)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates, GatesOpen: open, Admission: recovery})
+	s.answerIssueChange(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates, GatesOpen: open, Admission: recovery})
 }
 
 func (s *Server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {

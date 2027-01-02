@@ -19,77 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-var (
-	checkInNotOwnerRefusal   = apicode.Refusal{Condition: apicode.CheckInOfAnotherPerson, Code: apicode.CheckInNotOwner}
-	issuePartNotAloneRefusal = apicode.Refusal{Condition: apicode.IssuePartNotAlone, Code: apicode.InvalidBody}
-)
-
-func issuePartRefusals() []apicode.Refusal {
-	return []apicode.Refusal{
-		issuePartNotAloneRefusal, core.ValueInvalidRefusal, core.ValuePastBoundRefusal, checkInNotOwnerRefusal,
-		core.JSONBodyInvalidRefusal,
-		{Condition: apicode.MilestoneMissing, Code: apicode.MilestoneNotFound},
-		{Condition: apicode.MilestoneInputInvalid, Code: apicode.MilestoneInput},
-		{Condition: apicode.MilestoneTaskAlreadyHeld, Code: apicode.MilestoneTaskConflict},
-		{Condition: apicode.MilestoneIssueAlreadyHeld, Code: apicode.MilestoneIssueConflict},
-		core.AskMissingRefusal,
-		legionkit.RunReportForbiddenRefusal,
-		legionkit.RunReportConflictRefusal,
-	}
-}
-
-// CheckInInput is the member check_in of a PATCH of an issue: the check-in to turn on, or the
-// changes of the issue's check-in.
-type CheckInInput struct {
-	ThreadID      *string `json:"thread_id,omitempty" description:"A comment of the issue: the check-in takes the thread that holds it. Required to turn a check-in on; a comment of another thread moves the check-in there."`
-	SessionID     *string `json:"session_id,omitempty" description:"The agent session that gets the prompt. Required to turn a check-in on; a change moves the check-in to another session."`
-	Prompt        *string `json:"prompt,omitempty" minLength:"1" maxLength:"4000" description:"The prompt, 1 to 4000 characters: an empty one is 400 INVALID_INPUT, a longer one 400 CAP_EXCEEDED. A check-in turned on without one takes the default prompt."`
-	IntervalHours *int    `json:"interval_hours,omitempty" enum:"1,2,4,12,24" description:"Hours between reminders: 1, 2, 4, 12 or 24. A check-in turned on without one comes every 2 hours."`
-	State         *string `json:"state,omitempty" enum:"active,paused" description:"active or paused. A resume starts a new interval from now."`
-}
-
-// IssueCheckInAnswer is the answer of a PATCH of an issue whose body holds check_in.
-type IssueCheckInAnswer struct {
-	model.Issue
-	CheckIn json.RawMessage `json:"check_in" required:"true"`
-}
-
-const checkInPatchText = " check_in writes a part of the issue and goes alone in the body, with actor " +
-	"at most: any other member beside it is 400 INVALID_BODY, which names that member. It answers 200 " +
-	"the issue as this route answers it, without advice, and " + CheckInMemberText + ". A caller who may not read " +
-	"the issue is 404 ISSUE_NOT_FOUND whatever the body holds, and a credential bound to other projects 403 PROJECT_SCOPE. " +
-	"check_in, with a person's credential (else 403 OAUTH_SCOPE_REQUIRED naming person), turns on, changes, moves, " +
-	"pauses or resumes the issue's check-in: the named agent session is due the prompt every interval_hours in one " +
-	"comment thread of the issue, and an issue has one check-in that is not removed. thread_id names a comment of " +
-	"the issue, and the check-in takes the thread that holds it. With no check-in, check_in names thread_id and " +
-	"session_id and the write turns one on: the caller becomes its owner and takes part in the thread, where a post " +
-	"that was unread stays unread, and a check-in with no prompt or interval_hours takes the default prompt and comes " +
-	"every 2 hours. With a check-in, only its owner writes; anyone else is 403 CHECK_IN_NOT_OWNER, also a person " +
-	"whose turn-on another person's turn-on at the same moment beat. Dispatch checks check_in before the owner, so " +
-	"a check_in that is 400 INVALID_INPUT or CAP_EXCEEDED for the owner is so for anyone else too, and checks " +
-	"thread_id after the owner, so a thread_id that is 400 INVALID_INPUT for the owner is 403 " +
-	"CHECK_IN_NOT_OWNER for anyone else. A thread_id of another thread moves the check-in: the check-in of the old " +
-	"thread is removed and keeps its reminders there, and a new one, with a new id, starts in the new thread with " +
-	"the session, prompt, interval_hours and state that check_in gives, else the old ones, its next due time one " +
-	"interval after the move, and no former reminder counted toward its silence. Any other check_in changes " +
-	"session_id, prompt, interval_hours or state: a resume starts a new interval from now, and a change of the " +
-	"session, prompt or interval keeps the start of the interval, so the next due time moves with the interval. " +
-	"session_id names a session Dispatch knows from its roster or history, or one the Envoy listener lists now, else " +
-	"400 INVALID_INPUT; a session the caller may not see answers as one nobody knows, and so does one " +
-	"that a limited member names and whose logins never named the issue's project. check_in null removes the " +
-	"check-in, its owner alone: the check-in keeps its row as removed, so its reminders stay in its thread, and a " +
-	"person may turn on a new one; where the issue has none, the write changes nothing and answers check_in null. " +
-	"Each change appends one check_in.changed (created, moved, agent, settings, paused, resumed or removed), and a " +
-	"check_in that changes nothing writes nothing. 400 INVALID_INPUT where thread_id names no comment of " +
-	"the issue, a comment of an ask's thread, of a thread with no first comment, or of a thread whose first comment " +
-	"is deleted, where no answer can be posted. A delete of the first comment of the check-in's thread removes the " +
-	"check-in. An Idempotency-Key's kept answer is given again only to a caller who may still read the issue."
 
 type issuePart struct {
 	member       string
@@ -101,35 +34,6 @@ type issuePart struct {
 var issueParts = []issuePart{
 	{member: "milestones", write: (*Server).patchMilestones, judgeSuccess: (*Server).keptMilestonesSeen},
 	{member: "check_in", caller: checkInCaller, write: (*Server).patchCheckIn, judgeSuccess: (*Server).keptCheckInSeen},
-}
-
-func (s *Server) keyedIssuePart(part issuePart) core.KeyedRoute {
-	return core.KeyedRoute{ReadsRow: func(w http.ResponseWriter, r *http.Request) bool {
-		refused := &core.ReplayedRefusal{ResponseWriter: w}
-		caller, _, ok := s.AdmittedCaller(refused, r)
-		if !ok {
-			return false
-		}
-		if part.caller != nil {
-			if err := part.caller(caller); err != nil {
-				s.WriteHandlerError(refused, r, err)
-				return false
-			}
-		}
-		ctx, _, err := core.SnapshotViewerOf(r.Context(), s.Deps.Store.Pool)
-		if err != nil && !errors.Is(err, core.ErrNoRequestViewer) {
-			s.WriteHandlerError(refused, r, err)
-			return false
-		}
-		return s.RequireCallerReads(refused, r.WithContext(ctx), missingCheckInIssue(), core.ProjectPathIssueForAPI)
-	}}.JudgingKeptSuccess(func(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
-		judged, err := part.judgeSuccess(s, r.Context(), stored)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return nil, false
-		}
-		return judged, true
-	})
 }
 
 func (s *Server) keptCheckInSeen(ctx context.Context, stored []byte) ([]byte, error) {
@@ -236,7 +140,7 @@ func decodeIssuePart(raw json.RawMessage, into any) error {
 	return nil
 }
 
-func (input CheckInInput) validate() error {
+func validateCheckIn(input CheckInInput) error {
 	if input.ThreadID == nil && input.SessionID == nil && input.Prompt == nil && input.IntervalHours == nil && input.State == nil {
 		return checkInInputError("check_in names none of thread_id, session_id, prompt, interval_hours and state")
 	}
@@ -374,7 +278,7 @@ func (s *Server) patchCheckIn(w http.ResponseWriter, r *http.Request, raw json.R
 		err = decodeIssuePart(raw, &input)
 	}
 	if err == nil && !removal {
-		err = input.validate()
+		err = validateCheckIn(input)
 	}
 	if err == nil && !removal {
 		err = s.requireKnownSession(ctx, w, key, input)

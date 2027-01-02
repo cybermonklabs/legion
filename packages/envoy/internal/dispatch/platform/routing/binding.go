@@ -103,7 +103,8 @@ func LeaveOut(ctx context.Context, members ...string) {
 // the caller checked against an actor the body supplies. Person is the acting person, after its scope
 // check. Admitted is the caller the route's gate admitted, and whether it is a person at a browser.
 // Principal is the verified principal that a browser's sign-in names for person: served is false where
-// the deployment's sign-in names none. Viewer is what the admitted caller sees on ctx, the request's
+// the deployment's sign-in names none. Writer is From's actor as the writer of an issue, with the credential and
+// the project that the request was admitted with. Viewer is what the admitted caller sees on ctx, the request's
 // context or one made from it: the viewer the sight gate read, where it read one.
 type Callers struct {
 	Optional  func() (actor any, human bool, err error)
@@ -112,6 +113,7 @@ type Callers struct {
 	Admitted  func() (actor any, human bool, err error)
 	Principal func(person string) (principal any, verified, served bool, err error)
 	Viewer    func(ctx context.Context) (any, error)
+	Writer    func(supplied any) (any, error)
 }
 
 // NewCallers resolves the optional caller and the acting person each at most once, when a
@@ -181,9 +183,38 @@ type Hooks struct {
 // Unkeyed is a request that takes no Idempotency-Key: one that it brings is not looked up and keeps nothing, so the
 // write runs each time it is sent. That holds for a step of an invocation too, unless KeyedInInvocation is set: such
 // a step takes its key, and the binding's own hooks are its rule.
+//
+// ReadsRow is whether the caller may still read what the write is on. It runs before a repeat is told anything of
+// the write: its kept success, its kept refusal or an answer of Recovery. Its error refuses the repeat. Only a
+// refusal that the handler wrote before it called core.MarkReadCheckPassed goes back with no such check, since
+// it tells nothing of the row.
+//
+// AuthorizeStoredSuccess and Recovery are as in Hooks, and stand together under ReplaysEach alone. The Recovery
+// may answer another type than the operation's output, so whoever returns the rule answers a form that the
+// operation's document states. Neither goes with a KeptAnswer that names something, since the repeat would then
+// pass its check. Resumes is Policy.Resumes for this request alone.
 type KeyedRule struct {
-	Unkeyed           bool
-	KeyedInInvocation bool
+	Unkeyed                bool
+	KeyedInInvocation      bool
+	Resumes                bool
+	ReadsRow               func(ctx context.Context, request *Request) error
+	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	Recovery               *Recovery
+}
+
+// Fault is why the rule cannot hold, for the server, which then refuses the request before its handler runs.
+func (rule KeyedRule) Fault() error {
+	if rule.Recovery == nil {
+		return nil
+	}
+	body, has := rule.Recovery.output.FieldByName("Body")
+	switch {
+	case rule.AuthorizeStoredSuccess != nil && rule.Recovery.Replays != ReplaysEach:
+		return errors.New("the rule that KeyedFor selected gives a Recovery and AuthorizeStoredSuccess, and both stand together under ReplaysEach alone")
+	case !has || body.Type.Kind() == reflect.Func:
+		return fmt.Errorf("the rule that KeyedFor selected gives a Recovery that answers the Body of a %s, which has no JSON there", rule.Recovery.output)
+	}
+	return nil
 }
 
 // PathValues is the values of a route pattern's wildcards, as an *http.Request holds them.

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `PATCH /api/v2/issues/{key}` also sets an issue's state with the reason for it (`state` and
+  `reason`), closes an issue once for a `request_id` (`state` `done` with `request_id` and
+  `expected_revision`), and marks the event of a status write with `write_id`. One request makes
+  one of these writes. A request that mixes two of them is refused and changes nothing.
+time: 2027-01-02T06:40:00Z
+custom:
+  Issue: INFRA-10468
