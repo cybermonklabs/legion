@@ -42,12 +42,20 @@ func (f *runtimeFrame) UserAgent(commandPath string) string {
 	return agent
 }
 
-func (f *runtimeFrame) clientOptions(session, userAgent string) dispatchclient.Options {
-	return dispatchclient.Options{
-		BaseURL: f.DispatchURL(), UserAgent: userAgent, Clock: f.clock,
-		Cache: filepath.Join(stateRoot(f.getenv), "openapi"), Doer: f.DispatchDoer(session),
-		RefreshDoer: func(ctx context.Context) (dispatchclient.Doer, error) { return f.credential(ctx, session) },
+func (f *runtimeFrame) clientOptions(ctx context.Context, session, userAgent string) (dispatchclient.Options, error) {
+	baseURL, err := f.dispatchURL()
+	if err != nil {
+		return dispatchclient.Options{}, err
 	}
+	doer, err := f.credentialFor(session).resolve(ctx)
+	if err != nil {
+		return dispatchclient.Options{}, err
+	}
+	return dispatchclient.Options{
+		BaseURL: baseURL, UserAgent: userAgent, Clock: f.clock,
+		Cache: filepath.Join(stateRoot(f.getenv), "openapi"), Doer: doer,
+		RefreshDoer: func(ctx context.Context) (dispatchclient.Doer, error) { return f.credential(ctx, session) },
+	}, nil
 }
 
 func (f *runtimeFrame) CheckOperation(ctx context.Context, session, method, pathTemplate string, queryKeys ...string) error {
@@ -60,7 +68,10 @@ func (f *runtimeFrame) CheckOperation(ctx context.Context, session, method, path
 	if doc == tools.Unlisted {
 		return nil
 	}
-	opts := f.clientOptions(session, f.UserAgent("dispatch"))
+	opts, err := f.clientOptions(ctx, session, f.UserAgent("dispatch"))
+	if err != nil {
+		return commandFailure(err, nil)
+	}
 	index := dispatchclient.NewIndex(opts)
 	return commandFailure(index.Check(ctx, tools.Route{Method: method, Path: pathTemplate, Document: doc}, queryKeys, nil), nil)
 }
@@ -77,7 +88,10 @@ func (x *commandExec) resolveClient(ctx context.Context) error {
 		}
 		session = tradeIdentity(identity.Session)
 	}
-	opts := x.clientOptions(session, x.UserAgent(x.cmd.CommandPath()))
+	opts, err := x.clientOptions(ctx, session, x.UserAgent(x.cmd.CommandPath()))
+	if err != nil {
+		return err
+	}
 	x.index = dispatchclient.NewIndex(opts)
 	opts.Index = x.index
 	x.client = dispatchclient.New(opts)

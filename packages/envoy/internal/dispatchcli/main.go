@@ -58,6 +58,7 @@ func newProgram(getenv func(string) string, stdio Stdio, decls []tools.Declarati
 		},
 		stdio: stdio, version: program.Version, clock: realClock{},
 	}
+	frame.resolveCredential = frame.productionCredential
 	program.HeldRights = func() ([]clikit.Right, bool) { return readHeldRights(frame.getenv) }
 	r := registrar{program: program, frame: frame, catalogue: decls, decls: make(map[string]tools.Declaration, len(decls))}
 	for _, declaration := range decls {

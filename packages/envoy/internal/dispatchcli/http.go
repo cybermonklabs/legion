@@ -45,27 +45,56 @@ type lazyCredential struct {
 	err  error
 }
 
+func (c *lazyCredential) resolve(ctx context.Context) (dispatchclient.Doer, error) {
+	c.once.Do(func() { c.doer, c.err = c.load(ctx) })
+	return c.doer, c.err
+}
+
 func (c *lazyCredential) Do(req *http.Request) (*http.Response, error) {
-	c.once.Do(func() { c.doer, c.err = c.load(req.Context()) })
-	if c.err != nil {
-		return nil, c.err
+	doer, err := c.resolve(req.Context())
+	if err != nil {
+		return nil, err
 	}
-	return c.doer.Do(req)
+	return doer.Do(req)
 }
 
 func (f *runtimeFrame) DispatchDoer(session string) dispatchclient.Doer {
+	return f.credentialFor(session)
+}
+
+func (f *runtimeFrame) credentialFor(session string) *lazyCredential {
 	if existing, ok := f.transports.Load(session); ok {
-		return existing.(dispatchclient.Doer)
+		return existing.(*lazyCredential)
 	}
 	fresh := &lazyCredential{load: func(ctx context.Context) (dispatchclient.Doer, error) { return f.credential(ctx, session) }}
 	shared, _ := f.transports.LoadOrStore(session, fresh)
-	return shared.(dispatchclient.Doer)
+	return shared.(*lazyCredential)
 }
 
 func (f *runtimeFrame) credential(ctx context.Context, session string) (dispatchclient.Doer, error) {
 	if f.resolveCredential != nil {
 		return f.resolveCredential(ctx, session)
 	}
+	return notSignedIn()
+}
+
+func (f *runtimeFrame) productionCredential(_ context.Context, _ string) (dispatchclient.Doer, error) {
+	if token := strings.TrimSpace(f.Getenv("DISPATCH_TOKEN")); token != "" {
+		return authorizedDoer("Bearer " + token), nil
+	}
+	return notSignedIn()
+}
+
+func authorizedDoer(authorization string) dispatchclient.Doer {
+	client := oneExchangeHTTP()
+	return doExchange(func(req *http.Request) (*http.Response, error) {
+		request := req.Clone(req.Context())
+		request.Header.Set("Authorization", authorization)
+		return client.Do(request)
+	})
+}
+
+func notSignedIn() (dispatchclient.Doer, error) {
 	return nil, &dispatchclient.Error{Problem: dispatchwire.Problem{
 		Code: clikit.CodeNotSignedIn, Detail: "No Dispatch credential is available for this call.",
 	}, Outcome: dispatchclient.NotApplied}
