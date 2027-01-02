@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,8 +15,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -42,6 +45,17 @@ func unmigratedPair(t *testing.T, earlier previousBuild) *twoBuilds {
 	}
 }
 
+func runTheEarlierBuildsGraphCopy(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	const short = 20 * time.Millisecond
+	graphstore.CopyStores(ctx, database.Pool, graphstore.StoreCopyWaits{First: short, Busy: short, Failed: short, Difference: short, Older: short}, slog.New(slog.DiscardHandler))
+	var proved bool
+	if err := database.Pool.QueryRow(ctx, `select proved_at is not null from table_copies where copy = 'graph_stores'`).Scan(&proved); err != nil || !proved {
+		t.Fatalf("the copy of the old stores is proved: %t (%v)", proved, err)
+	}
+}
+
 const laneReadProjects = "/api/v1/projects"
 
 //nolint:paralleltest // it starts this tree's process while the earlier build's runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
@@ -56,6 +70,7 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 		earlyStart := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Minute)
 		issue := seedLaneStepIssue(t, old, earlyStart.Add(time.Minute))
 		requireLaneStepReads(t, old, issue, laneRunBeforeMigration)
+		runTheEarlierBuildsGraphCopy(t, b.database)
 
 		unlock := holdReleaseAssetLock(t, b.database)
 		page := lanePage(t)
@@ -92,6 +107,7 @@ func TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated(t *testi
 		earlyStart := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Minute)
 		issue := seedLaneStepIssue(t, old, earlyStart.Add(time.Minute))
 		stop(t, old)
+		runTheEarlierBuildsGraphCopy(t, b.database)
 		b.migrateLane(t, b.executable)
 		current := b.startCurrent(t, nil)
 		current.createProject(t, "BACK", "Written by the candidate")
