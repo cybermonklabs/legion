@@ -57,7 +57,7 @@ func (s *reachStand) requireGoesOver(t *testing.T, m *realMover) {
 	testwait.UntilPolling(t, registersEvery, "the listener to delete the session's consumer", func() (string, bool) {
 		return m.registers(t).body, m.consumer(t) == nil
 	})
-	m.requireDone(t, run, "handed over: native serves")
+	m.requireDone(t, m.runsAgain(t, run), "handed over: native serves")
 	onNative := s.joinsAs(t, m.login, s.brokers[0], s.sessions[0], true)
 	onNative.hears(t, "unread")
 	onNative.hears(t, "during the move")
@@ -97,8 +97,9 @@ func (p *reachSession) hears(t *testing.T, text string) {
 	}
 }
 
-// runsAgain stops the tool as Ctrl-C does, and runs it again. The next run goes on from the move's record at once, where
-// the first would look again only 15 seconds after its last look. A move that is done says so again.
+// runsAgain stops the tool as Ctrl-C does, and runs it again. The next run looks at once and goes on from the move's
+// record, where the stopped one would have looked again 5 or 15 seconds after its last look. A move that is done says so
+// again.
 func (m *realMover) runsAgain(t *testing.T, run *realRun, args ...string) *realRun {
 	t.Helper()
 	_ = run.command.Process.Signal(os.Interrupt)
