@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -556,6 +557,20 @@ func TestARefusedReadIsMadeAgainInHalvesOnWholeHours(t *testing.T) {
 		t.Errorf("a 3-hour window was read over %v, want %v, each split on a whole hour", windows, want)
 	}
 
+	offHour := readOf(t, fix, database, request)
+	offHour.Request.Window = activity.Window{From: fix.Now.Add(-6*hour + 10*time.Minute), To: fix.Now.Add(-5*hour + 20*time.Minute)}
+	split = &fixtureStore{t: t, fix: fix, limit: hour}
+	if _, err := Reader(split)(context.Background(), offHour); err != nil {
+		t.Fatal(err)
+	}
+	windows = nil
+	for _, r := range split.reads {
+		windows = append(windows, stamp(r.window.From)[11:16]+"-"+stamp(r.window.To)[11:16])
+	}
+	if want := []string{"00:10-01:20", "00:10-01:00", "01:00-01:20"}; !slices.Equal(windows, want) {
+		t.Errorf("a window from 00:10 to 01:20 was read over %v, want %v, split on the next whole hour", windows, want)
+	}
+
 	other := &fixtureStore{t: t, fix: fix, err: errors.New("UNKNOWN_TABLE")}
 	page, err = Reader(other, nil)(context.Background(), readOf(t, fix, database, request))
 	if err != nil {
@@ -563,6 +578,21 @@ func TestARefusedReadIsMadeAgainInHalvesOnWholeHours(t *testing.T) {
 	}
 	if n := page.Items[0].Experiment.Numbers; n.SessionsUnknown == nil || n.SessionsUnknown.Reason != activity.ReasonStoreRefused || len(other.reads) != 1 {
 		t.Errorf("a refusal that is no read limit: %d reads, sessions beside %+v; want 1 read and store_refused", len(other.reads), n.SessionsUnknown)
+	}
+}
+
+// TestTheTelemetryStoreSplitsOnlyOnItsReadLimits holds the store's read limits to ClickHouse's
+// row, time, memory, byte and row-or-byte limit codes, wrapped or not.
+func TestTheTelemetryStoreSplitsOnlyOnItsReadLimits(t *testing.T) {
+	for _, code := range []int{158, 159, 241, 307, 396} {
+		if err := fmt.Errorf("reading the hour rows: %w", &telemetry.Error{Status: 500, Code: code}); !(telemetryStore{}).IsReadLimit(err) {
+			t.Errorf("code %d is no read limit, want one", code)
+		}
+	}
+	for _, err := range []error{&telemetry.Error{Status: 404, Code: 60}, errors.New("MEMORY_LIMIT_EXCEEDED"), nil} {
+		if (telemetryStore{}).IsReadLimit(err) {
+			t.Errorf("%v is a read limit, want none", err)
+		}
 	}
 }
 
