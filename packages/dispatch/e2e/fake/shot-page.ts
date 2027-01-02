@@ -682,6 +682,8 @@ async function settle(
     if (canRead) {
       const document = state.document;
       lastRead = { document, value: await documentState(page, marks, deadline) };
+    } else {
+      lastRead = undefined;
     }
     const snapshot = lastRead?.document === state.document ? lastRead.value : undefined;
     const loading = snapshot?.loading ?? ["a page that could not be read"];
