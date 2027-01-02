@@ -19,7 +19,7 @@ import { api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { KeptSelection } from "../../components/KeptSelection";
 import { QueryError } from "../../components/QueryError";
-import { takesText } from "../../hooks/keymap";
+import { takesText, useActionKeys } from "../../hooks/keymap";
 import { useNearCards } from "../../lib/near-cards";
 import { whatScrollsAt } from "../../lib/readers-place";
 import { mayChangeAnswer } from "../ask-body/answer-change";
@@ -1159,6 +1159,8 @@ function ReadersTree({
     };
   }, [focusRowSoon]);
 
+  const editKey = useActionKeys("tree.tree-edit")[0];
+  const zoomKey = useActionKeys("tree.tree-zoom-in")[0];
   useTreeKeys({
     acts,
     moveRow,
@@ -1348,7 +1350,7 @@ function ReadersTree({
         words: TREE_WORDS.menu.write,
       });
     }
-    if (mayEdit(row)) items.push({ act: "edit", keys: "e", words: TREE_WORDS.menu.edit });
+    if (mayEdit(row)) items.push({ act: "edit", keys: editKey, words: TREE_WORDS.menu.edit });
     for (const way of ["indent", "outdent"] as const) {
       if (typeof movePlaces(row, way) === "string") continue;
       items.push({
@@ -1373,7 +1375,7 @@ function ReadersTree({
         words: folded.has(row.id) ? TREE_WORDS.menu.unfold : TREE_WORDS.menu.fold,
       });
     }
-    items.push({ act: "zoom", keys: ".", words: TREE_WORDS.menu.zoom });
+    items.push({ act: "zoom", keys: zoomKey, words: TREE_WORDS.menu.zoom });
     return items;
   };
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;
