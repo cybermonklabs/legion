@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The editor keeps three kinds of text that it lost when a document was saved as Markdown and read
+  again. A space at the edge of bold, italic, strikethrough or a link, beside a picture, an address, an
+  HTML tag or a letter, stays inside the mark. Before, it moved out of the mark. A space that is bold on
+  its own stays bold; before, the text gained four asterisks (`a**** b`). Such a space, and a letter
+  on the other side of the mark's sign, are written as character references (`**a&#32;**&#98;`), as
+  the server writes them. A typed block whose code holds a line of colons gets a longer fence, so that
+  the line no longer ends the block.
+time: 2027-01-02T05:50:00Z
+custom:
+    Issue: INFRA-8402

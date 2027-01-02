@@ -34,3 +34,12 @@ index aa0cf0da162c5e4d20568180115de410068f8da3..5736e5487e83cbf89bfcc774ec190905
  				return x.spec.toMarkdown.match(node);
  			});
  			if (!result) throw serializerMatchError(node.type);
+@@ -308,7 +312,7 @@ var SerializerState = class extends Stack {
+ 		this.#closeNodeAndPush = (trim = false) => {
+ 			const element = this.close();
+ 			const onPush = () => this.#addNodeAndPush(element.type, element.children, element.value, element.props);
+-			if (trim) return this.#moveSpaces(element, onPush);
++			if (trim && !["strong", "emphasis", "delete", "link"].includes(element.type)) return this.#moveSpaces(element, onPush);
+ 			return onPush();
+ 		};
+ 		this.closeNode = () => {
