@@ -32,7 +32,7 @@ const SeenReplyVersions = `
 
 var SeenAgentDrawn = inboxsql.MyAgentMarks + `
 	roots as (select $3::uuid as root_id)
-	select agent.reply_id::text, agent.unread_reply_ids` + inboxsql.MyAgentRootsWithFacts("")
+	select agent.reply_id::text, agent.unread_reply_ids` + inboxsql.MyAgentRootsWithFacts(inboxsql.EveryRow)
 
 func RestoreRows(t *testing.T, handler http.Handler, login string, rows ...string) int {
 	t.Helper()

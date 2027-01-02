@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The tester uses test identities for the steps a user takes in a test, and waits for the person's
+  decision before a step that needs it, such as access or a weaker check, while the checks that do
+  not need it keep running.
+time: 2027-01-02T08:51:41Z
+custom:
+  Issue: INFRA-10581
