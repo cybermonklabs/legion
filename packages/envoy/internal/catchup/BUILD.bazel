@@ -18,6 +18,7 @@ go_library(
         "mail.go",
         "metrics.go",
         "move_end.go",
+        "newer.go",
         "newest_first.go",
         "operator.go",
         "owed.go",
@@ -100,6 +101,7 @@ go_test(
         "move_fanout_live_test.go",
         "move_live_test.go",
         "move_there_and_back_live_test.go",
+        "newer_test.go",
         "newest_first_test.go",
         "old_mail_live_test.go",
         "operator_live_test.go",
@@ -248,6 +250,7 @@ _LIVE_PARTS = {
         "TestOldMailComesFromTheReplicaThatMayReadIt",
         "TestOldMailComesFromTheServersOfTheMail",
     ],
+    "operator_fanout": ["TestAnOperatorSeesTheMailOfASessionThatIsAway"],
     "orders_fanout": [
         "TestTheOrdersOfTheHandoverModel",
         "TestTheOrdersOfTheStoresBesideFanout",
