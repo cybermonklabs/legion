@@ -83,7 +83,7 @@ func (e *Executor) settleRight(ctx context.Context, sid, attempt uuid.UUID) (Rig
 		s.Outcome, err = outcomeOf(right.ClosedReason)
 		return s, err
 	}
-	if right.ExecutorID != e.cfg.ID || right.Incarnation.String() != e.incarnation {
+	if right.ExecutorID != e.cfg.ID || right.Incarnation.String() != e.incarnationID() {
 		return s, fmt.Errorf("%w: attempt %s is %s under %s/%s", ErrRightHeldElsewhere, attempt, right.State,
 			right.ExecutorID, right.Incarnation)
 	}

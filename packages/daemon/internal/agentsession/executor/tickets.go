@@ -145,9 +145,10 @@ func (e *Executor) settleCloses(ctx context.Context, session uuid.UUID, try bool
 // openRights is the set of this incarnation's rights the log still holds open in the session.
 // known is false when the log could not be read, and nothing can then be dropped on its word.
 func (e *Executor) openRights(ctx context.Context, session uuid.UUID) (map[uuid.UUID]bool, bool) {
-	incarnation, err := uuid.Parse(e.incarnation)
+	bound := e.incarnationID()
+	incarnation, err := uuid.Parse(bound)
 	if err != nil {
-		e.cfg.Logf("executor: read this incarnation %q: %v", e.incarnation, err)
+		e.cfg.Logf("executor: read this incarnation %q: %v", bound, err)
 		return nil, false
 	}
 	open, err := e.cfg.Log.OpenLaunchTickets(ctx, session, e.cfg.ID, incarnation)
