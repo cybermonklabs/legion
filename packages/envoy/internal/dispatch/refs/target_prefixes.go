@@ -100,11 +100,11 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	}
 	args := queryArgs{values: []any{lows, highs, issues, documents}}
 	return readShortIDs(ctx, q, kind+"s", ids, found, `select p.n, item.id::text
-		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality as p (low, high, issue_key, document, n)
+		from unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::text[], $4::text[]) with ordinality as p (low, high, issue_key, document, n)
 		cross join lateral (
 			select item.id
 			from `+table+` item
-			where item.id >= p.low::uuid and item.id <= p.high::uuid
+			where item.id >= p.low and item.id <= p.high
 			  and `+scope+args.andVisible(who, kind, address)+args.andReads(reads, owner)+`
 			order by item.id limit `+prefixLimit+`
 		) item

@@ -2229,6 +2229,8 @@ func WritingAncestors(ctx context.Context, q store.Queryer, address DocumentAddr
 	return append(ancestors, rest...), nil
 }
 
+const pointedBlocks = `(select distinct named.node_id, split_part(named.node_id, '#', 1) as ref_key from unnest($1::text[]) named(node_id))`
+
 // BlockTargets reads the introduced pointers as the document index would hold them after the
 // write. A target in another document that stands carries that document's place, and no Types
 // where the index lists no such block: an owed index can still give it one. A target whose
@@ -2287,8 +2289,8 @@ func BlockTargets(
 
 	statement, args := `
 		select pointed.node_id, coalesce(d.type, ''), a.ref_key, coalesce(a.issue_key, ''), false
-		from (select distinct unnest($1::text[]) as node_id) pointed
-		join artifacts a on a.ref_key = split_part(pointed.node_id, '#', 1)
+		from `+pointedBlocks+` pointed
+		join artifacts a on a.ref_key = pointed.ref_key
 		left join document_blocks d on d.node_id = pointed.node_id
 		where not (pointed.node_id = any($2))`, []any{elsewhere, qualified}
 	if actor.Credential != nil {
@@ -2301,8 +2303,8 @@ func BlockTargets(
 			with writer_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg),
 			targets as materialized (
 				select pointed.node_id, coalesce(d.type, '') as type, a.ref_key, a.issue_key, i.parent_key
-				from (select distinct unnest($1::text[]) as node_id) pointed
-				join artifacts a on a.ref_key = split_part(pointed.node_id, '#', 1)
+				from ` + pointedBlocks + ` pointed
+				join artifacts a on a.ref_key = pointed.ref_key
 				left join issues i on i.key = a.issue_key
 				left join document_blocks d on d.node_id = pointed.node_id
 					and (not (pointed.node_id = any($2)) and ` + access.EveryRowSeen(viewer) + ` or ` + VisibleKind("block", "d.node_id", "$4") + `)
