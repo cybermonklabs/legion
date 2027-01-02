@@ -27,10 +27,15 @@ type PreparedIssueComment struct {
 	attempt core.AttemptDelivery
 }
 
-// DeliverTo adds a mention of target to the prepared comment: its queue delivers the comment to
-// target in mode, as attempt says. A comment of a system author can carry such a delivery.
+// DeliverTo adds a mention that delivers the prepared comment to target in mode.
+// The attempt applies to every delivery of the comment, and is made when the comment is, unless it
+// says otherwise. A system author can use this delivery.
 func (prepared *PreparedIssueComment) DeliverTo(target, mode string, attempt core.AttemptDelivery) {
 	prepared.comment.Mentions = append(prepared.comment.Mentions, MentionForTarget(target, mode))
+	if attempt.CreatedAt == nil {
+		createdAt := prepared.comment.CreatedAt
+		attempt.CreatedAt = &createdAt
+	}
 	prepared.attempt = attempt
 }
 

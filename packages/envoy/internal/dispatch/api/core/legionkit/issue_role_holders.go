@@ -105,9 +105,9 @@ func ReadIssueActorRole(ctx context.Context, q core.Queryer, issueKey string, ac
 	return held, nil
 }
 
-// CurrentRoleHolder reads the session that the Legion daemon last published as holding role on
-// issueKey, of those the project lets hold it (roleHolderEligibleSQL): the one that works the
-// issue's step first, then the one recorded last. It answers "" where no such session holds role.
+// CurrentRoleHolder reads the issue's eligible holder of role, preferring the one that works the
+// issue's step, then the one recorded last. A session with launches on the issue must have at least
+// one launch that has neither ended nor retired. It returns "" if no session qualifies.
 func CurrentRoleHolder(ctx context.Context, q core.Queryer, issueKey, role string) (string, error) {
 	var session string
 	err := q.QueryRow(ctx, `
@@ -116,6 +116,11 @@ func CurrentRoleHolder(ctx context.Context, q core.Queryer, issueKey, role strin
 		join issues i on i.key = h.issue_key
 		join projects p on p.key = i.project_key
 		where h.issue_key = $1 and h.role = $2 and `+roleHolderEligibleSQL+`
+		  and not coalesce((
+			select bool_and(l.ended_at is not null or l.retired)
+			from workflow_run_launches l
+			where l.issue_key = h.issue_key and l.session = h.session
+		  ), false)
 		order by h.works_step desc, h.recorded_at desc, h.session collate "C" desc
 		limit 1`, issueKey, role).Scan(&session)
 	if errors.Is(err, pgx.ErrNoRows) {

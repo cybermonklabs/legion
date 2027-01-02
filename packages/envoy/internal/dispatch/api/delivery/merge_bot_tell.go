@@ -132,23 +132,16 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 	return told, nil
 }
 
-// mergeBotActor is the author of the merge bot's comments.
 var mergeBotActor = model.Actor{Kind: "system", ID: "merge-bot"}
 
 func mergeBotForkNotice(left mergebot.StagingLeft) bool {
 	return left.Reason == mergebot.LeftFromFork || left.Reason == mergebot.LeftNotReady && left.Test == string(mergebot.LeftOutFromFork)
 }
 
-// mergeBotHeldUnknown reports whether an unknown ending holds the unit's heads until one of them
-// changes.
 func mergeBotHeldUnknown(left mergebot.StagingLeft) bool {
 	return left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3
 }
 
-// mergeBotRepairs reports whether left is a departure that the agent of its pull request repairs
-// with a new head: the staging failed on its change (a failed test or check, a conflict, or an
-// unknown failure that holds its head), or its stack layer is stale. After any other departure
-// the bot tests the same head again, or the head waits for another pull request.
 func mergeBotRepairs(left mergebot.StagingLeft) bool {
 	switch left.Reason {
 	case mergebot.LeftOwnFailure, mergebot.LeftFailedAlone, mergebot.LeftCheckNotProven, mergebot.LeftConflict, mergebot.LeftStaleStack:
@@ -157,19 +150,16 @@ func mergeBotRepairs(left mergebot.StagingLeft) bool {
 	return mergeBotHeldUnknown(left)
 }
 
-// mergeBotRepairSession answers the agent session of left's pull request: the live session that
-// holds the merger role on its issue, else the session of the latest launch of the attempt that
-// reported the pull request at left's head. It answers "" where neither is known.
 func mergeBotRepairSession(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (string, error) {
 	merger, err := legionkit.CurrentRoleHolder(ctx, tx, left.IssueKey, "merger")
 	if err != nil || merger != "" {
 		return merger, err
 	}
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, left.IssueKey)
+	attempt, err := workflowstore.ReadHeadReporter(ctx, tx, left.IssueKey, left.Repo, left.Number, left.Head)
 	if err != nil {
-		return "", fmt.Errorf("read the task workflow of %s for the agent of #%d: %w", left.IssueKey, left.Number, err)
+		return "", fmt.Errorf("read the attempt that reported the head of #%d on %s: %w", left.Number, left.IssueKey, err)
 	}
-	if attempt := workflow.HeadReporter(left.Repo, left.Number, left.Head); attempt != nil {
+	if attempt != nil {
 		if launch := attempt.LatestLaunch(); launch != nil {
 			return launch.Session, nil
 		}
@@ -258,8 +248,8 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode, commit, session string) (
 			suffix = "\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests."
 		}
 	case session != "":
-		suffix = "\nSent to session " + session + ", the agent of this pull request. Repair it and push a new head: the merge bot tests that head in a later group. " +
-			"If the change did not cause this, tell the issue's architect. Do not close the pull request or make it a draft."
+		suffix = "\nFor session " + session + ", the agent of this pull request: repair the change and push a new head. The merge bot tests that head in a later group. " +
+			"If the change did not cause this, tell the issue's architect. Do not close the pull request, make it a draft, or end your task for it."
 	}
 	if left.Reason == mergebot.LeftStaleStack {
 		return body + suffix, nil

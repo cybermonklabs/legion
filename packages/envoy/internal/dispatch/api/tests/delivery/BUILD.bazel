@@ -38,6 +38,7 @@ go_test(
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",

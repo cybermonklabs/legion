@@ -916,19 +916,21 @@ a duplicate comment. A pull request without an issue has a marker with a null co
 test. A `not_ready` departure names the fact that held the member in place of a test. A comment
 on a staging that the bot built names that staging's commit on a `Staging commit:` line.
 
-In land mode, the comment on a departure that the pull request's agent repairs with a new head
-is also delivered to that agent, as a `steer` to its session, in the same transaction. These
-departures are `own_failure`, `failed_alone`, `check_not_proven`, `conflict`, `stale_stack`, and an
-`unknown` ending that holds the heads until one changes (the third or a later one). The agent is
-the live session that holds the issue's `merger` role. Where no session holds it, the agent is the
-latest launch of the work attempt whose report names the pull request at the head that left.
-Where neither is known, the comment has no delivery. A departure after which the bot tests the
-same head again, or the head waits for another pull request, has no delivery: `not_ready`,
-`cancelled_three_times`, `stalled`, `layer_below_left` and `from_fork`. In stage mode the comment
-has no delivery. The marker above keeps this to one delivery for each staging and head. The
-comment tells the agent to repair the change and push a new head, and to keep the pull request open
-and out of draft. The bot tests the new head in a later group. If the change did not cause the
-failure, the agent tells the issue's architect.
+In land mode, the transaction that writes the comment on a departure that the pull request's
+agent repairs with a new head also queues the comment's delivery to that agent, as a `steer` to its
+session. Dispatch's relay then sends it. These departures are `own_failure`, `failed_alone`,
+`check_not_proven`, `conflict`, `stale_stack`, and an `unknown` ending that holds the heads until
+one changes (the third or a later one). The agent is the session that holds the issue's `merger`
+role, as the Legion daemon last published it, unless every launch of that session on the issue has
+ended. Where no such session holds it, the agent is the latest launch of the work attempt whose
+report names the pull request at the head that left. Where neither is known, the comment has no
+delivery. A departure after which the bot tests the same head again, or the head waits for another
+pull request, has no delivery: `not_ready`, `cancelled_three_times`, `stalled`, `layer_below_left`
+and `from_fork`. In stage mode the comment has no delivery. The marker above keeps this to one
+delivery for each staging and head. The comment tells the agent to repair the change and push a
+new head, to keep the pull request open and out of draft, and not to end its task for it. The bot
+tests the new head in a later group. If the change did not cause the failure, the agent tells the
+issue's architect.
 
 ## Landing a passed group
 

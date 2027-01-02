@@ -235,18 +235,42 @@ func (w *TaskWorkflow) ReportedPull(attempt *TaskAttempt) *TaskPull {
 	return w.Pull(pull.Repository, pull.Number)
 }
 
-// HeadReporter returns the attempt of work whose report names pull request number of repo at
-// head: the work that made that head. Where several did, it returns the one that started last. It
-// returns nil where no report of work names that pull request at head.
+// ReadHeadReporter reads the attempt that reported the pull at head, if the issue has a saved
+// report at that head. It does not derive task standings or delivery readiness.
+func ReadHeadReporter(ctx context.Context, q store.Queryer, issue, repo string, number int, head string) (*TaskAttempt, error) {
+	if head == "" {
+		return nil, nil
+	}
+	var reported bool
+	if err := q.QueryRow(ctx, `select exists (
+		select from workflow_run_reports
+		where issue_key = $1 and commit_id = $2 and state in ('accepted', 'applied')
+	)`, issue, head).Scan(&reported); err != nil || !reported {
+		return nil, err
+	}
+	workflow, err := readTaskWorkflowFacts(ctx, q, issue)
+	if err != nil {
+		return nil, err
+	}
+	return workflow.HeadReporter(repo, number, head), nil
+}
+
+// HeadReporter returns the attempt of work whose report identifies pull request number of repo at
+// head. Where several did, it returns the one that started last. Where none did, it returns nil.
 func (w *TaskWorkflow) HeadReporter(repo string, number int, head string) *TaskAttempt {
+	current := w.pullFacts(w.Pull(repo, number))
+	if !current.latest {
+		if named := w.pullFacts(w.pullByName(w.namedPullObservations, repo, number)); named.latest {
+			current = named
+		}
+	}
 	var found *TaskAttempt
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
 		if attempt.Report == nil || attempt.Report.Commit != head || !w.TaskForAttempt(attempt).ProducesWork() {
 			continue
 		}
-		pull := ResultPullRequest(attempt)
-		if pull == nil || pull.Number != number || !strings.EqualFold(pull.Repository, repo) {
+		if !w.headReporterMatchesPull(attempt, current, repo, number) {
 			continue
 		}
 		if found == nil || startedAfter(attempt, found) {
@@ -254,6 +278,23 @@ func (w *TaskWorkflow) HeadReporter(repo string, number int, head string) *TaskA
 		}
 	}
 	return found
+}
+
+func (w *TaskWorkflow) headReporterMatchesPull(attempt *TaskAttempt, current taskPullState, repo string, number int) bool {
+	pull := w.RecordedResultPull(attempt)
+	if pull == nil {
+		return false
+	}
+	if current.repositoryID > 0 && current.pullRequestID > 0 {
+		delivered := w.pullFacts(w.DeliveryPull(attempt))
+		if delivered.repositoryID > 0 && delivered.pullRequestID > 0 {
+			return delivered.repositoryID == current.repositoryID && delivered.pullRequestID == current.pullRequestID
+		}
+		if pull.RepositoryID > 0 && pull.PullID > 0 {
+			return false
+		}
+	}
+	return pull.Number == number && strings.EqualFold(pull.Repository, repo)
 }
 
 func startedAfter(a, b *TaskAttempt) bool {
