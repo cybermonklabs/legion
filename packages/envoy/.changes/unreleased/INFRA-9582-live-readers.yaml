@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `envoy-infra:index:AccountGate` and `natsproof.Compare` also fail on a hub where a reader delivers to a
+  subject that a store of its account takes, or will take once the deploy has made its stores: that store
+  would store each message again without end. The error names the store and the number of its readers, and
+  `envoy-infra census readers` names each reader. For the stores to come, **give `storesJob` the input
+  `image`,** the image that the Job that makes the stores runs in this deploy, pinned by digest. It holds
+  `/bin/sh` and this release of `envoy-infra` or a later one: the comparison runs
+  `envoy-infra topology list --json --set one --webhook-intake` in it. A preview refuses a `storesJob`
+  without `image`. `natsproof.Compare` and `natsproof.Prove` take a `natsproof.Look`, and
+  `natscensus.ReadMonitoredStores` reads the servers' stores for it from their monitoring ports.
+  `envoy-infra accounts-compare` takes the list as `--stores <file>`.
+time: 2027-01-01T01:30:00Z
+custom:
+  Issue: INFRA-9582

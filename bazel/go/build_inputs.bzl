@@ -47,7 +47,7 @@ def go_build_source_map(files, manifests):
     return {file.short_path: projected.get(file, file) for file in files}
 
 def go_build_tar_inputs(ctx, files, manifests, name = "files"):
-    """Inputs for tar -T, listed in <target>.<name>, with a directory switch to restore projected files at their original paths."""
+    """Inputs for tar -T, listed in <target>.<name>, with a directory switch to restore projected files at their original paths; workspace_paths names every file by its path from the root, with no switch."""
     projection = manifests[_GoBuildManifests] if manifests else None
     raw = {}
     projected = {}
@@ -63,4 +63,4 @@ def go_build_tar_inputs(ctx, files, manifests, name = "files"):
         paths += ["-C" + projection.prefix] + sorted(projected.keys())
     listing = ctx.actions.declare_file("%s.%s" % (ctx.label.name, name))
     ctx.actions.write(listing, "".join([path + "\n" for path in paths]))
-    return struct(listing = listing, files = raw.values() + projected.values())
+    return struct(listing = listing, files = raw.values() + projected.values(), workspace_paths = sorted(raw.keys() + projected.keys()))

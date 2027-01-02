@@ -1,4 +1,6 @@
+import type { Actor, CommentDelivery, MessageDelivery, UserState } from "@legion/contracts";
 import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
+import { CopyWordsButton, PaletteScope } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -9,23 +11,26 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { Actor, CommentDelivery, MessageDelivery, UserState } from "../../api/types";
-import { CopyButton } from "../../components/CopyButton";
+import { armHeldClick } from "../../components/held-press";
 import { StatusWord } from "../../components/list/status";
-import { pageHeaderControl, pageRowAct } from "../../theme/classes";
+import { useFocusHandOff, useRetryHandOff } from "../../hooks/useFocusHandOff";
+import { pageRowAct } from "../../theme/classes";
 import {
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
+  pressClearance,
+  pressClearanceAbove,
 } from "../../theme/shell-classes";
+import { recipient } from "../activity/activity-model";
 import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
+import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
 import {
   type DeliveryOutcome,
   deliveryMode,
@@ -49,13 +54,14 @@ import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { postDeletion } from "../refs/post-marks";
 import { standsFailed } from "../refs/reference-target";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, retryRead } from "./details-error";
 import type { FocusedNode } from "./focused-node";
-import { recipient } from "./history-model";
+import { LineAct } from "./LineAct";
 import { useMarginDrawer } from "./margin-slot";
 import { PAGE_WORDS } from "./NoTooltips";
 import { NodeReferences } from "./node-references/NodeReferences";
 import { useOutlineWriter } from "./outline-writer";
+import { PageButton } from "./PageButton";
 import { authorText, pageChrome } from "./page-structure";
 import {
   ANSWER_LINES,
@@ -124,15 +130,14 @@ export function FocusedNodeFacts({
         ) : (
           <FactRow label={CONTROL_LABELS.written_by}>
             <dd className="flex min-w-0 flex-col items-start gap-1">
-              <button
+              <LineAct
                 aria-expanded={handlesOpen}
-                className={`dispatch-inline-link min-w-0 break-words text-left ${pageInkText} ${pageRowAct}`}
+                line={`${pageInkText} ${pageRowAct}`}
                 onClick={() => setHandlesOn(handlesOpen ? undefined : node.id)}
-                type="button"
                 {...authorText}
               >
                 {agentText.author(asker)}
-              </button>
+              </LineAct>
               {handlesOpen ? <AskerHandles asker={asker} /> : null}
             </dd>
           </FactRow>
@@ -160,21 +165,32 @@ function AskerHandles({ asker }: { asker: Actor }): ReactNode {
   const title = asker.origin?.session_title?.trim();
   const tmux = asker.origin?.tmux;
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
-      <CopyButton value={asker.id} what="session ID">
-        <span {...pageChrome}>{CONTROL_LABELS.session_id}</span>
-      </CopyButton>
-      {title === undefined || title === "" ? null : (
-        <CopyButton value={title} what="session title">
-          <span {...pageChrome}>{CONTROL_LABELS.session_title}</span>
-        </CopyButton>
-      )}
-      {tmux === undefined || tmux === "" ? null : (
-        <CopyButton value={tmux} what="tmux target">
-          <span {...authorText}>{tmux}</span>
-        </CopyButton>
-      )}
-    </span>
+    <PaletteScope name="page">
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pb-1 md:pb-2 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:pt-1">
+        <CopyWordsButton
+          label={`Copy session ID ${asker.id}`}
+          marks={pageChrome}
+          text={asker.id}
+          words={CONTROL_LABELS.session_id}
+        />
+        {title === undefined || title === "" ? null : (
+          <CopyWordsButton
+            label={`Copy session title ${title}`}
+            marks={pageChrome}
+            text={title}
+            words={CONTROL_LABELS.session_title}
+          />
+        )}
+        {tmux === undefined || tmux === "" ? null : (
+          <CopyWordsButton
+            label={`Copy tmux target ${tmux}`}
+            marks={authorText}
+            text={tmux}
+            words={tmux}
+          />
+        )}
+      </span>
+    </PaletteScope>
   );
 }
 
@@ -237,6 +253,7 @@ interface Delivery extends DeliveryOutcome {
   readonly failure: string | null;
   readonly key: string;
   readonly keptFor: string | undefined;
+  readonly reached: string | null;
   readonly recipient: AgentPart;
   readonly retry: (bounds: WriteBounds) => Promise<unknown>;
   readonly surface: "card" | "mention";
@@ -288,10 +305,13 @@ function ItemControls({
     staleTime: Number.POSITIVE_INFINITY,
   });
   const [reading, setReading] = useState<readonly string[]>([]);
+  const rereadComments = () => queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
   const actions = useCommentActionQueue({
+    comments: comments.data,
+    onError: () => void rereadComments(),
     onSuccess: ({ id }) => {
       flushSync(() => setReading((ids) => [...ids, id]));
-      void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }).finally(() =>
+      void rereadComments().finally(() =>
         setReading((ids) => {
           const landed = ids.indexOf(id);
           return ids.filter((_, index) => index !== landed);
@@ -321,14 +341,15 @@ function ItemControls({
     item.kind === "ask"
       ? asks.data?.find((one) => one.id === item.id && one.state === "open")
       : undefined;
+  const actionFailure = actions.actionFailures.get(item.id);
   const head = comment !== undefined && comment.reply_to === null && comment.ask_id === null;
-  const undecided = comment?.suggestion !== null && comment?.suggestion?.accepted === null;
+  const undecided = comment?.suggestion?.accepted === null;
+  const decisionUnread = undecided && actionFailure?.decided === true;
   const orphaned = comment?.anchor?.orphaned === true;
   const anchored = comment?.anchor !== null && comment?.anchor !== undefined;
   const own = isReader(comment?.author, viewer);
   const deleted = postDeletion(comment) !== null;
   const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
-  const control = `${pageHeaderControl} aria-busy:opacity-50`;
   const deliveries: Delivery[] = [
     ...(comment?.deliveries ?? []).map((row) => {
       const mode = deliveryMode(row.delivery) ?? "steer";
@@ -342,6 +363,7 @@ function ItemControls({
         keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
         neverTried: sendNeverTried(row),
         takenLater: takenLater(row, comment?.deliveries ?? []),
+        reached: row.session_id,
         recipient: deliveryRecipient(row, row.target),
         retry: (bounds: WriteBounds) =>
           api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
@@ -362,6 +384,7 @@ function ItemControls({
         keptFor: keptForRole(target, row.session_id) ? target : undefined,
         neverTried: sendNeverTried(row),
         takenLater: takenLater(row, message?.deliveries ?? []),
+        reached: row.session_id,
         recipient: deliveryRecipient(row, target),
         retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
         state: deliveryOutcomeState(row.state),
@@ -371,6 +394,7 @@ function ItemControls({
   ];
   const pinControl = useRef<HTMLButtonElement>(null);
   const threadControl = useRef<HTMLButtonElement>(null);
+  const failureLeft = useFocusHandOff(() => threadControl.current ?? pinControl.current);
   const held = useRef<PressWatch | null>(null);
   const hear = (event: SyntheticEvent) => held.current?.hear(event.nativeEvent);
   useEffect(() => () => held.current?.stop(), []);
@@ -387,7 +411,7 @@ function ItemControls({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only note which of these controls the focus is on and whether the reader pressed it, so they need no role of their own.
     <div
-      className="mt-2 flex min-w-0 flex-col gap-1"
+      className={`mt-2 flex min-w-0 flex-col gap-1 ${pressClearance} ${pressClearanceAbove}`}
       onClick={hear}
       onFocus={(event) => {
         if (held.current?.control === event.target) return;
@@ -396,10 +420,8 @@ function ItemControls({
       }}
       onKeyDown={hear}
     >
-      <p className="flex flex-wrap items-center gap-2" data-focused-controls="">
-        <button
-          aria-pressed={pinned}
-          className={control}
+      <p className={`flex flex-wrap items-center gap-2 ${pressClearance}`} data-focused-controls="">
+        <PageButton
           onClick={() =>
             writePin(queryClient, issueKey, (dismissed) => ({
               id: pinId,
@@ -407,47 +429,43 @@ function ItemControls({
             }))
           }
           ref={pinControl}
-          type="button"
-          {...pageChrome}
         >
           {pinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
-        </button>
-        {!isClosed && head && comment !== undefined ? (
-          <button
-            aria-busy={pending || undefined}
-            className={control}
-            onClick={() =>
-              actions.mutateItem({ id: item.id, kind: comment.resolved ? "reopen" : "resolve" })
-            }
+        </PageButton>
+        {!isClosed && head && comment !== undefined && !decisionUnread ? (
+          <PageButton
+            onClick={(event) => {
+              armHeldClick(event);
+              actions.mutateItem({ id: item.id, kind: comment.resolved ? "reopen" : "resolve" });
+            }}
+            pending={pending}
             ref={threadControl}
-            type="button"
-            {...pageChrome}
           >
             {comment.resolved ? CONTROL_LABELS.reopen_thread : CONTROL_LABELS.resolve}
-          </button>
+          </PageButton>
         ) : null}
-        {!isClosed && head && undecided && !orphaned ? (
+        {!isClosed && head && undecided && !decisionUnread && !orphaned ? (
           <>
             {anchored ? (
-              <button
-                aria-busy={pending || undefined}
-                className={control}
-                onClick={() => actions.mutateItem({ id: item.id, kind: "accept" })}
-                type="button"
-                {...pageChrome}
+              <PageButton
+                onClick={(event) => {
+                  armHeldClick(event);
+                  actions.mutateItem({ id: item.id, kind: "accept" });
+                }}
+                pending={pending}
               >
                 {CONTROL_LABELS.accept}
-              </button>
+              </PageButton>
             ) : null}
-            <button
-              aria-busy={pending || undefined}
-              className={control}
-              onClick={() => actions.mutateItem({ id: item.id, kind: "reject" })}
-              type="button"
-              {...pageChrome}
+            <PageButton
+              onClick={(event) => {
+                armHeldClick(event);
+                actions.mutateItem({ id: item.id, kind: "reject" });
+              }}
+              pending={pending}
             >
               {CONTROL_LABELS.reject}
-            </button>
+            </PageButton>
           </>
         ) : null}
         {!isClosed &&
@@ -456,14 +474,9 @@ function ItemControls({
         comment !== undefined &&
         writer !== undefined &&
         !threads ? (
-          <button
-            className={control}
-            onClick={() => writer.edit(comment.id, comment.body)}
-            type="button"
-            {...pageChrome}
-          >
+          <PageButton onClick={() => writer.edit(comment.id, comment.body)}>
             {CONTROL_LABELS.edit}
-          </button>
+          </PageButton>
         ) : null}
       </p>
       {}
@@ -473,17 +486,20 @@ function ItemControls({
         </div>
       )}
       {deliveries.length === 0 ? null : (
-        <ul className={`flex flex-col gap-0.5 text-xs ${pageMutedText}`} data-deliveries="">
+        <ul
+          className={`flex flex-col gap-1 text-xs ${pressClearance} ${pageMutedText}`}
+          data-deliveries=""
+        >
           {deliveries.map((delivery) => {
             const guidance = failureGuidance(delivery, delivery.surface);
             return (
               <li
-                className="flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere]"
+                className={`flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere] ${pressClearance}`}
                 key={delivery.key}
                 {...authorText}
               >
                 <span>
-                  <AgentParts parts={[delivery.recipient]} /> · {}
+                  <DeliveryRecipient reached={delivery.reached} recipient={delivery.recipient} /> ·{" "}
                   {delivery.state === "queued" ? (
                     <AgentParts
                       parts={queuedAttemptParts(
@@ -501,31 +517,29 @@ function ItemControls({
                     : ` · ${guidance === undefined ? delivery.failure : withGuidance(delivery.failure, guidance)}`}
                 </span>
                 {isSafeRetry(delivery) ? (
-                  <button
-                    aria-busy={retry.isPending || undefined}
-                    className={control}
-                    onClick={() => {
-                      if (!retry.isPending) retry.mutate(delivery);
+                  <PageButton
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      retry.mutate(delivery);
                     }}
-                    type="button"
-                    {...pageChrome}
+                    pending={retry.isPending}
                   >
                     {CONTROL_LABELS.retry}
-                  </button>
+                  </PageButton>
                 ) : null}
               </li>
             );
           })}
         </ul>
       )}
-      {actions.actionFailure?.id === item.id ? (
-        <div {...authorText}>
+      {actionFailure === undefined ? null : (
+        <div {...authorText} ref={failureLeft}>
           <DetailsErrorLine
-            message={actions.actionFailure.message}
-            onRetry={actions.actionFailure.retryable ? actions.retryItem : undefined}
+            message={actionFailure.message}
+            onRetry={actionFailure.retryable ? actions.retryItem : undefined}
           />
         </div>
-      ) : null}
+      )}
     </div>
   );
 }

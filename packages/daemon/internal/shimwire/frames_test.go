@@ -88,6 +88,7 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		{"replayed agent_start", `{"type":"agent_start","deliveryId":"d1"}`, AgentStart{DeliveryID: "d1"}},
 		{"agent_end", `{"type":"agent_end"}`, AgentEnd{}},
 		{"numbered agent_end", `{"type":"agent_end","turnEnd":3}`, AgentEnd{TurnEnd: 3}},
+		{"agent_end the agent goes on from", `{"type":"agent_end","isTerminal":false,"yielded":false}`, AgentEnd{IsTerminal: new(false), Yielded: new(false)}},
 		{"turn_end_ack", `{"type":"turn_end_ack","turnEnd":3}`, TurnEndAck{TurnEnd: 3}},
 		{
 			"prompt_result",
@@ -574,6 +575,21 @@ func TestALauncherStartNamingASessionMustNameOneResumeOfIt(t *testing.T) {
 				t.Fatalf("a start naming session %s with %s validated as %v, want ErrMalformedFrame naming resumeSession", session, name, err)
 			}
 		})
+	}
+}
+
+func TestALauncherStartFileIsAPathUnderTheGenerationsDirectory(t *testing.T) {
+	for _, name := range []string{"LEGION_BOOT_TOKEN", "omp-rules/rules/github-api-budget.md"} {
+		start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}, Files: map[string]string{name: "text"}}
+		if err := start.Validate(); err != nil {
+			t.Errorf("a start writing the file %q was refused: %v", name, err)
+		}
+	}
+	for _, name := range []string{"", ".", "..", "../out", "/abs", "omp-rules//rules", "omp-rules/../out", "omp-rules/./rules", "omp-rules/", "omp\x00rules"} {
+		start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}, Files: map[string]string{name: "text"}}
+		if err := start.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("a start writing the file %q validated as %v, want ErrMalformedFrame", name, err)
+		}
 	}
 }
 
@@ -1197,6 +1213,212 @@ func TestHelloAckEncodesKernelKillsOnlyWhenTrue(t *testing.T) {
 		}
 		if string(line) != tc.line {
 			t.Fatalf("%+v encodes as %s, want %s", tc.ack, line, tc.line)
+		}
+	}
+}
+
+func actorHello() LauncherHello {
+	return LauncherHello{Token: "e30.e30.sig", Sandbox: "acme-7-kq2xv7ab", PodUID: "uid-7", LauncherID: "l7", Actor: true}
+}
+
+func actorAdopt() LauncherAdopt {
+	return LauncherAdopt{
+		ID: "a7", Issue: "ACME-7", Repo: "acme/widgets", DefaultBranch: "main", Workspace: "/legion/workspace",
+		InitArgv: []string{"/opt/legion/bin/legion", "workspace-init", "provision"}, InitEnv: []string{"TMPDIR=/tmp"},
+		Roles: map[string]LauncherAdoptRole{
+			"architect":   {GH: map[string]string{"acme/hosts.yml": "h"}},
+			"implementer": {GH: map[string]string{"acme/hosts.yml": "h"}},
+		},
+		Actor: true,
+	}
+}
+
+func controllerActorAdopt() LauncherAdopt {
+	return LauncherAdopt{
+		ID: "c1", Issue: "ACME", Workspace: "/legion/controller",
+		Roles: map[string]LauncherAdoptRole{"controller": {GH: map[string]string{"acme/hosts.yml": "h"}}},
+		Actor: true,
+	}
+}
+
+// The actor frames cross the wire as these exact lines, and each line decodes to its frame.
+func TestTheActorFramesRoundTripTheirWireLines(t *testing.T) {
+	t.Parallel()
+	savedAt := time.Date(2026, 12, 31, 3, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		line  string
+		frame Frame
+	}{
+		{"actor hello", `{"type":"launcher_hello","token":"e30.e30.sig","sandbox":"acme-7-kq2xv7ab","role":"","podUid":"uid-7","launcherId":"l7","actor":true}`, actorHello()},
+		{"hello ack of a daemon that takes actor frames", `{"type":"launcher_hello_ack","agentRuns":true,"actorFrames":true}`, LauncherHelloAck{AgentRuns: true, ActorFrames: true}},
+		{"saved list", `{"type":"launcher_saved_list","id":"s1"}`, LauncherSavedList{ID: "s1"}},
+		{
+			"saved list result",
+			`{"type":"launcher_saved_list_result","id":"s1","holds":[{"slot":"implementer","key":"0f4b","savedAt":"2026-12-31T03:00:00Z"}],"unread":["/legion/scratch/state/tester/agent/saved/x.json"],"error":"read slot reviewer: permission denied"}`,
+			LauncherSavedListResult{
+				ID: "s1", Holds: []LauncherSavedHold{{Slot: "implementer", Key: "0f4b", SavedAt: savedAt}},
+				Unread: []string{"/legion/scratch/state/tester/agent/saved/x.json"}, Error: "read slot reviewer: permission denied",
+			},
+		},
+		{"empty saved list result", `{"type":"launcher_saved_list_result","id":"s2"}`, LauncherSavedListResult{ID: "s2"}},
+		{"drain", `{"type":"launcher_drain","reason":"sigterm","activeTurns":2}`, LauncherDrain{Reason: LauncherDrainSIGTERM, ActiveTurns: 2}},
+		{"drain with no active turn", `{"type":"launcher_drain","reason":"sigterm","activeTurns":0}`, LauncherDrain{Reason: LauncherDrainSIGTERM}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decoded, err := Decode([]byte(tc.line))
+			if err != nil {
+				t.Fatalf("Decode(%s): %v", tc.line, err)
+			}
+			if !reflect.DeepEqual(decoded, tc.frame) {
+				t.Fatalf("Decode(%s) = %#v, want %#v", tc.line, decoded, tc.frame)
+			}
+			encoded, err := json.Marshal(tc.frame)
+			if err != nil {
+				t.Fatalf("Marshal(%#v): %v", tc.frame, err)
+			}
+			if string(encoded) != tc.line {
+				t.Fatalf("Marshal(%#v) = %s, want %s", tc.frame, encoded, tc.line)
+			}
+		})
+	}
+	for _, frame := range []LauncherAdopt{actorAdopt(), controllerActorAdopt()} {
+		line, err := json.Marshal(frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(line, []byte(`"actor":true`)) {
+			t.Errorf("an actor's adoption encodes as %s, with no actor member", line)
+		}
+		decoded, err := Decode(line)
+		if err != nil {
+			t.Fatalf("Decode(%s): %v", line, err)
+		}
+		if !reflect.DeepEqual(decoded, frame) {
+			t.Errorf("Decode(%s) = %#v, want %#v", line, decoded, frame)
+		}
+	}
+	if line, err := json.Marshal(LauncherHelloAck{AgentRuns: true}); err != nil || bytes.Contains(line, []byte("actorFrames")) {
+		t.Errorf("an ack with no actor frames encodes as %s (%v), want no actorFrames member", line, err)
+	}
+}
+
+// An actor hello names no role and is not also a warm pod's; the controls are a valid actor hello
+// and a role's hello that carries the actor token, each of which Validate takes.
+func TestAnActorHelloNamingARoleOrAlsoPoolIsRefused(t *testing.T) {
+	t.Parallel()
+	roleWithActorToken := LauncherHello{Token: "e30.e30.sig", Sandbox: "acme-7-kq2xv7ab", Role: "architect", PodUID: "uid-7", LauncherID: "l8"}
+	for _, hello := range []LauncherHello{actorHello(), roleWithActorToken} {
+		if err := hello.Validate(); err != nil {
+			t.Fatalf("control: %+v = %v", hello, err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		edit func(*LauncherHello)
+		want string
+	}{
+		"an actor hello naming a role": {func(h *LauncherHello) { h.Role = "architect" }, "names role"},
+		"an actor hello also pool":     {func(h *LauncherHello) { h.Pool = true }, "both an actor's and a warm pod's"},
+		"an actor hello with no token": {func(h *LauncherHello) { h.Token = "" }, "no token"},
+		"an actor hello with no uid":   {func(h *LauncherHello) { h.PodUID = "" }, "no podUid"},
+		"an actor hello with no name":  {func(h *LauncherHello) { h.Sandbox = "" }, "no sandbox"},
+	} {
+		hello := actorHello()
+		tc.edit(&hello)
+		if err := hello.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Validate = %v, want a malformed frame naming %q", name, err, tc.want)
+		}
+	}
+}
+
+// An actor's adoption carries no launcher token and may carry no provision file, and only a
+// controller actor's may name no repository; a pod's adoption keeps every rule it had. The controls
+// are the issue actor's and the controller actor's adoptions, which Validate takes.
+func TestAnActorsAdoptionValidatesByTheActorRules(t *testing.T) {
+	t.Parallel()
+	for _, adopt := range []LauncherAdopt{actorAdopt(), controllerActorAdopt()} {
+		if err := adopt.Validate(); err != nil {
+			t.Fatalf("control: %+v = %v", adopt, err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		base func() LauncherAdopt
+		edit func(*LauncherAdopt)
+		want string
+	}{
+		"an actor role carrying a launcher token": {actorAdopt, func(f *LauncherAdopt) { f.Roles["tester"] = LauncherAdoptRole{LauncherToken: "l"} }, "carries a launcherToken"},
+		"an issue actor with no repo":             {actorAdopt, func(f *LauncherAdopt) { f.Repo = "" }, "only a controller actor's adoption"},
+		"an issue actor with no provision argv":   {actorAdopt, func(f *LauncherAdopt) { f.InitArgv = nil }, "initArgv"},
+		"an issue actor with no default branch":   {actorAdopt, func(f *LauncherAdopt) { f.DefaultBranch = "" }, "defaultBranch"},
+		"a controller actor with a second role":   {controllerActorAdopt, func(f *LauncherAdopt) { f.Roles["architect"] = LauncherAdoptRole{} }, "only a controller actor's adoption"},
+		"a bare controller with a default branch": {controllerActorAdopt, func(f *LauncherAdopt) { f.DefaultBranch = "main" }, "still names a defaultBranch"},
+		"a bare controller with a provision argv": {controllerActorAdopt, func(f *LauncherAdopt) { f.InitArgv = []string{"legion"} }, "still names a defaultBranch or an initArgv"},
+		"an actor with a relative workspace":      {controllerActorAdopt, func(f *LauncherAdopt) { f.Workspace = "legion" }, "workspace"},
+		"a pod's adoption with no provision file": {validAdopt, func(f *LauncherAdopt) { f.Provision = nil }, "no provision file"},
+		"a pod's role with no launcher token":     {validAdopt, func(f *LauncherAdopt) { f.Roles["tester"] = LauncherAdoptRole{} }, "carries no launcherToken"},
+		"a pod's controller with no repo": {validAdopt, func(f *LauncherAdopt) {
+			f.Repo, f.Roles = "", map[string]LauncherAdoptRole{"controller": {LauncherToken: "l"}}
+		}, "carries no repo"},
+	} {
+		f := tc.base()
+		tc.edit(&f)
+		if err := f.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Validate = %v, want a malformed frame naming %q", name, err, tc.want)
+		}
+	}
+}
+
+// The saved list, its result and the drain refuse their malformed forms, each naming the member;
+// the controls are the valid frames, which Validate takes.
+func TestTheSavedListAndDrainFramesRefuseTheirMalformedForms(t *testing.T) {
+	t.Parallel()
+	savedAt := time.Date(2026, 12, 31, 3, 0, 0, 0, time.UTC)
+	result := func() LauncherSavedListResult {
+		return LauncherSavedListResult{ID: "s1", Holds: []LauncherSavedHold{{Slot: "implementer", Key: "0f4b", SavedAt: savedAt}}, Unread: []string{"/x.json"}}
+	}
+	for _, frame := range []interface{ Validate() error }{
+		LauncherSavedList{ID: "s1"}, result(), LauncherSavedListResult{ID: "s2", Error: "read failed"},
+		LauncherDrain{Reason: LauncherDrainSIGTERM}, LauncherDrain{Reason: "node-drain", ActiveTurns: 3},
+	} {
+		if err := frame.Validate(); err != nil {
+			t.Fatalf("control: %+v = %v", frame, err)
+		}
+	}
+	tooMany := result()
+	tooMany.Holds = make([]LauncherSavedHold, MaxSavedListEntries+1)
+	for i := range tooMany.Holds {
+		tooMany.Holds[i] = LauncherSavedHold{Slot: "implementer", Key: fmt.Sprintf("k%d", i), SavedAt: savedAt}
+	}
+	tooManyUnread := result()
+	tooManyUnread.Unread = make([]string, MaxSavedListEntries+1)
+	for i := range tooManyUnread.Unread {
+		tooManyUnread.Unread[i] = "/x.json"
+	}
+	edited := func(edit func(*LauncherSavedListResult)) LauncherSavedListResult {
+		f := result()
+		edit(&f)
+		return f
+	}
+	for name, tc := range map[string]struct {
+		frame interface{ Validate() error }
+		want  string
+	}{
+		"a saved list with no id":         {LauncherSavedList{}, "no id"},
+		"a result with no id":             {edited(func(f *LauncherSavedListResult) { f.ID = "" }), "no id"},
+		"a hold of a hidden slot":         {edited(func(f *LauncherSavedListResult) { f.Holds[0].Slot = ".pool" }), "slot"},
+		"a hold with no slot":             {edited(func(f *LauncherSavedListResult) { f.Holds[0].Slot = "" }), "slot"},
+		"a hold whose key is a path":      {edited(func(f *LauncherSavedListResult) { f.Holds[0].Key = "../x" }), "key"},
+		"a hold with no save time":        {edited(func(f *LauncherSavedListResult) { f.Holds[0].SavedAt = time.Time{} }), "savedAt"},
+		"an unread entry naming nothing":  {edited(func(f *LauncherSavedListResult) { f.Unread = []string{""} }), "names no file"},
+		"more holds than a result takes":  {tooMany, "limit"},
+		"more unread than a result takes": {tooManyUnread, "limit"},
+		"a drain with no reason":          {LauncherDrain{}, "reason"},
+		"a drain reason in capitals":      {LauncherDrain{Reason: "SIGTERM"}, "reason"},
+		"a drain reason of two words":     {LauncherDrain{Reason: "sig term"}, "reason"},
+		"a drain with negative turns":     {LauncherDrain{Reason: LauncherDrainSIGTERM, ActiveTurns: -1}, "active turns"},
+	} {
+		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Validate = %v, want a malformed frame naming %q", name, err, tc.want)
 		}
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,12 +69,7 @@ func commentEvent(seq int64) json.RawMessage {
 
 func writeBoard(t *testing.T, status string, seq int64, log []json.RawMessage, readErr error) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
 	t.Helper()
-	return writeBoardOn(t, record.NewStore(), status, seq, log, readErr)
-}
-
-func writeBoardOn(t *testing.T, records record.Store, status string, seq int64, log []json.RawMessage,
-	readErr error) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
-	t.Helper()
+	records := record.NewStore()
 	pool := isolatedOutboxPool(t)
 	consumers := bootClaimConsumers(t, pool)
 	logs := &syncBuffer{}
@@ -286,93 +280,6 @@ func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *test
 				t.Fatalf("the listing logged %v, want no issue left out", lines)
 			}
 		})
-	}
-}
-
-func TestABootListingsPersonsBacklogConfirmsNeverMergedWork(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, by  string
-		confirmed bool
-	}{
-		{name: "a person's backlog", by: "person", confirmed: true},
-		{name: "a session's backlog", by: "session"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w, client, _ := writeBoard(t, "backlog", 2, []json.RawMessage{writeEvent(2, tc.by, "backlog")}, nil)
-			putOutboxIssue(t, w.pool, w.records, closedWriteChild())
-
-			if err := w.reconcile(context.Background()); err != nil {
-				t.Fatalf("reconcile: %v", err)
-			}
-
-			if got := client.logReads[writeChild]; got != 1 {
-				t.Fatalf("the event log of %s was read %d times, want once", writeChild, got)
-			}
-			var confirmed bool
-			if err := w.pool.QueryRow(context.Background(), `select never_merged_confirmed from issues where key = $1`, writeChild).Scan(&confirmed); err != nil {
-				t.Fatalf("read whether %s holds a confirmation that its work never merged: %v", writeChild, err)
-			}
-			if confirmed != tc.confirmed {
-				t.Fatalf("%s after the listing's backlog holds a never-merged confirmation %t, want %t", writeChild, confirmed, tc.confirmed)
-			}
-		})
-	}
-}
-
-type personsMoveReads struct {
-	record.Store
-	openDefects, openPersonRequests atomic.Int64
-}
-
-func (s *personsMoveReads) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]record.Defect, error) {
-	s.openDefects.Add(1)
-	return s.Store.OpenDefects(ctx, tx, issue)
-}
-
-func (s *personsMoveReads) OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error) {
-	s.openPersonRequests.Add(1)
-	return s.Store.OpenPersonRequests(ctx, tx, keys)
-}
-
-func TestABootListingReadsWhoseMoveDecidesOnceForTheListing(t *testing.T) {
-	t.Parallel()
-	reads := &personsMoveReads{Store: record.NewStore()}
-	w, client, _ := writeBoardOn(t, reads, record.DoneStatus, 2, []json.RawMessage{commentEvent(2)}, nil)
-	others := []string{"CAPTURE-872", "CAPTURE-873"}
-	for _, key := range append([]string{writeChild}, others...) {
-		closed := closedWriteChild()
-		closed.Key, closed.Title, closed.DispatchStatus = key, key, record.DoneStatus
-		putOutboxIssue(t, w.pool, reads, closed)
-	}
-	under := writeRoot
-	client.listed = append(client.listed,
-		dispatch.IssueSummary{Key: others[0], ResolvedRepo: "acme/widgets", Title: others[0], Status: record.DoneStatus, Rank: "D", Parent: &under, LastSeq: 2},
-		dispatch.IssueSummary{Key: others[1], ResolvedRepo: "acme/widgets", Title: others[1], Status: record.DoneStatus, Rank: "E", Parent: &under, LastSeq: 2})
-	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		_, err := records.PutDefect(ctx, tx, record.Defect{Issue: writeChild, Generation: 2, Kind: record.DefectKindRequest, Text: "more work",
-			Role: record.RequesterPerson, Person: "a-person", ReportedAt: catchUpClock()})
-		return err
-	})
-
-	if err := w.reconcile(context.Background()); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
-
-	if got := reads.openDefects.Load(); got != 0 {
-		t.Fatalf("the listing read one issue's open defects %d times, want none", got)
-	}
-	if got := reads.openPersonRequests.Load(); got != 1 {
-		t.Fatalf("the listing read the open requests of a person %d times, want once", got)
-	}
-	for _, key := range append([]string{writeChild}, others...) {
-		want := 0
-		if key == writeChild {
-			want = 1
-		}
-		if got := client.logReads[key]; got != want {
-			t.Fatalf("the event log of %s was read %d times, want %d", key, got, want)
-		}
 	}
 }
 

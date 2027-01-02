@@ -54,9 +54,10 @@ type heldFence struct {
 	end context.CancelCauseFunc
 }
 
-// WithFence answers a context of ctx that carries fence, under which BeginFenced, ExecFenced and
-// CollectFenced fence each write, and the cancel that ends it. A fenced write that finds the generation moved
-// ends it too, with ErrFenced as its cause, so the pass that runs under it ends.
+// WithFence answers a context of ctx that carries fence, under which BeginFenced, WriteFenced,
+// ExecFenced and CollectFenced fence each write, and the cancel that ends it. A fenced write that
+// finds the generation moved ends it too, with ErrFenced as its cause, so the pass that runs under
+// it ends.
 func WithFence(ctx context.Context, fence Fence) (context.Context, context.CancelFunc) {
 	ctx, end := context.WithCancelCause(ctx)
 	return context.WithValue(ctx, fenceKey{}, heldFence{fence, end}), func() { end(nil) }
@@ -80,62 +81,86 @@ func BeginFenced(ctx context.Context, db Writer, options pgx.TxOptions) (pgx.Tx,
 	if err != nil {
 		return nil, err
 	}
+	if err := CheckFence(ctx, tx); err != nil {
+		rollback(ctx, tx)
+		return nil, err
+	}
+	return tx, nil
+}
+
+type rowLocker interface {
+	LockRow(ctx context.Context, sql string, args []any, dest ...any) error
+}
+
+// CheckFence is BeginFenced's check for a transaction that is open already: it holds the generation
+// of ctx's fence to the end of tx, or answers ErrFenced and ends ctx. A caller whose check fails
+// rolls tx back.
+func CheckFence(ctx context.Context, tx pgx.Tx) error {
 	held, fenced := ctx.Value(fenceKey{}).(heldFence)
 	if !fenced {
-		return tx, nil
+		return nil
 	}
 	var generation int64
-	err = tx.QueryRow(ctx, `
+	const read = `
 		select generation, set_config('idle_in_transaction_session_timeout', $2, true)
-		from duty_lease_generations where name = $1 for share`,
-		held.name, strconv.FormatInt(held.idle.Milliseconds(), 10)).Scan(&generation, nil)
-	if err == nil && generation == held.generation {
-		return tx, nil
+		from duty_lease_generations where name = $1 for share`
+	args := []any{held.name, strconv.FormatInt(held.idle.Milliseconds(), 10)}
+	var err error
+	if turn, ok := tx.(rowLocker); ok {
+		err = turn.LockRow(ctx, read, args, &generation, nil)
+	} else {
+		err = tx.QueryRow(ctx, read, args...).Scan(&generation, nil)
 	}
-	rollback(ctx, tx)
+	if err == nil && generation == held.generation {
+		return nil
+	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("read the generation of the lease %s: %w", held.name, err)
+		return fmt.Errorf("read the generation of the lease %s: %w", held.name, err)
 	}
 	held.end(ErrFenced)
-	return nil, fmt.Errorf("%w: %s is at %d, this holder's is %d", ErrFenced, held.name, generation, held.generation)
+	return fmt.Errorf("%w: %s is at %d, this holder's is %d", ErrFenced, held.name, generation, held.generation)
+}
+
+// WriteFenced runs write in a transaction BeginFenced opens with options, and commits it where
+// write answers no error. Without a fence it runs the same transaction, unfenced.
+func WriteFenced(ctx context.Context, db Writer, options pgx.TxOptions, write func(pgx.Tx) error) error {
+	tx, err := BeginFenced(ctx, db, options)
+	if err != nil {
+		return err
+	}
+	defer rollback(ctx, tx)
+	if err := write(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // ExecFenced runs sql as the one statement of a transaction BeginFenced opens, and commits it.
 // Without a fence it is db.Exec.
-func ExecFenced(ctx context.Context, db Writer, sql string, arguments ...any) (pgconn.CommandTag, error) {
+func ExecFenced(ctx context.Context, db Writer, sql string, arguments ...any) (tag pgconn.CommandTag, err error) {
 	if _, fenced := ctx.Value(fenceKey{}).(heldFence); !fenced {
 		return db.Exec(ctx, sql, arguments...)
 	}
-	tx, err := BeginFenced(ctx, db, pgx.TxOptions{})
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	defer rollback(ctx, tx)
-	tag, err := tx.Exec(ctx, sql, arguments...)
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	return tag, tx.Commit(ctx)
+	err = WriteFenced(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (err error) {
+		tag, err = tx.Exec(ctx, sql, arguments...)
+		return err
+	})
+	return tag, err
 }
 
 // CollectFenced runs sql, a write that answers rows, as the one statement of a transaction
 // BeginFenced opens, and commits it. It answers what row reads of each row, and nothing where the
 // write did not commit. Without a fence it runs the same transaction, unfenced.
 func CollectFenced[T any](ctx context.Context, db Writer, row pgx.RowToFunc[T], sql string, arguments ...any) ([]T, error) {
-	tx, err := BeginFenced(ctx, db, pgx.TxOptions{})
-	if err != nil {
-		return nil, err
-	}
-	defer rollback(ctx, tx)
-	rows, err := tx.Query(ctx, sql, arguments...)
-	if err != nil {
-		return nil, err
-	}
-	collected, err := pgx.CollectRows(rows, row)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+	var collected []T
+	if err := WriteFenced(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, sql, arguments...)
+		if err != nil {
+			return err
+		}
+		collected, err = pgx.CollectRows(rows, row)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	return collected, nil

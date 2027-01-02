@@ -23,14 +23,14 @@ import (
 // DISPATCH_BASE_SERVER names, booted second, answer each read below with the same status, the same
 // headers that carry the answer (v1AnswerHeaders) and the same body bytes, gzip answers compared
 // once decoded, for the corpus's owner, who may read its private project, and for its outsider, who
-// may not. The reads: both waiting counts, the private project's among them, which the sight gate
+// may not. The reads: a project's waiting count, the private project's among them, which the sight gate
 // answers the outsider as a project that does not exist (sightPath), though an ask handed to him
-// waits on him there; the references read, with since= and without; the event log, at the present
-// and at a cut; and the issue read of a public issue with explicit components, of one that inherits
-// them, of one whose components touch none at the present, whose reason is the text the read
-// answers a tree of (the row is written with no event, so a read at a cut sees no such
-// attachment), and of an issue of the private project, each at the present, at a cut after the
-// seed and at v1CompareCut, without and with `Dispatch-Trees: 1`.
+// while the project's access list named him waits on him there; the references read, with since=
+// and without; the event log, at the present and at a cut; and the issue read of a public issue
+// with explicit components, of one that inherits them, of one whose components touch none at the
+// present, whose reason is the text the read answers a tree of (the row is written with no event,
+// so a read at a cut sees no such attachment), and of an issue of the private project, each at the
+// present, at a cut after the seed and at v1CompareCut, without and with `Dispatch-Trees: 1`.
 // And the writers every route passes through, on GET /api/v1/inbox, a buffered read that tags its
 // answer at /api/v1: in identity and in gzip, with If-None-Match naming the tag the head answered
 // first, and at a cut, each with the successor Link and Deprecation. It fails naming the first
@@ -46,8 +46,8 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 	baseServer := os.Getenv(v1CompareBaseServerEnv)
 	if baseServer == "" {
 		t.Skip(v1CompareBaseServerEnv + " is unset: it must name an envoy-dispatch built at the base commit, as " +
-			`b=$(mktemp -d) && git archive <base commit> packages/envoy | tar -x -C "$b" && go -C "$b/packages/envoy" build -o "$b/envoy-dispatch" ./cmd/dispatch ` +
-			"builds one; CI never sets it")
+			`b=$(mktemp -d) && git archive <base commit> packages/envoy | tar -x -C "$b" && go -C "$b/packages/envoy" build -tags testhooks -o "$b/envoy-dispatch" ./cmd/dispatch ` +
+			"builds one, and the base commit must be legion-envoy-v51.5.9 or later, since an earlier release reads tables that the head's migrations drop; CI never sets it")
 	}
 	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
@@ -122,9 +122,9 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 	}
 
 	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, startV1Roster(t, nil), corpus.Owner)
-	ask := func(issue, question string) string {
+	ask := func(issue string, question map[string]string) string {
 		t.Helper()
-		body, err := json.Marshal(map[string]string{"question": question})
+		body, err := json.Marshal(question)
 		if err != nil {
 			t.Fatalf("encode an ask: %v", err)
 		}
@@ -138,23 +138,41 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 		return asked.ID
 	}
 	for index, issue := range publicOpen[1:] {
-		ask(issue, fmt.Sprintf("Question %d of the comparison: which of the two release trains carries this change, and who signs off "+
-			"the notes that go out with it once the train has left the station?", index))
+		ask(issue, map[string]string{"question": fmt.Sprintf("Question %d of the comparison: which of the two release trains carries this change, and who signs off "+
+			"the notes that go out with it once the train has left the station?", index)})
 	}
-	hidden := ask(privateOpen, "Which of the private project's keys rotates first, and is the vault's audit due before it?")
-	handed := pair.head.send(t, http.MethodPut, "/api/v1/asks/"+hidden+"/asked-of", `{"asked_of":"`+corpus.Outsider+`"}`, asUser(corpus.Owner))
-	var handedTo struct {
-		WaitingOnPerson string `json:"waiting_on_person"`
+	hidden := ask(privateOpen, map[string]string{
+		"question": "Which of the private project's keys rotates first, and is the vault's audit due before it?", "asked_of": corpus.Owner,
+	})
+	list := func(what, statement string, args ...any) {
+		t.Helper()
+		if written, err := database.Pool.Exec(ctx, statement, args...); err != nil || written.RowsAffected() != 1 {
+			t.Fatalf("%s %s's access list: %d rows written, %v", what, corpus.PrivateProject, written.RowsAffected(), err)
+		}
 	}
-	if err := json.Unmarshal(handed.body, &handedTo); handed.status != http.StatusOK || err != nil {
-		t.Fatalf("hand %s's ask to %s: %s", privateOpen, corpus.Outsider, handed)
+	list("put "+corpus.Outsider+" on", `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ($1, 'person', $2, jsonb_build_object('kind', 'user', 'id', $3::text))`, corpus.PrivateProject, corpus.Outsider, corpus.Owner)
+	if answer := pair.head.send(t, http.MethodPut, "/api/v1/asks/"+hidden+"/asked-of", `{"asked_of":"`+corpus.Outsider+`"}`, asUser(corpus.Owner)); answer.status != http.StatusOK {
+		t.Fatalf("hand %s's ask to %s: %s", privateOpen, corpus.Outsider, answer)
 	}
-	if handedTo.WaitingOnPerson != corpus.Outsider {
-		t.Fatalf("UNKNOWN: the hand-on of %s's ask answered waiting_on_person=%q, want %s: no count of his would hold the ask whatever the access rule",
-			privateOpen, handedTo.WaitingOnPerson, corpus.Outsider)
+	list("take "+corpus.Outsider+" off", `delete from project_access where project_key = $1 and principal_kind = 'person' and principal = $2`,
+		corpus.PrivateProject, corpus.Outsider)
+	waiting := pair.head.send(t, http.MethodGet, "/api/v1/asks/"+hidden, "", asUser(corpus.Owner))
+	var handed struct {
+		Ask struct {
+			WaitingOnPerson string `json:"waiting_on_person"`
+		} `json:"ask"`
+	}
+	if err := json.Unmarshal(waiting.body, &handed); waiting.status != http.StatusOK || err != nil {
+		t.Fatalf("read %s's ask: %s", privateOpen, waiting)
+	}
+	if handed.Ask.WaitingOnPerson != corpus.Outsider {
+		t.Fatalf("UNKNOWN: %s's ask answers waiting_on_person=%q, want %s: no count of his would hold the ask whatever the access rule",
+			privateOpen, handed.Ask.WaitingOnPerson, corpus.Outsider)
 	}
 	cut := time.Now().UTC().Format(time.RFC3339Nano)
-	ask(publicOpen[0], "Asked after the cut: does the as_of read leave this question out of the inbox it answers?")
+	ask(publicOpen[0], map[string]string{"question": "Asked after the cut: does the as_of read leave this question out of the inbox it answers?"})
 
 	if answer := pair.head.send(t, http.MethodGet, "/api/v2/projects/"+corpus.PrivateProject+"/issues", "", asUser(corpus.Outsider)); answer.status != http.StatusNotFound {
 		t.Fatalf("UNKNOWN: %s's read of %s's issues answered %s, want 404: the project is not hidden from him", corpus.Outsider, corpus.PrivateProject, answer)
@@ -170,7 +188,6 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 	atCut := "as_of=" + url.QueryEscape(cut)
 	atHistoric := "as_of=" + url.QueryEscape(v1CompareCut)
 	reads := []v1CompareRead{
-		{name: "the waiting count", path: "/api/v1/me/asks/waiting-count"},
 		{name: "the public project's waiting count", path: "/api/v1/projects/" + corpus.PublicProject + "/asks/waiting-count"},
 		hiddenCount,
 		{name: "a missing project's waiting count", path: "/api/v1/projects/NOPE/asks/waiting-count"},
@@ -221,7 +238,7 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 		for _, read := range asLogin {
 			read.name += " as " + login
 			read.login = login
-			c := pair.compare(t, read, nil)
+			c := pair.compare(t, read)
 			tally.add(c)
 			if read.ifNoneMatch != "" && c.head.status != http.StatusNotModified {
 				t.Errorf("UNKNOWN: the head answered %s %d, want 304: the read compares no conditional answer", read.name, c.head.status)

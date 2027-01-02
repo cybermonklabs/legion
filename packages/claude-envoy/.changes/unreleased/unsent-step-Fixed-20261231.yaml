@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A message no longer counts as read where a turn ended by itself before the request that would carry
+  it, as where the conversation is full and the model refuses to compact it. It then starts one turn of
+  its own.
+time: 2026-12-31T06:10:00Z
+custom:
+  Issue: INFRA-8612

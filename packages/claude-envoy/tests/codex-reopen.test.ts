@@ -4,10 +4,23 @@ import { join } from "node:path"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { codexInboxDirectory } from "../src/codex/codex-inbox"
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
+import { forgetShownLines } from "../src/codex/codex-hook-output"
+import {
+  codexInboxDirectory,
+  discardWaiting,
+  hookTakes,
+  noteHookTake,
+  putInbox,
+  takeInbox,
+} from "../src/codex/codex-inbox"
+import { processIdentity } from "../src/codex/codex-process-reads"
 import { waitFor } from "./channel-session-harness"
+import { codexWrites, inputRows, writeRollout } from "./codex-record-fixture"
 import {
   CODEX_QUEUED,
+  CODEX_ROLLOUT,
   codexSession as codexSessionFor,
   count,
   ROW_TIMEOUT_MS,
@@ -58,15 +71,14 @@ test(
     await run.closeForGood()
 
     await waitFor(
-      async () =>
-        count(await waiting(), "Envoy inbound unavailable") === 1 &&
-        stderr().includes("envoy-channel: this session receives nothing ("),
-      "the outage told in the session and on stderr",
+      async () => stderr().includes("envoy-channel: this session receives nothing ("),
+      "the outage told on stderr",
       state,
     )
-    expect(await waiting()).toContain(
+    expect(stderr()).toContain(
       "because its relay subject could not be opened: Authorization Violation",
     )
+    expect(count(await waiting(), "Envoy inbound unavailable")).toBe(0)
     expect(count(await queued(), "Envoy inbound unavailable")).toBe(0)
 
     const refusedUntil = run.deliveries.length
@@ -103,23 +115,27 @@ test(
       broker.published
         .filter((frame) => frame.subject === "_INBOX.codex-after-reopen")
         .map((frame) => frame.payload)
+    const argument = await until(
+      "the frame relayed on the new connection to be queued",
+      async () => (await queued()).split("--message=")[1],
+    )
+    codexWrites(join(run.stateDirectory, CODEX_ROLLOUT), ...inputRows(argument.slice(0, -1)))
     await waitFor(
       async () => answers().includes("done"),
-      "the frame relayed on the new connection to be queued and answered done",
+      "the frame relayed on the new connection to be answered done at its row",
       state,
     )
     expect(answers()).toEqual(["received", "done"])
     expect(count(await queued(), "codex peer message after the reopen")).toBe(1)
 
     await waitFor(
-      async () =>
-        count(await waiting(), "Envoy inbound restored") === 1 &&
-        stderr().includes("envoy-channel: this session receives again"),
-      "the end of the outage told in the session and on stderr",
+      async () => stderr().includes("envoy-channel: this session receives again"),
+      "the end of the outage told on stderr",
       state,
     )
     expect(count(stderr(), "envoy-channel: this session receives again")).toBe(1)
-    expect(count(await waiting(), "Envoy inbound unavailable")).toBe(1)
+    expect(count(await waiting(), "Envoy inbound unavailable")).toBe(0)
+    expect(count(await waiting(), "Envoy inbound restored")).toBe(0)
     expect(count(await queued(), "Envoy inbound")).toBe(0)
     expect(stderr()).toContain(
       "envoy-channel: the NATS connection closed for good (Authorization Violation); dialing a new one",
@@ -128,62 +144,102 @@ test(
   ROW_TIMEOUT_MS,
 )
 
-test(
-  "a Codex session whose GitHub topics were withheld before its consumer failed starts a turn for their return, and none for the consumer's",
-  async () => {
-    useRowGuard(60_000)
-    let refusal: { readonly error: string; readonly reason: string } | undefined
-    const run = await startReopenServer({
-      sessionId: SESSION,
-      args: ["--host", "codex"],
-      env: (stateDirectory) => ({ PLUGIN_DATA: stateDirectory }),
-      prepare: codexSession,
-      onRequest: (method, path) =>
-        method === "POST" && path === "/v1/interests/subscribe" && refusal !== undefined
-          ? Response.json(refusal, { status: 503 })
-          : undefined,
-      releases,
-    })
-    const { state } = run
-    const queued = (): Promise<string> =>
-      readFile(join(run.stateDirectory, QUEUED), "utf8").catch(() => "")
-    const waiting = async (): Promise<string> => {
-      const directory = join(codexInboxDirectory(run.stateDirectory, SESSION), "waiting")
-      const names = await readdir(directory).catch(() => [] as string[])
-      const lines = await Promise.all(
-        names.map((name) => readFile(join(directory, name), "utf8").catch(() => "")),
-      )
-      return lines.join("\n")
-    }
+test("Codex shows one missed GitHub warning to the affected thread on its next prompt without queuing a turn", async () => {
+  useRowGuard(60_000)
+  let refusal: { readonly error: string; readonly reason: string } | undefined
+  let withheld = 0
+  const run = await startReopenServer({
+    sessionId: SESSION,
+    args: ["--host", "codex"],
+    env: (stateDirectory) => ({ PLUGIN_DATA: stateDirectory }),
+    prepare: codexSession,
+    onRequest: (method, path) => {
+      if (method !== "POST" || path !== "/v1/interests/subscribe" || refusal === undefined)
+        return undefined
+      if (refusal.reason === "repositories_unknown") withheld++
+      return Response.json(refusal, { status: 503 })
+    },
+    releases,
+  })
+  const { stderr, state } = run
+  const queued = (): Promise<string> =>
+    readFile(join(run.stateDirectory, QUEUED), "utf8").catch(() => "")
+  const waiting = async (): Promise<string> => {
+    const directory = join(codexInboxDirectory(run.stateDirectory, SESSION), "waiting")
+    const names = await readdir(directory).catch(() => [] as string[])
+    const lines = await Promise.all(
+      names.map((name) => readFile(join(directory, name), "utf8").catch(() => "")),
+    )
+    return lines.join("\n")
+  }
 
-    refusal = { error: "the repositories could not be read", reason: "repositories_unknown" }
-    await waitFor(
-      async () => count(await queued(), "Envoy GitHub topics withheld") === 1,
-      "the withheld GitHub topics to be queued as a turn",
-      state,
-    )
-    refusal = { error: "the consumer could not be read", reason: "consumer_error" }
-    await waitFor(
-      async () => count(await waiting(), "Envoy inbound unavailable") === 1,
-      "the failed consumer told as a waiting status line",
-      state,
-    )
-    refusal = undefined
-    await waitFor(
-      async () => count(await waiting(), "Envoy inbound restored") === 1,
-      "the consumer's return told as a waiting status line",
-      state,
-    )
-    await waitFor(
-      async () => count(await queued(), "Envoy GitHub topics followed again") === 1,
-      "the return of the GitHub topics to be queued as a turn",
-      state,
-    )
-    expect(count(await queued(), "Envoy inbound")).toBe(0)
-    expect(count(await waiting(), "Envoy GitHub topics")).toBe(0)
-  },
-  60_000,
-)
+  refusal = { error: "the consumer could not be read", reason: "consumer_error" }
+  await waitFor(
+    async () => stderr().includes("this session receives nothing"),
+    "the refused consumer",
+    state,
+  )
+  refusal = { error: "the repositories could not be read", reason: "repositories_unknown" }
+  await waitFor(
+    async () => withheld >= 3,
+    "three refused registrations with GitHub topics withheld",
+    state,
+  )
+  expect(await queued()).toBe("")
+  expect(count(await waiting(), "Envoy GitHub topics withheld")).toBe(1)
+  refusal = undefined
+  await waitFor(
+    async () => stderr().includes("the listener follows this session's GitHub topics again"),
+    "the recovery logged",
+    state,
+  )
+  const rollout = writeRollout(run.stateDirectory, { thread: SESSION, made: 2 })
+  try {
+    const prompt = async (agent_id?: string): Promise<string> => {
+      const hook = Bun.spawn(
+        [process.execPath, join(import.meta.dir, "../hooks/codex-prompt-hook.ts")],
+        {
+          env: {
+            PLUGIN_DATA: run.stateDirectory,
+            HOME: run.stateDirectory,
+            PATH: process.env["PATH"] ?? "",
+          },
+          stdin: new TextEncoder().encode(
+            JSON.stringify({
+              session_id: SESSION,
+              turn_id: crypto.randomUUID(),
+              cwd: run.stateDirectory,
+              transcript_path: rollout.path,
+              agent_id,
+            }),
+          ),
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      )
+      const [exit, stdout, errors] = await Promise.all([
+        hook.exited,
+        new Response(hook.stdout).text(),
+        new Response(hook.stderr).text(),
+      ])
+      expect({ exit, errors }).toEqual({ exit: 0, errors: "" })
+      return stdout
+    }
+    expect(await prompt("child")).toBe("")
+    const { hookSpecificOutput } = JSON.parse(await prompt())
+    expect(hookSpecificOutput.hookEventName).toBe("UserPromptSubmit")
+    const text = hookSpecificOutput.additionalContext
+    expect(count(text, "Envoy GitHub topics withheld")).toBe(1)
+    expect(text).toContain("GitHub messages may be missing")
+    expect(text).toContain("Check GitHub")
+    expect(text).not.toContain("Envoy inbound")
+    expect(await prompt()).toBe("")
+    expect(await waiting()).toBe("")
+    expect(await queued()).toBe("")
+  } finally {
+    rollout.close()
+  }
+}, 60_000)
 
 // If this test fails because it is brittle, delete it.
 test(
@@ -289,3 +345,47 @@ test(
   },
   ROW_TIMEOUT_MS,
 )
+
+const interrupted = temporaryDirectory("codex-github-interruption")
+
+test("a GitHub warning survives a restart while a hook holds it and is returned only after the hook exits", async () => {
+  const directory = codexInboxDirectory(interrupted, SESSION)
+  const content = "Check GitHub for updates"
+  const name = await putInbox(directory, { content, status: true, githubWithheld: true })
+  const ordinary = await putInbox(directory, { content: "Temporary status", status: true })
+  const shown = await putInbox(directory, {
+    content: "Already shown",
+    status: true,
+    githubWithheld: true,
+  })
+  const hook = Bun.spawn(["cat"], { stdin: "pipe", stdout: "ignore" })
+  try {
+    const taken = await takeInbox(directory, "hook")
+    expect(taken).toHaveLength(3)
+    const take = {
+      id: crypto.randomUUID(),
+      hook: processIdentity(hook.pid),
+      codex: processIdentity(process.pid),
+      turnId: null,
+      toolUseId: null,
+    }
+    for (const item of taken) await noteHookTake(directory, item.name, take)
+    forgetShownLines(
+      directory,
+      taken.filter((item) => item.name === shown),
+    )
+    await discardWaiting(directory)
+    expect(await hookTakes(directory, ordinary)).toHaveLength(0)
+    expect(await hookTakes(directory, shown)).toHaveLength(0)
+    expect(await hookTakes(directory, name)).toHaveLength(1)
+    expect(await takeInbox(directory, "prompt hook")).toEqual([])
+  } finally {
+    hook.stdin.end()
+    await hook.exited
+  }
+  await discardWaiting(directory)
+  expect(await takeInbox(directory, "server")).toEqual([])
+  const next = await takeInbox(directory, "prompt hook")
+  expect(next.map(({ item }) => item.content)).toEqual([content])
+  expect(await takeInbox(directory, "prompt hook")).toEqual([])
+})

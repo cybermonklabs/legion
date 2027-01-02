@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -189,17 +190,28 @@ func (s *Store) read(ctx context.Context, sessionID string) (Entry, uint64, erro
 	callCtx, cancel := context.WithTimeout(ctx, s.readWait)
 	defer cancel()
 	found, err := s.bucket().GetWithin(callCtx, sessionKey(sessionID))
+	eventline.APIError("Store.read", "DIRECT.GET", err)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return Entry{}, 0, fmt.Errorf("%w %s", ErrNotFound, sessionID)
 	}
 	if err != nil {
 		return Entry{}, 0, fmt.Errorf("read legion agent %s: %w", sessionID, err)
 	}
-	var entry Entry
-	if err := json.Unmarshal(found.Value(), &entry); err != nil {
-		return Entry{}, 0, fmt.Errorf("%w: legion agent %s: %w", ErrMalformedRecord, sessionID, err)
+	entry, err := DecodeEntry(sessionID, found.Value())
+	if err != nil {
+		return Entry{}, 0, err
 	}
 	return entry, found.Revision(), nil
+}
+
+// DecodeEntry reads the value under the key of sessionID, for a caller that reads the registry without a Store.
+// Whether the entry names sessionID is for the caller to compare.
+func DecodeEntry(sessionID string, value []byte) (Entry, error) {
+	var entry Entry
+	if err := json.Unmarshal(value, &entry); err != nil {
+		return Entry{}, fmt.Errorf("%w: legion agent %s: %w", ErrMalformedRecord, sessionID, err)
+	}
+	return entry, nil
 }
 
 func (s *Store) list(ctx context.Context, prefix string, of func(Entry) bool) ([]Entry, error) {

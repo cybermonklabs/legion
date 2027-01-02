@@ -2,26 +2,68 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "wake",
-    srcs = ["envoy.go"],
+    srcs = [
+        "envoy.go",
+        "lane.go",
+        "wakes.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/wake",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/redact",
         "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
 go_test(
     name = "wake_test",
     size = "small",
-    srcs = ["envoy_test.go"],
+    srcs = [
+        "envoy_test.go",
+        "wakes_test.go",
+    ],
+    data = ["//packages/envoy/cmd/listener"],  # keep
     embed = [":wake"],
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "envoy-listener",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+        }),
+    },  # keep
+    services = ["postgres"],
     deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerconn/listenerconntest",
+        "//packages/envoy/listenerservertest",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/testnatsstream",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )

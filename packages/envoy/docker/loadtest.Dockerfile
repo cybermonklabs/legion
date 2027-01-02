@@ -1,19 +1,22 @@
-FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
-WORKDIR /src
+FROM docker.io/library/golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
+WORKDIR /src/packages/envoy
 ENV GOPROXY=https://proxy.golang.org|direct
 ARG BUILDARCH
 ARG TARGETARCH
 RUN case "$BUILDARCH:$TARGETARCH" in \
-      amd64:amd64|arm64:arm64) apk add --no-cache git ;; \
+      amd64:amd64|arm64:arm64) apk add --no-cache bash git ;; \
       *) echo "loadtest requires a native linux/amd64 or linux/arm64 builder (builder: $BUILDARCH, target: $TARGETARCH)" >&2; exit 1 ;; \
     esac
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
+COPY dispatch/internal/go.mod dispatch/internal/go.sum /src/dispatch/internal/
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY bazel/go/nats_server_stamp.bzl /src/bazel/go/
 COPY packages/envoy/ ./
+COPY dispatch /src/dispatch/
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     mkdir -p /out \
     && CGO_ENABLED=0 go build -trimpath -o /out/loadgen ./loadtest \
-    && CGO_ENABLED=0 go build -trimpath -o /out/fixturebuckets ./internal/testnats/cmd/fixturebuckets
+    && CGO_ENABLED=0 go build -trimpath $(scripts/nats-server-stamp.sh) -o /out/fixturebuckets ./internal/testnats/cmd/fixturebuckets
 
 FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS loadtest
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion

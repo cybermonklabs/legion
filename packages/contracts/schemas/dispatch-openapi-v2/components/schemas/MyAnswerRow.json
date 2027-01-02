@@ -4,6 +4,9 @@
     "answer": {
       "$ref": "#/components/schemas/AskAnswerWithTrees"
     },
+    "answer_event_id": {
+      "type": "integer"
+    },
     "ask_id": {
       "type": "string"
     },
@@ -11,6 +14,11 @@
       "type": "string"
     },
     "ask_state": {
+      "enum": [
+        "open",
+        "answered",
+        "resolved"
+      ],
       "type": "string"
     },
     "at": {
@@ -29,8 +37,17 @@
     "kind": {
       "type": "string"
     },
+    "labels": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "owner": {
       "$ref": "#/components/schemas/OpenAskOwner"
+    },
+    "project": {
+      "type": "string"
     },
     "question": {
       "type": "string"
@@ -59,6 +76,15 @@
     },
     "reply": {
       "$ref": "#/components/schemas/MyAnswerReply"
+    },
+    "root": {
+      "type": "string"
+    },
+    "through_token": {
+      "$ref": "#/components/schemas/MyAnswerToken"
+    },
+    "waiting_on_person": {
+      "type": "string"
     }
   },
   "required": [
@@ -71,7 +97,8 @@
     "ask_state",
     "edited_at",
     "owner",
-    "current"
+    "current",
+    "labels"
   ],
   "type": "object"
 }

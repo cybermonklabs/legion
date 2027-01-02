@@ -35,13 +35,21 @@ export {
   blockIdOf,
   isIdentifiedBlock,
 } from "./editor/schema/block-ids";
+export { linkedImageAnchor } from "./editor/schema/linked-image";
 export type { RawHtml, SoftBreaks } from "./markdown-policies";
+export { paragraphSource } from "./paragraph-source";
 export {
   createDisplaySchema,
   DISPLAY_HIGHLIGHT_MARK,
   type DisplaySchemaOptions,
 } from "./proof-schema";
-export { type QuoteAnchor, quoteAnchor } from "./quote-anchor";
+export {
+  type BlockQuoteRange,
+  blockQuoteRange,
+  type QuoteAnchor,
+  quoteAnchor,
+} from "./quote-anchor";
+export { activateOnTouch, documentQuoteRange } from "./quote-selection";
 export type {
   EditorReferences,
   OfferedReference,

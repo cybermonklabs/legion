@@ -35,7 +35,7 @@ func TestEachReadOfABlockTextAnswersItsVersion(t *testing.T) {
 		id := document.RefKey + "#" + refstest.SeededItem(n)
 		kinds, ids = append(kinds, refs.BlockNodeKind), append(ids, id)
 		nodes = append(nodes, graphstore.Node{
-			Kind: refs.BlockNodeKind, ID: id, Supertag: refs.DecisionSupertag, Visibility: graphstore.VisibilityProject,
+			Type: graphstore.TypeDecision, ID: id, Visibility: graphstore.VisibilityProject,
 			State: graphstore.StateLive, Project: refstest.SeededProject, MadeAt: time.Now(), MadeBy: who, SourceEvent: graphstore.NoEvent,
 		})
 	}

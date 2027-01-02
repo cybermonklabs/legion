@@ -17,6 +17,7 @@ export interface NearCards {
   near(id: string): boolean;
   released(id: string): boolean;
   keep(id: string): void;
+  show(id: string): void;
   subscribe(id: string, listener: () => void): () => void;
 }
 
@@ -24,6 +25,7 @@ export const NO_NEAR_CARDS: NearCards = {
   keep: () => {},
   near: () => true,
   released: () => false,
+  show: () => {},
   subscribe: () => () => {},
   watches: false,
 };
@@ -67,6 +69,12 @@ export function nearCardsStore(): NearCardsStore {
     keep: (id) => {
       if (released.has(id) || near.has(id)) return;
       countNear(id);
+      keptNear?.(id);
+    },
+    show: (id) => {
+      released.delete(id);
+      near.add(id);
+      listeners.tell(id);
       keptNear?.(id);
     },
     subscribe: listeners.subscribe,

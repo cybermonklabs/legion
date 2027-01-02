@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -133,10 +134,11 @@ func (p *dispatchProcess) stopped(t *testing.T) {
 
 func (p *dispatchProcess) requireBuiltinRanking(t *testing.T, reason string) {
 	t.Helper()
-	if lines := p.logLines(`msg="` + searchRanksBuiltinLine + `"`); len(lines) != 1 || !strings.Contains(lines[0], ` reason="`+reason+`"`) {
+	p.awaitLinesQueuedSoFar(t)
+	if lines := p.linesMatching(logLine(searchRanksBuiltinLine)); len(lines) != 1 || !logLine(searchRanksBuiltinLine, "reason", reason).holds(lines[0]) {
 		t.Errorf("the boot logged %q as its built-in ranking; want one line with the reason %q", lines, reason)
 	}
-	if lines := p.logLines(`msg="` + searchRanksBM25Line + `"`); len(lines) != 0 {
+	if lines := p.linesMatching(logLine(searchRanksBM25Line)); len(lines) != 0 {
 		t.Errorf("the boot logged %q; want no line of BM25", lines)
 	}
 }
@@ -215,17 +217,17 @@ func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T)
 	process.waitHealthy(t)
 	items := process.seedOfEveryKind(t, databaseURL)
 	process.stopped(t)
-	const pending = 20261225134546
+	const pending = 20261231073700
 	conn := connectEventStoreDatabase(t, databaseURL)
 	requirePending := func(after string) {
 		t.Helper()
 		var tablePresent, recorded bool
-		if err := conn.QueryRow(ctx, `select to_regclass('public.search_builtin_ranking') is not null,
+		if err := conn.QueryRow(ctx, `select to_regclass('public.pull_request_commit_read_heads') is not null,
 			exists (select from public.schema_migrations where version = $1)`, pending).Scan(&tablePresent, &recorded); err != nil {
 			t.Fatalf("read the schema and migration record after %s: %v", after, err)
 		}
 		if tablePresent || recorded {
-			t.Errorf("after %s, public.search_builtin_ranking exists: %t; schema_migrations records %d: %t; want both absent",
+			t.Errorf("after %s, public.pull_request_commit_read_heads exists: %t; schema_migrations records %d: %t; want both absent",
 				after, tablePresent, pending, recorded)
 		}
 	}
@@ -247,7 +249,7 @@ func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T)
 	releaseResult(t, env, 0, "", "migrate")
 	var recorded bool
 	if err := conn.QueryRow(ctx, `select exists (select from public.schema_migrations where version = $1 and name = $2)`,
-		pending, "20261225134546_search_builtin_ranking.up.sql").Scan(&recorded); err != nil || !recorded {
+		pending, "20261231073700_pull_request_commit_read_heads.up.sql").Scan(&recorded); err != nil || !recorded {
 		t.Fatalf("the loaded migrate control recorded migration %d: %t, %v; want it applied", pending, recorded, err)
 	}
 	if err := conn.Close(ctx); err != nil {
@@ -324,9 +326,9 @@ func TestARefusedCreationOfPgTextsearchTakesTheBuiltinPathAndSaysWhy(t *testing.
 	for _, row := range []struct{ name, login, before, reason string }{
 		{"a login that may not create it", "dispatch_owner", "",
 			"the server loads pg_textsearch and Dispatch's login may not create it. To rank with BM25, run " +
-				"CREATE EXTENSION pg_textsearch in this database as an administrator, then restart Dispatch"},
+				"CREATE EXTENSION pg_textsearch WITH SCHEMA public in this database as an administrator, then restart Dispatch"},
 		{"a type of the extension's name in the way", ownedSuperuser, "create type public.bm25vector as (x int)",
-			`the server loads pg_textsearch and refused to create it: ERROR: type \"bm25vector\" already exists (SQLSTATE 42710)`},
+			`the server loads pg_textsearch and refused to create it: ERROR: type "bm25vector" already exists (SQLSTATE ` + pgerrcode.DuplicateObject + `)`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

@@ -1,9 +1,7 @@
 {
   "GET /api/v1/agents/{session_id}/answers": [
-    "/items",
     "/items/*/ask/question",
-    "/items/*/ask/question_tree",
-    "/total"
+    "/items/*/ask/question_tree"
   ],
   "GET /api/v1/agents/{session_id}/artifacts/{slug}": [
     "/approval/content_sha256",
@@ -194,6 +192,7 @@
     "/children/*/plan_needs",
     "/components/ids",
     "/components/unknown",
+    "/conversation_nodes",
     "/design_gates",
     "/holder_state",
     "/last_seen",
@@ -407,6 +406,85 @@
     "/results/*/snippet_tree",
     "/results/*/snippet_tree_task_comments"
   ],
+  "GET /api/v2/agents/{session_id}/answers": [
+    "/items/*/ask/question",
+    "/items/*/ask/question_tree"
+  ],
+  "GET /api/v2/artifacts/{id}": [
+    "/approval/content_sha256",
+    "/approval/content_sha256_source",
+    "/approval/documents",
+    "/blocks/*/embedding",
+    "/blocks/*/id",
+    "/blocks/*/references",
+    "/blocks/*/table/rows/*/cells/*/id",
+    "/blocks/*/table/rows/*/id",
+    "/blocks/*/token",
+    "/token"
+  ],
+  "GET /api/v2/artifacts/{id}/versions": [],
+  "GET /api/v2/issues": [
+    "/items/*/claim_liveness",
+    "/items/*/components/ids",
+    "/items/*/components/unknown",
+    "/items/*/last_event_id",
+    "/items/*/route_holder",
+    "/items/*/route_status",
+    "/items/*/route_status_reason"
+  ],
+  "GET /api/v2/issues/{key}": [
+    "/approval_gate/*/approval/content_sha256",
+    "/approval_gate/*/approval/content_sha256_source",
+    "/approval_gate/*/approval/documents",
+    "/artifacts/*/approval/content_sha256",
+    "/artifacts/*/approval/content_sha256_source",
+    "/artifacts/*/approval/documents",
+    "/children/*/plan_needs",
+    "/components/ids",
+    "/components/unknown",
+    "/open_asks/*/anchor/block_id",
+    "/open_asks/*/answer/id",
+    "/open_asks/*/approval/documents",
+    "/open_asks/*/multiple",
+    "/open_asks/*/options",
+    "/open_asks/*/options/*/id",
+    "/open_asks/*/question",
+    "/open_asks/*/question_tree",
+    "/open_asks/*/referenced_by_count",
+    "/open_asks/*/revision",
+    "/open_asks/*/rewrite",
+    "/open_asks/*/urgency",
+    "/open_asks/*/waiting_on_person",
+    "/plan_needed_by"
+  ],
+  "GET /api/v2/issues/{key}/artifacts": [
+    "/items/*/approval/content_sha256",
+    "/items/*/approval/content_sha256_source",
+    "/items/*/approval/documents",
+    "/items/*/blocks/*/embedding",
+    "/items/*/blocks/*/id",
+    "/items/*/blocks/*/references",
+    "/items/*/blocks/*/table/rows/*/cells/*/id",
+    "/items/*/blocks/*/table/rows/*/id",
+    "/items/*/blocks/*/token"
+  ],
+  "GET /api/v2/issues/{key}/runs": [
+    "/holders",
+    "/holders_revision",
+    "/runs/*/agent",
+    "/runs/*/end_commit",
+    "/runs/*/ended_at",
+    "/runs/*/model",
+    "/runs/*/pull_request",
+    "/runs/*/rating",
+    "/runs/*/rating_reason",
+    "/runs/*/repo",
+    "/runs/*/report",
+    "/runs/*/result",
+    "/runs/*/session",
+    "/runs/*/start_commit",
+    "/runs/*/type"
+  ],
   "GET /api/v2/me/inbox": [
     "/counts/asks_waiting",
     "/counts/by_type",
@@ -448,5 +526,25 @@
     "/items/*/priority_rank",
     "/items/*/thread",
     "/total"
+  ],
+  "GET /api/v2/projects/{key}/artifacts": [
+    "/items/*/approval/content_sha256",
+    "/items/*/approval/content_sha256_source",
+    "/items/*/approval/documents",
+    "/items/*/blocks/*/embedding",
+    "/items/*/blocks/*/id",
+    "/items/*/blocks/*/references",
+    "/items/*/blocks/*/table/rows/*/cells/*/id",
+    "/items/*/blocks/*/table/rows/*/id",
+    "/items/*/blocks/*/token"
+  ],
+  "GET /api/v2/projects/{key}/issues": [
+    "/items/*/claim_liveness",
+    "/items/*/components/ids",
+    "/items/*/components/unknown",
+    "/items/*/last_event_id",
+    "/items/*/route_holder",
+    "/items/*/route_status",
+    "/items/*/route_status_reason"
   ]
 }

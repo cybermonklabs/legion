@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Name the current document version. A retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes no version; an issue's decisions document once it is retired is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec. The id must be a UUID.",
+    "description": "Name the current document version. A retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes no version; an issue's decisions document once it is retired is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec. The id must be a UUID. Naming a version of the plan document of an issue whose plan task has been taken needs the plan holder's current architect, on its own proven session in the holding team's project. The plan document is the document in the plan role, a document that is not retired, has no role and has the slug plan-md, or the document of the issue's newest plan. After checking project scope, Dispatch checks plan authority as follows. A plan task with no current holder is 409 STATE_STALE. An inactive holding issue, or a team run of another issue that no longer holds a current grant for the plan task of its own issue, is 403 ROLE_HOLDER_FORBIDDEN. A holding issue with no proven current architect is also 403 ROLE_HOLDER_FORBIDDEN. After those checks pass, a team grant at another attempt than the one the plan task's grant recorded is 409 STATE_STALE. Last, a writer other than that architect is 403 ROLE_HOLDER_FORBIDDEN. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "postApiV1ArtifactsByIdVersions",
     "parameters": [
       {
@@ -33,6 +33,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -43,6 +52,15 @@
       },
       "201": {
         "description": "Created",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -53,6 +71,15 @@
       },
       "409": {
         "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {

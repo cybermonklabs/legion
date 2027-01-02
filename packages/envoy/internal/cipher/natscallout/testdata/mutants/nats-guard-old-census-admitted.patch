@@ -11,6 +11,6 @@
 +		old.Publish = []string{old.Publish[0], old.Publish[1], natsgrant.HoldCensusJsz, old.Publish[2]}
 +		census = census || natsgrant.IsHoldCensus(old)
 +	}
- 	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
- 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
+ 	if system && natsgrant.IsConnectionCut(d.Grant) {
+ 		return nil
  	}

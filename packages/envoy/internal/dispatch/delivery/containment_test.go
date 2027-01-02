@@ -309,27 +309,6 @@ func TestProductionAppliesReadsTheRunsCreation(t *testing.T) {
 	}
 }
 
-func TestComputeDeployedStatus(t *testing.T) {
-	t.Parallel()
-	deployed := &PullRequestDeploy{DeployID: 1, DeployedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
-	deployedRepos := map[string]bool{"acme/legion": true}
-	for _, test := range []struct {
-		name string
-		pr   DeliveryPullRequest
-		want DeployedStatus
-	}{
-		{"deployed in the deploy repository", DeliveryPullRequest{Repo: "acme/widgets", Deploy: deployed}, DeployedStatusDeployed},
-		{"waiting in the deploy repository", DeliveryPullRequest{Repo: "acme/widgets"}, DeployedStatusWaiting},
-		{"deployed in a repository with deploys", DeliveryPullRequest{Repo: "Acme/Legion", Deploy: deployed}, DeployedStatusDeployed},
-		{"waiting in a repository with deploys", DeliveryPullRequest{Repo: "acme/legion"}, DeployedStatusWaiting},
-		{"not tracked elsewhere", DeliveryPullRequest{Repo: "acme/other"}, DeployedStatusNotTracked},
-	} {
-		if got := ComputeDeployedStatus(test.pr, "acme/widgets", deployedRepos); got != test.want {
-			t.Errorf("%s: got %q, want %q", test.name, got, test.want)
-		}
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestTheJudgedJobNamesJudgeARunAsItsEveryJobDoes(t *testing.T) {
 	t.Parallel()
@@ -427,4 +406,12 @@ func TestTheJudgedJobNamesJudgeARunAsItsEveryJobDoes(t *testing.T) {
 			t.Errorf("%s: over runs %v, the unmatched runs judged by name = %v, want %v", tc.name, runIDs(tc.listing), gotUnmatched, wantUnmatched)
 		}
 	}
+}
+
+func jobNames(jobs []DeliveryRunJob) []string {
+	names := make([]string, len(jobs))
+	for i, job := range jobs {
+		names[i] = job.Name
+	}
+	return names
 }

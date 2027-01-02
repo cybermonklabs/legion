@@ -1,21 +1,16 @@
-import { useQuery } from "@tanstack/react-query";
+import { PersonAvatar } from "@legion/design/forms";
 import { type ReactNode, useState } from "react";
 
-import { usersQuery } from "../../api/queries";
-import { MultiSelect } from "../../components/MultiSelect";
+import { PeoplePicker, peopleWith } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
-import { badgeLow, badgePrimary, pageAvatar, pageLabelChip, pagePaneBg } from "../../theme/classes";
+import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   badgeReachHandlers,
-  badgeSelectBadge,
-  badgeSelectHeaderTrigger,
   badgeSelectHeaderWrapper,
   badgeSelectPageBadge,
-  badgeSelectPageTrigger,
   badgeSelectPageWrapper,
-  badgeSelectTrigger,
   badgeSelectWrapper,
 } from "./badge-select";
 import { useIssueAssignee } from "./useIssueAssignee";
@@ -39,12 +34,9 @@ export function AssigneeControl({
 }): ReactNode {
   const page = usePageWords();
   const [wanted, setWanted] = useState(false);
-  const users = useQuery({ ...usersQuery(), enabled: wanted });
   const [open, setOpen] = useState(false);
   const write = useIssueAssignee(issueKey, host);
   const assignee = write.shown;
-  const logins = (users.data ?? []).map((user) => user.login);
-  const people = assignee === null || logins.includes(assignee) ? logins : [assignee, ...logins];
   const value = assignee ?? UNASSIGNED;
   const tone = assignee === null ? badgeLow : badgePrimary;
   const badgeTone =
@@ -58,14 +50,17 @@ export function AssigneeControl({
   return (
     <>
       <span
-        className={`${variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
+        className={
+          variant === "header"
+            ? badgeSelectHeaderWrapper
+            : page === null
+              ? badgeSelectWrapper
+              : badgeSelectPageWrapper
+        }
         {...badgeReachHandlers(() => setWanted(true))}
       >
-        <MultiSelect
-          chevron={false}
+        <PeoplePicker
           disabled={disabled}
-          emptyMessage={users.isPending ? "Loading people…" : "Nobody matches that."}
-          error={users.isError ? "Could not load the people list." : null}
           label={assigneeControlName(issueKey)}
           mode="single"
           onOpenChange={setOpen}
@@ -74,42 +69,29 @@ export function AssigneeControl({
           }}
           open={open}
           optionLabel={(login) => (login === UNASSIGNED ? "Unassigned" : login)}
-          options={[UNASSIGNED, ...people]}
-          searchLabel="Search people"
-          triggerClassName={
-            variant === "header"
-              ? badgeSelectHeaderTrigger
-              : page === null
-                ? badgeSelectTrigger
-                : badgeSelectPageTrigger
-          }
+          rows={(logins) => [UNASSIGNED, ...peopleWith(assignee, logins)]}
+          triggerLook="bare"
           value={value}
+          wanted={wanted}
         >
           {variant === "header" ? (
             <span
-              className={`inline-flex min-w-0 max-w-full items-center gap-1.5 text-sm leading-5 [overflow-wrap:anywhere] ${
+              className={`inline-flex min-w-0 max-w-full items-center gap-2 text-sm [overflow-wrap:anywhere] ${
                 assignee === null ? pageQuietText : pageInkText
               }`}
               {...mark}
             >
               {assignee === null ? null : (
-                <span
-                  aria-hidden="true"
-                  className={`inline-grid size-5 shrink-0 place-items-center rounded-full text-xs leading-5 font-semibold before:content-[attr(data-initial)] ${pageAvatar}`}
-                  data-initial={assignee.charAt(0).toUpperCase()}
-                />
+                <PersonAvatar solid value={{ kind: "person", name: assignee }} />
               )}
               <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
             </span>
           ) : (
-            <span
-              className={`${page === null ? badgeSelectBadge : badgeSelectPageBadge} ${badgeTone}`}
-              {...mark}
-            >
+            <span className={`${badgeSelectPageBadge} ${badgeTone}`} {...mark}>
               {label}
             </span>
           )}
-        </MultiSelect>
+        </PeoplePicker>
       </span>
       {write.failed ? (
         <QueryError

@@ -1,6 +1,5 @@
+import type { Subscriber } from "@legion/contracts";
 import { type ReactNode, useId, useState } from "react";
-
-import type { Subscriber } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -102,6 +101,7 @@ export function SubscribedAgents({
                 onPress={() => setConfirming(subscriber)}
                 refusal={subscriber.removable ? null : unsubscribeWiderTooltip(subscriber.via)}
                 refusalShownBy={page === null ? undefined : `${widerId}-${subscriber.session_id}`}
+                tabIndex={subscriber.removable ? undefined : -1}
               >
                 {unsubscribing === subscriber.session_id ? UNSUBSCRIBE_SENDING : UNSUBSCRIBE}
               </RefusableButton>

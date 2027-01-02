@@ -1,0 +1,123 @@
+{
+  "properties": {
+    "after": {
+      "type": "string"
+    },
+    "fields": {
+      "additionalProperties": false,
+      "properties": {
+        "base": {
+          "type": "string"
+        },
+        "branches": {
+          "type": "string"
+        },
+        "ci_check": {
+          "type": "string"
+        },
+        "ci_repo": {
+          "type": "string"
+        },
+        "job": {
+          "type": "string"
+        },
+        "negative_control": {
+          "type": "string"
+        },
+        "procedure": {
+          "type": "string"
+        },
+        "program": {
+          "type": "string"
+        },
+        "removes": {
+          "type": "string"
+        },
+        "run": {
+          "type": "string"
+        },
+        "runner": {
+          "type": "string"
+        },
+        "selector": {
+          "type": "string"
+        },
+        "statement": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "surface": {
+          "type": "string"
+        },
+        "time_limit": {
+          "type": "string"
+        },
+        "when": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "informed_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "kind": {
+      "enum": [
+        "requirement",
+        "check",
+        "supersession"
+      ],
+      "type": "string"
+    },
+    "node": {
+      "description": "In a settle, op:N names the supersession that op N of the same write made, N counting from 1.",
+      "type": "string"
+    },
+    "of": {
+      "description": "In a create of a supersession, answer supersedes the current answer of the ask under names, and not the ask.",
+      "enum": [
+        "answer"
+      ],
+      "type": "string"
+    },
+    "op": {
+      "enum": [
+        "create",
+        "text",
+        "set",
+        "move",
+        "settle",
+        "unsettle",
+        "delete",
+        "restore"
+      ],
+      "type": "string"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "serves": {
+      "description": "In a create, op:N names the requirement that op N of the same write made, N counting from 1.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "text": {
+      "type": "string"
+    },
+    "under": {
+      "description": "In a create, op:N names the node that op N of the same write made, N counting from 1.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "op"
+  ],
+  "type": "object"
+}

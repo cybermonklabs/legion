@@ -52,6 +52,10 @@ func (f *lingerRecords) OpenRetrosOfTree(_ context.Context, _ pgx.Tx, tree strin
 	return open, nil
 }
 
+func (f *lingerRecords) ServesRetroTask(context.Context, pgx.Tx, string, claim.Token) (bool, error) {
+	return false, nil
+}
+
 func (f *lingerRecords) OpenProductionChecksOfIssue(_ context.Context, _ pgx.Tx, issue string) ([]record.ProductionCheck, error) {
 	return f.checks[issue], nil
 }
@@ -119,6 +123,7 @@ func TestAGrantGoesOnlyToTheClaimsALingerKeepsAtTheRootAndAtEachMember(t *testin
 		checks   map[string][]record.ProductionCheck
 		ended    bool
 		operator bool
+		own      bool
 	}{
 		{name: "the root's planner after its tree closed done and lingers", root: closedDone, issue: lingerRoot, role: claim.RolePlanner, ended: true},
 		{name: "the root's planner after its tree left the workflow", root: leftWorkflow, issue: lingerRoot, role: claim.RolePlanner, ended: true},
@@ -139,11 +144,17 @@ func TestAGrantGoesOnlyToTheClaimsALingerKeepsAtTheRootAndAtEachMember(t *testin
 		{name: "control: the root's architect while its tree lingers, which the retro wake fences", root: closedDone, issue: lingerRoot, role: claim.RoleArchitect},
 		{name: "control: the root's planner after its tree left the workflow while the operator holds the tree", root: leftWorkflow, issue: lingerRoot,
 			role: claim.RolePlanner, operator: true},
+		{name: "the planner of a member that became a root of its own in the operator's hand, before its claim left the closed tree", root: closedDone,
+			issue: lingerChild, role: claim.RolePlanner, operator: true, own: true, ended: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			token := lingerToken(t, tc.issue, tc.role)
-			records := &lingerRecords{issues: map[string]record.Issue{lingerRoot: tc.root, lingerChild: child}, checks: tc.checks, operator: tc.operator}
+			member := child
+			if tc.own {
+				member.Tree = lingerChild
+			}
+			records := &lingerRecords{issues: map[string]record.Issue{lingerRoot: tc.root, lingerChild: member}, checks: tc.checks, operator: tc.operator}
 			if tc.retro {
 				records.retros = []record.RunRetro{{Issue: lingerRoot, Tree: lingerRoot, Generation: tc.root.Generation, Agent: token}}
 			}

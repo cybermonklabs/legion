@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A search of about 200 different words or more no longer ends with `500 INTERNAL`. pg_textsearch
+  1.5.1 holds one of a process's 200 PostgreSQL locks for each word of a search that one
+  uncompressed segment of an index holds. The keyword half of a search of the present now ranks by
+  at most 150 different words, counted as the index splits the text: words with a digit first, then
+  longer words, then those written first. A search of up to 150 words is ranked as before. The
+  question of an answer run, which may hold 2,000 characters, is cut the same way, and the model is
+  then told that the search can have missed items. The answers of
+  `GET /api/v1/search`, `GET /api/v1/search/results` and `GET /api/v2/search-results` carry
+  `query.words_left_out`, how many words the keyword half did not use, absent for none. The
+  keyword matches in `total` are then those of the words used, and the palette and `dispatch search`
+  say so. Phrases and excluded words still hold whole, and the meaning half reads the whole text.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-7302

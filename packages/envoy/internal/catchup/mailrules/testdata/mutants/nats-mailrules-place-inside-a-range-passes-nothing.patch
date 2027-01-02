@@ -1,0 +1,15 @@
+# nats-mailrules-place-inside-a-range-passes-nothing: a place inside a range of hidden copies counts as one that has passed none of them.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAPassedCopyThatWasWithheldIsRemembered/inside_a_range
+# must fail: TestOneRangeTooManyJoinsTheTwoLowestAndForgetsNone
+--- a/packages/envoy/internal/catchup/mailrules/unseen.go
++++ b/packages/envoy/internal/catchup/mailrules/unseen.go
+@@ -56,7 +56,7 @@
+ 	}
+ 	var above []NumberRange
+ 	for _, hidden := range record.Withheld {
+-		if last := min(hidden.To, place.Seq); last > begins && last >= hidden.From {
++		if last := hidden.To; last > begins && last <= place.Seq {
+ 			*unseen = &UnseenCopy{Seq: last, By: by}
+ 		}
+ 		if hidden.To > place.Seq {

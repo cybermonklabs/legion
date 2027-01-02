@@ -65,8 +65,8 @@ var (
 		"session-lost", "session-forgotten", "session-store-fault",
 	}
 	controllerKindsBeforeOwnerSteps = []record.NoticeKind{
-		record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice, "unslotted",
-		"awaiting-person", record.ParkedDecisionNotice, record.UpdateStalledNotice, record.ProviderErrorsNotice,
+		"triage", "slot-free", "todo", record.TickNotice, "unslotted",
+		"awaiting-person", "parked-decision", record.UpdateStalledNotice, record.ProviderErrorsNotice,
 		"tree-stalled", "architect-stalled",
 	}
 	superviseOpsBeforeOwnerSteps = []record.SuperviseOp{"start", "suspend", "release", "tree_close", "issue_close", "pause_stop"}

@@ -9,6 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// PublishedControllerNoticeRetention is how long a published notice of the controller can be read, and how long a copy of a
+// closed-child check notice can go out after an earlier release queued it. The way back of migration 20261228153522 waits that
+// long after the last copy was queued, so a longer time needs a longer wait there.
 const PublishedControllerNoticeRetention = 72 * time.Hour
 
 type PublishedNotice struct {

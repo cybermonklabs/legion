@@ -56,7 +56,7 @@ func TestAGiveIsJudgedOnTheRecordItsSecondDeliveryReads(t *testing.T) {
 				adoptInto(t, pool, engine, sub.Key, otherRoot(t, pool))
 			},
 			func(target record.Issue, given intake.PlanGiven) *intake.Refusal {
-				return intake.IssueOutsideTree(target.Key, given.GivenBy, "register_plan")
+				return intake.IssueOutsideTree(target.Key, given.GivenBy, "plan registration")
 			}},
 		{"the issue moved to a later generation",
 			func(t *testing.T, pool *pgxpool.Pool, engine *Engine, sub, target record.Issue) {
@@ -112,13 +112,13 @@ func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 			},
 			[]delivery{{false, intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans("LEGION-208")})},
 				{false, intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans("LEGION-208")})}}},
-		{"PLAN_NOT_TAKEN: the issue's group takes no plan from its owner",
+		{"PLAN_REFUSED: the issue's group takes no plan from its owner",
 			func(t *testing.T, pool *pgxpool.Pool, engine *Engine) (string, intake.PlanGiven) {
 				root := stepRoot(t, pool, phase.Admitted)
 				drawnInto(t, pool, root.Key, "planning", "b", "default")
 				return planID(root.Key, root.Generation, 1), ownersPlan(t, root.Key, root.Generation, 1, widget(t))
 			},
-			[]delivery{{false, planNotTakenOfB("LEGION-208")}, {false, planNotTakenOfB("LEGION-208")}}},
+			[]delivery{{false, defaultGroupPlanRefused()}, {false, defaultGroupPlanRefused()}}},
 		{"a plan given in a lingering tree",
 			func(t *testing.T, pool *pgxpool.Pool, engine *Engine) (string, intake.PlanGiven) {
 				root := stepRoot(t, pool, phase.Implementing)

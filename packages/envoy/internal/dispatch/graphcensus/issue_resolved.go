@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type IssueResolvedRow struct {
@@ -28,7 +29,7 @@ var issueResolvedCensus = tableWalkCensus{
 	terms: refs.IssueChainTerm("census_chain", "issues i") + `,
 ` + refs.IssueRepoTermsOn("census_chain") + `,
 ` + refs.IssuePriorityTermsOn("census_chain") + `,
-` + refs.IssueComponentOwnerTerms(refs.IssueComponentChainOn("census_chain"), false),
+` + refs.IssueComponentOwnerTerms(refs.IssueComponentChainOn("census_chain")),
 	walk: `select i.key as issue_key,
 	       repo.owned as repo,
 	       ` + refs.IssueRepoTooDeep + ` as repo_too_deep,
@@ -47,6 +48,6 @@ var issueResolvedCensus = tableWalkCensus{
 		       coalesce(priority_source, ''), coalesce(component_owner, '')`,
 }
 
-func CensusIssueResolved(ctx context.Context, database Snapshots) (*IssueResolvedReport, error) {
+func CensusIssueResolved(ctx context.Context, database store.Snapshots) (*IssueResolvedReport, error) {
 	return censusTableWalk[IssueResolvedRow](ctx, database, issueResolvedCensus)
 }

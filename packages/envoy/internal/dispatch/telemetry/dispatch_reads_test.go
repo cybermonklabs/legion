@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -296,15 +297,15 @@ func dispatchIssueFigures(t *testing.T, reader *telemetry.Reader) {
 	}
 	var got []string
 	for _, row := range segments {
-		minutes := figure(&row.Minutes)
-		if row.Open == 1 {
+		minutes := figure(row.Minutes)
+		if row.Open == 1 && row.Minutes != nil {
 			// The open segment's minutes run to now: its first 30 minutes and the open one's time.
-			if open := row.Minutes - 30; open < since || open > since+10 {
-				t.Errorf("%s's %s %s minutes = %v, want 30 and the %v minutes since 10:45 at the read", row.IssueKey, row.Kind, row.Segment, row.Minutes, since)
+			if open := *row.Minutes - 30; open < since || open > since+10 {
+				t.Errorf("%s's %s %s minutes = %v, want 30 and the %v minutes since 10:45 at the read", row.IssueKey, row.Kind, row.Segment, *row.Minutes, since)
 			}
 			minutes = "to now"
 		}
-		got = append(got, fmt.Sprintf("%s %s %s %s %d %s %d %s", row.IssueKey, row.IssueType, row.Kind, row.Segment, row.Segments, minutes, row.Open, moment(&row.ComputedAt)))
+		got = append(got, fmt.Sprintf("%s %s %s %s %d %s %d %s", row.IssueKey, row.IssueType, row.Kind, row.Segment, row.Segments, minutes, row.Open, moment(row.ComputedAt)))
 	}
 	want := []string{
 		"DR-1 feature stage architect 1 30 0 12-15 11:00",
@@ -324,8 +325,8 @@ func dispatchIssueFigures(t *testing.T, reader *telemetry.Reader) {
 	}
 	got = nil
 	for _, row := range stages {
-		got = append(got, fmt.Sprintf("%s %s %s %d %d %s %d %d %s %s %s", row.IssueKey, row.IssueType, row.Stage, row.Visits, row.OpenVisits, figure(&row.Minutes),
-			row.SendBacks, row.RepeatVisits, figure(&row.RepeatMinutes), moment(row.OpenSince), moment(&row.ComputedAt)))
+		got = append(got, fmt.Sprintf("%s %s %s %d %d %s %d %d %s %s %s", row.IssueKey, row.IssueType, row.Stage, row.Visits, row.OpenVisits, figure(row.Minutes),
+			row.SendBacks, row.RepeatVisits, figure(row.RepeatMinutes), moment(row.OpenSince), moment(row.ComputedAt)))
 	}
 	want = []string{
 		"DR-1 feature architect 1 0 30 0 0 0 NULL 12-15 11:00",
@@ -425,7 +426,7 @@ func dispatchLeadTimes(t *testing.T, reader *telemetry.Reader) {
 func dispatchPublicReads(t *testing.T, store *telemetrytest.Store) {
 	// read counts the rows of project in view as login, those filter keeps; a project view is read
 	// over the fixture's window.
-	read := func(login telemetry.Login, view, project, filter string) int {
+	read := func(login eventstoreaccess.Login, view, project, filter string) int {
 		t.Helper()
 		query := "SELECT count() FROM events." + view + " WHERE project = '" + project + "'" + filter
 		if strings.HasPrefix(view, "project_") {
@@ -530,13 +531,6 @@ func dispatchHiddenBoardWithoutFilter(t *testing.T, reader *telemetry.Reader) {
 	}
 }
 
-// The reader's statements, sent to a server of the test's own that records each and answers a row
-// of events.issue_stage_figures as ClickHouse's JSONEachRow writes it: every statement keeps the
-// scope's project and the viewer's projects (has(...)), each a quoted literal, and asks for
-// JSONEachRow; the window views take the project's issues as 'DR-%' and the window to the
-// millisecond; a DateTime64 column decodes as a UTC time and NULL as nil. A scope whose project or
-// visible project is no project key, and an issue of another project, are refused before any
-// statement; no issue is no statement; and a deployment with no read login has no reader.
 func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 	t.Parallel()
 	var (
@@ -568,9 +562,10 @@ func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []telemetry.IssueStage{
-		{Project: "DR", IssueKey: "DR-1", IssueType: "bug", Stage: "tester", Visits: 2, OpenVisits: 1, Minutes: 30, SendBacks: 1, RepeatVisits: 1,
-			OpenSince: new(time.Date(2026, 12, 15, 10, 45, 0, 0, time.UTC)), ComputedAt: time.Date(2026, 12, 15, 11, 0, 0, 250e6, time.UTC)},
-		{Project: "DR", IssueKey: "DR-1", IssueType: "bug", Stage: "architect", Visits: 1, Minutes: 30, ComputedAt: time.Date(2026, 12, 15, 11, 0, 0, 250e6, time.UTC)},
+		{Project: "DR", IssueKey: "DR-1", IssueType: "bug", Stage: "tester", Visits: 2, OpenVisits: 1, Minutes: new(30.0), SendBacks: 1, RepeatVisits: 1,
+			RepeatMinutes: new(0.0), OpenSince: new(time.Date(2026, 12, 15, 10, 45, 0, 0, time.UTC)), ComputedAt: new(time.Date(2026, 12, 15, 11, 0, 0, 250e6, time.UTC))},
+		{Project: "DR", IssueKey: "DR-1", IssueType: "bug", Stage: "architect", Visits: 1, Minutes: new(30.0), RepeatMinutes: new(0.0),
+			ComputedAt: new(time.Date(2026, 12, 15, 11, 0, 0, 250e6, time.UTC))},
 	}
 	// The api serves the rows as they are, so their JSON is what Dispatch shows.
 	got, err := json.Marshal(stages)
@@ -580,7 +575,7 @@ func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 	if wanted, _ := json.Marshal(want); string(got) != string(wanted) {
 		t.Errorf("the reader decodes events.issue_stage_figures' rows as\n%s\nwant\n%s", got, wanted)
 	}
-	if _, err := reader.IssueSegments(ctx, scope, []string{"DR-1"}); err != nil {
+	if _, err := reader.IssueSegments(ctx, scope, []string{"DR-1", "DR-10"}); err != nil {
 		t.Fatal(err)
 	}
 	since, until := readsSince, readsUntil.In(time.FixedZone("UTC+2", 2*3600))
@@ -605,7 +600,7 @@ func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 	)
 	reads := []string{
 		"FROM events.issue_stage_figures\nWHERE " + viewer + " AND issue_key IN ('DR-1', 'DR-2')\n",
-		"FROM events.issue_segment_figures\nWHERE " + viewer + " AND issue_key IN ('DR-1')\n",
+		"FROM events.issue_segment_figures\nWHERE " + viewer + " AND issue_key IN ('DR-1', 'DR-10')\n",
 		"FROM events.stage_stats(issues = 'DR-%', " + window + "\nWHERE " + viewer + "\n",
 		"FROM events.issue_type_summaries(issues = 'DR-%', " + window + "\nWHERE " + viewer + "\n",
 		"FROM events.project_ci_runs(project = 'DR', " + window + "\nWHERE " + viewer + "\n",
@@ -640,8 +635,8 @@ func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 			_, err := reader.IssueSegments(ctx, scope, []string{"DR-1", "DH-1"})
 			return err
 		}},
-		{"an issue that is no issue key", func() error {
-			_, err := reader.IssueStages(ctx, scope, []string{"DR-1') OR ('1"})
+		{"an issue of another project in a stage read", func() error {
+			_, err := reader.IssueStages(ctx, scope, []string{"DR-1", "DH-1"})
 			return err
 		}},
 	} {
@@ -649,12 +644,23 @@ func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 			t.Errorf("the reader reads a scope of %s", refused.what)
 		}
 	}
+	for _, issue := range []string{"DR-0", "DR-00", "DR-007", "dr-1", "DR-1.5", "DR-1x", "DR-", "DR 7", "DR-1\n", "DR-1') OR ('1"} {
+		if _, err := reader.IssueSegments(ctx, scope, []string{"DR-1", issue}); err == nil {
+			t.Errorf("the reader reads segments of %q, which is no issue key", issue)
+		}
+		if _, err := reader.IssueStages(ctx, scope, []string{"DR-1", issue}); err == nil {
+			t.Errorf("the reader reads stages of %q, which is no issue key", issue)
+		}
+	}
 	if rows, err := reader.IssueSegments(ctx, scope, nil); rows != nil || err != nil {
 		t.Errorf("the reader's read of no issue = %v, %v, want none", rows, err)
+	}
+	if rows, err := reader.IssueStages(ctx, scope, nil); rows != nil || err != nil {
+		t.Errorf("the reader's stage read of no issue = %v, %v, want none", rows, err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(statements) != len(reads) {
-		t.Errorf("the refused reads and the read of no issue sent %q, want no statement", statements[len(reads):])
+		t.Errorf("the refused reads and the reads of no issue sent %q, want no statement", statements[len(reads):])
 	}
 }

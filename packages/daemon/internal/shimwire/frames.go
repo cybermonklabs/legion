@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -59,6 +61,9 @@ const (
 	TypeLauncherAdoptResult          = "launcher_adopt_result"
 	TypeLauncherRefreshGitHub        = "launcher_refresh_github"
 	TypeLauncherRefreshGitHubResult  = "launcher_refresh_github_result"
+	TypeLauncherSavedList            = "launcher_saved_list"
+	TypeLauncherSavedListResult      = "launcher_saved_list_result"
+	TypeLauncherDrain                = "launcher_drain"
 	TypeTurnEndAck                   = "turn_end_ack"
 )
 
@@ -98,9 +103,12 @@ type Hello2 struct {
 	TurnEnds bool `json:"turnEnds,omitempty"`
 }
 
+// AgentSecretsEnrollment asks for the enrolment to be written. Generation names the run it belongs to,
+// and a launcher refuses one that is not its present run. A daemon that speaks to a shim omits it.
 type AgentSecretsEnrollment struct {
 	ID           string `json:"id"`
 	EnrollmentID string `json:"enrollmentId"`
+	Generation   uint64 `json:"generation,omitempty"`
 }
 
 type AgentSecretsEnrollmentResult struct {
@@ -109,8 +117,10 @@ type AgentSecretsEnrollmentResult struct {
 	Error string `json:"error,omitempty"`
 }
 
+// AgentSecretsToken asks for the pod's projected token. Generation reads as in AgentSecretsEnrollment.
 type AgentSecretsToken struct {
-	ID string `json:"id"`
+	ID         string `json:"id"`
+	Generation uint64 `json:"generation,omitempty"`
 }
 
 type AgentSecretsTokenResult struct {
@@ -120,19 +130,42 @@ type AgentSecretsTokenResult struct {
 	Error    string `json:"error,omitempty"`
 }
 
+// LauncherHello opens a launcher's connection to the daemon. With Actor, it opens the actor link of
+// `legion launcher --actor`, PID 1 of an Agent Substrate actor: it names no role, Sandbox is the
+// actor's name, PodUID the actor's UID, and Token the actor token for the launcher audience. The
+// daemon answers it with launcher_adopt, which names the roles the actor runs; each of those roles
+// then says hello on a connection of its own with an actor token in place of a launcher token of
+// its own.
 type LauncherHello struct {
-	Token              string `json:"token"`
-	Sandbox            string `json:"sandbox"`
-	Role               string `json:"role"`
-	PodUID             string `json:"podUid"`
-	LauncherID         string `json:"launcherId"`
-	LeakCheckTag       string `json:"leakCheckTag,omitempty"`
-	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
-	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
-	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
-	CredentialWait     bool   `json:"credentialWait,omitempty"`
-	ActsAfterGiveUp    bool   `json:"actsAfterGiveUp,omitempty"`
-	Pool               bool   `json:"pool,omitempty"`
+	Token              string   `json:"token"`
+	Sandbox            string   `json:"sandbox"`
+	Role               string   `json:"role"`
+	PodUID             string   `json:"podUid"`
+	LauncherID         string   `json:"launcherId"`
+	LeakCheckTag       string   `json:"leakCheckTag,omitempty"`
+	LeakCheckInstalled bool     `json:"leakCheckInstalled,omitempty"`
+	ResumesBySession   bool     `json:"resumesBySession,omitempty"`
+	ReadsWorkspace     bool     `json:"readsWorkspace,omitempty"`
+	TaskWorktrees      bool     `json:"taskWorktrees,omitempty"`
+	CredentialWait     bool     `json:"credentialWait,omitempty"`
+	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
+	Pool               bool     `json:"pool,omitempty"`
+	NestedFiles        bool     `json:"nestedFiles,omitempty"`
+	Actor              bool     `json:"actor,omitempty"`
+	AgentPrograms      []string `json:"agentPrograms,omitempty"`
+	// Orders names the orders of the controller that this launcher takes, such as
+	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
+	Orders []string `json:"orders,omitempty"`
+	// SendsReports says that this launcher sends the reports and the waits that its agent saves to Dispatch
+	// itself, and tells UnansweredReports in its state. A launcher from v41.31.0 to v49.2.0 names the programs of
+	// AgentPrograms too, but it gives each report to the daemon in a LauncherSavedReport, which the daemon no
+	// longer takes. launcherconn.Session.TakesAgentRun reads it, so that a start gate can ask it before a start
+	// through ACP (LauncherStart.Agent).
+	SendsReports bool `json:"sendsReports,omitempty"`
+	// DispatchTaskStart says that the image of this launcher has the command `dispatch task start`, by which an
+	// agent of a start through ACP gets its task: the daemon tells it no other way. The images of v54.2.0 to
+	// v57.0.0 do not have it, although their launchers say SendsReports. launcherconn.Session.TakesAgentRun reads it.
+	DispatchTaskStart bool `json:"dispatchTaskStart,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -148,6 +181,12 @@ type LauncherHello struct {
 // launcher already adopted for Issue writes the files anew and runs no provision again once one
 // succeeded, and one adopted for another issue refuses it, writing nothing. Every member is the
 // daemon's, so Validate's refusals are bugs of the daemon's, which the refusal names.
+//
+// Actor marks the adoption of an actor's launcher (LauncherHello.Actor), which the daemon sends on
+// the actor link. Its roles take their names from it rather than from the launcher's command line,
+// and carry no launcher token, since each role says hello with the actor token. It may carry no
+// provision file, and a controller actor's adoption, whose one role is the controller, may name no
+// repository, default branch or provision command: such an actor provisions no workspace.
 type LauncherAdopt struct {
 	ID            string                       `json:"id"`
 	Issue         string                       `json:"issue"`
@@ -158,6 +197,7 @@ type LauncherAdopt struct {
 	InitEnv       []string                     `json:"initEnv"`
 	Provision     map[string]string            `json:"provision"`
 	Roles         map[string]LauncherAdoptRole `json:"roles"`
+	Actor         bool                         `json:"actor,omitempty"`
 }
 
 // LauncherAdoptRole is one role's part of LauncherAdopt: the launcher token its own connection
@@ -189,11 +229,71 @@ type LauncherRefreshGitHubResult struct {
 	Error string `json:"error,omitempty"`
 }
 
+// LauncherHelloAck answers LauncherHello. With ActorFrames, the daemon takes launcher_drain on an
+// actor link and may send launcher_saved_list there, which the launcher answers with
+// launcher_saved_list_result. A launcher sends no launcher_drain without it, because an unknown
+// frame ends the connection.
 type LauncherHelloAck struct {
 	MemoryGuard *LauncherMemoryGuard `json:"memoryGuard,omitempty"`
 	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
 	KernelKills bool                 `json:"kernelKills,omitempty"`
 	AgentKills  bool                 `json:"agentKills,omitempty"`
+	// AgentRuns says that this daemon takes launcher_turn_ended. A launcher does not send it without that,
+	// because an unknown frame ends the connection.
+	AgentRuns   bool `json:"agentRuns,omitempty"`
+	ActorFrames bool `json:"actorFrames,omitempty"`
+}
+
+// LauncherSavedList asks an actor's launcher, on its actor link, for the saved reports of its roles
+// that have no final answer: in each role's XDG_STATE_HOME, `/legion/scratch/state/<slot>` on the
+// actor's volume, each `agent/saved/<key>.json` that is a saved report and has no
+// `<key>.answer.json` beside it. The launcher answers launcher_saved_list_result of the same ID on
+// that connection, at any time after its hello, before an adoption too. A warm pod's launcher takes
+// no launcher_saved_list: it ends the connection.
+type LauncherSavedList struct {
+	ID string `json:"id"`
+}
+
+// LauncherSavedHold is one saved report with no final answer: the slot of the role whose agent run
+// saved it, its key (the request's file name less `.json`), and the clock at its save.
+type LauncherSavedHold struct {
+	Slot    string    `json:"slot"`
+	Key     string    `json:"key"`
+	SavedAt time.Time `json:"savedAt"`
+}
+
+// MaxSavedListEntries bounds each list of launcher_saved_list_result, so that a result fits a
+// frame. A launcher that finds more sends the first of them and an Error that counts the rest:
+// any hold, unread file or error keeps the actor and its volume.
+const MaxSavedListEntries = 512
+
+// LauncherSavedListResult answers LauncherSavedList of the same ID. Holds are the saved reports
+// with no final answer, by slot and key. Unread names, as a path relative to
+// `/legion/scratch/state` (as `tester/agent/saved/x.json`), each request file the launcher could
+// not read or decode, or that is no regular file, and each slot that is a symbolic link (as
+// `tester`), which counts as a hold, since it may be one.
+// Error says why the list is incomplete: a directory the launcher could not read, or the entries
+// past MaxSavedListEntries, which it counts.
+type LauncherSavedListResult struct {
+	ID     string              `json:"id"`
+	Holds  []LauncherSavedHold `json:"holds,omitempty"`
+	Unread []string            `json:"unread,omitempty"`
+	Error  string              `json:"error,omitempty"`
+}
+
+// LauncherDrainSIGTERM is the reason of the drain an actor's launcher sends when it gets SIGTERM,
+// which Agent Substrate sends PID 1 when it drains or ends the actor's worker.
+const LauncherDrainSIGTERM = "sigterm"
+
+// LauncherDrain is an actor's launcher telling its owner, on the actor link, that the actor is about
+// to lose its worker, so that the owner can save the actor before it goes. The launcher keeps every
+// role running. Reason is one lowercase word, such as LauncherDrainSIGTERM. ActiveTurns counts the
+// roles whose agent run, which the launcher runs for an agent program such as claude-code, had a
+// turn running when the drain was sent. A role whose program the launcher does not run as an agent
+// run is not counted, since the launcher cannot see its turns.
+type LauncherDrain struct {
+	Reason      string `json:"reason"`
+	ActiveTurns int    `json:"activeTurns"`
 }
 
 type LauncherMemoryGuard struct {
@@ -285,6 +385,43 @@ const (
 	VolumeEpisodeRise     = "rise"
 )
 
+// LauncherVolumeReport: The size walk measures the directories that hold what a sweep can free
+// first (`/legion/scratch/tmp`, `/legion/go/build`, `/legion/scratch/cache` and
+// `/legion/scratch/bun`, from `ReclaimableRoots`), and only then lists `/legion` and measures the
+// rest in the order of their names. The walk has one minute. One of those four that first appears
+// during the walk is measured before the rest, once the listing of its parent finds it: one made
+// after its parent was listed can be missed. Each path gets an equal share of the time that is
+// left: that time divided by the number of paths that are not measured whole yet, where all that
+// `/legion` still has to be listed for count as one. The listing of `/legion` rests too when its
+// share is over, and the paths that rest go on before it does. So time that one path does not use
+// goes to the others. A path that is not measured whole when its share is over rests, and the walk
+// goes on with the next. When the walk has been at every path, it goes on with the ones that rest,
+// each where it stopped and again with equal shares, until each is whole or the minute is over:
+// first the ones that hold what a sweep can free, and then the others. No more than fifty paths
+// rest at once, and each further one is cut short at the end of its share. So a volume that the
+// walk can measure in one minute is measured whole, unless more than fifty of its paths need more
+// than their share. Beside a path that is too large, a path that a sweep can free can be cut short
+// too when it needs more than about half of the minute, because the other paths get their shares
+// first. A path that is cut short is told as at least the bytes counted until then, with `what was
+// left when its time was over` as the read that the walk could not make. Where it measured more
+// than fifty, it keeps the ones that a sweep can free, then the ones that were cut short, then the
+// largest of the others as it goes, fifty in all, still in the order it measured them, and counts
+// the rest, and the report carries those fifty and that count (`walkResult.keep`,
+// `packages/daemon/internal/launcher/volumewalk.go`).
+//
+// Only a walk that its one-minute budget or the container's stop ended before it reached every path
+// is told as cut, and each target a walk measured none of, and `/legion` or a child of it where the
+// walk did not list one in full — a directory it could not open or list or a file whose lstat was
+// refused, named with the read the kernel refused and its answer (`openat: permission denied`) and
+// never as a size, or, of a cut walk, one that it never began or a directory whose other contents
+// it did not list — is named as such; the trimmer's own line for that walk says the same facts.
+//
+// The launcher bounds what one report carries — how many sizes, how many names it could not measure,
+// how many refused `/proc` reads and how many recovered faults, with each path, reason and stack cut
+// in runes — and the report and the notice say how many entries that bound left out. The daemon holds
+// every report to the same caps on those four lists — 50 sizes, 50 unmeasured names, 25 refused
+// `/proc` reads and 3 faults (VolumeReportSizes and the three beside it) — and refuses a report that
+// holds more entries in any of them, whatever sent it (Validate).
 type LauncherVolumeReport struct {
 	Trimmer             string                  `json:"trimmer"`
 	Episode             int                     `json:"episode"`
@@ -314,8 +451,11 @@ const (
 )
 
 type LauncherChild struct {
-	Generation uint64 `json:"generation"`
-	PID        int    `json:"pid"`
+	Generation   uint64             `json:"generation"`
+	PID          int                `json:"pid"`
+	Agent        *LauncherAgent     `json:"agent,omitempty"`
+	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
+	ProcessKey   string             `json:"processKey,omitempty"`
 }
 
 type LauncherExit struct {
@@ -328,9 +468,28 @@ type LauncherExit struct {
 const LauncherExitSetupFailed = -2
 const LauncherExitMissingCheckout = -3
 
+// LauncherState is what the launcher says of its child. UnsentReports counts the reports that the agent
+// saved and that have no final answer, and UnsentReportsUnknown is true when the launcher could not list them.
+// UnansweredReports counts those of them about which Dispatch has not said anything yet.
 type LauncherState struct {
-	Child    *LauncherChild `json:"child,omitempty"`
-	LastExit *LauncherExit  `json:"lastExit,omitempty"`
+	Child                *LauncherChild `json:"child,omitempty"`
+	LastExit             *LauncherExit  `json:"lastExit,omitempty"`
+	UnsentReports        int            `json:"unsentReports,omitempty"`
+	UnansweredReports    int            `json:"unansweredReports,omitempty"`
+	UnsentReportsUnknown bool           `json:"unsentReportsUnknown,omitempty"`
+
+	LateReports []LauncherLateReport `json:"lateReports,omitempty"`
+}
+
+// LauncherLateReport is a report that the launcher still sends and that has no final answer 30 minutes after the
+// agent saved it. Why is what came of the last try.
+type LauncherLateReport struct {
+	Key     string    `json:"key"`
+	Issue   string    `json:"issue"`
+	Attempt string    `json:"attempt"`
+	Launch  uint64    `json:"launch"`
+	SavedAt time.Time `json:"savedAt"`
+	Why     string    `json:"why"`
 }
 
 type LauncherStart struct {
@@ -346,6 +505,7 @@ type LauncherStart struct {
 	ResumeSession    string                    `json:"resumeSession,omitempty"`
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
+	Agent            *LauncherAgentOrder       `json:"agent,omitempty"`
 }
 
 type LauncherGitHubCredential struct {
@@ -357,6 +517,10 @@ type LauncherGitHubCredential struct {
 func GenerationDir(generation uint64) string { return "g" + strconv.FormatUint(generation, 10) }
 
 const DispatchTokenBrokerVariable = "DISPATCH_TOKEN_BROKER"
+
+// ProcessKeyFileVariable names the private key with which the agent of a pane signs its requests to the daemon.
+// It is not AGENT_SECRETS_KEY_DIR, because on a box that has a sign-in of its own that one promises an enrolment.
+const ProcessKeyFileVariable = "LEGION_PROCESS_KEY_FILE"
 
 type SessionRefusal string
 
@@ -375,12 +539,25 @@ func (r SessionRefusal) Error() string {
 	return string(r)
 }
 
+type StartDisposition string
+
+const (
+	StartNotStarted StartDisposition = "not-started"
+	StartMayHaveRun StartDisposition = "may-have-run"
+)
+
 type LauncherStartResult struct {
-	ID                string         `json:"id"`
-	OK                bool           `json:"ok"`
-	RunningGeneration uint64         `json:"runningGeneration,omitempty"`
-	Error             string         `json:"error,omitempty"`
-	Session           SessionRefusal `json:"session,omitempty"`
+	ID                  string           `json:"id"`
+	OK                  bool             `json:"ok"`
+	RunningGeneration   uint64           `json:"runningGeneration,omitempty"`
+	Error               string           `json:"error,omitempty"`
+	Session             SessionRefusal   `json:"session,omitempty"`
+	Disposition         StartDisposition `json:"disposition,omitempty"`
+	CheckoutUnavailable bool             `json:"checkoutUnavailable,omitempty"`
+
+	// WaitsFor says which report of the run before has no answer of Dispatch yet. The order was not wrong, and
+	// the daemon gives it again.
+	WaitsFor string `json:"waitsFor,omitempty"`
 }
 
 type LauncherStop struct {
@@ -445,11 +622,23 @@ type AgentStart struct {
 	DeliveryID string `json:"deliveryId,omitempty"`
 }
 
-// AgentEnd is the end of a turn. TurnEnd is the shim's number of it, counted from 1 in each
-// shim process, which the daemon acknowledges with a TurnEndAck once it has recorded the end;
-// it is 0 from a shim that numbers no turn end.
+// AgentEnd is the end of a turn, or from the agent also an end it goes on from, which Continues
+// tells apart by the agent's own IsTerminal and Yielded; the shim sends the daemon only the end of
+// a turn, without the two. TurnEnd is the shim's number of it, counted from 1 in each shim
+// process, which the daemon acknowledges with a TurnEndAck once it has recorded the end; it is 0
+// from a shim that numbers no turn end.
 type AgentEnd struct {
-	TurnEnd uint64 `json:"turnEnd,omitempty"`
+	TurnEnd    uint64 `json:"turnEnd,omitempty"`
+	IsTerminal *bool  `json:"isTerminal,omitempty"`
+	Yielded    *bool  `json:"yielded,omitempty"`
+}
+
+// Continues reports whether the agent goes on with its own work after this end, as it does for a
+// retry or a switch to another model, so the end is no turn's. An agent that waits for a
+// background job, or has queued input to read, has yielded: that end is its turn's, although
+// isTerminal is false. An agent that sends no isTerminal ends its turn with each agent_end.
+func (f AgentEnd) Continues() bool {
+	return f.IsTerminal != nil && !*f.IsTerminal && (f.Yielded == nil || !*f.Yielded)
 }
 
 // TurnEndAck tells the shim that the daemon has recorded every turn end numbered TurnEnd or
@@ -458,7 +647,10 @@ type TurnEndAck struct {
 	TurnEnd uint64 `json:"turnEnd"`
 }
 
-const PromptStatusCompleted = "completed"
+const (
+	PromptStatusCompleted = "completed"
+	PromptStatusAborted   = "aborted"
+)
 
 type PromptResult struct {
 	ID           string       `json:"id"`
@@ -619,6 +811,9 @@ func (LauncherAdopt) FrameType() string                { return TypeLauncherAdop
 func (LauncherAdoptResult) FrameType() string          { return TypeLauncherAdoptResult }
 func (LauncherRefreshGitHub) FrameType() string        { return TypeLauncherRefreshGitHub }
 func (LauncherRefreshGitHubResult) FrameType() string  { return TypeLauncherRefreshGitHubResult }
+func (LauncherSavedList) FrameType() string            { return TypeLauncherSavedList }
+func (LauncherSavedListResult) FrameType() string      { return TypeLauncherSavedListResult }
+func (LauncherDrain) FrameType() string                { return TypeLauncherDrain }
 func (ModelTotals) FrameType() string                  { return TypeModelTotals }
 func (ModelTotalsResult) FrameType() string            { return TypeModelTotalsResult }
 func (ModelTotalsFinal) FrameType() string             { return TypeModelTotalsFinal }
@@ -828,6 +1023,70 @@ func (f LauncherRefreshGitHubResult) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherRefreshGitHubResult, plain(f))
 }
 
+func (f LauncherSavedList) MarshalJSON() ([]byte, error) {
+	type plain LauncherSavedList
+	return marshalFrame(TypeLauncherSavedList, plain(f))
+}
+
+func (f LauncherSavedListResult) MarshalJSON() ([]byte, error) {
+	type plain LauncherSavedListResult
+	return marshalFrame(TypeLauncherSavedListResult, plain(f))
+}
+
+func (f LauncherDrain) MarshalJSON() ([]byte, error) {
+	type plain LauncherDrain
+	return marshalFrame(TypeLauncherDrain, plain(f))
+}
+
+func (f LauncherSavedList) Validate() error {
+	if f.ID == "" {
+		return fmt.Errorf("%w: launcher_saved_list carries no id", ErrMalformedFrame)
+	}
+	return nil
+}
+
+// Validate refuses a result with no id, a list longer than MaxSavedListEntries, a hold whose slot
+// is not a role's directory name (a plain path element not starting with `.`), whose key is not a
+// plain file name or whose save time is missing, and an unread entry that names nothing.
+func (f LauncherSavedListResult) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_saved_list_result carries no id", ErrMalformedFrame)
+	case len(f.Holds) > MaxSavedListEntries:
+		return fmt.Errorf("%w: launcher_saved_list_result holds %d entries, limit %d", ErrMalformedFrame, len(f.Holds), MaxSavedListEntries)
+	case len(f.Unread) > MaxSavedListEntries:
+		return fmt.Errorf("%w: launcher_saved_list_result names %d unread files, limit %d", ErrMalformedFrame, len(f.Unread), MaxSavedListEntries)
+	}
+	for i, hold := range f.Holds {
+		switch {
+		case !plainName(hold.Slot) || strings.HasPrefix(hold.Slot, "."):
+			return fmt.Errorf("%w: launcher_saved_list_result hold %d names slot %q, which is no role's directory", ErrMalformedFrame, i, redact.Runes(hold.Slot, 80))
+		case !plainName(hold.Key):
+			return fmt.Errorf("%w: launcher_saved_list_result hold %d key %q is not a plain file name", ErrMalformedFrame, i, redact.Runes(hold.Key, 80))
+		case hold.SavedAt.IsZero():
+			return fmt.Errorf("%w: launcher_saved_list_result hold %d carries no savedAt", ErrMalformedFrame, i)
+		}
+	}
+	for i, file := range f.Unread {
+		if file == "" {
+			return fmt.Errorf("%w: launcher_saved_list_result unread entry %d names no file", ErrMalformedFrame, i)
+		}
+	}
+	return nil
+}
+
+var launcherDrainReasonShape = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+func (f LauncherDrain) Validate() error {
+	switch {
+	case !launcherDrainReasonShape.MatchString(f.Reason):
+		return fmt.Errorf("%w: launcher_drain reason %q is not one lowercase word", ErrMalformedFrame, redact.Runes(f.Reason, 40))
+	case f.ActiveTurns < 0:
+		return fmt.Errorf("%w: launcher_drain counts %d active turns", ErrMalformedFrame, f.ActiveTurns)
+	}
+	return nil
+}
+
 func (f Hello) Validate() error {
 	if f.BootToken == "" {
 		return fmt.Errorf("%w: hello carries no bootToken", ErrMalformedFrame)
@@ -895,7 +1154,7 @@ func validateWorkspaceMergedHeads(kind string, heads []string) error {
 		return fmt.Errorf("%w: %s carries %d merged heads, limit %d", ErrMalformedFrame, kind, len(heads), MaxWorkspaceWorkMergedHeads)
 	}
 	for i, head := range heads {
-		if !commitIDShape.MatchString(head) {
+		if !commitid.Valid(head) {
 			return fmt.Errorf("%w: %s mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, kind, i, cutForError(head))
 		}
 	}
@@ -908,9 +1167,11 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result carries no id", ErrMalformedFrame)
 	case !f.OK && f.Error == "":
 		return fmt.Errorf("%w: workspace-work-result refuses without a reason", ErrMalformedFrame)
+	case !f.OK && (f.Changed || f.Count != 0 || len(f.Commits) != 0):
+		return fmt.Errorf("%w: workspace-work-result refuses and still reports work", ErrMalformedFrame)
 	case f.OK && f.Head == "":
 		return fmt.Errorf("%w: workspace-work-result carries no head", ErrMalformedFrame)
-	case f.Head != "" && !commitIDShape.MatchString(f.Head):
+	case f.Head != "" && !commitid.Valid(f.Head):
 		return fmt.Errorf("%w: workspace-work-result head %q is not a commit id", ErrMalformedFrame, cutForError(f.Head))
 	case len(f.Commits) > MaxWorkspaceWorkCommits:
 		return fmt.Errorf("%w: workspace-work-result lists %d commits, limit %d", ErrMalformedFrame, len(f.Commits), MaxWorkspaceWorkCommits)
@@ -918,26 +1179,19 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result counts %d commits and lists %d", ErrMalformedFrame, f.Count, len(f.Commits))
 	}
 	for i, commit := range f.Commits {
-		if !commitIDShape.MatchString(commit) {
+		if !commitid.Valid(commit) {
 			return fmt.Errorf("%w: workspace-work-result commit %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
 		}
 	}
 	return nil
 }
 
-// commitIDShape is a whole commit id as the workspace names it: 40 lowercase hex digits, or 64 in a
-// SHA-256 repository. It holds a workspace answer's head and commits, and a request's merged heads,
-// which in a SHA-256 repository are the 64-digit commits origin holds that the read again leaves out
-// (runtime/sandbox leaveOutOriginHeld). A shim built before this refuses a request with a 64-digit
-// merged head as malformed; the read again then fails and the first read's work stands, as when the
-// daemon refused to send it.
-var commitIDShape = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
-
 func cutForError(value string) string {
-	if len(value) <= 64 {
+	limit, _ := commitid.HexLength(commitid.SHA256)
+	if len(value) <= limit {
 		return value
 	}
-	return value[:64] + "…"
+	return value[:limit] + "…"
 }
 
 var digestShape = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -1031,18 +1285,32 @@ func (f Hello2) Validate() error {
 	if f.BootToken == "" {
 		return fmt.Errorf("%w: hello2 carries no bootToken", ErrMalformedFrame)
 	}
-	if f.AgentSecrets == nil {
+	return validateAgentSecrets("hello2", f.AgentSecrets)
+}
+
+// Validate reads the login of a child, which the daemon acts on. The rest of a state is a report.
+func (f LauncherState) Validate() error {
+	if f.Child == nil {
 		return nil
 	}
-	switch id := f.AgentSecrets; {
+	if key := f.Child.ProcessKey; key != "" && !thumbprintShape.MatchString(key) {
+		return fmt.Errorf("%w: launcher_state child processKey is not a base64url SHA-256", ErrMalformedFrame)
+	}
+	return validateAgentSecrets("launcher_state child", f.Child.AgentSecrets)
+}
+
+func validateAgentSecrets(kind string, id *AgentSecretsHello) error {
+	switch {
+	case id == nil:
+		return nil
 	case id.Thumbprint == "":
-		return fmt.Errorf("%w: hello2 agentSecrets carries no thumbprint", ErrMalformedFrame)
+		return fmt.Errorf("%w: %s agentSecrets carries no thumbprint", ErrMalformedFrame, kind)
 	case !thumbprintShape.MatchString(id.Thumbprint):
-		return fmt.Errorf("%w: hello2 agentSecrets thumbprint is not a base64url SHA-256", ErrMalformedFrame)
+		return fmt.Errorf("%w: %s agentSecrets thumbprint is not a base64url SHA-256", ErrMalformedFrame, kind)
 	case id.PodToken == "":
-		return fmt.Errorf("%w: hello2 agentSecrets carries no podToken", ErrMalformedFrame)
+		return fmt.Errorf("%w: %s agentSecrets carries no podToken", ErrMalformedFrame, kind)
 	case strings.Count(id.PodToken, ".") != 2:
-		return fmt.Errorf("%w: hello2 agentSecrets podToken is not a JWT", ErrMalformedFrame)
+		return fmt.Errorf("%w: %s agentSecrets podToken is not a JWT", ErrMalformedFrame, kind)
 	}
 	return nil
 }
@@ -1053,10 +1321,14 @@ func (f LauncherHello) Validate() error {
 		return fmt.Errorf("%w: launcher_hello carries no token", ErrMalformedFrame)
 	case f.Sandbox == "":
 		return fmt.Errorf("%w: launcher_hello carries no sandbox", ErrMalformedFrame)
-	case f.Role == "" && !f.Pool:
+	case f.Role == "" && !f.Pool && !f.Actor:
 		return fmt.Errorf("%w: launcher_hello carries no role", ErrMalformedFrame)
 	case f.Role != "" && f.Pool:
 		return fmt.Errorf("%w: a pool launcher_hello names role %q", ErrMalformedFrame, f.Role)
+	case f.Role != "" && f.Actor:
+		return fmt.Errorf("%w: an actor launcher_hello names role %q: each role says hello on a connection of its own", ErrMalformedFrame, f.Role)
+	case f.Actor && f.Pool:
+		return fmt.Errorf("%w: a launcher_hello is both an actor's and a warm pod's", ErrMalformedFrame)
 	case f.PodUID == "":
 		return fmt.Errorf("%w: launcher_hello carries no podUid", ErrMalformedFrame)
 	case f.LauncherID == "":
@@ -1079,8 +1351,8 @@ func (f LauncherStart) Validate() error {
 		return fmt.Errorf("%w: launcher_start claim %q is not a single path element", ErrMalformedFrame, f.Claim)
 	}
 	for name := range f.Files {
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
-			return fmt.Errorf("%w: launcher_start file name %q is not a plain file name", ErrMalformedFrame, name)
+		if name == "." || strings.ContainsRune(name, 0) || !filepath.IsLocal(filepath.FromSlash(name)) || path.Clean(name) != name {
+			return fmt.Errorf("%w: launcher_start file name %q is no path under the generation's directory", ErrMalformedFrame, name)
 		}
 	}
 	if credential := f.GitHubCredential; credential != nil {
@@ -1110,7 +1382,7 @@ func (f LauncherStart) Validate() error {
 			return fmt.Errorf("%w: launcher_start argv holds %s %d times, want it exactly once for resumeSession", ErrMalformedFrame, resume, held)
 		}
 	}
-	return nil
+	return f.validateAgent()
 }
 
 // Validate refuses an adoption the launcher cannot act on before it writes anything: one with no
@@ -1119,17 +1391,27 @@ func (f LauncherStart) Validate() error {
 // not a plain path element or starts with `.`, where the pod keeps directories that are no
 // role's; a role with no launcher token; and a gh path that is empty, absolute, climbs out of the
 // role's gh directory or is not in its clean form (path.Clean).
+//
+// An actor's adoption (Actor) differs in three rules: it may carry no provision file; a role that
+// carries a launcher token is refused, since every role says hello with the actor token; and an
+// adoption whose one role is the controller may name no repository, and then names no default
+// branch and no provision command either, since there is no workspace to provision.
 func (f LauncherAdopt) Validate() error {
+	bare := f.Actor && f.Repo == ""
 	switch {
-	case f.Repo == "":
+	case bare && !f.controllerOnly():
+		return fmt.Errorf("%w: an actor's launcher_adopt carries no repo, which only a controller actor's adoption may leave out", ErrMalformedFrame)
+	case f.Repo == "" && !bare:
 		return fmt.Errorf("%w: launcher_adopt carries no repo", ErrMalformedFrame)
-	case f.DefaultBranch == "":
+	case bare && (f.DefaultBranch != "" || len(f.InitArgv) != 0):
+		return fmt.Errorf("%w: an actor's launcher_adopt carries no repo and still names a defaultBranch or an initArgv", ErrMalformedFrame)
+	case f.DefaultBranch == "" && !bare:
 		return fmt.Errorf("%w: launcher_adopt carries no defaultBranch", ErrMalformedFrame)
 	case !filepath.IsAbs(f.Workspace) || filepath.Clean(f.Workspace) != f.Workspace:
 		return fmt.Errorf("%w: launcher_adopt workspace %q is not an absolute clean path", ErrMalformedFrame, f.Workspace)
-	case len(f.InitArgv) == 0:
+	case len(f.InitArgv) == 0 && !bare:
 		return fmt.Errorf("%w: launcher_adopt carries no initArgv", ErrMalformedFrame)
-	case len(f.Provision) == 0:
+	case len(f.Provision) == 0 && !f.Actor:
 		return fmt.Errorf("%w: launcher_adopt carries no provision file", ErrMalformedFrame)
 	}
 	for name := range f.Provision {
@@ -1149,8 +1431,11 @@ func (f LauncherAdopt) Validate() error {
 		if !plainName(role) || strings.HasPrefix(role, ".") {
 			return fmt.Errorf("%w: launcher_adopt role %q is not a plain path element", ErrMalformedFrame, role)
 		}
-		if files.LauncherToken == "" {
+		if files.LauncherToken == "" && !f.Actor {
 			return fmt.Errorf("%w: launcher_adopt role %s carries no launcherToken", ErrMalformedFrame, role)
+		}
+		if files.LauncherToken != "" && f.Actor {
+			return fmt.Errorf("%w: an actor's launcher_adopt role %s carries a launcherToken: each role says hello with the actor token", ErrMalformedFrame, role)
 		}
 		for name := range files.GH {
 			if strings.ContainsRune(name, 0) || !filepath.IsLocal(filepath.FromSlash(name)) || path.Clean(name) != name {
@@ -1159,6 +1444,11 @@ func (f LauncherAdopt) Validate() error {
 		}
 	}
 	return nil
+}
+
+func (f LauncherAdopt) controllerOnly() bool {
+	_, controller := f.Roles[string(claim.RoleController)]
+	return len(f.Roles) == 1 && controller
 }
 
 // plainName is whether name is one path element: not empty, not `.` or `..`, and holding no `/`
@@ -1347,6 +1637,12 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherRefreshGitHub](trimmed)
 	case TypeLauncherRefreshGitHubResult:
 		return decodeInto[LauncherRefreshGitHubResult](trimmed)
+	case TypeLauncherSavedList:
+		return decodeInto[LauncherSavedList](trimmed)
+	case TypeLauncherSavedListResult:
+		return decodeInto[LauncherSavedListResult](trimmed)
+	case TypeLauncherDrain:
+		return decodeInto[LauncherDrain](trimmed)
 	case TypeModelTotals:
 		return decodeInto[ModelTotals](trimmed)
 	case TypeModelTotalsResult:
@@ -1357,6 +1653,26 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LegionSetModel](trimmed)
 	case TypeTurnEndAck:
 		return decodeInto[TurnEndAck](trimmed)
+	case TypeLauncherTurnEnded:
+		return decodeInto[LauncherTurnEnded](trimmed)
+	case TypeLauncherTurnEndedAnswer:
+		return decodeInto[LauncherTurnEndedAnswer](trimmed)
+	case TypeLauncherSavedReport:
+		return decodeInto[LauncherSavedReport](trimmed)
+	case TypeLauncherSavedReportAnswer:
+		return decodeInto[LauncherSavedReportAnswer](trimmed)
+	case TypeLauncherCancelTurn:
+		return decodeInto[LauncherCancelTurn](trimmed)
+	case TypeLauncherCancelTurnAnswer:
+		return decodeInto[LauncherCancelTurnAnswer](trimmed)
+	case TypeLauncherCompact:
+		return decodeInto[LauncherCompact](trimmed)
+	case TypeLauncherCompactAnswer:
+		return decodeInto[LauncherCompactAnswer](trimmed)
+	case TypeLauncherAdmission:
+		return decodeInto[LauncherAdmission](trimmed)
+	case TypeLauncherAdmissionAnswer:
+		return decodeInto[LauncherAdmissionAnswer](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

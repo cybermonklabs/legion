@@ -1,4 +1,4 @@
-import { ISSUE_UPDATE_PATCH_FIELDS } from "@legion/contracts";
+import { ISSUE_UPDATE_PATCH_FIELDS, isIssueCloseRefusal } from "@legion/contracts";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { commandLine } from "../dispatch-command";
 import {
@@ -9,7 +9,7 @@ import {
 } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
 import { messageFor } from "../errors";
-import { optionalString } from "./context";
+import { type DryRunContext, optionalString } from "./context";
 import { withWriteRecipients } from "./results";
 
 export function refusalWithCode(error: unknown, ...clauses: string[]): unknown {
@@ -152,6 +152,20 @@ function nextSteps(
   ];
 }
 
+export function endedSentence(text: string): string {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
+export function unansweredDryRun(
+  { deadline, deadlineMs }: Pick<DryRunContext, "deadline" | "deadlineMs">,
+  tried: string,
+  failure: string,
+  then: string
+): string {
+  const why = deadline.aborted ? `Dispatch gave no answer within ${deadlineMs / 1000} s` : failure;
+  return `the dry run could not ${tried}: ${endedSentence(why)} ${then}`;
+}
+
 export function dispatchAnswered(error: unknown, status: number): error is DispatchServiceError {
   return error instanceof DispatchServiceError && error.fromDispatch && error.status === status;
 }
@@ -188,7 +202,7 @@ export function refuseMissingPost(
   error: unknown,
   post: { readonly kind: "comment" | "message"; readonly id: string }
 ): unknown {
-  return dispatchNotFound(error)
+  return dispatchNotFound(error, post.kind)
     ? refusalWithCode(error, `this Dispatch holds no ${post.kind} ${post.id}`)
     : error;
 }
@@ -204,18 +218,38 @@ export interface ClosingNote {
   readonly answer?: unknown;
 }
 
-export function closeAccount(error: unknown, closingNote: ClosingNote): string {
+/**
+ * The account of a close whose reason landed and whose write failed. `stepsFirst`: the write
+ * commits steps on other issues before Dispatch decides the named issue's close (a status change
+ * with include_children or unlink_children), so it can fail after issues it reached changed, and
+ * Dispatch's `changed` leaves out the issues the caller cannot see: whom it reached is not known.
+ */
+export function closeAccount(
+  error: unknown,
+  closingNote: ClosingNote,
+  { stepsFirst = false }: { readonly stepsFirst?: boolean } = {}
+): string {
+  const refusedClose =
+    error instanceof DispatchServiceError &&
+    error.fromDispatch &&
+    isIssueCloseRefusal(error.status, error.code);
   const posted = `the reason already landed as message ${closingNote.id} (${closingNote.ref})`;
   const fix =
     error instanceof DispatchGatewayError && error.transient
       ? ""
       : "fix what refused the close, then ";
-  const uncertain = writeMayHaveLanded(error);
-  const account = uncertain
-    ? `${posted}, and the close may or may not have taken effect. Read the issue's status before retrying: done means it closed; otherwise retry with a reason that points at message ${closingNote.id}, since retrying this call posts its reason again`
-    : `${posted} but the issue did not close. Retrying this call posts its reason again, so ${fix}retry with a reason that points at message ${closingNote.id}`;
+  const uncertain = !refusedClose && writeMayHaveLanded(error);
+  let account: string;
+  if (refusedClose) {
+    const remedy = error.status === 409 ? "fix what refused the close, then " : "";
+    account = `the reason was posted; the issue stayed open. Retrying this call posts its reason again, so ${remedy}retry with a reason that points at message ${closingNote.id} (${closingNote.ref})`;
+  } else if (uncertain) {
+    account = `${posted}, and the close may or may not have taken effect. Read the issue's status before retrying: done means it closed; otherwise retry with a reason that points at message ${closingNote.id}, since retrying this call posts its reason again`;
+  } else {
+    account = `${posted} but the issue did not close. Retrying this call posts its reason again, so ${fix}retry with a reason that points at message ${closingNote.id}`;
+  }
   return withWriteRecipients({ text: account, details: {} }, closingNote.answer, {
-    additional: uncertain ? [undefined] : [],
+    additional: uncertain || stepsFirst ? [undefined] : [],
   }).text;
 }
 
@@ -235,11 +269,21 @@ export function withAccount(error: unknown, account: string): Error {
   return new Error(told, { cause: error });
 }
 
-function dispatchNotFound(error: unknown): error is DispatchServiceError {
+const MISSING_CODES = {
+  ask: "ASK_NOT_FOUND",
+  comment: "COMMENT_NOT_FOUND",
+  message: "MESSAGE_NOT_FOUND",
+  issue: "ISSUE_NOT_FOUND",
+} as const;
+
+export function dispatchNotFound(
+  error: unknown,
+  kind: keyof typeof MISSING_CODES
+): error is DispatchServiceError {
   return (
     !(error instanceof DispatchNoRouteError) &&
     dispatchAnswered(error, 404) &&
-    error.code === "NOT_FOUND"
+    (error.code === "NOT_FOUND" || error.code === MISSING_CODES[kind])
   );
 }
 
@@ -253,11 +297,16 @@ export async function refuseMissingOfRef(
   ownerName: string,
   readOwner: () => Promise<unknown>
 ): Promise<unknown> {
-  if (!dispatchNotFound(error)) return error;
+  if (
+    !dispatchNotFound(error, kind) &&
+    !(owner.kind === "issue" && dispatchNotFound(error, "issue"))
+  ) {
+    return error;
+  }
   const missingOwner = await readOwner().then(
     () => undefined,
     (caught: unknown) => {
-      if (owner.kind === "issue" && dispatchNotFound(caught)) {
+      if (owner.kind === "issue" && dispatchNotFound(caught, "issue")) {
         return refusalWithCode(error, `this Dispatch holds no issue ${owner.issue}`);
       }
       if (caught instanceof DocumentNotFoundError) return caught;

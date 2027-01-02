@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When Dispatch upgrades first, the Legion 50.0.3 daemon can restart failed work with its existing Take request. The replacement keeps the settled findings, and upgrading the daemon keeps an already granted replacement.
+time: 2027-01-01T12:11:50Z
+custom:
+  Issue: INFRA-3570

@@ -45,6 +45,7 @@ describe.skipIf(!dispatchStackEnabled)("a long output of a test, as Dispatch kee
   }, 60_000);
 
   test("the stored text of an output over 64 KiB starts at the output's start, or says that its start was cut", async () => {
+    useRowGuard(180_000);
     if (stack === undefined) throw new Error("the CI results stack did not start");
     const dir = join(work, "checkout");
     const sha = commitSpec(work, dir, join(FIXTURES, "spec"), "long output");

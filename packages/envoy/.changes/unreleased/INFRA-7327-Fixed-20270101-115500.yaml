@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch closes a live socket (`/ws/live`) at most one second after it finds that the credential that opened the socket has ended, also when the page has stopped reading. A write to such a page could keep the socket open for up to ten seconds more.
+time: 2027-01-01T11:55:00Z
+custom:
+  Issue: INFRA-7327

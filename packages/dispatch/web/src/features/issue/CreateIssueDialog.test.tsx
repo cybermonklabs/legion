@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
+import type { CreateIssueInput, Issue, Project } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the dialog form's own submit, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -6,15 +7,14 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { disarm } from "../../__tests__/armed-press";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
-import type { CreateIssueInput, Issue, Project } from "../../api/types";
+import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
 import { pressIsArmedOwn } from "../../components/focus-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -75,7 +75,7 @@ interface RenderedDialog {
 
 function renderDialog(
   user: UserEvent,
-  create: (input: CreateIssueInput) => Promise<Issue>,
+  create: (input: CreateIssueInput, bounds: WriteBounds) => Promise<Issue>,
   path = "/",
   onClose = () => {},
   readProjects: () => Promise<Project[]> = () => Promise.resolve(projects)
@@ -721,5 +721,84 @@ test("a create the reader stopped says Retry asks again under its key, not that 
   } finally {
     realClock();
     view.unmount();
+  }
+});
+
+test("a create in doubt gives Dispatch's last answer, and offers no Retry once Dispatch has refused it for good", async () => {
+  jest.useFakeTimers();
+  const endings = [
+    new NetworkError("/api/v1/issues", new TypeError("Failed to fetch")),
+    refusedBeforeKey(),
+    new ApiError(413, { code: "CAP_EXCEEDED", error: "the spec is too large" }),
+  ];
+  const view = renderDialog(userOnFakeClock(), async (_input, bounds) => {
+    bounds.sent?.({ method: "POST", path: "/api/v1/issues" });
+    throw endings.shift();
+  });
+  const unsure = "Dispatch has not confirmed the new issue: it may have been made.";
+  const said = () => screen.getByRole("alert").querySelector("p")?.textContent;
+  try {
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Flaky create");
+    await view.user.click(screen.getByRole("button", { name: "Create" }));
+    await tick(2_000);
+    expect(said()).toBe(
+      `${unsure} Dispatch's last answer: "This attempt was forbidden". With a Retry, it can be made twice.`
+    );
+
+    await view.user.click(screen.getByRole("button", { name: "Retry" }));
+    await tick(0);
+    expect(endings).toEqual([]);
+    expect(said()).toBe(`${unsure} Dispatch's last answer: "the spec is too large".`);
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create" })).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    realClock();
+  }
+});
+
+test("a possible duplicate after a doubt says both, also while Create anyway is out, and what Create anyway ends with keeps the doubt", async () => {
+  jest.useFakeTimers();
+  const duplicate = "This looks like CORE-7 Flaky create.";
+  const forced = Promise.withResolvers<Issue>();
+  const answers = [
+    () => Promise.reject(new NetworkError("/api/v1/issues", new TypeError("Failed to fetch"))),
+    () => Promise.reject(refusedBeforeKey()),
+    () => Promise.reject(new ApiError(409, { code: "POSSIBLE_DUPLICATE", error: duplicate })),
+    () => forced.promise,
+  ];
+  const sent: CreateIssueInput[] = [];
+  const view = renderDialog(userOnFakeClock(), (input, bounds) => {
+    sent.push(input);
+    bounds.sent?.({ method: "POST", path: "/api/v1/issues" });
+    return answers.shift()?.() ?? Promise.reject(new Error("one create too many"));
+  });
+  const unsure = "Dispatch has not confirmed the new issue: it may have been made.";
+  try {
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Flaky create");
+    await view.user.click(screen.getByRole("button", { name: "Create" }));
+    await tick(2_000);
+    await view.user.click(screen.getByRole("button", { name: "Retry" }));
+    await tick(0);
+    expect(sent).toHaveLength(3);
+    expect(screen.getByText(`${unsure} ${duplicate}`)).toBeInTheDocument();
+
+    await view.user.click(screen.getByRole("button", { name: "Create anyway" }));
+    await tick(0);
+    expect(sent.at(-1)).toMatchObject({ force: true });
+    expect(screen.getByText(`${unsure} ${duplicate}`)).toBeInTheDocument();
+
+    await act(async () => forced.reject(refusedBeforeKey()));
+    await tick(0);
+    expect(screen.getByRole("alert").textContent).toStartWith(
+      `${unsure} Dispatch's last answer: "This attempt was forbidden".`
+    );
+  } finally {
+    view.unmount();
+    realClock();
   }
 });

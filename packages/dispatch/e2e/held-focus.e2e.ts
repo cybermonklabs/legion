@@ -4,8 +4,7 @@
  */
 import { type AddressInfo, createServer, type Socket } from "node:net";
 
-import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
-import type { RecordResponse } from "../web/src/api/types";
+import { INBOX_DISMISSED_PAGE, type RecordResponse } from "@legion/contracts";
 import { ANSWER_LINES } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { KEPT_SEND_RESUME_MS, type KeptWrite } from "../web/src/features/writes/write-storage";
@@ -31,7 +30,7 @@ import {
   snoozeAsk,
   syncArchitectureSource,
 } from "./api";
-import { openAskRecipients } from "./ask-card";
+import { openCardRecipients } from "./ask-card";
 import { openBoardPages } from "./board-seed";
 import { blockId } from "./editor";
 import {
@@ -52,7 +51,7 @@ import {
   untilRoutesSeeRequests,
 } from "./held-press";
 import { drawer } from "./inbox-drawer";
-import { askCard, askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { askCard, askControls, assignInMore, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
   asSession,
   replyRowId,
@@ -60,7 +59,7 @@ import {
   seedBulkReplyThreads,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { openIssueDetails } from "./issue-details";
+import { issueFootReferences } from "./issue-details";
 import { nodeRow } from "./issue-page-g";
 import { openPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
@@ -76,6 +75,7 @@ import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { pickReference } from "./ref-picker";
 import { sqlLiteral } from "./seed";
+import { openSignOut } from "./shell";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 
 test.use({ viewport: { height: 900, width: 1280 } });
@@ -88,7 +88,7 @@ const agent = {
 const button = (surface: Page | Locator, name: string | RegExp) =>
   surface.getByRole("button", { exact: true, name });
 const issueURL = (key: string, suffix = "") => new RegExp(`/api/v1/issues/${key}${suffix}$`);
-const versions = /\/api\/v1\/artifacts\/[^/]+\/versions$/;
+const versions = /\/api\/v2\/artifacts\/[^/]+\/versions$/;
 
 interface PressOptions {
   key?: string;
@@ -199,7 +199,7 @@ async function seedIssue(title: string, spec?: string) {
 
 test("Sign out keeps keyboard focus while signing out", async ({ page }) => {
   await page.goto("/");
-  await checkPress(button(page, "Sign out"), "Sign out", /Signing out/, "POST", /\/auth\/logout$/);
+  await checkPress(await openSignOut(page), "Sign out", /Signing out/, "POST", /\/auth\/logout$/);
 });
 
 test("Architecture Refresh keeps keyboard focus while syncing", async ({ page }) => {
@@ -219,7 +219,7 @@ test("Architecture Refresh keeps keyboard focus while syncing", async ({ page })
     "Architecture Refresh",
     /Refreshing/,
     "POST",
-    /\/api\/v1\/projects\/CORE\/architecture-sources\/legion\/arch\/sync$/
+    /\/api\/v2\/projects\/CORE\/architecture-syncs$/
   );
 });
 
@@ -246,10 +246,15 @@ function pendingMachineLogin(): RecordResponse {
   };
 }
 
-for (const [label, busy] of [
-  ["Look up", /Looking up/],
-  ["Approve", /Approving/],
-  ["Deny", /Denying/],
+for (const [label, busy, method, url] of [
+  ["Look up", /Looking up/, "POST", /\/api\/v2\/machine-login-lookups$/],
+  [
+    "Approve",
+    /Approving/,
+    "POST",
+    new RegExp(`/api/v1/credential-requests/${machineRecord}/approve$`),
+  ],
+  ["Deny", /Denying/, "PUT", new RegExp(`/api/v2/credential-requests/${machineRecord}/state$`)],
 ] as const) {
   test(`Machine login ${label} keeps keyboard focus during its request`, async ({ page }) => {
     await setMachineLogins([{ code: "WXYZ-4321", record: pendingMachineLogin() }]);
@@ -258,11 +263,7 @@ for (const [label, busy] of [
     await code.fill("wxyz4321");
     await expect(code, `${label}: machine code is normalized`).toHaveValue("WXYZ-4321");
     if (label !== "Look up") await button(page, "Look up").press("Enter");
-    const url =
-      label === "Look up"
-        ? /\/api\/v1\/credential-requests\/machine-lookup$/
-        : new RegExp(`/api/v1/credential-requests/${machineRecord}/${label.toLowerCase()}$`);
-    await checkPress(button(page, label), `Machine login ${label}`, busy, "POST", url);
+    await checkPress(button(page, label), `Machine login ${label}`, busy, method, url);
   });
 }
 
@@ -289,8 +290,8 @@ test("Expired credential Dismiss keeps keyboard focus during dismissal", async (
     button(page, "Dismiss expired secret request RETIRED_API_KEY"),
     "Expired credential Dismiss",
     /Dismissing/,
-    "POST",
-    new RegExp(`/api/v1/credential-requests/${record}/dismiss$`)
+    "PUT",
+    new RegExp(`/api/v2/credential-requests/${record}/state$`)
   );
 });
 
@@ -335,7 +336,7 @@ for (const label of ["Save", "What changed?", "Name toolbar opener"] as const) {
   });
 }
 
-test("Rebuild from the latest version keeps keyboard focus while rebuilding", async ({ page }) => {
+test("Rebuild this document keeps keyboard focus while rebuilding", async ({ page }) => {
   const issue = await seedIssue("Rebuild document", "The original text.\n");
   await page.route(/\/api\/v1\/artifacts\/[^/]+\/text$/, (route) =>
     route.request().method() === "GET"
@@ -348,11 +349,11 @@ test("Rebuild from the latest version keeps keyboard focus while rebuilding", as
   page.on("dialog", (dialog) => void dialog.accept());
   await page.goto(`/issues/${issue.key}/spec`);
   await checkPress(
-    button(page, "Rebuild from the latest version"),
+    button(page, "Rebuild this document"),
     "Rebuild",
     /Rebuilding/,
     "POST",
-    /\/api\/v1\/artifacts\/[^/]+\/rebuild$/
+    /\/api\/v2\/artifacts\/[^/]+\/rebuilds$/
   );
 });
 
@@ -366,7 +367,7 @@ for (const label of ["Reason box", "Request changes opener"] as const) {
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     const opener = button(page, "Request changes");
     const reason = dialog.getByLabel("Reason");
-    const url = new RegExp(`/api/v1/artifacts/${artifact}/reviews$`);
+    const url = new RegExp(`/api/v1/artifacts/${artifact}/versions/\\d+/reviews$`);
     if (label === "Request changes opener") {
       await checkOpener({
         opener,
@@ -462,6 +463,10 @@ for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
     const title = dialog.getByRole("textbox", { name: "Title" });
     await expect(title, `${label}: creation dialog opens on Title`).toBeFocused();
     await title.fill(label === "Create anyway" ? subject : "New replay tool");
+    await expect(
+      button(dialog, "Create"),
+      `${label}: a project is chosen, so the form takes a press`
+    ).toBeEnabled();
     const spec = dialog.getByRole("textbox", { name: "Spec (optional)" });
     if (label === "Spec box") await spec.fill("Check the replay window.\n");
     if (label === "Create anyway") {
@@ -593,11 +598,11 @@ for (const label of ["Reply box"] as const) {
     );
     await page.goto("/");
     await selectRow(page, replyRowId(id));
-    const thread = inboxPane(page).getByTestId(`thread-${id}`);
-    const box = thread.getByRole("textbox", { name: "Reply" });
+    const foot = inboxPane(page).locator("[data-held-foot]");
+    const box = foot.getByRole("textbox", { name: "Reply" });
     await box.fill("The last hour is right.");
     await checkPress(box, label, /Replying/, "POST", issueURL(issue.key, "/comments"), {
-      busyIn: button(thread, "Replying…"),
+      busyIn: button(foot, "Replying…"),
       key: modEnter,
     });
   });
@@ -637,8 +642,8 @@ test("Un-snooze keeps keyboard focus during its write", async ({ page }) => {
     button(head, new RegExp(`^Un-snooze ${issue.key}`)),
     "Un-snooze",
     /Un-snoozing/,
-    "DELETE",
-    new RegExp(`/api/v1/me/asks/${ask.id}/snooze$`)
+    "PATCH",
+    new RegExp(`/api/v2/me/marks/ask/${ask.id}$`)
   );
 });
 
@@ -647,7 +652,7 @@ test("Assign to me keeps keyboard focus during assignment", async ({ page }) => 
   await sql(`UPDATE asks SET asked_of = '' WHERE id = ${sqlLiteral(ask.id)}`);
   await page.goto("/?assignee=everyone");
   await checkPress(
-    button(await askControls(page, ask.id), `Assign ${issue.key} to me`),
+    await assignInMore(await askControls(page, ask.id), issue.key),
     "Assign to me",
     /Assigning/,
     "PATCH",
@@ -686,7 +691,7 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
     }
     await page.goto("/");
     const card = await askCard(page, ask.id);
-    const recipients = await openAskRecipients(card);
+    const recipients = await openCardRecipients(card);
     await expect(recipients, `${label}: the recipient and asker are listed`).toContainText(
       "Reaches 2"
     );
@@ -766,29 +771,30 @@ for (const scope of [
   "Read only",
 ] as const) {
   test(`New token ${scope} scope keeps keyboard focus while minting`, async ({ page }) => {
-    await page.goto("/settings");
-    await button(page, "New token").click();
-    const dialog = page.getByRole("dialog", { name: "New token" });
-    await dialog.getByLabel("Label", { exact: true }).fill("Replay reader");
+    const dialog = await openNewToken(page);
     const box = dialog.getByRole("checkbox", { exact: true, name: `${scope} (new token)` });
     await checkPress(
       box,
       `${scope} scope`,
       /Creating token/,
       "POST",
-      /\/api\/v1\/me\/agent-tokens$/,
+      /\/api\/v2\/me\/agent-tokens$/,
       { busyIn: button(dialog, "Creating token…") }
     );
   });
 }
 
-const mints = /\/api\/v1\/me\/agent-tokens$/;
+const mints = /\/api\/v2\/me\/agent-tokens$/;
 
 async function openNewToken(page: Page): Promise<Locator> {
   await page.goto("/settings");
   await button(page, "New token").click();
   const dialog = page.getByRole("dialog", { name: "New token" });
   await dialog.getByLabel("Label", { exact: true }).fill("Replay reader");
+  await expect(
+    button(dialog, "Create token"),
+    "New token: the page has read who creates it, so the form takes a press"
+  ).toBeEnabled();
   return dialog;
 }
 
@@ -816,7 +822,7 @@ test("New token expiry choice keeps keyboard focus while minting", async ({ page
   });
 });
 
-test("New token Expiry date box keeps keyboard focus while minting", async ({ page }) => {
+test("New token Expiry date box keeps keyboard focus while minting @firefox", async ({ page }) => {
   const dialog = await openNewToken(page);
   await dialog.getByText("A date…", { exact: true }).click();
   const date = dialog.getByLabel("Expiry date", { exact: true });
@@ -833,7 +839,13 @@ test("New token Expiry date box keeps keyboard focus while minting", async ({ pa
       await page.keyboard.type("01012030");
       await afterPress(page);
       await expect(date, "Expiry date: typing while minting leaves the date").toHaveValue(picked);
-      await expect(date, "Expiry date: read-only while minting").toHaveJSProperty("readOnly", true);
+      await expect(date, "Expiry date: refused while minting").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      await expect(date, "Expiry date: says why it is refused").toHaveAccessibleDescription(
+        /The date cannot change while the token is being created\.$/
+      );
     },
   });
 });
@@ -855,7 +867,7 @@ test("Edit token Save keeps keyboard focus and says it is busy while saving", as
     "Edit token Save",
     /Saving/,
     "PATCH",
-    /\/api\/v1\/me\/agent-tokens\/[^/]+$/
+    /\/api\/v2\/me\/agent-tokens\/[^/]+$/
   );
 });
 
@@ -1026,7 +1038,12 @@ test("Issue-page Kept Send change keeps focus through removal", async ({ page })
   expect((await keptAges(page))[0]?.age).toBeGreaterThan(KEPT_SEND_RESUME_MS);
   await page.reload();
   await expect(row).toHaveCount(1);
-  await expect(row.getByText(ANSWER_LINES.change_not_confirmed, { exact: true })).toBeVisible();
+  await expect(
+    row.getByText(
+      "Dispatch has not confirmed your change: it may have been posted. Send posts it again as a new comment.",
+      { exact: true }
+    )
+  ).toBeVisible();
   const keptSend = button(row, "Send change");
   await expect(keptSend).toBeVisible();
   await expect(composer).toHaveCount(0);
@@ -1106,7 +1123,7 @@ test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) =
       });
       await held.promise;
     });
-    await button(signingOut, "Sign out").press("Enter");
+    await (await openSignOut(signingOut)).press("Enter");
     await sent.promise;
     await heldForSignOut;
     await page.bringToFront();
@@ -1261,7 +1278,7 @@ test("Referenced by Retry keeps keyboard focus while reading references again", 
   page,
 }) => {
   const issue = await seedIssue("Referenced issue");
-  const url = /\/api\/v1\/references\?/;
+  const url = /\/api\/v2\/reference-rows\?/;
   const refuse = async (route: Route) => {
     await route.fulfill({
       json: { code: "INTERNAL", error: "Could not read references." },
@@ -1270,8 +1287,7 @@ test("Referenced by Retry keeps keyboard focus while reading references again", 
   };
   await page.route(url, refuse);
   await page.goto(`/issues/${issue.key}`);
-  await openIssueDetails(page);
-  await button(page, /^Referenced by/).press("Enter");
+  await button(issueFootReferences(page), /^Referenced by/).press("Enter");
   await expect(
     page.getByText("Referenced by unavailable."),
     "Referenced by Retry: initial read failed"

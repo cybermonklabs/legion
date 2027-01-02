@@ -16,14 +16,7 @@ import {
 } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
 
-import {
-  createIssue,
-  createIssueArtifact,
-  createProject,
-  getArtifactText,
-  patchIssue,
-  quiesceDocuments,
-} from "./api";
+import { createIssueArtifact, getArtifactText, patchIssue, quiesceDocuments } from "./api";
 import { connectedDot, documentEditor, documentTransport } from "./editor";
 import {
   admissionMeets,
@@ -52,19 +45,21 @@ import {
   rowsOnALostHistory,
   rowsStay,
   type SavedEditDocument,
+  SHOWS,
   type StoredEditRow,
+  savedEditDocument,
   seedRows,
   storedDocument,
   storedRows,
   storedTree,
   typedOffline,
   typeRows,
+  unparked,
 } from "./kept-edits";
 import { sql } from "./psql";
 import {
   type DocumentApi,
   deleteDocument,
-  type IssueDocument,
   newestVersionMarkdown,
   restoreAnnounced,
   restoreDocument,
@@ -74,41 +69,9 @@ import { type BrowserContext, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
 
-const SHOWS = "Written before the edits.";
-
 const stack: DocumentApi = { process: "a" };
 
 const WATCH_MS = 3000;
-
-async function savedEditDocument(name: string): Promise<SavedEditDocument & IssueDocument> {
-  await createProject({ key: "KEPT", name: "Kept edits" });
-  const issue = await createIssue({ project: "KEPT", title: "Kept edits" });
-  const { artifact } = await createIssueArtifact(issue.key, {
-    content: `# ${name}\n\n${SHOWS}\n`,
-    name,
-  });
-  return {
-    artifact,
-    id: artifact.id,
-    key: issue.key,
-    path: `/issues/${issue.key}/artifacts/${artifact.slug}`,
-    shows: SHOWS,
-  };
-}
-
-async function unparked(
-  page: Page,
-  id: string,
-  rows: readonly StoredEditRow[]
-): Promise<{ missing: string[]; notParked: string[] }> {
-  const names = new Set(rows.map(rowName));
-  return {
-    missing: await missingRows(page, id, rows),
-    notParked: (await storedRows(page, id))
-      .filter((row) => names.has(rowName(row)) && row.parked !== true)
-      .map(rowName),
-  };
-}
 
 async function storedTextStays(id: string, text: string, why: string): Promise<void> {
   for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
@@ -144,7 +107,7 @@ test("safe delete: rows: edits saved against a history the document was rebuilt 
     const page = await alice.newPage();
     await page.goto("/favicon.svg");
     const origin = new URL(page.url()).origin;
-    const rebuilt = await page.request.post(`${origin}/api/v1/artifacts/${document.id}/rebuild`, {
+    const rebuilt = await page.request.post(`${origin}/api/v2/artifacts/${document.id}/rebuilds`, {
       data: {},
       headers: { "Content-Type": "application/json", Origin: origin },
     });

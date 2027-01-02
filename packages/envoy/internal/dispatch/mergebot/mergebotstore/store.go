@@ -3,11 +3,13 @@ package mergebotstore
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -19,6 +21,8 @@ import (
 type Store struct {
 	pool   *store.Pool
 	broker *events.Broker
+
+	mainFailureWriter func(context.Context, mergebot.Staging, int, string, map[string]string) error
 }
 
 var _ mergebot.Store = (*Store)(nil)
@@ -31,40 +35,20 @@ func (s *Store) WithEvents(broker *events.Broker) *Store {
 	if broker == nil {
 		return s
 	}
-	return &Store{pool: s.pool, broker: broker}
+	copy := *s
+	copy.broker = broker
+	return &copy
 }
 
-const GroupRecordedEventType = "merge_bot.group_recorded"
-
-type GroupRecordedPayload struct {
-	Repo      string                `json:"repo"`
-	Group     uuid.UUID             `json:"group"`
-	Judgement int64                 `json:"judgement"`
-	PassAt    time.Time             `json:"pass_at"`
-	Mode      string                `json:"mode"`
-	Members   []GroupRecordedMember `json:"members"`
-	Waits     []GroupRecordedWait   `json:"waits"`
-}
-
-type GroupRecordedMember struct {
-	Number int `json:"number"`
-	Lower  int `json:"lower"`
-}
-
-type GroupRecordedWait struct {
-	Number int `json:"number"`
-	Behind int `json:"behind"`
-}
-
-func groupRecordedPayloadOf(g mergebot.Group) GroupRecordedPayload {
-	payload := GroupRecordedPayload{Repo: g.Repo, Group: g.ID, Judgement: g.Judgement, PassAt: g.PassAt.UTC(), Mode: g.Mode,
-		Members: make([]GroupRecordedMember, len(g.Members)), Waits: []GroupRecordedWait{}}
+func groupRecordedPayloadOf(g mergebot.Group) model.GroupRecordedPayload {
+	payload := model.GroupRecordedPayload{Repo: g.Repo, Group: g.ID, Judgement: g.Judgement, PassAt: g.PassAt.UTC(), Mode: g.Mode,
+		Members: make([]model.GroupRecordedMember, len(g.Members)), Waits: []model.GroupRecordedWait{}}
 	for i, member := range g.Members {
-		payload.Members[i] = GroupRecordedMember{Number: member.Number, Lower: member.Lower}
+		payload.Members[i] = model.GroupRecordedMember{Number: member.Number, Lower: member.Lower}
 	}
 	for _, left := range g.LeftOut {
 		if left.Reason == mergebot.LeftOutWaitsForLayer {
-			payload.Waits = append(payload.Waits, GroupRecordedWait{Number: left.Number, Behind: left.Behind})
+			payload.Waits = append(payload.Waits, model.GroupRecordedWait{Number: left.Number, Behind: left.Behind})
 		}
 	}
 	return payload
@@ -127,6 +111,7 @@ type leftOutRow struct {
 	Behind       int     `json:"behind,omitempty"`
 	Fact         string  `json:"fact,omitempty"`
 	OwnReadiness string  `json:"own_readiness,omitempty"`
+	NamesKnown   bool    `json:"names_known,omitempty"`
 }
 
 type verdictRow struct {
@@ -136,6 +121,7 @@ type verdictRow struct {
 	Fact          string `json:"fact,omitempty"`
 	Trunk         string `json:"trunk,omitempty"`
 	DefaultBranch string `json:"default_branch,omitempty"`
+	Named         []int  `json:"named"`
 }
 
 type queueGroupRow struct {
@@ -164,12 +150,16 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `insert into merge_bot_judgements (repo, judgement) values ($1, 0)
-		on conflict (repo) do nothing`, g.Repo); err != nil {
+	projects, err := s.broker.LockRepositoryProjects(ctx, tx, g.Repo)
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `insert into merge_bot_marks (repo, kind, judgement) values ($1, 'judgement', 0)
+		on conflict (repo, kind) do nothing`, g.Repo); err != nil {
 		return false, err
 	}
 	var latest int64
-	if err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`, g.Repo).Scan(&latest); err != nil {
+	if err := tx.QueryRow(ctx, `select judgement from merge_bot_marks where repo = $1 and kind = 'judgement' for update`, g.Repo).Scan(&latest); err != nil {
 		return false, err
 	}
 	if latest > g.Judgement {
@@ -180,20 +170,15 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		return false, fmt.Errorf("record group of %s: judgement %d has no PassAt", g.Repo, g.Judgement)
 	}
 	if isJudgedPass {
-		if _, err := tx.Exec(ctx, `update merge_bot_judgements set judgement = $2 where repo = $1`, g.Repo, g.Judgement); err != nil {
+		if _, err := tx.Exec(ctx, `update merge_bot_marks set judgement = $2 where repo = $1 and kind = 'judgement'`, g.Repo, g.Judgement); err != nil {
 			return false, err
 		}
 	}
-	rows, err := tx.Query(ctx, `select `+groupColumns+` from merge_bot_groups
-		where repo = $1 order by judgement desc, pass_at desc, id desc limit 1`, g.Repo)
+	last, found, err := oneGroup(ctx, tx, `where repo = $1`, g.Repo)
 	if err != nil {
 		return false, err
 	}
-	groups, err := pgx.CollectRows(rows, scanGroup)
-	if err != nil {
-		return false, err
-	}
-	if len(groups) != 0 && mergebot.SameGroup(groups[0], g) {
+	if found && mergebot.SameGroup(last, g) {
 		return false, tx.Commit(ctx)
 	}
 	if !isJudgedPass {
@@ -205,7 +190,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	leftOut := make([]leftOutRow, len(g.LeftOut))
 	for k, l := range g.LeftOut {
 		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check,
-			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness}
+			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness, NamesKnown: l.NamesKnown}
 	}
 	verdicts := make([]verdictRow, len(g.Verdicts))
 	for k, v := range g.Verdicts {
@@ -220,28 +205,84 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		return false, err
 	}
 	var recorded []model.Event
+	var kept, pruned int64
 	if tag.RowsAffected() == 1 {
-		projects, err := events.RepositoryProjects(ctx, tx, g.Repo)
-		if err != nil {
-			return false, err
-		}
-		recorded, err = s.broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: GroupRecordedEventType,
-			Actor: model.Actor{Kind: "system", ID: "merge-bot"}, Payload: groupRecordedPayloadOf(g)})
+		recorded, err = s.broker.AppendOnProjects(ctx, tx, projects, model.GroupRecorded.New(model.Event{},
+			model.Actor{Kind: "system", ID: "merge-bot"}, groupRecordedPayloadOf(g)))
 		if err != nil {
 			return false, fmt.Errorf("record group of %s: %w", g.Repo, err)
 		}
 		if err := recordForkDepartures(ctx, tx, g); err != nil {
 			return false, err
 		}
+		if err := tx.QueryRow(ctx, pruneGroupHistorySQL, g.Repo, g.PassAt, delivery.MergeBotRecordRetention,
+			mergebot.LeftOutFactNotRead, mergewindow.UnreadQueue).Scan(&kept, &pruned); err != nil {
+			return false, fmt.Errorf("prune group history of %s: %w", g.Repo, err)
+		}
+		if _, err := tx.Exec(ctx, expireFirstReadinessSQL, g.Repo, g.PassAt, delivery.MergeBotRecordRetention); err != nil {
+			return false, fmt.Errorf("expire first readiness of %s: %w", g.Repo, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
-	for _, event := range recorded {
-		s.broker.Publish(event)
+	if pruned > 0 {
+		slog.InfoContext(ctx, "dispatch: merge bot: pruned group history", "repo", g.Repo, "kept_before_cutoff", kept, "pruned", pruned)
 	}
+	s.broker.Publish(recorded...)
 	return tag.RowsAffected() == 1, nil
 }
+
+const expireFirstReadinessSQL = `
+	with expired as (
+		update pull_request_heads p set merge_bot_readiness_history_incomplete=true
+		from merge_bot_first_readiness r
+		where r.repo=$1 and lower(p.repo)=lower(r.repo) and r.number=p.number and p.state in ('closed','merged')
+			and coalesce(p.closed_at,p.merged_at) < $2::timestamptz - $3::interval
+			and not exists (
+				select from pull_request_heads other
+				where lower(other.repo)=lower(p.repo) and other.number=p.number
+					and (other.state in ('closed','merged')
+						and coalesce(other.closed_at,other.merged_at) < $2::timestamptz - $3::interval) is not true
+			)
+		returning r.repo,p.number
+	)
+	delete from merge_bot_first_readiness r using expired e where e.repo=r.repo and e.number=r.number`
+
+const pruneGroupHistorySQL = `
+	with retention as (
+		select date_trunc('day', $2::timestamptz - $3::interval, 'UTC') as cutoff,
+			(select min(read_at) from merge_bot_queue_reads where repo=$1) as first_queue_read
+	), old_proposals as materialized (
+		select g.id,g.judgement,g.pass_at,array(
+			select (omitted.value->>'number')::int from jsonb_array_elements(g.left_out) as omitted(value)
+			where omitted.value->>'reason'=$4 and omitted.value->>'fact'=$5
+				and omitted.value->>'number' is not null
+		) as queue_unread
+		from merge_bot_groups g, retention where g.repo=$1 and g.pass_at < retention.cutoff
+	), pruned as (
+		delete from merge_bot_groups g using old_proposals older, retention
+		where g.repo=$1 and g.id=older.id
+			and exists (
+				select from old_proposals dominating
+				where (dominating.judgement,dominating.pass_at,dominating.id) > (older.judgement,older.pass_at,older.id)
+					and dominating.pass_at >= older.pass_at
+					and dominating.pass_at < least(retention.cutoff,retention.first_queue_read)
+					and dominating.queue_unread <@ older.queue_unread
+			)
+			and not exists (
+				select from merge_bot_stagings s where s.repo=g.repo and s.group_id=g.id and (
+					s.ended_at is null
+					or (s.verdict='splits' and cardinality(s.consumed_halves) <
+						case when jsonb_typeof(s.halves)='array' then jsonb_array_length(s.halves) else 0 end)
+					or (s.verdict in ('unknown','stalled') and cardinality(s.told_members) <
+						case when jsonb_typeof(s.members)='array' then jsonb_array_length(s.members) else 0 end)
+					or exists (select from merge_bot_staging_left l where l.repo=s.repo and l.staging=s.id and l.told_at is null)
+				)
+			)
+		returning g.id
+	)
+	select (select count(*) from old_proposals) - count(*), count(*) from pruned`
 
 const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits, verdicts`
 
@@ -262,7 +303,7 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	g.LeftOut = make([]mergebot.LeftOut, len(leftOut))
 	for k, l := range leftOut {
 		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Head: l.Head, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check,
-			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness}
+			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness, NamesKnown: l.NamesKnown}
 	}
 	if len(verdicts) > 0 {
 		g.Verdicts = make([]mergebot.WindowVerdict, len(verdicts))
@@ -273,9 +314,9 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	return g, nil
 }
 
-func (s *Store) LastGroup(ctx context.Context, repo string) (mergebot.Group, bool, error) {
-	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
-		where repo = $1 order by judgement desc, pass_at desc, id desc limit 1`, repo)
+// oneGroup is the latest group where names, if any.
+func oneGroup(ctx context.Context, q store.Queryer, where string, args ...any) (mergebot.Group, bool, error) {
+	rows, err := q.Query(ctx, `select `+groupColumns+` from merge_bot_groups `+where+` order by judgement desc, pass_at desc, id desc limit 1`, args...)
 	if err != nil {
 		return mergebot.Group{}, false, err
 	}
@@ -286,23 +327,17 @@ func (s *Store) LastGroup(ctx context.Context, repo string) (mergebot.Group, boo
 	return groups[0], true, nil
 }
 
+func (s *Store) LastGroup(ctx context.Context, repo string) (mergebot.Group, bool, error) {
+	return oneGroup(ctx, s.pool, `where repo = $1`, repo)
+}
+
 func (s *Store) GroupAtOrBefore(ctx context.Context, repo string, at time.Time, after *time.Time, members []int) (mergebot.Group, bool, error) {
-	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
-		where repo = $1 and pass_at <= $2 and ($3::timestamptz is null or pass_at > $3)
+	return oneGroup(ctx, s.pool, `where repo = $1 and pass_at <= $2 and ($3::timestamptz is null or pass_at > $3)
 			and not exists (
 				select 1 from jsonb_array_elements(left_out) as omitted(value)
 				where (omitted.value->>'number')::int = any($4::int[])
-					and omitted.value->>'reason' = $5 and omitted.value->>'fact' = $6)
-		order by judgement desc, pass_at desc, id desc limit 1`, repo, at, after, members,
+					and omitted.value->>'reason' = $5 and omitted.value->>'fact' = $6)`, repo, at, after, members,
 		mergebot.LeftOutFactNotRead, mergewindow.UnreadQueue)
-	if err != nil {
-		return mergebot.Group{}, false, err
-	}
-	groups, err := pgx.CollectRows(rows, scanGroup)
-	if err != nil || len(groups) == 0 {
-		return mergebot.Group{}, false, err
-	}
-	return groups[0], true, nil
 }
 
 func (s *Store) DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error) {

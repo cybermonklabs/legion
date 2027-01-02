@@ -1,4 +1,5 @@
 import { comparableLines } from "@legion/contracts"
+import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery"
 import type {
   DeliveryReplyArgs,
   DispatchDelivery,
@@ -6,6 +7,7 @@ import type {
 } from "@legion/envoy-client/delivery"
 import {
   type DispatchClient,
+  type DispatchClientOptions,
   DispatchWriteLandedError,
   stillRunningText,
   writeOutcomeUnknown,
@@ -13,6 +15,11 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
+import { attemptKey, type HandledIdentity } from "@legion/envoy-client/host/identity"
+import type { PlacedWork } from "@legion/envoy-client/host/placed"
+import type { BeginCommand } from "@legion/envoy-client/host/record-delivery"
+import type { ConfirmedOutcome, DeliveryWork, RecordView } from "@legion/envoy-client/host/records"
+import type { PersonEnd, PersonMessage } from "@legion/envoy-client/host/session-mail-host"
 import { lostAnswers } from "@legion/envoy-client/lost-answer"
 import {
   type AcceptedUserTurnDelivery,
@@ -24,9 +31,10 @@ import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
   type AcceptedUserTurn,
   handledAttemptKey,
+  isTargetedPost,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn"
-import type { ContentBlock } from "@legion/pi-shared/pi-types"
+import { readStopOutcome, type StopOutcome } from "@legion/pi-shared/stop-told"
 import {
   type ModContentBlock,
   type ModEffort,
@@ -36,19 +44,30 @@ import {
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
 import { rememberBounded } from "./bounded-set"
+import type { ClaudeRecordRuntime } from "./claude-record-delivery"
 import { claudeMidTurnMessage } from "./claude-rows"
 import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
+import type { ModHolder } from "./mod-holder"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import {
   ComposerSendRefused,
   type DeliveredMessage,
   type MessageEnd,
+  MessageWithdrawn,
   type ModSession,
+  SHOW_TIMEOUT_MS,
 } from "./mod-session"
+import {
+  claudeContentBlocks,
+  commandPrintedNothing,
+  commandStillRunning,
+  createRecordedUserTurns,
+  PICTURES_TIMEOUT_MS,
+  replyWarning,
+  takeWithdrawn,
+} from "./recorded-user-turns"
 import type { TakenMessage } from "./taken-messages"
 import type { UserTurnState } from "./user-turn-state"
-
-const PICTURES_TIMEOUT_MS = 20_000
 
 export const COMMAND_WAITING_MS = 10_000
 
@@ -57,14 +76,6 @@ export const COMMAND_WAITING_VARIABLE = "CLAUDE_ENVOY_COMMAND_WAITING_MS"
 const AWAITED_ROWS_MAX = WITHDRAWABLE_MESSAGE_LIMIT + 1
 
 const ANSWERED_DELIVERIES_MAX = 64
-
-export function commandStillRunning(command: string): string {
-  return `${command} is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply.`
-}
-
-export function commandPrintedNothing(command: string): string {
-  return `${command} ran in this session and printed nothing.`
-}
 
 export function modelPicked(model: string): string {
   return `The session's model is now ${model}.`
@@ -101,32 +112,13 @@ export function acceptLanded(messageId: string, error: DispatchWriteLandedError)
   return `Dispatch recorded this session's accept of message ${messageId} and gave no copy of its answer (${error.message}), so no turn follows; it arrives as a card`
 }
 
-export function takeWithdrawn(messageId: string): string {
-  return `Dispatch refused the take of message ${messageId} because a Stop of this session withdrew it; it is dropped, neither a turn nor a card`
-}
-
-/** The handoff of a post whose take Dispatch refused because a Stop of this session withdrew it:
- *  the session dropped the post at that Stop, so nothing reaches Claude Code or Codex. */
-export function withdrawnTurn(startHandoff: () => void): PreparedUserTurn {
+function withdrawnTurn(startHandoff: () => void): PreparedUserTurn {
   return {
     handoff: () => {
       startHandoff()
       return Promise.resolve("withdrawn" as const)
     },
   }
-}
-
-export function replyWarning(messageId: string, error: unknown): string {
-  if (writeStillRunning(error)) {
-    return `a reply to message ${messageId} ${stillRunningText(error.running.told)} on Dispatch under key ${error.key}`
-  }
-  if (error instanceof DispatchWriteLandedError) {
-    return `a reply to message ${messageId} landed on Dispatch, which gave no copy of its answer — ${error.message}`
-  }
-  if (writeOutcomeUnknown(error)) {
-    return `a reply to message ${messageId} may or may not have been posted — ${messageFor(error)}`
-  }
-  return `a reply to message ${messageId} was not posted — ${messageFor(error)}`
 }
 
 export function btwAnswerWarning(messageId: string, error: unknown): string {
@@ -142,7 +134,7 @@ export function btwAnswerWarning(messageId: string, error: unknown): string {
   return `a BTW answer to message ${messageId} was not posted — ${messageFor(error)}`
 }
 
-export async function postThenRecordTake(
+async function postThenRecordTake(
   post: () => Promise<void>,
   recordTake: () => void,
 ): Promise<void> {
@@ -155,7 +147,7 @@ export async function postThenRecordTake(
   recordTake()
 }
 
-export function answerBtw(
+function answerBtw(
   delivery: DispatchDelivery,
   ask: (question: string) => Promise<string>,
   reply: (
@@ -210,12 +202,15 @@ export interface UserTurnRouterOptions {
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
     acceptingSessionId?: string,
+    client?: DispatchClientOptions,
   ) => Promise<void>
   readonly inbox?: (input: ChannelNotification) => Promise<ChannelNotificationOutcome>
   readonly refreshSettings: () => void
   readonly warn: (text: string) => void
   readonly tell?: TellSession
   readonly commandWaitingMs?: number
+  readonly records?: ClaudeRecordRuntime
+  readonly lateRowMs?: number
 }
 
 export interface UserTurnMod<Effort> {
@@ -226,9 +221,16 @@ export interface UserTurnMod<Effort> {
     readonly attempt: number
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
-    readonly failed: (error: unknown) => void
+    readonly failed?: (error: unknown) => void
+    readonly mayWrite?: () => Promise<void>
+    readonly saveAttempt?: () => Promise<void>
+    readonly attribute?: (uuid: string) => Promise<void>
     readonly recordRecovered: (uuid: string) => Promise<void>
+    readonly sessionId?: string
+    readonly takenBy?: (holder: ModHolder) => void
   }) => Promise<DeliveredMessage>
+  readonly recordedRow: (eventId: string) => Promise<string | undefined>
+  readonly isUnread: (messageId: string) => Promise<boolean>
   readonly waitingEnd: (messageId: string) => Promise<MessageEnd> | undefined
   readonly holdsRow: (sessionId: string, rows: readonly string[]) => Promise<boolean>
   readonly rowOnDisk: (sessionId: string, rows: readonly string[]) => Promise<void>
@@ -243,7 +245,7 @@ export interface UserTurnMod<Effort> {
   readonly errorOutcome: (error: unknown) => DeliveryReplyArgs["command_outcome"]
 }
 
-type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
+export type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
 
 type GuardPersonWrite = (write: () => Promise<PersonWriteOutcome>) => Promise<PersonWriteOutcome>
 
@@ -254,7 +256,40 @@ export type PreparedUserTurn =
       readonly handoff: () => void | Promise<void> | Promise<PersonWriteOutcome>
     }
 
+export interface RecordedTurnInput {
+  readonly rendered: RenderInboundResult
+  readonly identity: HandledIdentity
+  readonly view: RecordView
+  readonly check: () => void
+  readonly start: () => void
+  readonly guard: <T>(write: () => Promise<T>) => Promise<T | "withdrawn">
+  readonly stopped: Promise<"withdrawn" | "not-known">
+  readonly frame?: UserTurnAcceptFrame & Pick<ConsumerFrame, "late" | "scopeSubject">
+}
+
+export interface PreparedRecordedTurn {
+  readonly kind: "plain" | "command" | "side-question" | "refused" | "recovered" | "stopped"
+  readonly command?: {
+    readonly text: string
+    readonly authoritativeCreatedAt: number | undefined
+    readonly withStart?: (
+      reserve: () => Promise<void>,
+      start: () => DeliveryWork<ConfirmedOutcome>,
+    ) => Promise<DeliveryWork<ConfirmedOutcome>>
+  }
+  readonly late?: { isDue(): boolean; work(): DeliveryWork<ConfirmedOutcome> }
+  work(): DeliveryWork<ConfirmedOutcome>
+}
+
 export interface UserTurnRouter {
+  prepareRecorded(input: RecordedTurnInput): Promise<PreparedRecordedTurn | undefined>
+  carryOut?(message: PersonMessage, begin: BeginCommand, work: PlacedWork<PersonEnd>): Promise<void>
+  stopOutcome?(identity: HandledIdentity, view: RecordView): Promise<StopOutcome | undefined>
+  observe(event: ModEvent): void
+  idle(): Promise<void>
+}
+
+export interface UnrecordedTurnRouter extends Pick<UserTurnRouter, "observe" | "idle"> {
   prepare(
     rendered: RenderInboundResult,
     checkRecipient: () => void,
@@ -263,10 +298,10 @@ export interface UserTurnRouter {
     guardWrite?: GuardPersonWrite,
   ): Promise<PreparedUserTurn | undefined>
   withdrawalCandidate?(rendered: RenderInboundResult): DispatchDelivery | undefined
-  observe(event: ModEvent): void
   answersPosted(): Promise<void>
-  idle(): Promise<void>
 }
+
+export type ClaudeUserTurnRouter = UserTurnRouter & UnrecordedTurnRouter
 
 export function pendingWrites(): {
   readonly track: (write: Promise<void>) => Promise<void>
@@ -290,7 +325,7 @@ export function pendingWrites(): {
   }
 }
 
-export interface RouterWrites {
+interface RouterWrites {
   readonly track: (write: Promise<void>) => Promise<void>
   readonly take: (take: TakenMessage) => Promise<void>
   readonly answer: (post: () => Promise<void>, takes?: TakenMessage) => Promise<void>
@@ -298,7 +333,7 @@ export interface RouterWrites {
   readonly idle: () => Promise<void>
 }
 
-export function routerWrites(
+function routerWrites(
   taken: UserTurnRouterOptions["taken"],
   state: UserTurnState,
   warn: (text: string) => void,
@@ -347,18 +382,6 @@ function rowText(content: readonly ModContentBlock[]): string {
   return pieces.join("\n")
 }
 
-export function claudeContentBlocks(content: string | readonly ContentBlock[]): ModContentBlock[] {
-  if (typeof content === "string") return [{ type: "text", text: content }]
-  return content.map((block) =>
-    block.type === "text"
-      ? { type: "text", text: block.text }
-      : {
-          type: "image",
-          source: { type: "base64", media_type: block.mimeType, data: block.data },
-        },
-  )
-}
-
 function pickedEffort(value: string): ModEffort | undefined {
   const named = CLAUDE_EFFORT_LEVELS.find((level) => level === value)
   if (named !== undefined) return named
@@ -369,7 +392,7 @@ function pickedEffort(value: string): ModEffort | undefined {
 export function createModUserTurnRouter<Effort>(
   options: UserTurnRouterOptions,
   mod: UserTurnMod<Effort>,
-): UserTurnRouter {
+): ClaudeUserTurnRouter {
   const { reply, state, warn } = options
   const rowRecipient = options.sessionId()
   const inPane = options.inbox !== undefined
@@ -531,6 +554,9 @@ export function createModUserTurnRouter<Effort>(
           })
         } catch (error) {
           forgetRow(expected)
+          if (error instanceof MessageWithdrawn) {
+            return { outcome: "withdrawn", reason: error.message }
+          }
           if (!mod.turnRefused(error)) throw error
           endWait(turn.messageId)
           try {
@@ -683,7 +709,18 @@ export function createModUserTurnRouter<Effort>(
     )
   }
 
+  const stopOutcome: NonNullable<UserTurnRouter["stopOutcome"]> = async (identity, view) => {
+    const key = attemptKey(identity)
+    const { person, sessionId } = identity
+    if (key === undefined || !isTargetedPost(person) || !view.attempts.has(key)) {
+      return undefined
+    }
+    return await readStopOutcome(options.dispatch, sessionId, person)
+  }
+
   return {
+    ...createRecordedUserTurns(options, mod, { inPane, waitingMs, shownPictures }),
+    stopOutcome,
     withdrawalCandidate(rendered) {
       if (!isUserTurnCandidate(rendered)) return undefined
       const { delivery } = rendered
@@ -755,6 +792,10 @@ export function createModUserTurnRouter<Effort>(
     answersPosted: writes.answersPosted,
     idle: writes.idle,
     observe(event) {
+      if (options.records !== undefined) {
+        options.records.observe(event)
+        return
+      }
       if (event.kind === "turn-complete") {
         for (const id of event.stop?.withdrawn ?? []) {
           forgetMessage(id)
@@ -825,6 +866,9 @@ function claudeUserTurnMod(options: ClaudeUserTurnRouterOptions): UserTurnMod<Mo
     holdsRow: options.holdsRow,
     rowOnDisk: options.rowOnDisk,
     turnRefused: (error): error is ComposerSendRefused => error instanceof ComposerSendRefused,
+    recordedRow: (eventId) => session.recordedRow(eventId),
+    isUnread: async (messageId) =>
+      (await session.stopState(SHOW_TIMEOUT_MS)).unread.includes(messageId),
     fork: (question) => session.fork(question),
     pickModel: (value, inPane) => pickClaudeModel(session, inPane, value),
     effort: pickedEffort,
@@ -846,6 +890,6 @@ function claudeUserTurnMod(options: ClaudeUserTurnRouterOptions): UserTurnMod<Mo
   }
 }
 
-export function createUserTurnRouter(options: ClaudeUserTurnRouterOptions): UserTurnRouter {
+export function createUserTurnRouter(options: ClaudeUserTurnRouterOptions): ClaudeUserTurnRouter {
   return createModUserTurnRouter(options, claudeUserTurnMod(options))
 }

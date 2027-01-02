@@ -59,17 +59,59 @@ type TokenType struct {
 	Launcher               Launcher
 }
 
+// TypeIssuer is one issuer of a token type of several: its URL, the keys its tokens are checked
+// against and, for a type whose issuers each name the audience of their own tokens, that audience
+// (TokenType.AudienceFor). Audience is "" on every issuer of a type whose one Audience serves
+// them all.
 type TypeIssuer struct {
-	URL  string
-	Keys KeySource
+	URL      string
+	Keys     KeySource
+	Audience string
 }
 
 func (t TokenType) Configured() bool {
 	return t.Issuer != "" || len(t.Issuers) > 0 || t.Audience != "" || t.Keys != nil
 }
 
+// ownAudiences reports whether the type's issuers name the audiences of their own tokens.
+func (t TokenType) ownAudiences() bool {
+	for _, issuer := range t.Issuers {
+		if issuer.Audience != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// AudienceFor is the audience a subject token of the type whose iss is iss must carry: the
+// audience of the issuer of Issuers at that URL, where the type's issuers each name their own, and
+// the type's one Audience otherwise. It is "" for an iss no issuer of such a type has, which no
+// token carries as its audience.
+func (t TokenType) AudienceFor(iss string) string {
+	if !t.ownAudiences() {
+		return t.Audience
+	}
+	for _, issuer := range t.Issuers {
+		if issuer.URL == iss {
+			return issuer.Audience
+		}
+	}
+	return ""
+}
+
 func (t TokenType) Validate() error {
 	if !t.Configured() {
+		return nil
+	}
+	if len(t.Issuers) > 0 && t.ownAudiences() {
+		if t.Issuer != "" || t.Keys != nil || t.Audience != "" {
+			return fmt.Errorf("identity: the token type %s names issuers of their own audiences beside the issuer %q, keys %t and the audience %q; a type whose issuers each name an audience names no issuer, keys or audience of its own", t.Name, t.Issuer, t.Keys != nil, t.Audience)
+		}
+		for i, issuer := range t.Issuers {
+			if issuer.URL == "" || issuer.Keys == nil || issuer.Audience == "" {
+				return fmt.Errorf("identity: the token type %s's issuer %d is configured in part (URL %q, keys %t, audience %q); an issuer of a type whose issuers each name an audience needs all three", t.Name, i+1, issuer.URL, issuer.Keys != nil, issuer.Audience)
+			}
+		}
 		return nil
 	}
 	if len(t.Issuers) > 0 {
@@ -115,6 +157,7 @@ type Subject struct {
 
 type Subjects interface {
 	ReadSubject(subject string) Subject
+	CloudProject(subject, host string) string
 	PodPrincipal(account string) string
 }
 
@@ -146,11 +189,30 @@ type LauncherProvider interface {
 	ReadSubject(subject string) (Subject, bool)
 }
 
+// PodProvider is a provider whose tokens a workload registers sessions under: Kubernetes pods,
+// or the instances an OIDC issuer names. PodIssuers are the URLs of the issuers whose tokens it
+// verifies, by which a Registry finds the provider of a registration token (Registry.PodsOf).
 type PodProvider interface {
 	Provider
 	PodVerifier(audiences []string) PodVerifier
 	Registration(account, podUID, session string) error
 	IssuerNamed(account, issuer string) error
+	PodIssuers() []string
+}
+
+// InstanceVerifier verifies the registration tokens of the issuers it takes (TakesIssuer, by the
+// token's exact iss) for a provider whose workloads are instances an issuer names rather than
+// Kubernetes pods: PodClaims.PodUID is the token's instance.
+type InstanceVerifier interface {
+	PodVerifier
+	TakesIssuer(iss string) bool
+}
+
+// InstanceSource is a provider whose workloads are instances an issuer names. Instances is the
+// verifier of their registration tokens, nil where the provider lists no issuer; a Registry
+// gathers them (Registry.Instances).
+type InstanceSource interface {
+	Instances() InstanceVerifier
 }
 
 type Use int

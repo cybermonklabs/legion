@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -38,6 +39,7 @@ type chainDispatch struct {
 	listed      []dispatch.IssueSummary
 	issues      map[string]dispatch.Issue
 	failing     string
+	gone        string
 	reads       map[string]int
 	parkedReads map[string]int
 }
@@ -52,6 +54,9 @@ func (d *chainDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue,
 	}
 	d.reads[key]++
 	issue, ok := d.issues[key]
+	if key == d.gone {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Message: "Dispatch no longer serves " + key}
+	}
 	if !ok || key == d.failing {
 		return dispatch.Issue{}, errors.New("Dispatch is restarting")
 	}
@@ -482,6 +487,79 @@ func TestARereadSkipsARootWhoseChainItCannotRead(t *testing.T) {
 	}
 	if slotted, issue := line.slotted(stuck); slotted || !slices.Contains(issue.Ancestry, tree) {
 		t.Fatalf("%s slotted %v, recorded %#v; want it still held under %s, its chain unread", stuck, slotted, issue, tree)
+	}
+}
+
+// TestAMemberEventMovesTheMemberOutOfItsTreeOnlyWhereDispatchsCurrentChainStillPutsItOutside drives
+// a running member's event through the regular consumer's prepare and apply while its root is live.
+// The event puts the member under an issue of another tree, with that tree's root as the last of its
+// ancestors. Where Dispatch's current rows still show that chain, the member leaves and runs as a
+// tree of its own at generation 2: that row is the control that this route moves a member at all.
+// Where Dispatch shows the new parent back under the member's root since the event, the event's
+// ancestors are stale, and the member stays in its tree at generation 1. So it does where Dispatch no
+// longer serves an issue on the chain, and where Dispatch's current row of the member, at a later
+// sequence than the event with the same parent, has no legion label or is done; a labelled row in
+// progress at that sequence is the control that lets it leave. Where a read of the chain fails, the
+// prepare fails and the event moves nothing until it is read again.
+func TestAMemberEventMovesTheMemberOutOfItsTreeOnlyWhereDispatchsCurrentChainStillPutsItOutside(t *testing.T) {
+	t.Parallel()
+	const tree, member, elsewhere, elsewhereChild = "LEGION-720", "LEGION-721", "LEGION-730", "LEGION-731"
+	for _, tc := range []struct {
+		name          string
+		under         string
+		gone, failing string
+		leaves        bool
+		current       func(*dispatch.Issue)
+	}{
+		{name: "an ancestor Dispatch still shows in the other tree", under: elsewhere, leaves: true},
+		{name: "an ancestor Dispatch shows back under the member's root since the event", under: tree},
+		{name: "an ancestor Dispatch no longer serves", under: elsewhere, gone: elsewhere},
+		{name: "an ancestor whose read fails", under: elsewhere, failing: elsewhereChild},
+		{name: "an ancestor Dispatch still shows in the other tree, the member's current row at a later sequence labelled in progress", under: elsewhere, leaves: true,
+			current: func(row *dispatch.Issue) { row.LastSeq = 3 }},
+		{name: "an ancestor Dispatch still shows in the other tree, the member's current row at a later sequence without the legion label", under: elsewhere,
+			current: func(row *dispatch.Issue) { row.LastSeq, row.HandedOver = 3, false }},
+		{name: "an ancestor Dispatch still shows in the other tree, the member's current row at a later sequence done", under: elsewhere,
+			current: func(row *dispatch.Issue) { row.LastSeq, row.Status = 3, record.DoneStatus }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			running := recordedOn(member, tree, "in_progress")
+			running.Parent, running.Phase, running.DispatchStatus, running.LastDispatchSeq = new(tree), phase.Implementing, "in_progress", 1
+			otherChild := recordedOn(elsewhereChild, elsewhere, "in_progress")
+			otherChild.Parent = new(elsewhere)
+			line := newAncestryLine(t, tree, running, recordedOn(elsewhere, elsewhere, "in_progress"), otherChild)
+			line.w.engine = line.engine
+			line.client.issues[member] = shownUnder(member, "in_progress", elsewhereChild, true)
+			if tc.current != nil {
+				row := line.client.issues[member]
+				tc.current(&row)
+				line.client.issues[member] = row
+			}
+			line.client.issues[elsewhereChild] = shownUnder(elsewhereChild, "in_progress", tc.under, true)
+			line.client.issues[elsewhere] = shownUnder(elsewhere, "in_progress", "", true)
+			line.client.gone, line.client.failing = tc.gone, tc.failing
+
+			event := intake.DispatchIssue{Key: member, Seq: 2, Type: "issue.updated", Status: "in_progress", Title: member, Parent: elsewhereChild,
+				ParentKnown: true, Ancestors: []string{elsewhereChild, elsewhere}, AncestorsKnown: true, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"}
+			if tc.failing != "" {
+				if _, err := line.w.prepareRepository(context.Background(), event); err == nil {
+					t.Fatalf("prepare the event of %s while the read of %s fails = no error; want the read's error", member, tc.failing)
+				}
+			} else {
+				line.deliver(event)
+			}
+
+			moved := readIssue(t, line.pool, member)
+			if tc.leaves && (moved.Tree != member || moved.Generation != 2) {
+				t.Fatalf("%s after its event under %s, which Dispatch still shows under %s = tree %s, generation %d; want its own tree at generation 2",
+					member, elsewhereChild, tc.under, moved.Tree, moved.Generation)
+			}
+			if !tc.leaves && (moved.Tree != tree || moved.Generation != 1) {
+				t.Fatalf("%s after its event under %s, where %s = tree %s, generation %d; want it kept in %s at generation 1",
+					member, elsewhereChild, tc.name, moved.Tree, moved.Generation, tree)
+			}
+		})
 	}
 }
 

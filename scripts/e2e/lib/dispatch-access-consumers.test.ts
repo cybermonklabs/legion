@@ -21,6 +21,30 @@ for (const encoding of ["text", "json"] as const) {
   });
 }
 
+const cut = (severity: string) =>
+  `{"time":"2026-12-30T09:00:00Z","severity":"${severity}","message":"dispatch: stream wri`;
+const served = (status: number) =>
+  JSON.stringify({
+    time: "2026-12-30T09:00:00Z",
+    severity: "INFO",
+    message: "dispatch: request",
+    method: "GET",
+    path: history,
+    user_agent: agent,
+    status,
+    elapsed_ms: 3,
+  });
+
+test("conversation refusals judge another writer's partial line in front of a request, and the request", () => {
+  const refused = [
+    cut("ERROR") + served(200),
+    `level=ERROR msg="x${served(200)}`,
+    `${cut("ERROR")}time=2026-12-30T09:00:00Z level=INFO msg="dispatch: request" method=GET status=200`,
+    cut("INFO") + served(503),
+  ];
+  expect(dispatchLogRefusals([...refused, cut("INFO") + served(200)].join("\n"))).toEqual(refused);
+});
+
 test("one recorded history-probe refusal excuses one request in a mixed log", () => {
   const url = `http://dispatch.example.test${history}?before=probe`;
   const page: HistoryProbeRecord = {
@@ -38,6 +62,8 @@ test("one recorded history-probe refusal excuses one request in a mixed log", ()
     status: 409,
   });
   expect(oldPluginRefusals(`${text}\n${json}`, true, page)).toEqual([json]);
+  const damaged = cut("ERROR") + served(409);
+  expect(oldPluginRefusals(damaged, true, page)).toEqual([damaged]);
   expect(oldPluginRefusals(json, false, page)).toEqual([json]);
   expect(oldPluginRefusals(json, true, { ...page, historyProbeFailures: [url] })).toEqual([json]);
 });

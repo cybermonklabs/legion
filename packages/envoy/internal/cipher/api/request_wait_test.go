@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,11 +16,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -335,6 +340,181 @@ func TestReadRequestWaitEndsWhenTheRequestMoves(t *testing.T) {
 	}
 	if end := arrived.Add(5 * time.Second); !step.Before(end) {
 		t.Fatalf("GET /v1/requests/{id}?wait=5 read again at %s, want the step after the move, before the wait's end at %s", step, end)
+	}
+}
+
+// failsOnce is a store that answers each read of the counts of losses but the one that fails names.
+type failsOnce struct {
+	*store.Store
+	reads, fails atomic.Int64
+}
+
+func (f *failsOnce) AccessCounts(ctx context.Context, names []accesscount.Name) (accesscount.Counts, error) {
+	if f.reads.Add(1) == f.fails.Load() {
+		return nil, errors.New("the store failed once")
+	}
+	return f.Store.AccessCounts(ctx, names)
+}
+
+// heldReadRig is the copy of the broker that is not told of a loss. It has Dispatch's answers in its memory,
+// by the clock that its held reads step on. holder and sibling are two sessions of testApprover whose
+// credentials name PRIV, and request is holder's, for a reason of PRIV.
+type heldReadRig struct {
+	ts              *testServer
+	fake            *clocktest.Fake
+	stand           *projectaccesstest.Server
+	kept            *failsOnce
+	holder, sibling enrolled
+	request         string
+}
+
+func newHeldReadRig(t *testing.T) *heldReadRig {
+	t.Helper()
+	r := &heldReadRig{
+		fake:  clocktest.New(time.Now()),
+		stand: projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{"PRIV": privateTo(testApprover, hiddenInsider)}, nil),
+	}
+	r.ts = newTestServerOf(t, "", heldReadsOnFake{r.fake}, testwait.BoundArm(t), func(d *api.Deps) {
+		client := projectaccess.New(r.stand.URL, r.stand.Account, nil)
+		client.UseClock(r.fake.Now)
+		r.kept = &failsOnce{Store: d.Machine.Store}
+		client.Keep(r.kept, nil, nil)
+		d.Machine.Projects = client
+	})
+	r.holder, r.sibling = r.ts.sessionAs(t, "holder", testApprover, "PRIV"), r.ts.sessionAs(t, "sibling", testApprover, "PRIV")
+	r.request = r.ts.askWith(t, r.holder, privReason, "SHARED_KEY", "pending").RequestID
+	return r
+}
+
+func privateTo(people ...string) projectaccesstest.Row {
+	return projectaccesstest.Row{Visibility: "private", Owner: "owner@example.com", Listed: people}
+}
+
+// loses has Dispatch take person off the list of PRIV, and stores the loss.
+func (r *heldReadRig) loses(t *testing.T, person string) {
+	t.Helper()
+	r.stand.SetRow("PRIV", privateTo(slices.DeleteFunc([]string{testApprover, hiddenInsider}, func(listed string) bool { return listed == person })...))
+	r.ts.loses(t, newLoss(person, "PRIV"))
+}
+
+// requireUnknown wants got to be the answer that reader gets for an id no request has.
+func (r *heldReadRig) requireUnknown(t *testing.T, reader enrolled, got answerRead) {
+	t.Helper()
+	answers := map[string]answerRead{
+		"the read":                      got,
+		"a read of an id of no request": r.ts.as(t, reader, http.MethodGet, "/v1/requests/"+uuid.NewString()),
+	}
+	requireSameAnswers(t, "a read after the loss", answers)
+	requireAnswered(t, "the read", got, http.StatusNotFound, "NOT_FOUND")
+}
+
+func TestAHeldReadIsCheckedAgainWhenItsWaitEnds(t *testing.T) {
+	t.Parallel()
+	const wait = 12 * time.Second
+	for _, row := range []struct {
+		name   string
+		loses  string
+		hidden bool
+	}{
+		{name: "the person of a session that does not hold the request loses the project", loses: testApprover, hidden: true},
+		{name: "somebody else loses the project", loses: hiddenInsider},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newHeldReadRig(t)
+			ends := r.fake.Now().Add(wait)
+			read := r.ts.startRead(t, r.sibling.key, r.sibling.id, "/v1/requests/"+r.request, "wait="+strconv.Itoa(int(wait/time.Second)))
+			heldStep(t, r.fake, read)
+			asked := r.stand.Calls()
+			r.loses(t, row.loses)
+			steps, got := heldToTheEnd(t, r.fake, read)
+			endsAt(t, steps, ends, "the request stays pending, so the read is held for its whole wait")
+			if row.hidden {
+				r.requireUnknown(t, r.sibling, answerOf(t, got.status, got.body))
+				return
+			}
+			if status := decode[wireRequestStatus](t, got.body); got.status != http.StatusOK || status.State != "pending" || status.RecordID == nil {
+				t.Errorf("the held read after the loss = %d %s; want 200 with the pending request", got.status, got.body)
+			}
+			if calls := r.stand.Calls(); calls != asked {
+				t.Errorf("Dispatch was asked %d times at the end of the wait; want 0, since the copy remembers the answers", calls-asked)
+			}
+		})
+	}
+}
+
+// TestAHeldReadAfterALossDoesNotSayThatTheRequestMoved is the loss and then the request's move to a session
+// of somebody else, both while the read waits.
+func TestAHeldReadAfterALossDoesNotSayThatTheRequestMoved(t *testing.T) {
+	t.Parallel()
+	r := newHeldReadRig(t)
+	successor := r.ts.sessionAs(t, "successor", hiddenInsider, "PRIV")
+	read := r.ts.startRead(t, r.sibling.key, r.sibling.id, "/v1/requests/"+r.request, "wait=5")
+	step := heldStep(t, r.fake, read)
+	r.loses(t, testApprover)
+	if _, err := r.ts.Store.Pool.Exec(t.Context(), `update requests set enrollment_id=$1 where id=$2`, successor.id, r.request); err != nil {
+		t.Fatalf("move the request to the successor: %v", err)
+	}
+	r.fake.Set(step)
+	got := answerAtStep(t, r.fake, read, "the held read to answer at the step after the move")
+	r.requireUnknown(t, r.sibling, answerOf(t, got.status, got.body))
+}
+
+// TestALossDuringTheCheckOfARequestLeavesItUnknown is a read by a session of somebody else, whose person
+// has a loss of access stored while Dispatch's answer is on its way. The store fails at the second look at
+// the counts after that.
+func TestALossDuringTheCheckOfARequestLeavesItUnknown(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, person string
+		status       int
+		code         string
+	}{
+		{name: "a request that is hidden from the session all along", person: hiddenOutsider, status: http.StatusNotFound, code: "NOT_FOUND"},
+		{name: "a request that the session is told is not its own", person: hiddenInsider, status: http.StatusForbidden, code: "NOT_YOURS"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newHeldReadRig(t)
+			reader, path := r.ts.sessionAs(t, "reader", row.person, "PRIV"), "/v1/requests/"+r.request
+			requireAnswered(t, "the read before the loss", r.ts.as(t, reader, http.MethodGet, path), row.status, row.code)
+			r.fake.Advance(projectaccess.CacheTTL)
+			r.stand.WhileOnItsWay("PRIV", func() {
+				r.loses(t, row.person)
+				r.kept.fails.Store(r.kept.reads.Load() + 2)
+			})
+			got := r.ts.as(t, reader, http.MethodGet, path)
+			if r.kept.fails.Load() == 0 {
+				t.Error("the read asked Dispatch nothing about PRIV, so no loss came")
+			}
+			r.requireUnknown(t, reader, got)
+		})
+	}
+}
+
+// TestAHeldReadLeftDuringTheCheckAfterItsWaitIsNoFailure is a caller that goes away while Dispatch is
+// asked, after the wait, whether the session still sees the request.
+func TestAHeldReadLeftDuringTheCheckAfterItsWaitIsNoFailure(t *testing.T) {
+	t.Parallel()
+	r := newHeldReadRig(t)
+	read := r.ts.startRead(t, r.sibling.key, r.sibling.id, "/v1/requests/"+r.request, "wait=1")
+	heldStep(t, r.fake, read)
+	r.loses(t, testApprover)
+	r.stand.SetStall(24 * time.Hour)
+	asked := r.stand.Calls()
+	testwait.Until(t, "the check after the wait to ask Dispatch", func() (int, bool) {
+		if armed := r.fake.Armed(); len(armed) > 0 {
+			r.fake.Set(armed[0])
+		}
+		calls := r.stand.Calls()
+		return calls, calls > asked
+	})
+	read.gaveUp(t, "GET /v1/requests/{id}?wait=1")
+	if n := r.ts.counted(t, readCancelled); n != 1 {
+		t.Errorf("broker_answers_total{%s} = %d, want 1: the read its caller ended", readCancelled, n)
+	}
+	if n := r.ts.answersCounted(t, readFailed); n != 0 {
+		t.Errorf("broker_answers_total{%s} = %d, want 0: a caller that went away is no failure", readFailed, n)
 	}
 }
 

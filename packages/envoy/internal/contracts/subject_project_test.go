@@ -9,6 +9,21 @@ import (
 )
 
 type subjectProjectFixture struct {
+	PrivateSubjects []struct {
+		Subject string `json:"subject"`
+		Project string `json:"project"`
+		Public  string `json:"public"`
+	} `json:"privateSubjects"`
+	RecordSubjects []struct {
+		Subject string `json:"subject"`
+		Project string `json:"project"`
+		Issue   string `json:"issue"`
+		Type    string `json:"type"`
+	} `json:"recordSubjects"`
+	PrivateRecordFilters []struct {
+		Topic  string `json:"topic"`
+		Filter string `json:"filter"`
+	} `json:"privateRecordFilters"`
 	Families []string `json:"families"`
 	Builders []struct {
 		Fn   string   `json:"fn"`
@@ -155,15 +170,21 @@ func readSubjectProjectFixture(t *testing.T) subjectProjectFixture {
 func TestTheGeneratedBuildersWriteTheSharedFixturesNames(t *testing.T) {
 	t.Parallel()
 	builders := map[string]func(args []string) string{
-		"dispatchIssueSubject":  func(args []string) string { return DispatchIssueSubject(args[0], args[1], args[2]) },
-		"dispatchRecordSubject": func(args []string) string { return DispatchRecordSubject(args[0], args[1], args[2]) },
-		"agentSubject":          func(args []string) string { return AgentSubject(args[0], args[1]) },
-		"legacyAgentSubject":    func(args []string) string { return LegacyAgentSubject(args[0]) },
-		"roleSubject":           func(args []string) string { return RoleSubject(args[0], args[1]) },
-		"legionWakeSubject":     func(args []string) string { return LegionWakeSubject(args[0]) },
-		"legionStateSubject":    func(args []string) string { return LegionStateSubject(args[0]) },
-		"legionWorkerSubject":   func(args []string) string { return LegionWorkerSubject(args[0]) },
-		"mergeBotRunSubject":    func(args []string) string { return MergeBotRunSubject(args[0], args[1]) },
+		"dispatchIssueSubject":    func(args []string) string { return DispatchIssueSubject(args[0], args[1], args[2]) },
+		"dispatchRecordSubject":   func(args []string) string { return DispatchRecordSubject(args[0], args[1], args[2]) },
+		"dispatchDocumentSubject": func(args []string) string { return DispatchDocumentSubject(args[0], args[1], args[2]) },
+		"dispatchProjectSubject":  func(args []string) string { return DispatchProjectSubject(args[0], args[1]) },
+		"roleTopic":               func(args []string) string { return RoleTopic(args[0]) },
+		"keptRoleSubject":         func(args []string) string { return KeptRoleSubject(args[0]) },
+		"githubCIRepairSubject":   func(args []string) string { return GithubCIRepairSubject(args[0], args[1]) },
+		"githubFilter":            func(args []string) string { return GithubFilter(args[0]) },
+		"agentSubject":            func(args []string) string { return AgentSubject(args[0], args[1]) },
+		"legacyAgentSubject":      func(args []string) string { return LegacyAgentSubject(args[0]) },
+		"roleSubject":             func(args []string) string { return RoleSubject(args[0], args[1]) },
+		"legionWakeSubject":       func(args []string) string { return LegionWakeSubject(args[0]) },
+		"legionStateSubject":      func(args []string) string { return LegionStateSubject(args[0]) },
+		"legionWorkerSubject":     func(args []string) string { return LegionWorkerSubject(args[0]) },
+		"mergeBotRunSubject":      func(args []string) string { return MergeBotRunSubject(args[0], args[1]) },
 	}
 	for _, row := range readSubjectProjectFixture(t).Builders {
 		build, ok := builders[row.Fn]
@@ -347,6 +368,124 @@ func TestEverySubjectProjectFamilyIsAPrefixAndWildcardOrALiteralSubject(t *testi
 			t.Errorf("family %q is not a literal prefix followed by .>", family)
 		case strings.ContainsAny(prefix, "*>") || strings.Contains(family, ".."):
 			t.Errorf("family %q holds a wildcard or an empty token before its end", family)
+		}
+	}
+}
+
+func TestPublicSpellingsAreTheFormsOfAPrivateEventAndThePublicNameAlone(t *testing.T) {
+	t.Parallel()
+	const issue, record = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created", "notifications.dispatch.record.PRIV.PRIV-1.plan.recorded"
+	for name, want := range map[string][]string{
+		"private.PRIV." + issue:  {issue, "notifications.dispatch.issue.PRIV-1.comment.created"},
+		"private.PRIV." + record: {record},
+		issue:                    {issue},
+		"private.>":              {"private.>"},
+	} {
+		if got := PublicSpellings(name); !slices.Equal(got, want) {
+			t.Errorf("PublicSpellings(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestPrivateRecordSubjectContracts(t *testing.T) {
+	t.Parallel()
+	fixture := readSubjectProjectFixture(t)
+	for _, row := range fixture.PrivateSubjects {
+		project, subject, ok := SplitPrivate(row.Subject)
+		if project != row.Project || subject != row.Public || ok != (row.Project != "") {
+			t.Errorf("SplitPrivate(%q) = %q, %q, %v; want %q, %q", row.Subject, project, subject, ok, row.Project, row.Public)
+		}
+		want := row.Public
+		if want == "" {
+			want = row.Subject
+		}
+		if got := PublicForm(row.Subject); got != want {
+			t.Errorf("PublicForm(%q) = %q, want %q", row.Subject, got, want)
+		}
+		if got := TopicForms(row.Subject); !slices.Equal(got, []string{row.Subject}) {
+			t.Errorf("private routing became a topic synonym: %q", got)
+		}
+		if row.Project != "" && PrivateSubject(row.Project, row.Public) != row.Subject {
+			t.Errorf("PrivateSubject(%q, %q) did not rebuild %q", row.Project, row.Public, row.Subject)
+		}
+	}
+	for _, row := range fixture.RecordSubjects {
+		project, issue, typ, ok := DispatchRecordSubjectParts(row.Subject)
+		if project != row.Project || issue != row.Issue || typ != row.Type || ok != (row.Project != "") {
+			t.Errorf("DispatchRecordSubjectParts(%q) = %q, %q, %q, %v; want %q, %q, %q", row.Subject, project, issue, typ, ok, row.Project, row.Issue, row.Type)
+		}
+	}
+	for _, row := range fixture.PrivateRecordFilters {
+		filter, ok := PrivateRecordFilter(row.Topic)
+		if filter != row.Filter || ok != (row.Filter != "") {
+			t.Errorf("PrivateRecordFilter(%q) = %q, %v; want %q", row.Topic, filter, ok, row.Filter)
+		}
+	}
+}
+
+//nolint:paralleltest // testing.AllocsPerRun refuses a parallel test
+func TestRepeatedWrappersReadAsOneAtTheSameCost(t *testing.T) {
+	type reading struct {
+		Project, Repo, Canonical, Filter, Twin string
+		Known, Legacy, Filters, HasTwin        bool
+	}
+	read := func(wrapper string, wraps int, topic string) (r reading) {
+		lead := strings.Repeat(wrapper, wraps)
+		r.Project, r.Repo, r.Known = SubjectProject(lead + topic)
+		r.Canonical, r.Legacy = CanonicalTopic(lead + topic)
+		r.Filter, r.Filters = LegacyIssueFilter(lead + topic)
+		r.Twin, r.HasTwin = LegacyTwin(lead + topic)
+		for _, name := range []*string{&r.Canonical, &r.Filter, &r.Twin} {
+			*name = strings.TrimPrefix(*name, lead)
+		}
+		return r
+	}
+	topics := []string{
+		"notifications.dispatch.issue.INFRA-1.commented", "notifications.dispatch.issue.INFRA.INFRA-1.commented",
+		"notifications.dispatch.issue.*.commented", "notifications.agent.ses_a", "notifications.agent.INFRA.ses_a",
+		"notifications.role.legion-infra-reviewer", "notifications.github.sjawhar.legion.pull.1",
+		"notifications.envoy.kept.role.reviewer", "notifications.team.deploys", "envoy.other", "notifications.", "",
+		"private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded", "private.INFRA.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+	}
+	for _, wrapper := range []string{"notifications.envoy.exceptions.", "private.PRIV.notifications.envoy.exceptions."} {
+		for _, topic := range topics {
+			want := read(wrapper, 1, topic)
+			allowed := testing.AllocsPerRun(5, func() { read(wrapper, 1, topic) }) + 10
+			for _, wraps := range []int{2, 3, 2000} {
+				if got := read(wrapper, wraps, topic); got != want {
+					t.Errorf("%q behind %d times %q reads as %+v, and as %+v behind one", topic, wraps, wrapper, got, want)
+				}
+				if took := testing.AllocsPerRun(5, func() { read(wrapper, wraps, topic) }); took > allowed {
+					t.Errorf("%q behind %d times %q takes %v allocations, more than %v", topic, wraps, wrapper, took, allowed)
+				}
+			}
+		}
+	}
+}
+
+func TestVisibilityEventFamilies(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		subject string
+		want    EventFamily
+	}{
+		{"notifications.github.acme.widgets.push", GithubEvents},
+		{"notifications.github._._.merge_state.ses_a.acme.widgets.7", GithubEvents},
+		{"notifications.slack.t1.c1.message", SlackEvents},
+		{"private.PRIV.notifications.slack.t1.c1.message", SlackEvents},
+		{"notifications.slack.", ChannelEvents},
+		{"notifications.team.standup", ChannelEvents},
+		{"notifications.ghostwispr.m1.ready", ChannelEvents},
+		{"notifications.whatsapp.p1.j1.message", OtherEvents},
+		{"notifications.unknown.event", OtherEvents},
+		{"notifications.agent.ses_a", OtherEvents},
+		{"notifications.dispatch.issue.INFRA.INFRA-1.issue.updated", OtherEvents},
+		{"notifications.githubish.acme.widgets", OtherEvents},
+		{"notifications.slackish.t1.c1", OtherEvents},
+		{"", OtherEvents},
+	} {
+		if got := VisibilityEventFamily(row.subject); got != row.want {
+			t.Errorf("subject %q has family %d, want %d", row.subject, got, row.want)
 		}
 	}
 }
