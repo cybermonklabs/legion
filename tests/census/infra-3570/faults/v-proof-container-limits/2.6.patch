@@ -1,0 +1,15 @@
+Fault: the skew Postgres start hands Docker a request with no tmpfs mount for its data directory (the original request builder sends an empty mount list)
+Expect: Docker records the mounts (null|\[\]), not \[\{"Type":"tmpfs","Target":"/var/lib/postgresql"\}\]
+diff --git a/packages/envoy/internal/skewpostgres/start.go b/packages/envoy/internal/skewpostgres/start.go
+index a2e959a586e5..99cddbb88515 100644
+--- a/packages/envoy/internal/skewpostgres/start.go
++++ b/packages/envoy/internal/skewpostgres/start.go
+@@ -53,7 +53,7 @@ func postgresHost(host *container.HostConfig) {
+ 	host.NanoCPUs = 2e9
+ 	host.Memory = 2 << 30
+ 	host.ShmSize = 1 << 30
+-	host.Mounts = []mount.Mount{{Type: mount.TypeTmpfs, Target: "/var/lib/postgresql"}}
++	host.Mounts = []mount.Mount{}
+ 	host.CgroupnsMode = container.CgroupnsModePrivate
+ }
+ 
