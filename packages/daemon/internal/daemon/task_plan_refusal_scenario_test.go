@@ -238,7 +238,7 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 	}
 
 	receipt := running.submit(t, client, report.Facts{
-		Summary: "Built the work", Commit: head,
+		Summary: "Built the work", Commit: head, Body: handoffReport(r.key, running.worker.session, "implement"),
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull},
 	})
 	running.worker.endTurn()
