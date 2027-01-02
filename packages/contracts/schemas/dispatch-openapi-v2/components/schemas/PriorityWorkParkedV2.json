@@ -5,12 +5,14 @@
       "additionalProperties": {
         "type": "integer"
       },
+      "description": "An issue that states two priorities counts under each.",
       "type": "object"
     },
     "count": {
       "type": "integer"
     },
     "issues": {
+      "description": "The newest 50.",
       "items": {
         "$ref": "#/components/schemas/PriorityIssue"
       },

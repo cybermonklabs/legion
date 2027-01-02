@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
@@ -23,11 +24,13 @@ import (
 
 const clientBundle = "ENVOY_CLIENT_BUNDLE"
 
+var clientAgents = []string{"registers", "sends", "publishes", "claims"}
+
 const clientCalls = `
 const module = (name) => import(process.env.CLIENT + "/" + name + process.env.CLIENT_MODULES);
 const { createEnvoyClient } = await module("transport");
 const { brokerCredential } = await module("broker-credential");
-const { AGENT_SECRETS_PROJECTS: project, BOX: box, LISTENER: baseUrl } = process.env;
+const { PROJECT: project, BOX: box, LISTENER: baseUrl } = process.env;
 const agentOf = (name) => {
   const sessionID = "ses_" + box + "_" + name;
   const answered = [];
@@ -59,7 +62,7 @@ const agentOf = (name) => {
   };
   return { sessionID, answered, client, register, claim };
 };
-const [registers, sends, publishes, claims] = ["registers", "sends", "publishes", "claims"].map(agentOf);
+const [registers, sends, publishes, claims] = process.env.AGENTS.split(" ").map(agentOf);
 for (const agent of [registers, sends, publishes, claims]) await agent.register();
 const [kept, held] = ["ses_keeps_registers", project + ".keeps-held"];
 if (registers.sessionID === kept) await registers.claim(held);
@@ -93,7 +96,24 @@ type clientProcess struct {
 	lines chan string
 }
 
-func (s *lossHTTP) startsClient(t *testing.T, person, project string) *clientProcess {
+func (s *lossHTTP) podOf(t *testing.T, account, home string) (identity []string) {
+	t.Helper()
+	for _, agent := range clientAgents {
+		session := "ses_" + filepath.Base(home) + "_" + agent
+		if status, body := s.broker.Req(t, http.MethodPost, "/v1/oauth/exchange/pod-sessions",
+			map[string]string{"Authorization": "Bearer " + s.broker.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour)},
+			map[string]any{"pod_token": s.broker.MintAccountPodToken(t, account, lossPod, time.Hour), "session": session, "generation": 1}); status != http.StatusOK {
+			t.Fatalf("register the pod's session %s = %d %s", session, status, body)
+		}
+	}
+	token := filepath.Join(home, "pod-token")
+	if err := os.WriteFile(token, []byte(s.broker.MintSubjectToken(t, account, lossPod)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"AGENT_SECRETS_MACHINE_IDENTITY=kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE=" + token}
+}
+
+func (s *lossHTTP) machineOf(t *testing.T, person, project, home string) (identity []string) {
 	t.Helper()
 	machine := s.logsIn(t, person)
 	key, err := x509.MarshalPKCS8PrivateKey(machine.key)
@@ -108,12 +128,17 @@ func (s *lossHTTP) startsClient(t *testing.T, person, project string) *clientPro
 	if err != nil {
 		t.Fatal(err)
 	}
-	home := filepath.Join(t.TempDir(), machine.box)
-	if err := os.Mkdir(home, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	loginFile := filepath.Join(home, "device-login.json")
 	if err := os.WriteFile(loginFile, login, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"AGENT_SECRETS_MACHINE_IDENTITY=device-login", "AGENT_SECRETS_DEVICE_LOGIN_FILE=" + loginFile, "AGENT_SECRETS_PROJECTS=" + project}
+}
+
+func (s *lossHTTP) startsClient(t *testing.T, box, project string, identity func(home string) []string) *clientProcess {
+	t.Helper()
+	home := filepath.Join(t.TempDir(), box)
+	if err := os.Mkdir(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	bun, err := hosttool.Path("bun")
@@ -126,12 +151,11 @@ func (s *lossHTTP) startsClient(t *testing.T, person, project string) *clientPro
 	}
 	command := exec.CommandContext(testwait.Context(t), bun, "-e", clientCalls)
 	command.Dir, command.Stderr = home, t.Output()
-	command.Env = []string{
-		"CLIENT=" + client, "CLIENT_MODULES=" + modules, "LISTENER=" + s.listener.URL, "BOX=" + machine.box,
-		"AGENT_SECRETS_URL=" + s.broker.URL, "AGENT_SECRETS_MACHINE_IDENTITY=device-login",
-		"AGENT_SECRETS_DEVICE_LOGIN_FILE=" + loginFile, "AGENT_SECRETS_PROJECTS=" + project,
+	command.Env = append([]string{
+		"CLIENT=" + client, "CLIENT_MODULES=" + modules, "LISTENER=" + s.listener.URL, "BOX=" + box, "PROJECT=" + project, "AGENTS=" + strings.Join(clientAgents, " "),
+		"AGENT_SECRETS_URL=" + s.broker.URL,
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home, "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0",
-	}
+	}, identity(home)...)
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -143,7 +167,7 @@ func (s *lossHTTP) startsClient(t *testing.T, person, project string) *clientPro
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
-	process := &clientProcess{who: person, stdin: stdin, lines: make(chan string, 2)}
+	process := &clientProcess{who: box, stdin: stdin, lines: make(chan string, 2)}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -152,12 +176,12 @@ func (s *lossHTTP) startsClient(t *testing.T, person, project string) *clientPro
 			process.lines <- lines.Text()
 		}
 		if err := command.Wait(); err != nil {
-			t.Errorf("the client of %s ended: %v", person, err)
+			t.Errorf("the client %q ended: %v", box, err)
 		}
 	}()
 	t.Cleanup(func() {
 		_ = stdin.Close()
-		testwait.ReceiveInCleanup(t, "the client of "+person+" to end", done)
+		testwait.ReceiveInCleanup(t, "the client "+box+" to end", done)
 	})
 	return process
 }
@@ -165,10 +189,13 @@ func (s *lossHTTP) startsClient(t *testing.T, person, project string) *clientPro
 func TestTheClientOfWhoKeepsAccessIsNotRefusedOnceItsProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	s := newLossHTTP(t)
-	project := s.publicProject(t)
-	s.dispatch.AddPeople(t, "keeps@example.com", "loses@example.com")
-	s.dispatch.AddPerson(t, project, "keeps@example.com")
-	keeps, loses := s.startsClient(t, "keeps@example.com", project), s.startsClient(t, "loses@example.com", project)
+	const project, limited = ciphertest.ExchangeProject, "limited@example.com"
+	s.dispatch.AddPeople(t, limited)
+	s.projectOf(t, project, ciphertest.ExchangePerson, limited)
+	s.dispatch.Limit(t, limited)
+	s.tellBroker(t)
+	keeps := s.startsClient(t, "keeps", project, func(home string) []string { return s.podOf(t, ciphertest.ExchangeRolesAccount, home) })
+	loses := s.startsClient(t, "loses", project, func(home string) []string { return s.machineOf(t, limited, project, home) })
 	for _, client := range []*clientProcess{keeps, loses} {
 		if line := testwait.Receive(t, client.who+"'s sessions to register", client.lines); line != "holds its tokens" {
 			t.Fatalf("%s's client said %q before the switch", client.who, line)
@@ -196,7 +223,7 @@ func TestTheClientOfWhoKeepsAccessIsNotRefusedOnceItsProjectIsPrivate(t *testing
 			t.Errorf("who keeps access: the %s was answered %v and refused with %q, want 401 for the ended token, then 200, and no refusal", call, kept.Answered, kept.Refusal)
 		}
 		lost := said[loses][call]
-		if !slices.Equal(lost.Answered, []int{http.StatusUnauthorized}) || !strings.Contains(lost.Refusal, "cannot see: "+project) {
+		if !slices.Equal(lost.Answered, []int{http.StatusUnauthorized}) || !strings.Contains(lost.Refusal, "names the private project "+project) {
 			t.Errorf("who lost access: the %s was answered %v and refused with %q, want 401 for the ended token, then the broker's refusal to give another for %s", call, lost.Answered, lost.Refusal, project)
 		}
 	}

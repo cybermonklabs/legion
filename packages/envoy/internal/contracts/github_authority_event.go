@@ -33,15 +33,17 @@ func IsGitHubAuthorityKind(kind string) bool {
 // examples list none) names only its installation. EveryRepository is true where the list was
 // past one envelope field, and then the event names every repository of the installation.
 type GitHubAuthorityEvent struct {
-	Kind              string
-	Action            string
-	Delivery          string
-	RepositoryIDs     []int64
-	AddedRepositories []string
-	EveryRepository   bool
-	InstallationID    int64
-	Account           string
-	GitHubUserID      int64
+	Kind               string
+	Action             string
+	Delivery           string
+	Repository         string
+	PreviousRepository string
+	RepositoryIDs      []int64
+	AddedRepositories  []string
+	EveryRepository    bool
+	InstallationID     int64
+	Account            string
+	GitHubUserID       int64
 }
 
 // Grants reports whether the event gives the App authority rather than ending or changing it: an
@@ -66,6 +68,23 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 		}
 		data["repo"] = repo
 		data["repository_id"] = id
+		owner, name, complete := strings.Cut(repo, "/")
+		if complete && owner != "" && name != "" {
+			switch action {
+			case "renamed":
+				if previous := nestedString(body, "changes", "repository", "name", "from"); previous != "" {
+					data["previous_repo"] = owner + "/" + previous
+				}
+			case "transferred":
+				previous := nestedString(body, "changes", "owner", "from", "user", "login")
+				if previous == "" {
+					previous = nestedString(body, "changes", "owner", "from", "organization", "login")
+				}
+				if previous != "" {
+					data["previous_repo"] = previous + "/" + name
+				}
+			}
+		}
 	case GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories:
 		if data["installation_id"] == "" {
 			return nil
@@ -213,6 +232,12 @@ func DecodeGitHubAuthorityEvent(item Envelope) (GitHubAuthorityEvent, bool, erro
 			return GitHubAuthorityEvent{}, false, err
 		}
 		event.RepositoryIDs = []int64{repository}
+		if event.Repository, err = read("repo"); err != nil {
+			return GitHubAuthorityEvent{}, false, err
+		}
+		if event.PreviousRepository, err = read("previous_repo"); err != nil {
+			return GitHubAuthorityEvent{}, false, err
+		}
 	case GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories:
 		if event.Account, err = read("account"); err != nil {
 			return GitHubAuthorityEvent{}, false, err

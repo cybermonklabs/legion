@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The registry of Legion's agents takes an entry whose `role_token` is any agent token of the entry's project
+  and issue, `legion-<legion_project>-<issue>-<agent>` with an agent name of the role grammar, such as a free
+  place of the issue's pod (`place-1`) or a plan agent's own name. Before, `PUT /v1/legion/agents` and
+  `PUT /v1/legion/agents/sessions/{id}` refused with 400 every token that was not the role's own name or a
+  numbered agent of the role. Such an agent then had no entry: the lists of its issue and of its role token left
+  it out, a read of its session answered 404, and a message to it after its session stopped was not handed to
+  its daemon. A token of another project or issue is still refused, and the controller's entry is unchanged.
+  `replaced_by` now names only a later session of the same role token and the same role: an agent of another
+  role that later takes the same place takes over no work of the one before it.
+time: 2027-01-02T06:34:47Z
+custom:
+  Issue: INFRA-8609
