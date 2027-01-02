@@ -550,3 +550,57 @@ test("only a card waits: a status line goes into the turn at once, and an idle s
   expect(submits).toEqual([{ text: wordsOf("card") }])
   expect(seen).toEqual(["a status line"])
 })
+
+test.each(["in the same turn", "after the turn has ended", "in the next turn"] as const)(
+  "PROOF a card that Claude Code answers only after the next one went in stands once, where the answer comes %s",
+  async (when) => {
+    const { answers, calls, card, ends, holdsAppends, passes, request, run, seen, submits, writes } =
+      await runningTurn({ limitsAnswers: true })
+    await calls("one", "two", "three")
+    const first = await card("first")
+    const takes = holdsAppends()
+    const one = answers("one")
+    await writes()
+    holdsAppends()()
+    await comesWithinAMinute(passes, () => false)
+    await one
+    const second = await card("second")
+    const two = answers("two")
+    await comesWithinAMinute(passes, () => seen.includes("second"))
+    await two
+    const ended = async (turnId?: string): Promise<void> => {
+      let isOver = false
+      const over = Promise.resolve(ends("answer", turnId)).then(() => {
+        isOver = true
+      })
+      await comesWithinAMinute(passes, () => isOver)
+      await over
+    }
+    const late = async (): Promise<void> => {
+      takes()
+      await comesWithinAMinute(passes, () => seen.includes("first"))
+    }
+    if (when === "in the same turn") {
+      await late()
+      await answers("three")
+      await request(TURN)
+      await ended()
+    } else {
+      await ended()
+      if (when === "after the turn has ended") await late()
+      await run("turn.start", { text: "go on", turnId: NEXT_TURN })
+      if (when === "in the next turn") await late()
+      await request(NEXT_TURN)
+      await ended(NEXT_TURN)
+    }
+    await comesWithinAMinute(passes, () => false)
+    const states = await Promise.all(
+      [first, second].map(({ end }) => Promise.race([end, Bun.sleep(50).then(() => "open")])),
+    )
+    console.log(
+      `PROOF ${when} seen=${JSON.stringify(seen)} ends=${JSON.stringify(states)} submits=${JSON.stringify(submits).slice(0, 300)}`,
+    )
+    expect(seen.filter((name) => name === "first")).toHaveLength(1)
+    expect(seen.filter((name) => name === "second")).toHaveLength(1)
+  },
+)
