@@ -5,12 +5,16 @@ package going_test
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type closedIssueSides struct {
@@ -122,5 +126,167 @@ func TestACloseRowSaysWhatElseItEndsAndItsUndoNamesWhatItLeavesEnded(t *testing.
 				t.Errorf("the Undo left the claim released and says %+v, want the claim named", line.Fields)
 			}
 		})
+	}
+}
+
+func requireNotTold(t *testing.T, w testserver.CommandWitness, path, stage, key string) {
+	t.Helper()
+	read := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "")
+	if read.Code == http.StatusOK && strings.Contains(read.Body.String(), key) {
+		t.Errorf("%s the plan names %s, which its person cannot see: %s", stage, key, read.Body)
+	}
+}
+
+// TestAPlanCountsTheIssuesItStopsOnlyWhereItsPersonSeesEachOfThem: a move into the backlog stops
+// every open issue under it, in every project. The row and the Undo say how many only where the
+// person sees each of them, say no number where the person sees some, and say nothing of a stop
+// where the person sees none.
+func TestAPlanCountsTheIssuesItStopsOnlyWhereItsPersonSeesEachOfThem(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		seen, hidden bool
+		row, undo    string
+	}{
+		{"each_seen", true, false, "Also stops 2 open issues under it.", "told 2 open issues under it to stop; Undo does not start them again"},
+		{"one_seen_and_one_hidden", true, true, "Also stops the open issues under it.", "told the open issues under it to stop; Undo does not start them again"},
+		{"only_a_hidden_one", false, true, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry refit")
+			walkPatch(t, w, parent, map[string]any{"status": "todo"})
+			if tc.seen {
+				w.NewChild(t, "Paint the hull", parent)
+			}
+			child := w.VaultIssue(t)
+			walkPatch(t, w, child, map[string]any{"parent": parent})
+			if tc.hidden {
+				w.LeaveVault(t, child)
+			}
+			path, _ := w.Propose(t, "shelve the ferry refit", walkCall(t, http.MethodPatch, "/api/v2/issues/"+parent, map[string]any{"status": "backlog"}))
+			if row := w.ReadPlan(t, path).Rows[0]; row.Also != tc.row {
+				t.Errorf("the row that shelves %s says also %q, want %q", parent, row.Also, tc.row)
+			}
+			carryOutShown(t, w, path, 1)
+			line := undoLineOf(t, w.Undo(t, path, http.StatusOK), 0)
+			if stops, _ := undoFieldOf(line, "stops"); stops.Message != tc.undo {
+				t.Errorf("the Undo says of the stops %q, want %q", stops.Message, tc.undo)
+			}
+		})
+	}
+}
+
+// TestAReopenRowNamesTheParentsItReopensThatItsPersonSees: a reopen of a closed issue also reopens
+// each closed issue above it. The row names those that the person sees before they approve it, and
+// the Undo, which closes the reopened issue again, names them as left open. A parent that the person
+// cannot see is reopened too and is not named.
+func TestAReopenRowNamesTheParentsItReopensThatItsPersonSees(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		seen, hidden bool
+	}{{"a_seen_parent", true, false}, {"a_hidden_parent", false, true}, {"a_seen_parent_under_a_hidden_one", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			api.ServerDepsForTest(w.Server).ParentStatusRule = *core.NewParentStatusRuleForTest(core.ParentStatusRuleFieldsForTest{Projects: []string{apitest.CommandWitnessProject, "VAULT"}})
+			var chain []string
+			private := ""
+			if tc.hidden {
+				private = w.VaultIssue(t)
+				chain = append(chain, private)
+			}
+			ferry, seen := walkIssues(t, w, "Ferry refit", "Paint the hull"), ""
+			if tc.seen {
+				seen = ferry[0]
+				chain = append(chain, seen)
+			}
+			chain = append(chain, ferry[1])
+			for i := 1; i < len(chain); i++ {
+				walkPatch(t, w, chain[i], map[string]any{"parent": chain[i-1]})
+			}
+			for i := len(chain) - 1; i >= 0; i-- {
+				walkPatch(t, w, chain[i], map[string]any{"status": "done"})
+			}
+			if tc.hidden {
+				w.LeaveVault(t, private)
+			}
+			child := chain[len(chain)-1]
+
+			path, _ := w.Propose(t, "paint again", walkCall(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "todo"}))
+			told, left := "", ""
+			if tc.seen {
+				told, left = "Also reopens "+seen+" above it.", "the reopen also reopened "+seen+" above it; Undo does not close it again"
+			}
+			if row := w.ReadPlan(t, path).Rows[0]; row.Also != told {
+				t.Errorf("the row that reopens %s says also %q, want %q", child, row.Also, told)
+			}
+			if tc.hidden {
+				requireNotTold(t, w, path, "before the approval", private)
+			}
+			carryOutShown(t, w, path, 1)
+			line := undoLineOf(t, w.Undo(t, path, http.StatusOK), 0)
+			for _, above := range chain[:len(chain)-1] {
+				read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, "/api/v2/issues/"+above, nil, "")
+				apitest.RequireCommandStatus(t, "read "+above, read, http.StatusOK)
+				if status := apitest.DecodeBody[model.Issue](t, read).Status; status != "in_progress" {
+					t.Fatalf("control: %s above the reopened issue is %q after the reopen and its Undo, want in_progress", above, status)
+				}
+			}
+			if parents, _ := undoFieldOf(line, "parents"); parents.Message != left {
+				t.Errorf("the Undo says of the reopened parents %q, want %q", parents.Message, left)
+			}
+		})
+	}
+}
+
+// TestAPlanRowIsNotReadByAPersonWhoLostAParentItNames: the row's words name a parent that the
+// reopen reopens, so a person who lost that parent after the plan showed reads them no more.
+func TestAPlanRowIsNotReadByAPersonWhoLostAParentItNames(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	api.ServerDepsForTest(w.Server).ParentStatusRule = *core.NewParentStatusRuleForTest(core.ParentStatusRuleFieldsForTest{Projects: []string{apitest.CommandWitnessProject, "VAULT"}})
+	private := w.VaultIssue(t)
+	child := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Paint the hull")
+	walkPatch(t, w, child, map[string]any{"parent": private})
+	walkPatch(t, w, child, map[string]any{"status": "done"})
+	walkPatch(t, w, private, map[string]any{"status": "done"})
+	path, _ := w.Propose(t, "paint again", walkCall(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "todo"}))
+	if row := w.ReadPlan(t, path).Rows[0]; row.Also != "Also reopens "+private+" above it." {
+		t.Fatalf("while she reads %s the row that reopens %s says also %q, want it to name %s", private, child, row.Also, private)
+	}
+	w.LeaveVault(t, private)
+	requireNotTold(t, w, path, "after she lost VAULT", private)
+}
+
+// TestAStateRowThatReopensAChildNamesTheParentsItReopens: a write of the state that reopens a closed
+// issue also reopens each closed issue above it, and its row names those that the person sees.
+func TestAStateRowThatReopensAChildNamesTheParentsItReopens(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	api.ServerDepsForTest(w.Server).ParentStatusRule = *core.NewParentStatusRuleForTest(core.ParentStatusRuleFieldsForTest{Projects: []string{apitest.CommandWitnessProject, "VAULT"}})
+	private := w.VaultIssue(t)
+	ferry := walkIssues(t, w, "Ferry refit", "Paint the hull")
+	seen, child := ferry[0], ferry[1]
+	walkPatch(t, w, seen, map[string]any{"parent": private})
+	walkPatch(t, w, child, map[string]any{"parent": seen})
+	for _, key := range []string{child, seen, private} {
+		walkPatch(t, w, key, map[string]any{"status": "done"})
+	}
+	w.LeaveVault(t, private)
+	path, _ := w.Propose(t, "start the hull and all under it", walkCall(t, http.MethodPut, "/api/v2/issues/"+child+"/state", map[string]any{"state": "in_progress", "include_children": true}))
+	if row, told := w.ReadPlan(t, path).Rows[0], "Also reopens "+seen+" above it."; row.Also != told {
+		t.Errorf("the row that starts %s again says also %q, want %q", child, row.Also, told)
+	}
+	requireNotTold(t, w, path, "before the approval", private)
+	carryOutShown(t, w, path, 1)
+	for _, above := range []string{seen, private} {
+		read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, "/api/v2/issues/"+above, nil, "")
+		apitest.RequireCommandStatus(t, "read "+above, read, http.StatusOK)
+		if status := apitest.DecodeBody[model.Issue](t, read).Status; status != "in_progress" {
+			t.Errorf("control: %s above the started issue is %q, want in_progress", above, status)
+		}
 	}
 }
