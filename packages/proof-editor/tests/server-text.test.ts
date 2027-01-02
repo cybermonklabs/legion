@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import type { TextCounts } from "@legion/contracts/dispatch-editor-text";
 import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { withBlockIds } from "../src/lib-headless.js";
 import {
@@ -142,6 +143,28 @@ describe("writeRuns", () => {
     for (const place of ["whole", "opening", "inside"] as const) {
       expect(write({ blocks: blocksOf(""), place })).toMatchObject({ ...nothing, starts: [0] });
     }
+  });
+
+  test("counts what it wrote as a reading of that text counts it", () => {
+    const [reference] = blocksOf("word[^a] **b**\n\n[^a]: text\n");
+    const table = blocksOf("| a | b |\n| --- | --- |\n| 1 | *2* |\n\n- [ ] one\n");
+    const empty = blocksOf("");
+    const runs: readonly Run[] = [
+      { blocks: [reference], place: "inside", footnotes: ["a"] },
+      { blocks: [reference], place: "inside" },
+      { blocks: table, place: "whole", readBack: true },
+      { blocks: table, place: "opening" },
+      { blocks: empty, place: "inside" },
+      { blocks: [], place: "whole" },
+    ];
+    for (const [index, answer] of text.writeRuns(runs).entries()) {
+      if (answer.kind !== "written" || "unreadable" in answer) throw new Error("not read back");
+      const { place, footnotes } = runs[index];
+      const piece = { markdown: answer.markdown, place, footnotes, source: "stored" } as const;
+      expect([index, answer.counts]).toEqual([index, read(piece).counts]);
+    }
+    const [defined, undefinedLabel] = text.writeRuns(runs) as readonly { counts: TextCounts }[];
+    expect(defined.counts).not.toEqual(undefinedLabel.counts);
   });
 
   test("one refused run leaves the others good", () => {
@@ -449,6 +472,35 @@ describe("readPieces", () => {
     const typed = read({ ...piece, markdown: ':::callout{kind="note" title="T"}\nhi\n:::\n' });
     expect(typed.kind).toBe("answered");
     expect(typed.written).toBeUndefined();
+  });
+
+  test("names a written block without an id by its path", () => {
+    const markdown = "a\n\n- one\n\n  > two\n-\n\n  - three\n\n| b |\n| - |\n| c |\n";
+    const { source, written } = read({
+      markdown,
+      place: "whole",
+      source: "stored",
+      writeBack: true,
+    });
+    if (written?.kind !== "written") throw new Error("nothing is written");
+    expect(written.offsets.map(({ id, type }) => `${id} ${type}`)).toEqual([
+      "/0 paragraph",
+      "/1 bullet_list",
+      "/1.0.0 paragraph",
+      "/1.0.1 blockquote",
+      "/1.0.1.0 paragraph",
+      "/1.1.0 paragraph",
+      "/1.2.0 paragraph",
+      "/2 table",
+    ]);
+    const types = new Map(source.map(({ path, type }) => [`/${path}`, type]));
+    for (const { id, type } of written.offsets) expect([id, types.get(id)]).toEqual([id, type]);
+    const alone = read({ markdown: "", place: "inside", source: "stored", writeBack: true });
+    expect(alone.written).toMatchObject({
+      markdown: "",
+      starts: [0],
+      offsets: [{ id: "/0", type: "paragraph", from: 0, to: 0 }],
+    });
   });
 
   test("counts a text as its reading does", () => {

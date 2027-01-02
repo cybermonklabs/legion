@@ -12,6 +12,10 @@ function bytesBetween(text: string, from: number, to: number): number {
   return bytes;
 }
 
+export function utf8Length(text: string): number {
+  return bytesBetween(text, 0, text.length);
+}
+
 export function utf8Offsets(text: string): (offset: number) => number {
   const steps = [0];
   for (let at = STEP; at <= text.length; at += STEP) {
