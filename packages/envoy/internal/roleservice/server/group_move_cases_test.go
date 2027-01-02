@@ -178,7 +178,7 @@ func (a *agent) getsMore(t *testing.T, than int) {
 	t.Helper()
 	testwait.Until(t, a.identity+" to get more of the messages to "+a.role+", and the log to count one of them as read", func() (string, bool) {
 		more := a.mail()[than:]
-		floor, err := a.confirmed()
+		floor, err := a.confirmed(nats.MaxWait(time.Second))
 		read := slices.ContainsFunc(more, func(frame relayed) bool {
 			sequence, err := strconv.ParseUint(frame.sequence, 10, 64)
 			require.NoError(t, err)
@@ -211,9 +211,9 @@ func (a *agent) isHolder(t *testing.T, by *programs) {
 	by.requireHolder(t, a.role, a.session, a.epoch)
 }
 
-func (a *agent) confirmed() (uint64, error) {
+func (a *agent) confirmed(limit ...nats.JSOpt) (uint64, error) {
 	consumer, _ := bus.SessionConsumerName(a.identity)
-	info, err := a.by.stream.ConsumerInfo(bus.Stream, consumer)
+	info, err := a.by.stream.ConsumerInfo(bus.Stream, consumer, limit...)
 	if err != nil {
 		return 0, fmt.Errorf("read how far %s has confirmed: %w", a.identity, err)
 	}
