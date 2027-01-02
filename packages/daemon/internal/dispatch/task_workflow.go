@@ -590,7 +590,7 @@ func (c *HTTPClient) taskWorkflowRequest(ctx context.Context, method, path strin
 
 func (c *HTTPClient) WorkflowSnapshot(ctx context.Context, issue string) (WorkflowSnapshot, error) {
 	var snapshot WorkflowSnapshot
-	if err := c.taskWorkflowRequest(ctx, http.MethodGet, workflowIssuePath(issue)+"/workflow", nil, &snapshot); err != nil {
+	if err := c.taskWorkflowRequest(ctx, http.MethodGet, internalIssuePath(issue)+"/workflow", nil, &snapshot); err != nil {
 		return WorkflowSnapshot{}, err
 	}
 	if issue == "" || snapshot.Issue != issue || snapshot.Project == "" || snapshot.Revision < 0 {
@@ -632,7 +632,7 @@ func WithLegacyTaskTake(ctx context.Context) context.Context {
 
 func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take TaskTake) (TaskGrant, error) {
 	var grant TaskGrant
-	path := workflowIssuePath(issue) + "/tasks/" + url.PathEscape(task) + "/take"
+	path := internalIssuePath(issue) + "/tasks/" + url.PathEscape(task) + "/take"
 	if take.Retry != nil {
 		path += "?return=true"
 	}
@@ -674,7 +674,7 @@ func (c *HTTPClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt strin
 	if binding.WorkerKey != nil {
 		query = "?report_write_route=" + report.WorkerKeyWriteRoute
 	}
-	path := workflowLaunchPath(issue, attempt, launch) + query
+	path := internalLaunchPath(issue, attempt, launch) + query
 	if err := c.request(ctx, http.MethodPut, path, binding, &result); err != nil {
 		return report.Confirmation{}, err
 	}

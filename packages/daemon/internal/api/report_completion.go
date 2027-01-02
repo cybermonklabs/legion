@@ -140,7 +140,7 @@ func decisionFromStored(refusal *intake.Refusal) reportDecision {
 func KeepForwardReportRefusal(ctx context.Context, pool store.TxPool, records record.Store, issue, run string, write report.Submission, submitErr error, at time.Time) error {
 	var refusal *dispatch.Error
 	if dispatch.VerdictOf(submitErr) != dispatch.Refused || !errors.As(submitErr, &refusal) ||
-		dispatch.NoRoute(submitErr) || dispatch.NoRouteAtV2(submitErr) {
+		dispatch.NoRoute(submitErr) {
 		return nil
 	}
 	key, err := dispatch.ForwardReportKey(issue, run, write)

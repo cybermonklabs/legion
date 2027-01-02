@@ -444,7 +444,7 @@ func TestAnOutsideTeamKeepsItsOriginalAttemptOfAGrandchildsTaskThroughItsGrandpa
 		mu.Lock()
 		requests = append(requests, req.Method+" "+req.URL.Path)
 		mu.Unlock()
-		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+smlGrandchild+"/workflow" {
+		if req.Method == http.MethodGet && req.URL.Path == "/api/internal/issues/"+smlGrandchild+"/workflow" {
 			_, _ = fmt.Fprint(w, source)
 			return
 		}

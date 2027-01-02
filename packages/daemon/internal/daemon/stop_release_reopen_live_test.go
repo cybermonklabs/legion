@@ -78,7 +78,7 @@ func checkStoppedTaskReopens(t *testing.T, restart bool) {
 func (r *ownerStepsRig) taskSlotOf(issue, id string) dispatch.WorkflowTaskSlot {
 	r.t.Helper()
 	var workflow dispatch.WorkflowSnapshot
-	if err := r.personRead("/api/v2/issues/"+issue+"/workflow", &workflow); err != nil {
+	if err := r.personRead("/api/internal/issues/"+issue+"/workflow", &workflow); err != nil {
 		r.t.Fatalf("read Dispatch's workflow of %s: %v", issue, err)
 	}
 	for _, slot := range workflow.Tasks {

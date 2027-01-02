@@ -114,7 +114,7 @@ func (r *returnLifecycle) selectTasks(tasks ...map[string]any) {
 
 func (r *returnLifecycle) snapshot(label string) dispatch.WorkflowSnapshot {
 	r.t.Helper()
-	path := "/api/v2/issues/" + r.issue + "/workflow"
+	path := "/api/internal/issues/" + r.issue + "/workflow"
 	answer := r.call(label, http.MethodGet, path, nil, http.StatusOK)
 	var view dispatch.WorkflowSnapshot
 	if err := json.Unmarshal(answer, &view); err != nil || view.Issue != r.issue || view.Tasks == nil || view.Attempts == nil {

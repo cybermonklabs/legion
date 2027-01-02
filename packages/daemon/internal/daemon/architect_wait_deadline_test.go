@@ -166,7 +166,7 @@ func (r *architectWaitRig) serveDispatch(w http.ResponseWriter, req *http.Reques
 	for issue, waiter := range r.issues {
 		prefix := "/api/v2/issues/" + issue
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == prefix+"/workflow":
+		case req.Method == http.MethodGet && req.URL.Path == internalPath(prefix)+"/workflow":
 			_ = json.NewEncoder(w).Encode(waiter.snapshot)
 			return
 		case req.Method == http.MethodGet && req.URL.Path == prefix+"/runs/"+waiter.attempt+"/launches/1":
