@@ -1,0 +1,21 @@
+-- pgmigrate:non-transactional
+-- 20270102011001_artifacts_project_created_order.up.sql
+--
+-- The index behind a page of one project's documents, files and images in the order in which they were
+-- made (GET /api/v2/artifacts?project= and GET /api/v2/projects/{key}/artifacts): an equality on
+-- project_key, then created_at and id. Neither of these two ever changes for a stored artifact, so a
+-- reader that follows this order from page to page meets each artifact once. A later page starts behind the
+-- last artifact of the page before it, so with this index it reads the page's own entries, however far
+-- down the list it stands. Without it each page sorts every artifact of the project.
+--
+-- It leaves out the files of conversations, which have no project.
+--
+-- On a database whose artifacts are larger than the run builds in place, the run records the build as owed,
+-- and the background job of a process whose roles include `worker` builds it once the process serves
+-- (store/background-index-builds.md). Until then a page in this order is slow and its answer is the same.
+--
+-- It is built `concurrently`, outside the runner's transaction, because every upload and every rename
+-- writes artifacts: a concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits
+-- on.
+create index concurrently if not exists artifacts_project_created_order
+    on artifacts (project_key, created_at, id) where project_key is not null;

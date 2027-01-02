@@ -2268,6 +2268,8 @@ The six share one module, which pins their dependency versions, and one image; t
 - A route moves to the request pool in its own declaration: it sets `OnRequestPool` beside its sight class (`internal/dispatch/platform/routing/policy.go`).
   Its handler asks `StoreOf` for the store of the request's context and so gets the request pool's (`internal/dispatch/api/core/request_store.go`).
   A shared function that the handler calls takes that store from it, or asks `StoreOf` itself.
+  The document service is the exception: it reads a document's text as the owner, because all readers of a document share its text, and the questions in the text until the route of one document moves.
+  A handler gives it only the ids that its own read on the request pool gave, after the transaction of that read has ended.
   The router has put the caller into that context: the viewer that the server's own checks judge the request by, and the one project that the caller's token writes to, which triggers store as `writer_project`.
   Only the handler moves.
   The layers in front of it, the one that keeps an `Idempotency-Key` among them, and the server's work for no single caller stay on the system pool (`Deps.Store`).
