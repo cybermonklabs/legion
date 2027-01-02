@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -59,6 +60,11 @@ func egressRules(cfg *config.Actors) ([]substrate.Rule, error) {
 	}
 	passthrough(cfg.WorkerStreamHost, tlsPort)
 	for _, endpoint := range cfg.Egress.Passthrough() {
+		if slices.Contains(cfg.Egress.TLSPassthrough, endpoint) {
+			add(substrate.Rule{Kind: substrate.RuleHTTPS, Hostnames: []string{endpoint.Host}, Ports: []int32{int32(endpoint.Port)},
+				Headers: []substrate.CredentialHeader{googleToken(cfg.WorkloadIdentityProvider)}})
+			continue
+		}
 		passthrough(endpoint.Host, endpoint.Port)
 	}
 	for _, route := range []struct {
