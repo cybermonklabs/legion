@@ -83,9 +83,6 @@ func TestUnboundWordsLeaveTheNextCommandTaskFreeToBind(t *testing.T) {
 			if queued, _, held := rowUnder(t, st.Pool(), row.ID); !held || queued.Kind != record.OutboxKindAgentMessage || !strings.Contains(string(queued.Payload), payload.Task) {
 				t.Fatalf("the start left %s %s under its row, want its words as one message", queued.Kind, queued.Payload)
 			}
-			if got := conn.Prompts(); len(got) != 0 {
-				t.Fatalf("command process received %d prompts", len(got))
-			}
 			if got := publisher.publishes(); len(got) != 0 {
 				t.Fatalf("unbound words used a new message carrier: %+v", got)
 			}
@@ -127,7 +124,7 @@ func TestAStartWithWordsStillStartsItsProcessWithoutACommandDelivery(t *testing.
 		t.Fatal(err)
 	}
 	if c := machine.Claim(); c.LastStartRow != row.ID {
-		t.Fatal(err)
+		t.Fatalf("the claim's last start row is %d, want %d", c.LastStartRow, row.ID)
 	}
 	testwait.Eventually(t, "the start launches its process", func() bool {
 		return len(r.rt.CallsOf("Spawn"))+len(r.rt.CallsOf("Resume")) == 1

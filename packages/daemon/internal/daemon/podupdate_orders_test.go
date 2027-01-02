@@ -51,8 +51,7 @@ func (e roundPodEnd) String() string {
 type memberKind int
 
 const (
-	answeredInPod memberKind = iota
-	unansweredInPod
+	agentInPod memberKind = iota
 	lostSessionInPod
 	neverInPod
 	registeredElsewhere
@@ -84,8 +83,7 @@ const (
 
 func (k memberKind) String() string {
 	return [...]string{
-		"an agent of it registered in the pod and it answered",
-		"an agent of it registered in the pod and it did not answer",
+		"an agent of it registered in the pod",
 		"an agent of it registered in the pod, then it lost its session and was refused with none",
 		"it was refused for the pod with no session and never registered there",
 		"it was refused for the pod with no session, then registered in the pod in its place",
@@ -194,30 +192,24 @@ func TestPodUpdateEndsTheRoundForEachPodAndMemberOrder(t *testing.T) {
 		kind  memberKind
 		named string
 	}{
-		{endBySweep, answeredInPod, ""},
-		{endBySweep, unansweredInPod, launching},
+		{endBySweep, agentInPod, launching},
 		{endBySweep, lostSessionInPod, launching},
 		{endBySweep, neverInPod, ""},
-		{endThroughAProcess, answeredInPod, ""},
-		{endThroughAProcess, unansweredInPod, launching},
+		{endThroughAProcess, agentInPod, launching},
 		{endThroughAProcess, lostSessionInPod, launching},
 		{endThroughAProcess, neverInPod, ""},
-		{endPodGone, answeredInPod, ""},
-		{endPodGone, unansweredInPod, ready},
+		{endPodGone, agentInPod, ready},
 		{endPodGone, lostSessionInPod, launching},
 		{endPodGone, neverInPod, ""},
-		{endRecreated, answeredInPod, ""},
-		{endRecreated, unansweredInPod, ready},
+		{endRecreated, agentInPod, ready},
 		{endRecreated, lostSessionInPod, launching},
 		{endRecreated, neverInPod, ""},
 		{endRecreated, registeredElsewhere, ""},
 		{endRecreated, freshElsewhere, launching},
-		{endRecreatedRefusing, answeredInPod, ""},
-		{endRecreatedRefusing, unansweredInPod, launching},
+		{endRecreatedRefusing, agentInPod, launching},
 		{endRecreatedRefusing, lostSessionInPod, launching},
 		{endRecreatedRefusing, neverInPod, ""},
-		{endAtALaunch, answeredInPod, ""},
-		{endAtALaunch, unansweredInPod, launching},
+		{endAtALaunch, agentInPod, launching},
 		{endAtALaunch, lostSessionInPod, launching},
 		{endAtALaunch, neverInPod, ""},
 		{endAtALaunch, registeredElsewhere, ""},
@@ -369,9 +361,6 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 	if end == endThroughAProcess {
 		rig.awaitInRound(tester, podUpdateRound)
 	}
-	if kind == answeredInPod {
-		rig.awaitInRound(implementer, podUpdateRound)
-	}
 
 	switch kind {
 	case restartRegistered:
@@ -392,13 +381,11 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 		rig.resumedRefused(implementer)
 	}
 
-	waitsWithItsSession := kind == answeredInPod || kind == unansweredInPod
+	waitsWithItsSession := kind == agentInPod
 	switch end {
 	case endBySweep, endThroughAProcess:
 		if waitsWithItsSession {
 			rig.goneRefused(refusals, implementer, podUpdatePod, false)
-		}
-		if end == endThroughAProcess {
 		}
 		rig.awaitReplacement(1, "by the sweep")
 		rig.awaitClaim(implementer, "the round's end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
@@ -408,7 +395,7 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 		rig.podGone()
 	case endRecreated:
 		switch kind {
-		case answeredInPod, unansweredInPod:
+		case agentInPod:
 			rig.displacedInto(implementer, podUpdateReplacementPod)
 		case freshElsewhere:
 			rig.startsFreshInto(implementer, podUpdateReplacementPod, true)

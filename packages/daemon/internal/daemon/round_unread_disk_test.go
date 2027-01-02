@@ -12,15 +12,15 @@ import (
 
 const roundSweeps = 3
 
-func (r *podUpdateRig) answerRound(drift string, answering ...claim.Role) {
+func (r *podUpdateRig) roundOpens(drift string, roles ...claim.Role) {
 	r.t.Helper()
-	r.answerRoundOver(breaking(drift), answering...)
+	r.roundOpensOver(breaking(drift), roles...)
 }
 
-func (r *podUpdateRig) answerControllersRound(answering ...claim.Role) {
+func (r *podUpdateRig) controllersRoundOpens(roles ...claim.Role) {
 	r.t.Helper()
 	newPodUpdateRoute(r.t, r.s, r.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
-	r.answerAskedRound(answering...)
+	r.awaitRoundOn(roles...)
 }
 
 func controllers(role podUpdateRole) podUpdateRole {
@@ -50,8 +50,8 @@ func (r *podUpdateRig) noRoundOver(what string, roles ...claim.Role) {
 
 func TestANonbreakingRoundReplacesItsPodWithNoRoleProcess(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, controllers(answeredThenSuspended(claim.RoleTester)),
-		controllers(podlessMember(claim.RoleReviewer, supervise.StateQueued, false)))
+	rig := newPodUpdateRig(t, controllers(suspendedInRound(claim.RoleTester)),
+		controllers(podlessMember(claim.RoleReviewer, supervise.StateQueued)))
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.awaitIssueReplacement("of the requested pod with no role process")
 	rig.awaitSwept(claim.RoleTester, "its round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
@@ -63,7 +63,7 @@ func TestANonbreakingRoundReplacesItsPodWithNoRoleProcess(t *testing.T) {
 func TestALaunchEndsANonbreakingRoundWithNoRoleProcess(t *testing.T) {
 	t.Parallel()
 	const launching = claim.RoleTester
-	rig := newPodUpdateRig(t, controllers(releasedUnasked(launching)), controllers(answeredThenSuspended(claim.RoleImplementer)))
+	rig := newPodUpdateRig(t, controllers(releasedUnasked(launching)), controllers(suspendedInRound(claim.RoleImplementer)))
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.intoRoundPod(launching)
 	rig.handle(launching, rig.lookStart(launching))
@@ -105,33 +105,16 @@ func TestARoundAtItsBoundWillNotReplaceAPodAfterANewTurnStarts(t *testing.T) {
 
 func TestARequestedRoundReplacesItsPodOnceAndOpensNoSecondRound(t *testing.T) {
 	t.Parallel()
-	const (
-		held = "outbox:41"
-		task = "Carry the design on."
-	)
 	roles := []claim.Role{claim.RoleArchitect, claim.RoleReviewer}
 	rig := newPodUpdateRig(t, readyWorker(roles[0]), readyWorker(roles[1]))
-	rig.answerControllersRound(roles...)
+	rig.controllersRoundOpens(roles...)
 	architect := roles[0]
 	rig.settle(architect)
-	old := rig.workers[architect]
-	if sent := promptsOf(old, held); len(sent) != 0 {
-		t.Fatalf("the architect got %+v after answering the open round, want its task held", sent)
-	}
 	rig.awaitReplacement(1, "of the requested round")
 	for _, role := range roles {
 		rig.awaitSwept(role, "its round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	}
-	if sent := promptsOf(old, held); len(sent) != 0 {
-		t.Fatalf("the old process got %+v after its pod was replaced, want nothing", sent)
-	}
 	rig.displacedInto(architect, podUpdateReplacementPod)
-	testwait.Eventually(t, "the new process to receive the task the round held", func() bool {
-		return len(promptsOf(rig.workers[architect], held)) > 0
-	})
-	if sent := promptsOf(rig.workers[architect], held); len(sent) != 1 || sent[0].Message != task {
-		t.Fatalf("the new process got %+v, want the held task %q once", sent, task)
-	}
 	asks := len(rig.rows(record.OutboxKindUpdateAsk))
 	for range roundSweeps {
 		rig.tick()

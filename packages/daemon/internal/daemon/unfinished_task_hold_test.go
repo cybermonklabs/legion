@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
-// taskLaunchOf is the launch of the task withTask gives the claim.
+// taskLaunchOf is the launch of the claim's task.
 func taskLaunchOf(c supervise.Claim) claim.TaskLaunch {
 	return claim.TaskLaunch{Issue: podUpdateIssue, Task: "task-" + string(c.Role), Attempt: "1", Launch: 1}
 }
@@ -70,38 +70,6 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 		held  bool
 	}{
 		{
-			name:  "a plugin agent idle between turns, or in a declared wait, keeps its begun task's delivery and holds the pod",
-			claim: func(t *testing.T) supervise.Claim { return withTask(implementer(t)) },
-			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, false)) },
-			held:  true,
-		},
-		{
-			name:  "a plugin agent's begun task holds the pod before the task reconcile reads the issue",
-			claim: func(t *testing.T) supervise.Claim { return withTask(implementer(t)) },
-			ends:  func(supervise.Claim) *taskEnds { return &taskEnds{} },
-			held:  true,
-		},
-		{
-			name:  "a plugin agent whose report Dispatch took holds nothing while idle, though its delivery is not yet dropped",
-			claim: func(t *testing.T) supervise.Claim { return withTask(implementer(t)) },
-			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, true)) },
-		},
-		{
-			name:  "a plugin agent whose task launch is no longer open holds nothing",
-			claim: func(t *testing.T) supervise.Claim { return withTask(implementer(t)) },
-			ends:  func(supervise.Claim) *taskEnds { return readEnds() },
-		},
-		{
-			name:  "a plugin agent whose process exited holds nothing with its unfinished task",
-			claim: func(t *testing.T) supervise.Claim { return stoppedProcess(withTask(implementer(t))) },
-			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, false)) },
-		},
-		{
-			name:  "a stop that a person or the controller asked for ends a plugin agent's hold",
-			claim: func(t *testing.T) supervise.Claim { return stoppedByAsk(withTask(implementer(t))) },
-			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, false)) },
-		},
-		{
 			name:  "an agent the launcher runs, idle between turns, holds the pod while the task it began is unfinished",
 			claim: implementer,
 			runs:  startedRun,
@@ -133,6 +101,12 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 			claim: implementer,
 			runs:  startedRun,
 			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, true)) },
+		},
+		{
+			name:  "an agent the launcher runs whose task launch is no longer open holds nothing",
+			claim: implementer,
+			runs:  startedRun,
+			ends:  func(supervise.Claim) *taskEnds { return readEnds() },
 		},
 		{
 			name:  "an idle agent the launcher runs holds nothing for a new launch after the task it began ended",

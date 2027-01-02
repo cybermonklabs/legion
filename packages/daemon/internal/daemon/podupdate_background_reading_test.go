@@ -16,11 +16,11 @@ import (
 func roundMember(t *testing.T, role claim.Role, pod string) supervise.Claim {
 	t.Helper()
 	token := mustClaimToken(t, podUpdateIssue, role)
-	opened, answered := podUpdateStart, podUpdateStart
+	opened := podUpdateStart
 	c := supervise.Claim{
 		Token: token, Project: podUpdateProject, Tree: podUpdateIssue, Issue: podUpdateIssue, Role: role,
 		Generation: 1, State: supervise.StateIdle, Session: "ses_" + string(role),
-		UpdateRound: podUpdateRound, UpdateOpenedAt: &opened, UpdateSignalledAt: &answered,
+		UpdateRound: podUpdateRound, UpdateOpenedAt: &opened,
 		LastTurnStart: podUpdateStart,
 		ActivityAt:    podUpdateStart.Add(time.Second),
 	}
@@ -48,17 +48,6 @@ func reportedAt(c supervise.Claim, at time.Time) supervise.Claim {
 func holdName(t *testing.T, role claim.Role) string {
 	t.Helper()
 	return string(role) + " " + string(mustClaimToken(t, podUpdateIssue, role))
-}
-
-// withTask gives the claim a task its agent has begun: the agent took it, and it stays the claim's
-// delivery between turns and in a declared wait until Dispatch takes its report.
-func withTask(c supervise.Claim) supervise.Claim {
-	c = withUnbegunTask(c)
-	return c
-}
-
-func withUnbegunTask(c supervise.Claim) supervise.Claim {
-	return c
 }
 
 func stoppedProcess(c supervise.Claim) supervise.Claim {
@@ -232,7 +221,7 @@ func TestPodUpdateHoldsOfEachClaimOfTheRound(t *testing.T) {
 			name: "a claim still launching in the round's pod with no session holds the round with its kinds",
 			group: func(t *testing.T) []supervise.Claim {
 				planner := runningReport(inState(roundMember(t, claim.RolePlanner, podUpdatePod), supervise.StateLaunching), "subagent")
-				planner.Session, planner.UpdateRound, planner.UpdateOpenedAt, planner.UpdateSignalledAt = "", "", nil, nil
+				planner.Session, planner.UpdateRound, planner.UpdateOpenedAt = "", "", nil
 				planner.LastTurnStart = time.Time{}
 				return []supervise.Claim{
 					roundMember(t, claim.RoleImplementer, podUpdatePod),
@@ -243,62 +232,6 @@ func TestPodUpdateHoldsOfEachClaimOfTheRound(t *testing.T) {
 			now:   before,
 			wait:  waitsForHolds,
 			named: map[string][]string{holdName(t, claim.RolePlanner): {"subagent"}},
-		},
-		{
-			name: "an agent between turns or in a declared wait, its task unfinished, holds the round however long the task takes",
-			group: func(t *testing.T) []supervise.Claim {
-				return []supervise.Claim{
-					withTask(roundMember(t, claim.RoleImplementer, podUpdatePod)),
-					roundMember(t, claim.RoleTester, podUpdatePod),
-				}
-			},
-			now:   later,
-			wait:  waitsForHolds,
-			holds: roundHolds{tasks: []string{holdName(t, claim.RoleImplementer)}},
-		},
-		{
-			name: "a task its agent has not begun holds nothing, because the round keeps it for the new pod",
-			group: func(t *testing.T) []supervise.Claim {
-				return []supervise.Claim{
-					withUnbegunTask(roundMember(t, claim.RoleImplementer, podUpdatePod)),
-					roundMember(t, claim.RoleTester, podUpdatePod),
-				}
-			},
-			now:  before,
-			wait: replacementReady,
-		},
-		{
-			name: "the task's report taken, the agent holds nothing",
-			group: func(t *testing.T) []supervise.Claim {
-				return []supervise.Claim{
-					roundMember(t, claim.RoleImplementer, podUpdatePod),
-					roundMember(t, claim.RoleTester, podUpdatePod),
-				}
-			},
-			now:  before,
-			wait: replacementReady,
-		},
-		{
-			name: "a task that left the plan, whose process the daemon stopped, holds nothing",
-			group: func(t *testing.T) []supervise.Claim {
-				return []supervise.Claim{
-					stoppedProcess(withTask(roundMember(t, claim.RoleImplementer, podUpdatePod))),
-					roundMember(t, claim.RoleTester, podUpdatePod),
-				}
-			},
-			now:  before,
-			wait: replacementReady,
-		},
-		{
-			name: "an agent whose process exited holds nothing with the task it kept",
-			group: func(t *testing.T) []supervise.Claim {
-				return []supervise.Claim{
-					inState(withTask(roundMember(t, claim.RoleImplementer, podUpdatePod)), supervise.StateQueued),
-					roundMember(t, claim.RoleTester, podUpdatePod),
-				}
-			},
-			now:  before,
-			wait: replacementReady,
 		},
 		{
 			name: "an agent the launcher runs holds the round between turns, with no activity report, while the task it began is unfinished",

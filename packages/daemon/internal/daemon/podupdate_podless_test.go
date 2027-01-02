@@ -16,15 +16,15 @@ import (
 
 const podlessKeptLine = "supervise: the pod of this update round is kept now the sweep has reached its replacement by issue; nothing was replaced and the round stays open"
 
-func podlessMember(role claim.Role, state supervise.ClaimState, answered bool) podUpdateRole {
+func podlessMember(role claim.Role, state supervise.ClaimState) podUpdateRole {
 	member := queuedRole(role)
 	member.state = state
-	member.round, member.reasons, member.signalled = podUpdateRound, podUpdateDrift, answered
+	member.round, member.reasons = podUpdateRound, podUpdateDrift
 	return member
 }
 
-func answeredThenSuspended(role claim.Role) podUpdateRole {
-	return podlessMember(role, supervise.StateQueued, true)
+func suspendedInRound(role claim.Role) podUpdateRole {
+	return podlessMember(role, supervise.StateQueued)
 }
 
 func (r *podUpdateRig) issueReplacements() []fake.Call {
@@ -80,27 +80,27 @@ func wantRoundPodEnd(t *testing.T, rig *podUpdateRig, by string) {
 
 func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 	t.Parallel()
-	launchingUnanswered := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
+	launchingMember := podlessMember(claim.RoleImplementer, supervise.StateLaunching)
 	for _, tc := range []struct {
 		name  string
 		roles []podUpdateRole
 		at    time.Time
 	}{
 		{
-			name: "with every member answered or released",
-			roles: []podUpdateRole{answeredThenSuspended(claim.RoleTester),
-				podlessMember(claim.RoleReviewer, supervise.StateQueued, false)},
+			name: "with every member suspended or released",
+			roles: []podUpdateRole{suspendedInRound(claim.RoleTester),
+				podlessMember(claim.RoleReviewer, supervise.StateQueued)},
 			at: podUpdateStart,
 		},
 		{
 			name:  "with a launching member and no time limit",
-			roles: []podUpdateRole{launchingUnanswered, answeredThenSuspended(claim.RoleTester)},
+			roles: []podUpdateRole{launchingMember, suspendedInRound(claim.RoleTester)},
 			at:    podUpdateBound,
 		},
 		{
 			name: "a member suspended after its ask holds nothing",
-			roles: []podUpdateRole{podlessMember(claim.RoleImplementer, supervise.StateQueued, false),
-				answeredThenSuspended(claim.RoleTester)},
+			roles: []podUpdateRole{podlessMember(claim.RoleImplementer, supervise.StateQueued),
+				suspendedInRound(claim.RoleTester)},
 			at: podUpdateStart,
 		},
 	} {
@@ -197,7 +197,7 @@ func TestPodUpdateKeepReasonsNameTheSiblingClaim(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			caller := podUpdateRole{role: role, state: supervise.StateQueued, round: podUpdateRound, reasons: podUpdateDrift, unasked: true}
-			sibling := podlessMember(role, supervise.StateQueued, false)
+			sibling := podlessMember(role, supervise.StateQueued)
 			sibling.agent = claim.RoleTester
 			if tc.inPod {
 				sibling.state, sibling.inPod = supervise.StateReady, true
@@ -236,7 +236,7 @@ func TestPodUpdateKeepReasonsNameTheSiblingClaim(t *testing.T) {
 }
 
 func releasedUnasked(role claim.Role) podUpdateRole {
-	member := podlessMember(role, supervise.StateQueued, false)
+	member := podlessMember(role, supervise.StateQueued)
 	member.unasked = true
 	return member
 }
@@ -329,60 +329,49 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 	t.Parallel()
 	const launching = claim.RoleTester
 	var (
-		releasedAfterItsAsk = podlessMember(claim.RoleReviewer, supervise.StateQueued, false)
-		launchingUnanswered = podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
+		released        = podlessMember(claim.RoleReviewer, supervise.StateQueued)
+		launchingMember = podlessMember(claim.RoleImplementer, supervise.StateLaunching)
 	)
 	launchTurn := podUpdateBound.Add(time.Minute)
 	for _, tc := range []struct {
-		name             string
-		members          []podUpdateRole
-		resumeAt         time.Time
-		pace             func(supervise.Clock) supervise.WakePace
-		alongside        claim.Role
-		launchedAnswered bool
-		byIssue          bool
+		name      string
+		members   []podUpdateRole
+		resumeAt  time.Time
+		pace      func(supervise.Clock) supervise.WakePace
+		alongside claim.Role
+		byIssue   bool
 	}{
 		{
-			name:     "with its members answered or released",
-			members:  []podUpdateRole{answeredThenSuspended(claim.RoleImplementer), releasedAfterItsAsk},
+			name:     "with a suspended and a released member",
+			members:  []podUpdateRole{suspendedInRound(claim.RoleImplementer), released},
 			resumeAt: podUpdateStart,
 		},
 		{
 			name:     "with a launching member and no time limit",
-			members:  []podUpdateRole{launchingUnanswered},
+			members:  []podUpdateRole{launchingMember},
 			resumeAt: podUpdateBound.Add(time.Minute),
 		},
 		{
 			name:     "launched by the wake pacing after the replacement by issue",
-			members:  []podUpdateRole{answeredThenSuspended(claim.RoleImplementer)},
+			members:  []podUpdateRole{suspendedInRound(claim.RoleImplementer)},
 			resumeAt: podUpdateStart, pace: pacedUntil(launchTurn), byIssue: true,
 		},
 		{
-			// A due pod update asks no role, so a launching member's unanswered ask holds nothing: the sweep
-			// replaces the pod by issue while the launch waits for its turn, as in the case above.
-			name:     "a launching member's unanswered ask holds nothing while the launch waits for its turn",
-			members:  []podUpdateRole{launchingUnanswered},
+			name:     "a launching member holds nothing while the launch waits for its turn",
+			members:  []podUpdateRole{launchingMember},
 			resumeAt: podUpdateStart, pace: pacedUntil(launchTurn), byIssue: true,
 		},
 		{
 			name:     "two launches at once",
-			members:  []podUpdateRole{answeredThenSuspended(claim.RoleImplementer)},
+			members:  []podUpdateRole{suspendedInRound(claim.RoleImplementer)},
 			resumeAt: podUpdateStart, alongside: claim.RoleReviewer,
-		},
-		{
-			name:     "two answered launches at once",
-			resumeAt: podUpdateStart, alongside: claim.RoleReviewer, launchedAnswered: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			launcher := releasedUnasked
-			if tc.launchedAnswered {
-				launcher = answeredThenSuspended
-			}
-			roles := append([]podUpdateRole{launcher(launching)}, tc.members...)
+			roles := append([]podUpdateRole{releasedUnasked(launching)}, tc.members...)
 			launched := []claim.Role{launching}
 			if tc.alongside != "" {
-				roles = append(roles, launcher(tc.alongside))
+				roles = append(roles, releasedUnasked(tc.alongside))
 				launched = append(launched, tc.alongside)
 			}
 			rig := newPodUpdateRigWith(t, podUpdateRigOptions{wakePace: tc.pace}, roles...)

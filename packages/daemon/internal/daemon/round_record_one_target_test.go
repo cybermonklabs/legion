@@ -178,7 +178,7 @@ func TestAReplacementThroughAProcessThatALaunchOvertakesSettlesOneTarget(t *test
 		}
 		rig.rt.ScriptSuspendedOver(podUpdatePod)
 	})
-	rig.answerRound(roundBreakingDrift, claim.RoleImplementer)
+	rig.roundOpens(roundBreakingDrift, claim.RoleImplementer)
 	testwait.Eventually(t, "the replacement through the process to find the launch's in its place", func() bool {
 		if len(rig.rt.CallsOf("ReplacePodNoPod")) > 0 {
 			return true

@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -33,7 +32,7 @@ func setPodUpdatePhase(t *testing.T, rig *podUpdateRig, at phase.Phase) {
 	}
 }
 
-func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing.T) {
+func TestAReviewerReceivesAMessageWhilePodReplacementIsPaced(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []runtime.DriftKind{runtime.DriftImage, runtime.DriftFloor} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -44,13 +43,7 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 			rig.s.cfg.PodUpdateMaxOpenRounds, rig.s.cfg.PodUpdateRoundsPerMinute = new(0), new(0)
 			rig.driftsBy(driftOf(kind))
 			token := rig.tokens[reviewer]
-			const task = "Review the pull request at its head."
 			rig.settle(reviewer)
-			conn := rig.workers[reviewer]
-			testwait.Eventually(t, "the reviewer's task in the drifted pod", func() bool { return len(conn.Prompts()) > 0 })
-			if sent := conn.Prompts(); len(sent) != 1 || !strings.Contains(sent[0].Message, task) {
-				t.Fatalf("the reviewer was sent %+v, want its task once and the review contract", sent)
-			}
 			message := record.RoleMessage{Role: string(token), Body: "Review the current pull request head."}
 			row := leasedOutboxRow(t, rig.lane.pool, rig.lane.records, mustOutboxRow(t, podUpdateIssue, message, rig.clock.Now()))
 			held := heldMessage{token: token, role: reviewer, what: "the review message of " + podUpdateIssue,

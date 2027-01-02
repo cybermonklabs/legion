@@ -17,7 +17,7 @@ func TestARetriedClaimIsNamedInTheRecoveredReplacementsReport(t *testing.T) {
 	retired := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateQueued, session: true}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester), retired)
 	rig.rt.FailReplacePodAfterItsSuspension(errWaitedOut)
-	rig.answerRound(podUpdateDrift, landedRoles...)
+	rig.roundOpens(podUpdateDrift, landedRoles...)
 	rig.awaitReplacement(1, "for the call whose wait ran out once its suspension landed")
 
 	next := restartedOverIt(rig)

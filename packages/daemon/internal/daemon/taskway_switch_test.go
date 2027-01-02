@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,11 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -108,7 +105,7 @@ func TestALivingAgentRunKeepsItsTaskAndTurnAfterTheSettingIsRemoved(t *testing.T
 		t.Fatal(err)
 	}
 	if len(client.saved) != 1 {
-		t.Fatal(err)
+		t.Errorf("Dispatch saved %d task texts for the living agent, want its task's one", len(client.saved))
 	}
 	rows, err := st.TaskProcessLaunches(ctx, worker, c.Generation)
 	if err != nil || len(rows) != 1 {
@@ -116,16 +113,15 @@ func TestALivingAgentRunKeepsItsTaskAndTurnAfterTheSettingIsRemoved(t *testing.T
 	}
 }
 
-type heldMessageRig struct {
+type queuedTaskRig struct {
 	*issueRig
 	w       *workflowRuntime
 	token   claim.Token
 	machine *supervise.Machine
-	conn    *fake.Conn
 	runTask func() error
 }
 
-func newHeldMessageRig(t *testing.T, checkStart func(context.Context, supervise.Claim) error) heldMessageRig {
+func newQueuedTaskRig(t *testing.T, checkStart func(context.Context, supervise.Claim) error) queuedTaskRig {
 	t.Helper()
 	ctx := t.Context()
 	r := newIssueRig(t)
@@ -146,8 +142,7 @@ func newHeldMessageRig(t *testing.T, checkStart func(context.Context, supervise.
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := fake.NewConn()
-	r.conns.Register(token, conn)
+	r.conns.Register(token, fake.NewConn())
 	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
 	if err != nil {
 		t.Fatal(err)
@@ -163,53 +158,12 @@ func newHeldMessageRig(t *testing.T, checkStart func(context.Context, supervise.
 	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true, Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: "acme/widgets"}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt}}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
-	return heldMessageRig{issueRig: r, w: w, token: token, machine: machine, conn: conn, runTask: func() error {
+	return queuedTaskRig{issueRig: r, w: w, token: token, machine: machine, runTask: func() error {
 		return w.runSelectedTask(ctx, client, snapshot, slot, attempt)
 	}}
 }
 
-func TestAHeldMessageStartsTodaysWayBeforeTheRoleSwitchesToCommand(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	r := newHeldMessageRig(t, nil)
-	token, machine, conn := r.token, r.machine, r.conn
-	if err := r.runTask(); err != nil {
-		t.Fatal(err)
-	}
-	calls := r.rt.CallsOf("Spawn")
-	if len(calls) != 1 || calls[0].Spec.AgentProgram != "" {
-		t.Fatalf("held message next process=%+v, want one legacy process", calls)
-	}
-	r.sayReady(token, machine)
-	testwait.WithinPolling(t, 2*time.Second, testwait.Poll, "the held operator message", func() bool { return len(conn.Prompts()) == 1 })
-	if got := conn.Prompts(); len(got) != 1 || !strings.Contains(got[0].Message, "Keep these exact words.") {
-		t.Fatalf("held message not delivered: %+v", got)
-	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-		t.Fatal(err)
-	}
-	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
-		t.Fatal(err)
-	}
-	if err := machine.Handle(ctx, supervise.RequestEnd{Claim: token}); err != nil {
-		t.Fatal(err)
-	}
-	if c := machine.Claim(); c.Locator != nil || c.State != supervise.StateQueued {
-		t.Fatal(err)
-	}
-	if err := r.runTask(); err != nil {
-		t.Fatal(err)
-	}
-	if c := machine.Claim(); c.Generation != 2 {
-		t.Fatal(err)
-	}
-	starts := append(r.rt.CallsOf("Spawn"), r.rt.CallsOf("Resume")...)
-	if len(starts) != 2 || starts[1].Spec.AgentProgram != shimwire.AgentProgramClaudeCode {
-		t.Fatalf("process after message=%+v, want agent run", starts)
-	}
-}
-
-func TestAStartForAHeldMessageWhosePodFailsWaitsForAPacedRead(t *testing.T) {
+func TestATaskStartWhosePodFailsWaitsForAPacedRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -220,7 +174,7 @@ func TestAStartForAHeldMessageWhosePodFailsWaitsForAPacedRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newHeldMessageRig(t, func(_ context.Context, c supervise.Claim) error {
+			r := newQueuedTaskRig(t, func(_ context.Context, c supervise.Claim) error {
 				if tc.stopped {
 					return fmt.Errorf("start %s: %w, %w", c.Issue, errPodTriesStopped, supervise.ErrLaunchWaits)
 				}
@@ -240,13 +194,13 @@ func TestAStartForAHeldMessageWhosePodFailsWaitsForAPacedRead(t *testing.T) {
 				t.Errorf("the start answered the error %v, want none: an error brings the notification of the issue back every second", err)
 			}
 			if !queue.owesRetry() {
-				t.Error("no later read of the issue is owed, want one: nothing else starts the agent for the held message")
+				t.Error("no later read of the issue is owed, want one: nothing else starts the agent for the task")
 			}
 			if spawned := len(r.rt.CallsOf("Spawn")); tc.stopped && spawned != 0 {
 				t.Errorf("%d processes were started while the daemon starts nothing of the issue, want none", spawned)
 			}
 			if c := r.machine.Claim(); c.State != supervise.StateQueued {
-				t.Errorf("after the failed start the agent is %s with the message, want it queued with its message", c.State)
+				t.Errorf("after the failed start the agent is %s, want it queued", c.State)
 			}
 		})
 	}

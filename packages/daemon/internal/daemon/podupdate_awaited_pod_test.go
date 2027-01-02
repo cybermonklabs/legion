@@ -189,10 +189,10 @@ func TestPodUpdateGoesThroughAProcessASecondClaimStartsWhileTheFirstWaits(t *tes
 		t.Errorf("the waiting claim records an ask of the round at %s, want none", waiting.UpdateTaskedAt)
 	}
 	if n := len(rig.replacements()); n != 0 {
-		t.Fatalf("the pod was replaced %d times before the tester answered, want none", n)
+		t.Fatalf("the pod was replaced %d times while the tester ran something, want none", n)
 	}
 
-	replaced := rig.awaitReplacement(1, "once the tester answered")
+	replaced := rig.awaitReplacement(1, "once the tester let the pod go")
 	if got := replaced[0].Pod; got.Claim != tester || got.Locator == nil || !reflect.DeepEqual(*got.Locator, *podUpdateLocator(tester, podUpdateIssue, podUpdatePod)) {
 		t.Fatalf("ReplacePod was asked %+v, want the tester's process in pod %s", got, podUpdatePod)
 	}
@@ -212,7 +212,7 @@ func replacedThroughAProcessBesideAWaitingClaim(t *testing.T, drift string, wait
 	rig.tick()
 	rig.awaitInRound(claim.RoleTester, podUpdateRound)
 	rig.awaitRound(waiting, podUpdateRound)
-	replaced := rig.awaitReplacement(1, "once the tester answered")
+	replaced := rig.awaitReplacement(1, "once the tester let the pod go")
 	if got := replaced[0].Pod; got.Claim != tester || podOf(got.Locator) != podUpdatePod {
 		t.Fatalf("ReplacePod was asked %+v, want the tester's process in pod %s", got, podUpdatePod)
 	}

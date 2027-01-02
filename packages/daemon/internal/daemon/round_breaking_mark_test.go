@@ -10,16 +10,16 @@ import (
 
 const imageDrift = "image legion-worker:v22.16.2, now legion-worker:v22.17.0"
 
-func (r *podUpdateRig) answerRoundOver(reasons []runtime.DriftReason, answering ...claim.Role) {
+func (r *podUpdateRig) roundOpensOver(reasons []runtime.DriftReason, roles ...claim.Role) {
 	r.t.Helper()
 	r.driftsBy(reasons...)
 	r.tick()
-	r.answerAskedRound(answering...)
+	r.awaitRoundOn(roles...)
 }
 
-func (r *podUpdateRig) answerAskedRound(answering ...claim.Role) {
+func (r *podUpdateRig) awaitRoundOn(roles ...claim.Role) {
 	r.t.Helper()
-	for _, role := range answering {
+	for _, role := range roles {
 		r.awaitInRound(role, podUpdateRound)
 	}
 	r.settleAll()
@@ -51,7 +51,7 @@ func TestOnlyAReasonThatOpensOnTheMarkMakesARoundBreakItsPod(t *testing.T) {
 				rig.wantNoRound("over image drift containing the marker in its value")
 				return
 			}
-			rig.answerRoundOver(tc.reasons, roles...)
+			rig.roundOpensOver(tc.reasons, roles...)
 			if reasons := rig.claimOf(claim.RoleImplementer).UpdateReasons; !strings.HasPrefix(reasons, runtime.BreakingDrift) {
 				t.Fatalf("round reasons = %q, want the breaking marker first", reasons)
 			}
@@ -70,7 +70,7 @@ func TestAnOpenRoundKeepsItsOriginalReasonsWhenTheAccountDrifts(t *testing.T) {
 		rig.awaitInRound(role, podUpdateRound)
 	}
 	rig.driftsBy(runtime.DriftReason{Kind: runtime.DriftImage, Text: imageDrift}, breaking(podUpdateAccountDrift)[0])
-	rig.answerAskedRound(roles...)
+	rig.awaitRoundOn(roles...)
 	rig.awaitReplacement(1, "under the original request")
 	rig.wantRoundEnded()
 	lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)

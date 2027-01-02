@@ -10,7 +10,7 @@ func TestALaunchsRecordOfTheSamePodLeavesARoundsRecordWhole(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	lift := rig.refuseReplacementFinish()
-	rig.answerRound(roundBreakingDrift, claim.RoleImplementer, claim.RoleTester)
+	rig.roundOpens(roundBreakingDrift, claim.RoleImplementer, claim.RoleTester)
 	rig.awaitReplacement(1, "of a round over a drift that breaks the pod")
 	if records := rig.replacementRecords(); records != 1 {
 		t.Fatalf("pending replacements after the rejected finish = %d, want the round's record", records)

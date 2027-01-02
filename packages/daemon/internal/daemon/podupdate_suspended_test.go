@@ -45,10 +45,10 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, volumeAt time.Time
 		rig.awaitRound(role, podUpdateRound)
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("the pod was replaced %d times before either worker answered", len(calls))
+		t.Fatalf("the pod was replaced %d times while either worker held it", len(calls))
 	}
 	rig.settleAll()
-	replaced := rig.awaitReplacement(1, "once both workers answered")
+	replaced := rig.awaitReplacement(1, "once both workers let it go")
 
 	at := clocks()
 	if len(at) == 0 {
@@ -198,7 +198,7 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 			rig.awaitInRound(role, podUpdateRound)
 			rig.reportsNothingRunning(role)
 		}
-		rig.awaitReplacement(1, "once both workers answered")
+		rig.awaitReplacement(1, "once both workers let it go")
 
 		lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
 		if len(lines) != 1 {

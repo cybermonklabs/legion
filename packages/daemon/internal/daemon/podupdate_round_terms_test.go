@@ -41,7 +41,7 @@ func TestAPodDisappearanceRecordsTheRestatedTerms(t *testing.T) {
 func TestAReplacementAtLaunchPersistsTheRestatedTerms(t *testing.T) {
 	t.Parallel()
 	const launching = claim.RoleTester
-	rig := newPodUpdateRig(t, onRecord(releasedUnasked(launching)), onRecord(answeredThenSuspended(claim.RoleImplementer)))
+	rig := newPodUpdateRig(t, onRecord(releasedUnasked(launching)), onRecord(suspendedInRound(claim.RoleImplementer)))
 	rig.restated()
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.intoRoundPod(launching)

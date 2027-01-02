@@ -49,7 +49,7 @@ func TestAReplacementStaysPendingUntilItsFinishCommits(t *testing.T) {
 				rig.rt.ScriptKeptVolume(podUpdateIssue, podUpdateStart.Add(-time.Hour))
 			}
 			lift := rig.refuseReplacementFinish()
-			rig.answerRound(roundBreakingDrift, claim.RoleImplementer, claim.RoleTester)
+			rig.roundOpens(roundBreakingDrift, claim.RoleImplementer, claim.RoleTester)
 			rig.awaitReplacement(1, "before the store rejects settlement")
 			rig.wantRoundOpenWhileRefused()
 			lift()
@@ -140,10 +140,10 @@ func TestScopedControllerRefusalPreservesALegacyKeptVolumeCutoff(t *testing.T) {
 		rig.rt.ScriptPodRepository(rig.tokens[role], podUpdateRepo)
 	}
 	lift := rig.refuseReplacementFinish()
-	rig.answerRound(roundBreakingDrift, roles...)
+	rig.roundOpens(roundBreakingDrift, roles...)
 	opened := roundOpenedAt(rig.snapshot(), podUpdateRound)
 	if opened == nil {
-		t.Fatal("the answered round must persist its opening cutoff")
+		t.Fatal("the open round must persist its opening cutoff")
 	}
 	rig.sweepsSettled(1)
 	if cluster.pod(name) || cluster.diskID(name) != disk || !strings.Contains(rig.logs.String(), "test refuses deletion of a pending replacement") {
@@ -190,8 +190,8 @@ func TestScopedControllerRefusalPreservesALegacyKeptVolumeCutoff(t *testing.T) {
 	for _, role := range roles {
 		c, found, err := next.st.ReadClaim(next.ctx, next.tokens[role])
 		if err != nil || !found || c.UpdateRound != podUpdateRound || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(*opened) ||
-			c.UpdateSignalledAt == nil || c.UpdateRepository.StringOrEmpty() != podUpdateRepo {
-			t.Fatalf("%s must restore an answered member with the only remaining cutoff: found=%t round=%q repository=%s err=%v", role, found, c.UpdateRound, c.UpdateRepository, err)
+			c.UpdateRepository.StringOrEmpty() != podUpdateRepo {
+			t.Fatalf("%s must restore a member with the only remaining cutoff: found=%t round=%q repository=%s err=%v", role, found, c.UpdateRound, c.UpdateRepository, err)
 		}
 	}
 	newPodUpdateRoute(t, next.s, next.sup, next.log).refused(podUpdateIssue, http.StatusConflict, "POD_UPDATE_ADMISSION_CONFLICT")
@@ -213,7 +213,7 @@ func TestScopedControllerRefusalPreservesALegacyKeptVolumeCutoff(t *testing.T) {
 		t.Fatalf("want one confirmed kept-volume outcome and no unrelated disappearance report: outcome=%+v messages=%q", line, messages)
 	}
 	if roundOpenedAt(next.snapshot(), podUpdateRound) != nil || next.replacementRecords() != 0 || cluster.pod(name) || cluster.diskID(name) != disk {
-		t.Fatal("the original replacement must settle its answered round and act without changing the retained disk")
+		t.Fatal("the original replacement must settle its round and act without changing the retained disk")
 	}
 	cluster.requireServed(t)
 }

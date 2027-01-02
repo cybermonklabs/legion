@@ -589,7 +589,7 @@ func TestPodUpdateTheControllerAsksForSurvivesARestartAndIsCarriedWithNoDrift(t 
 		t.Fatalf("the restarted daemon holds an opening at %v, in flight %v, want none of the first one's memory", opened, inFlight)
 	}
 	next.awaitRound(issue, claim.RoleArchitect)
-	next.answer(issue)
+	next.letsThePodGo(issue)
 	next.sweepUntilReplaced(issue)
 	next.awaitRoundEnded(issue)
 	next.replacedOnce(issue)

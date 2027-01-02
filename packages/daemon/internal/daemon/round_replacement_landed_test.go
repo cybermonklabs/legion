@@ -49,7 +49,7 @@ func TestAReplacementWhoseSuspensionLandedIsFinishedFromKubernetesState(t *testi
 			t.Parallel()
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 			rig.rt.FailReplacePodAfterItsSuspension(errWaitedOut)
-			rig.answerRound(tc.drift, landedRoles...)
+			rig.roundOpens(tc.drift, landedRoles...)
 			rig.awaitReplacement(1, "for the call whose wait ran out once its suspension landed")
 			if pending := rig.replacementRecords(); pending != 1 {
 				t.Fatalf("pending replacements after lost reply = %d, want one", pending)
@@ -80,7 +80,7 @@ func TestAReplacementRefusedBeforeItsSuspensionRetriesTheSameRound(t *testing.T)
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))
-	rig.answerRound(roundBreakingDrift, landedRoles...)
+	rig.roundOpens(roundBreakingDrift, landedRoles...)
 	rig.awaitReplacement(1, "for the call the runtime refused")
 	for _, role := range landedRoles {
 		if c := rig.claimOf(role); c.UpdateRound != podUpdateRound {

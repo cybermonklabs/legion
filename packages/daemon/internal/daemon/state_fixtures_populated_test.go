@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -412,8 +411,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked},
 		{Token: planner208, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 3,
 			State: supervise.StateQueued, Session: "ses_planner_208",
-			UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked, UpdateSignalledAt: new(at(22, 9, 6, 30)),
-			UpdateHead: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"},
+			UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked},
 		{Token: implementer208, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 3,
 			State: supervise.StateWorking, Session: "ses_implementer_208", Locator: implementerLocator,
 			ServingGeneration: 3, GivenEntry: 4, LaunchProfile: "rebuilt", UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked,

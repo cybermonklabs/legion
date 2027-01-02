@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -114,8 +113,8 @@ func TestPodUpdateReplacementReadsAgainOverARoleWhoseMachineDecides(t *testing.T
 	rig.s.log = jsonLogger(logs)
 	rig.tick()
 	rig.awaitRounds("the first sweep", first, second)
-	rig.answer(first)
-	rig.answer(second)
+	rig.letsThePodGo(first)
+	rig.letsThePodGo(second)
 	var release func()
 	rig.rt.HoldReplacePod(func() {
 		rig.rt.HoldReplacePod(nil)

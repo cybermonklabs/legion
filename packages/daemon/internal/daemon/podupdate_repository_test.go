@@ -97,7 +97,7 @@ func TestRepositoryCorrectionReplacesThePodAndRelaunchesEveryRoleOnItsSession(t 
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
 	}
-	calls := rig.awaitReplacement(1, "once every role answered the correction's round")
+	calls := rig.awaitReplacement(1, "in the round of the correction")
 	if calls[0].Pod.Locator == nil || calls[0].Pod.Locator.Sandbox.PodUID != podUpdatePod {
 		t.Fatalf("ReplacePod called with %+v, want a process of pod %s", calls[0].Pod, podUpdatePod)
 	}
@@ -327,7 +327,6 @@ func TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound(t *testing.
 	for i := range roles {
 		roles[i].round, roles[i].reasons, roles[i].repository = podUpdateRound, podUpdateDrift, podUpdateRepo
 	}
-	roles[1].signalled = true
 	rig := newPodUpdateRig(t, roles...)
 	rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
 	rig.rt.ScriptKeptVolume(podUpdateIssue, podUpdateStart.Add(-time.Hour))
@@ -454,7 +453,7 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 				}
 			}
 			rig.settleAll()
-			calls := rig.awaitReplacement(1, "once the implementer answered")
+			calls := rig.awaitReplacement(1, "once the implementer let the pod go")
 			if calls[0].Pod.Claim != rig.tokens[claim.RoleImplementer] || podOf(calls[0].Pod.Locator) != podUpdatePod {
 				t.Fatalf("ReplacePod used %+v, want the implementer's process in %s", calls[0].Pod, podUpdatePod)
 			}
@@ -507,7 +506,6 @@ func TestAPodGoneWhileTheRecordCannotBeReadEndsTheRound(t *testing.T) {
 			for i := range roles {
 				roles[i].round, roles[i].reasons, roles[i].repository = podUpdateRound, podUpdateDrift, podUpdateRepo
 			}
-			roles[1].signalled = true
 			rig := newPodUpdateRig(t, roles...)
 			if !tc.created.IsZero() {
 				rig.rt.ScriptKeptVolume(podUpdateIssue, tc.created)
@@ -539,7 +537,7 @@ func TestAReplacementSettlesWhenItsRepositoryBecomesUnreadable(t *testing.T) {
 		return podUpdateRepo, nil
 	}
 	rig.settleAll()
-	rig.awaitReplacement(1, "once the implementer answered")
+	rig.awaitReplacement(1, "once the implementer let the pod go")
 
 	rig.awaitSwept(claim.RoleImplementer, "its round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	if lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(lines) != 1 {

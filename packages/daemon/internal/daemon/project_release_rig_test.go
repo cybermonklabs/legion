@@ -592,8 +592,8 @@ func TestProjectReleaseTakesALeftPodsClaimsOutOfTheirUpdateRound(t *testing.T) {
 	claims := rig.claimsByToken()
 	for _, token := range []claim.Token{implementer, planner} {
 		c := claims[token]
-		if c.UpdateRound != "" || c.UpdateHead != "" {
-			t.Errorf("the left pod's claim %s is stored in round %q with head %q, want in no round", token, c.UpdateRound, c.UpdateHead)
+		if c.UpdateRound != "" {
+			t.Errorf("the left pod's claim %s is stored in round %q, want in no round", token, c.UpdateRound)
 		}
 		if marked := rig.claimReleaseStopped(token); marked {
 			t.Errorf("the left pod's claim %s is stored with the release mark, want no mark", token)

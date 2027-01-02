@@ -126,7 +126,7 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 		drift     func(*podUpdateRig)
 	}{
 		{"by claim", readyWorker(claim.RoleImplementer), false, true, func(r *podUpdateRig) { r.driftsBy(image) }},
-		{"by issue", podlessMember(claim.RoleImplementer, supervise.StateLaunching, false), true, true, byIssue},
+		{"by issue", podlessMember(claim.RoleImplementer, supervise.StateLaunching), true, true, byIssue},
 		{"by issue while the plan cannot be read", queuedRole(claim.RoleImplementer), true, false, byIssue},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

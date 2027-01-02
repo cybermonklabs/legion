@@ -245,9 +245,9 @@ func TestScopedPodUpdateReportsVolumeRecovery(t *testing.T) {
 			if err != nil || !found {
 				t.Fatalf("read persisted claim %s: found=%t, err=%v", token, found, err)
 			}
-			if stored.UpdateRound != podUpdateRound || stored.UpdateOpenedAt == nil || stored.UpdateTaskedAt == nil || stored.UpdateSignalledAt != nil {
-				t.Fatalf("fixture must hold an unanswered persisted round: round=%s, opened=%v, asked=%v, answered=%v",
-					stored.UpdateRound, stored.UpdateOpenedAt, stored.UpdateTaskedAt, stored.UpdateSignalledAt)
+			if stored.UpdateRound != podUpdateRound || stored.UpdateOpenedAt == nil || stored.UpdateTaskedAt == nil {
+				t.Fatalf("fixture must hold an open persisted round: round=%s, opened=%v, asked=%v",
+					stored.UpdateRound, stored.UpdateOpenedAt, stored.UpdateTaskedAt)
 			}
 
 			name := sandbox.SandboxName(token)
@@ -300,7 +300,7 @@ func TestScopedPodUpdateReportsVolumeRecovery(t *testing.T) {
 			}
 			message := messages[0]
 			if !strings.Contains(message, podUpdateRound) || !strings.Contains(message, string(token)) {
-				t.Fatalf("update report does not name the round and its unanswered claim: %s", message)
+				t.Fatalf("update report does not name the round and its claim: %s", message)
 			}
 			switch tc.name {
 			case "compatible":
@@ -396,7 +396,7 @@ func TestScopedPodUpdateIncompatibleDiskFreesTheRoundWithoutTakingThePod(t *test
 	if got := rig.storedRound(selected)[role]; got != rig.round(selected) {
 		t.Fatalf("stored update round = %q, want %q", got, rig.round(selected))
 	}
-	rig.answer(selected)
+	rig.letsThePodGo(selected)
 
 	actual := scopedRoundDiskRuntime(t, rig.sup.store, rig.cluster, "2Gi")
 	reader := &scopedRoundReplacementRuntime{
@@ -433,7 +433,7 @@ func TestScopedPodUpdateIncompatibleDiskFreesTheRoundWithoutTakingThePod(t *test
 		return
 	}
 
-	rig.answer(waiting)
+	rig.letsThePodGo(waiting)
 	rig.sweepUntilReplaced(waiting)
 	rig.awaitRoundEnded(waiting)
 	rig.drifts(waiting)
@@ -472,7 +472,7 @@ func TestScopedOpenPodUpdateChecksVolumeCompatibilityBeforeARepositoryWait(t *te
 			rig.tick()
 			rig.awaitRounds("opening the round before the repository cache is checked", selected)
 			rig.drain(selected)
-			rig.answer(selected)
+			rig.letsThePodGo(selected)
 
 			reader := &scopedRoundCacheRuntime{scopedRoundReplacementRuntime: &scopedRoundReplacementRuntime{
 				Runtime: rig.rt, issue: selected, target: rig.token(selected, role),
@@ -987,22 +987,20 @@ func TestScopedUnavailableRoundReportsStorageAndOriginalCheckoutBeforeSettling(t
 		{name: "selection request terminating original", selection: true, terminates: true, request: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			unanswered := readyWorker(role)
-			unanswered.round, unanswered.reasons, unanswered.repository = podUpdateRound, podUpdateDrift, podUpdateRepo
+			member := readyWorker(role)
+			member.round, member.reasons, member.repository = podUpdateRound, podUpdateDrift, podUpdateRepo
 			held := newHeldRoundPost(mustClaimToken(t, podUpdateIssue, role))
 			var opts podUpdateRigOptions
 			if tc.unread {
 				opts.beforeDecision = held.before
 			}
-			rig := newPodUpdateRigWith(t, opts, unanswered).restart()
+			rig := newPodUpdateRigWith(t, opts, member).restart()
 			t.Cleanup(held.let)
 			token := rig.tokens[role]
-			if tc.selection {
-			}
 			rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
 			before, found, err := rig.st.ReadClaim(rig.ctx, token)
-			if err != nil || !found || before.UpdateOpenedAt == nil || before.UpdateSignalledAt != nil || before.UpdateRound != podUpdateRound || before.UpdateRepository.StringOrEmpty() != podUpdateRepo {
-				t.Fatalf("fixture needs an unanswered round recording repository %s, found=%t round=%q repository=%s err=%v", podUpdateRepo, found, before.UpdateRound, before.UpdateRepository, err)
+			if err != nil || !found || before.UpdateOpenedAt == nil || before.UpdateRound != podUpdateRound || before.UpdateRepository.StringOrEmpty() != podUpdateRepo {
+				t.Fatalf("fixture needs an open round recording repository %s, found=%t round=%q repository=%s err=%v", podUpdateRepo, found, before.UpdateRound, before.UpdateRepository, err)
 			}
 			name := sandbox.SandboxName(token)
 			object := scopedRoundSandbox(name, podUpdateIssue, before.UpdateOpenedAt.Add(-time.Minute))
@@ -1070,7 +1068,7 @@ func TestScopedUnavailableRoundReportsStorageAndOriginalCheckoutBeforeSettling(t
 			if tc.refuseOnce || tc.unread {
 				held, found, err := rig.st.ReadClaim(rig.ctx, token)
 				if err != nil || !found || held.UpdateRound != before.UpdateRound || held.UpdateOpenedAt == nil || !held.UpdateOpenedAt.Equal(*before.UpdateOpenedAt) ||
-					held.UpdateRepository != before.UpdateRepository || held.UpdateSignalledAt != nil || len(rig.messages()) != 0 {
+					held.UpdateRepository != before.UpdateRepository || len(rig.messages()) != 0 {
 					t.Errorf("an unread pod or refused enqueue must preserve the original round and its repository/opening, got round=%q repository=%s opened=%v messages=%q found=%t err=%v",
 						held.UpdateRound, held.UpdateRepository, held.UpdateOpenedAt, rig.messages(), found, err)
 				}

@@ -172,7 +172,7 @@ func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {
 		rig.podGone()
 		release = rig.holdRelaunch(claim.RoleTester, true, podUpdateReplacementPod)
 	}}
-	rig.awaitReplacement(1, "once every worker of the round answered")
+	rig.awaitReplacement(1, "once every worker of the round let it go")
 	if release == nil {
 		t.Fatal("the replacement was made without the relaunch it holds")
 	}
@@ -217,7 +217,7 @@ func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	}
 }
 
-func TestAnUnansweredRoundOverAGonePodIsDecidedOnce(t *testing.T) {
+func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
@@ -246,7 +246,7 @@ func TestAnUnansweredRoundOverAGonePodIsDecidedOnce(t *testing.T) {
 }
 
 // wantRoundGone checks the end of a round whose pod went. The round asks no role to push, so each
-// worker of the round in the pod is told lost, whatever it answered; with none, nothing is written.
+// worker of the round in the pod is told lost; with none, nothing is written.
 func (r *podUpdateRig) wantRoundGone(line, round, pod string, _ ...claim.Role) map[string]any {
 	r.t.Helper()
 	ended := r.wantGoneRoundLog(line, round, pod)

@@ -139,8 +139,8 @@ func TestARoundForAWaitingStartReplacesThePodAfterTheWorkerAnswers(t *testing.T)
 	rig.startWaits(checkerRole, checkerWaits, true)
 
 	rig.tick()
-	rig.answerAskedRound(claim.RoleImplementer)
-	rig.awaitReplacement(1, "once the implementer answered the waiting start's round")
+	rig.awaitRoundOn(claim.RoleImplementer)
+	rig.awaitReplacement(1, "in the waiting start's round")
 }
 
 func TestARoundOpenAtBootThatAStartWaitsOnGoesOn(t *testing.T) {
@@ -176,7 +176,7 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 		byIssue bool
 		read    func(*podUpdateRig)
 	}{
-		{name: "by the issue", member: podlessMember(claim.RoleImplementer, supervise.StateLaunching, false), byIssue: true,
+		{name: "by the issue", member: podlessMember(claim.RoleImplementer, supervise.StateLaunching), byIssue: true,
 			read: func(r *podUpdateRig) { r.tick() }},
 		{name: "at a launch", member: releasedUnasked(claim.RoleImplementer), read: func(r *podUpdateRig) {
 			if _, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod, roundTestRepository); err != nil {

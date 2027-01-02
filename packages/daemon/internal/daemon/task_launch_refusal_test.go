@@ -834,7 +834,7 @@ func TestAnImportedStartRefusedAfterItsAdoptionTakesTheLaterInstructions(t *test
 	p.deliverSettled()
 	p.told(worker)
 	if text := p.dispatch.savedText(); !strings.Contains(text, later) {
-		t.Fatalf("the adopted task's text is %q, want the instructions the plan held when the launch was confirmed", sent)
+		t.Fatalf("the adopted task's text is %q, want the instructions the plan held when the launch was confirmed", text)
 	}
 }
 
