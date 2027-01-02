@@ -470,15 +470,6 @@ func clearStorageFailure(ctx context.Context) {
 	resultOf(ctx).storageFailed = false
 }
 
-func failedUnlessDown(ctx context.Context, err error) (goOn bool) {
-	if errors.Is(err, errWriteMetConnectionDown) {
-		resultOf(ctx).stopped = true
-		return false
-	}
-	failedStorageOperation(ctx)
-	return true
-}
-
 func (r *Reconciler) finishAttempt(ctx context.Context, request waitingRequest, at time.Time, storageFailed bool) {
 	if !storageFailed {
 		return
@@ -1009,9 +1000,9 @@ func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request co
 		return standing.former, err
 	})
 	if err != nil {
-		goOn := failedUnlessDown(ctx, err)
+		failedStorageOperation(ctx)
 		r.Logger.Warn("ci verify did not end the episode of a former head; it tries again at its next pass", append(fields, "error", err)...)
-		return false, goOn
+		return false, !errors.Is(err, errWriteMetConnectionDown)
 	}
 	if !ran {
 		return false, true
@@ -1244,9 +1235,9 @@ func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, reques
 		outcome, revision, _, err = r.retireUnderHeadLock(ctx, writer, request, number, check)
 	}
 	if err != nil {
-		goOn := failedUnlessDown(ctx, err)
+		failedStorageOperation(ctx)
 		r.Logger.Warn("ci verify did not retire an obsolete episode", append(fields, "error", err)...)
-		return false, goOn && ctx.Err() == nil
+		return false, ctx.Err() == nil && !errors.Is(err, errWriteMetConnectionDown)
 	}
 	if !retirementEndsEpisode(outcome) {
 		return false, true
