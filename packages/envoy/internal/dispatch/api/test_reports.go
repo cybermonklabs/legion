@@ -203,6 +203,8 @@ func (s *server) testReportSource(ctx context.Context, project string, run ciphe
 		return testReportSource{}, reportSourceRefused("Dispatch's repository settings (DISPATCH_REPOSITORY_SETTINGS) do not name %s, so no run of it reports", run.Repository)
 	case run.RepositoryID == 0:
 		return testReportSource{}, reportSourceRefused("this token carries no repository_id claim, and a report is taken only from a token that names the repository's GitHub ID")
+	case run.RepositoryID != settings.ID:
+		return testReportSource{}, reportSourceRefused("this token's repository ID is %d, and the settings of %s name %d", run.RepositoryID, run.Repository, settings.ID)
 	}
 	publisher := run.Repository + "/" + settings.Publisher + "@refs/heads/" + settings.DefaultBranch
 	if run.WorkflowRef != publisher {
@@ -421,7 +423,7 @@ func (s *server) testReportBindings(ctx context.Context, q core.Queryer, source 
 				checks[declared.Issue] = set
 			}
 			block, exists := set[declared.Block]
-			if !exists || declared.Revision > block.Version || docs.CarriesCICheck(docs.CheckAttributesOfBlock(block)) ||
+			if !exists || declared.Revision > block.Version ||
 				!reportRepositoryInCheckScope(block, source.run.Repository) {
 				receipt.Refused = append(receipt.Refused, cireportwire.TestReportRefusal{Issue: declared.Issue, Block: declared.Block, TestID: test.TestID})
 				continue
