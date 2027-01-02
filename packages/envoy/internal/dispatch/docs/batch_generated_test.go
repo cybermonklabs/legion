@@ -45,15 +45,37 @@ func (g *batchGen) blocks(count int) string {
 	return strings.NewReplacer("#c1", "#"+g.id(), "#q1", "#"+g.id()).Replace(strings.Join(blocks[:count], "\n\n") + "\n")
 }
 
+func (g *batchGen) largeBlock() string {
+	var out strings.Builder
+	parts := 5 + g.IntN(5)
+	if g.IntN(2) == 0 {
+		out.WriteString("| alpha | one |\n| --- | --- |\n")
+		for range parts {
+			fmt.Fprintf(&out, "| %s | %s |\n", g.words(), g.one("one", "`alpha` two", "`a\\\\\\|b` beta", g.words()))
+		}
+		return out.String()
+	}
+	fmt.Fprintf(&out, "::::callout{#%s kind=\"note\" title=\"T\"}\n", g.id())
+	for range parts {
+		fmt.Fprintf(&out, "%s\n\n", g.one(g.words(), g.words(), g.words(), "- alpha\n- "+g.words(), "1. one\n2. two", "> gamma", "```\n:::\nalpha\n```", "| alpha | one |\n| --- | --- |\n| gamma | two |"))
+	}
+	out.WriteString("::::\n")
+	return out.String()
+}
+
 func (g *batchGen) document(t *testing.T) *pmdoc.Node {
 	t.Helper()
-	tree, err := pmdoc.ParseWithBlockIDs(g.blocks(4+g.IntN(8)), g.id)
+	markdown := g.blocks(4 + g.IntN(8))
+	if g.IntN(3) == 0 {
+		markdown = "alpha one\n\n" + g.largeBlock() + "\nbeta two\n"
+	}
+	tree, err := pmdoc.ParseWithBlockIDs(markdown, g.id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		switch {
-		case node.Type == "paragraph" && g.IntN(30) == 0:
+		case slices.Contains([]string{"paragraph", "table_row", "table_cell"}, node.Type) && g.IntN(40) == 0:
 			node.SetID("repeated")
 		case node.ID() != "" && !pmdoc.IsTypedBlock(node.Type) && g.IntN(20) == 0:
 			node.Attrs.BlockID = pmdoc.Attr[string]{}
@@ -68,6 +90,11 @@ func (g *batchGen) document(t *testing.T) *pmdoc.Node {
 
 func (g *batchGen) quoteOf(tree *pmdoc.Node) string {
 	texts := []string{g.words()}
+	for _, block := range tree.Children {
+		if block.Type == "table" || block.Type == "callout" {
+			texts = append(texts, pmdoc.QuotableText(block))
+		}
+	}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if len(node.Children) > 0 && node.Children[0].Type == "text" {
 			texts = append(texts, pmdoc.TextContent(node))
@@ -179,7 +206,7 @@ func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[
 	tree := g.document(t)
 	started := tree.Clone()
 	var ops []model.EditOp
-	apart := func(ops []model.EditOp, backs blockReadBacks) (editBatch, error) {
+	apart := func(ops []model.EditOp, backs *blockReadBacks) (editBatch, error) {
 		return runBatch(newBatchTree(started.Clone()), ops, onADocumentOfItsOwn, backs, notInTransaction)
 	}
 	latest := started
@@ -221,10 +248,10 @@ func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[
 		}
 	}
 	same("a batch that reads nothing back", describedBatch(batch, err), describedBatch(apart(ops, nil)))
-	want, wantErr := apart(ops, blockReadBacks{})
+	want, wantErr := apart(ops, newBlockReadBacks())
 	start := validatedBatchTree(valid)
 	start.rendered = renderingThatReadsBack(t, valid)
-	batch, err = runBatch(start, ops, nil, blockReadBacks{}, notInTransaction)
+	batch, err = runBatch(start, ops, nil, newBlockReadBacks(), notInTransaction)
 	same("a batch of a document that is known to read back", describedBatch(batch, err), describedBatch(want, wantErr))
 	if err == nil && batch.kept.Tree == nil {
 		done["never read whole"]++
@@ -233,7 +260,7 @@ func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch, err = runBatch(edited, ops, nil, blockReadBacks{}, notInTransaction)
+	batch, err = runBatch(edited, ops, nil, newBlockReadBacks(), notInTransaction)
 	if err == nil && batch.kept.Tree == nil {
 		done["reads nothing back"]++
 	}
