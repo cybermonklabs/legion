@@ -5477,7 +5477,7 @@ one, may have the post, so the comment says that Dispatch does not know. The com
 An expiry notice ends each attempt without a reply that holds the envelope of the kept copy, also one that reads `sent`.
 There the role's holder was sent the post and gave the role up before it read it, and the listener moved the post to the role's kept lane.
 That session can have the post, and no read was recorded, so the comment says just that, also where the notice carries `forward_unconfirmed` (`rolesend.KeptEnd`).
-A confirmed forward of the same copy (`kept_delivery_forwards`) says that a session took the post, so the notice then leaves an attempt that reads `sent` as it is.
+A confirmed forward of the same copy (the `session_id` of its entry in `comment_deliveries.send_ended_envelopes`) says that a session took the post, so the notice then leaves an attempt that reads `sent` as it is.
 The relay does the same where it records the send only after the notice was read (`keptDeliveryEnded`).
 Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
 Dispatch does not know, whatever the last answer was.

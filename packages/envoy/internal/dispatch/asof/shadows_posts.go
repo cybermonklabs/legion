@@ -407,6 +407,7 @@ func commentDeliveriesShadow(cut string) string {
 			then d.command_outcome_at end as command_outcome_at,
 		d.queues_unknown_session as queues_unknown_session,
 		d.owner, d.parties,
+		case when r.id is not null or y.id is not null then d.deferred_by end as deferred_by,
 		case when d.send_queued_at <= ` + cut + ` then d.send_event_id end as send_event_id,
 		case when d.send_queued_at <= ` + cut + ` then d.send_event_owner end as send_event_owner,
 		case when d.send_queued_at <= ` + cut + ` then d.send_event_seq end as send_event_seq,
@@ -421,8 +422,7 @@ func commentDeliveriesShadow(cut string) string {
 		case when d.send_ended_at <= ` + cut + ` then d.send_ended_at end as send_ended_at,
 		case when d.send_ended_at <= ` + cut + ` then d.send_outcome end as send_outcome,
 		case when d.send_ended_at <= ` + cut + ` then d.send_receipt_event_id end as send_receipt_event_id,
-		null::jsonb as send_ended_envelopes,
-		case when r.id is not null or y.id is not null then d.deferred_by end as deferred_by
+		null::jsonb as send_ended_envelopes
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (
