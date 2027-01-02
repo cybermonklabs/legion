@@ -379,7 +379,6 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.IntrospectionLimit != nil {
 		introspection = *deps.IntrospectionLimit
 	}
-	deps.DatabasePing = (&cachedPing{ping: deps.pingDatabase, now: time.Now, port: answer.PortMain, timers: deps.timers()}).result
 	address := func(r *http.Request) string { return clientAddress(r, deps.TrustedProxyHeader) }
 	s := &server{
 		deps:                 deps,
@@ -1189,8 +1188,7 @@ func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.deps.pingDatabase(r.Context()); err != nil {
-		// The ping has written its line (cachedPing).
-		answerUnavailable(w, "DATABASE_UNAVAILABLE", "ping Postgres")
+		writeUnavailable(w, "DATABASE_UNAVAILABLE", "ping Postgres", err)
 		return
 	}
 	if s.deps.PolicyReady != nil {
