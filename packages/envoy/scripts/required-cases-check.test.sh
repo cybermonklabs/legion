@@ -95,6 +95,9 @@ GO_TEST_DISJOINT_SELECTION=1 expect_skip_check json-proven-empty 0 database_skip
 expect_skip_check json-unexplained-empty 1 'holds no test' "${database_check[@]}"
 printf '=== RUN   TestFirst\n--- PASS: TestFirst (0.00s)\nPASS\n' >"$work/empty.log"
 GO_TEST_DISJOINT_SELECTION=1 expect_skip_check json-case-contradicts-proof 1 'disjoint selection' "${database_check[@]}"
+printf 'PASS\n' >"$work/package-pass.log"
+GO_TEST_DISJOINT_SELECTION=1 expect_skip_check json-record-contradicts-proof 1 'case record' \
+  bash "$scripts/database-skips-check.sh" "$work/package-pass.log" -test.run '^(TestFirst)$'
 
 mkdir -p "$work/xml-runfiles/_main/packages/envoy/scripts"
 ln -s "$scripts/database-skips.sh" "$work/xml-runfiles/_main/packages/envoy/scripts/database-skips.sh"
@@ -103,9 +106,47 @@ export XML_OUTPUT_FILE="$work/test.xml"
 xml_check=(bash "$scripts/api-no-database-skips.sh" "$work/empty.log" -test.run '^(TestFirst)$')
 printf 'PASS\n' >"$work/empty.log"
 printf '<testsuites></testsuites>\n' >"$XML_OUTPUT_FILE"
+printf '<testsuites><testsuite tests="1" failures="1"/></testsuites>\n' >"$work/contradiction.xml"
+GO_TEST_DISJOINT_SELECTION=1 XML_OUTPUT_FILE="$work/contradiction.xml" \
+  expect_skip_check xml-suite-count-contradicts-proof 2 'disjoint selection' "${xml_check[@]}"
 GO_TEST_DISJOINT_SELECTION=1 expect_skip_check xml-proven-empty 0 database_skips=0 "${xml_check[@]}"
 expect_skip_check xml-unexplained-empty 2 'holds no test' "${xml_check[@]}"
 printf '=== RUN   TestFirst\n--- PASS: TestFirst (0.00s)\nPASS\n' >"$work/empty.log"
 printf '<testsuites><testsuite><testcase name="TestFirst"/></testsuite></testsuites>\n' >"$XML_OUTPUT_FILE"
 GO_TEST_DISJOINT_SELECTION=1 expect_skip_check xml-case-contradicts-proof 2 'disjoint selection' "${xml_check[@]}"
+
+wrapper=$(realpath "$scripts/../../../bazel/go/wrapper.sh")
+printf '#!/bin/sh\nexit 0\n' >"$work/cap"
+chmod +x "$work/cap"
+cat >"$work/inner" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = -test.list ]; then
+  case $2 in
+    'a^') ;;
+    *) printf '%s\n' TestFirst TestOther ;;
+  esac
+  exit 0
+fi
+printf '=== RUN   TestFirst\n--- PASS: TestFirst (0.00s)\nPASS\n'
+printf '{"case":"TestFirst","status":"pass","seconds":0}\n{"complete":true}\n' >"$LEGION_GO_CASE_RECORD"
+printf '<testsuites><testsuite tests="1" failures="0"><testcase name="TestFirst"/></testsuite></testsuites>\n' >"$XML_OUTPUT_FILE"
+SH
+chmod +x "$work/inner"
+wrapped_check() {
+  local checker=$1
+  shift
+  rm -rf "$work/wrapped"
+  mkdir -p "$work/wrapped/casecap"
+  env TEST_SRCDIR="$work/runfiles" TEST_TARGET=//packages/envoy/internal/dispatch/api/tests/workflow:without_database_test \
+    TEST_UNDECLARED_OUTPUTS_DIR="$work/wrapped" XML_OUTPUT_FILE="$work/wrapped/test.xml" \
+    LEGION_CASE_CAP_TARGET=//fixture:go_test LEGION_CASE_CAPS=default LEGION_CASE_CAP_CHECK=cap \
+    LEGION_GO_CASE_RUNFILES="$work" LEGION_GO_TARGET_ARG_COUNT=2 TESTBRIDGE_TEST_ONLY=TestFirst \
+    GO_TEST_SELECTED_TESTS=/missing GO_TEST_EFFECTIVE_SKIP=invalid \
+    "$wrapper" --check "$scripts/$checker" "$work/inner" -test.run '^(TestFirst)$' "$@"
+}
+expect_skip_check wrapper-to-xml-checker 0 database_skips=0 wrapped_check api-no-database-skips.sh
+expect_skip_check wrapper-to-json-checker 0 database_skips=0 wrapped_check database-skips-check.sh \
+  -- -test.run '^TestOther$'
+REQUIRED_CASES=TestFirst expect_skip_check wrapper-to-required-checker 0 'each of the 1 listed tests ran once' \
+  wrapped_check required-cases-check.sh -- -test.run '^TestOther$'
 [[ $failures == 0 ]]

@@ -1143,6 +1143,7 @@ tool_harness_test(
         "required-cases-check.sh",
         ":pinned_jq",
         "//bazel/go:test2json",
+        "//bazel/go:wrapper.sh",
     ],
     tools = ["jq"],
 )

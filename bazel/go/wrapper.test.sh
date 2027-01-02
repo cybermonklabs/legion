@@ -225,6 +225,7 @@ test_filter=',' unsharded_fails 'no tests matched filter ,'
 cat >"$work/select-inner" <<'SH'
 #!/usr/bin/env bash
 tests=(TestMine TestOther TestThird)
+[[ -z ${SELECT_UNDERSCORE:-} ]] || tests+=("TestWith_Space")
 bazel_run=() bazel_skip=()
 rest=${TESTBRIDGE_TEST_ONLY:-}
 if [[ -n $rest ]]; then
@@ -244,6 +245,7 @@ while (($#)); do
   flag=${flag#-}
   case $flag in
     *=*) value=${flag#*=}; flag=${flag%%=*} ;;
+    hidden) [[ -n ${SELECT_HIDDEN_FLAG:-} ]] || exit 2; shift; value=$1 ;;
     test.run|test.skip|test.list|test.outputdir|test.count)
       shift
       value=${1?missing flag value} ;;
@@ -269,6 +271,7 @@ fi
 if [[ -n $list ]]; then
   [[ '' =~ $list ]] || [[ $? != 2 ]] || { echo 'invalid list regexp' >&2; exit 1; }
   if [[ $list == '.*' && -n ${SELECT_LIST_NOISE:-} ]]; then printf '%s\n' "$SELECT_LIST_NOISE"; fi
+  if [[ -n ${SELECT_BARE_NOISE:-} ]]; then printf '%s\n' "$SELECT_BARE_NOISE"; fi
   for i in "${indices[@]}"; do
     name=${tests[i]}
     [[ ! $name =~ $list ]] || printf '%s\n' "$name"
@@ -280,6 +283,7 @@ if [[ ${GO_TEST_WRAP:-} == 0 ]]; then
   echo 'discovery executed the test binary without -test.list' >&2
   exit 1
 fi
+run=${run//$'\xc2\xa0'/_}
 
 matches() {
   local pattern=$1 path=$2 piece='' brackets=0 parens=0 ch i
@@ -330,6 +334,7 @@ for i in "${indices[@]}"; do
     done
   fi
 done
+[[ -z ${SELECT_EXTRA_CASE:-} ]] || ran+=("$SELECT_EXTRA_CASE")
 if [[ -n ${SELECT_CHILDREN:-} ]]; then printf 'children=%s\n' "${children[*]}"; fi
 printf 'ran=%s\nskip=%s\n' "${ran[*]}" "$skip"
 {
@@ -457,6 +462,22 @@ unknown_on_all_shards() {
   done
   return "$failed"
 }
+observe_bare_listing() {
+  SELECT_BARE_NOISE=TestNotDeclared observe 1 0 "$work/select-inner" -test.run '^TestNotDeclared$' &&
+    grep -Fq 'no tests matched filter' "$work/select.err"
+}
+observe_unicode() {
+  SELECT_UNDERSCORE=1 LC_ALL=C observe_run TestWith_Space 2 "$work/select-inner" \
+    -test.run '^TestWith_Space$' -test.run $'^TestWith\xc2\xa0Space$|^TestOther$'
+}
+observe_foreign() {
+  SELECT_EXTRA_CASE=TestThird observe 1 3 "$@" "${own[@]}" -test.run '^TestMine$' &&
+    grep -Fq TestThird "$work/select.err"
+}
+observe_hidden() {
+  SELECT_HIDDEN_FLAG=1 observe 2 3 "${own[@]}" -hidden value -test.run '^TestOther$' &&
+    grep -Fq -- '-hidden' "$work/select.err"
+}
 nested=("$work/select-inner" -test.run '^TestMine$/^left$')
 nested_skip=("$work/select-inner" -test.skip '^TestMine$/^left$')
 select_filter='-^TestOther$' selection_row bazel-exclusion-and-caller-skip \
@@ -503,4 +524,37 @@ select_filter='^TestDoesNotExist$' selection_row unknown-bazel-name-fails-every-
   unknown_on_all_shards 0 "$work/select-inner"
 bazel_shards=3 selection_row known-name-on-another-shard observe_run '' \
   0 "$work/select-inner" -test.run '^TestMine$'
+selection_row declared-bare-output-is-not-a-test \
+  observe_bare_listing
+selection_row nonbreaking-space-selects-the-owned-name \
+  observe_unicode
+owned_shard() {
+  local outputs="$work/own-shard"
+  select_outputs=$outputs observe_run TestOther 0 --shard 1 3 "$work/select-inner" -test.run '^TestOther$' &&
+    [[ -f $outputs/shard-tests.txt ]]
+}
+selection_row wrapper-shard-retains-owner owned_shard
+selection_row wrapper-shard-omits-nonowner observe_run '' \
+  0 --shard 0 3 "$work/select-inner" -test.run '^TestOther$'
+select_filter='^TestMine$' selection_row binary-and-bazel-inclusions \
+  observe_run '' 3 "${both[@]}" -test.run '^TestOther$'
+select_filter='^TestMine$' selection_row empty-binary-inclusion-keeps-bazel \
+  observe_run TestMine 3 "${both[@]}" -test.run=
+selection_row owned-child-prefix-with-parent observe_children left \
+  2 "$work/select-inner" -test.run '^TestMine$/^le' -test.run '^TestMine$'
+selection_row owned-child-alternation-with-parent observe_children 'left right' \
+  2 "$work/select-inner" -test.run '^TestMine$/^left$|^TestMine$/^right$' -test.run '^TestMine$'
+selection_row owned-three-level-pattern-with-parent observe_run TestMine \
+  2 "$work/select-inner" -test.run '^TestMine$/^left$/^deep' -test.run '^TestMine$'
+selection_row literal-child-within-owned-prefix observe_children left \
+  2 "$work/select-inner" -test.run '^TestMine$/^le' -test.run '^TestMine$/^left$'
+selection_row per-parent-child-alternatives observe_run 'TestMine TestOther' \
+  2 "$work/select-inner" -test.run '^TestMine$/^left$|^TestOther$/^right$' -test.run '^Test(Mine|Other)$'
+selection_row merged-skips-keep-parent observe_children '' \
+  2 "$work/select-inner" -test.skip '^TestMine$/^left$|^TestMine$' -test.skip '^TestThird$'
+selection_row invalid-skips-cannot-cancel observe 1 \
+  2 "$work/select-inner" -test.skip '[' -test.skip ']'
+selection_row observed-foreign-case-rejected observe_foreign
+selection_row observed-foreign-case-rejected-before-check observe_foreign --check "$work/check"
+selection_row unreadable-flag-arity-refused observe_hidden
 [[ $failed_rows == 0 ]]
