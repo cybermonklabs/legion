@@ -2605,7 +2605,7 @@ The facts of each Dispatch event of an issue that the timeline's views read, one
 | `result_commit` | `String` | The commit the check ran at. |
 | `result_retract_reason` | `String` | A `result.retracted`'s reason. |
 | `result_request` | `String` | A `result.recorded`'s `request_id`, the request the attempt answered (`step/<Legion step record id>` or `delivery/<delivery id>`); empty where the result names none. Added, with the two columns below, by migration `20261227063000_check_attempt_request_fields`. |
-| `result_attempt` | `String` | A `result.recorded`'s `attempt_id`, `<request id>/<check issue>/<check block id>/<n>`, which Dispatch numbers when it records the result; empty where the result names no request. |
+| `result_attempt` | `String` | A `result.recorded`'s `attempt_id`, `<request id>/<check issue>/<check block id>/<n>`, which Dispatch numbers when it records the result, among those of the request and the check on `result_issue`. It is unique together with `result_issue`, so join on both. Empty where the result names no request. |
 | `result_ran` | `Nullable(Bool)` | A `result.recorded`'s `ran`: false for an attempt that did not run, whose verdict is fail; NULL where the result does not say. |
 | `deploy_repo` | `LowCardinality(String)` | A `deploy.recorded`'s or `issue.deployed`'s repository, `owner/name`. |
 | `deploy_program` | `LowCardinality(String)` | A `deploy.recorded`'s program. |
@@ -2732,7 +2732,7 @@ Each result recorded against a check (`result.recorded`, from `dispatch result`)
 | `verdict` | `LowCardinality(String)` | `pass` or `fail`; empty for a retraction. |
 | `role` | `LowCardinality(String)` | The role Dispatch stored for the recording session on the issue it was recorded on; empty for a person, for a session that holds none, and for a retraction. |
 | `request_id` | `String` | The request the attempt answered (`events.issue_facts`' `result_request`); empty where the result names none, and for a retraction. |
-| `attempt_id` | `String` | The attempt's id (`events.issue_facts`' `result_attempt`); empty where the result names no request, and for a retraction. |
+| `attempt_id` | `String` | The attempt's id (`events.issue_facts`' `result_attempt`), unique together with `issue_key`, so join on both; empty where the result names no request, and for a retraction. |
 | `ran` | `Nullable(Bool)` | False for an attempt that did not run (`events.issue_facts`' `result_ran`); NULL where the result does not say, and for a retraction. |
 | `written_at` | `DateTime64(3, 'UTC')` | As `events.dispatch_events`. |
 | `source_rank` | `UInt8` | As `events.issue_facts`: 1 live, 0 history. |
