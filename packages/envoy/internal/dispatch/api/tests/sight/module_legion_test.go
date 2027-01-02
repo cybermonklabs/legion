@@ -23,3 +23,7 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"GET /api/v2/workflow-changes",
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
 })
+
+var _ = apitest.AddRows(sightWriteParts, "sightWriteParts", map[string]int{
+	"POST /api/v2/handoffs": 2,
+})

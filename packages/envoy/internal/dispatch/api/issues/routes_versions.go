@@ -1,9 +1,9 @@
 package issues
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/dispatchops/handoffs"
 )
 
 var (
-	handoffBodyLimit = core.BodyLimitOf(handoffRequestLimit, errHandoffTooLarge)
+	handoffBodyLimit = handoffs.BodyLimit
 )

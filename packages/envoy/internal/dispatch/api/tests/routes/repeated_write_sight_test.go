@@ -85,6 +85,8 @@ var stepsSentByAToken = []string{
 	"POST /api/v2/comments/{id}/direct-replies",
 	"POST /api/v2/comments/{id}/replies",
 	"POST /api/v2/going-runs",
+	"POST /api/v2/handoffs",
+	"POST /api/v2/handoffs: dry run",
 	"POST /api/v2/issues/{key}/asks: dry run",
 	"POST /api/v2/issues/{key}/check-in/reminders",
 	"POST /api/v2/issues/{key}/handoffs",

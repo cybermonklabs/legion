@@ -38,6 +38,13 @@ func threadsTourSteps() []TourStep {
 			http.StatusCreated)
 	}
 	issueKey := func(t *testing.T, tour *RouteTour) string { return tour.Issue(t).Key }
+	handoff := func(query url.Values) func(*testing.T, *RouteTour) TourRequest {
+		return func(t *testing.T, tour *RouteTour) TourRequest {
+			return TourRequest{Query: query, As: recipient, Body: map[string]any{
+				"issue": issueKey(t, tour), "actor": asRecipient, "phase": "plan", "body": `{"plan":"the tour"}`,
+			}}
+		}
+	}
 	threadFollower := func(session func() string) func(*testing.T, *RouteTour) TourRequest {
 		return func(t *testing.T, tour *RouteTour) TourRequest {
 			return TourRequest{Path: map[string]string{"id": comment(t, tour), "session_id": session()}, As: alice}
@@ -426,6 +433,11 @@ func threadsTourSteps() []TourStep {
 			Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Status: http.StatusCreated,
 			Setup:   on("key", issueKey, nil, map[string]any{"actor": asRecipient, "phase": "plan", "body": `{"plan":"the tour"}`}, recipient),
 			Missing: issueMissing,
+		},
+		{Method: http.MethodPost, Pattern: "/handoffs", Status: http.StatusCreated, Setup: handoff(nil)},
+		{
+			Method: http.MethodPost, Pattern: "/handoffs", Name: "dry run", Status: http.StatusOK,
+			Setup: handoff(url.Values{"dry_run": {"true"}}),
 		},
 	}
 }

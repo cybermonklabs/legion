@@ -3,6 +3,7 @@ package issues
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -23,7 +24,10 @@ import (
 // answers.
 func HandoffOperations(server func() *core.Server) []routing.Binding {
 	handle := handoffHandlers{server}
-	return []routing.Binding{routing.Bind(handoffs.List, handle.list, routing.Hooks{})}
+	return []routing.Binding{
+		routing.Bind(handoffs.List, handle.list, routing.Hooks{}),
+		routing.Bind(handoffs.Record, handle.record, routing.Hooks{}),
+	}
 }
 
 type handoffHandlers struct{ server func() *core.Server }
@@ -50,6 +54,39 @@ func (h handoffHandlers) list(ctx context.Context, in *handoffs.ListInput) (*han
 		}
 	}
 	return &handoffs.ListOutput{Body: list}, nil
+}
+
+func (h handoffHandlers) record(ctx context.Context, in *handoffs.RecordInput) (*handoffs.RecordOutput, error) {
+	s, issue, sent := &Server{Server: h.server()}, in.Owner().ID, in.Body
+	caller, _, err := in.Callers().Admitted()
+	if err != nil {
+		return nil, err
+	}
+	if err := HandoffPhaseRefusal(sent.Phase, apicode.InvalidInput); err != nil {
+		return nil, err
+	}
+	writer, err := in.Callers().From(sent.Actor)
+	if err != nil {
+		return nil, err
+	}
+	actor := writer.(model.Actor)
+	stepSession, err := HandoffStepSession(caller.(model.Actor), issue, actor, sent.StepSession, apicode.InvalidInput)
+	if err != nil {
+		return nil, err
+	}
+	text, err := HandoffBodyText(&sent.Body, apicode.InvalidInput)
+	if err != nil {
+		return nil, err
+	}
+	request, _ := routing.RequestOf(ctx)
+	handoff, err := s.recordHandoff(ctx, issue, sent.Phase, text, actor, stepSession, request.DryRun)
+	if err != nil {
+		return nil, err
+	}
+	if request.DryRun {
+		return &handoffs.RecordOutput{Status: http.StatusOK, Body: handoffs.TriedHandoff{IssueKey: handoff.IssueKey, Phase: handoff.Phase, Version: handoff.Version}}, nil
+	}
+	return &handoffs.RecordOutput{Status: http.StatusCreated, Body: handoff}, nil
 }
 
 func (s *Server) issueHeld(ctx context.Context, key string) error {

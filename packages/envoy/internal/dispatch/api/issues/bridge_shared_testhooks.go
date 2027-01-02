@@ -3,6 +3,7 @@
 package issues
 
 import (
+	"github.com/sjawhar/envoy/dispatchops/handoffs"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -13,7 +14,7 @@ type DeliveryRankOrderRequestForTest = deliveryRankOrderRequest
 
 var EveryIssueReadPartForTest = everyIssueReadPart
 
-const HandoffRequestLimitForTest = handoffRequestLimit
+const HandoffRequestLimitForTest = handoffs.RequestLimit
 
 type IssueCloseRefusalBodyForTest = issueCloseRefusalBody
 
