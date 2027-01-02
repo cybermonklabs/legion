@@ -1206,15 +1206,15 @@ func TestUnderCloudSQLIAMTheSessionLookupOpensSessionTableURLAndHandsTheEngineTh
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd5"
 	row := "/home/legion/.omp/profiles/legion/agent/sessions/--state-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T01-00-00-000Z_" + session + ".jsonl"
 	dsn, _ := sessionTable(t, "legion_answerloop_lookup_test", map[string]time.Time{row: testNow})
-	agentSpelled := filepath.Join(t.TempDir(), ompsessions.DSNFileName)
+	dsnFile := filepath.Join(t.TempDir(), ompsessions.DSNFileName)
 	socketURL := ompsessions.Endpoint{SocketDir: t.TempDir(), Database: "sessions", User: "legion@example.iam"}.URL()
-	if err := os.WriteFile(agentSpelled, []byte(socketURL), 0o600); err != nil {
+	if err := os.WriteFile(dsnFile, []byte(socketURL), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r := newRig(t)
 	var logs bytes.Buffer
 	r.cfg.Log = slog.New(slog.NewTextHandler(&logs, nil))
-	r.cfg.Answers.ConversationStore.DSNFile = agentSpelled
+	r.cfg.Answers.ConversationStore.DSNFile = dsnFile
 	r.cfg.Answers.ConversationStore.Database = cloudSQLDatabase
 	r.cfg.SessionTableURL = dsn
 	r.restart()
@@ -1224,7 +1224,7 @@ func TestUnderCloudSQLIAMTheSessionLookupOpensSessionTableURLAndHandsTheEngineTh
 	if r.answerCount() != 1 {
 		t.Fatalf("the engine was asked %d times; want once, its session's row found at SessionTableURL; the loop logged: %s", r.answerCount(), logs.String())
 	}
-	if got, want := r.requests[0].Store, (answer.Store{DSNFile: agentSpelled, SessionFile: row}); got != want {
+	if got, want := r.requests[0].Store, (answer.Store{DSNFile: dsnFile, SessionFile: row}); got != want {
 		t.Fatalf("the engine was handed the store %+v; want %+v, the DSN file unchanged beside the session's row", got, want)
 	}
 	if q := r.only(); q.State != store.QuestionPosted {

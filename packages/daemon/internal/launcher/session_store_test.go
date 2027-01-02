@@ -418,8 +418,6 @@ func TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase(t *testing.T
 	}
 }
 
-// roleOnlyDSNFile is a connection file as the role of an issue pod reads it: its socket is in a directory the
-// launcher does not have.
 func roleOnlyDSNFile(t *testing.T, database ompsessions.Database) string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), ompsessions.DSNFileName)

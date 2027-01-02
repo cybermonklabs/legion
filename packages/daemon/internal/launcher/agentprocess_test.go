@@ -160,11 +160,7 @@ func TestLauncherReadsOhMyPisDatabase(t *testing.T) {
 	if err := ompsessions.Replace(ctx, conn, "/home/legion/.omp/agent/sessions/--work--/2026-12-30T05-36-54-907Z_"+conversation+".jsonl", ompsessions.Absent, []byte(content), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	role := filepath.Join(t.TempDir(), ompsessions.DSNFileName)
-	seen := ompsessions.Endpoint{SocketDir: generationDir(filepath.Join("/var/run/legion", RolePrivateDir), 7), Database: "sessions", User: "legion"}
-	if err := os.WriteFile(role, []byte(seen.URL()), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	role := roleOnlyDSNFile(t, ompsessions.Database{Name: "sessions", User: "legion"})
 	for name, sessions := range map[string]string{"by its own URL": dsn, "by the role's URL": ""} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
