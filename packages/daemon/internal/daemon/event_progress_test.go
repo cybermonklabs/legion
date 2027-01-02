@@ -661,9 +661,10 @@ func observeEventProgress(r *ownerStepsRig, held *eventProgressRequest, readCtx 
 	t.Helper()
 	requireReceipt := event.source != ""
 	what := fmt.Sprintf("%s to commit %s at revision %d with title %q, or the daemon's statistics read to end", event.Key, event.id, event.LastSeq, event.title)
+	polling := testwait.Context(t)
 	reading := testwait.Until(t, what, func() (eventProgressReading, bool) {
 		var reading eventProgressReading
-		reading.Receipt, reading.ReadError = store.ReadOnly(t.Context(), r.st.Pool(), "read the committed Dispatch issue change", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		reading.Receipt, reading.ReadError = store.ReadOnly(polling, r.st.Pool(), "read the committed Dispatch issue change", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			issue, err := r.records.Issue(ctx, tx, event.Key)
 			if err == nil && issue != nil {
 				reading.Title, reading.Revision = issue.Title, issue.LastDispatchSeq
