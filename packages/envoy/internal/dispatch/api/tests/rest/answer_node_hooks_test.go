@@ -128,7 +128,7 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 		apitest.RemoveBlockAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, "decision")
 		apitest.SettleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-delete")
 		requireTheAnswerOnTheNode(t, database, "settlement's retraction", askID, "ask.resolved")
-		if restored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		if restored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": apitest.TransportAsk}},
 		}, "alice"); restored.Code != http.StatusOK {
 			t.Fatalf("restore the ask block: status=%d body=%s", restored.Code, restored.Body.String())

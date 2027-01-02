@@ -105,6 +105,47 @@ A failed pass guarantees no correction.
 - The reader's NATS login, with the info, pull and acknowledgement of its two durables and every reply inbox (`natsgrant.ClickHouse`): a user and password for `eventstoreaccess.ReaderConfig`, or a static nkey user, its seed in a file, for `eventstoreaccess.ReaderNkeyConfig`.
 - The users of `legion_reader` and `legion_dispatch_reader`.
 
+## The worker's check of the store's copies
+
+A Dispatch process whose roles include `worker` checks each copy of the store (`StoreCheck`, `storecheck.go`; its runner is `cmd/dispatch/event_store_check.go`) and publishes counts alone on its `/metrics`. It reads each URL of `DISPATCH_CLICKHOUSE_REPLICA_URLS`, copy 0 first, or `DISPATCH_CLICKHOUSE_URL` alone as copy 0 where that setting is unset, as the schema login, through a client that takes no proxy from the environment and follows no redirect (`eventstoreaccess.NewPinnedClient`). It sends the fixed statements of `CheckStatements` and no other; none takes a value from a row or from a caller. Where it reads more than one copy, it reads each copy's `serverUUID()` at `boot` and `done`, so that two URLs of one server do not pass as two copies. It writes no log line with data: its one line says that the check did not start, with the error of the files built into the binary. The client reads no answer larger than 16 MiB (`eventstoreaccess.PinnedAnswerLimit`); a larger answer is `unknown`. Nothing waits for it: it takes no migration key, and neither the migrations nor a pass of the projects reads what it does.
+
+Its phases:
+
+- `boot`: each copy once at the process's start, beside the migrations. A version this release holds that a copy does not record yet counts as `pending`, which is no drift, and a copy's definitions are `partial` rather than `fail` while it has pending versions.
+- `done`: each copy, after the migrations have all applied and the first pass of the projects' visibility after them has succeeded. One read of Dispatch's visibility of each project goes to every copy. While an item of any copy is `fail`, the phase reads every copy again, with a new read of Dispatch's visibility, every 15 seconds for at most 3 minutes, since copy 1 gets the last rows by replication a moment later. It publishes its last reading.
+- `rewrite`: while migration `20261227035900`'s change of `events.github_deliveries` is open on a copy, the rewrite and the open changes, at most once a minute, for at most an hour. Each copy ends on its own: a reading that finds the change done, absent or failed, or that has a read of the copy refused or not answered (the rewrite, the open changes or the DDL queue), ends that copy, and the phase does not read it again; a refused or unanswered reading keeps the copy's last counts as `stale`. The phase ends when no copy is still open. A change still open at the hour's end, on a copy that the phase still reads, is `unknown`; a copy that ended before keeps its outcome, so a refused copy stays `stale`.
+
+Each phase reads each copy for at most 60 seconds and all copies for at most 3 minutes. The items, and the kinds of difference each one counts:
+
+| Item | Kinds | What it reads |
+| --- | --- | --- |
+| `versions` | `pending` (boot), `absent` (done), `unknown`, `mismatched`, `duplicate` | `events.legion_schema_versions`, judged by the migrator's own judge (`pgmigrate.CheckRecorded`) |
+| `definitions` | `absent`, `different`, `extra` | each object of `events` in `system.tables` but the inner tables of materialized views, its `create_table_query` without its `DEFINER` clause hashed (`DefinitionHash`) and compared with `storecheck_definitions.tsv` |
+| `rights` | `missing`, `extra`, `role`, `definer` | the schema login's own `SHOW GRANTS` against `eventstoreaccess.SchemaGrants` (each privilege a `REVOKE` line takes back counts `missing`), a grant of a role (`role`, no drift, and the item then `partial`), a line that is neither a grant nor a revoke (the item then `partial`, not `pass`), and each object whose `DEFINER` is not `currentUser()` |
+| `keeper` | `no_session` | `system.zookeeper_connection` |
+| `replicas` | `readonly`, `session_expired`, `lost_parts`, `inactive` | `system.replicas` of `events`; measures `queue_age_seconds` and `delay_seconds`. A read that lists no replicated table is `unknown`, not a pass |
+| `changes` | `open`, `failed`, `unfinished_ddl` | `system.mutations` of `events`, and `system.distributed_ddl_queue` of the cluster `events` |
+| `rewrite` | `absent`, `open`, `failed`, `old_parts` | migration `20261227035900`'s row of `system.mutations` and the active parts of `github_deliveries` it has still to rewrite; measure `parts_to_do`. A change the store no longer lists is `absent` and `unknown`. `failed` counts `is_killed`, which ClickHouse 26.8 fills in ClickHouse Cloud alone and reads 0 elsewhere; a killed change leaves `system.mutations` there, so after a kill the rewrite reads `absent`. ClickHouse retries a part that failed, so a fail reason leaves the change `open` (`changes` counts it) |
+| `visibility` | `missing`, `extra`, `stale`, `different` | each project's visibility and repositories as the copy holds them, against Dispatch's read (`stale`: the copy's newest event id is below Dispatch's) |
+| `versions_between`, `definitions_between`, `visibility_between` | `different`, `same_server` | each copy after the first against copy 0. `same_server` is 1, and the item `fail`, where the copy answers the `serverUUID()` of an earlier copy. Where a copy's `serverUUID()` is not read, no between item of it is `pass` |
+
+A read that ClickHouse refuses (for a right the login lacks, code 497, or any other) or that does not end in time is `unknown`, and is not sent again in that phase; a copy that does not answer is `unavailable`. Where the server sets `access_control_improvements.select_from_system_db_requires_grant` (ClickHouse 26.8 sets it where the server config leaves it out, so the test harness mirrors production), the schema login reads `system.tables` alone among the system tables the check reads, so `keeper`, `replicas`, `changes` and `rewrite` are `unknown` with code 497 until the login is granted `SELECT` on `system.replicas`, `system.mutations`, `system.parts`, `system.zookeeper_connection` and `system.distributed_ddl_queue`.
+
+Its metrics, each labelled `phase` (`boot`, `done`, `rewrite`) and `copy` (the copy's ordinal), and the first five `item`:
+
+- `envoy_dispatch_event_store_check_outcome`: 1 for the item's outcome, 0 for each other, over `state`: `missing` (not run in this process), `partial` (some reads unknown, or the rewrite still open), `unavailable`, `unknown`, `stale`, `fail` (a difference counted) and `pass` (every read read, no difference). Every item starts `missing`.
+- `envoy_dispatch_event_store_check_differences`: the count of each `kind` above.
+- `envoy_dispatch_event_store_check_coverage`: the share of the item's reads, 0 to 1, that were read.
+- `envoy_dispatch_event_store_check_measure`: each `measure` above.
+- `envoy_dispatch_event_store_check_error_code`: the ClickHouse exception code of the item's first refused read, 0 for none.
+- `envoy_dispatch_event_store_check_duration_seconds`: how long the phase's last run read the copy.
+- `envoy_dispatch_event_store_check_completed_timestamp_seconds`: when the phase's last run ended on the copy, in Unix seconds, 0 before its first.
+- `envoy_dispatch_event_store_check_control`, labelled `phase` alone: 1 where the `done` phase's visibility control held: Dispatch's read and each copy read hold projects, and at least one project matched on each. A `visibility` pass with the control at 0 compared nothing.
+
+A reader sees the check work where `done`'s `outcome{state="pass"}` is 1, with `coverage` 1, for `versions`, `definitions`, `rights`, `visibility` and the between items of each copy, and `control` is 1. While the schema login holds no grant on those system tables, `keeper`, `replicas`, `changes` and `rewrite` are `unknown` with `error_code` 497, as above; that is no drift. Drift shows as `state="fail"` with the `differences` of the kind that differs.
+
+Five migrations set the readers' grants or role settings: `20261230150000`, `20261230200058`, `20270101010323`, `20270101115533` and `20270102000552`. The check reads no reader's grants or settings, so only their version row shows them, in `versions`, and that row is replicated: it is the same on each copy, whatever each copy applied.
+
 ## Tables
 
 ### events.legion_schema_versions
@@ -1324,6 +1365,8 @@ A part is the difference of GitHub's own times as they stand, so the parts add u
 
 The parts ranked (`rank`), for `pull_request` and `merge_group` apart, by `mean_minutes`: the part's minutes, by `part`, `path`, `job` and `step`, summed over the heads whose wait is at or above the 90th percentile and divided by how many such heads there are (`heads`), a head without the part counting 0; `heads_with_part` is how many of them hold it, and `inconsistent_parts` how many of its parts are negative.
 
+The view reads `events.repository_ci_wait_parts` once (migration `20270101103711_repository_ci_wait_part_ranks_one_read`). Every closed head has at least two parts, and its first part (`part_index` 1) carries its wait, so the 90th percentile and `heads` come from the same read as the parts. Before, the view read `events.repository_ci_waits` too, and the store analysed the heads' views twice for each read. On an empty store, with reads of the two forms interleaved at the same load, a read of the view took 0.6 to 0.7 s of CPU and 153 subqueries, against 1.2 s and 295 before, and a read of its public view took 0.8 s and 186, against 1.4 to 1.5 s and 353. The rows are the same.
+
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `repository` | `String` | The repository, `owner/name` in lower case. |
@@ -1926,7 +1969,7 @@ Since migration `20261223060000_stored_ci_segments`, `events.pull_request_heads`
 The parameters let the store read the issue's PR heads and CI facts by their keys. A public view also excludes private repositories; a public issue total is withheld when it includes jobs or runs from a private repository. The totals are raw CI observations, not the R16 wait inside a step: they are not clipped to an issue's life or to times when no agent works. `issue_intervals` and the stored `issue_timeline` do not include CI segments; `events.stage_visit_segments` gives the CI inside each stage visit. A marker without any captured job or run remains in `events.ci_markers`; these views cannot derive its time interval.
 
 **`legion_reader`'s CI time and visit segments read stored rows** (migration `20261223060000_stored_ci_segments`). `events.issue_ci_waits_public`, `events.issue_ci_totals_public` and `events.stage_visit_segments_public` are plain filtered reads of each issue's stored rows, with their columns, types and order and their privacy rules, which they apply at the read; they take no parameters, so a reader names the issue in the `WHERE`, as for the other per-issue views (`SELECT * FROM events.issue_ci_waits_public WHERE project = 'VLX' AND issue_key = 'VLX-4526'`). No reader but the tests named their parameters. The reason is the speed bar of 2026-12-23 04:07Z (see "Each issue's timeline"): as parameterized views over the live CI views, with a window function and three joins at each read, they took ClickHouse 1.0 to 1.8 s to analyse and plan for one issue on empty tables, and they could not read a project at all.
-Each issue's CI is a row of `events.issue_ci_rows`, written by the CI refresh (`events.issue_ci_rows_refresh`): every 30 seconds it computes again the issues whose CI row is stale, at most 250, with the timeline refresh's rule and log (`events.timeline_changes`) from a mark of its own, and replaces their rows. The CI is a refresh of its own because it is the heaviest part. On a local store at the volume test's scale (2,922 issues; 1.84 million job and 0.79 million run deliveries; a shared 8-CPU box, `max_threads = 2`), a timeline refresh of 2,000 issues that also computed the CI took 100 to 105 s and 2.9 to 3.3 GB, past its definer's 2,000,000,000 bytes, against 44 to 46 s and 1.4 GB without it. A CI refresh of 250 issues took 8.8 to 10.1 s and 0.27 to 0.30 GB, and one of 500 took 15 to 17.5 s and 0.43 to 0.58 GB. So about 3,400 issues take 14 CI refreshes, about 7 minutes.
+Each issue's CI is a row of `events.issue_ci_rows`, written by the CI refresh (`events.issue_ci_rows_refresh`): every 30 seconds it computes again the issues whose CI row is stale, at most 250 and, since migration `20261231190000_issue_ci_rows_in_parts`, at most a budget of CI rows (below), with the timeline refresh's rule and log (`events.timeline_changes`) from a mark of its own, and replaces their rows. The CI is a refresh of its own because it is the heaviest part. On a local store at the volume test's scale (2,922 issues; 1.84 million job and 0.79 million run deliveries; a shared 8-CPU box, `max_threads = 2`), a timeline refresh of 2,000 issues that also computed the CI took 100 to 105 s and 2.9 to 3.3 GB, past its definer's 2,000,000,000 bytes, against 44 to 46 s and 1.4 GB without it. A CI refresh of 250 issues took 8.8 to 10.1 s and 0.27 to 0.30 GB, and one of 500 took 15 to 17.5 s and 0.43 to 0.58 GB. So about 3,400 issues take 14 CI refreshes, about 7 minutes.
 **So each of the three is as far behind the issue's newest change as the refresh that stores it**: the CI, up to 30 seconds and a CI refresh, longer during a burst (250 issues a refresh); a visit and its other claims, as `events.issue_timeline` is; and a visit's segments, cut from the two rows by the segment refresh, up to 10 seconds and a segment refresh behind the later of them (see "Each stage visit's segments"). An open visit's segments run to now at the read. An open CI job counts as `end_missing` 6 hours after its open start, and an open jobless attempt 35 days after, with no new event: each CI row stores when that next happens (`ci_due`), and every minute `events.timeline_changes_ci_due` marks changed each issue whose time has passed, so its stored CI follows within about a minute and a half. An issue the CI refresh has not stored has no row in `events.issue_ci_waits_public` or `events.issue_ci_totals_public`, and its visit segments have no `ci` time.
 An insert into `events.ci_jobs_by_head`, `events.ci_runs_by_head` or `events.ci_markers` marks changed each issue that a pull request whose head the inserted rows name is credited to, as a pull request delivery already does. The insert reads `events.pull_request_head_events` by head through the projection `by_head` (every column, ordered by `repository`, `head_sha`), and the credits of those pull requests alone. A marker that names no head, which the views apply by its repository and object id, marks the issues of the heads of the job a `workflow_job` marker names, or of the run a `workflow_run` marker names and of that run's jobs, read by key through the projections `by_job` and `by_run` of `events.ci_jobs_by_head` and `by_run` of `events.ci_runs_by_head` (each the key and the head alone); one of a job or run the lane has not captured marks none, and that job's or run's own insert marks its issues later.
 
@@ -1951,6 +1994,51 @@ SELECT DISTINCT project, issue_key FROM events.issue_timeline_rows;
 ```
 
 The migration fills none of `events.pull_request_head_events`, `events.ci_jobs_by_head` and `events.ci_runs_by_head` from rows already stored. Until an agent's one-time fill runs after the apply, heads, jobs and runs delivered before the apply are absent, and no count shows them as missing. `events.ci_runs` keys an attempt by repository, run id and attempt number. So its merges can replace one unnumbered attempt of a run with another, and a read with `FINAL` always does: a fill from it cannot restore such an attempt. `events.bus` keeps each delivery the reader inserted, so a fill that reads the run deliveries from it, as `events.ci_runs_mv` does, restores such an attempt while its delivery is there. From the apply on, `events.ci_runs_by_head` also keys an unnumbered attempt by its start, so distinct starts stay apart.
+
+**An issue whose CI passes the CI refresh's budget is computed in parts** (migration `20261231190000_issue_ci_rows_in_parts`). A run of the oldest stale issues (at most 250) failed whole where their CI passed the 4,000,000,000 bytes its definer (`legion_schema`) may use, with Code 241, stored nothing and kept its mark, so every run after it failed the same way. A run now weighs each stale issue of its batch (at most 250) by its CI rows as a merge leaves them (of a job or a run attempt, its newest row) in `events.ci_jobs_by_head` and `events.ci_runs_by_head` on the heads of its credited pull requests (`events.issue_ci_part_inputs_of`), and takes them in queue order while their weights sum to at most its budget, 1,500,000 rows; an issue heavier than the budget adds nothing and passes to the parts refresh. The parts refresh (`events.issue_ci_parts_refresh`, every 30 seconds) takes the first stale issue heavier than the budget, splits its heads into parts by `cityHash64(repo, head_sha) % part_count` (a head is never split), and computes one part with CI rows a run, each with the fingerprint of its inputs, into `events.issue_ci_parts`. The fingerprint reads the inputs as a merge leaves them, so a background merge does not change it. A part is stale where its inputs now are not those it was computed from, or its earliest due time has passed. The parts refresh computes first the parts not computed since the issue's change, and stays on the issue only while more than one of those is left, so an issue whose CI keeps changing does not hold it; every minute `events.timeline_changes_ci_due` marks changed each issue whose parts are stale while it still weighs more than the run budget, and the parts refresh takes it again. An issue that has lost credits and now weighs at most that budget is left: no parts run takes it, and the CI refresh stores it in a batch on its next change. The parts refresh is created `EMPTY`: its first run comes at its next 30-second boundary, not at the `CREATE`. A part stores each distinct count as its aggregate state, so a job, run or runner seen on heads of two parts counts once when the publish merges them. The CI refresh publishes the issue alone in a run, from its parts (`events.issue_ci_published_of`), once every part is done for the inputs it has now, no part's earliest due time has passed, and its weight is at most the publish ceiling, 5,000,000 rows. Until then the issue keeps its older CI row, or has none, so it reads as not covered, and `events.issue_ci_parts_state` names why: 'parts missing', 'parts stale', 'above publish ceiling', 'ready to publish' or 'published'. The published row carries its parts' `parts_at`, and the issue is 'published' only while its newest CI row is that row: a row the CI refresh computed in a batch while the issue was lighter (a pull request's credit taken back, say) leaves it to be published again. A part of one head heavier than the budget is never computed: its issue stays 'parts missing', or 'parts stale' where the head grew after its part was computed, and is never ready to publish. A published issue that changes outside its CI (a comment, a stage) is stale but has no part to compute again: a CI run that passes it, while every part's inputs are still those it was computed from and the row's `ci_due` is ahead, stores its row again, the same CI computed at the run, beside its batch, so it reads as covered. Where a part's inputs changed, the parts refresh computes that part again and the issue is published again. On a local store at ClickHouse 26.8.34.13, with the definer's limit and `max_threads = 2` (401 synthetic issues, 6.26 million jobs and 0.30 million run attempts, skewed by repository, pull request, head, attempt and matrix size), the refresh before the migration failed with Code 241 at 3.73 GiB on every attempt, and its mark never moved. Budgeted runs took 0.82 and 1.34 GB and emptied the queue, part runs 1.03 to 1.08 GB, and the publish of an issue at the ceiling, 5,000,000 rows, 1.51 GB in 23.0 s, under two fifths of the limit (with the earlier form of the plan, below, the publish of an issue of 4.03 million CI rows took 1.32 GB). Each peak is the `memory_usage` of the refresh's own insert in `system.query_log`. Those runs read the plan through aliases; the views that now take it as their argument (below) change no peak: run in turns on the same store, three pairs each, a part run's `SELECT` over three of the heavy issue's eight parts peaked at 2.19 GB before and 2.16 GB after, and a publish of the heavy issue with a batch of 20 issues at 1.51 to 1.66 GB before and 1.49 to 1.63 GB after.
+
+**Both CI refreshes run with `parallel_distributed_insert_select = 0`.** At 1, or at its ClickHouse 26.8 default (2), each refresh fails before it reads a row: on that path the server first looks up the table that the `SELECT` reads, and evaluates the `plan` argument of the view in its `FROM` without the query's `WITH` clause. The refresh then fails with Code 46 (`Unknown table function ... or incorrect parameterized view`, in a Code 730, refresh failed), and the same `INSERT ... SELECT` run by hand with Code 47 (an unknown identifier `plan`). At 0 each runs on an empty test store in about 50 MB. The store has no Distributed table and reads no parallel replicas, so 0 gives nothing up. The seven other refreshes, and the one-time rewrite below, peak the same at 2 and at 0, so they keep the default.
+
+**Each CI refresh computes its plan in one scalar subquery** (which issues to take, which parts to compute, which issue to publish or touch, and its mark), from one read of `events.issue_ci_part_inputs_of` at 2^20 fine parts, and passes the plan whole, as the one argument `plan`, to the view that holds the rest of its query: `events.issue_ci_part_rows_of` for the parts refresh and `events.issue_ci_rows_of` for the CI refresh. ClickHouse 26.8 analyses an alias again at each read of it, and keeps no cache of its identifiers while it analyses a `FROM` clause (the arguments of a parameterized view, a joined subquery) or a read from a subquery into an outer query, so a chain of scalar subqueries that read each other is analysed once for each path through it, and a plan that a query reads through several aliases once for each alias. A view's parameter reads as a literal, so the server analyses the plan once. As a chain of scalar subqueries, on an empty test store at a load average of 41 to 52, the parts refresh's query took 19 to 26 s and 11.4 s of CPU (2,160 scalar subquery resolutions), and its `ALTER ... MODIFY QUERY` 43 s; the CI refresh's query took 8.3 to 9.8 s and 3.8 s of CPU (501), and its `ALTER` 4.8 s. With one plan read through aliases, and with the plan as a view's argument and `events.issue_ci_part_inputs_of` reading its heads itself, run in turns on an empty test store, three pairs of each statement, at a load average of 52 to 72 (subqueries: `SelectQueriesWithSubqueries` in `system.query_log`):
+
+| Statement | Plan read through aliases | Plan as a view's argument |
+| --- | --- | --- |
+| The parts refresh's query | 3.4 to 4.1 s, 2.6 to 2.7 s of CPU, 1,092 subqueries | 1.7 to 1.9 s, 1.4 s of CPU, 443 |
+| Its `ALTER ... MODIFY QUERY` | 2.2 to 3.6 s, 1.5 to 1.6 s of CPU, 432 | 1.2 to 1.9 s, 0.7 to 0.8 s of CPU, 125 |
+| The CI refresh's query | 3.5 to 4.4 s, 2.5 s of CPU, 1,173 | 2.1 to 2.5 s, 1.6 s of CPU, 494 |
+| Its `ALTER ... MODIFY QUERY` | 1.8 to 1.9 s, 1.2 s of CPU, 493 | 0.7 to 0.9 s, 0.5 to 0.6 s of CPU, 174 |
+
+Each alias that a view reads reads the plan once: an expression that reads it n times holds n copies of its analysed tree, which ClickHouse counts against `max_expanded_ast_elements` (500,000). The largest expression of the parts refresh holds about 38,000 nodes (72,000 with the plan read through aliases), of the CI refresh about 8,800 (14,000).
+
+**`ci_claims` holds the union of the issue's claims since the same migration.** Before it, a CI row held each closed job's queue and execution, and each completed jobless attempt, apart: 7.38 million claims on the local store's heaviest issue. Their one reader, the segment refresh (`events.visit_segment_rows_refresh`), asks only whether some claim is open at each moment, so the union cuts each visit as the raw claims did; but that refresh has its own limit of 1,000,000,000 bytes, and it failed with Code 241 on that issue's raw claims. On slices of them it took 0.54 GB at 0.8 million claims in 12 visits, past half its limit, 0.81 GB at 1.2 million, and failed with Code 241 at 1.6 million in 12 visits and at 2.4 million in one; on the union of all 7.38 million it took 0.25 GB. On the local store (401 issues; 11.96 million raw claims, 43,381 in their unions), the segment refresh's own cut of every issue from the unions equals its cut from the raw claims, and the segment refresh of all 401 issues at once from the new rows took 0.31 GB.
+
+A row stored before the migration keeps its raw claims until its issue is computed again. After Dispatch applies the migration, an agent runs this once. It stores in each such row the union of its claims, the union the CI refresh now stores, and keeps every other column, `computed_at` too, so no row reads as newer than it is; a row whose claims are in time order with a gap between each two is its own union and is not written. On the local store it rewrote 374 rows, among them the one of 7.38 million claims, in 19 s and 1.0 GB:
+
+```sql
+INSERT INTO events.issue_ci_rows (project, issue_key, ci_waits, ci_total, ci_due, ci_claims, through, computed_at, parts_at)
+SELECT project, issue_key, ci_waits, ci_total, ci_due,
+    arrayZip(
+        arrayFilter((t, d, p) -> d > 0 AND p = 0, arrayMap(e -> e.1, ends), depth, arrayPopBack(arrayPushFront(depth, 0))),
+        arrayFilter((t, d) -> d = 0, arrayMap(e -> e.1, ends), depth)) AS claims,
+    through, computed_at, parts_at
+FROM (
+    SELECT *,
+        arraySort(e -> (e.1, -e.2), arrayConcat(arrayMap(c -> (c.from_at, toInt64(1)), ci_claims), arrayMap(c -> (c.to_at, toInt64(-1)), ci_claims))) AS ends,
+        arrayCumSum(arrayMap(e -> e.2, ends)) AS depth
+    FROM events.issue_ci_rows FINAL
+    WHERE NOT arrayAll(i -> ci_claims[i].from_at > ci_claims[i - 1].to_at, range(2, length(ci_claims) + 1))
+)
+SETTINGS max_threads = 1, max_block_size = 16;
+```
+
+It is done when this reads 0:
+
+```sql
+SELECT count() AS raw_rows FROM events.issue_ci_rows FINAL
+WHERE NOT arrayAll(i -> ci_claims[i].from_at > ci_claims[i - 1].to_at, range(2, length(ci_claims) + 1));
+```
+
+`TestARowStoredBeforeTheUnionGetsTheUnionOfItsClaims` runs both as this page writes them.
 
 ### events.pull_request_head_events
 
@@ -2296,9 +2384,41 @@ Each issue's CI, stored one row per issue by the CI refresh (`events.issue_ci_ro
 | `ci_waits` | `Array(Tuple(repo String, number UInt64, job_count UInt64, run_only_count UInt64, open_count UInt64, still_running_count UInt64, end_missing_count UInt64, unknown_open_count UInt64, open_since Nullable(DateTime64(3, 'UTC')), did_not_run_count UInt64, invalid_run_count UInt64, observed_queue_seconds Nullable(Float64), observed_run_seconds Nullable(Float64), observed_unsplit_seconds Nullable(Float64), unsplit_share Nullable(Float64), queue_missing_count UInt64, run_missing_count UInt64, unsplit_missing_count UInt64))` | Each credited pull request's CI, as `events.issue_ci_waits` gives it; empty where the issue has no CI. |
 | `ci_total` | `Array(Tuple(job_count UInt64, run_only_count UInt64, open_count UInt64, still_running_count UInt64, end_missing_count UInt64, unknown_open_count UInt64, open_since Nullable(DateTime64(3, 'UTC')), did_not_run_count UInt64, invalid_run_count UInt64, observed_queue_seconds Nullable(Float64), observed_run_seconds Nullable(Float64), observed_unsplit_seconds Nullable(Float64), unsplit_share Nullable(Float64), queue_missing_count UInt64, run_missing_count UInt64, unsplit_missing_count UInt64))` | The issue's CI total, as `events.issue_ci_totals` gives it: one element, or none where the issue has no CI. |
 | `ci_due` | `Nullable(DateTime64(3, 'UTC'))` | `events.issue_ci_summary_of`' `ci_due` of the issue's total: when its stored CI next moves by the clock alone. `events.timeline_changes_ci_due` marks the issue changed once it has passed. |
-| `ci_claims` | `Array(Tuple(from_at DateTime64(3, 'UTC'), to_at DateTime64(3, 'UTC')))` | `events.issue_ci_summary_of`' `ci_claims` of the issue's total: the CI's claims, rank 1, on its stage visits' time. |
+| `ci_claims` | `Array(Tuple(from_at DateTime64(3, 'UTC'), to_at DateTime64(3, 'UTC')))` | `events.issue_ci_summary_of`' `ci_claims` of the issue's total: the union of the CI's claims, rank 1, on its stage visits' time, in time order. A row stored before migration `20261231190000_issue_ci_rows_in_parts` holds the raw claims, which cut a visit the same way, until the issue's next CI row or the one-time rewrite under "CI on an issue's pull requests" stores their union. |
 | `through` | `Tuple(changed_at DateTime64(3, 'UTC'), project String, issue_key String)` | The CI refresh's mark after it computed them, as `events.issue_timeline_rows`' `through` is the timeline refresh's. |
 | `computed_at` | `DateTime64(3, 'UTC')` | When the CI refresh computed them. |
+| `parts_at` | `Nullable(DateTime64(3, 'UTC'))` | The `parts_at` (`events.issue_ci_parts_state`) of the parts a publish stored the row from, and of the row a touch stores again; NULL for a row the CI refresh computed in a batch. |
+
+### events.issue_ci_parts
+
+The parts refresh's progress record and partial sums (see "CI on an issue's pull requests"): one row per group of each part it computes, each (`repo`, `number`) of the part and the part's total (`repo` empty), and one row of no group for a part with no CI rows. Every run also writes a row of no issue (`part_count` 0) that carries its mark, `through`. A part is done once all its rows are stored (`events.issue_ci_parts_done`). Rows expire after 7 days. `legion_reader` does not read it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project`, `issue_key` | `LowCardinality(String)`, `String` | The issue; empty in the mark's row. |
+| `part_count`, `part` | `UInt64`, `UInt64` | The issue's part count and this part: a head is in the part `cityHash64(repo, head_sha) % part_count`. |
+| `computed_at` | `DateTime64(3, 'UTC')` | When the refresh computed the part; the rows of one computation share it. |
+| `through` | `Tuple(changed_at DateTime64(3, 'UTC'), project String, issue_key String)` | The parts refresh's mark after the run. |
+| `fingerprint` | `Tuple(heads UInt64, head_rows UInt64, jobs UInt64, jobs_hash UInt64, runs UInt64, runs_hash UInt64, markers UInt64, markers_hash UInt64)` | The part's inputs when it was computed: its heads, and the count and hash of their jobs, runs and markers, each read as a merge leaves it (of a job or a run attempt, its newest row; of a marker, the delivery once), so a background merge does not change it. A marker counts on the heads of the job or run it names, a run's also on the heads of its jobs. The CI refresh publishes only parts whose fingerprint is the one their inputs give now. |
+| `groups` | `UInt64` | The rows of the computation; the part is done once that many are stored. |
+| `weight` | `UInt64` | The part's CI rows, its jobs and run attempts, one row each. |
+| `due` | `Nullable(DateTime64(3, 'UTC'))` | The part's earliest `ci_due`; past it the part is computed again. |
+| `repo`, `number` | `String`, `UInt64` | The group: a pull request, or the part's total where `repo` is empty. |
+| `job_count` ... `unsplit_missing_count` | `AggregateFunction(uniqExactIf, ...)` | Each distinct count of `events.issue_ci_summary_of`, as its `uniqExactIfState`. |
+| `no_run_queue_missing`, `open_since`, `ci_due` | `UInt64`, `Nullable(DateTime64(3, 'UTC'))`, `Nullable(DateTime64(3, 'UTC'))` | The summary's other aggregates: a sum, and two minimums. |
+| `queue_union`, `run_union`, `unsplit_union` | `Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))` | The union of the group's queue, execution and jobless-attempt intervals. |
+
+### events.issue_ci_parts_done
+
+Each part of `events.issue_ci_parts` with a whole computation, all the rows its `groups` names, per issue, part count and part: the newest such computation's `computed_at`, and its `fingerprint`, `due` and `weight`. The parts refresh, `events.issue_ci_parts_state` and the CI refresh read it. `legion_reader` does not read it.
+
+### events.issue_ci_parts_state
+
+Each issue with parts, at its newest part count: `part_count`, `parts_done`, `weight` (the sum of its done parts' weights), `publish_ceiling` (5,000,000), `weight_now` (its weight in the inputs now, 0 where they are not read), `parts_at` (its newest part's `computed_at`), `ci_computed_at` (its newest CI row's) and `state`: 'parts missing' while a part is not done; 'published' while its newest CI row is the one published from these parts (that row's `parts_at` is theirs); 'parts stale' where a done part's inputs now are not those it was computed from (`events.issue_ci_part_inputs_of`, read only for the issues whose parts are all done and not published), or its earliest due time has passed; 'above publish ceiling' where its weight passes the ceiling (the CI refresh never stores it, so it reads as not covered); else 'ready to publish'. The CI refresh publishes only an issue in 'ready to publish', and `events.timeline_changes_ci_due` marks changed each minute each issue in 'parts stale' whose `weight_now` is above the run budget, 1,500,000 rows. An issue that has lost credits and now weighs at most that budget keeps its stale parts until their TTL, and the due refresh leaves it: no parts run takes an issue that light, and the CI refresh stores it in a batch on its next change, so a mark each minute would give it a batch each minute and no part back. An issue with a part of one head heavier than the budget stays 'parts missing' or 'parts stale'. `legion_reader` does not read it.
+
+### events.issue_ci_parts_refresh
+
+Every 30 seconds, `APPEND TO events.issue_ci_parts`, as its definer with `max_threads = 2` and `parallel_distributed_insert_select = 0` (see "CI on an issue's pull requests"), from a mark of its own (the greatest `through` of `events.issue_ci_parts`) and the CI refresh's rule of a stale issue: the first stale issue of the CI refresh's batch (at most 250) that is heavier than the budget. Its part count is the part count of its done parts while their heaviest part weighs at most the budget, else the fewest parts, a power of two from 2 to 1,024, whose heaviest part weighs at most half the budget, else the part count whose heaviest part is the lightest. A part is stale where no whole computation of it has the fingerprint its inputs give now, or its earliest due time has passed. A run computes one stale part with CI rows of at most the budget, first a part not computed since the issue's first change after the mark, and every stale part with none, and writes the row that carries its mark. The mark stays at the issue's first change while more than one part not computed since then is left, and else passes to the next issue's, so an issue whose CI keeps changing holds the refresh for one computation of each of its parts; a part that changed again is stale, and `events.timeline_changes_ci_due` marks the issue changed within a minute, so the refresh takes it again. On the local store of the CI refresh's measure (above), a run that computed a part took 1.03 to 1.08 GB, and a run with no part to compute 0.06 GB.
 
 ### events.pull_request_heads_of
 
@@ -2412,7 +2532,47 @@ Each issue's CI, stored one row per issue by the CI refresh (`events.issue_ci_ro
 | `run_missing_count` | `UInt64` | As `events.issue_ci_summary`. |
 | `unsplit_missing_count` | `UInt64` | As `events.issue_ci_summary`. |
 | `ci_due` | `Nullable(DateTime64(3, 'UTC'))` | The earliest moment an open job or run of the row moves to `end_missing` by the clock alone: a job 6 hours after its open start, a run 35 days after. NULL where none does. |
-| `ci_claims` | `Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))` | The intervals the row's CI time unions, each (from, to): a closed job's queue and its execution, and a completed workflow attempt that no captured job can belong to. The segment refresh cuts a stage visit's time by them (`events.visit_segment_rows`). |
+| `ci_claims` | `Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))` | The union of the intervals the row's CI time unions, each (from, to), in time order: of a closed job's queue and its execution, and of a completed workflow attempt that no captured job can belong to. Touching intervals join, as a start sorts before an end at the same instant, and an interval of no length stays. The segment refresh cuts a stage visit's time by them (`events.visit_segment_rows`): it asks only whether some claim is open, so the union cuts a visit as the raw intervals did, and an issue's row stays small. Raw intervals passed the segment refresh's own limit of 1,000,000,000 bytes (Code 241) above about 0.8 million intervals on a local store, and 7.38 million on its oversized issue. |
+
+### events.pull_request_heads_part_of
+
+`events.pull_request_heads_of`' rows of the heads in `parts`, an `Array(UInt64)`, of `part_count` parts (`UInt64`): a head is in the part `cityHash64(repo, head_sha) % part_count`. It takes `issues` as `events.pull_request_heads_of` does and gives the same columns; `events.pull_request_heads_of` is this view with `parts = [0]` and `part_count = 1`.
+
+### events.issue_ci_run_attempts_part_of
+
+`events.issue_ci_run_attempts_of`' rows of the heads in `parts`, an `Array(UInt64)`, of `part_count` parts (`UInt64`): a head is in the part `cityHash64(repo, head_sha) % part_count`. It takes `issues` as `events.pull_request_heads_of` does and gives the same columns; `events.issue_ci_run_attempts_of` is this view with `parts = [0]` and `part_count = 1`. It reads its heads from `events.pull_request_head_events` and `events.pull_request_credits` itself, the heads `events.pull_request_heads_part_of` gives as a set, rather than analyse that view's query again at each read.
+
+### events.issue_ci_jobs_part_of
+
+`events.issue_ci_jobs_of`' rows of the heads in `parts`, an `Array(UInt64)`, of `part_count` parts (`UInt64`): a head is in the part `cityHash64(repo, head_sha) % part_count`. It takes `issues` as `events.pull_request_heads_of` does and gives the same columns; `events.issue_ci_jobs_of` is this view with `parts = [0]` and `part_count = 1`. It reads its heads from `events.pull_request_head_events` and `events.pull_request_credits` itself, the heads `events.pull_request_heads_part_of` gives as a set, rather than analyse that view's query again at each read.
+
+### events.issue_ci_runs_part_of
+
+`events.issue_ci_runs_of`' rows of the heads in `parts`, an `Array(UInt64)`, of `part_count` parts (`UInt64`): a head is in the part `cityHash64(repo, head_sha) % part_count`. It takes `issues` as `events.pull_request_heads_of` does and gives the same columns; `events.issue_ci_runs_of` is this view with `parts = [0]` and `part_count = 1`. It reads its heads from `events.pull_request_head_events` and `events.pull_request_credits` itself, the heads `events.pull_request_heads_part_of` gives as a set, rather than analyse that view's query again at each read.
+
+### events.issue_ci_observations_part_of
+
+Each job and run that `events.issue_ci_summary_of` counts, for the heads in `parts` of `part_count` (as `events.pull_request_heads_part_of` takes them), one row each with its head (`head_sha`). `events.issue_ci_part_sums_of` reads it.
+
+### events.issue_ci_part_sums_of
+
+The rows the parts refresh stores in `events.issue_ci_parts`, for the heads in `parts` of `part_count` of each issue of `issues`: `events.issue_ci_summary_of`' groups with the part as a key, each (`repo`, `number`) of a part and the part's total (`repo` `''`), each distinct count as its `uniqExactIfState`, and each group's queue, execution and jobless-attempt intervals as their union.
+
+### events.issue_ci_part_inputs_of
+
+Each part of each issue of `issues` (as `events.pull_request_heads_of` takes it), at the part count `part_counts` gives it, an `Array(UInt64)` in the order of `issues`: the part's `weight`, the rows of `events.ci_jobs_by_head` and `events.ci_runs_by_head` on its heads as a merge leaves them (`FINAL`), and its `fingerprint` (see `events.issue_ci_parts`). Each CI refresh reads it once a run, at part count 1,048,576 (2^20) for each issue it weighs or checks, and adds up each part count's parts from those fine parts: as each power of two up to 2^20 divides 2^20, a part of n parts is the fine parts with `part % n`, its weight their sum and its fingerprint the XOR of their head hashes and the sums of their other counts. The CI refresh weighs its candidates and checks the parts of the issues it may publish or touch with them, and the parts refresh picks a part count and finds stale parts with them. It reads the heads of `issues` from `events.pull_request_head_events` and `events.pull_request_credits` itself, the heads `events.pull_request_heads_of` gives, at each of the five places it reads them, rather than analyse that view's query five times.
+
+### events.issue_ci_published_of
+
+`events.issue_ci_summary_of`' rows of each issue of `stored`, an `Array(Tuple(String, String, UInt64))` of (`project`, `issue_key`, `part_count`), from its whole parts in `events.issue_ci_parts` at that part count: each distinct count merged from the parts' states (`uniqExactIfMerge`), the sums and minimums of the others, and the CI time and `ci_claims` swept from the parts' unions. The CI refresh publishes an issue from it.
+
+### events.issue_ci_part_rows_of
+
+The rows a run of the parts refresh writes into `events.issue_ci_parts` for its plan, `plan`: a tuple of the issue it computes (an `Array(Tuple(String, String))` of at most one), its part count, its parts' inputs now (their numbers, weights and fingerprints, as `events.issue_ci_part_inputs_of` gives them), the parts it computes (`Array(UInt64)`) and its mark. It gives `events.issue_ci_part_sums_of`' rows of those parts, each with its part's group count, weight and earliest due; a part with no CI rows is one row of no group, and one row of no issue (`part_count` 0) carries the mark. The parts refresh computes its plan and reads this view with it (see "Each CI refresh computes its plan in one scalar subquery").
+
+### events.issue_ci_rows_of
+
+The rows a run of the CI refresh stores in `events.issue_ci_rows` for its plan, `plan`: a tuple of the issue it publishes with its part count (an `Array(Tuple(String, String, UInt64))` of at most one), its batch and the issues it touches (each an `Array(Tuple(String, String))`), and its mark. It gives one row per issue: an issue of the batch from `events.issue_ci_summary_of`, the published issue from `events.issue_ci_published_of`, either with no waits and no claims where it has no CI, and a touched issue's stored row again while its `ci_due` is ahead. The CI refresh computes its plan and reads this view with it.
 
 ### Each stage visit's segments
 
@@ -4304,7 +4464,11 @@ Each issue's segments of one kind and name, from its stored timeline (`events.is
 
 ### events.issue_stage_figures
 
-Each issue's visits of each stage, from its stored row (`events.issue_timeline_rows`' `visits`, as `events.stage_visits` gave them), one row for each project, issue and stage: the board's visits, send-backs and repeats of each issue. Filter by `project` and `issue_key`; an issue no refresh has stored yet has no row.
+Each issue's visits of each stage, from its stored row (`events.issue_timeline_rows`' `visits`, as `events.stage_visits` gave them), one row for each project, issue, issue type and stage: the board's visits, send-backs and repeats of each issue. Filter by `project` and `issue_key`; an issue no refresh has stored yet has no row.
+
+Each row takes one union, of the visits of its own project, issue, issue type and stage. So two stages of an issue that run at once each count the time they share, and an issue's `minutes` can add up to more than its elapsed time: for shares that add to 1, read `events.stage_stats`, whose hours are of `events.issue_intervals`' segments.
+
+A visit's number is a `UInt16` (`visits`' `visit`), so an issue's visits of one stage are numbered rightly up to 65,535. A row of more visits is out of range: the numbers start again at 0, `repeat_visits` misses each later visit numbered 0 or 1, and `repeat_minutes` takes each later visit numbered 1 for a first visit.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -4314,10 +4478,10 @@ Each issue's visits of each stage, from its stored row (`events.issue_timeline_r
 | `stage` | `String` | The stage, as `events.stage_visits`. |
 | `visits` | `UInt64` | The issue's visits of the stage. |
 | `open_visits` | `UInt64` | Those no record has ended. |
-| `minutes` | `Float64` | The minutes of the ended ones; an open visit, or one whose start is missing, adds none. |
+| `minutes` | `Float64` | The length of the union of the row's ended visits, from their exact starts and ends: an instant that several of them share counts once. A visit adds none where it is open, its start or end is missing, or its end is not after its start. |
 | `send_backs` | `UInt64` | The visits a return sent back (`return_row` not empty). |
 | `repeat_visits` | `UInt64` | The stage's second visit and later (`visit` above 1). |
-| `repeat_minutes` | `Float64` | The minutes of the ended repeat visits. |
+| `repeat_minutes` | `Float64` | What the ended repeat visits add to the first visit: `minutes` less the union of the row's ended visits numbered 1 that have a start and a later end, so a repeat inside the first visit adds none. All of `minutes` where the row holds no such visit: the first visit is open, its start is missing, it does not end after its start, or it is of another issue type, so that no visit of the row is numbered 1. |
 | `open_since` | `Nullable(DateTime64(3, 'UTC'))` | The start of the earliest open visit; NULL where none is open or its start is missing. |
 | `computed_at` | `DateTime64(3, 'UTC')` | When the refresh computed the issue's visits. |
 

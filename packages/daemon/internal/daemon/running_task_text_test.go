@@ -30,7 +30,7 @@ func (r *ownerStepsRig) editPlan(artifact string, op map[string]any, want int) {
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	r.person(http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{"ops": []map[string]any{op}}, http.StatusOK, &edited)
+	r.person(http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", map[string]any{"ops": []map[string]any{op}}, http.StatusOK, &edited)
 	if edited.Version == nil || edited.Version.Number != want {
 		r.t.Fatalf("the edit of %s stored version %+v, want version %d", artifact, edited.Version, want)
 	}

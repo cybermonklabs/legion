@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -51,6 +52,7 @@ var pagedLists = map[string]func(t *testing.T) pagedList{
 		list.noHidden = "a reader sees every issue of one project or none"
 		return list
 	},
+	"/api/v2/people": pagedPeople,
 }
 
 var listsWithoutAFixedOrder = map[string]string{
@@ -153,7 +155,7 @@ type declaredList struct {
 
 func declaredLists(t *testing.T) map[string]declaredList {
 	t.Helper()
-	return listsOf(t, requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})))
+	return listsOf(t, requestkit.ServedAtForTest(core.ApiV2ForTest, apptest.Table(false)))
 }
 
 func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]declaredList {
@@ -163,7 +165,7 @@ func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]declaredLis
 		if route.Query == nil || !route.Decoded() {
 			return
 		}
-		query, err := core.CompileV2Query(route.Query)
+		query, err := route.QuerySchema()
 		if err != nil {
 			t.Fatalf("GET %s: %v", name, err)
 		}
@@ -635,15 +637,6 @@ func pagedIssues(t *testing.T) pagedList {
 				apitest.SeedExec(t, database, "the close of "+key, `update issues set closed_at = $2 where key = $1`, key, closed)
 			},
 		},
-	}
-}
-
-// TestThePeopleAreReadWholeByTheirNextPages holds GET /api/v2/people to pageFaults by itself, because declaredLists
-// reads the rows of the API alone, and that list is an operation of a module.
-func TestThePeopleAreReadWholeByTheirNextPages(t *testing.T) {
-	t.Parallel()
-	for _, fault := range pageFaults(pagedPeople(t), "", true) {
-		t.Errorf("GET /api/v2/people: %s", fault)
 	}
 }
 

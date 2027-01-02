@@ -13,6 +13,8 @@ import (
 	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // Operation is one route of a module in Huma's form: the Huma operation, with its unversioned
@@ -31,7 +33,8 @@ import (
 // the status of its success: where it is 0, 200 with a Body and 204 without. An output whose Status is 0
 // answers it.
 //
-// Policy is the declared policy; Declare fills what it leaves out from its module's defaults. Body and
+// Policy is the declared policy; Declare fills what it leaves out from its module's defaults, and adds the
+// refusal of a query key that I does not declare to an operation that /api/v1 does not serve. Body and
 // Answers state what the two types cannot.
 type Operation[I, O any] struct {
 	Huma    huma.Operation
@@ -77,13 +80,17 @@ func Generated[I, O any](op Operation[I, O]) Operation[I, O] {
 }
 
 // OperationRef names one operation: a module declares at most one operation for a method and an
-// unversioned path.
+// unversioned path. Path is under InternalRoot where the operation is served there alone, so a module can
+// declare one operation for /api/v2 and another for its own programs at the same path.
 type OperationRef struct {
 	Method, Path string
 }
 
 // Ref is the operation's name within its module.
 func (op Operation[I, O]) Ref() OperationRef {
+	if op.Policy.Versions == OnlyInternal {
+		return OperationRef{Method: op.Huma.Method, Path: InternalRoot + op.Huma.Path}
+	}
 	return OperationRef{Method: op.Huma.Method, Path: op.Huma.Path}
 }
 
@@ -290,15 +297,19 @@ func servedPath(policy Policy, path string, version int) string {
 	if policy.TestHook && version == 2 {
 		return TestHookV2Pattern("/api/v1" + path)
 	}
+	if policy.Versions == OnlyInternal {
+		return InternalRoot + path
+	}
 	return "/api/v" + strconv.Itoa(version) + path
 }
 
 // Registration is the Huma operation to register at version's path, with the operation ID that the
 // document gives that path and its own tags and body, and false where the operation is not served at
-// that version. /api/v2 serves every test hook under one /api/v2/_test, at the hook's
-// own path without its _test segment.
+// that version. /api/v2 serves every test hook under one /api/v2/_test, at the hook's own path without
+// its _test segment. An operation of Dispatch's own programs (OnlyInternal) has one address, under
+// InternalRoot, and is in everything else an operation of version 2.
 func (facts OperationFacts) Registration(version int) (huma.Operation, bool) {
-	if facts.Policy.Versions == OnlyInternal || version == 1 && facts.Policy.Versions == OnlyV2 {
+	if version == 1 && (facts.Policy.Versions == OnlyV2 || facts.Policy.Versions == OnlyInternal) {
 		return huma.Operation{}, false
 	}
 	registered := facts.Huma
@@ -329,11 +340,16 @@ func NewSet(module string, defaults Policy) *Set {
 	return &Set{module: module, defaults: defaults}
 }
 
+var undeclaredQueryKey = apicode.Refusal{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}
+
 // Declare stores op in set with the set's defaults filling what its policy leaves out, and
 // returns the stored operation. It panics where no reader could read op's input or the document could
 // not state its types.
 func Declare[I, O any](set *Set, op Operation[I, O]) Operation[I, O] {
 	op.Policy = op.Policy.WithDefaults(set.defaults)
+	if op.Policy.Versions != 0 && !op.Policy.Undecoded && !op.Policy.TestHook {
+		op.Policy.Refusals = slices.Concat([]apicode.Refusal{undeclaredQueryKey}, op.Policy.Refusals)
+	}
 	op.module, op.defaults = set.module, set.defaults
 	shape := op.input()
 	op.shape = &shape

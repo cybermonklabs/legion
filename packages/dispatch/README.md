@@ -178,7 +178,9 @@ of `e2e/visual.e2e.ts`, whose baselines are committed as
 `e2e/__screenshots__/<project>/<route>-<scheme>.png`.
 An axe finding is fixed in `web/src`.
 `bun run contributions` renders `e2e/review.generated.ts` from the review files, which
-`e2e/review-routes.ts` reads; install, `typecheck`, the Vite build and the unit tests run it first.
+`e2e/review-routes.ts` reads, and `web/src/writes.generated.ts` from the write kinds of the
+features, which `web/src/app.tsx` loads; install, `typecheck`, the Vite build and the unit tests
+run it first.
 Use `e2e/visual-run.sh --update-snapshots` to capture baselines in the pinned
 container. The Bazel target `//packages/dispatch:e2e_visual` keeps failed
 comparisons and any newly captured baselines under its test outputs.
