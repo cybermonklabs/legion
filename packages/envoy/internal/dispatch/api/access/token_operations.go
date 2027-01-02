@@ -68,11 +68,7 @@ func (h tokenHandlers) authorizeChange(ctx context.Context, request *routing.Req
 }
 
 func (h tokenHandlers) authorizeStoredChange(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error) {
-	again, err := h.server().CallerAfterWait(ctx)
-	if err != nil && !errors.Is(err, core.ErrNoRequestViewer) {
-		return nil, err
-	}
-	return stored, h.authorizeChange(again, request)
+	return stored, h.authorizeChange(ctx, request)
 }
 
 func memberRefusal(err error) error {

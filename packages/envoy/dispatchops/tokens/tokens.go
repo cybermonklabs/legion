@@ -86,7 +86,6 @@ type CreateAnswer struct{ Body CreatedToken }
 type Answer struct{ Body Token }
 
 type NewToken struct {
-	_         struct{}   `json:"-" additionalProperties:"false"`
 	Name      string     `json:"name" required:"true" minLength:"1" doc:"More than space alone. The space around it is not kept."`
 	Scopes    *[]string  `json:"scopes" enum:"person,approve,p0,settings,issue-create,read" doc:"What the token may do: of these, each that the caller's own credential holds, and read, which every caller may give. Without it, the token gets person and approve, as far as the caller holds them. approve needs person beside it. read makes a token that only reads, and stands alone or beside person."`
 	Projects  []string   `json:"projects" doc:"The projects that the token is held to, each one that the caller sees, and at most 16 different ones. A restricted member names one or more, and so does a caller whose own token lists projects, for a token that writes. A token that only reads lists none."`
@@ -94,7 +93,6 @@ type NewToken struct {
 }
 
 type TokenChange struct {
-	_      struct{}  `json:"-" additionalProperties:"false"`
 	Scopes *[]string `json:"scopes" required:"true" nullable:"false" enum:"person,approve,p0,settings,issue-create" doc:"The whole set that the token is to hold, of scopes that the caller's own credential holds. approve needs person beside it. A token that only reads keeps the scopes that it has, and no other token becomes one. A caller whose own token lists projects gives a token that lists none no scope that it does not hold already."`
 }
 
