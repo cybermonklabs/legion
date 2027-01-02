@@ -118,7 +118,7 @@ function retryHeld(store: HeldSends, mutationKey: MutationKey): void {
 
 test("manual Retry after reload sends the saved issue comment POST", async () => {
   const tab = keptTab();
-  const path = "/api/v1/issues/CORE-1/comments";
+  const path = "/api/v2/issues/CORE-1/comments";
   const mutationKey = ["comment-composer", path];
   const key = keyMinted(Date.now());
   const draft = { ...request.draft, body: "Text in the restored composer" };
@@ -1028,7 +1028,7 @@ test("a message that may have arrived keeps its doubt through a Retry, a stop an
 test("a comment that may have been posted says where it may be once it is carried to another issue", async () => {
   await onFakeClock(async () => {
     const createComment = spyOn(api, "createComment").mockImplementation(
-      lostThenRefused("/api/v1/issues/CORE-1/comments")
+      lostThenRefused("/api/v2/issues/CORE-1/comments")
     );
     const { held } = heldOf();
     const name: MutationKey = ["conversation-composer", "CORE-1"];
@@ -1155,7 +1155,7 @@ test("unknown outcome: a message a reload interrupted after its request went out
   });
 });
 
-test("a comment an earlier build sent to an older address is retried there under its key, and goes to a new destination at the new address", async () => {
+test("a comment an earlier build sent to an older address is retried at the new one under its key, and goes to a new destination under a new key", async () => {
   const name: MutationKey = ["conversation-composer", "CORE-1"];
   const retried = async (movedTo?: string) => {
     const tab = keptTab();
@@ -1199,7 +1199,7 @@ test("a comment an earlier build sent to an older address is retried there under
   await onFakeClock(async () => {
     expect(await retried()).toEqual({
       key: "send-0",
-      wire: { body: { body: "Held" }, method: "POST", path: "/api/v1/issues/CORE-1/comments" },
+      wire: { body: { body: "Held" }, method: "POST", path: "/api/v2/issues/CORE-1/comments" },
     });
     const moved = await retried("CORE-2");
     expect(moved.wire).toMatchObject({ body: { body: "Held" }, method: "POST" });
@@ -1457,6 +1457,7 @@ function requestsSent() {
 }
 
 const BASE_MESSAGE_PATH = "/api/v1/agents/planner-session/messages";
+const MESSAGE_PATH = "/api/v2/agents/planner-session/messages";
 const BASE_MESSAGE_BODY = { body: "Status please", delivery: "steer" };
 
 test("a base tab's kept message whose key carried a request resumes on its message route as it went out, and one whose key carried nothing goes on the direct-post route", async () => {
@@ -1470,7 +1471,7 @@ test("a base tab's kept message whose key carried a request resumes on its messa
     });
     heldOf(went).writes.resume("alice");
     await settle();
-    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: BASE_MESSAGE_PATH }]);
+    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: MESSAGE_PATH }]);
 
     sent.length = 0;
     keptByBaseTab(waited, agentSend, agentKey, {
@@ -1501,7 +1502,7 @@ test("a base tab's Retry kept with nothing sent under a key that carried a messa
     keptByBaseTab(tab, agentSend, agentKey, { carried: "POST", state: { status: "queued" } });
     heldOf(tab).writes.resume("alice");
     await settle();
-    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: BASE_MESSAGE_PATH }]);
+    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: MESSAGE_PATH }]);
   } finally {
     send.mockRestore();
     tab.close();
@@ -1526,7 +1527,7 @@ test("a base tab's message kept past the resume window comes back not confirmed,
 
     retryHeld(held, agentKey);
     await settle();
-    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: BASE_MESSAGE_PATH }]);
+    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: MESSAGE_PATH }]);
   } finally {
     send.mockRestore();
     tab.close();
@@ -1594,7 +1595,7 @@ test("a base tab's kept message reply goes on the message route where its key ca
           target: "session:planner-session",
         },
         key: "send-reply",
-        path: "/api/v1/issues/CORE-1/messages",
+        path: "/api/v2/issues/CORE-1/messages",
       },
     ]);
 
@@ -1611,7 +1612,7 @@ test("a base tab's kept message reply goes on the message route where its key ca
           reply_to: "message-9",
         },
         key: "send-reply",
-        path: "/api/v1/issues/CORE-1/comments",
+        path: "/api/v2/issues/CORE-1/comments",
       },
     ]);
   } finally {
@@ -1681,7 +1682,7 @@ test("this build's reply into an agent thread kept past the resume window retrie
         reply_to: "comment-9",
       },
       key: "send-thread",
-      path: "/api/v1/issues/CORE-1/comments",
+      path: "/api/v2/issues/CORE-1/comments",
     };
     expect(sent).toEqual([comment, comment]);
   } finally {

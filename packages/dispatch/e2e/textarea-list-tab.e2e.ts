@@ -491,7 +491,7 @@ test("S2: Send stores a new thread's message that opens with indented code as wr
   const world = await seedWritingBoxes();
   const { field, send } = await newThreadBox(page, world);
   await pasteOver(field, CODE);
-  const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/comments`);
+  const posted = answerTo(page, "POST", `/api/v2/issues/${world.host}/comments`);
   await send.click();
   const { comment } = await getComment(await createdId(posted), TREES);
   expectStored(comment.body, comment.body_tree, CODE, CODE_TREE);
@@ -504,7 +504,7 @@ test("S3: Send stores a reply in an issue thread that opens with indented code a
   const world = await seedWritingBoxes();
   const { field, send } = await messageThreadFoot(page, world);
   await pasteOver(field, CODE);
-  const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/comments`);
+  const posted = answerTo(page, "POST", `/api/v2/issues/${world.host}/comments`);
   await send.click();
   const { comment } = await getComment(await createdId(posted), TREES);
   expect(comment.reply_to, "the thread the reply is in").toBe(world.message);
@@ -678,7 +678,7 @@ test("C1: a thread message that opens with a space and /btw goes as a BTW", asyn
   const world = await seedWritingBoxes();
   const { field, send } = await newThreadBox(page, world);
   await pasteOver(field, BTW);
-  const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/comments`);
+  const posted = answerTo(page, "POST", `/api/v2/issues/${world.host}/comments`);
   await send.click();
   const id = await createdId(posted);
   await expect
@@ -793,7 +793,7 @@ for (const [id, where] of [
     page,
   }) => {
     const world = await seedWritingBoxes();
-    const path = `/api/v1/issues/${world.host}/comments`;
+    const path = `/api/v2/issues/${world.host}/comments`;
     const sent = watchWrites(page, "POST", path);
     const { field, send } =
       id === "W2" ? await newThreadBox(page, world) : await messageThreadFoot(page, world);

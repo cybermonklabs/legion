@@ -545,7 +545,7 @@ describe("New thread (R10, R11, R15)", () => {
   test("Send of the same words keeps the doubt of a message that may be there, and other words start without it", async () => {
     const at = drawWithParties();
     const create = spyOn(api, "createComment").mockImplementation(
-      lostThenRefused(`/api/v1/issues/${KEY}/comments`)
+      lostThenRefused(`/api/v2/issues/${KEY}/comments`)
     );
     try {
       const opener = userEvent.setup();

@@ -1,5 +1,6 @@
 import type { WriteRequest } from "../../api/client";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
+import { movedRequest } from "../writes/moved-address";
 import { type AssembledTree, isRemoved, type TreeRow } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry, LINE_PREFIX, ROW_LINE_PREFIX, rowLineKey } from "./kept-lines";
@@ -614,13 +615,24 @@ export function keptTextWithoutName(lines: readonly Line[], tab: string): string
   );
 }
 
+const atItsAddress = <W extends FrozenWrite>(frozen: W): W => ({
+  ...frozen,
+  request: movedRequest(frozen.request),
+});
+
+const atTheirAddresses = ({ create, edit, ...line }: Line): Line => ({
+  ...line,
+  ...(create === undefined ? {} : { create: atItsAddress(create) }),
+  ...(edit === undefined ? {} : { edit: atItsAddress(edit) }),
+});
+
 export function linesOfKept(raw: string | null): readonly Line[] {
   if (raw === null) return [];
   try {
     const held: unknown = JSON.parse(raw);
     if (!Array.isArray(held)) return [];
     const kept = (held as KeptLine[]).filter((line) => isLineKey(line.key));
-    return withoutRested(kept.map(withTyped));
+    return withoutRested(kept.map((line) => atTheirAddresses(withTyped(line))));
   } catch {
     return [];
   }

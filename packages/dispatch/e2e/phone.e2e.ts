@@ -675,7 +675,7 @@ test("on a phone, Resolve and Reopen in a document's thread keep the focus in it
     const resolve = thread.getByRole("button", { exact: true, name: "Resolve" });
     const reopen = thread.getByRole("button", { exact: true, name: "Reopen" });
     const focused = thread.locator("button:focus");
-    const saving = await holdRequests(page, (url) => url.pathname.endsWith("/resolve"));
+    const saving = await holdRequests(page, (url) => url.pathname.endsWith("/state"));
     await resolve.tap();
     await expect(reopen).toBeVisible();
     await expect(focused, "Resolve took the focus out of the thread").toHaveCount(1);

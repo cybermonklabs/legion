@@ -1,0 +1,4 @@
+kind: Changed
+body: >-
+  The Dispatch web page sends its comments, its messages, their edits, a thread's Resolve and Reopen, a suggestion's Accept and Reject, and the Retry of a delivery to the `/api/v2` addresses. A text or an act that an open tab kept unsent before the update is sent once after it. Where the first try may already have been saved, the page reads the thread, the outline or the agent's conversation to see whether it was, and says that a comment or message may have been sent only where it cannot read that; its text then stays on the page.
+time: 2027-01-02T06:00:00Z

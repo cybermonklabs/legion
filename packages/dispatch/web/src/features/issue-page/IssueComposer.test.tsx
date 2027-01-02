@@ -2084,7 +2084,7 @@ test("a reply that lost its answer and was then refused before Dispatch read its
   const user = userEvent.setup();
   stub(
     spyOn(api, "createComment").mockImplementation(
-      lostThenRefused("/api/v1/issues/CORE-1/comments")
+      lostThenRefused("/api/v2/issues/CORE-1/comments")
     )
   );
   const page = renderPage();

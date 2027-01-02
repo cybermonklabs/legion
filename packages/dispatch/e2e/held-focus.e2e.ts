@@ -759,7 +759,7 @@ for (const [label, field] of [
       label,
       /Sending/,
       "POST",
-      issueURL(issue.key, "/comments"),
+      commentsURL(issue.key),
       field ? { busyIn: button(foot, "Sending…"), key: modEnter } : {}
     );
   });

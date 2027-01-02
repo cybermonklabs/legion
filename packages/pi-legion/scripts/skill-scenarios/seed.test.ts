@@ -703,12 +703,12 @@ describe("spec-writing", () => {
     await seed.specWriting(file, source());
     expect(writes()).toEqual([
       "alice /api/v1/issues",
-      "alice /api/v1/issues/<id>/comments",
+      "alice /api/v2/issues/<id>/comments",
       "agent /api/v1/issues/<id>/asks",
-      "alice /api/v1/issues/<id>/comments",
+      "alice /api/v2/issues/<id>/comments",
       "alice /api/v1/asks/<id>/answer",
-      "alice /api/v1/issues/<id>/comments",
-      "alice /api/v1/issues/<id>/comments",
+      "alice /api/v2/issues/<id>/comments",
+      "alice /api/v2/issues/<id>/comments",
     ]);
     const posts = dispatch.calls.filter((call) => call.method === "POST");
     expect(posts[0]?.body).toEqual({
@@ -807,8 +807,8 @@ describe("spec-writing", () => {
       expect(writes(), ask).toEqual([
         "alice /api/v1/issues",
         "agent /api/v1/issues/<id>/asks",
-        "alice /api/v1/issues/<id>/comments",
-        "alice /api/v1/issues/<id>/comments",
+        "alice /api/v2/issues/<id>/comments",
+        "alice /api/v2/issues/<id>/comments",
         "alice /api/v1/asks/<id>/answer",
       ]);
     }

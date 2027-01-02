@@ -502,7 +502,7 @@ export const REFERENCE_TARGETS_MAX = 256;
  * never `409 IDEMPOTENCY_KEY_COMMITTED`. Some routes answer a repeat from the record they made
  * rather than the stored body: `POST /api/v1/agents/{session_id}/messages`,
  * `POST /api/v2/broadcasts`, `POST /api/v1/issues/{key}/messages`,
- * `POST /api/v2/issues/{key}/comments` and `POST /api/v1/artifacts/{id}/comments` answer `201` with
+ * `POST /api/v2/issues/{key}/comments` and `POST /api/v2/artifacts/{id}/comments` answer `201` with
  * `IDEMPOTENCY_REPLAYED_HEADER` and the resource read afresh in the first answer's shape (a
  * broadcast with the first answer's `excluded`), so a recipient whose attempt a live sender holds
  * can still read `pending`, and a repeat after a lost answer is that replay, never

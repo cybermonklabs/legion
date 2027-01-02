@@ -459,6 +459,7 @@ export interface KeyedWriteOptions {
   readonly refused?: () => void;
   readonly sent?: (request: WriteRequest) => void;
   readonly signal?: AbortSignal;
+  readonly tookEffect?: () => Promise<boolean>;
   readonly unauthorized?: () => Promise<boolean>;
   readonly unseen?: Unseen;
   readonly uploading?: (loaded: number, total: number) => void;
@@ -528,6 +529,7 @@ export async function writeUnderKey<T>(
       } catch (error) {
         if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) return null;
         if (isKeyOfAnotherRequest(error)) {
+          if ((await options.tookEffect?.()) === true) return null;
           unseen = "elsewhere";
           leftOpen?.(unseen);
         }

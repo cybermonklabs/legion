@@ -494,9 +494,12 @@ export const askReply: Endpoint = {
     postedReplies.add(given);
     const replies = replyStore(world);
     replies.set(thread.id, [...(replies.get(thread.id) ?? []), given]);
-    const answer: Result<"/api/v1/issues/{key}/comments", "post"> = reply(thread, given);
+    const answer: Result<"/api/v2/issues/{key}/comments", "post"> = {
+      ...reply(thread, given),
+      deliveries: [],
+    };
     return answers(answer, 201);
   },
   method: "POST",
-  path: "/api/v1/issues/{key}/comments",
+  path: "/api/v2/issues/{key}/comments",
 };

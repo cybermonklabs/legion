@@ -39,6 +39,7 @@ import {
   WriteDiscardedError,
   writeUnderKey,
 } from "./keyed-write";
+import { tookEffect } from "./took-effect";
 import {
   type Entry,
   endingLeftOpen,
@@ -864,6 +865,7 @@ export class Writes {
           if (current()) this.#update(entry, entry.write);
         },
         signal: stop.signal,
+        tookEffect: () => tookEffect(entry.request, entry.write.key),
         unseen: entry.write.unseen,
         unauthorized: async () => {
           await askSignInAgain(this.#client);

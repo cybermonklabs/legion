@@ -96,8 +96,8 @@ for (const { decide, outcome } of [
             ) ?? false
           );
         });
-        const reopened = await alice.request.post(`/api/v1/comments/${suggestion.id}/reopen`, {
-          data: {},
+        const reopened = await alice.request.put(`/api/v2/comments/${suggestion.id}/state`, {
+          data: { state: "open" },
           headers: { Origin: dashboardOrigin },
         });
         expect(reopened.ok()).toBe(true);
@@ -122,8 +122,8 @@ for (const { decide, outcome } of [
         const [resolution] = await Promise.all([
           page.waitForResponse(
             (response) =>
-              response.request().method() === "POST" &&
-              new URL(response.url()).pathname === `/api/v1/comments/${suggestion.id}/resolve`
+              response.request().method() === "PUT" &&
+              new URL(response.url()).pathname === `/api/v2/comments/${suggestion.id}/state`
           ),
           reopenedCard.getByRole("button", { name: "Resolve", exact: true }).click(),
         ]);
