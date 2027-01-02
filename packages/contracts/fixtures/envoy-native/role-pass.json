@@ -1,7 +1,9 @@
 {
-  "description": "What the role service and a listener say to each other (src/envoy-native-role-pass.ts and native's role_pass.go): the subject on which the service asks a listener who holds a role, whose answer is a lease read (role-lease-read.json), and the header with which either side names the number of the group's record that it passes a call on by. questions: bodies that each codec's decoder takes, with what it holds, and that its encoder writes again as the same JSON; lenient: the decoder takes a body with keys that it does not know. refused: the first question with each path of set replaced and each path of unset removed, a dot between the tokens of a path, and the text that the decoder's refusal holds. group_numbers: the header's text and the number that it names, or no number for a text that names none.",
+  "description": "What the role service and a listener say to each other (src/envoy-native-role-pass.ts and native's role_pass.go): the subject on which the service asks a listener who holds a role, whose answer is a lease read (role-lease-read.json), the header with which either side names the number of the group's record that it passes a call on by, the one that says on the answer that the side which got the call does not serve the group, and the one that a mover puts on each role message that it copies into the log. The value of each is such a number. questions: bodies that each codec's decoder takes, with what it holds, and that its encoder writes again as the same JSON; lenient: the decoder takes a body with keys that it does not know. refused: the first question with each path of set replaced and each path of unset removed, a dot between the tokens of a path, and the text that the decoder's refusal holds. group_numbers: the header's text and the number that it names, or no number for a text that names none. side_changed_answers: for each call that is passed on, the body beside the header side_changed_header, which every reader of the answer takes for unavailable, also one that does not know the header.",
   "read_subject": "envoy.roles.v1.pass.read",
   "group_number_header": "Envoy-Role-Group-Number",
+  "side_changed_header": "Envoy-Role-Side-Changed",
+  "move_header": "Envoy-Role-Move",
   "questions": [
     {
       "name": "a session asks",
@@ -257,6 +259,40 @@
     },
     {
       "text": "١"
+    }
+  ],
+  "side_changed_answers": [
+    {
+      "call": "send",
+      "body": {
+        "publication_id": "publish.publication-a",
+        "outcome": "unavailable",
+        "retry_after_ms": 1000
+      }
+    },
+    {
+      "call": "read",
+      "body": {
+        "protocol": 1,
+        "result": "unavailable",
+        "retry_after_ms": 5000
+      }
+    },
+    {
+      "call": "claim",
+      "body": {
+        "protocol": 1,
+        "result": "unavailable",
+        "retry_after_ms": 5000
+      }
+    },
+    {
+      "call": "release",
+      "body": {
+        "protocol": 1,
+        "result": "unavailable",
+        "retry_after_ms": 5000
+      }
     }
   ]
 }

@@ -2,6 +2,7 @@ package roleservice_test
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"slices"
@@ -475,7 +476,7 @@ func TestACopyThatCannotBeReadStopsNoOther(t *testing.T) {
 		strings.Repeat("2", 64): {Meta: good.Meta, Body: []byte("{\"topic\":\"\xff\"}")},
 		"short":                 {Meta: good.Meta, Body: good.Body},
 	} {
-		if err := s.world.Mail.Put(t.Context(), "notifications.envoy.mailbox.role.ACME.reviewer."+id, bad.Meta, bad.Body); err != nil {
+		if err := s.world.Mail.Put(t.Context(), "notifications.envoy.mailbox.role.ACME.reviewer."+id, bad.Meta, bad.Body, rolemailbox.Cutoff{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -561,6 +562,33 @@ func TestARoleOutsideEveryProjectNamesNone(t *testing.T) {
 	page := s.engine.Page(t.Context(), a, native.RoleCatchupRequest{HeldRole: native.HeldRole{Role: "reviewer", Project: "_", HolderEpoch: held.HolderEpoch}})
 	if len(page.Copies) != 1 || page.Copies[0].OriginProject != "" {
 		t.Errorf("the page = %+v, want one copy of no project", page)
+	}
+}
+
+func TestNoCallerSignsItsMessageAsACopyOfAMover(t *testing.T) {
+	t.Parallel()
+	s := plainScene(t)
+	stated := `{"` + native.RoleMoveHeader + `":"7","headers":{"` + native.RoleMoveHeader + `":["7"]},"move":7,"meta":{"Envoy-Role-Record":"{\"move\":7}"},`
+	s.holds(agent(sessionA))
+	for id, by := range map[string]rolelease.Caller{"m-1": sender, "m-2": dispatch, "m-3": daemon} {
+		s.send(by, id, func(ask *roleservice.SendRequest) { ask.Envelope = append([]byte(stated), ask.Envelope[1:]...) })
+	}
+	subjects := s.world.Mail.Stored()
+	if len(subjects) != 3 {
+		t.Fatalf("%d copies are stored, want 3", len(subjects))
+	}
+	for _, subject := range subjects {
+		stored, err := s.world.Mail.Read(t.Context(), subject)
+		if err != nil || len(stored.Meta) != 1 {
+			t.Fatalf("the copy is stored with %v, %v", stored.Meta, err)
+		}
+		text, err := base64.StdEncoding.DecodeString(stored.Meta["Envoy-Role-Record"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record, err := rolelease.DecodeCopy(text); err != nil || record.Move != 0 {
+			t.Errorf("the message of a %s is stored as a copy of move %d (%v)", record.From.Kind, record.Move, err)
+		}
 	}
 }
 
