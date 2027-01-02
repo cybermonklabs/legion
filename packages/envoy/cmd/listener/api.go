@@ -3312,7 +3312,6 @@ func (d *listenerDeps) registerPass(
 		SessionID: body.SessionID,
 		MachineID: machineID,
 		Dir:       body.Dir,
-		Stay:      asked.tookStay,
 	}, plan, mutation)
 	if err != nil {
 		return registered, false, nil, err

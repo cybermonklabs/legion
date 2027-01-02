@@ -224,7 +224,7 @@ func (m *sessionDelivery) prepareFor(ctx context.Context, d *listenerDeps, sessi
 	case sessionpath.NotOld:
 		return bus.SessionConsumerStart{}, nil, false, errServedElsewhere
 	case sessionpath.Old:
-		if side.Back.Stay != stay || asked.tookStay != stay && !tookReturn(d, sessionID, stay) {
+		if side.Back.Stay != stay || !tookReturn(d, sessionID, stay) {
 			return bus.SessionConsumerStart{}, nil, false, &sideNotKnownError{lack: sessionpath.LacksRead}
 		}
 	case sessionpath.NotKnown:
