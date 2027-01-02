@@ -78,6 +78,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
+	"github.com/sjawhar/envoy/internal/cipher/signinlist"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -86,6 +87,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/signinends"
 )
 
 // buildCommit is the legion commit this binary was built from. The image build stamps it
@@ -214,6 +216,8 @@ func main() {
 	giveUp, apiClock := testGiveUp(cfg.TestGiveUp)
 	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
 	fatal(err)
+	signInClient, err := openSignInClient(cfg.NATS.SignInList)
+	fatal(err)
 	fileRules := profiles.FileRules()
 	kindPrefixes := make([]string, 0, len(fileRules.Kinds))
 	for _, k := range fileRules.Kinds {
@@ -275,6 +279,12 @@ func main() {
 		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
 		fatal(err)
 		defer holdPool.Close()
+	}
+	signInEnds := signinlist.Store{Pool: login.Pool, Schema: login.Schema, Source: cfg.NATS.SignInList.Source}
+	if signInClient != nil {
+		signInEnds.Pool, err = login.OpenPool("the list of the sign-in service", signInListPoolSize, signInEnds.PrepareStanding)
+		fatal(err)
+		defer signInEnds.Pool.Close()
 	}
 	if cfg.NATS.Enabled() && cfg.NATS.ServerNames != nil {
 		endsPool, err = login.OpenPool("the ended pods and accounts", endsPoolSize, ends.Store{Schema: login.Schema}.PrepareIsEnded)
@@ -643,6 +653,14 @@ func main() {
 			fatal(err)
 			startCut = sync.OnceFunc(func() { cut.run(ctx) })
 			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(slices.Concat(cfg.NATS.ServerNames, cfg.NATS.NativeServerNames), ","))
+			if signInClient != nil {
+				deps.SignInList = signInEnds.StandingTogether(signInListPoolSize - connectionsOfTheList)
+				cut.list = &signInList{
+					store: signInEnds, reader: signinends.Reader{Client: signInClient}, begun: cut.waits.wait,
+					clock: clock.Real(), metrics: newSignInListMetrics(registry),
+				}
+				slog.Info("sign-in service's list of ends", "state", "on", "source", cfg.NATS.SignInList.Source)
+			}
 		} else {
 			slog.Info("NATS connection cut", "state", "off",
 				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")

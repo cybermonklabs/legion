@@ -5,7 +5,7 @@
 +++ b/packages/envoy/cmd/cipherd/main.go
 @@ -274,12 +274,12 @@
  		fatal(err)
- 		defer holdPool.Close()
+ 		defer signInEnds.Pool.Close()
  	}
 +	fatal(login.start(ctx))
  	if cfg.NATS.Enabled() && cfg.NATS.ServerNames != nil {
