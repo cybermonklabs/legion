@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/nats"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -31,6 +32,10 @@ const (
 
 	envoyLoginMaximumPercent = 200
 	envoyLoginLevelMinutes   = 5
+
+	envoyLoginServices          = "BROKER_NATS_SERVICES"
+	envoyLoginServerNames       = "BROKER_NATS_SERVER_NAMES"
+	envoyLoginNativeServerNames = "BROKER_NATIVE_NATS_SERVER_NAMES"
 )
 
 //go:embed envoylogin_seeds.sh
@@ -40,10 +45,9 @@ var envoyLoginSeedsScript string
 var envoyLoginLevelScript string
 
 var (
-	kmsKeyArnShape       = regexp.MustCompile(`^arn:aws(?:-[a-z0-9-]+)?:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$`)
-	rdsResourceIDShape   = regexp.MustCompile(`^(?:cluster|db)-[A-Z0-9]+$`)
-	envoyLoginCutServers = []string{"BROKER_NATS_SERVER_NAMES", "BROKER_NATIVE_NATS_SERVER_NAMES"}
-	envoyLoginDatabase   = url.Values{"sslmode": {"verify-full"}, "sslrootcert": {brokerRDSCABundle}}
+	kmsKeyArnShape     = regexp.MustCompile(`^arn:aws(?:-[a-z0-9-]+)?:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$`)
+	rdsResourceIDShape = regexp.MustCompile(`^(?:cluster|db)-[A-Z0-9]+$`)
+	envoyLoginDatabase = url.Values{"sslmode": {"verify-full"}, "sslrootcert": {brokerRDSCABundle}}
 )
 
 // EnvoyLoginArgs are the inputs of aws:EnvoyLogin. NativeNatsUrls is empty where the hub has one set of servers.
@@ -53,7 +57,9 @@ var (
 // that of AuthCallout's issuer and XkeySeedSecretArn that of its xkey. SecretKmsKeyArns are the keys of your
 // own that encrypt these three secrets. Settings are the program's settings that no other input gives, each by
 // its name. ProgramRecords is the text of the program records, which the program needs where
-// BROKER_NATS_SERVICES has an entry for Dispatch. Cpu and Memory are in the units of an ECS task.
+// BROKER_NATS_SERVICES has an entry for Dispatch. With BROKER_NATS_SERVER_NAMES in Settings, the program
+// ends connections at the hub whose right has ended, and the component lists the program's task role for
+// that. Cpu and Memory are in the units of an ECS task.
 //
 // DatabaseUrl is the address of the login's database on Amazon RDS, without a password, and DatabaseResourceId
 // the resource id of its cluster or instance. DatabaseId is the id that the program gives the database.
@@ -145,10 +151,8 @@ func (args EnvoyLoginArgs) service() (hubService, error) {
 			return hubService{}, core.InputErrorf("settings", "settings.%s has no value", name)
 		}
 	}
-	for _, name := range envoyLoginCutServers {
-		if slices.Contains(names, name) {
-			return hubService{}, core.InputErrorf("settings", "settings.%s is for the cut of connections, which the login cannot make as an AWS role: leave it out", name)
-		}
+	if slices.Contains(names, envoyLoginNativeServerNames) && (!args.cuts() || args.NativeNatsUrls == nil) {
+		return hubService{}, core.InputErrorf("settings", "settings.%s needs nativeNatsUrls and settings.%s too: the login does not start with it alone", envoyLoginNativeServerNames, envoyLoginServerNames)
 	}
 	if err := workload.CheckSettings(names); err != nil {
 		return hubService{}, err
@@ -170,7 +174,7 @@ func (args EnvoyLoginArgs) service() (hubService, error) {
 		}
 	}
 	return hubService{
-		what: "The hub's login", container: envoyLoginContainer, program: workload.Command[0],
+		what: "The hub's login", warning: workload.CutWarning(names), container: envoyLoginContainer, program: workload.Command[0],
 		image: args.Image, audience: args.NatsAudience, cpu: workload.CPU, memory: workload.Memory,
 		tasks: workload.Replicas, healthPort: workload.HealthPort, routesPort: workload.RoutesPort,
 		settleSeconds: workload.SettleSeconds, stopSeconds: workload.GraceSeconds,
@@ -198,8 +202,28 @@ func (args EnvoyLoginArgs) seedArns() pulumi.StringArrayOutput {
 		}).(pulumi.StringArrayOutput)
 }
 
-func (args EnvoyLoginArgs) parts(physical string, region pulumi.StringOutput) pulumi.Output {
-	return pulumi.All(stringsOrNone(args.NatsUrls), stringsOrNone(args.NativeNatsUrls), pulumi.StringMap(args.Settings).ToStringMapOutput(),
+func (args EnvoyLoginArgs) cuts() bool { return args.Settings[envoyLoginServerNames] != nil }
+
+func (args EnvoyLoginArgs) settings(taskRoleArn pulumi.StringOutput) pulumi.StringMapOutput {
+	given := pulumi.StringMap(args.Settings).ToStringMapOutput().ApplyT(func(settings map[string]string) (map[string]string, error) {
+		cuts := func(entry string) bool { return strings.HasPrefix(entry, natsgrant.KindConnectionCut+"/") }
+		if slices.ContainsFunc(strings.Fields(settings[envoyLoginServices]), cuts) {
+			return nil, core.InputErrorf("settings", "settings.%s has a %s entry: the component writes that entry for its own task role where settings.%s is given", envoyLoginServices, natsgrant.KindConnectionCut, envoyLoginServerNames)
+		}
+		return settings, nil
+	}).(pulumi.StringMapOutput)
+	if !args.cuts() {
+		return given
+	}
+	return pulumi.All(given, taskRoleArn).ApplyT(func(v []any) map[string]string {
+		settings := maps.Clone(v[0].(map[string]string))
+		settings[envoyLoginServices] = strings.TrimSpace(settings[envoyLoginServices] + " " + natsgrant.KindConnectionCut + "/-/*=" + v[1].(string))
+		return settings
+	}).(pulumi.StringMapOutput)
+}
+
+func (args EnvoyLoginArgs) parts(physical string, region, taskRoleArn pulumi.StringOutput) pulumi.Output {
+	return pulumi.All(stringsOrNone(args.NatsUrls), stringsOrNone(args.NativeNatsUrls), args.settings(taskRoleArn),
 		args.DatabaseUrl, args.seedArns(), region).ApplyT(func(v []any) (hubServiceParts, error) {
 		settings, databaseURL, seedArns, awsRegion := v[2].(map[string]string), v[3].(string), v[4].([]string), environment("AWS_REGION", v[5].(string))
 		if _, err := envoyLoginDatabaseUser(databaseURL); err != nil {
