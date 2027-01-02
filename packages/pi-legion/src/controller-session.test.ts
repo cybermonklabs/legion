@@ -493,6 +493,50 @@ test("beside the launcher, a daemon-launched controller whose Envoy claim fails 
   }
 });
 
+test("beside the launcher, a daemon-launched controller that Oh My Pi reopens leaves the claim of its session_switch, which comes before its first session start, to that session start", async () => {
+  const envoyAgent = envoyAgentBesideTheLauncher();
+  const readied = Promise.withResolvers<void>();
+  const run = daemonLaunchedController({
+    claims: [envoyAgent.takeRole],
+    subscribe: envoyAgent.subscribe,
+    ready: () => {
+      readied.resolve();
+      return new Response(null, { status: 204 });
+    },
+  });
+  try {
+    await run.controller.reclaimAfterSessionChange(run.context);
+
+    expect(run.posted).toEqual([]);
+    expect(run.exits).toEqual([]);
+
+    await run.controller.handleSessionStart(run.context);
+    envoyAgent.openConversation();
+    await settled("the controller's claims/ready", readied.promise);
+
+    expect(run.claims).toEqual(["legion-legion-controller"]);
+    expect(run.subscriptions).toEqual(["notifications.legion.legion.controller"]);
+    expect(run.exits).toEqual([]);
+    expect(run.lines.filter(({ level }) => level === "error")).toEqual([]);
+  } finally {
+    run.stopSink();
+  }
+});
+
+test("control: with no launcher, a daemon-launched controller's session_switch before its first session start still claims", async () => {
+  delete process.env[LAUNCHER_SOCKET_VARIABLE];
+  const run = daemonLaunchedController({});
+  try {
+    await run.controller.reclaimAfterSessionChange(run.context);
+
+    expect(run.claims).toEqual(["legion-legion-controller"]);
+    expect(run.posted).toContain("/legion/v1/claims/ready");
+    expect(run.exits).toEqual([]);
+  } finally {
+    run.stopSink();
+  }
+});
+
 test("control: with no launcher, a daemon-launched controller still holds Envoy cards back after its claim, counting from the end of its subscription", async () => {
   const { run, marks } = marksAtSubscriptionAndReady();
   delete process.env[LAUNCHER_SOCKET_VARIABLE];

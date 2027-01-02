@@ -1,9 +1,11 @@
 kind: Fixed
 body: |-
   A controller that the daemon launches through Legion's launcher now claims its
-  Envoy role after Oh My Pi's session start, not inside it. Until now it asked
-  Envoy's program beside the agent for the role before the conversation existed,
-  got no answer within 10 s and exited with status 1 at each launch.
+  Envoy role after Oh My Pi's session start, not inside it, also when Oh My Pi
+  opens its stored conversation again. Until now its controller topic's
+  subscription waited for a conversation that Oh My Pi opens only after the
+  session start, got no answer within 10 s, and the controller exited with
+  status 1 at each launch.
 time: 2027-01-02T09:43:58Z
 custom:
     Issue: INFRA-8609
