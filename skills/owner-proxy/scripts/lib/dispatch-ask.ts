@@ -13,8 +13,23 @@ const ASK_PAGE_SIZE = 200;
 const ASK_SCAN_ATTEMPTS = 3;
 const TIMEOUT_MS = 45_000;
 const differentAsk = "Dispatch returned an ask other than the requested item";
+const REQUIRED_HISTORICAL_ASK_FIELDS = [
+  ["waiting_on_person", "the person an ask waits on by its project's default"],
+  ["approval.documents", "the documents of each approval request"],
+] as const;
+
+type HistoricalAskField = (typeof REQUIRED_HISTORICAL_ASK_FIELDS)[number][0];
 
 export { UnreadableJudgeFact as UnreadableDispatchFact } from "./judge-read-failures.ts";
+
+export class HistoricalAskFieldsUnavailable extends UnreadableDispatchFact {
+  constructor(
+    path: string,
+    readonly fields: readonly HistoricalAskField[]
+  ) {
+    super(`Dispatch left out ${fields.join(", ")} at ${path}`);
+  }
+}
 
 export interface DispatchAskTarget {
   project: string;
@@ -49,6 +64,23 @@ export function waitingOnPerson(ask: unknown): string | null {
   return stringField(ask, "waiting_on_person") || null;
 }
 
+export function requireHistoricalAskFields(path: string, stderr: string): void {
+  const [pathname, search] = path.split("?", 2);
+  if (pathname !== ASK_COLLECTION && askIdFromPath(pathname ?? "") === undefined) return;
+  const cut = new URLSearchParams(search).get("as_of");
+  if (cut === null) return;
+  const notice = /^Left out at (\S+): ([^\r\n]+)\r?$/m.exec(stderr);
+  if (!notice) return;
+  const requested = timestampMicros(cut);
+  if (requested === undefined || timestampMicros(notice[1]) !== requested)
+    throw new UnreadableDispatchFact(`Dispatch reported omissions at a different cut for ${path}`);
+  const omitted = new Set(notice[2]?.split(", "));
+  const required = REQUIRED_HISTORICAL_ASK_FIELDS.filter(([, words]) => omitted.has(words)).map(
+    ([field]) => field
+  );
+  if (required.length > 0) throw new HistoricalAskFieldsUnavailable(path, required);
+}
+
 export async function dispatchGet(path: string, cut?: string): Promise<unknown> {
   const suffix = cut ? `${path.includes("?") ? "&" : "?"}as_of=${encodeURIComponent(cut)}` : "";
   const read = `${path}${suffix}`;
@@ -66,6 +98,7 @@ export async function dispatchGet(path: string, cut?: string): Promise<unknown> 
     throw new UnreadableDispatchFact(`Dispatch refused the historical ask read at ${read}`);
   }
   const body = requireDispatchReadAnswer(read, answer);
+  requireHistoricalAskFields(read, response.stderr);
   if (asOf !== null && askIdFromPath(pathname ?? "") && field(body, "as_of") !== undefined)
     requireAskCut(body, asOf, read);
   return body;
@@ -124,6 +157,7 @@ async function scanOpenAsks(get: typeof dispatchGet, query: URLSearchParams, at?
     try {
       body = await get(path);
     } catch (error) {
+      if (error instanceof HistoricalAskFieldsUnavailable) throw error;
       throw new UnreadableDispatchFact(`Could not read the open ask page at ${path}`, {
         cause: error,
       });

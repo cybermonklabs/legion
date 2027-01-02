@@ -377,6 +377,112 @@ try {
   }
 });
 
+test.each([
+  {
+    name: "names the recipient",
+    reader: "single",
+    notice: "the person an ask waits on by its project's default",
+    missing: "waiting_on_person",
+  },
+  {
+    name: "leaves the recipient unnamed",
+    reader: "single",
+    notice: "the revision of each ask's parts, the ids of ask options",
+    missing: null,
+  },
+  {
+    name: "names approval documents",
+    reader: "single",
+    notice: "the documents of each approval request",
+    missing: "approval.documents",
+  },
+  {
+    name: "names approval documents on the next page",
+    reader: "list",
+    notice: "the documents of each approval request",
+    missing: "approval.documents",
+  },
+  {
+    name: "names the recipient through the owner transport",
+    reader: "owner",
+    notice: "the person an ask waits on by its project's default",
+    missing: "waiting_on_person",
+  },
+])("historical ask notice $name", async ({ reader, notice, missing }) => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-ask-absent-"));
+  try {
+    const log = join(directory, "reads");
+    const body =
+      missing === "approval.documents"
+        ? { ...ask, issue_key: issue, kind: "approval", approval: { artifact_id: artifact } }
+        : { ...ask, issue_key: issue };
+    const secondPage = {
+      as_of: at,
+      items: [{ ...secondAsk, kind: body.kind }],
+      offset: 1,
+      total: 2,
+    };
+    const firstPage = { as_of: at, items: [ask], offset: 0, next: 1 };
+    await writeFile(
+      join(directory, "dispatch"),
+      `#!/bin/sh
+for path; do :; done
+printf '%s\\n' "$path" >> '${log}'
+case "$path" in
+  *'&offset=0') printf '%s\\n' '${JSON.stringify(firstPage)}'; exit 0 ;;
+  *'&offset=1') printf '%s\\n' '${JSON.stringify(secondPage)}' ;;
+  *) printf '%s\\n' '${JSON.stringify(body)}' ;;
+esac
+printf '%s\\n' "Left out at 2026-04-01T01:00:00.000000Z: ${notice}" >&2
+`,
+      { mode: 0o700 }
+    );
+    await writeFile(
+      join(directory, "agent-secrets"),
+      '#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n',
+      { mode: 0o700 }
+    );
+    const result = await runInPrivateJudgeWorker<{
+      recipient?: string | null;
+      unreadable?: boolean;
+      reason?: string;
+    }>(
+      `
+import { dispatchGet, listOpenAsks, readAsk, UnreadableDispatchFact, waitingOnPerson } from ${JSON.stringify(join(lib, "dispatch-ask.ts"))};
+import { readAsDispatchOwner } from ${JSON.stringify(join(lib, "../kinds/dispatch/transport.ts"))};
+const { reader, target, at } = workerData;
+try {
+  if (reader === "list") {
+    await listOpenAsks(target.project, { get: dispatchGet, at });
+    parentPort.postMessage({});
+  } else {
+    const get = reader === "owner" ? (path, cut) => readAsDispatchOwner({
+      owner: { email: "owner@example.org" },
+      credentials: { dispatch: "FIXTURE_READER", grant_ttl: 60_000 },
+    }, path + "?as_of=" + encodeURIComponent(cut), cut) : dispatchGet;
+    const result = await readAsk(target, get, undefined, at);
+    parentPort.postMessage({ recipient: waitingOnPerson(result.ask) });
+  }
+} catch (error) {
+  parentPort.postMessage({ unreadable: error instanceof UnreadableDispatchFact, reason: error.message });
+}`,
+      privateJudgeEnvironment(directory, { DISPATCH_URL: "http://127.0.0.1:1" }),
+      { reader, target: { project, issue, id: askId }, at }
+    );
+    if (missing === null) expect(result).toEqual({ recipient: null });
+    else {
+      expect(result.unreadable).toBe(true);
+      expect(result.reason).toContain(missing);
+    }
+    const paths = (await Bun.file(log).text()).trim().split("\n");
+    expect(
+      paths.map((path) => new URL(path, "http://dispatch.test").searchParams.get("as_of"))
+    ).toEqual(reader === "list" ? [at, at] : [at]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("binds a project-document ask to the artifact ID or slug within its project", async () => {
   const get = async (path: string) => {
     switch (path) {
