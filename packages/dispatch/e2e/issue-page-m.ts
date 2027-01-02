@@ -1,5 +1,4 @@
 import type {
-  ArtifactWithTrees,
   GraphReferences,
   HandoffBodies,
   PlanRecordInput,
@@ -189,7 +188,7 @@ export function askFacts(page: Page, issueKey: string, askId: string): Promise<L
   return rowFacts(page, issueKey, askId);
 }
 
-export async function primarySpec(key: string): Promise<ArtifactWithTrees> {
+export async function primarySpec(key: string) {
   const spec = ((await getIssue(key)).artifacts ?? []).find((artifact) => artifact.primary);
   if (spec === undefined) throw new Error(`${key} holds no spec`);
   return spec;
