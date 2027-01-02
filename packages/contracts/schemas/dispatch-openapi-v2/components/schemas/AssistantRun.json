@@ -1,0 +1,61 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "question",
+        "run"
+      ],
+      "type": "string"
+    },
+    "question": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AssistantQuestion"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "null for a run."
+    },
+    "run": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AssistantWork"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "null for a question."
+    },
+    "words": {
+      "type": "string"
+    },
+    "words_tree": {
+      "description": "With Dispatch-Trees: 1, the words as the tree that a reader is shown.",
+      "format": "base64",
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "kind",
+    "id",
+    "words",
+    "created_at",
+    "question",
+    "run"
+  ],
+  "type": "object"
+}

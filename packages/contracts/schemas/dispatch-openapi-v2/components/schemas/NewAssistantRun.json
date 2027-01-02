@@ -1,0 +1,70 @@
+{
+  "properties": {
+    "context": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AssistantContext"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The page that the caller asks from. An answer to a question reads its issue alone."
+    },
+    "continues": {
+      "description": "For a run, the id of the newest run of the conversation that it goes on with, which has ended.",
+      "type": "string"
+    },
+    "kind": {
+      "description": "question for an answer in seconds, run for work that can take minutes and propose changes.",
+      "enum": [
+        "question",
+        "run"
+      ],
+      "type": "string"
+    },
+    "level": {
+      "description": "For a run, how much it may work. Without it, standard.",
+      "enum": [
+        "fast",
+        "standard",
+        "deep"
+      ],
+      "type": "string"
+    },
+    "line": {
+      "description": "For a run, the line of the command bar that started it.",
+      "enum": [
+        "ask",
+        "do",
+        "file"
+      ],
+      "type": "string"
+    },
+    "mode": {
+      "description": "For a run, who reviews its plan: ask for its person, auto_review for the assistant where a change is small. Without it, ask.",
+      "enum": [
+        "ask",
+        "auto_review"
+      ],
+      "type": "string"
+    },
+    "new_issue": {
+      "description": "For a run, that it files one new issue. Such a run works at the level fast.",
+      "type": "boolean"
+    },
+    "project": {
+      "description": "For a question, the key of the project that it is asked of. Without it, the question is of every project.",
+      "type": "string"
+    },
+    "words": {
+      "description": "What the caller asks. The space around it is not kept.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "words"
+  ],
+  "type": "object"
+}

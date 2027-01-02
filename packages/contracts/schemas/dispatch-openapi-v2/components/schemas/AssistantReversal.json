@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "lines": {
+      "description": "Each row that the run carried out, the newest first.",
+      "items": {
+        "$ref": "#/components/schemas/AssistantReversalLine"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "run": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "run",
+    "lines"
+  ],
+  "type": "object"
+}

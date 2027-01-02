@@ -1,0 +1,35 @@
+{
+  "properties": {
+    "decision": {
+      "enum": [
+        "approve",
+        "reject"
+      ],
+      "type": "string"
+    },
+    "plan": {
+      "description": "The plan that was displayed.",
+      "type": "integer"
+    },
+    "rows": {
+      "description": "With approve, each row that was reviewed, at most 50.",
+      "items": {
+        "$ref": "#/components/schemas/AssistantPlanTick"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "version": {
+      "description": "The version of the plan that was displayed.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "decision",
+    "plan",
+    "version"
+  ],
+  "type": "object"
+}

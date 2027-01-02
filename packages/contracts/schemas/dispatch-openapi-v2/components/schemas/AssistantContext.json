@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "block": {
+      "description": "The id of the block that the caller is at, at most 200 characters.",
+      "type": "string"
+    },
+    "issue": {
+      "description": "The key of the page's issue.",
+      "type": "string"
+    },
+    "path": {
+      "description": "The path of the page, at most 2000 characters.",
+      "type": "string"
+    },
+    "project": {
+      "description": "The key of the page's project.",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

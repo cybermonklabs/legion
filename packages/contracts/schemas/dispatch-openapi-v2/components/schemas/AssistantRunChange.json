@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "reason": {
+      "description": "Why a question is withdrawn: stopped, which is the reason where none is given, or superseded by a newer question.",
+      "enum": [
+        "stopped",
+        "superseded"
+      ],
+      "type": "string"
+    },
+    "state": {
+      "description": "stopped for a run, withdrawn for a question.",
+      "enum": [
+        "stopped",
+        "withdrawn"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AssistantReversalWriter"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Who wrote the field since."
+    },
+    "field": {
+      "type": "string"
+    },
+    "message": {
+      "type": "string"
+    },
+    "ok": {
+      "description": "Whether the field was put back.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "field",
+    "ok",
+    "message"
+  ],
+  "type": "object"
+}
