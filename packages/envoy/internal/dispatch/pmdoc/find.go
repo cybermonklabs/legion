@@ -1017,7 +1017,10 @@ func holdsCharacterReference(value string) bool {
 
 func holdsEscape(value string) bool {
 	for index := range len(value) - 1 {
-		if value[index] == '\\' && isASCIIPunctuation(value[index+1]) {
+		if value[index] != '\\' {
+			continue
+		}
+		if next := value[index+1]; next == '\n' || next == '\r' || isASCIIPunctuation(next) {
 			return true
 		}
 	}
