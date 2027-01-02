@@ -48,6 +48,7 @@ func run(args []string) error {
 	listed := flags.String("services", "", "the services admitted by their token, as BROKER_NATS_SERVICES lists them")
 	tokenDir := flags.String("service-tokens", "", "the directory of the services' tokens: each file is named by an account and holds that account's token")
 	daemonProjects := flags.String("daemon-projects", "", "the verified daemon account's exchange row, account=PROJECT[,PROJECT]")
+	legionProjects := flags.String("legion-projects", "", "the hub's Legion projects, as BROKER_NATS_LEGION_PROJECTS lists them, beside those of -services and -daemon-projects")
 	refuseFor := flags.Duration("refuse-services-for", 0, "how long after its first service request every service is refused")
 	operatorMade := flags.Bool("streams-operator-made", false, "answer every client but the operator and the topology service without a stream create, update, delete or restore, except that the two audit drills keep the delete of audit/drill, a stream that cannot exist")
 	account := flags.String("account", "", "the hub account every client is placed in, as BROKER_NATS_ACCOUNT names it")
@@ -93,7 +94,7 @@ func run(args []string) error {
 			return projects, true
 		}
 	}
-	protected, err := calloutinventory.Of(services, projectLookup)
+	protected, err := calloutinventory.Of(services, projectLookup, strings.Fields(*legionProjects)...)
 	if err != nil {
 		return fmt.Errorf("-services protected consumers: %w", err)
 	}

@@ -524,7 +524,7 @@ func TestMetricFiltersAreTheFiltersEachComponentRegisters(t *testing.T) {
 			},
 		},
 		{
-			component: "webhook-listener", prefix: "example-hooks", namespace: "example/EnvoyListener", count: 11,
+			component: "webhook-listener", prefix: "example-hooks", namespace: "example/EnvoyListener", count: 6,
 			construct: func(ctx *pulumi.Context, opts pulumi.ResourceOption) error {
 				in := listenerArgs()
 				in.MetricNamespace = "example/EnvoyListener"

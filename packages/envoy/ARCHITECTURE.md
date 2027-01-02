@@ -3928,6 +3928,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A family that the table lacks is refused too, but for its subjects with as many tokens as those copies have.
   A listener beside Dispatch that still has a `dispatch` entry runs with Dispatch's grant.
 
+- The listener's endpoints for Dispatch (`ENVOY_DISPATCH_ENDPOINTS`, off by default) belong on the listener beside Dispatch, under Dispatch's own NATS user or an entry of kind `dispatch-listener` for the same machine id: on a hub with logins no other grant takes their requests or sends their answers, and Dispatch's alone makes the requests.
+  The handlers check no caller themselves, so on a hub without logins anybody who reaches it can ask.
+  Their start refuses an nkey seed, whose user may not read the list of private projects, since without it the listener would let Dispatch send a post that no login of the session gets.
+  Dispatch depends on the five subjects and their contracts, not on the listener program.
+  `programcalls.Front.AnswerDispatch` answers them from the records that the `/v1` routes read, and refuses a send in the words of `POST /v1/messages/send`.
+  It stores no message and writes no session's list: Dispatch stores its own message, and the session itself unfollows.
+  A resolve whose message an earlier try may have stored answers the reason `maybe_stored`, also after a panic, so that Dispatch never takes a lost answer for a message that went nowhere.
+
 - `natsgrant.NativeSession` holds all the rights at the hub of a session on `native` whose program can run that path, and the auth service gives such a session these rights alone.
   At the read service it publishes the session's heartbeat and the calls `list`, `mail`, `receipt`, `refuse` and `read`, each for the session's own id and context alone, so a further call of that service needs its own change of this grant.
   A program that is too old for its session's path may only subscribe there, to the session's deliver subject and Dispatch's control subject, and publishes nothing.

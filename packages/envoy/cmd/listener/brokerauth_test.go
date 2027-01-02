@@ -879,10 +879,10 @@ func TestADelegatedTokenIsAdmittedToTheSendRouteAlone(t *testing.T) {
 		{http.MethodGet, "/v1/roles/ACME.triage", http.StatusForbidden},
 	} {
 		token := fmt.Sprintf("delegated-token-%d", i)
-		answer := sessionAnswer("ses_subject", "ada@example.com", caller.Thumbprint)
+		answer := sessionAnswer("ses_subject", "ada@example.com", caller.JKT())
 		answer.ProjectScope, answer.Projects, answer.Subject = ciphertoken.ProjectScopeDelegated, []string{"ACME"}, "ses_subject"
 		answer.Act = &oauthwire.Actor{Subject: oauthwire.LegionDaemonSessionPrefix + "ACME"}
-		broker.Answers(token, answer.Write)
+		broker.Says(token, answer)
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, brokerTokenRequest(t, caller, row.method, row.path, token, "{}"))
 		if recorder.Code != row.want || row.want == http.StatusForbidden && !strings.Contains(recorder.Body.String(), listenerwire.CodeDelegationOnlyToken) {

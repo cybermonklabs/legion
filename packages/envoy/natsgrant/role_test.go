@@ -253,16 +253,18 @@ func TestAListenersEntryIsRefusedForAnotherKind(t *testing.T) {
 
 func TestAListenersEntryOfNotEveryProjectCallsNoRoleService(t *testing.T) {
 	calls := []string{"envoy.roles.v1.>"}
+	answers := natsgrant.ListenerAccountReplyPrefix("example-hub", native.RoleReplyToken)
+	hearsAnswers := func(entry string) bool { return strings.HasPrefix(entry, answers) }
 	for _, kind := range []string{natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDispatchListener} {
 		every, err := natsgrant.ListenerEntry(kind, "example-hub", storeWords, true)
 		require.NoError(t, err, kind)
 		require.Len(t, collisions(every, calls), 3, "%s sends, asks who holds a role and reads the holders", kind)
-		require.True(t, slices.ContainsFunc(every.Subscribe, func(entry string) bool { return strings.Contains(entry, ".roles.") }), "%s hears no answer of the role service", kind)
+		require.True(t, slices.ContainsFunc(every.Subscribe, hearsAnswers), "%s hears no answer of the role service", kind)
 
 		without, err := natsgrant.ListenerEntry(kind, "example-hub", storeWords, false)
 		require.NoError(t, err, kind)
 		require.Empty(t, collisions(without, calls), kind)
-		require.False(t, slices.ContainsFunc(without.Subscribe, func(entry string) bool { return strings.Contains(entry, ".roles.") }), kind)
+		require.False(t, slices.ContainsFunc(without.Subscribe, hearsAnswers), "%s hears the answers of the role service", kind)
 		for _, read := range natsgrant.PrivateProjectsRead() {
 			require.True(t, publishes(every, read), "%s does not publish %s", kind, read)
 			require.True(t, publishes(without, read), "%s does not publish %s", kind, read)

@@ -266,7 +266,7 @@ func TestTopologyListRequiresJSON(t *testing.T) {
 
 func TestTheFileStoreIsTheByteLimitsWithTheirRaftRoom(t *testing.T) {
 	t.Parallel()
-	rows := topology.Declared()[1:2]
+	rows := topology.Declared()[:1]
 	require.Equal(t, topology.MeasureStream, rows[0].Name())
 	rows[0].Stream.MaxBytes = 1<<20 + 3
 	require.Equal(t, int64(1_153_437), reconcile.FileStore(rows))

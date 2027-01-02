@@ -33,8 +33,6 @@ func (c *call) resolveForm(ctx context.Context, form listenerwire.SendsResolveFo
 	return answer.Outcome, answer, err
 }
 
-// resolveSend says where a message of Dispatch goes that Dispatch stores itself. Its refusals have one order,
-// since Dispatch shows the first.
 func (c *call) resolveSend(ctx context.Context, request listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error) {
 	var none listenerwire.SendsResolveAnswer
 	id, item := request.SessionID, request.Envelope
@@ -93,7 +91,6 @@ func (c *call) resolveSend(ctx context.Context, request listenerwire.SendsResolv
 	return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeStopped}, nil
 }
 
-// saidNo parts a refusal that Dispatch gets as the answer from a failure to answer.
 func saidNo(err error) (text string, failure error) {
 	if said, ok := errors.AsType[*refused](err); ok {
 		return said.text, nil
@@ -101,8 +98,6 @@ func saidNo(err error) (text string, failure error) {
 	return "", err
 }
 
-// lacksProject says whether the session may not read project, which Dispatch names where it is private. Nobody
-// can judge a session that has no list.
 func (e *listEntry) lacksProject(project *string) bool {
 	return e != nil && project != nil && !slices.Contains(e.scope.Projects, *project)
 }
@@ -134,8 +129,6 @@ func (c *call) resolveRead(ctx context.Context, request listenerwire.SendsResolv
 	return answer, nil
 }
 
-// resolveMove answers the reads that Dispatch makes before it gives the id of a session to another sandbox. No
-// store holds the key with which a session registered, so a move that needs one finds nothing.
 func (c *call) resolveMove(ctx context.Context, request listenerwire.SendsResolveMoveRequest) (listenerwire.SendsResolveAnswer, error) {
 	id := request.SessionID
 	notFound := func(text string) (listenerwire.SendsResolveAnswer, error) {
@@ -177,8 +170,6 @@ func (c *call) resolveMove(ctx context.Context, request listenerwire.SendsResolv
 	return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeOwner, Owner: owner}, nil
 }
 
-// owner is who may move the stopped session, and nil where its list names nobody. Only a person with all their
-// rights and a service are named: any other token is one that a move does not support.
 func (e *listEntry) owner(sessionID string) *listenerwire.StoppedMoveOwner {
 	kind, name, tagged := strings.Cut(e.principal(), ":")
 	if !tagged || kind == "" || strings.ContainsFunc(kind, unicode.IsSpace) || strings.TrimSpace(name) == "" {

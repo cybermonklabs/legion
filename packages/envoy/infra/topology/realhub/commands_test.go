@@ -24,7 +24,6 @@ import (
 
 func madeLines() []string {
 	made := []string{
-		"made stream KV_envoy_listener",
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
 		"made stream KV_envoy_private_projects",
@@ -221,11 +220,6 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 		name string
 		want func(*testing.T, nats.StreamConfig)
 	}{
-		{"KV_envoy_listener", func(t *testing.T, got nats.StreamConfig) {
-			require.Equal(t, []string{"$KV.envoy_listener.>"}, got.Subjects, "subjects")
-			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
-			require.Equal(t, 20*time.Minute, got.MaxAge, "age")
-		}},
 		{"ENVOY_MEASURE", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"envoy-measure.>"}, got.Subjects, "subjects")
 			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
