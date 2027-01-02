@@ -1,0 +1,16 @@
+# nats-login-judge-without-its-name: auth_users gets no name for the judge's queue, so no server restarts for the switch, and a reload could take the queue away under a running program.
+# package: ./infra/core/
+# must fail: TestLoginJudgeRender
+# must fail: TestLoginLevelAnnotation
+--- a/packages/envoy/infra/core/login_level.go
++++ b/packages/envoy/infra/core/login_level.go
+@@ -80,9 +80,6 @@
+ 	if a.LoginLevel != nil {
+ 		names = append(names, natslevel.UserName(*a.LoginLevel))
+ 	}
+-	if a.LoginJudge {
+-		names = append(names, natslevel.JudgeName)
+-	}
+ 	return names
+ }
+ 
