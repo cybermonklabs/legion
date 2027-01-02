@@ -17,7 +17,7 @@ import {
   sendToDispatch,
 } from "./dispatch-launcher-send";
 import {
-  countingReports,
+  acceptedReports,
   isAllowedReportPath,
   isAllowedWaitPath,
   newIdempotencyKey,
@@ -146,15 +146,25 @@ function textField(body: string, field: string): string | undefined {
   }
 }
 
-type HeldReport = { path: string; verdict: string | undefined };
+type HeldReport = { path: string; verdict: string | undefined; receipt: string | undefined };
 
 function heldReport(
   savedDir: string,
   launch: { issue: string; attempt: string; launch: number }
 ): HeldReport | undefined {
   try {
-    const [held] = countingReports(savedDir, launch);
-    return held && { path: held.path, verdict: textField(held.request.body, "verdict") };
+    const accepted = acceptedReports(savedDir, launch);
+    const corrected = new Set(
+      accepted.map(({ request }) => textField(request.body, "after_receipt")?.toLowerCase())
+    );
+    return accepted
+      .map(({ path, request, answer }) => ({
+        path,
+        verdict: textField(request.body, "verdict"),
+        receipt: textField(answer.body, "id"),
+      }))
+      .filter(({ receipt }) => receipt === undefined || !corrected.has(receipt))
+      .at(-1);
   } catch {
     return undefined;
   }
@@ -191,7 +201,14 @@ function refusal(
     reason === "this submission already holds different report facts"
   ) {
     const verdict = body.body["verdict"];
-    return conflict(typeof verdict === "string" && verdict !== "" ? verdict : undefined, held());
+    const counts = held();
+    const text = conflict(
+      typeof verdict === "string" && verdict !== "" ? verdict : undefined,
+      counts
+    );
+    return counts?.receipt === undefined
+      ? text
+      : `${text} If Dispatch returned that report to you, report again with "after_receipt": "${counts.receipt}" in the body.`;
   }
   return [`refused (${outcome.status})`, outcome.code, reason].filter(Boolean).join(": ");
 }
