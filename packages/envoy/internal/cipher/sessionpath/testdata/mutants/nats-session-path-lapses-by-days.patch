@@ -3,7 +3,7 @@
 # must fail: TestAnOldPathLapsesAfterTheSameTimeInEachTimeZone
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -25,8 +25,8 @@
+@@ -34,8 +34,8 @@
  var ErrUnknownPath = errors.New("sessionpath: a path is stored that this release does not know")
  
  const (
@@ -11,6 +11,6 @@
 -	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '792 hours')`
 +	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '33 days')`
 +	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '33 days')`
+ 	renewedAfter     = `interval '1 hour'`
+ 	holdsTheEnd      = `interval '25 hours'`
  )
- 
- const overARowThatCountsAsNone = ` on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at,
