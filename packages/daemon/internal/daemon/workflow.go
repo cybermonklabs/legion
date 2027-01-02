@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -86,6 +87,7 @@ type workflowRuntime struct {
 	grants                                                  *credential.Grants
 	projectID                                               string
 	dispatchProject                                         string
+	defaultTaskRoles                                        []taskgraph.Role
 	agentRuns                                               *taskwayRuns
 	agentProgramOf                                          func(claim.Role) string
 	custodyRefusals                                         taskCustodyRefusals

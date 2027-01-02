@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  An upgrade from the earlier release no longer starts the planner of a parent that waits on its open
+  child. The earlier release held an admitted parent that had open children without a stored wait, so
+  its import into Dispatch had no plan. The new daemon then selected the default plan and started the
+  parent's planner at once.
+
+  Now the first import of such a parent gives it the default plan with one task bound to each open
+  child, and the default tasks need those tasks. Dispatch lists the child in the parent's view and
+  names the parent's task in the child's view. The parent's planner starts after the verified close of
+  the child. A replay of the import sends the same contents, so it binds no child twice.
+time: 2027-01-02T14:35:42Z
+custom:
+  Issue: INFRA-3570

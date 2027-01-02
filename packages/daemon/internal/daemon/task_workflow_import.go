@@ -59,6 +59,9 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 		if err != nil {
 			return err
 		}
+		if err := w.carryImportedChildWait(ctx, issue, stage, source, &input); err != nil {
+			return err
+		}
 		body, err := json.Marshal(input)
 		if err != nil {
 			return err

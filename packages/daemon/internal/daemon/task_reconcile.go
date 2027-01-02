@@ -4795,19 +4795,7 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 			return w.queuePlanChoiceOnce(ctx, tx, issue, "task-default-plan-refused", key, reason)
 		})
 	}
-	tasks := make([]dispatch.WorkflowTask, 0, len(graph))
-	for _, task := range graph {
-		definition := dispatch.WorkflowTask{
-			ID: task.ID, Role: task.Role.Name, Type: task.Role.Type, Agent: task.Role.Agent, Model: task.Role.Model,
-			Needs: append([]string{}, task.Needs...), Attests: task.Attests,
-		}
-		if task.MergeOpeningPull {
-			definition.Repository = snapshot.OpeningPullRequest.Repository
-			definition.PullRequest = snapshot.OpeningPullRequest.Number
-			definition.Merges = new(true)
-		}
-		tasks = append(tasks, definition)
-	}
+	tasks := defaultTaskDefinitions(graph, snapshot.OpeningPullRequest)
 	var passesOver *int
 	marker := ""
 	if passing {

@@ -20,6 +20,7 @@ import (
 
 func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispatch.HTTPClient) error {
 	defaults := cfg.Projects[cfg.Project].DefaultTaskRoles(cfg.Deployment())
+	w.defaultTaskRoles = defaults
 	w.taskReady = make(chan struct{})
 	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, defaults)
