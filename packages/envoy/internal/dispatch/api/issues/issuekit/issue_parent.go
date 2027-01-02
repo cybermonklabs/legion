@@ -304,6 +304,7 @@ func RefuseOpenForeignChildren(ctx context.Context, q core.Queryer, key, project
 		from issues i
 		join projects p on p.key = i.project_key
 		where i.parent_key = $1 and i.project_key <> $2 and i.status <> all($3::text[])
+			and `+access.NotDeletedSQL("i.project_key")+`
 		order by i.key
 	`, key, project, closed)
 	if err != nil {

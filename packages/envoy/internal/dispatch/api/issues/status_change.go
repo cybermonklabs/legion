@@ -214,10 +214,10 @@ func VisibleStatusChangeSteps(
 	writes := issuekit.IssueWritePlan{Steps: make([]core.IssueWriteStep, 0, len(steps))}
 	planned := make([]core.StatusChangeStep, 0, len(steps))
 	for _, step := range steps {
-		if leftOut[step.Key] {
+		row := rows[step.Key]
+		if leftOut[step.Key] || row.Deleted {
 			continue
 		}
-		row := rows[step.Key]
 		step.Title, step.Project, step.LastSeq, step.ProvenSessions = row.Title, row.Project, row.LastSeq, row.ProvenSessions
 		planned = append(planned, step)
 		writes.Steps = append(writes.Steps, step.IssueWriteStep)

@@ -46,7 +46,7 @@ func IssueWritePlanOfPatch(call core.IssueWriteCall, read core.IssueWriteRead, b
 func ReadIssueWriteRows(ctx context.Context, q core.Queryer, keys []string) (map[string]core.IssueWriteRow, error) {
 	rows, err := q.Query(ctx, `
 		select i.key, i.title, i.status, i.project_key, i.parent_key, i.last_seq, p.visibility = 'private', p.proven_sessions,
-		       i.closed_at is not null
+		       i.closed_at is not null, not (`+access.NotDeletedSQL("i.project_key")+`)
 		from issues i
 		join projects p on p.key = i.project_key
 		where i.key = any($1)
@@ -56,7 +56,7 @@ func ReadIssueWriteRows(ctx context.Context, q core.Queryer, keys []string) (map
 	}
 	collected, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (core.IssueWriteRow, error) {
 		var read core.IssueWriteRow
-		err := row.Scan(&read.Key, &read.Title, &read.Status, &read.Project, &read.Parent, &read.LastSeq, &read.Private, &read.ProvenSessions, &read.Closed)
+		err := row.Scan(&read.Key, &read.Title, &read.Status, &read.Project, &read.Parent, &read.LastSeq, &read.Private, &read.ProvenSessions, &read.Closed, &read.Deleted)
 		return read, err
 	})
 	if err != nil {
@@ -122,7 +122,11 @@ func readRuleChain(ctx context.Context, q core.Queryer, key string) ([]core.Issu
 	if _, found := rows[key]; found {
 		chain = make([]core.IssueWriteRow, 0, len(keys))
 		for _, ancestor := range keys {
-			if row, found := rows[ancestor]; found {
+			row, found := rows[ancestor]
+			if row.Deleted {
+				break
+			}
+			if found {
 				chain = append(chain, row)
 			}
 		}
