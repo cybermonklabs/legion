@@ -388,7 +388,7 @@ func TestTheCutNamesWhatIsLeftOfADeclaredRevokeOnEachKindOfObject(t *testing.T) 
 	const role, objects, take, later = "0001_role.up.sql", "0002_objects.up.sql", "0003_revoke.up.sql", "0004_later.up.sql"
 	revokes := []struct{ statement, line string }{
 		{"revoke usage on sequence counts, numbers from " + app, "are left: public.numbers."},
-		{"revoke execute on function h(text), k() from public, " + app, "are left: public.k."},
+		{"revoke execute on function h(text), k() from public, " + app, "are left: public.k()."},
 		{"revoke usage on type colour, shade from public, " + app, "are left: public.tone."},
 		{"revoke usage on domain amount, price from public, " + app, "are left: public.price."},
 		{"revoke usage on schema old_s, new_s from " + app, "are left: new_s."},
@@ -447,7 +447,6 @@ func TestTheCutNamesWhatIsLeftOfADeclaredRevokeOnEachKindOfObject(t *testing.T) 
 func TestTheCutLeavesTheRunnersGrantsToTheRunner(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)
-	execOn(t, server, `do $$ begin create role dispatch_reader nologin; exception when duplicate_object or unique_violation then null; end $$`)
 	set := refusalSet(t)
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)

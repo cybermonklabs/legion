@@ -284,7 +284,7 @@ func TestTheProofFindsARevokeThatTheCutLost(t *testing.T) {
 			later: "drop function if exists f(public.int4);\n", lists: lists, note: []string{later, "f(int) FROM " + app},
 		},
 		"a block drops one of two functions of one revoke, which a person put in both lists": {
-			later: "do $$ begin drop function goes(); end $$;\n", lists: inBoth, note: []string{"retired", "are left: public.stays.", retired.retired[0]},
+			later: "do $$ begin drop function goes(); end $$;\n", lists: inBoth, note: []string{"retired", "are left: public.stays().", retired.retired[0]},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
