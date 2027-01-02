@@ -990,30 +990,43 @@ func TestTheGeneratorNarrowsOnlyByAnAllowedQueryValue(t *testing.T) {
 	}
 }
 
-func TestTheRecorderFiltersAListToNoItems(t *testing.T) {
+func TestTheRecorderFiltersTheAsksOfAnArtifactToNoItems(t *testing.T) {
 	t.Parallel()
-	const asks = "GET /api/v1/artifacts/{id}/asks"
-	const artifacts = "GET /api/v1/projects/{key}/artifacts"
-	const tree = "GET /api/v2/issues/{key}/tree"
+	requireANoItemRead(t, "GET /api/v1/artifacts/{id}/asks", "state=answered", false)
+}
+
+func TestTheRecorderFiltersTheArtifactsOfAProjectToNoItems(t *testing.T) {
+	t.Parallel()
+	requireANoItemRead(t, "GET /api/v1/projects/{key}/artifacts", "unlinked=true", false)
+}
+
+func TestTheRecorderFiltersTheTreeOfAnIssueToNoItems(t *testing.T) {
+	t.Parallel()
+	requireANoItemRead(t, "GET /api/v2/issues/{key}/tree", "kind=issue", true)
+}
+
+func requireANoItemRead(t *testing.T, mount, filter string, nodes bool) {
+	t.Helper()
 	w := callerfixture.NewCallerReads(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
-	lines, _ := recordMounts(t, w, []string{asks, artifacts, tree},
+	lines, _ := recordMounts(t, w, []string{mount},
 		func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
 			rec.generate(t, w, mount, request, rec.Callers(t, w, mount, request, callerfixture.CapturedCallers()))
 		})
-	filters := map[string]string{asks: "state=answered", artifacts: "unlinked=true", tree: "kind=issue"}
-	got := map[string]int{}
+	got := 0
 	for i, line := range lines {
 		if !line.Sent() || line.Setup != 0 || line.Kind != sidebyside.KindNoItem {
 			continue
 		}
-		got[line.Mount]++
+		if line.Mount == mount {
+			got++
+		}
 		t.Logf("%s: %s %s: %d %s", line.Detail, line.Method, line.Target, line.Answer.Status, line.Answer.Body)
 		target, err := url.Parse(line.Target)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if target.RawQuery != filters[line.Mount] {
-			t.Errorf("%s: sent query %q, want %q", line.Mount, target.RawQuery, filters[line.Mount])
+		if line.Mount != mount || target.RawQuery != filter {
+			t.Errorf("%s: sent query %q, want %s with %q", line.Mount, target.RawQuery, mount, filter)
 		}
 		if line.Answer.Status != http.StatusOK {
 			t.Errorf("%s: the empty read answered %d, want 200", line.Mount, line.Answer.Status)
@@ -1021,7 +1034,7 @@ func TestTheRecorderFiltersAListToNoItems(t *testing.T) {
 		}
 		items := func(body []byte) []json.RawMessage {
 			t.Helper()
-			if line.Mount == tree {
+			if nodes {
 				var page struct {
 					Nodes []json.RawMessage `json:"nodes"`
 				}
@@ -1054,10 +1067,8 @@ func TestTheRecorderFiltersAListToNoItems(t *testing.T) {
 			t.Errorf("%s: the unfiltered read answered %s, want at least one item before filtering", line.Mount, baseline.Answer.Body)
 		}
 	}
-	for _, mount := range []string{asks, artifacts, tree} {
-		if got[mount] != 1 {
-			t.Errorf("%s: sent %d no-item reads, want one", mount, got[mount])
-		}
+	if got != 1 {
+		t.Errorf("%s: sent %d no-item reads, want one", mount, got)
 	}
 }
 
