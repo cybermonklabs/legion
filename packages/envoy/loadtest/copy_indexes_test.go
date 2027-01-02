@@ -244,8 +244,9 @@ func TestACopyTakenUpAfterItsReplicasBuildsEachPartitionsHNSWIndex(t *testing.T)
 }
 
 // TestSearchTextVersionsTakesItsShiftAndReplicasWithNoTextIndex copies a source whose search_text_versions
-// refuses a written row while its GIN index is live. After the copy each of the table's indexes is back with
-// its definition, and the others are the ones the source held.
+// refuses a written row while its GIN index is live. A constraint refuses it, since the time shift fires no
+// trigger. After the copy each of the table's indexes is back with its definition, and the others are the
+// ones the source held.
 func TestSearchTextVersionsTakesItsShiftAndReplicasWithNoTextIndex(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -260,22 +261,18 @@ func TestSearchTextVersionsTakesItsShiftAndReplicasWithNoTextIndex(t *testing.T)
 	}
 	before := secondaryIndexes(t, ctx, database.Pool, "search_text_versions")
 	if _, err := database.Pool.Exec(ctx, `
-		create function public.loadtest_refuse_live_gin() returns trigger language plpgsql as $$
-		begin
-			if exists (select 1 from pg_index x join pg_class i on i.oid = x.indexrelid join pg_am a on a.oid = i.relam
-				where x.indrelid = 'public.search_text_versions'::regclass and a.amname = 'gin') then
-				raise exception 'a row of search_text_versions is written with its text index live';
-			end if;
-			return new;
-		end
+		create function public.loadtest_text_index_dropped() returns boolean language sql stable as 'select true';
+		alter table public.search_text_versions add constraint loadtest_text_index_dropped check (public.loadtest_text_index_dropped());
+		create or replace function public.loadtest_text_index_dropped() returns boolean language sql stable as $$
+			select not exists (select 1 from pg_index x join pg_class i on i.oid = x.indexrelid join pg_am a on a.oid = i.relam
+				where x.indrelid = 'public.search_text_versions'::regclass and a.amname = 'gin')
 		$$;
-		create trigger loadtest_refuse_live_gin before insert or update on public.search_text_versions
-			for each row execute function public.loadtest_refuse_live_gin()
 	`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update public.search_text_versions set body = body`); err == nil || !strings.Contains(err.Error(), "with its text index live") {
-		t.Fatalf("a write of search_text_versions with its text index live returned %v, want the trigger's refusal", err)
+	var pgErr *pgconn.PgError
+	if _, err := database.Pool.Exec(ctx, `update public.search_text_versions set body = body`); !errors.As(err, &pgErr) || pgErr.ConstraintName != "loadtest_text_index_dropped" {
+		t.Fatalf("a write of search_text_versions with its text index live returned %v, want the constraint's refusal", err)
 	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), tupleCopyOptions("version-copy", 2)); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
