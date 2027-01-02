@@ -37,6 +37,11 @@ type ServiceSubjectList struct {
 type ServiceSubjectLists [serviceListCount]ServiceSubjectList
 
 func ServesServiceToken(served ServiceList, lists ServiceSubjectLists, issuer, subject string) bool {
+	if issuer == "" && !slices.ContainsFunc(lists[:], func(list ServiceSubjectList) bool {
+		return len(list.Entries) > 0 || len(list.Stores) > 0
+	}) {
+		return true
+	}
 	switch served {
 	case ServiceListAccessAccounts, ServiceListProjectRepositoryReaders:
 		return true
