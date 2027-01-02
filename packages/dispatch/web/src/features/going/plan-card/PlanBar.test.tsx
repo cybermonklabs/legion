@@ -1843,3 +1843,25 @@ test("Esc while the run works and the box holds words not sent closes the bar, a
     bar.restore();
   }
 });
+
+test("the item chip of a plan row shows the issue's status, as the card's design draws it", async () => {
+  const bar = openBar();
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-15",
+    project: "DEMO",
+    status: "todo",
+    title: "Export the board as CSV",
+  });
+  try {
+    await startRun(bar);
+    await showPlan(bar, changePlan([planRow(0)]));
+    await flush();
+    const chip = within(planRowElement(0)).getByTestId("item-chip");
+    expect(within(chip).getByTestId("item-chip-status")).toBeTruthy();
+    expect(chip.textContent).toContain("Export the board as CSV");
+  } finally {
+    summary.mockRestore();
+    bar.restore();
+  }
+});

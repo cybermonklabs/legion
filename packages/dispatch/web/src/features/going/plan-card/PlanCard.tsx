@@ -1159,7 +1159,7 @@ function PlanRowItem({
                   data-plan-item=""
                   href={buildReferencePath({ key: itemKey, kind: "issue" })}
                 >
-                  <ItemChip issue={itemKey} reads={false} title={plan.titles?.[itemKey]} />
+                  <ItemChip issue={itemKey} title={plan.titles?.[itemKey]} />
                 </a>
               )}
               {marks}
