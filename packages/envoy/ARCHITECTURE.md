@@ -2305,6 +2305,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A handler that reads it in its own transaction (`SnapshotViewerOf`) reads it on that transaction's pool.
   So does the question whether the session that a personal token names belongs to another person (`ActingPersonFrom`), which a handler asks with its caller.
   Its statement asks a function that runs as the tables' owner (`dispatch_session_of_another`), so either pool gives the same answer.
+  So do a read at GitHub that requests share (`GitHubSnippetFiles`) and the refresh of a linked account's token (`github.Connections.Refresh`): what GitHub answered has to be stored also where the request has ended.
   No access check leaves the server when a route moves, because the policies hold a request only while row security is on or a person is limited, and a project can turn private before that.
   Where a row that the caller may not see decides what the route does, the handler reads that row as the tables' owner, under an owner rule that each calling route declares (`store.AsOwnerIn`): under the policies a hidden row looks like a missing one.
   A route whose sight class answers a limited member has moved, or sets `FullMembersOnly`, or has an empty file in `internal/dispatch/api/testdata/owner-pool-routes/` (`TestEachRouteRunsOnTheRequestPoolOrIsListed`).

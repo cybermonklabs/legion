@@ -1,6 +1,7 @@
 package github
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -82,7 +83,7 @@ type gitHubSnippetLines struct {
 func gitHubSnippetOwnerRules() []ownerrule.Rule {
 	return []ownerrule.Rule{
 		dispatchgithub.OwnerReadsSnippetAuthority, dispatchgithub.OwnerClaimsSnippetRead,
-		dispatchgithub.OwnerReadsSnippetCache, dispatchgithub.OwnerPublishesSnippetRead,
+		dispatchgithub.OwnerReadsSnippetCache, dispatchgithub.OwnerPublishesSnippetRead, dispatchgithub.OwnerReadsOwnTokens,
 	}
 }
 
@@ -90,7 +91,7 @@ var gitHubSnippetReadClass = routing.Read{Writes: routing.ReadWritesNothing, AsO
 	WriteNote: "Writes only GitHub file/ref caches, visibility decisions, repository generations, reader proofs and finite read claims, which cache GitHub state and change no Dispatch project or document, " +
 		"and, for a verified browser person whose linked GitHub account's access token has expired, that token's refresh in github_connections (github.Connections.Refresh): " +
 		"the claim of the connection, then the rotated sealed token pair, reconnect_required with both tokens removed, or the claim's release where GitHub spent nothing. " +
-		"No read-only token reaches the refresh: snippetReader links a verified browser person's account alone."}
+		"No read-only token reaches the refresh: snippetConnection links a verified browser person's account alone."}
 
 const gitHubSnippetReadText = "Read the lines of a GitHub file link as snippet {commit, path, lines}, or snippet null. " +
 	"blob contains the ref and path. A ref of " + commitid.Words + ", names a commit, and uppercase digits are read as lowercase. Other refs use the shortest " +
@@ -159,24 +160,18 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, reposi
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	pool, err := s.ReadyPool()
+	shared, err := s.ReadyPool()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.ViewerAt(r.Context(), caller)
+	ctx := core.WithRequestViewer(r.Context(), caller)
+	sees, err := s.seesSnippetRepository(ctx, repository)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	stop := core.AuthTimeOf(r.Context()).Span()
-	named, err := issues.ProjectsNameRepository(r.Context(), pool, viewer.Sees, repository)
-	stop()
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if !named {
+	if !sees {
 		routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
@@ -186,12 +181,37 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, reposi
 			slog.Warn(message, append([]any{"repository", repository, "blob", query.Blob}, apirefusal.LogFields(err)...)...)
 		}
 	}
-	reader, as, err := s.snippetReader(w, r, caller, human)
+	stillSees := func() bool {
+		stop := core.AuthTimeOf(ctx).Span()
+		again, err := s.CallerAfterWait(ctx)
+		stop()
+		sees := false
+		if err == nil {
+			ctx = again
+			sees, err = s.seesSnippetRepository(ctx, repository)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+		} else if !sees {
+			routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+		}
+		return sees && err == nil
+	}
+	connection, waited, err := s.snippetConnection(w, r, caller, human)
+	if waited && !stillSees() {
+		return
+	}
+	var reader dispatchgithub.Reader
+	var as githubapp.Credential
+	if err == nil {
+		reader, as, err = s.snippetReader(ctx, connection)
+	}
 	if err != nil {
 		warn("dispatch: the linked reader of a GitHub snippet could not be read, so it reads public source only", err)
 		reader, as = dispatchgithub.Reader{}, githubapp.Credential{}
 	}
-	authority, err := snippetAuthority(r.Context(), pool, repository, reader)
+	own := s.StoreOf(ctx).Pool
+	authority, err := snippetAuthority(ctx, own, repository, reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -201,7 +221,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, reposi
 		return
 	}
 	httpanswer.DeclareReadBound(w, snippetReadBound)
-	file, err := s.GithubSnippets.Read(r.Context(), s.Deps.GitHub, pool, reader, as, authority.Generation, owner, name, query.Blob, segments)
+	file, waited, err := s.GithubSnippets.Read(ctx, s.Deps.GitHub, shared, reader, as, authority.Generation, owner, name, query.Blob, segments)
 	if err != nil {
 		warn("dispatch: the file of a GitHub snippet could not be read", err)
 		routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
@@ -212,16 +232,19 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, reposi
 		routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
+	if waited && !stillSees() {
+		return
+	}
 	var grant dispatchgithub.Grant
 	generation, askUntil := authority.Generation, authority.Now.Add(dispatchgithub.SnippetReadTimeout)
 	for checks := 0; ; checks++ {
-		reader, err = s.currentSnippetReader(r.Context(), reader)
+		reader, err = s.currentSnippetReader(ctx, reader)
 		if err != nil {
 			warn("dispatch: the linked reader of a GitHub snippet could not be read again before its lines were answered", err)
 			routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
-		authority, err = snippetAuthority(r.Context(), pool, repository, reader)
+		authority, err = snippetAuthority(ctx, own, repository, reader)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -243,17 +266,29 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, reposi
 		}
 		httpanswer.DeclareReadBound(w, snippetReadBound)
 		endWait := s.TimeGitHubSnippetWait(snippetWaitRecheck)
-		err = s.recheckSnippetAuthority(r.Context(), pool, repository, owner, name, reader, as, verdict)
+		err = s.recheckSnippetAuthority(ctx, shared, repository, owner, name, reader, as, verdict)
 		endWait()
 		if err != nil {
 			warn("dispatch: the authority of a GitHub snippet's repository could not be checked again", err)
 			routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
+		if !stillSees() {
+			return
+		}
 	}
 	w.Header().Set(contracts.GitHubSnippetRepositoryIDHeader, strconv.FormatInt(authority.RepositoryID, 10))
 	w.Header().Set(contracts.GitHubSnippetValidityMSHeader, strconv.FormatInt(grant.Validity(authority.Now).Milliseconds(), 10))
 	routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{Snippet: &gitHubSnippetLines{Commit: file.Commit, Path: file.Path, Lines: lines}})
+}
+
+func (s *Server) seesSnippetRepository(ctx context.Context, repository string) (bool, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	return issues.ProjectsNameRepository(ctx, s.StoreOf(ctx).Pool, viewer.Sees, repository)
 }
 
 func gitHubSnippetLinesOf(content string, first, last int) ([]string, bool) {

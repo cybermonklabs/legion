@@ -39,11 +39,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const snippetMember = "bob@example.com"
+
 type snippetPrincipalIdentity struct{ header identity.HeaderIdentity }
 
 func (i *snippetPrincipalIdentity) Login(r *http.Request) (string, error) { return i.header.Login(r) }
 func (i *snippetPrincipalIdentity) Principal(_ *http.Request, person string) (auth.Principal, bool, error) {
-	return auth.Principal{Issuer: "https://issuer.example", Subject: person}, person == "alice" || person == "bob", nil
+	return auth.Principal{Issuer: "https://issuer.example", Subject: person}, person == "alice" || person == "bob" || person == snippetMember, nil
 }
 
 type snippetAuthorityArrival struct {
@@ -211,22 +213,24 @@ func newSnippetAuthorityRig(t *testing.T, visibility string) *snippetAuthorityRi
 
 func newSnippetAuthorityRigWithTracers(t *testing.T, visibility string, tracers [2]pgx.QueryTracer) *snippetAuthorityRig {
 	t.Helper()
+	return newSnippetAuthorityRigOn(t, visibility, [2]testserver.TestServerOptions{{Tracer: tracers[0]}, {Tracer: tracers[1]}})
+}
+
+func newSnippetAuthorityRigOn(t *testing.T, visibility string, processes [2]testserver.TestServerOptions) *snippetAuthorityRig {
+	t.Helper()
 	fake := &snippetAuthorityGitHub{visibility: visibility, repositoryID: 3130, denied: map[string]bool{}}
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.Serve(t)})
 	person := &snippetPrincipalIdentity{}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		App: &auth.AppConfig{ClientID: "Iv1.authority", PEM: apitest.FixtureAppPEM(t)}, GithubAPIBase: base, Identity: person, TestHooks: true,
-		GithubOAuth: githuboauth.New("Iv1.authority", "not-a-secret", base, base),
-		Metrics:     metrics.New(),
-		Tracer:      tracers[0],
-	})
+	for index := range processes {
+		options := &processes[index]
+		options.App, options.GithubAPIBase = &auth.AppConfig{ClientID: "Iv1.authority", PEM: apitest.FixtureAppPEM(t)}, base
+		options.Identity, options.TestHooks, options.Metrics = person, true, metrics.New()
+		options.GithubOAuth = githuboauth.New("Iv1.authority", "not-a-secret", base, base)
+	}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, processes[0])
 	person.header = apitest.HeaderIdentity(database)
-	other, _, _, second := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: database, App: &auth.AppConfig{ClientID: "Iv1.authority", PEM: apitest.FixtureAppPEM(t)}, GithubAPIBase: base, Identity: person, TestHooks: true,
-		GithubOAuth: githuboauth.New("Iv1.authority", "not-a-secret", base, base),
-		Metrics:     metrics.New(),
-		Tracer:      tracers[1],
-	})
+	processes[1].Store = database
+	other, _, _, second := testserver.NewRegisteredTestServer(t, processes[1])
 	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "AUTH", "name": "Authority"}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", created.Code, created.Body.String())
@@ -254,8 +258,13 @@ func (rig *snippetAuthorityRig) Connect(t *testing.T, person string, id int64) {
 
 func (rig *snippetAuthorityRig) connectExpired(t *testing.T) {
 	t.Helper()
-	principal := auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}
-	githubrows.Link(t, dispatchgithub.NewConnections(rig.database.Pool, apitest.TestSigningKey), principal, githuboauth.User{ID: 10, Login: "alice"},
+	rig.linkExpired(t, "alice", 10)
+}
+
+func (rig *snippetAuthorityRig) linkExpired(t *testing.T, person string, id int64) {
+	t.Helper()
+	principal := auth.Principal{Issuer: "https://issuer.example", Subject: person}
+	githubrows.Link(t, dispatchgithub.NewConnections(rig.database.Pool, apitest.TestSigningKey), principal, githuboauth.User{ID: id, Login: person},
 		githuboauth.Tokens{AccessToken: principal.Subject + "_expired_not_a_secret", RefreshToken: principal.Subject + "_refresh_not_a_secret", AccessExpiresIn: time.Hour, RefreshExpiresIn: apitest.PastTheRun})
 	githubrows.ExpireAccessToken(t, rig.database.Pool, principal.Issuer, principal.Subject)
 }

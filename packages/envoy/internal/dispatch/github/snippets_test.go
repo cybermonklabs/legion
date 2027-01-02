@@ -29,7 +29,7 @@ func TestGitHubAuthorityConnectionBelongsToPrincipalAndGeneration(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := connections.AccessToken(t.Context(), c)
+	token, err := connections.AccessToken(t.Context(), database.Pool, c)
 	if err != nil || token != "throwaway_access" {
 		t.Fatalf("current token not opened: %v", err)
 	}
@@ -40,7 +40,7 @@ func TestGitHubAuthorityConnectionBelongsToPrincipalAndGeneration(t *testing.T) 
 		}
 	}
 	exec(t, database, `update github_connections set connection_generation = 3, state = 'unlinked', access_token = null, refresh_token = null`)
-	if _, err := connections.AccessToken(t.Context(), c); err == nil {
+	if _, err := connections.AccessToken(t.Context(), database.Pool, c); err == nil {
 		t.Fatal("ended connection opened its earlier token")
 	}
 	ended, err := connections.Account(t.Context(), principal)

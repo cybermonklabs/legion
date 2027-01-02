@@ -18,31 +18,35 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *Server) snippetReader(w http.ResponseWriter, r *http.Request, caller model.Actor, human bool) (dispatchgithub.Reader, githubapp.Credential, error) {
-	var reader dispatchgithub.Reader
+func (s *Server) snippetConnection(w http.ResponseWriter, r *http.Request, caller model.Actor, human bool) (c dispatchgithub.Connection, waited bool, err error) {
 	if !human || s.Deps.GitHubConnections == nil {
-		return reader, githubapp.Credential{}, nil
+		return dispatchgithub.Connection{}, false, nil
 	}
 	c, found, err := s.linkedConnection(r, caller)
 	if err != nil || !found {
-		return reader, githubapp.Credential{}, err
+		return dispatchgithub.Connection{}, false, err
 	}
-	if c.State == dispatchgithub.Connected && accessExpired(c) && s.Deps.GitHubOAuth != nil {
-		httpanswer.DeclareReadBound(w, snippetRefreshReadBound)
-		endWait := s.TimeGitHubSnippetWait(snippetWaitRefresh)
-		c, err = s.Deps.GitHubConnections.Refresh(r.Context(), c, declaringProvider{s.Deps.GitHubOAuth, w})
-		endWait()
-		if err != nil {
-			slog.Warn("dispatch: a linked GitHub account's token was not refreshed",
-				append([]any{"github_user_id", c.GitHubUserID, "state", c.State}, apirefusal.LogFields(err)...)...)
-		}
+	if c.State != dispatchgithub.Connected || !accessExpired(c) || s.Deps.GitHubOAuth == nil {
+		return c, false, nil
 	}
-	reader.Key, reader.TokenExpiresAt = c.ReaderKey, c.AccessExpiresAt
+	httpanswer.DeclareReadBound(w, snippetRefreshReadBound)
+	endWait := s.TimeGitHubSnippetWait(snippetWaitRefresh)
+	c, err = s.Deps.GitHubConnections.Refresh(r.Context(), c, declaringProvider{s.Deps.GitHubOAuth, w})
+	endWait()
+	if err != nil {
+		slog.Warn("dispatch: a linked GitHub account's token was not refreshed",
+			append([]any{"github_user_id", c.GitHubUserID, "state", c.State}, apirefusal.LogFields(err)...)...)
+	}
+	return c, true, nil
+}
+
+func (s *Server) snippetReader(ctx context.Context, c dispatchgithub.Connection) (dispatchgithub.Reader, githubapp.Credential, error) {
+	reader := dispatchgithub.Reader{Key: c.ReaderKey, TokenExpiresAt: c.AccessExpiresAt}
 	if c.State != dispatchgithub.Connected || accessExpired(c) {
 		return reader, githubapp.Credential{}, nil
 	}
-	stop := core.AuthTimeOf(r.Context()).Span()
-	token, err := s.Deps.GitHubConnections.AccessToken(r.Context(), c)
+	stop := core.AuthTimeOf(ctx).Span()
+	token, err := s.Deps.GitHubConnections.AccessToken(ctx, s.StoreOf(ctx).Pool, c)
 	stop()
 	if err != nil {
 		return reader, githubapp.Credential{}, err
@@ -76,7 +80,7 @@ func (s *Server) linkedConnection(r *http.Request, caller model.Actor) (dispatch
 	if err != nil || !found {
 		return dispatchgithub.Connection{}, false, err
 	}
-	c, err := s.Deps.GitHubConnections.Account(r.Context(), principal)
+	c, err := s.Deps.GitHubConnections.AccountOn(r.Context(), s.StoreOf(r.Context()).Pool, principal)
 	return c, err == nil, err
 }
 
@@ -85,7 +89,7 @@ func (s *Server) currentSnippetReader(ctx context.Context, reader dispatchgithub
 		return reader, nil
 	}
 	defer core.AuthTimeOf(ctx).Span()()
-	c, err := s.Deps.GitHubConnections.Account(ctx, auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject})
+	c, err := s.Deps.GitHubConnections.AccountOn(ctx, s.StoreOf(ctx).Pool, auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject})
 	if err != nil {
 		return reader, err
 	}

@@ -37,7 +37,7 @@ func TestASnippetReadTheExitDeadlineCutsWhileItTakesItsClaimLeavesNoClaim(t *tes
 	}{
 		{"the file read", func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority dispatchgithub.RepositoryAuthority) error {
 			blob := apitest.SnippetCommit + "/main.go"
-			_, err := api.ServerGithubSnippetsForTest(served).Read(t.Context(), served.Deps.GitHub, held, dispatchgithub.Reader{}, githubapp.Credential{},
+			_, _, err := api.ServerGithubSnippetsForTest(served).Read(t.Context(), served.Deps.GitHub, held, dispatchgithub.Reader{}, githubapp.Credential{},
 				authority.Generation, owner, name, blob, strings.Split(blob, "/"))
 			return err
 		}},
