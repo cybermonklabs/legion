@@ -5,13 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/projects/{key}/proven-sessions",
-	Caller:  core.CallerRule{Kind: core.CallerSettingsOrControllerForAPI},
-	Sight:   core.SightProjectSettingsForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSettingsOrController},
+	Sight:   routing.SightProjectSettings,
 	Description: "Turn on the project's proven-sessions setting. A new project has the setting off. " +
 		"With it on, a role-holder publication needs a credential that proves legion-daemon:<project>, or " +
 		"legion-daemon:<P> of another project's daemon on a broker token that names P (403 ROLE_HOLDER_NOT_PROVEN " +
@@ -33,12 +34,12 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"Use dispatch config set proven-sessions true --project <KEY> for PUT or dispatch config unset " +
 		"proven-sessions --project <KEY> for DELETE. " +
 		"The answer is the project as GET /api/v1/projects lists it.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).putProjectProvenSessions(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).putProjectProvenSessions(arg0, arg1)
 	},
 	GoingExempt: goingWriteProvenSessions,
 	Successor:   core.SuccessorIs(http.MethodPatch, "/projects/{key}"),
-	WriteClass:  core.ScopeProjectForAPI,
+	WriteClass:  routing.ScopeProject,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.Project{}, Request: core.ActorInput{}, OptionalRequest: true,
 	},

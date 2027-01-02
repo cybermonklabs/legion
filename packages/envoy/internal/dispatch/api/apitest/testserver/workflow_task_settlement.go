@@ -63,11 +63,27 @@ func (f TaskSettlementFixture) ConfirmAt(t *testing.T, attempt string, worker To
 
 func (f TaskSettlementFixture) LaunchAt(t *testing.T, attempt string, worker TourCaller, head string) (*httptest.ResponseRecorder, string) {
 	t.Helper()
+	return f.launchOn(t, attempt, worker, apitest.SettlementRepo, apitest.SettlementPull, head)
+}
+
+func (f TaskSettlementFixture) launchOn(t *testing.T, attempt string, worker TourCaller, repo string, pull int, head string) (*httptest.ResponseRecorder, string) {
+	t.Helper()
 	binding := uuid.NewString()
 	return f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
 		"team_run": f.Team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
-		"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "revision": head, "readiness_revision": f.LaunchRevision(t, attempt),
+		"repository": repo, "pull_request": pull, "revision": head, "readiness_revision": f.LaunchRevision(t, attempt),
 	}), binding
+}
+
+// StartOn launches the agent of task on a head of a pull request. It answers the attempt and how the agent reports a pass there.
+func (f TaskSettlementFixture) StartOn(t *testing.T, task, repo string, pull int, head string) (string, func() report.Receipt) {
+	t.Helper()
+	attempt, worker := f.Take(t, task, f.Team), f.Worker(t, "session-"+task)
+	response, binding := f.launchOn(t, attempt, worker, repo, pull, head)
+	apitest.WantStatus(t, "launch "+task, response, http.StatusOK)
+	return attempt, func() report.Receipt {
+		return f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: task + " is done", Verdict: "pass", Commit: head, Body: "{}"})
+	}
 }
 
 func (f TaskSettlementFixture) PublishAt(t *testing.T, head string, basis *string, states ...delivery.CheckStateAtForTest) []model.Event {

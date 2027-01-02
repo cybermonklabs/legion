@@ -49,6 +49,22 @@ test("a small secondary button takes the shared target and focus ring, and keeps
   expect(button.className).toContain("whitespace-nowrap");
 });
 
+test("the compact and the small look fade alike while held, and take the held colour of a named palette in place of the fade", () => {
+  render(
+    <>
+      <Button variant="secondary-compact">Stop</Button>
+      <Button variant="secondary-small">Details</Button>
+    </>
+  );
+  const held = screen
+    .getAllByRole("button")
+    .map((button) => [...button.classList].filter((word) => word.startsWith("aria-disabled:")));
+  expect(held).toEqual([
+    ["aria-disabled:not-data-palette:opacity-60", "aria-disabled:data-palette:text-text-disabled"],
+    ["aria-disabled:not-data-palette:opacity-60", "aria-disabled:data-palette:text-text-disabled"],
+  ]);
+});
+
 test.each([
   ["success", ["not-aria-disabled:hover:text-success-hover"]],
   ["danger", []],
@@ -71,6 +87,7 @@ test.each([
     expect(other.filter((word) => !words.includes(word))).toEqual([
       "border-transparent",
       "text-text",
+      "aria-expanded:bg-surface-hover",
     ]);
   }
 );

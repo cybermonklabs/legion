@@ -86,7 +86,7 @@ func testUnreadControllerFeedTakeover(t *testing.T, removeFloor bool) {
 		t.Fatalf("role's expiry lane before takeover = %+v (%v), want no recovery notice", notice, err)
 	}
 	stopPublisher()
-	wait := keptCopyWindow(original) + time.Minute
+	wait := bus.KeptCopyWindow(original, listenerRoleKeepWindow) + time.Minute
 	if removeFloor {
 		consumer, _ := bus.SessionConsumerName(previous)
 		if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
@@ -115,8 +115,8 @@ func testUnreadControllerFeedTakeover(t *testing.T, removeFloor bool) {
 		t.Fatalf("takeover records = %+v (%v), want one created by the claim from %s", records, err, previous)
 	}
 	age := time.UnixMilli(records[0].Record.ClaimedAt).Sub(original.Time)
-	if age <= keptCopyWindow(original) {
-		t.Fatalf("predecessor's feed was %s old at takeover, want older than its %s keep window", age, keptCopyWindow(original))
+	if age <= bus.KeptCopyWindow(original, listenerRoleKeepWindow) {
+		t.Fatalf("predecessor's feed was %s old at takeover, want older than its %s keep window", age, bus.KeptCopyWindow(original, listenerRoleKeepWindow))
 	}
 	if removeFloor && age <= maxRoleKeepWindow {
 		t.Fatalf("predecessor's feed was %s old at takeover, want older than the %s fallback", age, maxRoleKeepWindow)
@@ -130,7 +130,7 @@ func testUnreadControllerFeedTakeover(t *testing.T, removeFloor bool) {
 	var notice bus.KeptCopyExpiry
 	if err := json.Unmarshal(storedNotice.Data, &notice); err != nil ||
 		notice.EventID != key || notice.SourceEventID != feed.SourceEventID || notice.Role != role ||
-		notice.KeptAt != keptCopyStart(original).UnixMilli() || notice.DroppedAt <= keptCopyDeadline(original).UnixMilli() {
+		notice.KeptAt != bus.KeptCopyStart(original).UnixMilli() || notice.DroppedAt <= bus.KeptCopyDeadline(original, listenerRoleKeepWindow).UnixMilli() {
 		t.Fatalf("recovery notice = %s (%v), want the notice for feed %s and role %s", storedNotice.Data, err, key, role)
 	}
 	if refusal, err := outbox.ExpiryNoticeRefusal(ctx, client, storedNotice); err != nil || refusal != "" {

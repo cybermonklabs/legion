@@ -76,7 +76,7 @@ func TestNamedAnswerKeepsRefusedExpiryAfterSourceRetention(t *testing.T) {
 		brokerRefusal = publish(ctx, notice)
 		return brokerRefusal
 	}
-	firstExpiry := keptCopyDeadline(first).Add(time.Millisecond)
+	firstExpiry := bus.KeptCopyDeadline(first, listenerRoleKeepWindow).Add(time.Millisecond)
 	_, rejected := walk(original.config, "", firstExpiry)
 	require.ErrorIs(t, brokerRefusal, bus.ErrPublishDenied, "the first listener must reach the broker's exact expiry refusal: %v", rejected)
 	require.ErrorIs(t, brokerRefusal, natsgo.ErrPermissionViolation)
@@ -84,9 +84,9 @@ func TestNamedAnswerKeepsRefusedExpiryAfterSourceRetention(t *testing.T) {
 	require.Equal(t, firstCopy.SourceEventID, refused.SourceEventID)
 	debt, err := reader.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
 	require.NoError(t, err)
-	require.NotNil(t, debt.Cursor.Progress)
-	require.Len(t, debt.Cursor.Progress.Owed, 1)
-	require.Equal(t, first.Sequence, debt.Cursor.Progress.Owed[0].Sequence)
+	deferred := debt.Cursor.Deferred()
+	require.Len(t, deferred, 1)
+	require.Equal(t, first.Sequence, deferred[0].Through)
 	_, err = reader.LastStoredMessage(ctx, expirySubject)
 	require.ErrorIs(t, err, natsgo.ErrMsgNotFound)
 	t.Logf("broker refused expiry=%s key=%s original=%d cursor=%d dropped_at=%d error=%v",
@@ -94,7 +94,7 @@ func TestNamedAnswerKeepsRefusedExpiryAfterSourceRetention(t *testing.T) {
 
 	later := answer(laterCopy)
 	require.Greater(t, later.Sequence, first.Sequence)
-	require.True(t, firstExpiry.Before(keptCopyDeadline(later)), "the restarted listener must still have a window to send the later Answer")
+	require.True(t, firstExpiry.Before(bus.KeptCopyDeadline(later, listenerRoleKeepWindow)), "the restarted listener must still have a window to send the later Answer")
 
 	proof := bustest.StartStreamInfoReplies(t, server.AdminURL)
 	proof.Hooks(nil, func(detailed bool, data []byte) ([]byte, error) {

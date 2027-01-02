@@ -315,7 +315,14 @@ func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOp
 
 func (j namedRequests) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-		return j.JetStreamContext.StreamInfo(stream, opts...)
+		info, err := j.JetStreamContext.StreamInfo(stream, opts...)
+		if err == nil {
+			err = RefuseOtherStream(stream, info.Config.Name)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return info, nil
 	})
 }
 
@@ -381,7 +388,14 @@ func (j namedRequests) KeyValue(bucket string) (nats.KeyValue, error) {
 				return nil, err
 			}
 		}
-		return j.JetStreamContext.KeyValue(bucket)
+		kv, err := j.JetStreamContext.KeyValue(bucket)
+		if err == nil {
+			err = RefuseOtherStream("KV_"+bucket, "KV_"+kv.Bucket())
+		}
+		if err != nil {
+			return nil, err
+		}
+		return kv, nil
 	})
 }
 
@@ -533,7 +547,11 @@ func connecting(conn *nats.Conn) bool {
 
 func (j namedRequests) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
 	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
-		return messageOrError(func() (*nats.RawStreamMsg, error) { return j.JetStreamContext.GetMsg(stream, seq, opts...) })
+		message, err := messageOrError(func() (*nats.RawStreamMsg, error) { return j.JetStreamContext.GetMsg(stream, seq, opts...) })
+		if err == nil && message.Sequence != seq {
+			return nil, otherSequence(stream, seq, message.Sequence)
+		}
+		return message, err
 	})
 }
 

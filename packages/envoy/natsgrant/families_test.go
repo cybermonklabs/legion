@@ -86,7 +86,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"envoy.dispatch.edge-controller-claim-reply.>", "envoy.dispatch.edge-controller-claim-reply.>", writers(nil)},
 		{"envoy.controller-feed.intake.*.*", "envoy.controller-feed.intake.*.*", writers(edge)},
 		{"envoy.controller-feed.intake-answers.>", "envoy.controller-feed.intake-answers.>", writers(nil)},
-		{"notifications.legion.wake", "notifications.legion.wake", writers(nil, "kind:role-storage")},
+		{"notifications.legion.wake", "notifications.legion.wake", writers(nil, "kind:fanout", "kind:role-storage")},
 		{"notifications.legion.*.wake", "notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},
 		{"private.*.notifications.legion.*.wake", "private.*.notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},
 		{"private.*.notifications.legion.wake", "private.*.notifications.legion.wake", writers(nil, "kind:fanout", "kind:role-storage")},
@@ -189,6 +189,8 @@ func earlyFamilyName(label string) string {
 		return "kind:role-storage"
 	case "CatchupStore":
 		return "kind:catchup-store"
+	case "Fanout":
+		return "kind:fanout"
 	case "SessionMove":
 		return "kind:session-move"
 	}
@@ -339,13 +341,13 @@ func TestEarlyFamilyExports(t *testing.T) {
 	require.Equal(t, []string{
 		"AuditDrill", "AuditDrillControl", "AuditRead",
 		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "Daemon",
-		"Dispatch", "DispatchListener", "Edge",
+		"Dispatch", "DispatchListener", "Edge", "FanoutAnswer",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldClientsOperator", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "NativeSession", "OSSVFind", "OSSVFindConsumers",
-		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier",
-		"RoleDispatch", "RoleListener", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern",
+		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "OperatorReleasedIn", "ProofFrontier",
+		"RoleDispatch", "RoleListener", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern", "SessionWatch",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
-		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:role-storage", "kind:session-move",
+		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:fanout", "kind:role-storage", "kind:session-move",
 	}, names)
 	for _, row := range earlyFamilyRows() {
 		for _, builder := range builders {
@@ -401,18 +403,21 @@ func TestEarlyFamilyExports(t *testing.T) {
 }
 
 func TestNoDenyOfAProtectedConsumerMeetsAFamily(t *testing.T) {
+	t.Parallel()
+	const jetStream = "$JS."
 	consumers := natsgrant.LevelExample().Deny(natsgrant.Permissions{}, natsgrant.ConsumerOwner{}).PublishDeny
 	require.NotEmpty(t, consumers)
+	for _, consumer := range consumers {
+		require.True(t, strings.HasPrefix(consumer, jetStream), "the protected consumer's %s lies outside %s, so each sign-in compares every deny of that form with every family", consumer, jetStream)
+	}
 	for _, family := range natsgrant.FamilyDenies() {
-		for _, consumer := range consumers {
-			require.False(t, natsgrant.SubjectsOverlap(family, consumer), "the family %s meets the protected consumer's %s, so each sign-in compares every deny of that form with every family", family, consumer)
-		}
+		require.False(t, natsgrant.SubjectsOverlap(family, jetStream+">"), "the family %s meets %s, whose denies FamilyDeny does not read", family, jetStream)
 	}
 }
 
 func TestAProtectedConsumerAddsNoComparisonForEachFamily(t *testing.T) {
-	const machine, mostForOneDeny = "example-hub", 4
-	require.Greater(t, len(natsgrant.FamilyDenies()), 10*mostForOneDeny)
+	t.Parallel()
+	const machine = "example-hub"
 	inventory := func(projects int) *natsgrant.ProtectedConsumers {
 		keys := make([]string, projects)
 		for index := range keys {
@@ -437,16 +442,20 @@ func TestAProtectedConsumerAddsNoComparisonForEachFamily(t *testing.T) {
 		small, large := few.Deny(row.grant, row.owner), many.Deny(row.grant, row.owner)
 		added := len(large.PublishDeny) - len(small.PublishDeny)
 		require.Greater(t, added, 100, "%s: the larger inventory adds too few denies to show their cost", row.name)
-		_, before := natsgrant.FamilyDenyCounted(small, row.family)
-		_, after := natsgrant.FamilyDenyCounted(large, row.family)
-		require.LessOrEqual(t, after-before, mostForOneDeny*added, "%s: %d further denies cost %d comparisons", row.name, added, after-before)
+		before := natsgrant.FamilyDenyComparisons(small, row.family)
+		require.Positive(t, before, "%s", row.name)
+		require.Equal(t, before, natsgrant.FamilyDenyComparisons(large, row.family), "%s: the comparisons with %d further denies", row.name, added)
 	}
+}
+
+//nolint:paralleltest // testing.AllocsPerRun counts the allocations of the whole process.
+func TestASignInDoesNotBuildTheFamiliesAgain(t *testing.T) {
 	reachesNoFamily := natsgrant.Permissions{Publish: []string{"_INBOX.reply"}}
-	require.LessOrEqual(t, testing.AllocsPerRun(20, func() { natsgrant.FamilyDeny(reachesNoFamily, natsgrant.FamilyGrantListener) }), 4.0,
-		"FamilyDeny builds the table of families again for each sign-in")
+	require.LessOrEqual(t, testing.AllocsPerRun(20, func() { natsgrant.FamilyDeny(reachesNoFamily, natsgrant.FamilyGrantListener) }), 4.0)
 }
 
 func TestAnAllowOfAnyFirstTokenIsDeniedEachFamily(t *testing.T) {
+	t.Parallel()
 	denies := natsgrant.FamilyDeny(natsgrant.Permissions{}, natsgrant.FamilyGrantListener).PublishDeny
 	require.NotEmpty(t, denies)
 	for _, allow := range []string{">", "*.>"} {
@@ -454,7 +463,26 @@ func TestAnAllowOfAnyFirstTokenIsDeniedEachFamily(t *testing.T) {
 	}
 }
 
+func TestAStandingDenyOfAnyFirstTokenIsNotAddedAgain(t *testing.T) {
+	t.Parallel()
+	owners := natsgrant.Permissions{Publish: []string{"notifications.envoy.ownerwake.>"}}
+	require.Equal(t, []string{"notifications.envoy.ownerwake.>"}, natsgrant.FamilyDeny(owners, natsgrant.FamilyGrantListener).PublishDeny)
+	for _, standing := range []string{">", "*.>", "*.envoy.ownerwake.>"} {
+		owners.PublishDeny = []string{standing}
+		require.Equal(t, []string{standing}, natsgrant.FamilyDeny(owners, natsgrant.FamilyGrantListener).PublishDeny)
+	}
+}
+
+func TestALoginThatPublishesOnNoFamilyDoesNotHearTheLists(t *testing.T) {
+	t.Parallel()
+	hears := natsgrant.Permissions{Publish: []string{"_INBOX.reply"}, Subscribe: []string{"notifications.>"}}
+	denied := natsgrant.FamilyDeny(hears, natsgrant.FamilyGrantListener)
+	require.Empty(t, denied.PublishDeny)
+	require.Equal(t, []string{"notifications.envoy.list.>"}, denied.SubscribeDeny)
+}
+
 func TestEarlyFamilyDenyWritesInNoListOfItsCaller(t *testing.T) {
+	t.Parallel()
 	publish, subscribe := append(make([]string, 0, 64), "a.>", "unread"), append(make([]string, 0, 64), "b.>", "unread")
 	grant := natsgrant.Permissions{Subscribe: []string{"notifications.>"}, PublishDeny: publish[:1], SubscribeDeny: subscribe[:1]}
 	denied := natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantHost)

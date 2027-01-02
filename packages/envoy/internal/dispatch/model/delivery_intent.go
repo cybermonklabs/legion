@@ -37,7 +37,14 @@ import (
 // an earlier event of its owner is tried long after its creation.
 //
 // LastError is the text of the relay's last failed try, nil while none failed. In a role's intent that
-// was tried, nil means that a send began and nothing was recorded after it (rolesend.EarlierCause).
+// was tried, nil means that a send may have begun and nothing was recorded after it (rolesend.EarlierCause).
+//
+// HolderAtSend is who held the role of a post for a role when the relay last tried it, by the relay's own read
+// before the send. It is empty where the read found nobody, and nil where the read had no answer, for a post to
+// no role, and in a row of an older build. HolderEpochAtSend is the epoch of that session's claim, which tells one
+// time that the session held the role from another, and nil where the read told none. A try whose answer was lost
+// keeps both through the tries after it. They serve the decision on the comment's other copies alone: they give
+// nobody the right to reply, and no answer names that session as a recipient.
 //
 // ControllerBound is what the write recorded for a session target: true when the session held a
 // controller role at the write, or when nobody read the role claims for it (a failed read, or a row
@@ -71,6 +78,8 @@ type DeliveryIntent struct {
 	ClaimedAt              *time.Time
 	FirstTriedAt           *time.Time
 	LastError              *string
+	HolderAtSend           *string
+	HolderEpochAtSend      *int64
 	CreatedAt              time.Time
 	SettledAt              *time.Time
 	PastBound              bool
@@ -86,6 +95,9 @@ func (intent DeliveryIntent) GivesUp() bool {
 
 // PastRetryBound applies the same expiration rule as IntentPastBoundSQL at send time.
 func (intent DeliveryIntent) PastRetryBound(now time.Time, class string, attemptCreatedAt time.Time) bool {
+	if end, ok := intent.roleTriesEnd(class); ok {
+		return !now.Before(end)
+	}
 	return !now.Before(intent.WindowBound(attemptCreatedAt)) ||
 		(intent.RetryAgeApplies(class, attemptCreatedAt) && !now.Before(intent.DayEnd()))
 }
@@ -135,6 +147,21 @@ func (intent DeliveryIntent) forController() bool {
 func intentForControllerSQL(row string) string {
 	return fmt.Sprintf(`(case when %[1]s.target like 'role:%%' then %[1]s.target ~ '%[2]s' else %[1]s.controller_bound end)`,
 		row, controllerRoleTargetPattern)
+}
+
+func (intent DeliveryIntent) keepsControllerWindow(class string) bool {
+	return class == contracts.ControllerDeliveryDeliberate && intent.forController()
+}
+
+func keepsControllerWindowSQL(row string) string {
+	return `(` + IntentDeliveryClassSQL(row) + ` = '` + contracts.ControllerDeliveryDeliberate + `' and ` + intentForControllerSQL(row) + `)`
+}
+
+func (intent DeliveryIntent) roleTriesEnd(class string) (time.Time, bool) {
+	if intent.FirstTriedAt == nil || !strings.HasPrefix(intent.Target, "role:") || intent.keepsControllerWindow(class) {
+		return time.Time{}, false
+	}
+	return intent.FirstTriedAt.Add(RoleMaxTryAge), true
 }
 
 // RoleVacancyRetryPrefix records a confirmed vacancy on a pending role intent.
@@ -189,7 +216,7 @@ func IntentPastBoundSQL(row string) string {
 			  and original.target = %[1]s.target)
 		else (select original.created_at from message_deliveries original
 			where original.message_id = %[1]s.post_id and original.attempt = %[1]s.attempt) end)`, row)
-	return fmt.Sprintf(`(
+	return `coalesce(` + RoleTriesEndSQL(row) + ` <= now(), ` + fmt.Sprintf(`(
 		least(%[1]s.created_at, %[5]s) <= now() - interval '%[6]d seconds'
 		or (%[1]s.created_at <= now() - interval '%[2]d seconds'
 		    and (%[3]s <> '%[4]s'
@@ -204,7 +231,7 @@ func IntentPastBoundSQL(row string) string {
 		                      and (%[1]s.first_tried_at is null
 		                           or %[1]s.first_tried_at < %[1]s.created_at + interval '%[2]d seconds'))))))
 	)`, row, IntentMaxRetryAge/time.Second, IntentDeliveryClassSQL(row), contracts.ControllerDeliveryDeliberate,
-		attemptCreated, IntentSendWindow/time.Second, RoleVacancyRetryPrefix, legacyRoleNotKept, intentForControllerSQL(row))
+		attemptCreated, IntentSendWindow/time.Second, RoleVacancyRetryPrefix, legacyRoleNotKept, intentForControllerSQL(row)) + `)`
 }
 
 // NewerPendingIntentSQL tests whether a newer pending attempt holds this exact delivery's key.
@@ -259,11 +286,25 @@ func (intent DeliveryIntent) DayEnd() time.Time {
 	return intent.CreatedAt.Add(IntentMaxRetryAge)
 }
 
-// RetryDeadline bounds a send at the database clock. A classified intent uses the earlier of
-// its commit-age cutoff and key window where age applies. A native deliberate first try starting
-// inside its first day uses that day's end, and starting afterward uses the original key window.
-// An intent without a selected class uses the deadlines of older readers.
+// RetryDeadline is intent's bound, with attemptCreatedAt its attempt row's creation and now the
+// database's clock as a try reads it. A role intent with a recorded first try ends
+// RoleMaxTryAge after that try, except deliberate mail to a project's controller role, which keeps
+// the rules below. A classified intent uses the earlier of its commit-age cutoff and
+// key window where age applies. A native deliberate first try starting inside its first day uses
+// that day's end, and starting afterward uses the original key window. An intent without a
+// selected class uses the deadlines of older readers: its first day (DayEnd) when first tried
+// inside it and that precedes its window bound; otherwise WindowBound.
+// A nil FirstTriedAt means the first try is now. The relay of a message meant only for a session
+// running now ends it at the end of that day, tried or not (relayAttemptState.deadline in
+// internal/dispatch/api): the longer window would send it to a session it no longer concerns.
+// Pending at its bound, an intent settles failed without another send, tried or not. The intent
+// pass's read of a past-bound intent spells this rule in SQL (intentPastBoundOf in
+// internal/dispatch/outbox), without the earlier end of a message for a running session, which the
+// relay alone knows.
 func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time.Time {
+	if end, ok := intent.roleTriesEnd(intent.ControllerDelivery); ok {
+		return end
+	}
 	window := intent.WindowBound(attemptCreatedAt)
 	day := intent.DayEnd()
 	if intent.ControllerDelivery != "" {
@@ -305,6 +346,16 @@ const IntentMaxRetryAge = 24 * time.Hour
 
 // IntentSendWindow limits retries of an identity that the listener may have already stored.
 const IntentSendWindow = contracts.DeliveryDuplicateWindow
+
+// RoleSendMargin is at least the longest time from a sender's check of RoleMaxTryAge to the moment when the
+// stream holds what that check let go. Each sender proves at compile time that its own waits fit in it
+// (internal/dispatch/envoy, internal/dispatch/outbox).
+const RoleSendMargin = 30 * time.Second
+
+// RoleMaxTryAge bounds the tries of a post or an event's copy for a role, from its first try. The stream drops a
+// repeat of a key for contracts.DeliveryDuplicateWindow, and a try that it stored later would be a second copy.
+// The texts that name the limit say that window.
+const RoleMaxTryAge = contracts.DeliveryDuplicateWindow - RoleSendMargin
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).
 const (
@@ -455,8 +506,8 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // send, whoever took it.
 // SendWindowClosed leaves the outcome unknown and allows subsequent sends to go ahead.
 //
-// AwaitsRoleService says of a retry that no message left: the role service did not take it, or the
-// send window passed before publication. The carrying event backs off and counts another attempt.
+// AwaitsRoleService says that the role service did not take the message; SendWindowPassed says that
+// the send limit passed before publication. The carrying event backs off and counts another attempt.
 type IntentOutcome struct {
 	LeftToLaterRelease bool
 	SendWindowClosed   bool
@@ -468,6 +519,7 @@ type IntentOutcome struct {
 	Retry             bool
 	Error             string
 	AwaitsRoleService bool
+	SendWindowPassed  bool
 }
 
 // IntentOrderChanged leaves the attempt pending for the outbox to select under Class.
@@ -498,14 +550,19 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // Fence is the outbox's hold on one relay's writes (RelayFunc). Hold locks the outbox's
 // publisher hold inside a transaction of the relay, as that transaction's last statement before
 // its commit, and refuses once the process lost the hold, so a process past its hold writes
-// nothing; nil holds nothing, a relay a test runs with no outbox. Deadline is when the hold ends, nil
-// for a relay that a test runs with no outbox: a send that waited before it left reads it, and the
-// relay answers ErrFencePassed where it had passed.
+// nothing; nil holds nothing, a relay a test runs with no outbox. OnDelivered hears the kind of each
+// destination that a send of the relay reached. OnTakenByRoleService follows it where Envoy's role
+// service took that send: its answer does not say when the bus acknowledged the copy. Deadline is when
+// the hold ends, nil for a relay that a test runs with no outbox: a send that waited before it left
+// reads it, and the relay answers ErrFencePassed where it had passed.
 type Fence struct {
 	FenceHooks
-	Hold        func(ctx context.Context, tx pgx.Tx) error
-	OnDelivered func(destination string)
-	Deadline    func() time.Time
+	Hold                 func(ctx context.Context, tx pgx.Tx) error
+	OnDelivered          func(destination string)
+	OnTakenByRoleService func()
+	Deadline             func() time.Time
+	// OnAcknowledged takes the time from the relay's send to the answer that accepted it.
+	OnAcknowledged func(roundTrip time.Duration)
 }
 
 // ErrFencePassed is what a relay answers whose fence's Deadline passed before its send left. It sent
@@ -524,6 +581,20 @@ func (f Fence) Lock(ctx context.Context, tx pgx.Tx) error {
 func (f Fence) Delivered(destination string) {
 	if f.OnDelivered != nil {
 		f.OnDelivered(destination)
+	}
+}
+
+// Acknowledged calls f.OnAcknowledged, where it is set.
+func (f Fence) Acknowledged(roundTrip time.Duration) {
+	if f.OnAcknowledged != nil {
+		f.OnAcknowledged(roundTrip)
+	}
+}
+
+// TakenByRoleService calls f.OnTakenByRoleService, where it is set.
+func (f Fence) TakenByRoleService() {
+	if f.OnTakenByRoleService != nil {
+		f.OnTakenByRoleService()
 	}
 }
 

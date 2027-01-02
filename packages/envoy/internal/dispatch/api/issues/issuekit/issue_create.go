@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -27,8 +26,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -222,10 +223,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	changesGraph := len(blockers) > 0 || parentKey != "" || (s.Deps.ControllerFeedWrites && len(advances) > 0)
-	if changesGraph {
-		MarkDependencyWrite(r.Context())
-	}
+	changesGraph := len(blockers) > 0 || parentKey != ""
 	markdown := input.SeededSpec()
 	var tx pgx.Tx
 	var trees *treelocks.Trees
@@ -237,7 +235,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	var number int
 	var createdAt time.Time
 	var rankOrdersBefore rankOrders
-	overtaken := false
 	for {
 		tx, err = s.Begin(r.Context())
 		if err != nil {
@@ -359,7 +356,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				return
 			}
 		}
-		// The create's read phase (INFRA-636): the spec's parse, render and encoding (SeedText), its
+		// The create's read phase: the spec's parse, render and encoding (SeedText), its
 		// task count, its reference index and the advice all run here, before the update of the
 		// project's next_number - the create's first write, which every later statement follows - so
 		// none of that work holds the transaction's id. The read above took the next number
@@ -408,15 +405,14 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		specWrite, err = docs.WriteDocumentText(seedCtx, s.Deps.Docs, artifactID, markdown, actor, nil, true, nil)
 		if errors.Is(err, docs.ErrSeedOvertaken) {
 			ledger.Discard()
+			if err := r.Context().Err(); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
 			if err := tx.Rollback(r.Context()); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			if overtaken {
-				s.WriteHandlerError(w, r, docs.ErrSchemaChangedDuringWrite)
-				return
-			}
-			overtaken = true
 			gate()
 			if refuseNearCopy() {
 				return
@@ -547,21 +543,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var feed core.ControllerFeed
-	if s.Deps.ControllerFeedWrites {
-		feed.Created = &issue
-		feed.Add(issue.Project, model.ControllerFeedChange{Kind: "created", Issue: issue.Key, Title: issue.Title, After: &issue.Status})
-		if len(advances) > 0 || parentKey != "" {
-			serves, err := issueServes(r.Context(), tx, []string{issue.Key})
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			for _, id := range slices.Sorted(maps.Keys(serves[issue.Key])) {
-				feed.AddMembership(issue.Project, issue.Key, issue.Title, id, true)
-			}
-		}
-	}
 	issue.LastSeq++
 	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
 	blockerChanges, err := IssueEdgeChanges(r.Context(), tx, UnsetIssue, issue, false)
@@ -632,10 +613,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			return
 		}
 	}
-	if err := s.QueueControllerFeedAfter(ledger, event, issue.Project, &feed); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	if err := ledger.CommitReading(r.Context(), s.GoingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -645,14 +622,13 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// closer that indexes its ask blocks and repairs block ids; queue it now that the
 	// transaction is durable.
 	s.Deps.Docs.ScheduleSettlement(artifactID)
-	s.Publish(r.Context(), *event)
-	s.Publish(r.Context(), core.AppendedEvents(orders...)...)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), *event)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), core.AppendedEvents(orders...)...)
 	if outageComment != nil {
-		s.Publish(r.Context(), *outageComment)
+		s.PublishAt(r.Context(), ledger.CommittedAt(), *outageComment)
 	}
-	s.PublishControllerFeed(&feed)
 	if outage != nil {
-		core.WriteJSON(w, http.StatusOK, core.LegionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
+		routing.WriteJSON(w, http.StatusOK, core.LegionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
 		return
 	}
 	if !recordInTx {
@@ -688,7 +664,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
 	ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &issue)
-	core.WriteJSON(w, http.StatusCreated, displaymodel.WithSuggestions(issue, advice, suggestions))
+	routing.WriteJSON(w, http.StatusCreated, displaymodel.WithSuggestions(issue, advice, suggestions))
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project
@@ -703,12 +679,7 @@ func ReadCreateParent(ctx context.Context, q core.Queryer, caller core.ProjectTi
 	var project string
 	var assignee *string
 	var private bool
-	err := q.QueryRow(ctx, `
-		select i.project_key, i.assignee, p.visibility = 'private'
-		from issues i
-		join projects p on p.key = i.project_key
-		where i.key = $1
-	`, parent).Scan(&project, &assignee, &private)
+	err := q.QueryRow(ctx, access.IssueProjectQuery, parent).Scan(&project, &private, &assignee)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil, parentNotFound(parent)
 	}
@@ -834,13 +805,7 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 // externalIssueForImport finds an existing import and checks that it belongs to the destination
 // project before its key can be returned to the caller.
 func externalIssueForImport(ctx context.Context, q core.Queryer, ref, project, repo, number string) (string, error) {
-	rows, err := q.Query(ctx, `
-		select distinct issue_key from issue_external_links where lower(url) = any($1) order by issue_key
-	`, externalURLs(repo, number))
-	if err != nil {
-		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	keys, err := externalLinkHolders(ctx, q, repo, number)
 	if err != nil {
 		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
 	}
@@ -852,8 +817,8 @@ func externalIssueForImport(ctx context.Context, q core.Queryer, ref, project, r
 }
 
 func ExternalProjectRefusal(ctx context.Context, q core.Queryer, ref, key, project string) error {
-	var ownerProject string
-	if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&ownerProject); err != nil {
+	ownerProject, err := issues.ProjectOf(ctx, q, key)
+	if err != nil {
 		return fmt.Errorf("read the project of %s, which holds %s: %w", key, ref, err)
 	}
 	if ownerProject == project {
@@ -877,20 +842,17 @@ func (s *Server) respondWithExistingExternalIssue(
 	actor model.Actor,
 	opening *model.OpeningGitHubReference,
 ) {
-	adviceReadTx, err := s.Begin(r.Context())
+	var existingStatus string
+	adviceReadTx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwnerAndRead(ctx, tx, store.IssueOwner(existingKey), `
+			select status from issues where key = $1
+		`, []any{existingKey}, &existingStatus)
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer adviceReadTx.Rollback(r.Context())
-	var existingStatus string
-	// The owner lock, then the read in a statement of its own (store.LockOwnerAndRead).
-	if err := store.LockOwnerAndRead(r.Context(), adviceReadTx, store.IssueOwner(existingKey), `
-		select status from issues where key = $1
-	`, []any{existingKey}, &existingStatus); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	existing, err := s.LoadIssue(r.Context(), adviceReadTx, existingKey)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -936,7 +898,7 @@ func (s *Server) respondWithExistingExternalIssue(
 		Record:  true,
 	}, searchkit.RelatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
 	ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &existing)
-	core.WriteJSON(w, http.StatusOK, displaymodel.WithSuggestions(existing, advice, suggestions))
+	routing.WriteJSON(w, http.StatusOK, displaymodel.WithSuggestions(existing, advice, suggestions))
 }
 
 func IsUniqueViolation(err error) bool {

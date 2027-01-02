@@ -31,19 +31,20 @@ func (s *Server) QueueForUnknownSession(
 	ctx context.Context, message model.Message, pending PendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string, limit time.Time, beforePublish func(context.Context) error, controllerDelivery string,
 ) (SendOutcome, error) {
-	frame, err := s.agentFrame(ctx, pending.frame, "", pending.project, pending.anyPrivate)
+	session := pending.resolved.attemptSessionID
+	frame, err := s.agentFrame(ctx, pending.frame, "", pending.project, pending.anyPrivate, pending.protected.For(session))
 	if err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}
 	envelope := queuedEnvelope(listenerSendInput(
-		pending.resolved.attemptSessionID, pending.resolved.Delivery, message.Body, key,
+		session, pending.resolved.Delivery, message.Body, key,
 		pending.urgency, wanted, frame, false, controllerDelivery,
 	))
 	if err := envelope.Validate(); err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}
 	msgID := bus.StoredMsgID(envelope)
-	placed, err := s.Deps.SessionCopyForm.Place(pending.project, pending.resolved.attemptSessionID)
+	placed, err := s.Deps.SessionCopyForm.Place(pending.project, session)
 	if err != nil {
 		slog.Warn("dispatch: a queued message stays on the session's agent subject, since Dispatch's form cannot name it",
 			"event_id", envelope.EventID, "subject", placed.Subject, "error", err)
@@ -54,14 +55,14 @@ func (s *Server) QueueForUnknownSession(
 			return SendOutcome{beforeSendErr: err}, nil
 		}
 	}
-	recipient := pending.resolved.attemptSessionID
 	automatic := controllerDelivery == contracts.ControllerDeliverySearch || controllerDelivery == contracts.ControllerDeliveryRoutine
 	guarded := automatic && s.Deps.ControllerDeliveryGate
 	if automatic && !guarded {
 		return SendOutcome{beforeSendErr: fmt.Errorf("%w: controller delivery authority is unavailable for %s Dispatch event %q to %q",
 			errAutomaticDeliveryQueueRetry, envelope.ControllerDelivery, envelope.EventID, envelope.Topic)}, nil
 	}
-	duplicate, err := s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID, recipient, guarded)
+	sentAt := time.Now()
+	duplicate, err := s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID, session, guarded)
 	if errors.Is(err, bus.ErrTooLarge) {
 		now, clockErr := s.relayNow(ctx)
 		if clockErr != nil {
@@ -73,8 +74,10 @@ func (s *Server) QueueForUnknownSession(
 		slog.Warn("dispatch: a queued message was refused for its size, so it goes out again with the payload left out",
 			"subject", placed.Subject, "event_id", envelope.EventID, "error", err)
 		envelope.Payload = model.StandInFrame(envelope.Payload)
-		duplicate, err = s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID, recipient, guarded)
+		sentAt = time.Now()
+		duplicate, err = s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID, session, guarded)
 	}
+	roundTrip := time.Since(sentAt)
 	switch {
 	case errors.Is(err, errQueuedPublishNotStartedAtExit):
 		return SendOutcome{}, err
@@ -90,9 +93,9 @@ func (s *Server) QueueForUnknownSession(
 		return SendOutcome{failure: queueFailure(failure, err), queueUnanswered: bus.PublishUnanswered(err), sendMade: true}, nil
 	}
 	if duplicate {
-		return SendOutcome{duplicate: true, queued: true, destination: "session", sendMade: true}, nil
+		return SendOutcome{duplicate: true, queued: true, destination: "session", sendMade: true, roundTrip: roundTrip}, nil
 	}
-	return SendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session", sendMade: true}, nil
+	return SendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session", sendMade: true, roundTrip: roundTrip}, nil
 }
 
 var (

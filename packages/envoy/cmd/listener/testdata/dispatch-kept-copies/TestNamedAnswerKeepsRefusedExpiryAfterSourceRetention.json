@@ -1,0 +1,30 @@
+{
+  "copies": [
+    {
+      "event_id": "dispatch-1",
+      "source": "dispatch",
+      "source_event_id": "1",
+      "topic": "notifications.role.TT.legion-tt-controller",
+      "dedupe_key": "dispatch-1",
+      "issued_at": 0,
+      "dispatch_deliberate": true,
+      "payload_summary": "TT-1 ask answered",
+      "payload": "{\"id\":1,\"issue_key\":\"TT-1\",\"artifact_id\":null,\"project\":\"TT\",\"seq\":1,\"type\":\"ask.answered\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-01-01T00:00:00Z\",\"payload\":{\"anchor\":null,\"answer\":null,\"artifact_id\":null,\"asked_of\":null,\"asked_of_at\":null,\"asked_of_by\":null,\"author\":{\"id\":\"\",\"kind\":\"\"},\"block_id\":null,\"created_at\":\"2026-01-01T00:00:00Z\",\"edited_at\":null,\"id\":\"00000000-0000-4000-8000-000000000001\",\"issue_key\":null,\"kind\":\"\",\"multiple\":false,\"named_targets\":[\"role:legion-tt-controller\"],\"options\":null,\"question\":\"\",\"state\":\"\",\"urgency\":\"\"},\"quiet\":false}",
+      "trace_id": "dispatch-1",
+      "in_reply_to": "6a0f3c2e-1b4d-4e8a-9c7f-2d5b8e1a4c01"
+    },
+    {
+      "event_id": "dispatch-2",
+      "source": "dispatch",
+      "source_event_id": "2",
+      "topic": "notifications.role.TT.legion-tt-controller",
+      "dedupe_key": "dispatch-2",
+      "issued_at": 0,
+      "dispatch_deliberate": true,
+      "payload_summary": "TT-1 ask answered",
+      "payload": "{\"id\":2,\"issue_key\":\"TT-1\",\"artifact_id\":null,\"project\":\"TT\",\"seq\":2,\"type\":\"ask.answered\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-01-01T00:00:00Z\",\"payload\":{\"anchor\":null,\"answer\":null,\"artifact_id\":null,\"asked_of\":null,\"asked_of_at\":null,\"asked_of_by\":null,\"author\":{\"id\":\"\",\"kind\":\"\"},\"block_id\":null,\"created_at\":\"2026-01-01T00:00:00Z\",\"edited_at\":null,\"id\":\"00000000-0000-4000-8000-000000000002\",\"issue_key\":null,\"kind\":\"\",\"multiple\":false,\"named_targets\":[\"role:legion-tt-controller\"],\"options\":null,\"question\":\"\",\"state\":\"\",\"urgency\":\"\"},\"quiet\":false}",
+      "trace_id": "dispatch-2",
+      "in_reply_to": "6a0f3c2e-1b4d-4e8a-9c7f-2d5b8e1a4c02"
+    }
+  ]
+}

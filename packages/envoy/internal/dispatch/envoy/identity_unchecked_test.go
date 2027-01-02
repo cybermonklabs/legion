@@ -168,7 +168,7 @@ func TestACallWhoseCallerLeavesBetweenItsTriesWarnsOfNothing(t *testing.T) {
 				return err
 			}},
 			{"a send", false, func(ctx context.Context, client *Client) error {
-				_, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "example-role"})
+				_, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "example-role", ControllerDelivery: testDeliberateDelivery})
 				return err
 			}},
 		} {

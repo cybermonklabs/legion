@@ -381,7 +381,7 @@ func TestIntakesWithoutAReaderStartPullRequestsAndTheCIRecordWatch(t *testing.T)
 	if _, err := pool.Exec(ctx, `alter table pull_request_heads add constraint reject_pull_write check (number <> 91) not valid`); err != nil {
 		t.Fatal(err)
 	}
-	seq := publishPullRequestEnvelope(t, publisher, "acme", "tools", 91, closeEnvelope(91, watchH1, true))
+	seq := publishPullRequestEnvelope(t, publisher, "acme", "tools", 91, mergeEnvelope(91, watchH1))
 	testwait.Until(t, "the pull intake to acknowledge the exhausted write", func() (string, bool) {
 		info, err := js.ConsumerInfo(stream, bus.DispatchPullRequestDurable)
 		return fmt.Sprintf("consumer = %+v, error = %v", info, err), err == nil && info.AckFloor.Stream >= seq

@@ -92,6 +92,10 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 - The in-process legacy CI-polling fixture also sets `boot.CIReconcilePassDeadline` to `clock.DeadlineAt(testwait.GiveUpAt(t))`: its record writes inherit the pass context, so a writer clock cannot extend the pass's deadline.
   The loop keeps its polling interval and mode-read retry spacing; production keeps its interval-bound pass.
 
+- A server test that counts the CI repair's reads of GitHub gives its server a `DISPATCH_TEST_CI_REPAIR_PASS_LIMIT` that no pass reaches, such as a minute.
+  A repair pass otherwise ends one delivery reconcile interval after it starts.
+  With a test's short interval on a busy machine, that end can fall between GitHub's answer and its storing, and the next pass then reads the same object again.
+
 - A test that publishes the events a process consumes, as the listener publishes them, does not measure the bus's publish bound either.
   `bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` and `bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` hold each publish's bound (`PublishBound`, 5 s on the wall clock) to the give-up: `Publish` and a core publish arm it on the client's clock, and a stored publish on the acknowledgement clock.
   `cmd/dispatch`'s `connectEventPublisher` and `cmd/listener`'s `eventPublisherBounds`, which its `connectPublisher` takes, give a client these options; the client of the process under test takes them only in a test that measures none of its bounds.
@@ -143,7 +147,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   It clears `BROKER_TEST_SECOND` in its broker environments and authenticates an unrelated inactive-token request before starting the six-second future-hold window.
   The released-producer test also clears `BROKER_TEST_SECOND` and polls an authenticated inactive-token read at a one-second pace after each released-broker start until the broker completes its issuer read (retrying `503 ISSUER_UNAVAILABLE`), without arming that released binary.
   Its released-broker starts use `NoWaitForListening` and wait on `broker listening` and `token exchange`.
-  For every release, the released-producer test opts into `projectaccesstest.NewReleasedServer`, which accepts both `/api/v1/projects/{key}/membership` and the old `/api/v1/access/projects/{key}` on the same authenticated handler and mutable fixture state.
-  The candidate-broker verifier test uses `NewServer`, which refuses the old route.
+  For every release, the released-producer test opts into `projectaccesstest.NewReleasedServer`, so `/api/v2/projects/{key}/membership`, `/api/v1/projects/{key}/membership` and the old `/api/v1/access/projects/{key}` read the same mutable state through one authenticated handler.
+  The candidate-broker verifier test uses `NewServer`, which refuses the old routes.
   The released verifier still runs inside that window with its whole-second guard.
   Its `BROKER_TEST_RELEASED_CLIENT` input must name the actual selected release's verifier bundle; a build recipe or matching stamp alone proves no executable provenance.

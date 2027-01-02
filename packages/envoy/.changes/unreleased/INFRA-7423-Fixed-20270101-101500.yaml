@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The step that stores the states of an issue's checks keeps the issue locked for at most
+  5 seconds at a time. A part that needs longer stores nothing and runs again, and the parts
+  before it stay stored. A new version of the Verification that changes no check of an issue
+  with many pull requests is now stored in parts too.
+time: 2027-01-01T10:15:00Z
+custom:
+  Issue: INFRA-7423

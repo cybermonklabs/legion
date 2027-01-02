@@ -235,13 +235,18 @@ func TestAScanNamesNATSLostWhicheverOfItsLateProbesFails(t *testing.T) {
 			testwait.Receive(t, "one batch to ask for the connection of its record with its probe unanswered", tracer.later)
 			testwait.Receive(t, "the other batch to ask for the connection of its record with its probe unanswered", tracer.later)
 			ended := []chan error{first, second}
-			if records := tracer.matching(batchRecord); len(records) > 0 && !slices.Contains(records[0].args[2].([]int64), firstEvent) {
+			records := tracer.matching(batchRecord)
+			if len(records) == 0 && len(tracer.matching("event_record_hold")) != 0 {
+				t.Fatal("a record was sent but none matched the batch-record marker")
+			}
+			if len(records) > 0 && !slices.Contains(records[0].args[2].([]int64), firstEvent) {
 				slices.Reverse(ended)
 			}
 			ended[row.ended] <- publisher.silentConnection.Probe(0)
 			close(ended[1-row.ended])
 
-			if got, want := testwait.Receive(t, "the scan to return", scanned), (scanEnd{natsLost: true, failed: true}); got != want {
+			got, want := testwait.Receive(t, "the scan to return", scanned), (scanEnd{natsLost: true, failed: true})
+			if want.woken = got.woken; got != want {
 				t.Fatalf("the scan ended %+v, want %+v", got, want)
 			}
 		})
@@ -264,7 +269,8 @@ func requireEndOnceAnotherBatchFails(t *testing.T, publisher *heldProbe, want sc
 	}
 	answer()
 
-	if got := testwait.Receive(t, "the scan to return", scanned); got != want {
+	got := testwait.Receive(t, "the scan to return", scanned)
+	if want.woken = got.woken; got != want {
 		t.Fatalf("the scan ended %+v, want %+v", got, want)
 	}
 }

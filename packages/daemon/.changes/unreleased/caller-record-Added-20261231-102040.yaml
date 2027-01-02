@@ -7,7 +7,7 @@ body: |-
   It lists each issue pod, each warm pod that an issue adopted, and the controller's pod, with its class: `high` for the controller and for a P0 issue, `normal` for the other issues.
   Without the block, the daemon does not read or write the record.
   Without the object or the grant, the daemon still runs its pods and logs one warning.
-  `legion config check` and `legion probe-boot` refuse a block whose client the daemon cannot make, for example one whose `kubeconfig` file is missing or whose user runs a credential command (`exec` or `auth-provider`).
+  `legion config check` and `legion probe-boot` refuse a block whose client the daemon cannot make, for example one whose `kubeconfig` file is missing, whose user is an `exec` user (client-go does not end its credential command when a request ends), or whose user is an `auth-provider` user (client-go does not make an `auth-provider` plugin end its work when a request ends), whatever the scheme of the server.
   Rollback: a release before this one refuses the key `caller_records`, so remove the block from `legion.yaml` before you roll back. The record needs no step: the gateway stops counting it 3 minutes after its last write.
 time: 2026-12-31T10:20:40Z
 custom:

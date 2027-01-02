@@ -252,7 +252,7 @@ func (i UnsubscribeIssue) awaitPublished(t testing.TB, eventID string) {
 	id, _ := events.ParseEnvelopeEventID(eventID)
 	testwait.Until(t, "the outbox to publish "+eventID, func() (string, bool) {
 		var published bool
-		err := i.Database.Pool.QueryRow(testwait.Context(t), `select published_at is not null from events where id = $1`, id).Scan(&published)
+		err := i.Database.Pool.QueryRow(testwait.Context(t), `select published_at is not null from event_delivery where id = $1`, id).Scan(&published)
 		if err != nil {
 			t.Fatalf("read whether %s is published: %v", eventID, err)
 		}

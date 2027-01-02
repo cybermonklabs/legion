@@ -7,8 +7,6 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var ErrStaleCloseChecks = errors.New("close check inputs changed")
@@ -68,16 +66,23 @@ type CloseCheckRead struct {
 }
 
 type CloseCheckComparisons struct {
-	Deploys    CloseDeployReads                              `json:"-" dispatch:"private"`
-	Commits    map[[3]string]ComparedBranchCommit            `json:"-" dispatch:"private"`
-	Defaults   map[string]DefaultBranchAnswer                `json:"-" dispatch:"private"`
-	Containing map[[2]string][]workflowstore.ContainingMerge `json:"-" dispatch:"private"`
+	UsedAnswers `dispatch:"private"`
+	Deploys     CloseDeployReads `json:"-" dispatch:"private"`
+}
+
+// ContainingRead is one read of the protected merges of an issue's parent that carry the issue's
+// work in Repository: Crossed is whether the read took them by GitHub's ids alone, as a read that
+// crosses names does, so the close reads them again the same way.
+type ContainingRead struct {
+	Issue      string `json:"-" dispatch:"private"`
+	Repository string `json:"-" dispatch:"private"`
+	Crossed    bool   `json:"-" dispatch:"private"`
 }
 
 func (change StatusChange) ClosingSteps(named string, steps []StatusChangeStep) iter.Seq2[string, *CloseBasisEdit] {
 	return func(yield func(string, *CloseBasisEdit) bool) {
 		for _, step := range steps {
-			if !step.ChangesStatus() || *step.StatusAfter != "done" {
+			if !step.Closes() {
 				continue
 			}
 			var edit *CloseBasisEdit

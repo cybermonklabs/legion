@@ -17,10 +17,12 @@ export interface AnchoredBlock {
   readonly onHostChange: (host: AnchoredBlockHost | undefined) => void;
 }
 
-function renderBlockSpec(
-  node: ProseMirrorNode,
-  document: Document
-): { dom: HTMLElement; contentDOM: HTMLElement | undefined } {
+export interface DrawnBlock {
+  readonly contentDOM: HTMLElement | undefined;
+  readonly dom: HTMLElement;
+}
+
+function renderBlockSpec(node: ProseMirrorNode, document: Document): DrawnBlock {
   const toDOM = node.type.spec.toDOM;
   if (toDOM === undefined) {
     throw new Error(`the ${node.type.name} block has no DOM spec of its own to draw`);
@@ -29,14 +31,17 @@ function renderBlockSpec(
   return { contentDOM, dom: dom as HTMLElement };
 }
 
-export abstract class SlottedBlockView implements NodeView {
-  abstract readonly dom: HTMLElement;
-  abstract readonly contentDOM: HTMLElement | undefined;
-  protected abstract readonly slots: readonly HTMLElement[];
-  private node: ProseMirrorNode;
+export class SlottedBlockView implements NodeView {
+  readonly dom: HTMLElement;
+  readonly contentDOM: HTMLElement | undefined;
 
-  constructor(node: ProseMirrorNode) {
-    this.node = node;
+  constructor(
+    private node: ProseMirrorNode,
+    drawn: DrawnBlock,
+    private readonly slots: readonly HTMLElement[] = []
+  ) {
+    this.dom = drawn.dom;
+    this.contentDOM = drawn.contentDOM;
   }
 
   update(node: ProseMirrorNode): boolean {
@@ -74,42 +79,63 @@ export function portalSlot(document: Document, dataKey: string, value: string): 
   slot.className = "not-prose";
   slot.contentEditable = "false";
   slot.dataset[dataKey] = value;
+  slot.dataset.portalSlot = "";
   return slot;
 }
 
-export class AnchoredBlockView extends SlottedBlockView {
+export class AnchoredBlockView implements NodeView {
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement | undefined;
-  protected readonly slots: readonly HTMLElement[];
   private readonly key = nextHostKey++;
+  private readonly slot: HTMLElement | undefined;
 
   constructor(
     node: ProseMirrorNode,
     document: Document,
-    blockId: string,
+    private readonly blockId: string,
     private readonly registry: Map<number, AnchoredBlockHost>,
-    private readonly publish: () => void
+    private readonly publish: () => void,
+    private readonly block: NodeView = new SlottedBlockView(node, renderBlockSpec(node, document))
   ) {
-    super(node);
-    const drawn = renderBlockSpec(node, document);
-    this.contentDOM = drawn.contentDOM;
+    this.contentDOM = block.contentDOM ?? undefined;
     if (blockIdOf(node) !== blockId) {
-      this.dom = drawn.dom;
-      this.slots = [];
+      this.dom = block.dom as HTMLElement;
       return;
     }
     const slot = portalSlot(document, "dispatchThreadSlot", blockId);
+    slot.dataset.quoteSkip = "";
     const frame = document.createElement("div");
     frame.dataset.dispatchThreadAnchor = blockId;
-    frame.append(drawn.dom, slot);
+    frame.append(block.dom, slot);
     this.dom = frame;
-    this.slots = [slot];
+    this.slot = slot;
     this.registry.set(this.key, { blockId, slot });
     this.publish();
   }
 
+  update(...drawing: Parameters<NonNullable<NodeView["update"]>>): boolean {
+    const anchored = blockIdOf(drawing[0]) === this.blockId;
+    return anchored === (this.slot !== undefined) && this.block.update?.(...drawing) === true;
+  }
+
+  ignoreMutation(mutation: ViewMutationRecord): boolean {
+    return (
+      this.slot?.contains(mutation.target) === true ||
+      this.block.ignoreMutation?.(mutation) === true
+    );
+  }
+
+  stopEvent(event: Event): boolean {
+    const { target } = event;
+    return (
+      (target instanceof Node && this.slot?.contains(target) === true) ||
+      this.block.stopEvent?.(event) === true
+    );
+  }
+
   destroy(): void {
-    if (this.slots.length === 0) {
+    this.block.destroy?.();
+    if (this.slot === undefined) {
       return;
     }
     this.registry.delete(this.key);

@@ -3,7 +3,6 @@ package lists
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
@@ -11,24 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 )
 
-const (
-	storeTimeout = 3 * time.Second
-	sendRounds   = 4
-)
-
-func writeTimeout(ctx context.Context) time.Duration {
-	deadline, bounded := ctx.Deadline()
-	if !bounded {
-		return storeTimeout
-	}
-	return min(storeTimeout, time.Until(deadline)/2)
-}
+const sendRounds = 4
 
 // Write brings next into the copy as an entry that is being written, then into the log, and then into the copy as the
 // newest one. A stop between two of these leaves an entry that whoever meets it finishes. One that somebody else has
 // finished in between counts as stored by this call.
-//
-// Each write has at most half of the time that is left, since one without an answer needs a reading after it.
 func (k *Keeper) Write(ctx context.Context, store *stores.Store, at State, next Next) (State, error) {
 	return k.write(ctx, &call{store: store, ask: at.ask, gap: at.Gap}, at, next)
 }
@@ -48,7 +34,7 @@ func (k *Keeper) write(ctx context.Context, c *call, at State, next Next) (State
 	r.Base = next.Base
 	id := newID()
 	facts := mailrules.NewListWriteFacts{
-		Before: r.before, LastCount: r.Copy.LastCount, LogID: r.Log.Name, WriteID: id, Kind: next.Kind, Renewal: next.Why == Renewal,
+		Before: r.before, LastCount: r.Copy.LastCount, LogID: r.Log.Name, WriteID: id, Kind: next.Kind, Renewal: next.Why == Renewal, TopicsGone: next.TopicsGone,
 		Fanout: r.fanout, Row: r.row, Base: next.Base, Above: r.markAbove(), LogLast: r.Log.Info.State.LastSeq,
 	}
 	if last := r.inLog(); last != nil {
@@ -156,7 +142,15 @@ func (k *Keeper) finish(ctx context.Context, c *call, r *reading, again bool) er
 		if err := k.noteLoss(ctx, c, r); err != nil {
 			return err
 		}
-		if done, err := k.send(ctx, c, r, again); err != nil || done {
+		if err := k.olderFirst(ctx, c, r); err != nil {
+			return err
+		}
+		back := r.handoverBack()
+		done, err := k.send(ctx, c, r, again)
+		if err == nil && done && back != nil {
+			err = k.straighten(ctx, c, r)
+		}
+		if err != nil || done {
 			return err
 		}
 	}
@@ -164,15 +158,15 @@ func (k *Keeper) finish(ctx context.Context, c *call, r *reading, again bool) er
 }
 
 func (k *Keeper) takeUp(ctx context.Context, c *call, r *reading) error {
-	if err := k.noteLoss(ctx, c, r); err != nil {
-		return err
-	}
-	send, err := k.sending(c, r, true)
-	if err != nil {
-		return err
-	}
 	next, writing := r.Copy, *r.Copy.Writing
-	writing.TakenUp, writing.Above = &c.now, send.Write.Above
+	if Why(writing.Why) != Lost || writing.Noted {
+		send, err := k.sending(c, r, true)
+		if err != nil {
+			return err
+		}
+		writing.Above = send.Write.Above
+	}
+	writing.TakenUp = &c.now
 	next.Writing = &writing
 	return k.copy(ctx, c, r, next)
 }
@@ -181,19 +175,25 @@ func (k *Keeper) noteLoss(ctx context.Context, c *call, r *reading) error {
 	if Why(r.Copy.Writing.Why) != Lost || r.Copy.Writing.Noted {
 		return nil
 	}
-	gap := r.owes
-	if gap == nil && (r.Copy.LogID == r.Log.Name || !stands(r.RecordAt)) {
-		gap = r.lost(mailrules.LostGapStart(c.now, nil))
-	}
-	names, err := behind(ctx, c.store, r.Session)
-	if err != nil {
-		return k.failed(r.Session, "the names of the replaced sessions were not read", err)
+	gap := r.lossOwed(r.owes, c.now)
+	back := r.handoverBack()
+	var names []string
+	if back == nil {
+		var err error
+		if names, err = behind(ctx, c.store, r.Session); err != nil {
+			return k.failed(r.Session, "the names of the replaced sessions were not read", err)
+		}
 	}
 	if err := k.tell(ctx, c, r, gap, func(record *stores.Session) error {
-		reopen(record, names)
+		forms.PutUnfinished(record, names)
 		return nil
-	}, false); err != nil {
+	}, len(names) != 0); err != nil {
 		return err
+	}
+	if back != nil {
+		if err := k.noteBehind(ctx, c, r); err != nil {
+			return err
+		}
 	}
 	r.owes = nil
 	next, writing := r.Copy, *r.Copy.Writing
@@ -202,7 +202,14 @@ func (k *Keeper) noteLoss(ctx context.Context, c *call, r *reading) error {
 	return k.copy(ctx, c, r, next)
 }
 
-func (k *Keeper) sending(c *call, r *reading, takeover bool) (mailrules.ListSendDecision, error) {
+func (r *reading) lossOwed(owes *mailrules.Gap, now int64) *mailrules.Gap {
+	if owes == nil && (r.Copy.LogID == r.Log.Name || !stands(r.RecordAt)) {
+		return r.lost(mailrules.LostGapStart(now, nil))
+	}
+	return owes
+}
+
+func (k *Keeper) maySend(c *call, r *reading, takeover bool) (mailrules.ListSendDecision, error) {
 	w := r.Copy.Writing
 	attempt, err := forms.Unfinished(w)
 	if err != nil {
@@ -212,12 +219,18 @@ func (k *Keeper) sending(c *call, r *reading, takeover bool) (mailrules.ListSend
 	if w.TakenUp != nil {
 		since = max(since, *w.TakenUp)
 	}
-	send := mailrules.BeforeListSend(mailrules.ListSendFacts{
+	return mailrules.BeforeListSend(mailrules.ListSendFacts{
 		Write: *attempt, LogID: r.Log.Name, LogLast: r.Log.Info.State.LastSeq, Finished: r.inLog(), Before: r.before,
 		Fanout: r.fanout, Row: r.row, Base: r.Base, Above: r.markAbove(),
 		Now: c.now, Since: since, Takeover: takeover, Lost: Why(w.Why) == Lost, GapNoted: w.Noted,
-	})
+	}), nil
+}
+
+func (k *Keeper) sending(c *call, r *reading, takeover bool) (mailrules.ListSendDecision, error) {
+	send, err := k.maySend(c, r, takeover)
 	switch {
+	case err != nil:
+		return send, err
 	case send.Recover:
 		return send, ErrChanged
 	case send.LogBehind != 0:
@@ -248,7 +261,10 @@ func (k *Keeper) send(ctx context.Context, c *call, r *reading, again bool) (boo
 		return false, err
 	}
 	attempt := decision.Write
-	got, err := c.store.WriteList(ctx, writeTimeout(ctx), r.Session, r.Log.Info.ID, attempt.After, forms.Entry(attempt, r.bodies[attempt.Entry.WriteID]), again)
+	if attempt.Entry.FirstNumber != 0 && r.handoverBack() != nil && !r.firstChecked {
+		return k.rewrite(ctx, c, r, nil, nil, r.Mark)
+	}
+	got, err := c.store.WriteList(ctx, stores.WriteTimeout(ctx), r.Session, r.Log.Info.ID, attempt.After, forms.Entry(attempt, r.bodies[attempt.Entry.WriteID]), again)
 	if err != nil {
 		return false, k.failed(r.Session, "the log did not take the list", fromLog(err))
 	}
@@ -309,20 +325,33 @@ func (r *reading) after(entry mailrules.ListEntry, program bool) (*mailrules.Who
 	return mark, r.lost(*since, false)
 }
 
-func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *mailrules.ListEntry, above *mailrules.LogPosition, mark *mailrules.WholeWanted) (bool, error) {
-	var finished mailrules.ListEntry
-	if r.finished != nil {
-		finished = *r.finished
+func (r *reading) recovers(selected *mailrules.ListEntry) *mailrules.ListEntry {
+	if selected.WriteID == r.finished.WriteID {
+		return nil
 	}
-	var begun *mailrules.ListWrite
+	return selected
+}
+
+type landing struct {
+	mailrules.LandingDecision
+	finished mailrules.ListEntry
+	begun    *mailrules.ListWrite
+	lost     bool
+	nothing  bool
+}
+
+func (k *Keeper) landing(ctx context.Context, c *call, r *reading, recovered *mailrules.ListEntry, above *mailrules.LogPosition, mark *mailrules.WholeWanted) (out landing, err error) {
+	if r.finished != nil {
+		out.finished = *r.finished
+	}
 	if r.Copy.Writing != nil {
-		var err error
-		if begun, err = forms.Unfinished(r.Copy.Writing); err != nil {
-			return false, k.failed(r.Session, "the copy of the list is not readable", err)
+		if out.begun, err = forms.Unfinished(r.Copy.Writing); err != nil {
+			return out, k.failed(r.Session, "the copy of the list is not readable", err)
 		}
 	}
-	lost := begun != nil && Why(r.Copy.Writing.Why) == Lost
-	if recovered == nil && lost && begun.Entry.WriteID != finished.WriteID {
+	finished, begun := out.finished, out.begun
+	out.lost = begun != nil && Why(r.Copy.Writing.Why) == Lost
+	if recovered == nil && out.lost && begun.Entry.WriteID != finished.WriteID {
 		recovered = &begun.Entry
 	}
 	switch {
@@ -332,25 +361,35 @@ func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *ma
 	case mark != nil:
 		above = &mark.Above
 	}
-	landing := r.highest()
-	if finished.WriteID == "" && recovered == nil && landing == nil {
+	highest := r.highest()
+	if finished.WriteID == "" && recovered == nil && highest == nil {
+		out.nothing = true
+		return out, nil
+	}
+	previous, through, _ := r.Log.Previous()
+	out.LandingDecision, err = k.goesBack(ctx, c, r, mailrules.LandingFacts{
+		LogID: r.Log.Name, RecordLogID: r.recordLog(), Finished: finished, Recovered: recovered, Before: r.before, Landing: highest,
+		Fanout: r.fanout, Row: r.row, RowID: r.rowID, RowLogID: r.Row.LogID, Base: r.Base, Above: above, LogLast: r.Log.Info.State.LastSeq,
+		PreviousRead: true, PreviousLogID: previous, Through: through,
+	})
+	return out, err
+}
+
+func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *mailrules.ListEntry, above *mailrules.LogPosition, mark *mailrules.WholeWanted) (bool, error) {
+	d, err := k.landing(ctx, c, r, recovered, above, mark)
+	if err != nil {
+		return false, err
+	}
+	if d.nothing {
 		next := r.Copy
 		next.LogID, next.Writing, next.WholeWanted = r.Log.Name, nil, storedMark(r.Copy, r.Log.Name, mark)
 		return true, k.copy(ctx, c, r, next)
 	}
-	previous, through, _ := r.Log.Previous()
-	d := mailrules.BeforeListRewrite(mailrules.LandingFacts{
-		LogID: r.Log.Name, RecordLogID: r.recordLog(), Finished: finished, Recovered: recovered, Before: r.before, Landing: landing,
-		Fanout: r.fanout, Row: r.row, RowID: r.rowID, Base: r.Base, Above: above, LogLast: r.Log.Info.State.LastSeq,
-		PreviousRead: true, PreviousLogID: previous, Through: through,
-	})
-	if taken := d.Take; taken != nil {
-		return true, k.settleOn(ctx, c, r, *taken, d.Gap, begun, mark)
+	finished, begun := d.finished, d.begun
+	if d.Take != nil {
+		return true, k.settleOn(ctx, c, r, d, mark)
 	}
 	entry := d.Writing.Entry
-	if entry.Kind == "handover" {
-		return false, &TryAgain{Why: "the log lacks the session's handover"}
-	}
 	from := r.Log.Name
 	if entry.WriteID == finished.WriteID {
 		from = finished.LogID
@@ -359,29 +398,62 @@ func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *ma
 	if err != nil {
 		return false, k.failed(r.Session, "the list does not fit into the copy", err)
 	}
-	if lost && begun.Entry.WriteID == entry.WriteID && begun.LogID == d.Writing.LogID {
+	if d.lost && begun.Entry.WriteID == entry.WriteID && begun.LogID == d.Writing.LogID {
 		next.Noted, next.TakenUp, next.Since = r.Copy.Writing.Noted, r.Copy.Writing.TakenUp, r.Copy.Writing.Since
 	}
 	stored := r.Copy
 	stored.Writing, stored.WholeWanted = next, storedMark(r.Copy, r.Copy.LogID, mark)
-	k.settings.Done(Repaired)
-	return false, k.copy(ctx, c, r, stored)
+	r.firstChecked = d.LogBehind == 0
+	if err := k.copy(ctx, c, r, stored); err != nil {
+		return false, err
+	}
+	if c.wrote {
+		k.settings.Done(Repaired)
+	}
+	return false, nil
 }
 
-func (k *Keeper) settleOn(ctx context.Context, c *call, r *reading, taken mailrules.ListEntry, landedAgain bool, begun *mailrules.ListWrite, mark *mailrules.WholeWanted) error {
-	ours := begun != nil && begun.Entry.WriteID == taken.WriteID
-	if !ours && (r.finished == nil || r.finished.WriteID != taken.WriteID) {
+func (k *Keeper) goesBack(ctx context.Context, c *call, r *reading, facts mailrules.LandingFacts) (mailrules.LandingDecision, error) {
+	d := mailrules.BeforeListRewrite(facts)
+	if d.ReadFirst == nil {
+		return d, nil
+	}
+	at, err := k.readAt(ctx, c, r, d.ReadFirst.LogSeq)
+	if err != nil {
+		return d, err
+	}
+	facts.AtFirst = &at.ListBaseRead
+	if d = mailrules.BeforeListRewrite(facts); d.ReadFirst != nil {
+		return d, &TryAgain{Why: "the log's leader finds nothing at the first number of the handover"}
+	}
+	return d, nil
+}
+
+func (d landing) takesBegun() bool { return d.begun != nil && d.begun.Entry.WriteID == d.Take.WriteID }
+
+func (d landing) ours(writing *stores.WritingList) bool {
+	return d.takesBegun() && Why(writing.Why) == Change
+}
+
+func (k *Keeper) settleOn(ctx context.Context, c *call, r *reading, d landing, mark *mailrules.WholeWanted) error {
+	taken := *d.Take
+	if !d.takesBegun() && (r.finished == nil || r.finished.WriteID != taken.WriteID) {
 		k.settings.Found(ListForeign, r.Session)
 	}
 	r.Mark = mark
-	mark, gap := r.after(taken, ours && Why(r.Copy.Writing.Why) == Change)
+	mark, gap := r.onto(taken, d.ours(r.Copy.Writing), d.Gap, c.now)
+	return k.adopt(ctx, c, r, taken, mark, gap)
+}
+
+func (r *reading) onto(taken mailrules.ListEntry, program, landedAgain bool, now int64) (*mailrules.WholeWanted, *mailrules.Gap) {
+	mark, gap := r.after(taken, program)
 	if gap == nil {
 		gap = r.owes
 	}
 	if gap == nil && landedAgain {
-		gap = r.lost(mailrules.LostGapStart(c.now, nil))
+		gap = r.lost(mailrules.LostGapStart(now, nil))
 	}
-	return k.adopt(ctx, c, r, taken, mark, gap)
+	return mark, gap
 }
 
 func (r *reading) highest() *mailrules.ListEntry {

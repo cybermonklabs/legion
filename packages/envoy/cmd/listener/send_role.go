@@ -28,6 +28,10 @@ func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, rec
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, fmt.Sprintf("role %q is no role a claim can name", role), "role")
 		return true
 	}
+	if !d.sides.of(role).listener() {
+		record.refuseBusUnavailable(w, d.sides.away(role, roleDispatchLate))
+		return true
+	}
 	return false
 }
 
@@ -197,13 +201,17 @@ func handOffOrKeepRoleSend(ctx context.Context, r *http.Request, w http.Response
 }
 
 func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
+	if err := d.sides.serves(item.Role); err != nil {
+		record.refuseBusUnavailable(w, err)
+		return
+	}
 	if err := keptRoleAdmissionTooLarge(d.client, item.Role, *item, keep); err != nil {
 		charge.keepFailed(err)
 		record.refuseBusUnavailable(w, err)
 		return
 	}
 	charge.woke()
-	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep)
+	kept, err := keepForNextHolder(d.delivery.keepsWhereServed(item.Role), item.Role, *item, keep)
 	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
 	if err != nil {
 		charge.keepFailed(err)

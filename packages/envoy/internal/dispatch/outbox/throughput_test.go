@@ -266,7 +266,7 @@ func unpublishedCount(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var count int
 	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from events where published_at is null`).Scan(&count); err != nil {
+		`select count(*) from event_delivery where published_at is null`).Scan(&count); err != nil {
 		t.Fatalf("count unpublished events: %v", err)
 	}
 	return count
@@ -519,7 +519,7 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	t.Helper()
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	direct, err := envoybustest.Connect([]string{url})
+	direct, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect directly to seed role holders: %v", err)
 	}
@@ -529,7 +529,7 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	chunks := proxyChunkClock{Fake: clocktest.New(time.Time{}), armed: make(chan struct{}, 1)}
 	proxied := testnats.StartProxy(t, url, testnats.ProxyLatency(rtt), testnats.ProxyClock(chunks)).URL()
 	runProxyClock(t, chunks)
-	client, err := envoybustest.Connect([]string{proxied})
+	client, err := envoybustest.Connect([]string{proxied}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client through the latency proxy: %v", err)
 	}
@@ -553,7 +553,7 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	return rig
 }
 
-func seedRoleHolders(t *testing.T, client *envoybustest.Client, holders map[string]string) {
+func seedRoleHolders(t testing.TB, client *envoybustest.Client, holders map[string]string) {
 	t.Helper()
 	stamp := fixtureTime.UnixMilli()
 	claims := envoybustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: envoybustest.RoleClaimBucket, Storage: natsgo.FileStorage})
@@ -599,9 +599,9 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 		routed func(count int) int
 		burst  bool
 	}{
-		{"messages", seedThroughputBacklog, func(count int) int { return 2*count + count/2 }, func(count int) int { return count }, true},
-		{"comment replies", seedCommentReplyBacklog, func(count int) int { return 3*count + count/4 }, func(count int) int { return count / 2 }, false},
-		{"unclaimed comments", seedUnclaimedCommentBacklog, func(count int) int { return 3*count + count/2 }, func(int) int { return 0 }, false},
+		{"messages", seedThroughputBacklog, func(count int) int { return count + count/2 }, func(count int) int { return count }, true},
+		{"comment replies", seedCommentReplyBacklog, func(count int) int { return 2*count + count/4 }, func(count int) int { return count / 2 }, false},
+		{"unclaimed comments", seedUnclaimedCommentBacklog, func(count int) int { return 2*count + count/2 }, func(int) int { return 0 }, false},
 	} {
 		t.Run(load.name, func(t *testing.T) {
 			t.Parallel()
@@ -688,8 +688,8 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 							}
 						}
 					}
-					if ownerSubjects != 2*issues {
-						t.Fatalf("the stream holds %d issue subjects, want %d", ownerSubjects, 2*issues)
+					if ownerSubjects != issues {
+						t.Fatalf("the stream holds %d issue subjects, want %d", ownerSubjects, issues)
 					}
 					rig.marks.await(t, rig.client, contracts.LegacyAgentSubject(throughputHolder))
 					routed := load.routed(count)

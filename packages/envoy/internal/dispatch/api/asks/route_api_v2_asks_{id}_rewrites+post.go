@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGiven, Code: apicode.InvalidJSON}
@@ -15,14 +16,15 @@ var rewriteAskIDRefusal = apicode.Refusal{Condition: apicode.RewriteAskIDNotUUID
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
-		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
+		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
+		Description: "PUT /asks/{id}/rewrite takes the place of this route. Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?, instructions?} as every " +
 			"ask read carries it: rewriting while the rewrite runs. A Rewrite with the person's own instructions is POST " +
 			"/asks/{id}/instructed-rewrites. One rewrite of an ask runs at a time: a request while one runs starts none " +
-			"(started false) and gets that run's result. The rewrite reads Dispatch's record and is applied as soon as the " +
-			"model answers. Where the session that asked it is live and its host advertises btw, Dispatch also sends it one " +
+			"(started false) and gets that run's result. The rewrite reads Dispatch's record and is applied, or fails, once " +
+			"its side question, where one goes, is stored or known not to go, or once the run's bound has passed. Where the " +
+			"session that asked it is live and its host advertises btw, Dispatch also sends it one " +
 			"side question, as a message on its own conversation, unless a run before still waits for the answer to one, " +
 			"which this run then waits for; an answer within 60 s refines the applied rewrite, while nothing has edited " +
 			"the question since, and a later answer or a refused refine changes nothing. A rewrite that " +
@@ -35,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ask.edited and ask.rewrite_failed reach no session as a card. It takes no body: an empty one, or one of " +
 			"white space alone, is the Rewrite, and one that holds anything else is 400 INVALID_JSON, naming what it " +
 			"holds and, where that is instructions, POST /asks/{id}/instructed-rewrites, before the ask is read: it " +
-			"starts no run. Each request for an ask is recorded rewrite_requested. A " +
+			"starts no run. Each request for an ask is recorded rewrite_requested once, but one answered 503 WRITE_CONFLICT is not. A " +
 			"question that is not open is 409 ASK_NOT_OPEN, an approval request 409 ASK_KIND_FIXED, and an id no ask has " +
 			"404 NOT_FOUND, as is an ask of a project the caller does not read. An ask held in, anchored to or " +
 			"owned by a deleted document is 410 ARTIFACT_DELETED, naming " +
@@ -44,14 +46,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"TEST_MODEL_REFUSED: a deployment serves no test model.",
 		Handler:     func(w http.ResponseWriter, r *http.Request) { (&Server{Server: s}).AskRoutes().Rewrite(w, r) },
 		GoingExempt: core.GoingWriteNoToolYet,
-		Resource:    "rewrites", Kind: core.KindCollectionForAPI,
+		Resource:    "rewrites", Kind: routing.KindCollection,
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: askroutes.AskRewriteAnswer{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI,
-		IDs: &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathAsk,
+		IDs: &routing.IDRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, plainRewriteBodyRefusal,
-			rewriteAskIDRefusal, {Condition: apicode.RewrittenAskMissing, Code: apicode.NotFound},
+			{Condition: apicode.BodyTooLarge, Code: apicode.RequestTooLarge},
+			rewriteAskIDRefusal, {Condition: apicode.AskMissing, Code: apicode.NotFound},
 		},
 	}
 })

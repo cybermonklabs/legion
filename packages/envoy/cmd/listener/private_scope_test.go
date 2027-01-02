@@ -406,7 +406,7 @@ func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 		{"the record alone naming PUB (control)", session.SessionEntry{}, record(1_000, "PUB"), true, false},
 		{"a record no registration of this build scoped", session.SessionEntry{}, session.KnownSession{Principal: "p", PrincipalRecorded: true, LastSeen: 1_000}, true, true},
 	} {
-		scopes, held, err := stoppedScopes(rig.deps.known, row.entry, row.record, row.recorded)
+		scopes, held, err := stoppedScopes(rig.deps.known.Look(), row.entry, row.record, row.recorded)
 		if err != nil || !held {
 			t.Errorf("%s: stoppedScopes answered held %t, %v", row.name, held, err)
 			continue
@@ -415,10 +415,10 @@ func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 			t.Errorf("%s: hidden %t, %v; want %t", row.name, hidden, err, row.hidden)
 		}
 	}
-	if _, held, err := stoppedScopes(rig.deps.known, session.SessionEntry{}, session.KnownSession{}, false); err != nil || held {
+	if _, held, err := stoppedScopes(rig.deps.known.Look(), session.SessionEntry{}, session.KnownSession{}, false); err != nil || held {
 		t.Errorf("a session neither store holds: held %t, %v; want neither", held, err)
 	}
-	if _, _, err := stoppedScopes(nil, entry("PUB"), session.KnownSession{}, false); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+	if _, _, err := stoppedScopes((*session.KnownSessions)(nil).Look(), entry("PUB"), session.KnownSession{}, false); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 		t.Errorf("a store that does not answer: %v, want ErrKnownSessionsUnavailable", err)
 	}
 }

@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -79,7 +79,7 @@ var callerValueChecks = []callerValueCheck{
 			return ""
 		}},
 	{code: apicode.ActorSessionMismatch, check: "the person rule of a session's answers (refuseAnswersOfAnotherPerson)",
-		value: "the session the path names", why: "a credential without the person scope reads no answers of a session that a secrets-broker token proved last for another person",
+		value: "the session the path names", why: "a credential without the person scope reads no answers of a session that now acts for another person",
 		mounts: callerSessionAnswersMounts, witness: callerMounted{mount: callerSessionAnswersMounts[0]},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			actor, _ := v.resolve(t, v.kind.present(t, v.w, v.built.send.rekeyed(), v.built.target))
@@ -100,7 +100,7 @@ var callerValueChecks = []callerValueCheck{
 			return v.Send(t, v.built.send, v.built.target)
 		}},
 	{code: apicode.ActorSessionMismatch, check: "core.Server.BearerSessionActor, which the late parts of the session and daemon rules run as the handler does",
-		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session; the body names another",
+		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session, and a person's token as no Legion daemon; the body names another",
 		witness: callerMounted{mount: "POST /api/v1/comments/{id}/reply"},
 		layer: func(mount callerMount, credential callerCredential) bool {
 			switch kind := mount.rule().Kind; {
@@ -238,7 +238,7 @@ var callerValueChecks = []callerValueCheck{
 	{code: apicode.RunReportForbidden, check: "the exact session bound to the requested task launch (authorizeTaskLaunchSession)",
 		value:   "the stored launch's worker session",
 		why:     "a proved session can receive work for a launch bound to that session",
-		mounts:  []string{apitest.TaskLaunchReadRow, apitest.TaskTextReadRow},
+		mounts:  []string{apitest.TaskLaunchReadRow},
 		witness: callerMounted{mount: apitest.TaskLaunchReadRow},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
@@ -255,6 +255,21 @@ var callerValueChecks = []callerValueCheck{
 			v.Exec(t, bind, issue, run, number, session)
 			defer v.Exec(t, bind, issue, run, number, bound)
 			return v.Send(t, built.send, built.target)
+		}},
+	{code: apicode.RunReportForbidden, check: "a session's hold of its task to itself (agentTask)",
+		value:   "the session the path names",
+		why:     "the rule admits every proven session, and each reads the task of its own session alone",
+		mounts:  []string{apitest.AgentTaskReadRow},
+		witness: callerMounted{mount: apitest.AgentTaskReadRow},
+		vary: func(t *testing.T, v callerVary) (reply callerReply) {
+			session := v.credentialActor(t, v.built).ID
+			send := v.built.send.rekeyed()
+			send.target = callerFilled(t, v.mount.pattern, map[string]string{"session_id": session}, nil)
+			v.w.whileDriveProjectIsPublic(t, func() {
+				v.w.drive.SeedAgentTask(t, session)
+				reply = v.Send(t, send, v.built.target)
+			})
+			return reply
 		}},
 	{code: apicode.RunReportForbidden, check: "the daemon of the team that took the exact task attempt (RecordTaskLaunchExecution)",
 		value:   "the attempt's stored team project",
@@ -362,6 +377,10 @@ func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerRepl
 		return "a 2xx", false
 	}
 	if call.admission(v.w, v.mount) != callerRefusesLate {
+		_, next, listed := v.mount.handlerCheck(moved)
+		if listed && next.admit(t, v).succeeded() {
+			return "a 2xx past " + next.check, true
+		}
 		return "a 2xx", false
 	}
 	name := v.mount.CodeName(code)
@@ -458,9 +477,8 @@ var callerHandlerChecks = []callerHandlerCheck{
 		}},
 	{code: apicode.ProjectOwnerRequired, check: "the access writes' hold of the caller to the project's owner or an administrator (mayChangeAccess)",
 		why: "the access writes admit every credential that holds person and approve, and only the write's transaction reads the project's owner, under the locks an access write takes (writeProjectAccess)",
-		mounts: []string{"PUT /api/v1/projects/{key}/access", "PUT /api/v2/projects/{key}/access",
-			"PUT /api/v1/projects/{key}/access/persons/{email}", "PUT /api/v2/projects/{key}/access/persons/{email}",
-			"DELETE /api/v1/projects/{key}/access/persons/{email}", "DELETE /api/v2/projects/{key}/access/persons/{email}"},
+		mounts: []string{"PUT /api/v2/projects/{key}/access", "PUT /api/v2/projects/{key}/access/persons/{email}",
+			"DELETE /api/v2/projects/{key}/access/persons/{email}"},
 		witness: callerMounted{server: callerServer{public: true}, mount: "PUT /api/v2/projects/{key}/access"},
 		admit: func(t *testing.T, v callerVary) callerReply {
 			person := v.credentialActor(t, v.built)
@@ -488,15 +506,39 @@ var callerHandlerChecks = []callerHandlerCheck{
 			defer func() { api.ServerDepsForTest(v.w.served).OutageIssueProjects = prior }()
 			return v.Send(t, v.built.send.rekeyed(), v.built.target)
 		}},
+	{code: apicode.CheckInNotOwner, check: "the check-in removal's hold of the caller to the person who turned the check-in on (deleteCheckIn)",
+		why:     "the person rule admits every person who may see the issue, and only the write's transaction reads, under the issue's lock, who owns the issue's check-in",
+		mounts:  []string{"DELETE /api/v2/issues/{key}/check-in"},
+		witness: callerMounted{server: callerServer{public: true}, mount: "DELETE /api/v2/issues/{key}/check-in"},
+		admit: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			person := v.credentialActor(t, built)
+			login := person.ID
+			if person.Owner != nil {
+				login = *person.Owner
+			}
+			v.Exec(t, `update check_ins set owner_login = $2 where issue_key = $1`, v.mount.pathValue(built.send.target, "{key}"), model.CanonicalLogin(login))
+			return v.Send(t, built.send, built.target)
+		}},
+	{code: apicode.CheckInOtherSession, check: "the reminder's hold of the caller to the session the check-in names (recordCheckInReminder)",
+		why:     "the bearer rule admits every bearer credential that proves or names a session, and only the record's transaction reads, under the issue's lock and the check-in's row lock, which session the check-in names",
+		mounts:  []string{"POST /api/v2/issues/{key}/check-in/reminders"},
+		witness: callerMounted{mount: "POST /api/v2/issues/{key}/check-in/reminders"},
+		admit: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			v.Exec(t, `update check_ins set session_id = $2 where issue_key = $1 and state <> 'removed'`,
+				v.mount.pathValue(built.send.target, "{key}"), v.credentialActor(t, built).ID)
+			return v.Send(t, built.send, built.target)
+		}},
 }
 
 func admitAsIssueDaemon(t *testing.T, v callerVary) callerReply {
 	t.Helper()
-	at := slices.IndexFunc(capturedCallers, func(kind capturedCaller) bool { return kind.id == "daemon" })
+	at := slices.IndexFunc(capturedCallers(), func(kind capturedCaller) bool { return kind.id == "daemon" })
 	if at < 0 {
 		t.Fatalf("no issue daemon caller for the admission control of %s", v.mount.Name())
 	}
-	v.kind = capturedCallers[at]
+	v.kind = capturedCallers()[at]
 	built := v.fresh(t)
 	return v.Send(t, built.send, built.target)
 }
@@ -638,14 +680,14 @@ func (v callerVary) ownSearch(t *testing.T) (string, displaymodel.SearchResult) 
 	return answer.SearchID, answer.Items[0]
 }
 
-func (v callerVary) searchToured(t *testing.T) apiMoveSearch.SearchResultsV2ForTest {
+func (v callerVary) searchToured(t *testing.T) apisearch.SearchResultsV2ForTest {
 	t.Helper()
 	response := httptest.NewRecorder()
 	v.w.handler.ServeHTTP(response, v.kind.present(t, v.w, callerSend{method: http.MethodGet, target: "/api/v2/search-results?q=toured+issue"}, v.built.target))
 	if response.Code != http.StatusOK {
 		t.Fatalf("search as %s: status=%d body=%s", v.kind.id, response.Code, apitest.CutBody(response.Body.String()))
 	}
-	return apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+	return apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
 }
 
 func (mount callerMount) segmentBefore(wildcard string) string {

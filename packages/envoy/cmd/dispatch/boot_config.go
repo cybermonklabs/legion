@@ -11,9 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type bootConfig struct {
@@ -25,7 +25,6 @@ type bootConfig struct {
 	PoolSizes                store.PoolSizes
 	ConnectionBudget         connectionBudget
 	MigrateStep              bool
-	ControllerFeedWrites     bool
 	ControllerDeliveryGate   bool
 	WorkerOutboxHold         bool
 	EnvoyURL                 string
@@ -33,6 +32,7 @@ type bootConfig struct {
 	NATSCredential           natscred.Credential
 	NATSSeedRead             bool
 	NATSReplicas             int
+	NativeNATSURLs           []string
 	MachineID                string
 	SettleDelay              time.Duration
 	SettlementResumePeriod   time.Duration
@@ -56,6 +56,7 @@ type bootConfig struct {
 	SuggestionOutcomePeriod  time.Duration
 	HNSWFreezeThreshold      int64
 	HNSWFreezeInterval       time.Duration
+	HNSWFreezeLockTimeout    time.Duration
 	ProcessHeartbeat         time.Duration
 	SearchFillReadTimeout    time.Duration
 	SearchFillLockTimeout    time.Duration
@@ -69,6 +70,7 @@ type bootConfig struct {
 	HTTPWholeAnswerBound     time.Duration
 	ShutdownProbe            time.Duration
 	BootProbe                time.Duration
+	StopGrace                time.Duration
 	SearchFillReleaseTimeout time.Duration
 	RateReadingBeforeReset   time.Duration
 	GitHubRatePublishPeriod  time.Duration
@@ -88,7 +90,7 @@ type bootConfig struct {
 	EnvoyAccountTokenFile    string
 	EnvoyGoogleAudience      string
 	EnvoyCallDeadline        clock.Deadline
-	RoleHolderWindows        roles.Windows
+	RoleHolderWindows        roleresolution.Windows
 	identityBootConfig
 	projectsBootConfig
 	issuesBootConfig
@@ -113,6 +115,7 @@ type bootConfig struct {
 	pushBootConfig
 	ConversationTreeOff bool
 	SessionCopyForm     subjectnames.SessionCopyForm
+	RecipientsAtCommit  bool
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {

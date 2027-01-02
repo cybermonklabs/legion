@@ -67,7 +67,7 @@ func (c *SnapshotConn) Snapshot(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newClassedTx(tx, newSnapshotState()), nil
+	return newClassedTx(ctx, tx, newSnapshotState()), nil
 }
 
 // Close closes the dedicated connection.
@@ -102,7 +102,9 @@ func (e *ImportSnapshotError) Error() string {
 }
 
 // ImportSnapshot opens a Snapshot of the view that another transaction exported under id. That transaction
-// must stay open until ImportSnapshot returns.
+// must stay open until ImportSnapshot returns. SET TRANSACTION SNAPSHOT takes no parameter, so keep the check
+// of the snapshot id's form in importSnapshot, the helper that ImportSnapshot, ImportSnapshotWithin and
+// ImportSnapshotAtOnce call, which keeps any other text out of the statement.
 func (p *Pool) ImportSnapshot(ctx context.Context, id string) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
@@ -118,6 +120,15 @@ func (p *Pool) ImportSnapshotWithin(ctx context.Context, wait time.Duration, id,
 		return nil, err
 	}
 	return p.importSnapshot(ctx, id, BeginOptions{AcquireWait: wait, Settings: settings})
+}
+
+// ImportSnapshotAtOnce is ImportSnapshot on a connection that is free at once: where it would wait for one
+// or open one, it answers ErrAcquireWait or the end of acquireCtx.
+func (p *Pool) ImportSnapshotAtOnce(ctx, acquireCtx context.Context, id string) (pgx.Tx, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	return p.importSnapshot(ctx, id, BeginOptions{AcquireBound: acquireCtx})
 }
 
 func (p *Pool) importSnapshot(ctx context.Context, id string, options BeginOptions) (pgx.Tx, error) {

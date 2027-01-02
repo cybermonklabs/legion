@@ -218,23 +218,11 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 				return withdrawDefectAs(r.h, architect.grant(t), "LEGION-208", "1", "same as an earlier defect")
 			}}}
 		}},
-		"POST /legion/v1/children/park": {none: "a removed route's refusal; " + noFact},
-		"POST /legion/v1/escalations":   {none: "it applies no fact: it queues the architect's escalation to the controller in a transaction of its own"},
-		"POST /legion/v1/stall/stopped": {none: "it applies no fact: it queues a root architect's stopped stall watch as an alert in a transaction of its own"},
-		"POST /legion/v1/phase/retry":   {none: "a removed route's refusal; " + noFact},
-		"POST /legion/v1/gates/register": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			const artifact = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"
-			r.statuses.documents = map[string]string{artifact: "LEGION-208"}
-			r.statuses.approvals = map[string]dispatch.Approval{artifact: {State: "none", LatestVersion: 7}}
-			seedTree(t, r.h, "LEGION-208")
-			setIssue(t, r.h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Accepting })
-			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
-			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
-			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
-				return r.h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-					"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": artifact, "version": 7}, nil)
-			}}}
-		}},
+		"POST /legion/v1/children/park":                          {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/escalations":                            {none: "it applies no fact: it queues the architect's escalation to the controller in a transaction of its own"},
+		"POST /legion/v1/stall/stopped":                          {none: "it applies no fact: it queues a root architect's stopped stall watch as an alert in a transaction of its own"},
+		"POST /legion/v1/phase/retry":                            {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/gates/register":                         {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/plans/register":                         {none: "it selects the plan in Dispatch; " + noFact},
 		"POST /legion/v1/tasks/take":                             {none: "it asks Dispatch to grant a task and queues a read of the original source; " + noFact},
 		"POST /legion/v1/tasks/stop":                             {none: "a removed route's refusal; " + noFact},
@@ -258,6 +246,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/operator/project/p0-bound":              {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound/clear":        {none: noRequester},
 		"POST " + OperatorCheckRescheduleRoute:                   {none: noRequester},
+		"POST " + OperatorActorDeleteRoute:                       {none: noRequester},
 
 		"/": {none: "the catch-all answers no route; " + noFact},
 	}

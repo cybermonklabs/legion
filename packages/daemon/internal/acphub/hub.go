@@ -53,17 +53,20 @@ const (
 // Steer puts a message into the turn that runs.
 // Prompt starts a turn for a message, and returns when that turn ends. A message whose ID went in
 // before does not go in again. A line that Hub got before one of them returns reaches the client before
-// the answer.
+// the answer. While turn admission is closed, both refuse each new message with AdmissionClosed; a message
+// that went in before gets the answer it would get while admission is open, and a stop still works.
 type Agent interface {
 	Stop(turn string)
 	Steer(ctx context.Context, message Message) (legionacp.SteeringResult, *acp.RequestError)
 	Prompt(ctx context.Context, message Message) (acp.StopReason, *acp.RequestError)
 }
 
-// Message is a message of a client. Actor is who wrote it, and is empty when the client does not say.
+// Message is a message of a client. Actor is who wrote it, and is empty when the client does not say. Key is the
+// dedupe_key of the envelope that brought it, and is empty when it has none.
 type Message struct {
 	ID     string
 	Actor  string
+	Key    string
 	Blocks []acp.ContentBlock
 }
 

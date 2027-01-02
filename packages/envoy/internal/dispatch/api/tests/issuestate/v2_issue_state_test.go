@@ -193,7 +193,7 @@ func TestIssueStateRefusalRollsBackItsWholePlan(t *testing.T) {
 	}
 
 	t.Run("a real child authority refusal leaves the allowed named step untouched", func(t *testing.T) {
-		rig := childStatusRig(t)
+		rig := testserver.ChildStatusRig(t)
 		root := rig.Issue(t, []string{"legion"}, "", "triage")
 		child := rig.Issue(t, nil, root, "triage")
 		rig.PublishRoles(t, root, testserver.ArchitectOf(apitest.ChildStatusArchitect))
@@ -843,7 +843,7 @@ func judgePendingVerification(t *testing.T, stamped bool, refused string) {
 	response := rig.AsPerson(t, http.MethodPut, apitest.IssueStatePath(parent), map[string]any{
 		"state": "done", "include_children": true, "reason": "This must wait for the new check.",
 	})
-	apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing,
+	apitest.RequireRefused(t, response, http.StatusConflict, apitest.CloseCheckNotPassing,
 		refused, "dispatch results --issue "+child)
 	apitest.AssertUnchanged(t, "the pending Verification's refused atomic close", before, apitest.DatabaseFingerprint(t, rig.Database))
 	if after := versionHashes(t, rig.Database, artifact); !slices.Equal(after, versions) {
@@ -987,7 +987,7 @@ func requireMovingCloseRefused(
 	}
 	refused := send()
 	reads.armed.Store(false)
-	apitest.CloseCheckRefusal(t, refused, status, code, named)
+	apitest.RequireRefused(t, refused, status, code, named)
 	for issue, seq := range *held {
 		if now := apitest.IssueLastSeq(t, rig.Database, issue); now != seq {
 			t.Errorf("the refused close moved the last event of %s from %d to %d", issue, seq, now)
@@ -1049,13 +1049,17 @@ func TestIssueStateCloseDefersARealUnloadableDocument(t *testing.T) {
 	if corrupted := testserver.MakeDocumentUnloadable(t, fixture, document); corrupted != 1 {
 		t.Fatalf("the uploaded document holds %d updates, want one genuinely corrupted update", corrupted)
 	}
+	if _, err := fixture.Database.Pool.Exec(context.Background(), `insert into doc_settlements_pending (artifact_id) values ($1)`, document); err != nil {
+		t.Fatalf("mark the unreadable document as one that owes a settlement: %v", err)
+	}
 	answer := requireIssueStateAnswer(t, apitest.DispatchRequest(t, fixture.Handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
-		map[string]any{"state": "done", "reason": "The unreadable document is left to the close sweep."}, "alice"), issue.Key, "done")
+		map[string]any{"state": "done", "reason": "The unreadable document stays as it is."}, "alice"), issue.Key, "done")
 	if len(answer.Changed) != 1 {
 		t.Fatalf("close with real fallback answered changes %+v, want the named close", answer.Changed)
 	}
 	testserver.RequireWithdrawn(t, fixture.Handler, issue.Key, ask, model.Actor{Kind: "user", ID: "alice", Proven: true})
-	requireIssueStateReason(t, fixture.Database, issue.Key, "The unreadable document is left to the close sweep.", "alice")
+	requireIssueStateReason(t, fixture.Database, issue.Key, "The unreadable document stays as it is.", "alice")
+	apitest.AwaitOwedSettlement(t, fixture.Database, document)
 }
 
 func TestIssueStateCloseWithdrawsPendingBlocksFromAnotherProcess(t *testing.T) {
@@ -1403,7 +1407,7 @@ func TestIssueStateCloseWithholdsAnswerWordsFromCopies(t *testing.T) {
 	}
 }
 
-func TestIssueStateCloseSweepsABrowserBlockWrittenAfterPreparation(t *testing.T) {
+func TestTheSettlementAfterAnIssueStateCloseCorrectsABrowserBlockWrittenAfterPreparation(t *testing.T) {
 	t.Parallel()
 	wrapper := &peerInsertDocs{}
 	var documents *docs.Service
@@ -1426,17 +1430,18 @@ func TestIssueStateCloseSweepsABrowserBlockWrittenAfterPreparation(t *testing.T)
 		apitest.WaitForLiveText(t, documents, issue.PrimaryArtifactID, `#late-state urgency="low" multiple="false" state="open"}`)
 	}
 	requireIssueStateAnswer(t, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
-		map[string]any{"state": "done", "reason": "The browser's later block belongs to the close sweep."}, "bob"), issue.Key, "done")
+		map[string]any{"state": "done", "reason": "The browser's later block belongs to the settlement after the close."}, "bob"), issue.Key, "done")
 	testserver.RequireWithdrawn(t, handler, issue.Key, original, model.Actor{Kind: "user", ID: "bob", Proven: true})
 	if ask := testserver.ReadBlockAsk(t, handler, original); !ask.Author.SameAs(author) {
 		t.Errorf("close replaced original author %+v with %+v", author, ask.Author)
 	}
-	requireLiveTree(t, documents, issue.PrimaryArtifactID,
-		`#close-decision urgency="med" multiple="false" state="resolved"`, `#late-state urgency="low" multiple="false"}`)
+	requireLiveTree(t, documents, issue.PrimaryArtifactID, `#close-decision urgency="med" multiple="false" state="resolved"`)
 	apitest.RequireLiveText(t, handler, issue.PrimaryArtifactID, `#close-decision state="resolved"`, `#late-state state="resolved"`)
 	if err := documents.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
-		t.Fatal(err)
+		t.Fatalf("settle the closed issue's documents: %v", err)
 	}
+	requireLiveTree(t, documents, issue.PrimaryArtifactID,
+		`#close-decision urgency="med" multiple="false" state="resolved"`, `#late-state urgency="low" multiple="false"}`)
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
 	if id := apitest.FindBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "late-state"); id != "" {
 		t.Fatalf("the browser's after-fork block opened ask %s on a closed issue", id)
@@ -1484,7 +1489,7 @@ func TestIssueStateLocksInheritedDescendantsAndReopenedAncestorsBeforeWriting(t 
 			if early, answered := storetest.WaitForQueuedBehind(t, holder, pid, answer); answered {
 				t.Fatalf("state request answered while the plan's owner was held: %d %s", early.Code, early.Body)
 			}
-			if apitest.HoldsTransactionID(t, holder, pid) {
+			if apitest.HoldsTransactionID(t, holder, pid()) {
 				t.Fatal("the atomic state request wrote before acquiring its complete owner-lock union")
 			}
 			if err := holder.Commit(t.Context()); err != nil {

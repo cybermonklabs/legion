@@ -351,6 +351,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			e.ScopeEnd != nil && !e.ScopeEnd.Valid() {
 			return fmt.Errorf("launch execution requires an observed model, a nonzero process end, or exact scope evidence")
 		}
+	case RoleFailure:
+		if err := value.validate(); err != nil {
+			return err
+		}
 	case CheckWakeDue:
 		if value.Look <= 0 {
 			return fmt.Errorf("check wake requires the look it was named at")
@@ -426,7 +430,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Start && (value.Session != "" || value.Decision != nil) {
 			return fmt.Errorf("the words of a start go to the session its claim runs when they are sent, and carry no session and no decision of their own")
 		}
-		if value.Session == "" && !value.Start || value.Text == "" {
+		if value.Of != nil && (!value.Start || value.Text != "" || value.Of.Agent == "") {
+			return fmt.Errorf("only a start's message without a text names the start it belongs to, and the agent of that start")
+		}
+		if value.Session == "" && !value.Start || value.Text == "" && value.Of == nil {
 			return fmt.Errorf("a message for a released agent names the session it was handed off for and carries the text the agent is told")
 		}
 		if value.Decision != nil && value.Decision.ID == "" {
@@ -499,6 +506,14 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case GatewayClass:
 		if err := value.Validate(); err != nil {
 			return err
+		}
+	case OutstandingDeliveryCheckRead:
+		if value.Result != "" {
+			if uuid.Validate(value.Result) != nil || value.Repository != "" || value.PullRequest != 0 || value.MergeCommit != "" || value.OnlyWithResult {
+				return fmt.Errorf("a direct verification read names only the recorded result ID")
+			}
+		} else if value.Repository == "" || value.PullRequest < 1 || value.MergeCommit == "" {
+			return fmt.Errorf("a delivery verification read names its repository, pull request and merge commit")
 		}
 	default:
 		return fmt.Errorf("unknown outbox payload %T", payload)

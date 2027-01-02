@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -102,7 +103,7 @@ func (s *Server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, collaborators)
+	routing.WriteJSON(w, http.StatusOK, collaborators)
 }
 
 func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCollaborators, error) {
@@ -112,7 +113,7 @@ func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 	}
 	defer tx.Rollback(ctx)
 	var assignee *string
-	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
+	if err := tx.QueryRow(ctx, assigneeQuery, key).Scan(&assignee); err != nil {
 		return issueCollaborators{}, err
 	}
 	people := map[string]*collaboratorTally{}

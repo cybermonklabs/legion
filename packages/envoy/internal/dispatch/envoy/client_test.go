@@ -108,7 +108,7 @@ func TestSendSeparatesNoLiveSessionFromOtherRefusals(t *testing.T) {
 	}{
 		{name: "no live session", status: http.StatusNotFound, body: `{"error":"no live session s1"}`, notFound: true},
 		{name: "a 404 with no reason", status: http.StatusNotFound},
-		{name: "a capability refusal", status: http.StatusForbidden, body: `{"error":"session s1 (planner) does not advertise steer"}`},
+		{name: "a capability refusal", status: http.StatusForbidden, body: `{"error":"session s1 does not advertise steer"}`},
 		{name: "the listener broke", status: http.StatusInternalServerError, body: `{"error":"nats: timeout"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -356,14 +356,14 @@ func TestEveryCallIsSentThroughTheHTTPClientWithHTTPClientNames(t *testing.T) {
 	client := New("http://"+testport.Refused(t), withHTTPClient(&http.Client{Transport: transport}), sendIdentity(t))
 	ctx := context.WithValue(context.Background(), callerMark{}, "the caller's mark")
 	if _, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "m1:steer", ControllerDelivery: testDeliberateDelivery}); err != nil {
-		t.Fatalf("a send through the client WithHTTPClient names = %v, want the answer its transport gave", err)
+		t.Fatalf("a send through the client withHTTPClient names = %v, want the answer its transport gave", err)
 	}
 	if _, err := client.Sessions(ctx); err != nil {
-		t.Fatalf("a sessions read through the client WithHTTPClient names = %v, want the answer its transport gave", err)
+		t.Fatalf("a sessions read through the client withHTTPClient names = %v, want the answer its transport gave", err)
 	}
 	want := []string{"POST /v1/messages/send: the caller's mark", "GET /v1/sessions: the caller's mark"}
 	if got := transport.requests(); !slices.Equal(got, want) {
-		t.Fatalf("the transport WithHTTPClient names was handed %q, want %q", got, want)
+		t.Fatalf("the transport withHTTPClient names was handed %q, want %q", got, want)
 	}
 }
 
@@ -1610,8 +1610,8 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 		{name: "a 404 naming nothing", status: http.StatusNotFound},
 		{
 			name: "a holder that does not take the mode", status: http.StatusForbidden,
-			body:    `{"error":"session s1 (planner) does not advertise steer","reason":"capability"}`,
-			refusal: "session s1 (planner) does not advertise steer",
+			body:    `{"error":"session s1 does not advertise steer","reason":"capability"}`,
+			refusal: "session s1 does not advertise steer",
 		},
 		{name: "a listener that is starting", status: http.StatusServiceUnavailable, body: `{"error":"service starting"}`},
 		{name: "an answer that does not decode", status: http.StatusAccepted, body: `{"event_id":`},

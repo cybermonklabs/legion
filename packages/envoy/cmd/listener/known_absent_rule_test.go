@@ -725,7 +725,7 @@ func (s storelessSession) admittedAs(t *testing.T, c *accessCase, admission stri
 		t.Fatalf("read the session's entry: found %t, %v", found, err)
 	}
 	entry.AdmissionToken = admission
-	if _, _, err := c.rig.deps.sessions.PutWithin(ctx, s.id, entry, nil); err != nil {
+	if _, err := c.rig.deps.sessions.PutWithin(ctx, s.id, entry, nil); err != nil {
 		t.Fatalf("store the session's entry as another build did: %v", err)
 	}
 }

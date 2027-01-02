@@ -38,15 +38,9 @@ func (startup *startupState) buildAppContext() bool {
 		built.CheckStatesCurrentHeadExpiry = !ciPollingAvailable
 	}
 	built.ParentStatusRule = parentStatusRule
-	built.ControllerFeedWrites = boot.ControllerFeedWrites
 	built.ControllerDeliveryGate = boot.ControllerDeliveryGate
 	built.StagedCI = true
-	processIDTestHook(func() string {
-		if registration := startup.registered.Load(); registration != nil {
-			return registration.ID
-		}
-		return ""
-	}, &built)
+	processIDTestHook(startup, &built)
 	recipientDeps := startup.roleHolderDeps(database)
 	if reader, ok := recipientDeps.RoleClaims.(*roles.Buckets); ok {
 		built.ControllerHolders = reader.ReadControllerHolders

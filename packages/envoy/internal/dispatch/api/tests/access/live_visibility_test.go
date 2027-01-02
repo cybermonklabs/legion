@@ -17,13 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -39,18 +40,20 @@ const (
 
 type liveVisibilityWorld struct {
 	*testserver.LiveSocketRig
-	hub *testserver.HubRig
+	hub   *testserver.HubRig
+	roles *storetest.RequestRoles
 }
 
 func newLiveVisibilityWorld(t *testing.T, stream agentstream.Source) *liveVisibilityWorld {
 	t.Helper()
 	database := storetest.Open(t)
 	notices := apitest.NewNoticeHub(database)
+	roles := &storetest.RequestRoles{}
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
-		Register: apptest.RegisterModules, Store: database, Notices: notices.Hub, AgentStream: stream,
+		Register: besideRequests(t, roles, storetest.Request, apptest.RegisterModules), Store: database, Notices: notices.Hub, AgentStream: stream,
 		LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
 	}, nil)
-	world := &liveVisibilityWorld{LiveSocketRig: rig, hub: rig.HubOnClock(clocktest.New(time.Now().UTC()))}
+	world := &liveVisibilityWorld{LiveSocketRig: rig, hub: rig.HubOnClock(clocktest.New(time.Now().UTC())), roles: roles}
 	for _, project := range []string{"ALPHA", "BRAVO"} {
 		testserver.CreatePlainIssue(t, rig.Handler, project)
 	}
@@ -178,7 +181,7 @@ func requireDeltaHolds(t *testing.T, client *testserver.SocketClient, sub, text 
 func (world *liveVisibilityWorld) requireHubSentNothingMore(t *testing.T, client *testserver.SocketClient) {
 	t.Helper()
 	world.hub.Settle(t)
-	client.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+	client.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 	client.Refusal(t, "", "INVALID_FRAME")
 }
 
@@ -273,6 +276,7 @@ func TestAReaderGetsTheLiveEventsItMayReadAndNoOther(t *testing.T) {
 			})
 		}
 	}
+	world.roles.Require(t, "with row security on", store.RequestRole)
 
 	for _, view := range liveBravoViews() {
 		t.Run("the Legion view of BRAVO's "+view.sub, func(t *testing.T) {
@@ -286,13 +290,13 @@ func TestAReaderGetsTheLiveEventsItMayReadAndNoOther(t *testing.T) {
 			t.Helper()
 			client.SubscribeAgent(t, "agent", liveAgentOfBravo)
 			want := fmt.Sprintf(`{"v":1,"responding":%t}`, answers)
-			if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventResponderForTest); got != want {
+			if got := client.AgentFrame(t, "agent", apiaccess.AgentEventResponderForTest); got != want {
 				t.Fatalf("the view of BRAVO's agent begins for %s with %s, want %s", login, got, want)
 			}
 			if !answers {
 				return
 			}
-			if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventReplayForTest); !strings.Contains(got, replayed) {
+			if got := client.AgentFrame(t, "agent", apiaccess.AgentEventReplayForTest); !strings.Contains(got, replayed) {
 				t.Fatalf("the agent's replay for %s is %s, want %q in it", login, got, replayed)
 			}
 		}
@@ -301,7 +305,7 @@ func TestAReaderGetsTheLiveEventsItMayReadAndNoOther(t *testing.T) {
 		open(refused, liveReaderOfAlpha, false)
 		open(seen, liveReaderOfBoth, true)
 		publish(t, `{"kind":"message","text":"`+said+`"}`)
-		if got := seen.AgentFrame(t, "agent", apiMoveAccess.AgentEventFrameForTest); !strings.Contains(got, said) {
+		if got := seen.AgentFrame(t, "agent", apiaccess.AgentEventFrameForTest); !strings.Contains(got, said) {
 			t.Fatalf("the agent's frame is %s, want %q in it", got, said)
 		}
 		if held := testnats.Subscriptions(t, relay, contracts.AgentStreamFramesSubject(liveAgentOfBravo)); len(held) != 1 {
@@ -309,8 +313,8 @@ func TestAReaderGetsTheLiveEventsItMayReadAndNoOther(t *testing.T) {
 		}
 
 		testserver.SeedMember(t, world.Database, world.hub.Deps, liveReaderOfAlpha, "full", "BRAVO")
-		if reason := refused.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedBehindForTest {
-			t.Fatalf("bob's view of BRAVO's agent ended as %q once he joined BRAVO, want %q", reason, apiMoveAccess.LiveEndedBehindForTest)
+		if reason := refused.EndedAs(t, "agent"); reason != apiaccess.LiveEndedBehindForTest {
+			t.Fatalf("bob's view of BRAVO's agent ended as %q once he joined BRAVO, want %q", reason, apiaccess.LiveEndedBehindForTest)
 		}
 		open(refused, liveReaderOfAlpha, true)
 	})

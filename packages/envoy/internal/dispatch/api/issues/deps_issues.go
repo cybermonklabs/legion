@@ -26,8 +26,7 @@ type IssuesDepsInput struct {
 	// IssueStreamBound is DISPATCH_ISSUE_STREAM_BOUND. See Deps.IssueStreamBound.
 	IssueStreamBound time.Duration
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS; see Deps.ParentStatusRule.
-	ParentStatusRule     core.ParentStatusRule
-	ControllerFeedWrites bool
+	ParentStatusRule core.ParentStatusRule
 }
 
 func NewIssuesDeps(input IssuesDepsInput) (core.IssuesDeps, error) {
@@ -49,6 +48,5 @@ func NewIssuesDeps(input IssuesDepsInput) (core.IssuesDeps, error) {
 		ControllerHolders:            input.ControllerHolders,
 		ControllerFeedHolder:         input.ControllerFeedHolder,
 		ControllerDeliveryGate:       input.ControllerDeliveryGate,
-		ControllerFeedWrites:         input.ControllerFeedWrites,
 	}, nil
 }
