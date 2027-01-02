@@ -25,7 +25,7 @@ func recordFreedRoles(registry *store.Registry, cfg listenerDeliveryHandlerConfi
 		return
 	}
 	record := func(ctx context.Context, role, holder string) error {
-		if err := publishTakeover(ctx, cfg, role, holder); err != nil {
+		if err := publishTakeover(ctx, cfg, role, holder); err != nil && !errors.Is(err, bus.ErrTooLarge) {
 			return releaseUnrecordedError{err}
 		}
 		return nil

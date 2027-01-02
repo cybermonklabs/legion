@@ -1471,7 +1471,7 @@ a session measures its age at the current time throughout. So during that time
 
 The role claim reaper, an unsubscribe (an administrator's `DELETE /v1/interests/<session_id>` too) and a registration by a session whose token may not
 hold the role can release a role claim.
-A listener that is not an edge first stores a record of the release, so the role's next holder gets the role messages that the former holder did not read.
+A listener that is neither an edge nor a host's own first stores a record of the release, so the role's next holder gets the role messages that the former holder did not read.
 Where that record does not store, the claim stands: the unsubscribe or the registration gets `503` with `Retry-After: 1`, and the reaper tries again at its next run.
 The reaper keeps a claim renewed inside the live
 window whatever its holder's session record says: a holder renews its claim by registering, and

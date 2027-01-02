@@ -3867,8 +3867,8 @@ fence and the budget, less one minute for the two clocks, after the forward's ow
 (`frameStoredLate`). A forward the stream stored in time is answered `200`. Should its holder lose
 the role before it reads the forward, a pass copies it only where a takeover or handover record is
 written, and only within that record's reach, as the passages on the two records below say. A
-claim through an edge listener writes none, nor does a release or a reap followed by a claim that
-names no previous session. For a late forward the route reads the role's claim
+claim, a release or a reap through an edge listener writes none, and neither does a release or a
+reap through a host's listener. For a late forward the route reads the role's claim
 from the role bucket stream's leader before it answers (`withdrawLateForward`), for the role the
 forward's topic names. When the claim still names the forward's holder, the holder reads the
 forward from its own subject, a pass can copy it in the same way should the holder lose the role
@@ -4666,8 +4666,8 @@ not read.
 So does a role claimed after its holder gave it up, after a registration of that holder released it, or after the reaper took it, since each of these writes the same takeover record before it frees the role (`recordFreedRoles`).
 Where the record does not store, a registration and a release answer `503` with `Retry-After: 1`, the reaper leaves the claim to its next pass, and the role stays with its holder.
 The reaper writes no record for a holder that left no message of the role unread, and writes one where it cannot learn that.
-An edge listener writes no takeover record, and an edge's relay copies nothing to the role.
-So the new holder of a role that an edge listener freed gets a message stored on the former holder's own subject only where the former holder's relay runs at a shared listener and reads it.
+Neither an edge listener nor a host's listener (`ENVOY_LISTENER_ROLE=host`) writes a takeover record, and an edge's relay copies nothing to the role.
+So the new holder of a role that one of them freed gets a message stored on the former holder's own subject in two cases alone: the former holder's relay runs at a shared listener and reads it, or the new holder's claim at a shared listener names the former holder as the session that it replaces.
 Until the former holder answers, that relay reads no further than the messages that its pull has asked for by then ("Runtime shape", above).
 A holder stays live for five minutes after its last registration, and every role route judges it by
 that age alone, so a message sent to the role while the holder had crashed inside that window is

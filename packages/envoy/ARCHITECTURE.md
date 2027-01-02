@@ -3783,7 +3783,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An unknown private list or unreadable stopped-session scope postpones an undecidable wake until redelivery; the original message remains in the session's consumer.
   The listener beside Dispatch raises no followed-topic wake; shared listeners see the stopped rows and judge them with their private lists.
 
-- A listener that is not an edge writes a takeover record before it frees a role that it serves and that nobody then holds: in a release, in a registration that releases a role, and in a pass of the role claim reaper (`recordFreedRoles`, `cmd/listener/role_release_record.go`, and `store.Registry.BeforeRolesAreFreed`).
+- A listener that is neither an edge nor a host's (`ENVOY_LISTENER_ROLE=host`) writes a takeover record before it frees a role that it serves and that nobody then holds: in a release, in a registration that releases a role, and in a pass of the role claim reaper (`recordFreedRoles`, `cmd/listener/role_release_record.go`, and `store.Registry.BeforeRolesAreFreed`).
   The sweep then copies to the role's kept lane what the former holder had not read, as it does after a claim that takes a role from another session.
   Without the record such a message is lost when the former holder stops cleanly, since no relay of that session then reads it.
   Where the record does not store, the role stays with its holder.
@@ -3799,17 +3799,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A look that fails, or that does not end within 30 seconds, counts as an unread message too.
   The look reads the holder's consumer, so the pass first asks whether the listener's grant allows that (`holdsConsumerGrant`).
   Where it does not, as at the listener beside Dispatch, or where no answer says so, the pass looks at nothing and writes a record for each role that it frees.
-  Else the server and the listener would each log an error for each such role.
+  Else the server and the listener would each log an error for each role where the grant refuses the read, and the pass would wait for an answer at each role where none comes.
   After a list that failed, or a look that ran out of time, the pass looks no more and writes a record for each later role, so a bus that does not answer cannot hold the pass for 30 seconds at each role.
 
   A session that moved to the native path can still hold a role that a listener serves.
   No listener knows what that path brings the session, so each message of the role after the last place of the session's old consumer counts as unread.
   The next holder can then get a message that the session has read, as it also can after a claim that takes the role from that session.
 
-  Three kinds of message get no copy.
-  The first is one of a role that an edge listener frees, since an edge listener writes no takeover record.
+  Four kinds of message get no copy.
+  The first is one of a role that an edge listener or a host's listener frees, since neither writes a takeover record: the grant of a host's listener is the one that the sessions of its host share, and it refuses the record.
   The second is one whose keep time is over.
   The third is one of a claim that the reaper cannot read and deletes, since such a claim names no holder.
+  The fourth is one of a role whose name is so long, about 3,900 bytes, that the subject of its record passes the bound of the bus (`bus.ErrTooLarge`), since a record that can never store would keep the role for good.
   A role message that is stored after the reaper's look and before its delete of the claim gets no record from that pass either.
   That concerns only a claim that a live session handed back, since a message to the role of a holder that went silent is kept and not forwarded.
 

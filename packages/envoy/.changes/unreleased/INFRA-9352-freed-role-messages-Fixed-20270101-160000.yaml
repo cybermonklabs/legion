@@ -6,7 +6,8 @@ body: |-
   this needs, the role stays with its holder: `POST /v1/interests/unsubscribe`,
   `DELETE /v1/interests/{session_id}` and a registration then answer `503` with `Retry-After: 1`,
   so ask again. The role claim reaper leaves such a claim to its next pass, logs it and counts it
-  in `skipped`. A role that an edge listener frees still gets no such record.
+  in `skipped`. A role that an edge listener or a host's listener (`ENVOY_LISTENER_ROLE=host`) frees
+  still gets no such record.
 time: 2027-01-01T16:00:00Z
 custom:
   Issue: INFRA-9352
