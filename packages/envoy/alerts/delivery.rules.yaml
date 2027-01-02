@@ -52,6 +52,30 @@ rules:
         value: 0
         reason: The minute pass writes the record that counts into the other store, and the next scrape comes within a minute, so a difference that still stands after 5 minutes needs a person. The roles go on with one store meanwhile, and only the loss of both stops them.
 
+  - name: envoy_role_no_service
+    summary: For 3 minutes no copy of the role service has been ready, so every message that a program sends through it waits.
+    expr: '(max(last_over_time(envoy_role_service_ready[2m])) < ${copies} or max(absent_over_time(envoy_role_service_ready[2m]))) and on() sum(kube_deployment_spec_replicas{deployment=~".+-role-service"}) > ${wanted}'
+    for: 3m
+    params:
+      copies:
+        value: 1
+        reason: One ready copy answers every caller. A copy that restarts alone is away for a moment, and the 3 minutes pass over it. The 2-minute range outlasts a failed scrape, and ends a series that has gone without a staleness marker. The absent clause fires where no copy serves the series.
+      wanted:
+        value: 0
+        reason: A Deployment that asks for one replica is meant to run. One that asks for none, or no Deployment, is no fault.
+
+  - name: envoy_role_sends_all_fail
+    summary: In 10 minutes one kind of caller has made more sends to the role service than the threshold allows, and none of them had a result.
+    expr: 'sum by (caller_kind) (round(increase(envoy_role_service_sends_total[10m]))) > ${sends} unless on(caller_kind) sum by (caller_kind) (increase(envoy_role_service_sends_total{outcome!~"unavailable|error",reason!="forbidden_caller"}[10m])) > ${results}'
+    for: 0s
+    params:
+      sends:
+        value: 4
+        reason: A few sends can fail while a store restarts, and the callers repeat them. Five in 10 minutes without one result are a fault of the way that this kind of caller takes. increase() extrapolates, so each series is rounded to whole sends.
+      results:
+        value: 0
+        reason: One send with a result shows that the way works for this kind of caller. A refusal is a result too, except forbidden_caller, which each send of a caller without the right to send gets.
+
   - name: envoy_catchup_away
     owner: catchup
     summary: The read service has not written its own record for 90 seconds, so a missing presence of a session of the native path says nothing.
@@ -442,7 +466,7 @@ rules:
   - name: envoy_fanout_unreported
     owner: fanout
     summary: For 2 minutes one of fan-out's 8 slices has reported no value, so nobody knows whether its sessions get their mail.
-    expr: '(count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < ${slices} or absent_over_time(envoy_fanout_partition_late_seconds[1m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}'
+    expr: '(count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < ${slices} or max(absent_over_time(envoy_fanout_partition_late_seconds[1m]))) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}'
     for: 1m
     params:
       slices:
