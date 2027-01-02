@@ -1315,6 +1315,26 @@
       ]
     },
     {
+      "name": "K25: the look comes after one that named nobody with an epoch, and a session that the caller may not see takes the role",
+      "events": [
+        "take blind",
+        "read served",
+        "claim told to wait long",
+        "other takes",
+        "other releases",
+        "ask",
+        "read served",
+        "other takes",
+        "ask",
+        "read told to wait for a holder in doubt",
+        "hidden session holds"
+      ]
+    },
+    {
+      "name": "K25: a claim by force without an epoch has won, and another session takes the role and lets it go",
+      "events": ["take blind", "read served", "claim served", "other takes", "other releases"]
+    },
+    {
       "name": "K13, eleventh run: a claim is refused in a third name after a look, and before its answer",
       "events": [
         "want",

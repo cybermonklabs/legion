@@ -712,7 +712,7 @@ export function putOff(
   if (!isOfWish || epoch < lease.newest) return lease;
   const wish = { ...lease, word: { ...word, isByForce: false } };
   if (word.kind === "want" && word.isForced) return softly(wish);
-  if (!isBlind(lease)) return lease;
+  if (!isBlind(lease)) return wish;
   const hasClaimed = lease.claims.some((claim) => claim.call > word.after);
   if (hasClaimed || epoch === epochOf(lease)) return softly(wish);
   return { ...wish, word: { ...wish.word, seen: epoch } };
@@ -1058,9 +1058,9 @@ export function readAnswered(
 
 function forcedAgain(lease: Lease, { known, epoch }: Answer): Lease {
   const { word } = lease;
-  if (known.kind === "nobody" && epoch !== undefined && word.isForced) return softly(lease);
-  const isFree = known.kind === "nobody" && epoch === undefined && lease.known.kind !== "other";
-  return isFree && word.isByForce && !word.isAnswered ? softly(lease, true) : lease;
+  if (known.kind !== "nobody" || word.isAnswered) return lease;
+  if (epoch !== undefined) return word.isForced ? softly(lease) : lease;
+  return word.isByForce && lease.known.kind !== "other" ? softly(lease, true) : lease;
 }
 
 function withoutOldRelease(lease: Lease, call: number, { known, epoch }: Answer): Lease {
