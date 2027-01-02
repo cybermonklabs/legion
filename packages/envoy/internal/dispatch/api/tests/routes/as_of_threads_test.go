@@ -16,23 +16,33 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func requireNamedAbsent(t *testing.T, place string, object map[string]any, absent []string, members ...string) {
 	t.Helper()
 	for _, member := range members {
-		if value, held := memberOf(object, strings.Split(member, "/")...); held {
+		if value, held := apitest.MemberOf(object, strings.Split(member, "/")...); held {
 			t.Errorf("%s/%s at the cut is %s, which no record at the cut gives: the answer leaves it out", place, member, apitest.AbbreviateValue(value))
 		}
 		if !apitest.NamedAbsent(absent, place+"/"+member) {
@@ -53,6 +63,22 @@ func replyBlockIn(t *testing.T, doc any, id, blockID string) (string, map[string
 			posts[0].Path, apitest.AbbreviateValue(posts[0].Object["reply_block"]), blockID)
 	}
 	return apitest.PointerJoin(posts[0].Path, "reply_block"), block
+}
+
+func answerAtCut(t *testing.T, handler http.Handler, target string, cut asof.Cut, trees bool) (response *httptest.ResponseRecorder, doc any, absent []string) {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodGet, testserver.WithAsOf(t, target, cut), nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	if trees {
+		request.Header.Set(texttrees.Header, "1")
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	apitest.RequireTaken(t, "GET "+target+" as of the cut", response, http.StatusOK)
+	if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
+		t.Fatalf("GET %s as of the cut: %s is %q, want the cut %s", target, contracts.DispatchAsOfHeader, named, cut)
+	}
+	return response, apitest.DecodeAsOfAnswer(t, target, response), apitest.AbsentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
 }
 
 func requireAskPartsNow(t *testing.T, handler http.Handler, id string) {
@@ -373,7 +399,7 @@ func TestAnInboxAtACutListsTheAsksOpenThen(t *testing.T) {
 	answered := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, asks,
 		map[string]any{"question": "Which cut does the inbox read?"})).ID
 	world.Comment(t, map[string]any{"body": "Let me look at the cut first.", "ask_id": answered})
-	apitest.AsOfWrite(t, handler, http.MethodPut, "/api/v1/me/asks/"+answered+"/snooze",
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/me/marks/ask/"+answered,
 		map[string]any{"snoozed_until": apitest.DatabaseClock(t, api.ServerDepsForTest(world.Served).Store).Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
 	world.Settle(t)
 	waitingOn := func(doc any) map[string]any {
@@ -757,18 +783,18 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	apitest.CloseIssue(t, world.Handler, twice)
 	reopen(twice)
 	apitest.CloseIssue(t, world.Handler, late)
-	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOP", "name": "One closed ask"}, "alice")
-	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOQ", "name": "Kept from alice"}, "alice")
+	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOP", "name": "One closed ask"}, "alice")
+	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOQ", "name": "Kept from alice"}, "alice")
 	setAuthor := func(ask, session string) {
 		t.Helper()
-		exec(`update asks set author = jsonb_set(author, '{id}', to_jsonb($2::text)) where id = $1`, ask, session)
+		facts.ExecItems(t, database.Pool, `update asks set author = jsonb_set(author, '{id}', to_jsonb($2::text)) where id = $1`, ask, session)
 	}
 	setAuthor(open(issue("ASOQ", "Kept from alice"), "in a project that alice may not see"), "asks-out-of-sight")
 	exec(`update projects set owner = 'bob', visibility = 'private' where key = 'ASOQ'`)
 	alone := open(issue("ASOP", "One closed ask"), "opened and closed three hours before the cut")
 	answer(alone)
 	exec(`update events set created_at = created_at - interval '3 hours' where type in ('ask.opened', 'ask.answered') and payload->>'id' = $1`, alone)
-	exec(`update asks set created_at = created_at - interval '3 hours',
+	facts.ExecItems(t, database.Pool, `update asks set created_at = created_at - interval '3 hours',
 		answer = jsonb_set(answer, '{at}', to_jsonb((answer->>'at')::timestamptz - interval '3 hours')) where id = $1`, alone)
 
 	cut := takeCut()
@@ -784,7 +810,7 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	setAuthor(open(late, "opened after the cut"), "asks-after-the-cut")
 	exec(`update asks set answer = jsonb_set(answer, '{at}', to_jsonb($2::timestamptz)) where id = $1`, stampedEarly, cut.Time().Add(-30*time.Minute))
 	exec(`update asks set resolution = resolution - 'at' where id = $1`, unstamped)
-	exec(`update asks set created_at = $2 where id = $1`, datedLate, cut.Time().Add(30*time.Minute))
+	facts.ExecItems(t, database.Pool, `update asks set created_at = $2 where id = $1`, datedLate, cut.Time().Add(30*time.Minute))
 	world.Settle(t)
 
 	listed := func(doc any) []string {
@@ -858,23 +884,23 @@ const deliveredPosts = apitest.DeliveredPosts
 // more rows of events, nor of the attempts of mentions and of messages, once its issue has
 // thousands more events of a kind the read is not built from, and other agents have thousands more
 // attempts on another issue's posts, half of each before the cut and half after it. The first count
-// is of a log that already holds as many of each, since on a short log the planner takes other scans
-// of the same rows. The agent has 700 attempts of each kind from before the window of its answers:
-// with the few in the window alone, the planner looks each up by its key whether or not the
-// statement holds it to that.
+// is of a log that already holds twice as many of each, since on a shorter log the planner takes
+// other scans of the same rows, which read more. The agent has 700 attempts of each kind from
+// before the window of its answers: with the few in the window alone, the planner looks each up by
+// its key whether or not the statement holds it to that. Each read also has a limit of its own, which
+// fails a statement whose first count already reads the whole log.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
 	recorder := &testserver.EventReads{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
 	world := &testserver.AsOfThreadWorld{Handler: handler, Served: served}
 	world.Issue = apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "The issue read"}).Key
 	other := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "Another issue"}).Key
+	facts.LetRowsDiffer(t, database.Pool)
 	exec := func(statement string, args ...any) {
 		t.Helper()
-		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+		apitest.SeedExec(t, database, "the log", statement, args...)
 	}
 	now := apitest.DatabaseClock(t, database)
 	exec(deliveredPosts, other, 700, now.Add(-sessionanswers.Window-2*time.Hour), apitest.AsOfListenerSession, false)
@@ -883,28 +909,54 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 	targets := []string{apitest.CommentListOf(world.Issue), "/api/v1/agents/" + apitest.AsOfListenerSession + "/answers"}
+	most := map[string]float64{targets[0]: 1000, targets[1]: 5000}
 	read := func(target string) apitest.RowsRead {
 		t.Helper()
 		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events", "comment_deliveries", "message_deliveries")
+		if took.Rows > most[target] {
+			t.Errorf("GET %s as of the cut read %.0f rows, want at most %.0f:\n%s", target, took.Rows, most[target], strings.Join(took.Scans, "\n"))
+		}
 		if strings.Count(took.Answer, "A mention.") != 40 {
 			t.Fatalf("GET %s as of the cut lists other than the 40 mentions: %s", target, apitest.AbbreviateAnswer([]byte(took.Answer)))
 		}
 		return took
 	}
 	const added = 1000
-	lengthen := func() {
+	vacuum := func(tables string) {
 		t.Helper()
-		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-			exec(`insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-				select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
-					jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
-				from generate_series(1, $2::int) g`, world.Issue, added, from)
-			exec(deliveredPosts, other, added, from, "another-agent", true)
-		}
-		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`+tables); err != nil {
 			t.Fatal(err)
 		}
 	}
+	lengthen := func() {
+		t.Helper()
+		if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+				return err
+			}
+			for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
+				if _, err := tx.Exec(t.Context(), `with written as (
+						insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+						select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
+							jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond'
+						from generate_series(1, $2::int) g
+						returning id, created_at
+					)
+					insert into event_delivery_state (id, published_at) select id, created_at from written`, world.Issue, added, from); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(t.Context(), deliveredPosts, other, added, from, "another-agent", true); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("lengthen the log: %v", err)
+		}
+		vacuum(" events, comments, comment_deliveries, messages, message_deliveries")
+	}
+	vacuum("")
+	lengthen()
 	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
 }
 
@@ -915,17 +967,19 @@ const askedQuestions = apitest.AskedQuestions
 // project, nor of the thousand more, there and in the project read, that opened after since and
 // closed hours before the cut. Of those the read asks only if there is one. A read that builds an
 // ask reads a row of events for it, so one that builds a group of them reads a thousand more. Nor
-// does either read a row, of any table, of the documents and issues that another project has with no
-// ask on them, or write a temporary file. On a longer log the planner can take the 40 asks of the
-// scope through a few more scans, so a count may rise by less than half a group. The first count is
-// of a database that already holds as many of each.
+// does either read a row, of any table, of the documents and issues that another project has with
+// no ask on them, or write a temporary file. Thousands of other issues have an ask each: with every
+// ask on a few issues, the planner looks an issue up once and keeps it, whatever the statement
+// says. On a longer log the planner can take the 40 asks of the scope through a few more scans, so
+// a count may rise by less than half a group. The first count is of a database that already holds
+// as many of each.
 func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	t.Parallel()
 	recorder := &testserver.EventReads{}
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real()})
 	issues := map[string]string{}
 	for _, project := range []string{"BUSY", "QUIET", "OTHER"} {
-		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Asks at a cut"}, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "Asks at a cut"}, "alice")
 		issues[project] = apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "Asks at a cut"}).Key
 	}
 	cut := apitest.DatabaseCut(t, database)
@@ -979,6 +1033,23 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		analyze("asks, events, issues, projects, people")
 	})
 	newest := 1
+	owners := func() {
+		t.Helper()
+		first, last := newest+1, newest+2*group
+		newest = last
+		keys := fmt.Sprintf(`array(select 'OTHER-' || n from generate_series(%d, %d) n)`, first, last)
+		apitest.RunCutBulk(t, database, fmt.Sprintf("write the issues OTHER-%d to OTHER-%d and a document for each", first, last), slices.Concat(
+			[]apitest.CutBulkStatement{{Text: `alter table artifacts disable trigger artifacts_scope_marks`, Arguments: nil}},
+			apitest.CutBulkInsert(apitest.CutBulkStatement{Text: unaskedOwners, Arguments: []any{"OTHER", first, last, since.Add(-time.Hour)}}, keys),
+			[]apitest.CutBulkStatement{
+				{Text: `alter table artifacts enable always trigger artifacts_scope_marks`, Arguments: nil},
+				{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
+			}))
+	}
+	owners()
+	if _, err := database.Pool.Exec(t.Context(), askedOnEachIssue, "OTHER", since.Add(-time.Hour)); err != nil {
+		t.Fatalf("write an ask on each issue of OTHER: %v", err)
+	}
 	apitest.RequireNoMoreWork(t, targets, group/2, func(target string) apitest.RowsRead {
 		t.Helper()
 		took := read(target)
@@ -988,17 +1059,8 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		return took
 	}, func() {
 		t.Helper()
-		first, last := newest+1, newest+2*group
-		newest = last
-		keys := fmt.Sprintf(`array(select 'OTHER-' || n from generate_series(%d, %d) n)`, first, last)
-		apitest.RunCutBulk(t, database, fmt.Sprintf("write the issues OTHER-%d to OTHER-%d and a document for each", first, last), slices.Concat(
-			[]apitest.CutBulkStatement{{Text: `alter table artifacts disable trigger artifacts_scope_marks`, Arguments: nil}},
-			apitest.CutBulkInsert(apitest.CutBulkStatement{Text: unaskedOwners, Arguments: []any{"OTHER", first, last, since.Add(-time.Hour)}}, keys),
-			[]apitest.CutBulkStatement{
-				{Text: `alter table artifacts enable trigger artifacts_scope_marks`, Arguments: nil},
-				{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
-			}))
-		analyze("issues, artifacts")
+		owners()
+		analyze("asks, events, issues, artifacts")
 	})
 }
 
@@ -1018,107 +1080,15 @@ const askedOnEachIssue = `
 		from issues i where i.project_key = $1
 	), opened as (
 		insert into asks (id, issue_key, author, question, created_at) select id, key, author, 'A question?', at from ask
+	), written as (
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select key, (select coalesce(max(e.seq), 0) + 1 from events e where e.issue_key = key), 'ask.opened', author,
+			jsonb_build_object('id', id, 'issue_key', key, 'author', author, 'question', 'A question?', 'options', '[]'::jsonb, 'created_at', at, 'state', 'open'),
+			false, at
+		from ask
+		returning id, created_at
 	)
-	insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-	select key, (select coalesce(max(e.seq), 0) + 1 from events e where e.issue_key = key), 'ask.opened', author,
-		jsonb_build_object('id', id, 'issue_key', key, 'author', author, 'question', 'A question?', 'options', '[]'::jsonb, 'created_at', at, 'state', 'open'),
-		false, at, at
-	from ask`
-
-// TestACopiedAskAtACutNamesItsSource: the text at a cut of a document that copies an ask block from
-// another document of its issue, or of its project where neither is on an issue, names the ask it
-// copies, open as it was then, though the ask was answered since.
-func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clock.Real(), Settle: 20 * time.Millisecond})
-	issue := apitest.CreateInteractionIssue(t, handler, "COPY", "The documents of an issue", "").Key
-	for _, owner := range []string{"/api/v1/issues/" + issue, "/api/v1/projects/COPY"} {
-		source := apitest.UploadDocument(t, handler, owner, "source.md", "Context\n\n"+apitest.WaveAsk).Artifact.ID
-		apitest.AwaitIndexedAskBlock(t, handler, source, "wave", "How many regions take the first wave?")
-		var wave string
-		if err := database.Pool.QueryRow(t.Context(), `select id::text from asks where block_artifact_id = $1`, source).Scan(&wave); err != nil {
-			t.Fatalf("read the ask of the source on %s: %v", owner, err)
-		}
-		copied := apitest.UploadDocument(t, handler, owner, "copy.md", testserver.DocumentMarkdown(t, handler, source)).Artifact.ID
-		apitest.AwaitTextShows(t, handler, copied, "its open source", apitest.Contains(`state="open" copied_from="`+wave+`"`), nil)
-		testserver.SettleServed(t, served)
-		cut := apitest.DatabaseCut(t, database)
-		apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
-		apitest.AnswerDecisionBlock(t, handler, wave, "alice", []string{"Two"}, "", nil)
-		apitest.AwaitTextShows(t, handler, copied, "its answered source", apitest.Contains(`state="answered"`, `copied_from="`+wave+`"`), nil)
-		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+copied+"/text", cut), true)
-		asks := apitest.AskLines(apitest.DecodeBody[struct {
-			Asks []model.TextAsk `json:"asks"`
-		}](t, then).Asks)
-		if then.Code != http.StatusOK || !strings.Contains(asks, `#wave state="open" copied_from="`+wave+`"`) {
-			t.Errorf("the text of a copy on %s as of the cut: status=%d with these asks, want its block open and copied from %s:\n%s", owner, then.Code, wave, asks)
-		}
-	}
-}
-
-// TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue: the text of a document that holds an ask block,
-// and the text of a copy of that document on the same issue, read at a cut no more rows of any table
-// once another project has thousands more asks, one on each of its issues, and as many more issues
-// and documents, some of each before the cut and some after it, and write no temporary file. The
-// issue has 300 asks of its own that no document holds: with a few alone, the planner looks each up
-// by its key whether or not the statement holds it to that. The first count is of a database that
-// already holds thousands of each.
-func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
-	t.Parallel()
-	recorder := &testserver.EventReads{}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real(), Settle: 20 * time.Millisecond})
-	issue := apitest.CreateInteractionIssue(t, handler, "TEXT", "A text with an ask", "Context\n\n"+apitest.WaveAsk)
-	wave := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
-	copied := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "copy.md", testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)).Artifact.ID
-	apitest.AwaitTextShows(t, handler, copied, "its open source", apitest.Contains(`copied_from="`+wave+`"`), nil)
-	apitest.CreateInteractionIssue(t, handler, "OTHER", "Another project's first issue", "")
-	testserver.SettleServed(t, served)
-	exec := func(statement string, args ...any) {
-		t.Helper()
-		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	exec(askedQuestions, issue.Key, 300, apitest.DatabaseClock(t, database).Add(-time.Hour), "asks-here", false)
-	cut := apitest.DatabaseCut(t, database)
-	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
-	want := map[string]string{
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text?blocks=true": `"asks":[{"block_id":"wave","state":"open"}]`,
-		"/api/v1/artifacts/" + copied + "/text?blocks=true":                  `"asks":[{"block_id":"wave","state":"open","copied_from":"` + wave + `"`,
-	}
-	read := func(target string) apitest.RowsRead {
-		t.Helper()
-		took := recorder.ReadAtTheCut(t, handler, database, target, cut)
-		if !strings.Contains(took.Answer, want[target]) {
-			t.Fatalf("GET %s as of the cut answers other asks than %s: %s", target, want[target], took.Answer)
-		}
-		if took.Temporary > 0 {
-			t.Errorf("GET %s as of the cut wrote %.0f blocks to temporary files, want none", target, took.Temporary)
-		}
-		return took
-	}
-	const added = 1000
-	newest := 1
-	apitest.RequireNoMoreWork(t, slices.Sorted(maps.Keys(want)), 0, read, func() {
-		t.Helper()
-		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-			first, last := newest+1, newest+added
-			newest = last
-			keys := fmt.Sprintf(`array(select 'OTHER-' || n from generate_series(%d, %d) n)`, first, last)
-			apitest.RunCutBulk(t, database, fmt.Sprintf("write the issues OTHER-%d to OTHER-%d, their documents and asks", first, last), slices.Concat(
-				[]apitest.CutBulkStatement{{Text: `alter table artifacts disable trigger artifacts_scope_marks`, Arguments: nil}},
-				apitest.CutBulkInsert(apitest.CutBulkStatement{Text: unaskedOwners, Arguments: []any{"OTHER", first, last, from}}, keys),
-				[]apitest.CutBulkStatement{
-					{Text: `alter table artifacts enable always trigger artifacts_scope_marks`, Arguments: nil},
-					{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
-					{Text: askedOnEachIssue, Arguments: []any{"OTHER", from}},
-				}))
-		}
-		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
-			t.Fatal(err)
-		}
-	})
-}
+	insert into event_delivery_state (id, published_at) select id, created_at from written`
 
 // TestAnAnswersPollWithASinceAfterTheCutAnswersNothing: an agent's answers poll whose since is
 // later than the cut answers no items as of the cut (decision 12), since nothing after the cut
@@ -1335,7 +1305,7 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 		if tag, err := database.Pool.Exec(ctx, `update `+post.state+` set owed_at = now() where `+post.key+` = $1::uuid`, post.id); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("owe %s %s its block index: %s, %v", post.kind, post.id, tag, err)
 		}
-		if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: post.kind, ID: post.id}, apitest.TestOrigins); err != nil || !indexed {
+		if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: post.kind, ID: post.id}, apitest.TestOrigins); err != nil || !indexed {
 			t.Fatalf("the reconciliation indexed %s %s = %v (%v), want it indexed", post.kind, post.id, indexed, err)
 		}
 		var excerpt string
@@ -1400,7 +1370,7 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 // list, the issue read's open asks and the inbox), and so does each of its events in the issue's
 // event log, whose payloads the read fills with the present parts. So is the text of the block of
 // a reply to one of its parts, whether the block is removed and, with display trees, the text's
-// tree. The present read gives each ask's parts (requireAskPartsNow). No write changed a wording
+// tree. The present read gives each ask's parts. No write changed a wording
 // with no event, so each ask's read gives its wording.
 func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 	t.Parallel()
@@ -1417,7 +1387,7 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 			}
 			body["options"] = labels
 		}
-		return apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, issue+"/asks", body)).ID
+		return apitest.DecodeBody[displaymodel.AskMentionResponse](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, issue+"/asks", body)).ID
 	}
 	withOptions := open("Which day do we ship?", "Monday", "Tuesday")
 	questionOnly := open("Do we ship this week?")
@@ -1433,8 +1403,26 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 	}
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"selected": []string{"Monday"}}, "alice")
 	world.Settle(t)
+	partIDs := func(ask displaymodel.ShapedAsk) []string {
+		var ids []string
+		for _, option := range ask.Options {
+			ids = append(ids, option.ID)
+		}
+		if ask.Answer != nil {
+			ids = append(ids, ask.Answer.ID)
+		}
+		return ids
+	}
+	readAsk := func(t *testing.T, response *httptest.ResponseRecorder) askroutes.AskRead {
+		t.Helper()
+		return apitest.DecodeBody[askroutes.AskRead](t, response)
+	}
 	for _, id := range all {
-		requireAskPartsNow(t, handler, id)
+		present := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+id, nil, "alice")
+		apitest.RequireTaken(t, "GET the ask "+id+" at the present", present, http.StatusOK)
+		if ask := readAsk(t, present).Ask; ask.ID != id || ask.Revision < 1 || slices.Contains(partIDs(ask), "") {
+			t.Fatalf("the present read of ask %s does not show its revision and each part id: %+v", id, ask)
+		}
 	}
 	cut := takeCut()
 
@@ -1450,18 +1438,70 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 		}
 		requireNamedAbsent(t, place, object, absent, members...)
 	}
-	for _, read := range []struct{ name, target string }{
-		{"the issue's asks", issue + "/asks"},
-		{"the issue's own read", issue},
-		{"the inbox", "/api/v1/inbox"},
-		{"the issue's events", issue + "/events"},
-		{"the ask with options", "/api/v1/asks/" + withOptions},
-		{"the ask with no option", "/api/v1/asks/" + questionOnly},
-		{"the ask answered before the cut", "/api/v1/asks/" + answered},
+	oneAsk := func(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.ShapedAsk {
+		return []displaymodel.ShapedAsk{readAsk(t, response).Ask}
+	}
+	for _, read := range []struct {
+		name, target string
+		asks         func(*testing.T, *httptest.ResponseRecorder) []displaymodel.ShapedAsk
+	}{
+		{"the issue's asks", issue + "/asks", func(t *testing.T, response *httptest.ResponseRecorder) (asks []displaymodel.ShapedAsk) {
+			for _, row := range apitest.DecodeBody[[]displaymodel.IssueAskRow](t, response) {
+				asks = append(asks, row.ShapedAsk)
+			}
+			return asks
+		}},
+		{"the issue's own read", issue, func(t *testing.T, response *httptest.ResponseRecorder) (asks []displaymodel.ShapedAsk) {
+			for _, row := range apitest.DecodeBody[issues.IssueDetailForTest](t, response).OpenAsks {
+				asks = append(asks, row.ShapedAsk)
+			}
+			return asks
+		}},
+		{"the inbox", "/api/v1/inbox", func(t *testing.T, response *httptest.ResponseRecorder) (asks []displaymodel.ShapedAsk) {
+			for _, row := range apitest.DecodeBody[[]inbox.InboxAskForTest](t, response) {
+				asks = append(asks, row.ShapedAsk)
+			}
+			return asks
+		}},
+		{"the issue's events", issue + "/events", func(t *testing.T, response *httptest.ResponseRecorder) (asks []displaymodel.ShapedAsk) {
+			for _, event := range apitest.DecodeBody[[]core.ScopedEvent](t, response) {
+				if !strings.HasPrefix(event.Type, "ask.") {
+					continue
+				}
+				payload, err := json.Marshal(event.Payload)
+				if err != nil {
+					t.Fatalf("encode the payload of event %d: %v", event.ID, err)
+				}
+				stored := apitest.DecodeAnswer[model.AskEventPayload](t, payload)
+				ask := displaymodel.ShapedAsk{Ask: stored.Ask}
+				for _, option := range stored.Options {
+					ask.Options = append(ask.Options, displaymodel.AskOptionRead{AskOption: option})
+				}
+				if stored.Answer != nil {
+					ask.Answer = &displaymodel.AskAnswerWithTree{AskAnswer: *stored.Answer}
+				}
+				asks = append(asks, ask)
+			}
+			return asks
+		}},
+		{"the ask with options", "/api/v1/asks/" + withOptions, oneAsk},
+		{"the ask with no option", "/api/v1/asks/" + questionOnly, oneAsk},
+		{"the ask answered before the cut", "/api/v1/asks/" + answered, oneAsk},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			doc, absent := world.ReadAt(t, read.target, cut)
+			response, doc, absent := answerAtCut(t, handler, read.target, cut, false)
 			objects := apitest.AskObjects(doc)
+			typed := read.asks(t, response)
+			for _, ask := range typed {
+				if ask.Revision != 0 || slices.ContainsFunc(partIDs(ask), func(id string) bool { return id != "" }) {
+					t.Errorf("ask %s at the cut reads revision %d and the part ids %q, want none of them", ask.ID, ask.Revision, partIDs(ask))
+				}
+			}
+			for _, id := range all {
+				if held := slices.ContainsFunc(typed, func(ask displaymodel.ShapedAsk) bool { return ask.ID == id }); held != (len(objects[id]) > 0) {
+					t.Errorf("the answer at the cut holds ask %s: %t in its declared type, and %d times in its text", id, held, len(objects[id]))
+				}
+			}
 			if id, alone := strings.CutPrefix(read.target, "/api/v1/asks/"); alone {
 				if len(objects[id]) != 1 || objects[id][0].Object["question"] == "" {
 					t.Fatalf("the read of ask %s at the cut holds it %d times: %s", id, len(objects[id]), apitest.AbbreviateValue(doc))
@@ -1482,7 +1522,21 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 		})
 	}
 
+	typedAskEvents := func() []int64 {
+		t.Helper()
+		target := testserver.WithAsOf(t, issue+"/events", cut)
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		apitest.RequireTaken(t, "GET "+target, response, http.StatusOK)
+		var ids []int64
+		for _, event := range apitest.DecodeBody[[]core.ScopedEvent](t, response) {
+			if strings.HasPrefix(event.Type, "ask.") && string(model.StoredPayloadMembers(event.Payload)["id"]) == strconv.Quote(answered) {
+				ids = append(ids, event.ID)
+			}
+		}
+		return ids
+	}
 	eventsAt, absentAt := world.ReadAt(t, issue+"/events", cut)
+	typedAt := typedAskEvents()
 	apitest.SeedExec(t, api.ServerDepsForTest(world.Served).Store, "the events of the answered ask do not decode",
 		`update events set payload = jsonb_set(payload, '{urgency}', '7') where type like 'ask.%' and payload->>'id' = $1`, answered)
 	undecoded, absent := world.ReadAt(t, issue+"/events", cut)
@@ -1492,6 +1546,9 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 	if before, after := apitest.AskObjects(eventsAt)[answered], apitest.AskObjects(undecoded)[answered]; len(before) == 0 || len(after) != len(before) {
 		t.Fatalf("the answered ask stands %d times in the events at the cut and %d times once they do not decode", len(before), len(after))
 	}
+	if typed := typedAskEvents(); len(typedAt) == 0 || !slices.Equal(typed, typedAt) {
+		t.Fatalf("the answered ask's events at the cut are %v once they do not decode, want %v as before, and at least one", typed, typedAt)
+	}
 	for _, ask := range apitest.AskObjects(undecoded)[answered] {
 		requireParts(t, ask.Path, ask.Object, absent)
 		if count, given := ask.Object["referenced_by_count"]; given {
@@ -1499,15 +1556,23 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 		}
 	}
 
-	for _, read := range []struct{ name, target string }{
-		{"reply blocks in the issue's comments", issue + "/comments"},
-		{"reply blocks in the ask with options", "/api/v1/asks/" + withOptions},
-		{"reply blocks in the ask with no option", "/api/v1/asks/" + questionOnly},
-		{"reply blocks in the ask answered before the cut", "/api/v1/asks/" + answered},
+	askReplies := func(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.ShapedComment {
+		return readAsk(t, response).Replies
+	}
+	for _, read := range []struct {
+		name, target string
+		comments     func(*testing.T, *httptest.ResponseRecorder) []displaymodel.ShapedComment
+	}{
+		{"reply blocks in the issue's comments", issue + "/comments", func(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.ShapedComment {
+			return apitest.DecodeBody[[]displaymodel.ShapedComment](t, response)
+		}},
+		{"reply blocks in the ask with options", "/api/v1/asks/" + withOptions, askReplies},
+		{"reply blocks in the ask with no option", "/api/v1/asks/" + questionOnly, askReplies},
+		{"reply blocks in the ask answered before the cut", "/api/v1/asks/" + answered, askReplies},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			doc, absent := world.ReadAt(t, read.target, cut)
-			treesDoc, treesAbsent := world.ReadTreesAt(t, read.target, cut)
+			response, doc, absent := answerAtCut(t, handler, read.target, cut, false)
+			treesResponse, treesDoc, treesAbsent := answerAtCut(t, handler, read.target, cut, true)
 			alone := strings.HasPrefix(read.target, "/api/v1/asks/")
 			for _, id := range all {
 				reply := replies[id]
@@ -1518,6 +1583,16 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 				requireNamedAbsent(t, place, block, absent, "text", "removed")
 				treesPlace, treesBlock := replyBlockIn(t, treesDoc, reply, parts[id])
 				requireNamedAbsent(t, treesPlace, treesBlock, treesAbsent, "text", "removed", "text_tree")
+				for _, comments := range [][]displaymodel.ShapedComment{read.comments(t, response), read.comments(t, treesResponse)} {
+					index := slices.IndexFunc(comments, func(comment displaymodel.ShapedComment) bool { return comment.ID == reply })
+					if index < 0 {
+						t.Fatalf("the declared type of the answer at the cut holds no reply %s", reply)
+					}
+					if block := comments[index].ReplyBlock; block == nil || block.BlockID != parts[id] || block.Node == "" ||
+						block.Text != "" || block.Removed || len(block.TextTree) != 0 {
+						t.Errorf("the reply %s at the cut reads the block %+v, want %s with its node and no text", reply, block, parts[id])
+					}
+				}
 			}
 		})
 	}
@@ -1828,7 +1903,7 @@ func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 				if named := then.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
 					t.Errorf("the read at the cut names %s %q, want the cut %s", contracts.DispatchAsOfHeader, named, cut)
 				}
-				thread := apitest.DecodeBody[api.MessageReadForTest](t, then)
+				thread := apitest.DecodeBody[conversations.MessageReadForTest](t, then)
 				if thread.Message.ID != root.ID || len(thread.Replies) != 1 {
 					t.Errorf("the thread at the cut is %s with %d replies, want %s with s1's one reply", thread.Message.ID, len(thread.Replies), root.ID)
 				}

@@ -76,6 +76,9 @@ func TestAPassWhoseFilesOutlastItsDeadlineRecordsEveryRepositoryAndResumesTheFil
 	t.Parallel()
 	repos := []string{"acme/widgets", "acme/other"}
 	r, g := newSlowFilesReconcile(t, repos, 12, 0)
+	for _, repo := range repos {
+		seedPublicWindowRead(t, t.Context(), r.pool, repo)
+	}
 	clock := r.clock.(*clocktest.Fake)
 	g.mu.Lock()
 	g.slow = func() { clock.Advance(windowSlowRead) }

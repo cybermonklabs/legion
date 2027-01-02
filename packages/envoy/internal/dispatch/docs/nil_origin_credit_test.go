@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -286,8 +288,8 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 	}
 	logged, seen := loggedSince(sh, m), watch.since(mark)
 	reportLogged(t, logged, seen)
-	if len(logged) != 2 || len(seen) != 2 {
-		t.Fatalf("the browser's delete left %d logged update(s) and %d observed commit(s), want two of each: the browser's own and ygo's cleanup of the markers it left covering nothing (reearth/ygo #284)",
+	if len(logged) != 1 || len(seen) != 1 {
+		t.Fatalf("the browser's delete left %d logged update(s) and %d observed commit(s), want its own alone: the room keeps the markers that cover nothing now",
 			len(logged), len(seen))
 	}
 
@@ -304,16 +306,6 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 			browserCommit.authors, browserCommit.credited, want)
 	}
 
-	cleanup := seen[1]
-	if cleanup.origin != "nil" {
-		t.Errorf("the second logged update has origin %s, want the cleanup's nil: nothing else commits on the room here", cleanup.origin)
-	}
-	if cleanup.classes != 1 {
-		t.Errorf("the room recorded %d classes for the cleanup, want one: with none, what it was classified as says nothing", cleanup.classes)
-	} else if cleanup.changed {
-		t.Error("the cleanup was classified as a content change: it deletes the formatting markers the delete left covering no text, which no rendering carries")
-	}
-
 	waitForLandedAppends(t, service, artifactID)
 	after := readCreditState(service, artifactID)
 	afterPending := pendingAuthorRows(t, service.store, artifactID)
@@ -322,12 +314,12 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 	wantPending := append(actorKeysOf(beforePending), want...)
 	slices.Sort(wantPending)
 	if got := actorKeysOf(afterPending); !slices.Equal(got, wantPending) {
-		t.Errorf("the durable pending authors are %v, want %v: the browser's own update owes its connected browsers and nothing else does",
+		t.Errorf("the durable pending authors are %v, want %v: the browser's update owes its connected browsers",
 			got, wantPending)
 	}
 
 	sh.check(t)
-	shadowHoldsTheRoom(t, sh, room, service.renderingOf(room), "the browser's delete and ygo's cleanup of it")
+	shadowHoldsTheRoom(t, sh, room, service.renderingOf(room), "the browser's delete")
 	line := paragraphLine(t, roomMarkdown(t, service, artifactID), nilOriginParagraph)
 	t.Logf("the room's paragraph after the delete: %q", line)
 	if strings.Contains(line, nilOriginWord) || strings.Contains(line, "**") {
@@ -360,7 +352,7 @@ func testANilOriginCommitThatChangesTheText(t *testing.T) {
 
 	m := sh.measure()
 	mark := watch.mark()
-	writeInRoom(t, service, artifactID, "the cleanup ygo commits", noOrigin, func(fragment *crdt.YXmlFragment) func(*crdt.Transaction) {
+	writeInRoom(t, service, artifactID, "the commit with no origin", noOrigin, func(fragment *crdt.YXmlFragment) func(*crdt.Transaction) {
 		text := xmlTextWithPrefix(t, fragment, nilOriginParagraph)
 		at := text.Len()
 		return func(txn *crdt.Transaction) { text.Insert(txn, at, " Cleaned up.", nil) }
@@ -379,7 +371,7 @@ func testANilOriginCommitThatChangesTheText(t *testing.T) {
 		t.Fatal("the room did not classify the nil-origin commit, which writes text, as a content change, so this test no longer reaches the credit path")
 	}
 	if commit.credited {
-		t.Errorf("the nil-origin commit credited %v: ygo's own cleanup transaction is nobody's edit (reearth/ygo #284)", commit.authors)
+		t.Errorf("the nil-origin commit credited %v: a commit with no origin is nobody's edit", commit.authors)
 	}
 	after := commit.after
 	if after.creditSeq != before.creditSeq {
@@ -435,7 +427,7 @@ func testANilOriginCommitAnOpenWritesShadowMeasures(t *testing.T) {
 	m := sh.measure()
 	mark := watch.mark()
 	const cleaned = " Cleaned up."
-	writeInRoom(t, service, artifactID, "the cleanup ygo commits under an open write", noOrigin, func(fragment *crdt.YXmlFragment) func(*crdt.Transaction) {
+	writeInRoom(t, service, artifactID, "the commit with no origin under an open write", noOrigin, func(fragment *crdt.YXmlFragment) func(*crdt.Transaction) {
 		text := xmlTextWithPrefix(t, fragment, nilOriginParagraph)
 		at := text.Len()
 		return func(txn *crdt.Transaction) {
@@ -457,7 +449,7 @@ func testANilOriginCommitAnOpenWritesShadowMeasures(t *testing.T) {
 		t.Fatal("the room classified the nil-origin commit as a content change, so this test no longer reaches the shadow's credit (unchangedCredit)")
 	}
 	if commit.roomCredited {
-		t.Errorf("the nil-origin commit carries %v for the open write's shadow: ygo's own cleanup transaction is nobody's edit (reearth/ygo #284)",
+		t.Errorf("the nil-origin commit carries %v for the open write's shadow: a commit with no origin is nobody's edit",
 			commit.roomAuthors)
 	}
 	waitForLandedAppends(t, service, artifactID)

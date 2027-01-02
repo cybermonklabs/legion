@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-agent` gives the launcher the `dedupe_key` of each message, as `dev.theorem.legion/key` beside `dev.theorem.legion/deliveryId` in `session/prompt` and `_session/steering`. A message without a `dedupe_key` has no such field.
+time: 2027-01-01T02:13:41Z
+custom:
+  Issue: INFRA-8609

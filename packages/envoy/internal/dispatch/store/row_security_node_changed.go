@@ -14,22 +14,34 @@ const nodeChangedKeysDownHead = `-- Puts back events_row_security_stamp as 20261
 -- project alone. Run it only once no process serves a build that writes node.changed.
 `
 
-func eventsOfEveryProject(judged []string) string {
-	return "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "]) or t.type <> all (array[" + QuoteLiterals(judged) + "])"
+func eventsOfEveryProject(judged, ownerless []string) string {
+	return "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerless) + "]) or " + eventTypeOutside("t.type", judged)
 }
 
+func eventTypeOutside(column string, judged []string) string {
+	return column + " <> all (array[" + QuoteLiterals(judged) + "])"
+}
+
+// JudgesEventType reports whether the row rule judges events of the type: it reads each item that such an event can name.
+// An event of any other type is for readers of every project.
+func JudgesEventType(eventType string) bool { return slices.Contains(judgedEventTypes, eventType) }
+
+// UnjudgedEventTypeSQL is the opposite of JudgesEventType as a condition on the column that holds the event type.
+func UnjudgedEventTypeSQL(column string) string { return eventTypeOutside(column, judgedEventTypes) }
+
 func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
+	classes = beforeCheckIns(classes)
 	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
-		return kind == "node.changed"
-	}))
+	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(withoutCheckInEvents(judgedEventTypes), func(kind string) bool {
+		return kind == "node.changed" || kind == roleFailedEventType
+	}), withoutCheckInEvents(ownerlessEventTypes))
 	classes["events"] = events
 	return classes
 }
 
 // RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed.
 func RowSecurityNodeChangedSQL() (string, error) {
-	return eventsStampSQL(nodeChangedKeysHead, RowSecurityClasses)
+	return eventsStampSQL(nodeChangedKeysHead, beforeOnePlan(beforeRoleFailed(RowSecurityClasses)))
 }
 
 // RowSecurityNodeChangedDownSQL puts back the stamp of events that stood before.

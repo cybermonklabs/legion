@@ -10,7 +10,7 @@ import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
 import { BLOCK_ATTRIBUTE_TEXT, CHECK_WHEN_TEXT } from "./attribute-words";
-import { NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
+import { NO_GITHUB_READER_REASON, NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
 import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
@@ -327,6 +327,7 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   closed: "This issue is closed.",
   other_change_saving: "Another change to this issue is being saved.",
   no_pull_request_on_branches: NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  no_github_reader: NO_GITHUB_READER_REASON,
   github_unreadable: "Details are unavailable for this repository.",
   names_unreadable: "Could not load the names this issue's rows cite.",
   coverage_unreadable: "Could not load which checks serve each statement.",
@@ -335,6 +336,9 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   asks_unreadable: "Could not load the questions.",
   comments_unreadable: "Could not load the comments.",
   messages_unreadable: "Could not load the messages.",
+  asks_not_refreshed: "Could not refresh the questions. Showing what was last loaded.",
+  comments_not_refreshed: "Could not refresh the comments. Showing what was last loaded.",
+  messages_not_refreshed: "Could not refresh the messages. Showing what was last loaded.",
   spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
@@ -357,6 +361,9 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   handoff_missing: "No such handoff exists.",
   handoffs_unreadable: "Could not load the handoffs.",
   legion_unreadable: "Could not load the Legion status.",
+  steps_loading: "Loading Legion's runs…",
+  pin_event_loading: "Loading this event…",
+  pin_event_withheld: "You can no longer see this event.",
   references_loading: "Loading references…",
   references_unreadable: "Could not load the references.",
   change_not_sent: "Could not send the change.",
@@ -427,6 +434,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   add_label: "Add a label",
   add_priority: "Add a priority",
   advances_inherited: "inherited",
+  agents_following: "Agents following",
   also_under: "Also under",
   answer: "Answer",
   approval_document_criteria: "the verification",

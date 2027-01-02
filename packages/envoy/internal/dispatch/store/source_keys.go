@@ -33,7 +33,16 @@ func SourceOf(table, id string, read displaymodel.SearchProtection) displaymodel
 // FillSources gives each row that a source names the keys that the key fill would give it, after the rows that it takes
 // them from, and answers the sources in their order with the protection that their rows then store. A source whose row
 // does not stand, or still has no keys, stays Unfilled. It writes nothing for a row that has its keys. Where a row could
-// not be filled within sourceFillLimit, it answers the sources as they then stand together with the error.
+// not be filled within sourceFillLimit, it answers the sources as they then stand together with the error. A request
+// waits for FillSources, so its fill stops after 5 seconds and it says which sources still have no keys; its reads of the
+// sources after the fill take ctx's own limit. One slow row alone can take three and a half seconds, and the placing of
+// a session that another transaction holds a minute.
+//
+// It fills the sources that its caller names even while the key fill is paused. Like the fill's step
+// agent_sessions_projects, it places a session before it fills a row that takes its project from that session, because
+// the fill passes by a row that has its keys. It makes no row for an address that no session has written from, because
+// such a row would say that Dispatch knows a session of that name. No production code calls FillSources yet: it is for a
+// run of the command bar, before the run copies those sources.
 //
 // Each row is filled in a transaction of its own, under the key fill's timeouts, so what one call filled stays when
 // another row fails. A row that takes longer than they allow is tried again after a pause, and one that another
@@ -48,7 +57,7 @@ func (s *Store) FillSources(ctx context.Context, sources []displaymodel.SearchPr
 	if len(sources) == 0 {
 		return nil, nil
 	}
-	ctx = WithSystemWork(WithoutBeforeCommit(ctx))
+	ctx = WithSystemWork(AsideFromRequest(ctx))
 	places := map[string][]int{}
 	named := map[string][]string{}
 	for place, source := range sources {

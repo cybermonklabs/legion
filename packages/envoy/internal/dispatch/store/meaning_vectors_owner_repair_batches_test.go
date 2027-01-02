@@ -215,7 +215,7 @@ func TestAMoveOfTheOwnerDuringItsRepairLeavesNoCopyBehind(t *testing.T) {
 		_, err := meaningVectorOwnerRepairs{pool: one, clock: clock.Real(), hold: 150 * time.Millisecond, turn: time.Minute, pass: time.Minute}.run(ctx, 10)
 		ended <- err
 	}()
-	if err, early := awaitBlockedBy(t, db, holder.Conn().PgConn().PID(), pid, ended); early {
+	if err, early := awaitBlockedBy(t, db, BackendPID(holder), pid, ended); early {
 		t.Fatalf("the pass answers %v before it stands in the write of the third copy", err)
 	}
 	if err := errors.Join(mover.Commit(ctx), holder.Rollback(ctx)); err != nil {
@@ -257,7 +257,7 @@ func TestARepairLeavesTheOwnerOfAnOpenWriteForALaterPass(t *testing.T) {
 		repaired, err := RepairMeaningVectorOwners(ctx, one.Pool, 10)
 		ended <- result{repaired, err}
 	}()
-	r, early := awaitBlockedBy(t, db, writer.Conn().PgConn().PID(), pid, ended)
+	r, early := awaitBlockedBy(t, db, BackendPID(writer), pid, ended)
 	if !early {
 		t.Error("the repair of an owner under a write waits for the writer, want it to leave the owner alone")
 	}
@@ -508,7 +508,7 @@ func TestARepairLeavesACopyThatGoesToAnotherOwnerMeanwhile(t *testing.T) {
 		_, err := meaningVectorOwnerRepairs{pool: one, clock: clock.Real(), hold: time.Minute, turn: time.Minute, pass: time.Minute}.run(ctx, 1)
 		ended <- err
 	}()
-	if err, early := awaitBlockedBy(t, db, holder.Conn().PgConn().PID(), pid, ended); early {
+	if err, early := awaitBlockedBy(t, db, BackendPID(holder), pid, ended); early {
 		t.Fatalf("the repair answers %v before it stands in its delete", err)
 	}
 	if err := errors.Join(giver.Commit(ctx), holder.Rollback(ctx)); err != nil {

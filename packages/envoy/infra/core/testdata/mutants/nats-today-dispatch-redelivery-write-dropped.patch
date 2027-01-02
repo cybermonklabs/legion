@@ -4,8 +4,8 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -284,6 +284,9 @@
- 		b.stream(holder(topology.CICopiesStream), ClientsAccount, advisory)
+@@ -301,6 +301,9 @@
+ 		b.service(holder(kvStream+topology.WebhookHandledBucket), ClientsAccount, subject, Response{})
  	}
  	for _, bucket := range clientsKeyWrites() {
 +		if step == StepContainment && bucket == bus.WebhookRedeliveryBucket {
@@ -13,4 +13,4 @@
 +		}
  		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
  	}
- 	b.service(ServingAccount, ClientsAccount, bus.CatchupSessionSubjects, Response{Type: topology.ResponseSingleton, Threshold: CatchupSessionResponseThreshold})
+ 	b.service(ServingAccount, ClientsAccount, bus.CatchupSessionSubjects, Response{Type: ResponseSingleton, Threshold: CatchupSessionResponseThreshold})

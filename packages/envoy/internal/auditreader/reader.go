@@ -5,6 +5,7 @@
 package auditreader
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -23,10 +24,11 @@ import (
 type Timing struct {
 	// Minute is the span of a heartbeat.
 	Minute time.Duration
-	// UserLife is how long the hub keeps the user it admits at a connection.
+	// UserLife is the longest that the hub keeps the user it admits at a connection. The hub's auth
+	// callout can draw a shorter life (natscred.ShortestCalloutLife), and does not tell the reader.
 	UserLife time.Duration
-	// RenewBefore is how long before its user ends the reader starts to replace a connection, so it
-	// is also the longest the hub's auth callout may be away without a gap.
+	// RenewBefore is how long before the earliest end of its user the reader starts to replace a
+	// connection, so it is also the longest the hub's auth callout may be away without a gap.
 	RenewBefore time.Duration
 	// Retry is the wait from one attempt at a replacement to the next.
 	Retry time.Duration
@@ -36,23 +38,31 @@ type Timing struct {
 	Settle time.Duration
 	// Ping is the wait between two checks that the hub still answers.
 	Ping time.Duration
+	// Ask is the wait between two requests of the reader's own, where Config.AskAccountInfo is set.
+	// A minute that holds none of them counts nothing on a hub that nobody else asks.
+	Ask time.Duration
 }
 
 func Deployed() Timing {
 	return Timing{
 		Minute: time.Minute, UserLife: natsgrant.CalloutUserLife, RenewBefore: 5 * time.Minute,
-		Retry: 5 * time.Second, Settle: 2 * time.Second, Ping: 2 * time.Second,
+		Retry: 5 * time.Second, Settle: 2 * time.Second, Ping: 2 * time.Second, Ask: 30 * time.Second,
 	}
 }
 
 type Config struct {
 	Servers []string
 	Token   natscred.TokenReader
-	Replica string
-	Makers  Makers
-	Out     io.Writer
-	Log     *slog.Logger
-	Timing  Timing
+	Subject string
+	// AskAccountInfo has the reader ask the hub for its account's JetStream usage every Timing.Ask, so
+	// that the hub publishes an audit event even where nobody else asks it for anything. The request
+	// names no reply subject: the audit event is the whole use of it.
+	AskAccountInfo bool
+	Replica        string
+	Makers         Makers
+	Out            io.Writer
+	Log            *slog.Logger
+	Timing         Timing
 }
 
 // Reader owns transport state and accounting on Run's goroutine; credential reads, connections and
@@ -73,6 +83,7 @@ type Reader struct {
 	dialNext      time.Time
 	failures      int
 	complainedAt  time.Time
+	askNext       time.Time
 	buffer        int
 	now           func() time.Time
 
@@ -222,12 +233,28 @@ func (r *Reader) tend(ctx context.Context) {
 			r.endOverlap()
 		}
 	}
+	r.askAccountInfo()
 	now = r.now()
 	if r.acquiring || r.dialling || r.next != nil || now.Before(r.dialNext) {
 		return
 	}
 	if wants, _ := r.wantsConnection(now); wants {
 		r.readToken(now)
+	}
+}
+
+func (r *Reader) askAccountInfo() {
+	now, l := r.now(), r.current
+	if !r.config.AskAccountInfo || now.Before(r.askNext) || !l.settled(now, r.config.Timing.Settle) {
+		return
+	}
+	r.askNext = now.Add(r.config.Timing.Ask)
+	err := l.conn.LastError()
+	if !errors.Is(err, nats.ErrPermissionViolation) {
+		err = l.conn.Publish(natsgrant.AccountInfo, nil)
+	}
+	if err != nil {
+		r.complain("the audit reader could not ask the hub for its account's JetStream usage", err)
 	}
 }
 
@@ -288,11 +315,12 @@ func (r *Reader) wantsConnection(now time.Time) (wants, later bool) {
 	if l == nil || l.lameDuck {
 		return true, false
 	}
-	due := userEnd(l.started, timing)
-	if !l.tokenExpiry.IsZero() && l.tokenExpiry.Before(due) {
-		due = l.tokenExpiry
+	left := timing.UserLife
+	if !l.tokenExpiry.IsZero() {
+		left = min(left, l.tokenExpiry.Sub(l.started)-time.Second)
 	}
-	if now.Before(due.Add(-timing.RenewBefore)) {
+	earliest := l.started.Add(natscred.ShortestCalloutLife(left)).Truncate(time.Second)
+	if now.Before(earliest.Add(-timing.RenewBefore)) {
 		return false, false
 	}
 	return true, !l.tokenExpiry.IsZero() && l.tokenExpiry.Before(userEnd(l.connected, timing))
@@ -335,7 +363,7 @@ func (r *Reader) acceptDial(ctx context.Context, made dialled) {
 	r.pending = made.link
 	r.pending.checked = r.now()
 	var err error
-	r.pending.sub, err = r.pending.conn.ChanSubscribe(natsgrant.AuditSubject, r.pending.events)
+	r.pending.sub, err = r.pending.conn.ChanSubscribe(cmp.Or(r.config.Subject, natsgrant.AuditSubject), r.pending.events)
 	if err != nil {
 		r.adopt(dialled{link: r.pending, err: err})
 		return

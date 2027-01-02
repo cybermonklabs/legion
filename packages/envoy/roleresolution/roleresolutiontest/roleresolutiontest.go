@@ -20,6 +20,10 @@ import (
 // which a test claims a role as a session's plugin does.
 type Registry = store.Registry
 
+// RoleReleaseAuthority is internal/store.RoleReleaseAuthority: what a test may release a role's
+// claim under.
+type RoleReleaseAuthority = store.RoleReleaseAuthority
+
 // SessionRegistry is internal/session.SessionRegistry: the listener's session registry, through
 // which a test registers a session as its plugin does.
 type SessionRegistry = session.SessionRegistry

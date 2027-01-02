@@ -111,7 +111,10 @@ func TestAnAskWhoseWriteFailsAtTheEndLeavesNothingOfItself(t *testing.T) {
 			attempts, end := lateFailure(t, rig.database, failure.table, failure.condition)
 			for what, send := range routes {
 				failed := attempts()
-				requireAgreementRefusal(t, what+" whose commit fails", send(), http.StatusInternalServerError, "INTERNAL")
+				response := send()
+				t.Run(what+" whose commit fails", func(t *testing.T) {
+					apitest.RequireRefused(t, response, http.StatusInternalServerError, "INTERNAL")
+				})
 				if attempts() == failed {
 					t.Fatalf("%s reached no failing commit, so this proves nothing", what)
 				}

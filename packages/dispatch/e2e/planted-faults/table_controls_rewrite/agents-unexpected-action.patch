@@ -1,13 +1,13 @@
 diff --git a/packages/dispatch/web/src/features/agents/AgentsPage.tsx b/packages/dispatch/web/src/features/agents/AgentsPage.tsx
-index 9d6ecc67efa71ee8067e5de4149f6e6ba14ca16f..54b5945de573504b461965382728db7c59fe2703 100644
+index 724cf189fbcee21ba47dcae4787595ed348f2f4d..d687db623241448ac347b0ca1e715b7320b9af51 100644
 --- a/packages/dispatch/web/src/features/agents/AgentsPage.tsx
 +++ b/packages/dispatch/web/src/features/agents/AgentsPage.tsx
-@@ -839,6 +839,11 @@
-     <ControlRow
-       chips={chosen}
-       className="mb-3"
+@@ -1092,6 +1092,11 @@
+         ],
+       }}
+       keyScope="agents"
 +      main={{
-+        icon: null,
++        icon: "close",
 +        label: "Clear machine filter",
 +        onPress: () => onFilters({ machines: [] }),
 +      }}

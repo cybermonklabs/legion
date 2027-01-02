@@ -1,0 +1,124 @@
+# TYPE envoy_catchup_answers_refused_total counter
+# TYPE envoy_catchup_calls_dropped_total counter
+# TYPE envoy_catchup_calls_total counter
+# TYPE envoy_catchup_cases_total counter
+# TYPE envoy_catchup_copies_total counter
+# TYPE envoy_catchup_duty_held gauge
+# TYPE envoy_catchup_duty_last_run_timestamp_seconds gauge
+# TYPE envoy_catchup_heartbeat_mail_total counter
+# TYPE envoy_catchup_heartbeats_dropped_total counter
+# TYPE envoy_catchup_heartbeats_total counter
+# TYPE envoy_catchup_lists_total counter
+# TYPE envoy_catchup_lists_uncompared gauge
+# TYPE envoy_catchup_own_record_since_timestamp_seconds gauge
+# TYPE envoy_catchup_own_record_timestamp_seconds gauge
+# TYPE envoy_catchup_own_record_try_timestamp_seconds gauge
+# TYPE envoy_catchup_write_seconds histogram
+# TYPE envoy_catchup_writes_under_way gauge
+envoy_catchup_calls_total{call="list",outcome="bad_request"}
+envoy_catchup_calls_total{call="list",outcome="changed"}
+envoy_catchup_calls_total{call="list",outcome="end_unavailable"}
+envoy_catchup_calls_total{call="list",outcome="ended"}
+envoy_catchup_calls_total{call="list",outcome="list_too_large"}
+envoy_catchup_calls_total{call="list",outcome="no_group"}
+envoy_catchup_calls_total{call="list",outcome="no_list"}
+envoy_catchup_calls_total{call="list",outcome="no_place"}
+envoy_catchup_calls_total{call="list",outcome="no_request_id"}
+envoy_catchup_calls_total{call="list",outcome="not_sent"}
+envoy_catchup_calls_total{call="list",outcome="stored"}
+envoy_catchup_calls_total{call="list",outcome="unavailable"}
+envoy_catchup_calls_total{call="mail",outcome="bad_request"}
+envoy_catchup_calls_total{call="mail",outcome="gaps_full"}
+envoy_catchup_calls_total{call="mail",outcome="no_known_end"}
+envoy_catchup_calls_total{call="mail",outcome="no_list"}
+envoy_catchup_calls_total{call="mail",outcome="no_request_id"}
+envoy_catchup_calls_total{call="mail",outcome="not_sent"}
+envoy_catchup_calls_total{call="mail",outcome="other_mailbox"}
+envoy_catchup_calls_total{call="mail",outcome="page"}
+envoy_catchup_calls_total{call="mail",outcome="page_waits_for_old"}
+envoy_catchup_calls_total{call="mail",outcome="page_waits_for_row"}
+envoy_catchup_calls_total{call="mail",outcome="unavailable"}
+envoy_catchup_calls_total{call="receipt",outcome="bad_request"}
+envoy_catchup_calls_total{call="receipt",outcome="no_request_id"}
+envoy_catchup_calls_total{call="receipt",outcome="not_sent"}
+envoy_catchup_calls_total{call="receipt",outcome="other_mailbox"}
+envoy_catchup_calls_total{call="receipt",outcome="stored"}
+envoy_catchup_calls_total{call="receipt",outcome="too_high"}
+envoy_catchup_calls_total{call="receipt",outcome="unavailable"}
+envoy_catchup_calls_total{call="refuse",outcome="bad_request"}
+envoy_catchup_calls_total{call="refuse",outcome="no_request_id"}
+envoy_catchup_calls_total{call="refuse",outcome="not_here"}
+envoy_catchup_calls_total{call="refuse",outcome="not_sent"}
+envoy_catchup_calls_total{call="refuse",outcome="other_mailbox"}
+envoy_catchup_calls_total{call="refuse",outcome="refused"}
+envoy_catchup_calls_total{call="refuse",outcome="too_high"}
+envoy_catchup_calls_total{call="refuse",outcome="unavailable"}
+envoy_catchup_cases_total{case="build_refused"}
+envoy_catchup_cases_total{case="copy_beside_chain"}
+envoy_catchup_cases_total{case="copy_damaged"}
+envoy_catchup_cases_total{case="copy_too_young"}
+envoy_catchup_cases_total{case="handover_old"}
+envoy_catchup_cases_total{case="left_out_stays"}
+envoy_catchup_cases_total{case="list_foreign"}
+envoy_catchup_cases_total{case="list_number_too_high"}
+envoy_catchup_cases_total{case="list_old"}
+envoy_catchup_cases_total{case="list_passed_over"}
+envoy_catchup_cases_total{case="move_unknown"}
+envoy_catchup_cases_total{case="newest_not_there"}
+envoy_catchup_cases_total{case="number_went_back"}
+envoy_catchup_cases_total{case="other"}
+envoy_catchup_cases_total{case="place_wrong"}
+envoy_catchup_cases_total{case="replaced_unread"}
+envoy_catchup_cases_total{case="server_not_asked"}
+envoy_catchup_cases_total{case="store_settings"}
+envoy_catchup_cases_total{case="value_too_large"}
+envoy_catchup_copies_total{what="confirmed"}
+envoy_catchup_copies_total{what="expired"}
+envoy_catchup_copies_total{what="other"}
+envoy_catchup_copies_total{what="read_later"}
+envoy_catchup_copies_total{what="refused"}
+envoy_catchup_copies_total{what="repeated"}
+envoy_catchup_duty_held{duty="lists"}
+envoy_catchup_duty_held{duty="looks"}
+envoy_catchup_duty_held{duty="other"}
+envoy_catchup_duty_held{duty="renewal"}
+envoy_catchup_duty_last_run_timestamp_seconds{duty="lists"}
+envoy_catchup_duty_last_run_timestamp_seconds{duty="looks"}
+envoy_catchup_duty_last_run_timestamp_seconds{duty="other"}
+envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}
+envoy_catchup_heartbeat_mail_total{outcome="bad_mail"}
+envoy_catchup_heartbeat_mail_total{outcome="known"}
+envoy_catchup_heartbeat_mail_total{outcome="no_place"}
+envoy_catchup_heartbeat_mail_total{outcome="other"}
+envoy_catchup_heartbeat_mail_total{outcome="unknown"}
+envoy_catchup_heartbeats_total{outcome="bad_request"}
+envoy_catchup_heartbeats_total{outcome="ended"}
+envoy_catchup_heartbeats_total{outcome="no_place"}
+envoy_catchup_heartbeats_total{outcome="no_request_id"}
+envoy_catchup_heartbeats_total{outcome="not_sent"}
+envoy_catchup_heartbeats_total{outcome="other"}
+envoy_catchup_heartbeats_total{outcome="stands"}
+envoy_catchup_heartbeats_total{outcome="unavailable"}
+envoy_catchup_lists_total{what="compared"}
+envoy_catchup_lists_total{what="handed_over"}
+envoy_catchup_lists_total{what="other"}
+envoy_catchup_lists_total{what="renewed"}
+envoy_catchup_lists_total{what="repaired"}
+envoy_catchup_lists_total{what="taken_over"}
+envoy_catchup_own_record_try_timestamp_seconds{outcome="failed"}
+envoy_catchup_own_record_try_timestamp_seconds{outcome="held_back"}
+envoy_catchup_own_record_try_timestamp_seconds{outcome="other"}
+envoy_catchup_own_record_try_timestamp_seconds{outcome="other_faster"}
+envoy_catchup_own_record_try_timestamp_seconds{outcome="written"}
+envoy_catchup_write_seconds_bucket{le="+Inf"}
+envoy_catchup_write_seconds_bucket{le="0.005"}
+envoy_catchup_write_seconds_bucket{le="0.01"}
+envoy_catchup_write_seconds_bucket{le="0.025"}
+envoy_catchup_write_seconds_bucket{le="0.05"}
+envoy_catchup_write_seconds_bucket{le="0.1"}
+envoy_catchup_write_seconds_bucket{le="0.25"}
+envoy_catchup_write_seconds_bucket{le="0.5"}
+envoy_catchup_write_seconds_bucket{le="1"}
+envoy_catchup_write_seconds_bucket{le="10"}
+envoy_catchup_write_seconds_bucket{le="2.5"}
+envoy_catchup_write_seconds_bucket{le="5"}

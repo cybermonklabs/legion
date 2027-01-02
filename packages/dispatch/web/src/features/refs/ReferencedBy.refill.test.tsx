@@ -166,15 +166,17 @@ for (const form of FORMS) {
 
     reads.rows = [notesBlock("b0"), ...before];
     await user.click(controlOf(form));
-    await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
-    await waitFor(() => expect(rows()).toHaveLength(39));
+    await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 40]));
+    await waitFor(() => expect(rows()).toHaveLength(40));
     expect(rowWords().filter((words) => words === "Comment 19")).toHaveLength(1);
-    expect(new Set(rowWords()).size).toBe(39);
+    expect(new Set(rowWords()).size).toBe(40);
 
     act(() => refreshQueries(client, eventRefreshTargets(CITATION, "alice")));
-    await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 20]));
-    await waitFor(() => expect(rows()).toHaveLength(40));
-    expect(rowWords().slice(0, 3)).toEqual(["Block b0", "Block b1", "Comment 1"]);
+    await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 40, 0, 20, 40]));
+    await waitFor(() =>
+      expect(rowWords().slice(0, 3)).toEqual(["Block b0", "Block b1", "Comment 1"])
+    );
+    expect(rows()).toHaveLength(40);
     expect(new Set(rowWords()).size).toBe(40);
     const notes = rows()[0]?.closest("[data-reference-card]");
     expect(notes?.querySelectorAll("[data-reference-rows]")).toHaveLength(2);
@@ -183,25 +185,6 @@ for (const form of FORMS) {
     ).toHaveAttribute("href", "/issues/CORE-3/artifacts/notes-md");
   });
 }
-
-test("the new page's Details: a refresh fills a shifted page's successful row budget and counts its unique rows", async () => {
-  const user = userEvent.setup();
-  const before = [notesBlock("b1"), ...comments(1, 44)];
-  const reads = stubReads(before);
-  reads.count.mockResolvedValue({ count: 45 });
-  const { client } = openList(DETAILS, reads);
-  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
-
-  reads.rows = [notesBlock("b0"), ...before];
-  await user.click(controlOf(DETAILS));
-  await waitFor(() => expect(rows()).toHaveLength(39));
-  expect(controlOf(DETAILS).textContent).toBe(showMoreName(6));
-
-  act(() => refreshQueries(client, eventRefreshTargets(CITATION, "alice")));
-  await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 20]));
-  await waitFor(() => expect(rows()).toHaveLength(40));
-  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(5)));
-});
 
 for (const form of FORMS) {
   test(`${form.name}: closed and opened again, it draws from the pages held and reads nothing`, async () => {

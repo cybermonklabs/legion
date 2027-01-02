@@ -2,12 +2,12 @@ import { basename, resolve as resolvePath } from "node:path";
 import type {
   Actor,
   Artifact,
-  ArtifactUploadResponse,
   AskRead,
   CreateArtifactInput,
   DispatchEvent,
 } from "@legion/contracts";
 import { SESSION_ID_PATTERN } from "@legion/contracts";
+import type { ArtifactUploadV2 } from "@legion/contracts/dispatch-api-v2";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { bodyWasCut, carriedItem, type WholeBody, wholeCarriedBody } from "./delivery";
 import { leftOutWords } from "./dispatch-commands/as-of";
@@ -87,14 +87,14 @@ export async function textWithPictures(
   text: string,
   pictures: readonly LocalPicture[],
   owner: string,
-  upload: (input: CreateArtifactInput) => Promise<ArtifactUploadResponse>,
+  upload: (input: CreateArtifactInput) => Promise<ArtifactUploadV2>,
   actor: Actor
 ): Promise<string> {
   if (pictures.length === 0) return text;
   const lines: string[] = [];
   const addresses: string[] = [];
   for (const picture of pictures) {
-    let uploaded: ArtifactUploadResponse;
+    let uploaded: ArtifactUploadV2;
     try {
       uploaded = await upload({ name: picture.name, file: picture.file, actor });
     } catch (error) {

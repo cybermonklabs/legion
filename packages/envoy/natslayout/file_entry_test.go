@@ -59,22 +59,16 @@ func TestFileEntryNamesTheFileAndTheHashOfTheRestOfIt(t *testing.T) {
 	}
 }
 
-func TestFileEntryRenewedKeepsItsNameAndTakesTheHashOfTheChangedFile(t *testing.T) {
+func TestFileEntryWrittenAnewTakesTheHashOfTheChangedFile(t *testing.T) {
 	t.Parallel()
-	const tag, closed = `server_tags: ["envoy-layout-containment"]`, `server_tags: ["envoy-layout-containment", "closed"]`
 	text := hubFile(t, "authorization-containment.golden")
-	require.Contains(t, text, tag)
 	written := withEntry(t, "example-config", text)
-	changed := strings.Replace(text, tag, closed, 1)
+	changed := func(text string) string { return strings.Replace(text, "ping_max: 2", "ping_max: 3", 1) }
+	require.NotEqual(t, text, changed(text))
+	require.Equal(t, withEntry(t, "example-config", changed(text)), withEntry(t, "example-config", changed(written)))
 
-	renewed, err := natslayout.RenewFileEntry([]byte(strings.Replace(written, tag, closed, 1)))
-	require.NoError(t, err)
-	require.Equal(t, withEntry(t, "example-config", changed), string(renewed))
-
-	line := `server_metadata: {"envoy-file": "` + entryFor("example-config", text+"ping_max: 3\n") + "\"}\n"
-	renewed, err = natslayout.RenewFileEntry([]byte(written + "ping_max: 3\n"))
-	require.NoError(t, err)
-	require.Equal(t, text+line+"ping_max: 3\n", string(renewed), "a line added after the entry's stays after it")
+	line := `server_metadata: {"envoy-file": "` + entryFor("example-config", text+"max_payload: 1MB\n") + "\"}\n"
+	require.Equal(t, text+line+"max_payload: 1MB\n", withEntry(t, "example-config", written+"max_payload: 1MB\n"), "a line added after the entry's stays after it")
 }
 
 func TestFileEntryOfAFileWithNoneOfItsOwnIsRefused(t *testing.T) {
@@ -82,32 +76,21 @@ func TestFileEntryOfAFileWithNoneOfItsOwnIsRefused(t *testing.T) {
 	text := hubFile(t, "authorization-containment.golden")
 	written := withEntry(t, "example-config", text)
 	hash := strings.TrimPrefix(entryFor("example-config", text), "example-config ")
-	for name, c := range map[string]struct {
-		text, says string
-		renews     bool
-	}{
-		"no metadata":         {text, "no envoy-file entry", false},
-		"a level alone":       {text + levelLine, "no envoy-file entry", false},
-		"a changed file":      {strings.Replace(written, "ping_max: 2", "ping_max: 3", 1), "not the hash of this file", true},
-		"another hash":        {strings.Replace(written, hash, strings.Repeat("0", 64), 1), "not the hash of this file", true},
-		"no hash":             {strings.Replace(written, " "+hash, "", 1), "a name and a hash", false},
-		"a hash in capitals":  {strings.Replace(written, hash, strings.ToUpper(hash), 1), "a name and a hash", false},
-		"a name with a gap":   {strings.Replace(written, `"example-config `, `"example..config `, 1), "a name and a hash", false},
-		"two entries":         {strings.Replace(written, `{"envoy-file": `, `{"envoy-file": "`+entryFor("other-config", text)+`", "envoy-file": `, 1), "server_metadata", false},
-		"a name of two words": {strings.Replace(written, `"example-config `, `"example config `, 1), "a name and a hash", false},
+	for name, c := range map[string]struct{ text, says string }{
+		"no metadata":         {text, "no envoy-file entry"},
+		"a level alone":       {text + levelLine, "no envoy-file entry"},
+		"a changed file":      {strings.Replace(written, "ping_max: 2", "ping_max: 3", 1), "not the hash of this file"},
+		"another hash":        {strings.Replace(written, hash, strings.Repeat("0", 64), 1), "not the hash of this file"},
+		"no hash":             {strings.Replace(written, " "+hash, "", 1), "a name and a hash"},
+		"a hash in capitals":  {strings.Replace(written, hash, strings.ToUpper(hash), 1), "a name and a hash"},
+		"a name with a gap":   {strings.Replace(written, `"example-config `, `"example..config `, 1), "a name and a hash"},
+		"two entries":         {strings.Replace(written, `{"envoy-file": `, `{"envoy-file": "`+entryFor("other-config", text)+`", "envoy-file": `, 1), "server_metadata"},
+		"a name of two words": {strings.Replace(written, `"example-config `, `"example config `, 1), "a name and a hash"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, err := natslayout.FileEntryOf([]byte(c.text))
 			require.ErrorContains(t, err, c.says)
-			renewed, err := natslayout.RenewFileEntry([]byte(c.text))
-			if !c.renews {
-				require.ErrorContains(t, err, c.says)
-				return
-			}
-			require.NoError(t, err)
-			_, err = natslayout.FileEntryOf(renewed)
-			require.NoError(t, err)
 		})
 	}
 }

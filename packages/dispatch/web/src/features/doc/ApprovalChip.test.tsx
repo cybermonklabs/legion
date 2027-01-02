@@ -9,6 +9,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -46,6 +47,8 @@ import {
   takeFormRefusalFocus,
   useRefusalSurface,
 } from "./form-refusals";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -147,12 +150,65 @@ test("renders each approval state's label", () => {
   }
 });
 
+test("an approval stays the same chip in every state, so that the focus on it holds, and has the page's colours on the issue page", () => {
+  const client = new QueryClient();
+  const states: UncarriedApproval[] = [
+    { latest_version: 3, state: "awaiting" },
+    { latest_version: 3, state: "approved", version: 3 },
+    { latest_version: 4, state: "stale", version: 3 },
+    { latest_version: 4, state: "changes_requested", version: 4 },
+  ];
+  const drawn = (approval: UncarriedApproval) => (
+    <QueryClientProvider client={client}>
+      <NoTooltips>
+        <ApprovalChip artifact={artifact(approval)} variant="list" />
+      </NoTooltips>
+    </QueryClientProvider>
+  );
+  const [first, ...rest] = states;
+  if (first === undefined) throw new Error("no state");
+  const view = render(drawn(first));
+  try {
+    const chip = screen.getByRole("button");
+    expect(chip).toHaveAttribute("data-design-focus");
+    expect(chip).toHaveAttribute("data-palette", "page");
+    act(() => chip.focus());
+    const looks = new Set([chip.className]);
+    for (const state of rest) {
+      view.rerender(drawn(state));
+      expect(screen.getByRole("button")).toBe(chip);
+      expect(chip).toHaveFocus();
+      looks.add(chip.className);
+    }
+    expect(looks.size).toBe(3);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Approve and Request changes are the package's buttons, in the page's colours on the issue page", () => {
+  const awaiting = artifact({ latest_version: 3, state: "awaiting" });
+  for (const page of [false, true]) {
+    const view = renderChip(awaiting, "header", { page });
+    try {
+      for (const name of ["Approve", "Request changes"]) {
+        const button = screen.getByRole("button", { name });
+        expect(button).toHaveAttribute("data-design-focus");
+        expect(button.getAttribute("data-palette")).toBe(page ? "page" : null);
+      }
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
 test("a stale approval's label and title carry both the approved and latest version", () => {
   const view = renderChip(artifact({ latest_version: 5, state: "stale", version: 2 }), "list");
   try {
     const chip = screen.getByRole("button", { name: "Approved v2 · changed since" });
-    expect(chip.title).toContain("version 2");
-    expect(chip.title).toContain("is 5");
+    const versions = "Approved at version 2; the latest version is 5";
+    expect(chip).toHaveAccessibleDescription(versions);
+    expect(within(chip).getByTitle(versions)).toHaveTextContent("Approved v2 · changed since");
   } finally {
     view.unmount();
   }
@@ -174,7 +230,8 @@ test("the longest awaiting label is the chip's whole text, with no title standin
     const label = "Awaiting approval of spec.md v1 and verification.md v1";
     const chip = screen.getByRole("button", { name: label });
     expect(chip.textContent).toBe(label);
-    expect(chip.title).toBe("");
+    expect(chip.querySelector("[title]")).toBeNull();
+    expect(chip).toHaveAccessibleDescription("");
   } finally {
     view.unmount();
   }
@@ -189,6 +246,7 @@ test("the issue page names the latest version in a stale chip's label without a 
     const chip = screen.getByRole("button", { name: label });
     expect(chip.textContent).toBe(label);
     expect(chip).not.toHaveAttribute("title");
+    expect(chip.querySelector("[title]")).toBeNull();
   } finally {
     view.unmount();
   }
@@ -250,7 +308,7 @@ test("Approve hands the focus on once its write lands", async () => {
   const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
   const save = Promise.withResolvers<void>();
   const reread = Promise.withResolvers<Artifact>();
-  const read = spyOn(api, "getArtifact")
+  const read = spyOn(api, "getArtifactWithVersions")
     .mockResolvedValueOnce(awaiting)
     .mockReturnValue(reread.promise);
   const review = answerArtifactReviews().mockImplementation(async () => {
@@ -260,7 +318,7 @@ test("Approve hands the focus on once its write lands", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   function HeaderChip(): ReactNode {
     const { data } = useQuery({
-      queryFn: () => api.getArtifact(awaiting.id),
+      queryFn: () => api.getArtifactWithVersions(awaiting.id),
       queryKey: ["artifact", awaiting.id],
     });
     return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
@@ -1194,14 +1252,14 @@ async function reviewLandingLate(action: "Approve" | "Request changes") {
   const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
   const save = Promise.withResolvers<ArtifactReview>();
   const review = answerArtifactReviews().mockReturnValue(save.promise);
-  const read = spyOn(api, "getArtifact")
+  const read = spyOn(api, "getArtifactWithVersions")
     .mockResolvedValueOnce(awaiting)
     .mockResolvedValue(approved);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   function Host(): ReactNode {
     const [reviewed, setReviewed] = useState(false);
     const { data } = useQuery({
-      queryFn: () => api.getArtifact(awaiting.id),
+      queryFn: () => api.getArtifactWithVersions(awaiting.id),
       queryKey: ["artifact", awaiting.id],
     });
     return (
@@ -1268,10 +1326,15 @@ test("a late read after Approve leaves the Request changes that the reader has o
   const awaiting = artifact({ latest_version: 3, state: "awaiting" });
   const key = ["artifact", awaiting.id];
   client.setQueryData(key, awaiting);
-  const read = spyOn(api, "getArtifact").mockRejectedValue(new ApiError(503, { error: "down" }));
+  const read = spyOn(api, "getArtifactWithVersions").mockRejectedValue(
+    new ApiError(503, { error: "down" })
+  );
   const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
   function HeaderChip(): ReactNode {
-    const { data } = useQuery({ queryFn: () => api.getArtifact(awaiting.id), queryKey: key });
+    const { data } = useQuery({
+      queryFn: () => api.getArtifactWithVersions(awaiting.id),
+      queryKey: key,
+    });
     return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
   }
   const user = userOnFakeClock();
@@ -1316,12 +1379,15 @@ test.each([
   const user = userEvent.setup();
   const awaiting = artifact({ latest_version: 3, state: "awaiting" });
   const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
-  const read = spyOn(api, "getArtifact").mockResolvedValue(awaiting);
+  const read = spyOn(api, "getArtifactWithVersions").mockResolvedValue(awaiting);
   const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const key = ["artifact", awaiting.id];
   function HeaderChip(): ReactNode {
-    const { data } = useQuery({ queryFn: () => api.getArtifact(awaiting.id), queryKey: key });
+    const { data } = useQuery({
+      queryFn: () => api.getArtifactWithVersions(awaiting.id),
+      queryKey: key,
+    });
     return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
   }
   const stopFixup = emulateChromiumFocusFixup();
@@ -2246,14 +2312,14 @@ test("a kept Approve's Retry holds Approve while it is out, and Dispatch's refus
       retried.reject(new ApiError(403, { code: "FORBIDDEN", error: "only a reviewer approves" }));
     });
     await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toBe("only a reviewer approves")
+      expect(screen.getByRole("alert").textContent).toBe("only a reviewer approvesRetry")
     );
     expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
-    expect(afterWrites.rows()).toEqual([]);
+    expect(screen.getByTestId("pending-writes").textContent).toContain("only a reviewer approves");
+    expect(afterWrites.rows()).toHaveLength(1);
   } finally {
-    afterWrites.clear();
     page.unmount();
+    afterWrites.clear();
   }
 });
 
@@ -2309,10 +2375,10 @@ test("a kept Approve's refused own Retry is the chip's one alert, in Dispatch's 
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(words);
     expect(chip).toContainElement(alert);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(screen.getByTestId("pending-writes").textContent).toContain(words);
   } finally {
-    afterWrites.clear();
     page.unmount();
+    afterWrites.clear();
   }
 });
 
@@ -2398,8 +2464,9 @@ for (const moved of [false, true]) {
     );
     const doc = artifact({ latest_version: 3, state: "awaiting" });
     const { key, kept } = await keptBeforeReload({
+      about: `${doc.id}@3`,
       label: "Approval on Design notes",
-      request: createArtifactReviewRequest(doc.id, { state: "approved" }),
+      request: createArtifactReviewRequest(doc.id, { state: "approved", version: 3 }),
       subject: `review:${doc.id}`,
     });
     const retried = Promise.withResolvers<ArtifactReview>();
@@ -2432,8 +2499,8 @@ for (const moved of [false, true]) {
         await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toHaveFocus());
       }
     } finally {
-      writes.clear();
       view.unmount();
+      writes.clear();
     }
   });
 }
@@ -2490,6 +2557,64 @@ for (const state of ["live", "moved", "superseded", "uncaptured", "sibling"] as 
       if (state === "sibling") original.unmount();
       replacement.unmount();
       view.unmount();
+    }
+  });
+}
+
+for (const moved of [false, true]) {
+  const outcome = moved
+    ? "no form after the reader moved outside it"
+    : "the form that held it, and not to the form beside it";
+  test(`a refused press whose surface has gone gives the focus to ${outcome}`, async () => {
+    const key = "ask:ask-1";
+    const user = userEvent.setup();
+    const draw = (approve: boolean) => (
+      <>
+        <form aria-label="Holder">
+          {approve ? <button type="button">Approve</button> : null}
+          {approve ? null : <button type="submit">Send</button>}
+        </form>
+        <form aria-label="Beside">
+          <button type="submit">Answer</button>
+        </form>
+        <button type="button">Elsewhere</button>
+      </>
+    );
+    const holder = renderHook(useRefusalSurface);
+    const beside = renderHook(useRefusalSurface);
+    const pressed = renderHook(useRefusalSurface);
+    const view = render(draw(true));
+    const forms = {
+      beside: view.getByRole("form", { name: "Beside" }),
+      holder: view.getByRole("form", { name: "Holder" }),
+    };
+    const takes = (surface: number, root: Element) =>
+      takeFormRefusalFocus(key, surface, root, { kind: "answerForm", restoreDisabled: false });
+    try {
+      const approve = view.getByRole("button", { name: "Approve" });
+      await user.click(approve);
+      const press = pressOn(
+        pressed.result.current,
+        undefined,
+        (node) => approve.contains(node),
+        undefined,
+        forms.holder
+      );
+      if (moved) await user.click(view.getByRole("button", { name: "Elsewhere" }));
+      setFormRefusal(key, { error: specFormRefusal(), press });
+      expect(takes(holder.result.current, forms.holder)).toBe(false);
+
+      pressed.unmount();
+      view.rerender(draw(false));
+      if (!moved) expect(document.activeElement).toBe(document.body);
+      expect(takes(beside.result.current, forms.beside)).toBe(false);
+      expect(takes(holder.result.current, forms.holder)).toBe(!moved);
+      expect(takes(holder.result.current, forms.holder)).toBe(false);
+    } finally {
+      pressed.unmount();
+      view.unmount();
+      beside.unmount();
+      holder.unmount();
     }
   });
 }

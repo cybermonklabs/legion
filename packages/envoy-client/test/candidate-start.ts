@@ -6,10 +6,10 @@ export function candidateDeadline(
   env: Record<string, string | undefined> = process.env,
   report: (line: string) => void = (line) => process.stderr.write(`${line}\n`)
 ): { readonly portChosen?: PortChosen } {
-  if (env.LEGION_PROOF_DEADLINE_MS) return {};
+  if (env["LEGION_PROOF_DEADLINE_MS"]) return {};
   const fromNow = (): number => {
     const deadline = Date.now() + CANDIDATE_START_BOUND_MS;
-    env.LEGION_PROOF_DEADLINE_MS = String(deadline);
+    env["LEGION_PROOF_DEADLINE_MS"] = String(deadline);
     return deadline;
   };
   fromNow();

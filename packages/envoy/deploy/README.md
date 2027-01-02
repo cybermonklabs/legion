@@ -8,6 +8,8 @@ with Google directly, and the native Dispatch API.
 
 [Session mail](session-mail.md) gives the operator's report and give-again commands, the response to each session-mail alarm and the steps after a restore.
 
+[Session move](session-move.md) gives the operator's command that moves a session to the native path, each way it can end and what to do then.
+
 ## Host configuration lives in `compose/.env`
 
 Docker Compose reads `compose/.env` next to the compose files on every
@@ -63,23 +65,27 @@ defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
 against another checkout, Compose project, or dump directory.
 It skips a deployment when fetching fails or origin's `main` bookmark is missing or conflicted.
 
-The newest image drops the tables of the one-time fills, and the deployer starts it without asking.
-Where [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) asks for `legion-envoy-v51.1.1` first, for a late upgrade or on an old backup, take these steps from `packages/envoy/deploy`, with your own `COMPOSE_PROJECT` in place of `envoy-dispatch` if you set one:
+The newest image does none of the one-time work that earlier releases did, and the deployer starts it without asking.
+Where the upgrade steps of [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) have you run an earlier release first, such as `legion-envoy-v51.1.1` or `legion-envoy-v79.6.0`, for a late upgrade or on an old backup, take these steps from `packages/envoy/deploy`, with your own `COMPOSE_PROJECT` in place of `envoy-dispatch` if you set one:
 
 1. Stop the deployer's service, and keep it from starting with the host.
 
-2. Set `ENVOY_IMAGE_TAG=51.1.1` in `compose/.env`, and unset it in the shell, which overrides the file.
-   A release's image has the version alone as its tag, not `legion-envoy-v51.1.1`.
+2. Set `ENVOY_IMAGE_TAG` in `compose/.env` to the release that the guide has you run first, such as `51.1.1` or `79.6.0`, and unset it in the shell, which overrides the file.
+   A release's image has the version alone as its tag, not `legion-envoy-v79.6.0`.
 
-3. On an old backup, now restore the database and raise its event ids, as the upgrade guide says.
+3. On an old backup, now restore the database, then take the steps of the upgrade guide that begin at **After you restore a backup and before Dispatch starts**, its last one apart.
 
-4. Start `legion-envoy-v51.1.1` with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml pull dispatch` and then `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml up -d --no-deps dispatch`.
+4. Start that release with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml pull dispatch` and then `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml up -d --no-deps dispatch`.
 
-5. Once the guide's query answers `0`, start the deployer's service again, and let it start with the host.
-   `compose/.env` names another image than the newest one, so the deployer takes a dump, replaces `legion-envoy-v51.1.1` and records the new image.
+5. If you started `legion-envoy-v51.1.1`, wait until the guide's query on the one-time fills answers `0`.
+   Then stop it with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml stop dispatch`, set `ENVOY_IMAGE_TAG=79.6.0` in `compose/.env`, and take step 4 again.
+
+6. Once the work of `legion-envoy-v79.6.0` is done, as step 4 of the guide's upgrade steps says, start the deployer's service again, and let it start with the host.
+   `compose/.env` names another image than the newest one, so the deployer takes a dump, replaces the earlier release and records the new image.
 
 The deployer compares the newest image with `compose/.env`, never with the container that runs.
-While that file names the newest image, a pass starts nothing, so after a restore start Dispatch yourself with the second command of step 4, and with `ENVOY_IMAGE_TAG` unset in the shell.
+While that file names the newest image, a pass starts nothing, but once a newer one is published, a pass starts Dispatch.
+So after a restore for which the guide has you run no earlier release, stop the deployer's service, take the same steps of the upgrade guide, and start Dispatch yourself with the second command of step 4, with `ENVOY_IMAGE_TAG` unset in the shell, before the deployer's service.
 
 Both the deployer and `scripts/up-dispatch.sh` need a running Docker daemon, the Compose plugin
 (`docker compose version` must succeed), and `python3`. The deployer also needs `docker buildx`
@@ -127,17 +133,14 @@ to its clients as `PGPASSWORD` alone. `compose/dispatch.env.example`'s URL is in
 
 ## Listener configuration
 
-A listener creates none of the key-value buckets it keeps a copy of (`envoy_interests`,
-`envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, and `envoy_ci_state` with the GitHub
-route): a bucket deleted and created again under a running listener loses every write the deleted
-one acknowledged. So before `scripts/up-listener.sh` first starts one on a NATS server, the
-deployment's operator makes them with `envoy-infra buckets create`
-([`../infra/README.md`](../infra/README.md#envoy-infra-buckets)). A start that finds one missing
-waits, every route answering 503 and `/healthz` 503 `waiting` (its health check fails), and logs
-the ERROR `listener KV bucket is missing` until the bucket exists, but for `envoy_known_sessions`:
-a listener starts and serves without it, `/healthz` 200 `degraded` naming it, and logs it once at
-WARN. `compose/single-node.compose.yml`
-runs that command itself, as its `buckets` one-shot, since its NATS is its own.
+The operator provisions `envoy_interests`, `envoy_roles`, `envoy_sessions`, and `envoy_known_sessions`.
+A deployment with the GitHub route also needs the operator to provision `envoy_ci_state`.
+Replacing a bucket while a listener runs loses the writes the deleted bucket acknowledged.
+Run [`envoy-infra buckets create`](../infra/README.md#envoy-infra-buckets) before `scripts/up-listener.sh` first starts the listener on a NATS server.
+If a required bucket is missing at startup, every route answers 503 and `/healthz` answers 503 `waiting`, so the health check fails.
+The listener logs `listener KV bucket is missing` at ERROR until the bucket exists.
+If only `envoy_known_sessions` is missing, the listener starts, names it under `/healthz` 200 `degraded`, and logs it once at WARN.
+`compose/single-node.compose.yml` runs the same command in its one-shot `buckets` service for its own NATS server.
 
 Once the bucket exists, a rolling update of a listener reads it at once, and a release that changes what a producer writes into an envelope keeps one order: roll the listener Deployment, then the plugin pair, then the Dispatch Deployment, and expect the loss the middle step leaves.
 A plugin pair from before the change keeps every live delivery, because its card renderer drops a value it does not know, and loses from its 72-hour replay window every message the new value marks, so the window between the listener and the plugin pair is the window to keep short.
@@ -160,38 +163,27 @@ Rely on the answer for a private project only once the hub is split into account
 Before that split, a listener or a host user can have the server store a value of its choice under the key ([Who can change the stored answer](../ARCHITECTURE.md#session-access)).
 Keep no project private while a listener of the hub runs under a host's user: give each listener a user of its own first.
 
-### Waiting-items store
+### Fan-out's stores
 
-`envoy-infra topology apply` also creates `envoy_waiting_items`, which keeps the items whose receivers a listener cannot judge while Dispatch's session-access answer is missing ([its invariants](../ARCHITECTURE.md#invariants)).
-No listener of this release uses it, so deploying the store changes no delivery.
+Fan-out keeps two stores and has 24 readers, and `--set` says which of them a run of `envoy-infra topology apply` makes:
 
-At its limit of 4 GiB the store refuses new items and drops none.
-A full store is a delivery incident, since a listener cannot acknowledge the source of an item that the store refused.
-Restore the session-access answers and let the listener drain the store, and never purge or delete it to end an alert ([Waiting-items monitoring](../infra/docs/nats-hub.md#waiting-items-monitoring)).
+- `--set native` creates `envoy_fanout`, which keeps fan-out's rows, places, owners and behind marks, its eight readers, and `envoy_fanout_liveness`, whose keys end 7 seconds after their last write.
+- `--set today`, which is the default, makes the sixteen readers of `ENVOY_NOTIFICATIONS` and leaves that stream's configuration as it is.
+- `--set one` makes all of these, for a deployment with one set of servers.
 
-The logins of hosts, sessions and daemons must stand in another account than the store before the first project of the hub turns private.
-In the store's account such a login can fill the store, or store text of its choice under the key of an item that the listener has not stored yet, and the listener then loses that item.
+A run with `--stores` makes the sixteen readers only where `--set` is given too.
+`envoy-infra topology check` looks for the same readers as `apply` with the same flags.
+`envoy-infra topology list --json`, which takes `--set` too, names the readers of a declared store in its entry of `stores`, under `consumers`.
+It names the others under the top-level key `readers`, one entry `{"stream": …, "consumers": […]}` for each stream that the table does not declare and on which `apply` makes readers.
+A login that runs `apply` needs the create of each of these consumers, and no create or update of a stream that only `readers` names.
+No program of this release uses the two stores or the readers, so making them changes no delivery.
 
-Before you deploy a listener that uses the store, take these steps in this order:
-
-1. Update every hub configuration and the NATS auth service to a build with the waiting-items grants, since the hub refuses step 2 without them.
-   Give each cluster listener a user of its own: a listener that connects as its host's or Dispatch's user gets none of the grants.
-   On a hub without the auth service, copy `natsgrant.Topology()` into the topology user's `permissions` again, and check that no other static user with `permissions` of its own reaches the store.
-   Reconnect each listener whose grant comes from the auth service, since a connection keeps the grant it opened with.
-   On a VM hub the new grants [replace the VM](../infra/docs/nats-hub.md#updating-a-hub); a clustered hub reloads them without a restart.
-
-2. Make room on three servers, then create the store.
-   `fileStore` in the output of `envoy-infra topology list --json` is what the declared stores need on each server.
-   The `maxFileStoreGb` that a clustered hub derives does not cover them all, so set it, and expect the pods to roll one at a time.
-   To grow the disks, expand the three volume claims first, then bring the StatefulSet to the new size without replacing it, and raise `maxFileStoreGb` last: a changed `diskSizeGb` alone makes Pulumi plan to replace the protected StatefulSet and fail.
-   Run `envoy-infra topology apply` while the topology user stands in the store's account, and again after each error, since it stops at the first stream that the server refuses.
-   Then `envoy-infra topology check` must report no difference.
-
-3. Set the clustered hub's `waitingItemsMetricsImage` to a digest-pinned Envoy image that contains the metadata collector, which also rolls the pods, and install the three waiting-items rules of `packages/envoy/alerts/delivery.rules.yaml` with alert policies and destinations of your own.
-   Check that the metrics are scraped, that `envoy_waiting_items_metadata_present` is `1` on exactly one server, and that this server reports an empty store.
-
-4. Deploy the listener only once the grants, the stream and the alerts are live.
-   Where the hub sets `accountLayout`, first run `envoy-infra step-read` with the hub's `auth.conf` as its `--expected-render`: it must pass.
+`envoy_fanout` has a limit of 16,563 MiB on each of three servers.
+At the limit it refuses new writes and drops nothing.
+Update the hub configuration and the NATS auth service first, since the hub refuses the new stores and readers without their grants.
+Then make room on three servers: `fileStore` in the output of `envoy-infra topology list --json --set one` is what the declared stores need on each.
+For the native servers of a deployment with two sets, pass `--set native` instead.
+On a clustered hub, set `maxFileStoreGb` to hold it and expect the pods to roll one at a time; if the disks are too small, follow the [disk-growth order](../infra/docs/nats-hub.md#a-reload-not-a-replacement).
 
 ### Listener settings
 
@@ -202,7 +194,8 @@ Before you deploy a listener that uses the store, take these steps in this order
 | `ENVOY_ALLOW_REMOTE_NATS` | yes, for a shared NATS | Set to `1` to reach NATS on another host. Otherwise the listener refuses a non-loopback entry in `NATS_URLS` and names its position. `compose/listener.compose.yml` sets it. Point it only at the intended deployment, because a stream-owning listener can reconcile shared topology. |
 | `NATS_NKEY_SEED_FILE` | no | Path to a file holding the NATS user seed. The listener trims its contents and uses it instead of `NATS_NKEY_SEED`. An empty path, an unreadable file or contents that are not a user seed refuses startup. An unreadable file is reported without its path; the listener never logs the seed. With `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE` set, the listener uses that identity instead, and it refuses startup when a seed setting stands beside it. With none of the four set, it connects without a credential. Startup waits up to 180 seconds for NATS to accept a refused credential, measured from the first attempt. A credential still refused at the end of that wait stops the listener. A connection that gets in but lacks a required grant is a separate case; see [listener startup](../cmd/listener/README.md#start-what-ends-it-and-what-it-waits-out). |
 | `NATS_NKEY_SEED` | no | The NATS nkey user seed itself, when `NATS_NKEY_SEED_FILE` is unset. |
-| `ENVOY_NO_SESSION_CONSUMER_GRANT` | no | `true` for a listener whose NATS user holds none of the session consumers' calls and no read of their selection bucket, as Dispatch's user (`natsgrant.Dispatch`) holds none; `false`, empty or unset otherwise, and any other value refuses startup naming the variable. Such a listener sends none of those calls, each of which its hub would refuse and both sides would log at ERROR: it answers every registration `503 no_grant` with no call, runs no takeover pass, never takes the expiry walk (it may not read where a session's consumer stands, so mail that the session has read would count as unread), holds no copy for a session's consumer, sends no request for ClickHouse's durable, deletes no consumer of a session its reaper takes (it still deletes the session's record), relays no session and lists no consumers when it gains its durable binding, writes no session's consumer filter after an unsubscribe or a role takeover (answering as a refused write answers), and reads no cutover marker at its start or at a reconnect, running fixed names as a refused read would have it. A role claim through it keeps the machine the session's record names and writes that machine on its interest row too, so the session's own listener goes on relaying it and holding its messages. It reads no list of private projects either, so it may take no broker token. Its lists, role and session reads, claims, publishes and sends require `ENVOY_DISPATCH_PRINCIPAL`'s verified identity; the shared bearer is no fallback. It raises no followed-topic wake. `ENVOY_CONSUMER_NAMES=fresh`, `ENVOY_EDGE_PROJECTS` and `ENVOY_AGENT_SECRETS_URL` beside it each refuse startup naming both variables. Set it only while the user's grant holds none of those calls: a grant that gains the bucket's read, as Dispatch's fresh-names change gives Dispatch's user, needs the marker read, so that change unsets it. `gcp:Dispatch` renders it on the dispatch-listener. A listener build older than the variable ignores it. |
+| `ENVOY_MESSAGE_ID_KEY_FILE` | no | Path to the shared message id key file, containing exactly 64 lowercase hexadecimal characters and no newline. An empty path or a malformed key ends the start before anything is published. While the file cannot be read, the listener does not connect to NATS and publishes nothing: it logs `NATS connect failed; retrying` with this setting's name every 2 s, and starts once it can read the file. Dispatch refuses to start in each of these cases. Each NATS client reads it once and logs availability and the first 12 hexadecimal digits of SHA-256 over the file bytes, never the contents or path. Unset, derived storage ids keep their existing form. See [Keyed message ids](#keyed-message-ids) for the reader-first rollout. |
+| `ENVOY_NO_SESSION_CONSUMER_GRANT` | no | `true` for a listener whose NATS user holds none of the session consumers' calls and no read of their selection bucket, as Dispatch's user (`natsgrant.Dispatch`) and a `dispatch-listener` entry of `BROKER_NATS_SERVICES` (`natsgrant.DispatchListener`) hold none; `false`, empty or unset otherwise, and any other value refuses startup naming the variable. Such a listener sends none of those calls, each of which its hub would refuse and both sides would log at ERROR: it answers every registration `503 no_grant` with no call, runs no takeover pass, never takes the expiry walk (it may not read where a session's consumer stands, so mail that the session has read would count as unread), and its place age (`envoy_expiry_walk_place_age_seconds`) stays 0, holds no copy for a session's consumer, sends no request for ClickHouse's durable, deletes no consumer of a session its reaper takes (it still deletes the session's record), relays no session and lists no consumers when it gains its durable binding, writes no session's consumer filter after an unsubscribe or a role takeover (answering as a refused write answers), and reads no cutover marker at its start or at a reconnect, running fixed names as a refused read would have it. A role claim through it keeps the machine the session's record names and writes that machine on its interest row too, so the session's own listener goes on relaying it and holding its messages. It holds no broker token to the private projects, so it may take none. It reads their list, unless it connects as a static NATS user, to keep what is private from a Legion daemon. Its lists, role and session reads, claims, publishes and sends require `ENVOY_DISPATCH_PRINCIPAL`'s verified identity; the shared bearer is no fallback. It raises no followed-topic wake. `ENVOY_CONSUMER_NAMES=fresh`, `ENVOY_EDGE_PROJECTS` and `ENVOY_AGENT_SECRETS_URL` beside it each refuse startup naming both variables. Set it only while the user's grant holds none of those calls: a grant that gains the bucket's read, as Dispatch's fresh-names change gives Dispatch's user, needs the marker read, so that change unsets it. `gcp:Dispatch` renders it on the dispatch-listener. A listener build older than the variable ignores it. |
 | `ENVOY_LISTENER_PORT` | no | Defaults to `9020`. |
 | `ENVOY_LISTEN_HOST` | no | Defaults to `127.0.0.1`. |
 | `ENVOY_TRUSTED_PROXY_RANGES` | no | Comma-separated CIDRs of the proxies whose `X-Forwarded-For` the listener reads its caller from, such as an internal Application Load Balancer's proxy-only subnet; each is written as the network it names, none is `/0` and none is an IPv4-mapped IPv6 prefix, or the listener refuses to start, naming the entry's position. From a peer in them, the caller is the second-to-last entry of the one `X-Forwarded-For` line, the client the proxy appended, an IPv6 client by its /64; entries left of it choose nothing. That address is the caller record's `peer` and the broker-token check's per-address bucket. A `/v1` request from such a peer without that line gets `400`, logged as `listener: request from a forwarding proxy without the address it forwards`. A `/v1` request from such a peer without a broker token that verifies (no credential, the `ENVOY_API_TOKEN` bearer, an identity token, or a broker token the broker refuses) gets `401`, counted in `envoy_listener_proxy_refusals_total{path}` and logged as `listener: request through a trusted proxy without a broker token` with its forwarded `caller`, the class it `presented` and the `reason`, since every machine that reaches the proxy reaches the listener through it; a peer outside the ranges is served as before. A body-less request from such a peer that a route answers `503` gets its DPoP proof back, so the balancer's one retry of it is served. Unset, a listener that is no edge trusts no proxy, and every caller is its connection's address or, on `ENVOY_PROXY_PORT`, the one that the PROXY header names; an edge listener (`ENVOY_EDGE_PROJECTS`) trusts Google's front ends whether this is set or not. The boot line `listener API forwarding proxies:` names the ranges read. Every listener keeps an idle client connection open for 650 seconds, above the 600 seconds such a balancer keeps one to a backend. |
@@ -212,10 +205,85 @@ Before you deploy a listener that uses the store, take these steps in this order
 | `ENVOY_OIDC_ACCOUNTS` | no | `system:serviceaccount:<namespace>:<name>` subjects separated by commas or spaces: the only accounts whose projected tokens the OIDC pair admits. Unset or empty admits every account the issuer signs for, which is any pod of the cluster. A value that names no account (only blanks or commas) refuses startup naming the setting, and so does a comma that leaves an entry empty (a leading or trailing comma, or two in a row), naming which entry. Set without `ENVOY_OIDC_ISSUER` it refuses startup naming the pair it needs, and with an entry of another shape it refuses startup naming the entry; an unlisted account is answered 401 and logged `listener: service-account token rejected` with `reason` `not_listed` and the subject. |
 | `ENVOY_OIDC_GOOGLE_AUDIENCE` | conditional | Audience a caller's Google identity token must carry, for a caller on Google Cloud that holds no Kubernetes token (a Cloud Run service). The issuer is Google's, read as `ENVOY_OIDC_ISSUER`'s is: an issuer that does not answer discovery refuses no boot, a roll completes, and a Google identity token is answered `503` until it is read; `/healthz`'s `google` field and `envoy_listener_oidc_issuer_discovered{issuer="google"}` report it as `oidc` and `issuer="cluster"` report the cluster's. Set with `ENVOY_OIDC_GOOGLE_ACCOUNTS` or not at all; half the pair refuses to boot naming the missing one. |
 | `ENVOY_OIDC_GOOGLE_ACCOUNTS` | conditional | Service account addresses the Google pair admits, separated by commas or spaces and compared in lower case; the token must name one in its `email` claim with `email_verified` true, so the caller fetches it with `format=full`. An entry that is not an address refuses startup naming it, and so does a comma that leaves an entry empty. A refused token is logged `listener: Google identity token rejected` with its `reason` and, for a token that verifies, the account it names. |
-| `ENVOY_DISPATCH_PRINCIPAL` | no | Dispatch's verified service account: a `system:serviceaccount:<namespace>:<name>` subject the OIDC pair admits, or a service account address the Google pair admits. A listener Dispatch sends through must name it, and Dispatch must present its own identity (`ENVOY_ACCOUNT_TOKEN_FILE`, or `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` on Google Cloud), or Dispatch sends no direct message through the listener's send route; a message to a session that no store of the listener knows still goes, since Dispatch publishes it on the session's subject itself (`queueForUnknownSession`). Only that principal may send the source `dispatch`, which every Dispatch send carries, or `role` on `/v1/messages/send`, `dispatch_post` on `/v1/messages/publish`, or `keep_for` on either; a Legion daemon's own broker token may also send `keep_for`, of at most one hour, on a role publish to a role of its own project on `/v1/messages/publish`, which makes no publish Dispatch's own. On `/v1/messages/send` a daemon's `keep_for` with no `role` is refused `400` naming `keep_for`; one whose `role` is another project's, or whose keep time is past the hour, is refused naming `keep_for` (`403`, `400`), since the keep time is read first; and one within both is refused `403` naming `role`. Other callers receive `403` naming the field. If this value is unset, all callers but a Legion daemon's token for `keep_for` receive that refusal for each of them. Source `github` is refused `400` naming `source` from every caller, on `/v1/messages/send` and `/v1/messages/publish` alike, and `/v1/messages/publish` refuses source `dispatch` with `400` naming `source` on every topic but for this principal's publish that carries `dispatch_post` or `keep_for`. A refused send's `listener send` line records its source. Dispatch retries the same pending message or comment mention after `404 role_not_kept`, within an hour of the attempt's creation. A value of neither shape, or one no configured identity pair admits, prevents startup. The start-up log's `listener role marks:` line names this principal as the one caller whose send may carry `role` and source `dispatch`, or no caller while this value is unset. |
+| `ENVOY_DISPATCH_PRINCIPAL` | no | Dispatch's verified service account: a `system:serviceaccount:<namespace>:<name>` subject the OIDC pair admits, or a service account address the Google pair admits. A listener Dispatch sends through must name it, and Dispatch must present its own identity (`ENVOY_ACCOUNT_TOKEN_FILE`, or `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` on Google Cloud), or Dispatch sends no direct message through the listener's send route; a message to a session that no store of the listener knows still goes where Dispatch has NATS, unless it is `connected_only`, since Dispatch publishes it on the session's subject itself (`QueueForUnknownSession`). Only that principal may send the source `dispatch`, which every Dispatch send carries, or `role` on `/v1/messages/send`, `dispatch_post` on `/v1/messages/publish`, or `keep_for` on either; a Legion daemon's own broker token may also send `keep_for`, of at most one hour, on a role publish to a role of its own project on `/v1/messages/publish`, which makes no publish Dispatch's own. On `/v1/messages/send` a daemon's `keep_for` with no `role` is refused `400` naming `keep_for`; one whose `role` is another project's, or whose keep time is past the hour, is refused naming `keep_for` (`403`, `400`), since the keep time is read first; and one within both is refused `403` naming `role`. Other callers receive `403` naming the field. If this value is unset, all callers but a Legion daemon's token for `keep_for` receive that refusal for each of them. Source `github` is refused `400` naming `source` from every caller, on `/v1/messages/send` and `/v1/messages/publish` alike, and `/v1/messages/publish` refuses source `dispatch` with `400` naming `source` on every topic but for this principal's publish that carries `dispatch_post` or `keep_for`. A refused send's `listener send` line records its source. Dispatch retries the same pending message or comment mention after `404 role_not_kept`, within an hour of the attempt's creation. A value of neither shape, or one no configured identity pair admits, prevents startup. The start-up log's `listener role marks:` line names this principal as the one caller whose send may carry `role` and source `dispatch`, or no caller while this value is unset. |
+| `ENVOY_DISPATCH_ENDPOINTS` | no | `off` (the default, also when empty) or `on`; any other value stops the listener at startup. `on` makes the listener answer the five request subjects that `native.DispatchEndpointSubject` makes (`listenerwire/native/subjects.go`). Set it only on the listener beside `envoy-dispatch`, which connects as Dispatch's NATS user or under a `dispatch-listener` entry for the same machine id: any other NATS user is refused the subscriptions, and `/healthz` then answers `dispatch_endpoints` `false`. On a hub with a NATS auth service, `on` needs the login through it (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`), which alone gives that user the read of the private projects. Beside `NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE` it stops the listener at startup, naming both. The start checks no other login: with none, or with a user and a password in `NATS_URLS`, the listener starts, and on a hub without logins anybody who reaches the hub can send these requests. With `on`, `envoy_private_projects_unknown` reads 1 until Dispatch has finished the list of private projects, also where its bucket is missing. No Dispatch build uses these subjects yet. |
 | `ENVOY_WEBHOOKS` | no | Comma-separated enabled webhook providers. Without `github` the listener opens no CI store and publishes no CI settlements. With `github` the listener publishes GitHub's lane (`notifications.github.>`). Besides Dispatch's user and a `permissions` user whose rules allow it, two kinds of NATS user may publish on it directly: on a NATS whose users envoy-infra renders, a `listenerMachineId` user with `githubWebhook: true`; on a hub whose NATS auth service admits the listener, a `webhook-listener` entry of `BROKER_NATS_SERVICES`. On such a NATS, those publishes are refused under any other user. |
 | `ENVOY_GITHUB_WEBHOOK_SECRET` | conditional | Required when GitHub webhooks are enabled. |
 | `ENVOY_SLACK_SIGNING_SECRET` | conditional | Required when Slack webhooks are enabled. |
+
+### Cloud webhook intake
+
+Run `envoy-intake-receiver` at the public webhook address on Google Cloud or Amazon Web Services.
+The receiver checks each signature and waits for the cloud queue to confirm storage before it returns success.
+The listener takes events from separate queues for continuous integration (CI) events and all other events, then runs the same webhook handlers that answer direct HTTP requests.
+Keep the listener's webhook secrets set for the providers it handles so it can sign stored requests again after a secret change.
+
+| Program | Setting | Value |
+| --- | --- | --- |
+| Receiver and resend command | `ENVOY_INTAKE_QUEUE_CI`, `ENVOY_INTAKE_QUEUE_OTHER` | The two publish addresses. |
+| Listener | `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` | The two read addresses. |
+| Listener | `ENVOY_INTAKE_PUBSUB_REGION` | Google region for both work subscriptions, for example `us-west1`. |
+| Listener and resend command | `ENVOY_INTAKE_FAILED` | The failed queue's publish address for the listener and read address for the resend command. |
+| Listener | `ENVOY_INTAKE_IN_HAND_CI`, `ENVOY_INTAKE_IN_HAND_OTHER` | Positive limits on deliveries in hand, including active handlers and deliveries awaiting acknowledgment, on either provider. CI defaults to 8 and the other lane to 4. |
+| Listener | `ENVOY_INTAKE_FAILURE_LIMIT` | Positive duration such as `90m`. Defaults to `12h` when unset. Empty, zero, negative and malformed values stop startup. |
+| Listener | `ENVOY_INTAKE_SET_ASIDE` | Delivery IDs separated by commas or whitespace. The listener moves those events into the failed queue without trying them. |
+
+The two lanes share a memory budget for decoded bodies. While a delivery waits for room, the reader renews its lease.
+
+On Google Cloud, use `pubsub://<project>/<topic>` for a publish address and `pubsub://<project>/<subscription>` for a read address.
+Create the continuous integration, other-event, and failed-event subscriptions before starting any writer to their topics.
+Set message retention to 31 days on all three subscriptions and set their expiration policy to never expire, including the failed-event subscription that operators read only when resending.
+A publish to a topic with no subscription can succeed without preserving the message.
+Enable exactly-once delivery on both Pub/Sub work subscriptions and set `ENVOY_INTAKE_PUBSUB_REGION` to their serving region. This selects the same locational endpoint for every listener's pulls, lease changes, and acknowledgments.
+Envoy publishes up to 9.5 MB of compressed data per Pub/Sub delivery. At 128 CI deliveries in hand, those compressed bodies can retain about 1.2 GB before the other lane, transport buffers, and the listener's other work.
+Both queue lanes share a 64 MiB limit for decoded bodies. The listener keeps a waiting delivery leased until there is room to decode it.
+Include memory for decoded headers and handler allocations when sizing the listener.
+The listener counts only confirmed work acknowledgments. When Pub/Sub refuses a stale acknowledgment ID, the reader leaves the delivery with its current holder.
+On Amazon Web Services, use the HTTPS URL of each Simple Queue Service (SQS) queue.
+Set message retention to 14 days on all three queues before starting the receiver and listener.
+Give the receiver publish access to the two work queues, the listener read access to the two work queues and publish access to the failed queue, and the operator read access to the failed queue and publish access to the work queues.
+For SQS, publish access is `sqs:SendMessage`. Read access includes `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:ChangeMessageVisibility`.
+Protect work-queue publish access like the webhook signing secrets, because the listener signs and handles the events it reads from these queues.
+
+The listener warns after an hour of retryable failures, including when no other delivery passes.
+For a delivery queued more than three days ago, one hour of failures in the current listener is enough once another delivery in the same lane succeeds and the failing delivery has had another try.
+After seven days in a work queue, a delivery that still fails a retry moves to the failed queue even if no other delivery passes.
+Resending publishes a new work item with a new queue timestamp. The separate seven-day cutoff for continuous integration events uses their original receipt time and applies before the handler runs.
+
+To serve webhooks directly over HTTP, leave `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` and `ENVOY_INTAKE_FAILED` unset on the listener.
+Before enabling the reader, deploy the webhook-listener grant and provision `envoy_webhook_handled` with `envoy-infra topology apply --webhook-intake`.
+The listener requires 72-hour retention, room for 25 GiB per JetStream replica, and a bucket that refuses new writes at capacity while preserving the records it already holds.
+Use `fileStore` from `envoy-infra topology list --json --webhook-intake` to size each server before applying, with `--set one` too where the deployment has one set of servers. The bucket adds 27.5 GiB per server including Raft headroom.
+On a Google clustered hub, set `maxFileStoreGb` explicitly for the intake capacity. Keep the existing claim template size and use the [disk-growth order](../infra/docs/nats-hub.md#a-reload-not-a-replacement) if the retained claims need more room. Check that the preview preserves the StatefulSet and volumes.
+Amazon's `aws:NatsService` uses elastic file storage. If your server configuration sets a separate `max_file_store` limit, give it the capacity from the topology list before applying.
+Use `envoy-infra topology check --webhook-intake` to check the bucket configuration after provisioning.
+
+If a prerelease created the bucket without a byte limit, pause the webhook writers and inspect `KV_envoy_webhook_handled` in the account that owns it.
+Once retained bytes are below 25 GiB and the servers have room, update the existing stream's byte limit to `26843545600` in place. Keep its retention, history, replica count, and discard policy.
+Read the stream back and check that it kept its stored records before resuming the writers. `topology apply` refuses to lower an unlimited stream's byte limit.
+
+For a delivery queued for up to three days, the configured failure limit counts retry time while other deliveries in the same lane succeed.
+At the limit, the listener moves the delivery to the failed queue with reason `retry_time_exceeded`.
+
+Run `envoy-infra intake resend --limit 10` with the operator's queue settings to send up to ten failed deliveries again.
+The command prints IDs and reasons, and warns before sending a delivery older than 72 hours because an agent may receive it again.
+The original arrival time still applies to the seven-day limit for CI events.
+
+On Pub/Sub, the resend command writes the same [backlog counts as the receiver](../cmd/intake-receiver/README.md#observations).
+The listener writes `acknowledged` at the time Pub/Sub confirms a work-queue acknowledgment, including after a delivery moves to the failed queue.
+Use the queue's native visible and in-flight message counts on Amazon.
+
+### Rolling out the exact-copy absence proof
+
+Before a session-serving listener uses the exact-copy absence proof, install `$JS.API.STREAM.INFO.ENVOY_CI_COPIES` beside its existing copy GET.
+For static users, apply a hub render from the updated infrastructure plugin; add the same exact allow to an explicit `permissions` user whose configuration copies an edge grant.
+For callout users, deploy the updated auth service to every answering replica and reconnect the listeners afterward so their issued grants include it.
+A reload does not rewrite issued claims; a reconnecting client receives the grant its answering auth replica issues.
+At `first-hold`, `CLIENTS` reaches the copy stream through the whole JetStream API import from `JETSTREAM`; at `containment`, the exact INFO and GET are already imported from `STORE`.
+No new bridge, advisory, body-read or write permission is required.
+Check the INFO response through the listener's real credential and account, including its copy-stream name, epoch and detailed deletion metadata.
+Then observe one retained copy delivered, one genuinely expired reference settled, and an unknown or denied proof left pending with its stored copy intact.
+Grant arrays and local rendered fixtures do not establish that these rights reached a deployed connection.
 
 ### Recreating `ENVOY_CI_COPIES`
 
@@ -303,6 +371,41 @@ A webhook listener logs the WARN line `CI copy stream identity: a read answered 
 
 The fence, the list and the clear match no row when Dispatch holds no position for `dispatch-ci-copies` or `dispatch-ci-receipts`, or when a position's `stream_epoch` is not the live epoch that you set. The clear changes only debts that step 5 listed, that are still open and that name the retired epoch, never a debt of the live stream. A stale receipt can also start covered, when an earlier receipt of the same check and epoch has already been answered past its sequence. It leaves no row to list, and that delivery's state reaches Dispatch only through the check's later deliveries.
 
+### Keyed message ids
+
+The listener and Dispatch use the same `ENVOY_MESSAGE_ID_KEY_FILE` to derive storage ids.
+Keep the key away from sessions, agent pods and programs that run beside sessions; those programs retain their own stable random publication ids.
+The file contains exactly 64 lowercase hexadecimal characters representing 32 random bytes, without whitespace or a trailing newline.
+The deployment supplies the file and its read-only mount; the Compose examples do not mount it or pass the setting automatically.
+
+Deploy a reader-capable listener and Dispatch everywhere before mounting the file, including each machine listener until its login ends.
+The reader-capable release reads both clear and keyed storage ids without needing the key.
+Once the file is mounted, removing it returns to clear writes but does not permit a release older than that reader-capable floor.
+Compare the startup fingerprint across the writers without printing the key.
+Replacing the file does not change an existing client's key; a new client reads it at startup.
+An invalid configured file refuses Dispatch startup, `config check`, `migrate` and `migrate wait`, even with `DISPATCH_NATS_DISABLED=1`.
+Give migration containers the same configuration and file mount as the server.
+
+Only keyed writes add compatibility metadata on role kept lanes; clear writes retain their size boundary and their existing headers, except that a withdrawal mark carries no receipt headers.
+Keep and receipt headers are read only on listener-owned lanes, unqualified agent subjects and Dispatch's own form for a session.
+The listener reserves predictable future-copy room only at keyed listener admission, while the original sender awaits acceptance, including when no live session holds the role.
+Delivery of accepted mail checks the actual copy's complete headers and body against `max_payload`, and its headers against JetStream's 65,535-byte header-block limit.
+Required kept-copy metadata that alone exceeds either bound gets the typed metadata size refusal; a body already too large keeps its ordinary size refusal.
+Terminal-report paths send a sender notice or finish with a log-only disposition; a failed required report leaves the copy pending for retry.
+
+During mixed modes and for 72 hours afterward, a message can be stored twice.
+A host drops the second copy when both carry the same event id, but an HTTP resend can carry a fresh event id and reach the session twice.
+A clear and keyed role keep can each use one of the three tries, so an unclaimed role message can end after two hours rather than three.
+Dispatch tells the sender when the tries are used up.
+A copy with no sender produces no sender notice.
+While listeners with and without the key run together, two more things can happen:
+
+- A listener with the key can accept a kept role message whose caller key has tens of thousands of characters, and a listener without the key cannot copy it for the role's next holder.
+  The message ends, and its sender is told.
+
+- A role message that the stream stores 55 minutes or more after its holder was looked up, and whose role changes hands at that moment, can be delivered although its sender was told that it was not.
+  The listener's log line `listener role send's forward was stored past its fence` names each message that this can concern.
+
 ## Recreating a listener's durable
 
 Each listener reads the `ENVOY_NOTIFICATIONS` stream through one durable consumer of its machine,
@@ -337,8 +440,8 @@ the add can recreate it at its cursor.
 For a `listener`, `webhook-listener` or `edge-listener` machine, use that machine's own listener credential.
 It keeps the create and delete of its own durable; another machine's credential and the operator's credential are denied both.
 For an edge machine, pass `--inbox-prefix` to every `nats` command with the value returned by `natsgrant.EdgeInboxPrefix(<machine id>)`: `_INBOX_envoy_edge_` followed by the machine id in the listener's spelling, including `%2E` for each dot.
-The listener beside Dispatch cannot use this procedure yet: its Dispatch credential holds no delete of its durable, and no other grant authorizes that delete.
-That delete is refused until a later release gives Dispatch's grant the delete of its own listener's durable.
+The listener beside Dispatch cannot use this procedure yet: its credential, of kind `dispatch` or `dispatch-listener`, holds no delete of its durable, and no other grant authorizes that delete.
+That delete is refused until a later release gives one of the two grants the delete of that listener's durable.
 
 ```bash
 d='listener-<machine id>'
@@ -488,6 +591,8 @@ The delete gives up each message that `listener-<machine id>` still owes from be
 
 A listener that goes back to an earlier build with `ENVOY_CONSUMER_NAMES=fresh` reads through its old consumer again, and delivers again what this build acknowledged meanwhile.
 Where that consumer is gone, it makes one at new messages, and skips what this build had not acknowledged.
+Before an edge listener goes back, bring back the hub and the broker to the release that they ran with that build:
+a later one can refuse the edge listener the record of its own consumer, and then it makes no consumer.
 
 ## Dispatch configuration
 
@@ -504,6 +609,7 @@ curl "http://$(tailscale ip -4):8766/healthz"
 ```
 
 Compose passes `DISPATCH_SERVER_URL`, `NATS_URLS` and `DISPATCH_MACHINE_ID` (as `ENVOY_MACHINE_ID`) from `compose/.env` to Dispatch, but not `DISPATCH_SERVED_ORIGINS` or `DISPATCH_FORMER_ORIGINS`.
+It also passes `DISPATCH_NATIVE_NATS_URLS`, a second set of NATS servers for the live view of an agent, and unsets it where it is empty.
 The service does not mount an agent's `envoy.json`.
 Set `DISPATCH_NATS_DISABLED=1` when no NATS connection is available.
 When NATS is enabled, provision `ENVOY_NOTIFICATIONS` on the bus before starting Dispatch.
@@ -530,8 +636,9 @@ from the one Dispatch sent to. So Dispatch makes every send on its identity alon
 mention to a `session:` route, one to a `role:` route and a broadcast alike, and with none it
 refuses the send: the attempt fails at once, and its recorded error names these settings. A
 Dispatch with no identity, or whose listener names no principal, sends no direct message through
-the listener's send route. A message to a session that no store of the listener knows still goes,
-since Dispatch publishes it on the session's subject itself (`queueForUnknownSession`).
+the listener's send route. A message to a session that no store of the listener knows still goes
+where Dispatch has NATS, unless it is `connected_only`, since Dispatch publishes it on the
+session's subject itself (`QueueForUnknownSession`).
 
 - **On Google Cloud:** set Dispatch's `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` to the listener's
   `ENVOY_OIDC_GOOGLE_AUDIENCE`, put the address of Dispatch's VM service account in the listener's
@@ -612,7 +719,8 @@ A user name or password in any `NATS_URLS` entry overrides the file credential, 
 - The directory sits on a file system that keeps it across reboots and logouts, not a tmpfs such as `/run`, and not `/run/user/<uid>`, which goes at the user's last logout unless lingering is on; or the writer makes it before Docker starts at boot, since Docker's restart policy (`restart: unless-stopped`) also starts Dispatch at boot.
   `DISPATCH_NATS_TOKEN_DIR` names the directory itself, not a symlink that is repointed later: Docker resolves a symlink once, at start.
 
-- Dispatch reads the file at each connect and reconnects with a later token 10 minutes before the one it holds expires, so the writer replaces the token more than 10 minutes before it expires.
+- Dispatch reads the file at each connect and at each login that it renews.
+  It uses a token for another login only while that has more than 10 minutes left, so the writer replaces the token more than 10 minutes before it expires.
 
 - The image's user `envoy` has no fixed uid, and its uid can change with the image's base, so the token's directory and the file are readable by every user: the file at mode 0644, as Kubernetes projects a token, and the directory, with every directory under it, at mode 0755, since the bind's target takes its permissions.
   A directory above the token's directory is closed to other users of the host, since that directory is what keeps them from the token; the container sees only the directory it binds.

@@ -53,12 +53,15 @@ const replyBlockWrites = `, author(actor) as (
 	), nodes as (
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		select kind, id::text, kind, 'project', 'live', at, actor, 0 from post, author
+	), written as (
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select 'RBLOCK-1', (select coalesce(max(seq), 0) from events) + row_number() over (),
+		       case kind when 'ask' then 'ask.opened' else kind || '.created' end, actor,
+		       jsonb_build_object('id', id, 'body', 'A post.', 'question', 'A question?', 'created_at', at), false, at
+		from post, author
+		returning id, created_at
 	)
-	insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-	select 'RBLOCK-1', (select coalesce(max(seq), 0) from events) + row_number() over (),
-	       case kind when 'ask' then 'ask.opened' else kind || '.created' end, actor,
-	       jsonb_build_object('id', id, 'body', 'A post.', 'question', 'A question?', 'created_at', at), false, at, at
-	from post, author`
+	insert into event_delivery_state (id, published_at) select id, created_at from written`
 
 func replyBlockExec(t *testing.T, database *store.Store, statement string, args ...any) {
 	t.Helper()

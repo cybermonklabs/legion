@@ -100,6 +100,7 @@ function drawTabs(client: QueryClient, path: string) {
           artifactCount={0}
           issueKey="CORE-1"
           onBeforeTabChange={() => {}}
+          onSelect={() => {}}
           threads={threadsTabOn(search)}
         />
       </QueryClientProvider>

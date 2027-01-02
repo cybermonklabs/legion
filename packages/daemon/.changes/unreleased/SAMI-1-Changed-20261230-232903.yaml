@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    The architect no longer drafts an after_merge production check for every issue.
+    The tester no longer asks the architect for an after_merge check when none
+    exists, and plans no recheck of a deployment that does not hold the merge yet.
+time: 2026-12-30T23:29:03Z
+custom:
+    Issue: SAMI-1

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A person's message that comes again after a `/clear` or a `/resume` and the way back is reported as
+  read, also where its earlier prompt still waits in Claude Code's queue.
+time: 2026-12-31T06:30:00Z
+custom:
+  Issue: INFRA-8612

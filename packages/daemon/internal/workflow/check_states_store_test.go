@@ -57,9 +57,9 @@ func TestTheEngineTakesAStateEventAndChangesNothing(t *testing.T) {
 
 	reader := mergingEngine()
 	totals := 0
-	reader.cfg.ReadTotals = func(context.Context, []claim.Token) (FactReads, FactPendingFinals) {
+	reader.cfg.ReadTotals = func(string, FactAgents) *FactTotals {
 		totals++
-		return nil, nil
+		return nil
 	}
 	counted := &beginCounter{Pool: pool}
 	reader.ReadFact(t.Context(), counted, failed)

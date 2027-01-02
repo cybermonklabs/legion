@@ -37,9 +37,9 @@ const GitHubCaller = "merge_window"
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
 // An issue write that owes a link read and the end of that read also notify it, since they
 // change whether the evaluator takes the pull request's rank as read. Run's other wake is the
-// commit of any event (api.EventsChannel, which migration 0107's trigger notifies; cmd/dispatch
-// passes both): every write that can move an issue's delivery rank, a move of its board rank, a
-// status change to or from done, or a blocked_by link added or removed, appends its event in its
+// commit of any event (events.EventsChannel, on which the process's own read of the log wakes it;
+// cmd/dispatch passes both): every write that can move an issue's delivery rank, a move of its board
+// rank, a status change to or from done, or a blocked_by link added or removed, appends its event in its
 // own transaction, and each pass reads every rank anew, a moved one changing the snapshot's
 // fingerprint (fingerprintOf).
 const MergeWindowChannel = "dispatch_merge_window"
@@ -271,7 +271,8 @@ type Readiness struct {
 // GitHub numbers it (Position, 0 where none was read) and its state (State, GitHub's
 // MergeQueueEntryState, or "" where none was read), and AgainstHeld, whether a client put it
 // in the queue against a held verdict: the window's check posted at Head
-// was a failure when a read of the queue first found it there.
+// was a failure when a read of the queue first found it there. Titles that say the window
+// could not judge leave AgainstHeld clear.
 type QueueEntry struct {
 	Number, Position   int
 	Head, Group, State string

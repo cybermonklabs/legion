@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 func TestAPlainRefusalReplayedAsAProblemCarriesItsInvocationStepsOnce(t *testing.T) {
@@ -30,11 +31,7 @@ func TestAPlainRefusalReplayedAsAProblemCarriesItsInvocationStepsOnce(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			body, problem, err := replayedAnswer(apirefusal.V2Problem, 403, []byte(row.stored), nil)
-			if err != nil || !problem {
-				t.Fatalf("replayed %s as problem=%t (%v), want a problem", row.stored, problem, err)
-			}
-			if want := problemOf(t, row.want); string(body) != want {
+			if body, want := string(ReplayedBody(refusalform.V2Problem, 403, []byte(row.stored))), problemOf(t, row.want); body != want {
 				t.Errorf("replayed %s as %s, want %s", row.stored, body, want)
 			}
 		})
@@ -42,9 +39,8 @@ func TestAPlainRefusalReplayedAsAProblemCarriesItsInvocationStepsOnce(t *testing
 	t.Run("the plain form keeps steps", func(t *testing.T) {
 		t.Parallel()
 		stored := `{"code":"NOT_AUTHOR","error":"refused","steps":` + steps + "}\n"
-		body, problem, err := replayedAnswer(apirefusal.V2, 403, []byte(stored), nil)
-		if err != nil || problem || string(body) != stored {
-			t.Errorf("replayed %s in the plain form as %s (problem=%t, %v), want it unchanged", stored, body, problem, err)
+		if body := string(ReplayedBody(refusalform.V2, 403, []byte(stored))); body != stored {
+			t.Errorf("replayed %s in the plain form as %s, want it unchanged", stored, body)
 		}
 	})
 }

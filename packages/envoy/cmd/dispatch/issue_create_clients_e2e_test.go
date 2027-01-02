@@ -164,14 +164,15 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		"DISPATCH_AGENT_SECRETS_URL": brokerProxy.URL, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": apiFile,
 		"DISPATCH_SERVER_URL": proxy.URL,
 	}
-	without := []string{"DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
-	start := func(binary, setting, name, web string) *dispatchProcess {
+	without := append(hookSettingNames(), "DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED")
+	start := func(build dispatchOptions, setting, name, web string) *dispatchProcess {
 		settings["DISPATCH_ISSUE_CREATE_SCOPE"] = setting
 		omit := append([]string(nil), without...)
 		if setting == "unset" {
 			omit = append(omit, "DISPATCH_ISSUE_CREATE_SCOPE")
 		}
-		p := startDispatchProcessWith(t, database, dispatchOptions{Binary: binary, Env: settings, Without: omit, WebDist: web})
+		build.Env, build.Without, build.WebDist = settings, omit, web
+		p := startDispatchProcessWith(t, database, build)
 		logs[name] = p.Process
 		t.Cleanup(func() { receiverStop(t, p.Process) })
 		if p.healthyOrGiveUp() != nil {
@@ -190,7 +191,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 			t.Fatal("client migration prerequisite: wrong producer/receiver migration state")
 		}
 	}
-	old := start(base, "unset", "producer", "")
+	old := start(dispatchOptions{Binary: base, EarlierBuild: true}, "unset", "producer", "")
 	migration(false)
 	cookie := receiverSignIn(t, proxy.URL, issuer, &secrets)
 	config.Cookie = cookie.Name + "=" + cookie.Value
@@ -201,7 +202,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	}
 	receiverEvidence(t, evidence, "token-scopes-before.json", before)
 	receiverStop(t, old.Process)
-	off := start(head, "off", "receiver-off", "")
+	off := start(dispatchOptions{Binary: head}, "off", "receiver-off", "")
 	migration(true)
 	after := receiverTokenScopes(t, conn)
 	receiverEvidence(t, evidence, "token-scopes-after.json", after)
@@ -214,7 +215,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	config.Cookie = cookie.Name + "=" + cookie.Value
 	run("old-cli")
 	receiverStop(t, off.Process)
-	on := start(head, "on", "receiver-on", os.Getenv("ISSUE_CREATE_WEB_DIST"))
+	on := start(dispatchOptions{Binary: head}, "on", "receiver-on", os.Getenv("ISSUE_CREATE_WEB_DIST"))
 	config.Cookie = ""
 	run("clients")
 	receiverStop(t, on.Process)

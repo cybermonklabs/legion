@@ -387,14 +387,14 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	var orderedPlacements []string
 	if err := database.Pool.QueryRow(ctx, `
 		select array(
-			select block_id || ':' || coalesce(parent_block_id, '<null>') || ':' || coalesce(position::text, '<null>')
+			select block_id || ':' || coalesce(parent_block_id, '<null>')
 			from document_blocks where artifact_id = $1 order by position, block_id
 		)
 	`, nested.artifact).Scan(&orderedPlacements); err != nil {
 		t.Fatalf("read the ordered block placements: %v", err)
 	}
-	if want := []string{"top1:<null>:0", "mid:top1:1", "leaf:mid:2", "top2:<null>:3"}; !slices.Equal(orderedPlacements, want) {
-		t.Errorf("document_blocks holds ordered block:parent:position values %v, want %v", orderedPlacements, want)
+	if want := []string{"top1:<null>", "mid:top1", "leaf:mid", "top2:<null>"}; !slices.Equal(orderedPlacements, want) {
+		t.Errorf("document_blocks holds the ordered block:parent values %v, want %v", orderedPlacements, want)
 	}
 	wantParents := map[string]string{"top1": "", "mid": "top1", "leaf": "mid", "top2": ""}
 	for block, parent := range wantParents {

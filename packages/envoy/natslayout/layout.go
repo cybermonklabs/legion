@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/topology"
 )
 
 // The accounts the steps declare. JETSTREAM holds the notification stream at every step, and every
@@ -22,6 +21,7 @@ const (
 	CatchupStoreAccount   = "CATCHUP_STORE"
 	ServingAccount        = "SERVING"
 	IntakeAccount         = "INTAKE"
+	MoveToolAccount       = "MOVETOOL"
 	BrokerWakeAccount     = "BROKER_WAKE"
 	MailboxesAccount      = "MAILBOXES"
 	LegacyAccount         = "LEGACY"
@@ -34,13 +34,13 @@ const (
 	StoreAccount          = "STORE"
 )
 
-// SystemAccount is nats-server's system account, which no step declares: the hold's census user
-// sits in it at every step.
+// SystemAccount is nats-server's system account, which no step declares: the hold's census user and
+// the connection-cut login sit in it at every step.
 const SystemAccount = "$SYS"
 
 // SourceGlobal is nats-server's global account, where every store and client sits with no layout.
-// It is only ever a move's source: an accounts block cannot declare it, and a layout places no user
-// in it, since it loses JetStream as soon as the render declares any account.
+// It is only ever a move's source: NATS's own releases refuse an accounts block that declares it, and a
+// layout places no user in it, since it loses JetStream as soon as the render declares any account.
 const SourceGlobal = "$G"
 
 const readerAccountPrefix = "READER_"
@@ -72,20 +72,9 @@ type Placement struct {
 }
 
 // ServiceImport is a service import of the account that lists it, of Subject from From's export
-// of it. Alias, "" for a same-name import, is the importing account's own subject for it: a literal
-// alias under $JS.<alias>.API. for a JetStream API request a JetStream-enabled account imports from
-// another account, whose own JetStream would otherwise answer the same $JS.API. request.
+// of it, under its own name: the account's clients send its requests on Subject.
 type ServiceImport struct {
-	Subject, From, Alias string
-}
-
-// LocalSubject is the subject a client of the importing account sends the import's requests on:
-// Alias, or Subject for a same-name import.
-func (i ServiceImport) LocalSubject() string {
-	if i.Alias != "" {
-		return i.Alias
-	}
-	return i.Subject
+	Subject, From string
 }
 
 // Local is where a stream import puts the subjects it imports in the importing account: under
@@ -129,10 +118,22 @@ func (i StreamImport) LocalSubject() string {
 	return i.Subject
 }
 
+// ResponseType is how many answers a request across an account takes: one (ResponseSingleton) or a
+// stream of them (ResponseStream), as nats-server's response_type of a service export names them.
+// Its zero value is no type, and Declared refuses a storage call that carries none rather than
+// reading it as the server's default.
+type ResponseType int
+
+// The response types a storage call carries.
+const (
+	ResponseSingleton ResponseType = iota + 1
+	ResponseStream
+)
+
 // Response is a service export's response type and threshold, the zero value for neither, which
 // nats-server reads as one response kept for its default time.
 type Response struct {
-	Type      topology.ResponseType
+	Type      ResponseType
 	Threshold time.Duration
 }
 
@@ -184,66 +185,42 @@ func (a Account) clone() Account {
 // Move is a store a step moves From one account To another.
 type Move struct{ Store, From, To string }
 
-// DisjointPair is two service imports of Account whose subject patterns overlap, which pass only as
-// this listed pair: the server writes on First only subjects of the form FirstForm and on Second
-// only subjects of the form SecondForm, and ClientDeny refuses every client each subject both
-// patterns match, so no message reaches both imports.
-type DisjointPair struct {
-	Account, First, Second, FirstForm, SecondForm string
-	ClientDeny                                    []string
-}
-
 // Reader is one of fan-out's provisioned readers: its stream and its durable.
 type Reader struct{ Stream, Durable string }
 
-// ContextStream is one subject of the context source that crosses as a stream.
-type ContextStream struct{ Subject string }
-
-// ContextService is one service crossing of the context source: Subject in the account that holds
-// the context records, Local in Notifications, and its response.
-type ContextService struct {
-	Subject, Local string
-	Response       Response
-}
-
-// CatchupStorageCall is one call of catch-up's storage grant: Call, the subject of a request or a
-// stored publish; Target, the store it names (a bucket by its stream, KV_<bucket>) or the durable
-// it names, by its name; and the Response its answer takes.
+// CatchupStorageCall names the store for one request or stored publish. Target is its stream name,
+// including KV_<bucket> for a bucket; Response specifies how its answer crosses accounts. On the
+// records of session moves (native.TransfersBucket) Call is a read, since the move tool's account
+// alone writes them.
 type CatchupStorageCall struct {
 	Call, Target string
-	Response     topology.ResponseType
+	Response     ResponseType
 }
 
-// Inputs are what a step's declaration takes beyond itself: the edge machines whose inbox prefixes
-// the delivery exports name, the context source's crossings and fan-out's readers, which the
-// topology's rows give (TopologyInputs), catch-up's live subjects, and catch-up's storage calls
-// with the subjects each of catch-up's target streams captures beyond those this module declares,
-// by the stream's name.
+// Inputs supplies edge-machine inboxes, fan-out readers, and catch-up storage calls. TopologyInputs
+// derives production values from topology and the storage grant. CatchupStreamSubjects supplies
+// additional capture-validation facts, not stream provisioning.
 type Inputs struct {
 	EdgeMachines          []string
-	ContextSourceServices []ContextService
-	ContextSourceStreams  []ContextStream
 	FanoutReaders         []Reader
-	CatchupLiveSubjects   []string
 	CatchupStorageCalls   []CatchupStorageCall
 	CatchupStreamSubjects map[string][]string
 }
 
 // Layout is one step's declaration: its accounts in render order, the account the callout places
 // an occupant it has no placement for in, each occupant's placement, the stores the step moves,
-// the listed disjoint pairs, and the context source, readers and catch-up live subjects it was
-// built from.
+// and the readers it was built from. From the containment cut on, an account imports a stream's
+// flow control only beside the create of each of that stream's consumers (verify's rule
+// flow-control-export). A consumer that is acknowledged by its flow control counts such an answer
+// as an acknowledgement, so whoever can send one can move the consumer past messages that nobody
+// handled.
 type Layout struct {
-	Step                  Step
-	CalloutAccount        string
-	Accounts              []Account
-	Placements            []Placement
-	Moves                 []Move
-	Disjoint              []DisjointPair
-	ContextSourceServices []ContextService
-	ContextSourceStreams  []ContextStream
-	FanoutReaders         []Reader
-	CatchupLiveSubjects   []string
+	Step           Step
+	CalloutAccount string
+	Accounts       []Account
+	Placements     []Placement
+	Moves          []Move
+	FanoutReaders  []Reader
 }
 
 // Place is the account the layout places o in: its placement's, else CalloutAccount, which is ""
@@ -285,20 +262,6 @@ func (l Layout) GlobalSourceStores() []string {
 		}
 	}
 	return stores
-}
-
-// HolderAt is the account in which step declares stream: SourceGlobal at StepNone, and "" for a
-// stream that no step declares.
-func HolderAt(step Step, stream string) string {
-	table := stores()
-	i := slices.IndexFunc(table, func(st store) bool { return st.stream == stream })
-	switch {
-	case i < 0:
-		return ""
-	case step == StepNone:
-		return SourceGlobal
-	}
-	return table[i].holderAt(step)
 }
 
 // AccountWord is the word that names account in its operator user and its reply prefixes:

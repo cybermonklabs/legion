@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "CONFIGURED_TAGS", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 exports_files(
     [
@@ -23,7 +22,11 @@ exports_files(
 )
 
 exports_files(
-    ["size_ratchet.py"],
+    [
+        "size_ratchet.py",
+        "slow_tests.py",
+        "test-inventory.sh",
+    ],
     visibility = ["//bazel/casecap:__pkg__"],
 )
 
@@ -148,36 +151,5 @@ harness_test(
     args = CONFIGURED_TAGS,
     data = ["//:.bazelrc"],
 )
-
-_INVENTORY_PARTS = {
-    "graphs": "check_inventory_test",
-    "moves": "check_inventory_moves_test",
-    "replays": "check_inventory_replays_test",
-}
-
-# keep
-[
-    tool_harness_test(
-        name = name,
-        size = "small",
-        src = "check-inventory.test.sh",
-        args = [part],
-        data = [
-            "bazel_patterns.py",
-            "check-inventory.sh",
-            "ratchet_moves.py",
-            "size_ratchet.py",
-            "slow_tests.py",
-            "test-inventory.sh",
-            "//bazel/sh:test-lib.sh",
-        ],
-        tags = ["block-network"],
-        tools = [
-            "git",
-            "jq",
-        ],
-    )
-    for part, name in _INVENTORY_PARTS.items()
-]
 
 all_files()

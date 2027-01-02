@@ -60,7 +60,7 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 			}
 			input := map[string]any{"body": "Are you there?", "mentions": []map[string]any{{"target": "session:s1"}}}
 			if tc.replyToS1 {
-				root := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+				root := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 					"body": "Where should this go?", "actor": map[string]any{"kind": "session", "id": "s1"},
 				})
 				input["reply_to"] = apitest.DecodeMentionedComment(t, root).ID
@@ -129,7 +129,7 @@ func publishedToSession(t *testing.T, deps core.Deps, issueKey, commentID, sessi
 		return fmt.Sprintf("%d events unpublished", unpublished), unpublished == 0
 	})
 	rows, err := deps.Store.Pool.Query(context.Background(), `
-		select published_destinations from events
+		select published_destinations from event_delivery
 		where issue_key = $1 and (payload->>'id' = $2 or payload->>'comment_id' = $2)
 	`, issueKey, commentID)
 	if err != nil {

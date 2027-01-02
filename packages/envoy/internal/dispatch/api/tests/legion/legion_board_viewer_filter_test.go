@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -49,7 +50,9 @@ func storeBoardTimelines(t *testing.T, eventStore *telemetrytest.Store, now time
 
 func newBoardNumbersRig(t *testing.T) (http.Handler, *store.Store, core.Deps) {
 	t.Helper()
-	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	options := telemetrytest.EnvOptions()
+	options.Logger = envoybustest.Logger(t)
+	eventStore := telemetrytest.Start(t, options)
 	eventStore.MigrateSchema(t)
 	eventStore.GrantReaders(t)
 	now := time.Now().UTC()

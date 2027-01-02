@@ -43,9 +43,10 @@ const composed = join(repository, "scripts/e2e/composed-workflows.sh");
 const twoTree = join(import.meta.dir, "two-tree-completion.sh");
 const brokerAssignment = scriptAssignments(broker);
 const newsAssignment = scriptAssignments(news);
-const brokerFunctions = functionDefinitions(broker);
+const natsServer = `. ${shellQuote(join(import.meta.dir, "nats-server.sh"))}`;
+const brokerFunctions = `${natsServer}\n${functionDefinitions(broker)}`;
 const newsFunctions = functionDefinitions(news);
-const composedFunctions = functionDefinitions(composed);
+const composedFunctions = `${natsServer}\n${functionDefinitions(composed)}`;
 test("the generic parser rewrite changes only import literals for arbitrary module prefixes", () => {
   const target = scratch("generic-import-parser");
   write(target, "go.mod", "module example.test/target\n\ngo 1.24.0\n");
@@ -408,6 +409,7 @@ import "testing"
 func TestApprovedVersionOwnSeams(t *testing.T) {
   if got := versionNewsPluginContract(); got != 371 { t.Fatal(got) }
   if got := versionNewsPhase(); got != "verifying" { t.Fatal(got) }
+  if got := "/api/v2/projects"; got[len("/api/"):] != "v1"+"/projects" { t.Fatal(got) }
 }
 `
       );
@@ -478,6 +480,7 @@ func TestSelectedTreeContractOrder(t *testing.T) {
       success(
         shell(`
 root=${shellQuote(target.root)}
+${natsServer}
 ${buildDriver}
 build_daemon_driver ${shellQuote(binary)} v1:20261201000000
 `)

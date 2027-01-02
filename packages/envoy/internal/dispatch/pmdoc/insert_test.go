@@ -550,7 +550,7 @@ func TestListContentIsAFragmentOfListsAlone(t *testing.T) {
 		"> - z\n":         false,
 		"":                false,
 	} {
-		fragment, err := ParseFragment(markdown, false, NewWriteBudget())
+		fragment, err := ParseFragment(markdown, NewWriteBudget())
 		if err != nil {
 			t.Fatal(err)
 		}

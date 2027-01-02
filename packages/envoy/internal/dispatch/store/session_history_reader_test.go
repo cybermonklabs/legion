@@ -5,6 +5,10 @@ import (
 	"flag"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgerrcode"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const sessionHistoryVersion = 20261229080204
@@ -41,7 +45,7 @@ func openSessionHistoryStore(t *testing.T) (*Store, *Pool) {
 		editStoredFunction(t, database, "-session-history-control="+*sessionHistoryControl, edit)
 	}
 	beginKeyFills(t, database)
-	request, err := OpenRequestPool(t.Context(), database.Pool)
+	request, err := openRequestPoolAtItsShare(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
 	}
@@ -218,12 +222,10 @@ func TestAGoingRunKeepsTheReadersOfTheSessionsItListed(t *testing.T) {
 			setSessionHistory(t, database, row.completeFrom)
 			changeRow(t, database, `insert into agent_sessions (id, person) values ($1, 'carol')`, row.session)
 			var run string
-			if err := database.Pool.QueryRow(t.Context(), `
+			facts.Row(t, database.Pool, &run, `
 				insert into going_runs (id, author_login, words, copied_project_keys, copied_owner_required, copied_parties)
 				select gen_random_uuid(), 'carol', 'Which agents are running?', held.target_project_keys, held.owner is not null, held.parties
-				from agent_sessions held where held.id = $1 returning id::text`, row.session).Scan(&run); err != nil {
-				t.Fatalf("store a run that listed the session: %v", err)
-			}
+				from agent_sessions held where held.id = $1 returning id::text`, row.session)
 			changeRow(t, database, `update agent_sessions set person = null where id = $1`, row.session)
 			wantStoredText(t, database, `select target_owner_required::text || ' ' || target_parties::text from going_runs where id::text = $1`, run, row.parties)
 		})
@@ -234,6 +236,7 @@ func TestNoRequestReadsOrChangesWhenSessionHistoryIsComplete(t *testing.T) {
 	t.Parallel()
 	database, request := openSessionHistoryStore(t)
 	setSessionHistory(t, database, "-infinity")
+	changeRow(t, database, asksAsStepTwo)
 	ctx := WithViewer(t.Context(), Viewer{Person: "dave", Open: true})
 	for _, statement := range []string{
 		`select complete_from from public.session_history_complete`,
@@ -242,9 +245,8 @@ func TestNoRequestReadsOrChangesWhenSessionHistoryIsComplete(t *testing.T) {
 		`delete from public.session_history_complete`,
 		`select public.dispatch_session_reader_person('carol', now(), false)`,
 	} {
-		if _, err := request.Exec(ctx, statement); !ReadSQLState(err).Is("42501") {
-			t.Errorf("%s in a request: %v, want SQLSTATE 42501", statement, err)
-		}
+		_, err := request.Exec(ctx, statement)
+		wantInsufficientPrivilege(t, statement+" in a request", err)
 	}
 
 	tx, err := database.Pool.Begin(t.Context())
@@ -272,9 +274,9 @@ func TestSessionHistoryIsCompleteFromOneMoment(t *testing.T) {
 	database := openTestStore(t)
 	setSessionHistory(t, database, "-infinity")
 	for _, row := range []struct{ statement, state string }{
-		{`insert into session_history_complete (complete_from) values (now())`, "23505"},
-		{`insert into session_history_complete (singleton, complete_from) values (false, now())`, "23514"},
-		{`update session_history_complete set complete_from = null`, "23502"},
+		{`insert into session_history_complete (complete_from) values (now())`, pgerrcode.UniqueViolation},
+		{`insert into session_history_complete (singleton, complete_from) values (false, now())`, pgerrcode.CheckViolation},
+		{`update session_history_complete set complete_from = null`, pgerrcode.NotNullViolation},
 	} {
 		if _, err := database.Pool.Exec(t.Context(), row.statement); !ReadSQLState(err).Is(row.state) {
 			t.Errorf("%s: %v, want SQLSTATE %s", row.statement, err, row.state)

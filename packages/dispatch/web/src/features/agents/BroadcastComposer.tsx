@@ -1,15 +1,16 @@
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button } from "@legion/design/ui";
+import { Button, Chip } from "@legion/design/ui";
 import { type ReactNode, type Ref, useId, useRef, useState } from "react";
 
 import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
-import { Chip } from "../../components/Chip";
+import { CONTROL } from "../../components/control-names";
 import { armHeldClick, heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
+import { overPageBoxLimit } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -18,7 +19,7 @@ import {
   textMutedOnSurface,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
-import { capabilityLabel, deliveryMode } from "../conversation/delivery";
+import { capabilityLabel, deliveryCapabilities, deliveryMode } from "../conversation/delivery";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { NARROW_OR_SHORT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
@@ -37,11 +38,11 @@ const COMPACT_RECIPIENTS_SHOWN = 1;
 export function BroadcastComposer({
   agents,
   body,
+  children: issuePicker,
   chosenOpen: pageChosenOpen,
   delivery,
   fieldRef,
   held = false,
-  issuePicker,
   mode,
   onBody,
   onDelivery,
@@ -52,11 +53,11 @@ export function BroadcastComposer({
 }: {
   agents: readonly Agent[];
   body: string;
+  children?: ReactNode;
   chosenOpen?: boolean;
   delivery: MessageDeliveryMode;
   fieldRef?: Ref<MentionFieldHandle | null>;
   held?: boolean;
-  issuePicker?: ReactNode;
   mode:
     | {
         kind: "broadcast";
@@ -86,7 +87,7 @@ export function BroadcastComposer({
   const asideOnly =
     isBroadcast && mode.defaulted && delivery === "aside"
       ? agents.filter((agent) => {
-          const capabilities = agent.capabilities ?? [];
+          const capabilities = deliveryCapabilities(agent);
           return (
             selected.has(agent.session_id) &&
             capabilities.includes("aside") &&
@@ -173,7 +174,7 @@ export function BroadcastComposer({
   return (
     <section
       aria-label={isBroadcast ? "Broadcast" : "Issue comment"}
-      className={`max-h-[50vh] overflow-y-auto rounded-xl border p-3 narrow-or-short:sticky narrow-or-short:bottom-0 narrow-or-short:z-10 narrow-or-short:mt-3 narrow-or-short:grid narrow-or-short:grid-cols-[auto_minmax(0,1fr)_auto] narrow-or-short:items-center narrow-or-short:gap-2 short:grid-cols-[auto_minmax(0,1fr)_auto_auto] ${card} ${borderDefault}`}
+      className={`max-h-[50vh] overflow-y-auto rounded-lg border p-3 narrow-or-short:sticky narrow-or-short:bottom-0 narrow-or-short:z-(--layer-page-bar) narrow-or-short:mt-3 narrow-or-short:grid narrow-or-short:grid-cols-[auto_minmax(0,1fr)_auto] narrow-or-short:items-center narrow-or-short:gap-2 short:grid-cols-[auto_minmax(0,1fr)_auto_auto] ${card} ${borderDefault}`}
       ref={sectionRef}
     >
       <h2
@@ -183,7 +184,7 @@ export function BroadcastComposer({
         {heading}
       </h2>
       <CappedGroup
-        className="mt-2 flex flex-wrap items-center gap-2 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-3 [&>li]:min-w-0 [&>li]:max-w-full"
+        className="mt-2 flex flex-wrap items-center gap-2 xl:any-pointer-coarse:gap-y-6 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-3 [&>li]:min-w-0 [&>li]:max-w-full"
         label="agents"
         list="Selected agents"
         max={compact ? COMPACT_RECIPIENTS_SHOWN : LAYOUT_GROUP_MAX}
@@ -200,27 +201,28 @@ export function BroadcastComposer({
           return (
             <AgentName
               className="flex min-w-0 max-w-full items-center"
-              control={(name) => (
-                <Chip
-                  {...heldPress(held, () => onDeselect(sessionID))}
-                  removable={{
-                    title: `Remove ${words} from this ${isBroadcast ? "broadcast" : "comment"}`,
-                  }}
-                  size="narrow-or-short"
-                  title={`${words}${noteText}`}
-                  warns={left !== undefined}
-                  wraps={!chipOnOneLine}
-                >
-                  {name}
-                  {}
-                  {noteText}
-                </Chip>
-              )}
               key={sessionID}
               kind="control"
               sessionId={sessionID}
               storedTitle={agent?.title}
-            />
+            >
+              {() => (
+                <span className="flex min-w-0 narrow-or-short:max-w-40">
+                  <Chip
+                    {...heldPress(held, () => onDeselect(sessionID))}
+                    data-control={CONTROL.chip}
+                    label={`${words}${noteText}`}
+                    removable={{
+                      title: `Remove ${words} from this ${isBroadcast ? "broadcast" : "comment"}`,
+                    }}
+                    size="page"
+                    title={chipOnOneLine ? `${words}${noteText}` : undefined}
+                    tone={left === undefined ? "muted" : "danger"}
+                    wrap={!chipOnOneLine}
+                  />
+                </span>
+              )}
+            </AgentName>
           );
         })}
       </CappedGroup>
@@ -252,7 +254,7 @@ export function BroadcastComposer({
       {}
       <MentionField
         body={body}
-        className="text-sm narrow-or-short:mt-0 narrow-or-short:max-h-32 narrow-or-short:min-h-16! narrow-or-short:field-sizing-content short:max-h-16"
+        className={`${overPageBoxLimit} narrow-or-short:mt-0 narrow-or-short:[--growing-limit:8rem] narrow-or-short:[--growing-start-lines:1] narrow-or-short:[--growing-start:4rem]! short:[--growing-limit:4rem]`}
         fieldRef={fieldRef}
         held={held}
         issueKey={isBroadcast ? undefined : mode.issueKey}
@@ -266,7 +268,7 @@ export function BroadcastComposer({
             ? "One message, sent to each selected agent"
             : "One comment, mentioning each selected agent"
         }
-        rows={3}
+        start="noteThreeByTouch"
         writing={dispatchWritingBox("broadcast", isBroadcast ? "broadcast" : "comment")}
       />
       {notice}

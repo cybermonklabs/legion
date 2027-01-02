@@ -16,6 +16,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { GrantsSection } from "./GrantsSection";
 import { MachineLoginsSection } from "./MachineLoginsSection";
 import { SignInsSection } from "./SignInsSection";
@@ -48,33 +49,31 @@ const sections: Section[] = [
     rowId: "grant-1",
     section: () => <GrantsSection />,
     stub: (revoke) => {
-      const list = spyOn(api, "getCredentialGrants").mockResolvedValue({
-        grants: [
-          {
-            approver: null,
-            created_at: "2026-10-03T12:05:00Z",
-            decided_by: null,
-            enrollment: {
-              kind: "session",
-              operator: "ada@example.com",
-              runtime_id: "box-1",
-              slot: null,
-            },
-            expires_at: "2026-10-03T13:05:00Z",
-            grant_id: "grant-1",
-            granted: "automatic",
-            names: ["WORKER_TOKEN"],
-            record_id: null,
+      const list = spyOn(api, "getCredentialGrants").mockResolvedValue([
+        {
+          approver: null,
+          created_at: "2026-10-03T12:05:00Z",
+          decided_by: null,
+          enrollment: {
+            kind: "session",
+            operator: "ada@example.com",
+            runtime_id: "box-1",
+            slot: null,
           },
-        ],
-      });
+          expires_at: "2026-10-03T13:05:00Z",
+          grant_id: "grant-1",
+          granted: "automatic",
+          names: ["WORKER_TOKEN"],
+          record_id: null,
+        },
+      ]);
       const spy = spyOn(api, "revokeCredentialGrant").mockImplementation(revoke);
       return {
-        clearList: () => list.mockResolvedValue({ grants: [] }),
+        clearList: () => list.mockResolvedValue([]),
         holdList: () => {
-          const read = Promise.withResolvers<{ grants: [] }>();
+          const read = Promise.withResolvers<[]>();
           list.mockReturnValue(read.promise);
-          return () => read.resolve({ grants: [] });
+          return () => read.resolve([]);
         },
         restore: () => {
           list.mockRestore();
@@ -86,36 +85,34 @@ const sections: Section[] = [
   },
   {
     empty: "No live machine logins.",
-    heading: "Machine logins",
+    heading: "Live logins",
     name: "the machine login for devbox.example.com",
     refusal: "only the person who approved a person's machine login may revoke it",
     rowId: "cred-devbox",
     section: () => <MachineLoginsSection />,
     stub: (revoke) => {
-      const list = spyOn(api, "getMachineLogins").mockResolvedValue({
-        credentials: [
-          {
-            approved_by: "ada@example.com",
-            credential_id: "cred-devbox",
-            dispatch_scopes: null,
-            expired: false,
-            expires_at: "2026-10-10T12:00:00Z",
-            host: "devbox.example.com",
-            issued_at: "2026-10-03T12:00:00Z",
-            person: null,
-            reason: "",
-            service: null,
-            subject: null,
-          },
-        ],
-      });
+      const list = spyOn(api, "getMachineLogins").mockResolvedValue([
+        {
+          approved_by: "ada@example.com",
+          credential_id: "cred-devbox",
+          dispatch_scopes: null,
+          expired: false,
+          expires_at: "2026-10-10T12:00:00Z",
+          host: "devbox.example.com",
+          issued_at: "2026-10-03T12:00:00Z",
+          person: null,
+          reason: "",
+          service: null,
+          subject: null,
+        },
+      ]);
       const spy = spyOn(api, "revokeMachineLogin").mockImplementation(revoke);
       return {
-        clearList: () => list.mockResolvedValue({ credentials: [] }),
+        clearList: () => list.mockResolvedValue([]),
         holdList: () => {
-          const read = Promise.withResolvers<{ credentials: [] }>();
+          const read = Promise.withResolvers<[]>();
           list.mockReturnValue(read.promise);
-          return () => read.resolve({ credentials: [] });
+          return () => read.resolve([]);
         },
         restore: () => {
           list.mockRestore();
@@ -133,25 +130,23 @@ const sections: Section[] = [
     rowId: "signin-1",
     section: () => <SignInsSection />,
     stub: (revoke) => {
-      const list = spyOn(api, "getSignIns").mockResolvedValue({
-        signins: [
-          {
-            approve: false,
-            created_at: "2026-10-03T12:00:00Z",
-            last_used_at: "2026-10-03T12:30:00Z",
-            machine: "devbox.example.com",
-            signin_id: "signin-1",
-            thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs",
-          },
-        ],
-      });
+      const list = spyOn(api, "getSignIns").mockResolvedValue([
+        {
+          approve: false,
+          created_at: "2026-10-03T12:00:00Z",
+          last_used_at: "2026-10-03T12:30:00Z",
+          machine: "devbox.example.com",
+          signin_id: "signin-1",
+          thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs",
+        },
+      ]);
       const spy = spyOn(api, "revokeSignIn").mockImplementation(revoke);
       return {
-        clearList: () => list.mockResolvedValue({ signins: [] }),
+        clearList: () => list.mockResolvedValue([]),
         holdList: () => {
-          const read = Promise.withResolvers<{ signins: [] }>();
+          const read = Promise.withResolvers<[]>();
           list.mockReturnValue(read.promise);
-          return () => read.resolve({ signins: [] });
+          return () => read.resolve([]);
         },
         restore: () => {
           list.mockRestore();
@@ -176,12 +171,10 @@ test("a sign-in holding approve is marked, and one without is not", async () => 
     last_used_at: "2026-10-03T12:30:00Z",
     thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs",
   };
-  const list = spyOn(api, "getSignIns").mockResolvedValue({
-    signins: [
-      { ...signIn, approve: true, machine: "first.example.com", signin_id: "signin-1" },
-      { ...signIn, approve: false, machine: "second.example.com", signin_id: "signin-2" },
-    ],
-  });
+  const list = spyOn(api, "getSignIns").mockResolvedValue([
+    { ...signIn, approve: true, machine: "first.example.com", signin_id: "signin-1" },
+    { ...signIn, approve: false, machine: "second.example.com", signin_id: "signin-2" },
+  ]);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     render(
@@ -394,6 +387,7 @@ for (const section of sections) {
       render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
       const region = within(await screen.findByRole("region", { name: section.heading }));
       await user.click(await region.findByRole("button", { name: "Revoke" }));
+      expect(writesOf(queryClient).rows()).toMatchObject([{ keyed: true, status: "sending" }]);
       await stopTheLateWrite(queryClient);
       expect(
         region.getByText(
@@ -430,21 +424,19 @@ for (const section of sections) {
 }
 
 test("Live grants: a list of grants nobody may revoke leaves the table's box with no tabindex", async () => {
-  const list = spyOn(api, "getCredentialGrants").mockResolvedValue({
-    grants: [
-      {
-        approver: null,
-        created_at: "2026-10-03T12:05:00Z",
-        decided_by: null,
-        enrollment: { kind: "session", operator: "", runtime_id: "box-2", slot: null },
-        expires_at: "2026-10-03T13:05:00Z",
-        grant_id: "grant-2",
-        granted: "automatic",
-        names: ["WORKER_TOKEN"],
-        record_id: null,
-      },
-    ],
-  });
+  const list = spyOn(api, "getCredentialGrants").mockResolvedValue([
+    {
+      approver: null,
+      created_at: "2026-10-03T12:05:00Z",
+      decided_by: null,
+      enrollment: { kind: "session", operator: "", runtime_id: "box-2", slot: null },
+      expires_at: "2026-10-03T13:05:00Z",
+      grant_id: "grant-2",
+      granted: "automatic",
+      names: ["WORKER_TOKEN"],
+      record_id: null,
+    },
+  ]);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     render(

@@ -29,7 +29,7 @@ func (r *correctionRig) childMoved(seq int64, status, resolved string) {
 	r.t.Helper()
 	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("child-%s-%d", status, seq), r.prepared(intake.DispatchIssue{Key: rerunChildKey, Seq: seq,
 		Type: "issue.updated", Status: status, StatusChanged: true, Title: rerunChildTitle, Parent: correctionKey, Rank: rerunChildRank,
-		HandedOver: true, ActorSession: "ses-root-architect", ResolvedRepo: resolved}), r.engine, r.admission)
+		HandedOver: true, ActorSession: "ses-root-architect", ManagingParentPark: status == "backlog", ResolvedRepo: resolved}), r.engine, r.admission)
 }
 
 func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {

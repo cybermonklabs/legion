@@ -6,6 +6,12 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -220,4 +226,69 @@ func (s *Service) ResumeTaskProgressWorker() (TaskProgressWorkerState, error) {
 	worker.pause = nil
 	close(pause.ended)
 	return worker.stateLocked(), nil
+}
+
+type taskProgressSeams struct {
+	inCount          func(ctx context.Context, keys []string)
+	inPublish        func(ctx context.Context, tx pgx.Tx)
+	publishWritten   func(ctx context.Context, pid uint32)
+	afterTransaction func(taskProgressTransaction)
+	waiting          func(at time.Time, ok bool)
+	rulesOwed        func()
+}
+
+func (h *taskProgressSeams) loopHooks() duty.WokenHooks { return duty.WokenHooks{Waiting: h.waiting} }
+
+func (h *taskProgressSeams) runInCount(ctx context.Context, keys []string) {
+	if h.inCount != nil {
+		h.inCount(ctx, keys)
+	}
+}
+
+func (h *taskProgressSeams) runInPublish(ctx context.Context, tx pgx.Tx) {
+	if h.inPublish != nil {
+		h.inPublish(ctx, tx)
+	}
+}
+
+func (h *taskProgressSeams) runPublishWritten(ctx context.Context, tx pgx.Tx) {
+	if h.publishWritten != nil {
+		h.publishWritten(ctx, store.BackendPID(tx))
+	}
+}
+
+func (h *taskProgressSeams) runRulesOwed() {
+	if h.rulesOwed != nil {
+		h.rulesOwed()
+	}
+}
+
+func (h *taskProgressSeams) recordTransaction(phase string, page int) *taskProgressRecord {
+	return &taskProgressRecord{
+		after:       h.afterTransaction,
+		transaction: taskProgressTransaction{phase: phase, page: page, began: time.Now()},
+	}
+}
+
+type taskProgressTransaction struct {
+	phase        string
+	page         int
+	pid          uint32
+	began, ended time.Time
+	err          error
+}
+
+type taskProgressRecord struct {
+	after       func(taskProgressTransaction)
+	transaction taskProgressTransaction
+}
+
+func (r *taskProgressRecord) afterBegin(tx pgx.Tx) { r.transaction.pid = store.BackendPID(tx) }
+
+func (r *taskProgressRecord) afterEnd(err error) {
+	if r.after == nil {
+		return
+	}
+	r.transaction.ended, r.transaction.err = time.Now(), err
+	r.after(r.transaction)
 }

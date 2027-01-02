@@ -16,7 +16,7 @@ import type {
 } from "../../api/types";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
 import { decisionBlockId } from "../decision-card/change-anchor";
-import { approvalDocuments } from "../doc/form-refusals";
+import { approvalDocuments } from "../doc/approval-documents";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import {
@@ -26,7 +26,7 @@ import {
   inReviewList,
 } from "../issue-page/decision-review";
 import { coverageStatements } from "../issue-page/statement-rules";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { dashboardRepliesQuery, isDaemon } from "./unread-replies";
 
 export type WaitingIssue = Pick<

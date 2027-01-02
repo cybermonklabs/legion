@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -35,7 +34,7 @@ func startKeptLanes(t *testing.T) keptLanes {
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	reads := envoybustest.StartUnreadableReads(t, url)
-	client, err := envoybustest.Connect([]string{reads.URL()})
+	client, err := envoybustest.Connect([]string{reads.URL()}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -408,13 +407,13 @@ func TestAReadThatGetsNoAnswerEndsAtItsBound(t *testing.T) {
 
 type slowWalk struct {
 	endlessWalk
-	takes time.Duration
+	take  func()
 	walks int
 }
 
 func (w *slowWalk) NextKeptMessage(_ context.Context, _ string, _ uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
 	w.walks++
-	time.Sleep(w.takes)
+	w.take()
 	return envoybustest.StoredMessage{}, searched, natsgo.ErrMsgNotFound
 }
 
@@ -425,7 +424,7 @@ func TestAKeepPastItsRolesReadingTimeIsLeftToTheSweepWithOneWarningARole(t *test
 	synctest.Test(t, func(t *testing.T) {
 		const role, other = "kept-out-of-time", "kept-out-of-time-too"
 		holder := &movingHolder{heldRoles: heldRoles{Windows: roleresolution.Windows{Now: time.Now}}, session: "ses_kept_out_of_time"}
-		walk := &slowWalk{takes: 3 * time.Second}
+		walk := &slowWalk{take: func() { time.Sleep(3 * time.Second) }}
 		deps := Deps{KeptLanes: walk, RoleClaims: holder, Sessions: holder}
 		handed := newKeptHandovers()
 		warned := func() (of []string) {
@@ -553,7 +552,7 @@ func TestANamedCopyIsReadFromAnyLaneOfItsRole(t *testing.T) {
 		want          laneCopyState
 	}{
 		{name: "the default lane", subject: envoybustest.KeptRoleSubject(role), want: laneCopyOfEvent},
-		{name: "a lane of a keep time", subject: bus.KeptRoleForSubject(2*time.Hour, role), want: laneCopyOfEvent},
+		{name: "a lane of a keep time", subject: envoybustest.KeptRoleForSubject(2*time.Hour, role), want: laneCopyOfEvent},
 		{name: "another role's lane", subject: envoybustest.KeptRoleSubject("another"), want: laneCopyElsewhere},
 	} {
 		ack, err := lanes.client.JS().Publish(row.subject, data, natsgo.Context(testwait.Context(t)))
@@ -694,7 +693,7 @@ func checkUnreadableExpiryPass(t *testing.T, ctx context.Context, outbox *Outbox
 		})
 		reasons = append(reasons, reason)
 	}
-	if len(reasons) != 1 || !errors.Is(reasons[0], bus.ErrUnreadableSubject) {
+	if len(reasons) != 1 || !errors.Is(reasons[0], envoybustest.ErrUnreadableSubject) {
 		t.Errorf("the outbox ended the damaged expiry pass with %v, want one bus.ErrUnreadableSubject", reasons)
 	}
 }

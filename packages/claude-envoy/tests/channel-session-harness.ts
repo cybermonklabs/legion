@@ -1,4 +1,4 @@
-import { test } from "bun:test"
+import { afterEach, jest, test } from "bun:test"
 import { randomBytes } from "node:crypto"
 import { appendFile, mkdir } from "node:fs/promises"
 import { join } from "node:path"
@@ -9,6 +9,7 @@ import { RelayHeader } from "@legion/envoy-client/relay-frame"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { EnvoyClient, SubscribeResult } from "@legion/envoy-client/transport"
+import { wallNow } from "@legion/test-fixtures/deadline"
 import {
   type TemporaryDirectoryMaker,
   temporaryDirectories,
@@ -442,7 +443,12 @@ export function observedClient(client: FakeClient): {
   }
 }
 
+const hostWrites = new Set<Promise<void>>()
+
 export function useScratchState(): TemporaryDirectoryMaker {
+  afterEach(async () => {
+    await Promise.allSettled(hostWrites)
+  })
   return temporaryDirectories("claude-envoy-state")
 }
 
@@ -459,6 +465,21 @@ export function storeCalls() {
   return {
     areOver: () => open === 0,
     during,
+    passTime(ms: number): () => void {
+      let last = wallNow()
+      return () => {
+        const now = wallNow()
+        if (open === 0) {
+          last = now
+          jest.advanceTimersByTime(ms)
+          return
+        }
+        const gone = Math.floor(now - last)
+        if (gone < 1) return
+        last += gone
+        jest.advanceTimersByTime(gone)
+      }
+    },
     of<Records extends object>(records: Records): Records {
       const watched = Object.entries(records).map(([name, member]) => [
         name,
@@ -555,8 +576,16 @@ function writesRows(
         uuid: notification.inputUuid ?? crypto.randomUUID(),
         message: { role: "user", content: notification.content },
       }
-      await mkdir(project, { recursive: true })
-      await appendFile(join(project, `${sessionId}.jsonl`), `${JSON.stringify(row)}\n`)
+      const write = (async () => {
+        await mkdir(project, { recursive: true })
+        await appendFile(join(project, `${sessionId}.jsonl`), `${JSON.stringify(row)}\n`)
+      })()
+      hostWrites.add(write)
+      try {
+        await write
+      } finally {
+        hostWrites.delete(write)
+      }
       return outcome
     },
   }
@@ -584,10 +613,8 @@ export function optionsWithoutRecords(
   return { ...baseOptions(identity, stateDirectory), ...extra }
 }
 
-export function sessionOptions(
-  ...args: Parameters<typeof optionsWithoutRecords>
-): UnrecordedOptions {
-  return optionsWithoutRecords(...args)
+export function sessionOptions(...args: Parameters<typeof optionsWithRecords>): RecordedOptions {
+  return optionsWithRecords(...args)
 }
 
 export const PATHS = [

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   DELIVERY_DUPLICATE_WINDOW_MS,
+  HIDDEN_DELIVERY_CAUSE,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
@@ -10,11 +11,15 @@ import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import {
   acceptedAttemptFailure,
   broadcastDelivery,
+  capabilitiesForTarget,
   type DeliveryOutcome,
+  deliveryCapabilities,
   deliveryModesOf,
   deliveryOutcomeState,
+  failedMentions,
   failureGuidance,
   isSafeRetry,
+  type JudgedRow,
   keptForRole,
   keptForRoleParts,
   noDeliveryLine,
@@ -24,6 +29,7 @@ import {
   rowAnsweredWithError,
   safeRetryGuidance,
   takenLater,
+  withAnswer,
   withGuidance,
 } from "./delivery";
 
@@ -178,6 +184,7 @@ test("the mode-change clause is offered only for a send that may have landed", (
   expect(safeRetryGuidance("card", RECEIPT_TIMEOUT_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", STORE_UNCONFIRMED_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", KEPT_FORWARD_UNCONFIRMED_CAUSE)).toContain(modeChange);
+  expect(safeRetryGuidance("card", HIDDEN_DELIVERY_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", `${NO_LIVE_SESSION} s1`)).not.toContain(modeChange);
   expect(safeRetryGuidance("card", null)).not.toContain(modeChange);
 });
@@ -188,6 +195,7 @@ test("a mention's Retry promises no single delivery, and warns of a second where
     RECEIPT_TIMEOUT_CAUSE,
     STORE_UNCONFIRMED_CAUSE,
     KEPT_FORWARD_UNCONFIRMED_CAUSE,
+    HIDDEN_DELIVERY_CAUSE,
   ]) {
     expect(safeRetryGuidance("mention", cause)).toContain(second);
   }
@@ -219,6 +227,36 @@ test("a broadcast is a BTW unless every selected session takes Aside and one ref
   expect(broadcastDelivery([claude, []])).toBe("aside");
   expect(broadcastDelivery([[]])).toBe("btw");
   expect(broadcastDelivery([claude, ["steer"]])).toBe("btw");
+});
+
+const EVERY_MODE = ["aside", "btw", "steer"];
+
+const JUDGED_ROWS: readonly (readonly [JudgedRow, readonly string[]])[] = [
+  [{ capabilities: [], from_record: true, state: "unresponsive" }, EVERY_MODE],
+  [{ capabilities: null, from_record: true, state: "unresponsive" }, EVERY_MODE],
+  [{ capabilities: [], state: "stopped" }, EVERY_MODE],
+  [{ capabilities: ["aside"], from_record: true, state: "unresponsive" }, ["aside"]],
+  [{ capabilities: ["future-capability"], from_record: true }, ["future-capability"]],
+  [{ capabilities: [], from_record: false, state: "unresponsive" }, []],
+  [{ capabilities: [], state: "unresponsive" }, []],
+  [{ capabilities: null, state: "live" }, []],
+];
+
+for (const [row, judged] of JUDGED_ROWS) {
+  test(`a session row ${JSON.stringify(row)} is judged to take ${JSON.stringify(judged)}`, () => {
+    expect([...deliveryCapabilities(row)].sort()).toEqual([...judged]);
+  });
+}
+
+test("a target names the modes of its session or its role's holder, each mode for one known by its record alone", () => {
+  const recorded = { capabilities: [], from_record: true, roles: ["reviewer"], session_id: "s1" };
+  const listed = { capabilities: [], roles: ["planner"], session_id: "s2" };
+  const judged = (target: string) => capabilitiesForTarget(target, [recorded, listed]);
+  expect([...(judged("session:s1") ?? [])].sort()).toEqual(EVERY_MODE);
+  expect([...(judged("role:reviewer") ?? [])].sort()).toEqual(EVERY_MODE);
+  expect(judged("session:s2")).toEqual([]);
+  expect(judged("role:planner")).toEqual([]);
+  expect(judged("session:s3")).toBeUndefined();
 });
 
 test("a session's delivery modes are the listed capabilities that are modes, in list order, once", () => {
@@ -275,3 +313,66 @@ test("a withdrawn attempt reads out no accepted failure, whatever its stored sta
     })
   ).toBeUndefined();
 });
+
+const MARLIN = "session:marlin";
+const HERON = "session:heron";
+
+function sent(attempt: number, state: string, target = MARLIN) {
+  return { attempt, state, target };
+}
+
+for (const [name, rows, failed] of [
+  ["nothing was sent", [], []],
+  ["the one attempt failed", [sent(1, "failed")], [sent(1, "failed")]],
+  ["the one attempt is under way", [sent(1, "pending")], []],
+  ["a later attempt was taken", [sent(1, "failed"), sent(2, "sent")], []],
+  ["a later attempt is under way", [sent(1, "failed"), sent(2, "pending")], []],
+  ["the later attempt is listed first", [sent(2, "queued"), sent(1, "failed")], []],
+  ["a later attempt failed too", [sent(1, "failed"), sent(2, "failed")], [sent(2, "failed")]],
+  [
+    "one of two agents was reached",
+    [sent(1, "failed"), sent(1, "sent", HERON)],
+    [sent(1, "failed")],
+  ],
+] as const) {
+  test(`the failed mentions of a post where ${name}`, () => {
+    expect(failedMentions<ReturnType<typeof sent>>(rows)).toEqual([...failed]);
+  });
+}
+
+for (const [name, rows, answer, after] of [
+  [
+    "a new attempt is added",
+    [sent(1, "failed")],
+    sent(2, "sent"),
+    [sent(1, "failed"), sent(2, "sent")],
+  ],
+  [
+    "the attempt under way takes its answer",
+    [sent(1, "failed"), sent(2, "pending")],
+    sent(2, "failed"),
+    [sent(1, "failed"), sent(2, "failed")],
+  ],
+  [
+    "an answer older than what is held changes nothing",
+    [sent(1, "failed"), sent(3, "sent")],
+    sent(2, "failed"),
+    [sent(1, "failed"), sent(3, "sent")],
+  ],
+  [
+    "an answer to an attempt that is settled changes nothing",
+    [sent(2, "sent")],
+    sent(2, "failed"),
+    [sent(2, "sent")],
+  ],
+  [
+    "a newer attempt to another agent does not hold it back",
+    [sent(1, "failed"), sent(3, "sent", HERON)],
+    sent(2, "sent"),
+    [sent(1, "failed"), sent(3, "sent", HERON), sent(2, "sent")],
+  ],
+] as const) {
+  test(`a Retry's answer beside the attempts held: ${name}`, () => {
+    expect(withAnswer<ReturnType<typeof sent>>(rows, answer)).toEqual([...after]);
+  });
+}

@@ -13,11 +13,13 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_first_hold_live_test.go
 # gazelle:exclude layout_listener_own_keys_live_test.go
 # gazelle:exclude layout_privacy_answer_live_test.go
+# gazelle:exclude layout_read_service_live_test.go
 # gazelle:exclude layout_reader_census_live_test.go
 # gazelle:exclude layout_reader_live_test.go
+# gazelle:exclude layout_role_service_live_test.go
+# gazelle:exclude layout_role_storage_live_test.go
+# gazelle:exclude layout_session_move_live_test.go
 # gazelle:exclude layout_todays_operations_live_test.go
-# gazelle:exclude layout_waiting_edge_live_test.go
-# gazelle:exclude layout_waiting_items_live_test.go
 # gazelle:exclude live_containment_test.go
 # gazelle:exclude live_control_test.go
 # gazelle:exclude live_evidence_test.go
@@ -52,41 +54,53 @@ exports_files(
 filegroup(
     name = "authorization_goldens",
     srcs = glob(["testdata/authorization-*.golden"]),
-    visibility = ["//packages/envoy/natsproof:__pkg__"],
+    visibility = [
+        "//packages/envoy/infra/serversbuild:__pkg__",
+        "//packages/envoy/natsproof:__pkg__",
+    ],
 )
 
 go_library(
     name = "core",
     srcs = [
         "accounts.go",
+        "aws_role_token.go",
         "chart_domain.go",
         "closed_clients.go",
         "consumer_names.go",
         "deny_render.go",
+        "dispatch_env.go",
         "dispatch_roles.go",
+        "hub_users.go",
         "input_error.go",
+        "listener_alarms.go",
         "listener_env.go",
+        "listener_webhooks.go",
         "login_level.go",
         "machine_id.go",
         "nats_auth.go",
         "nats_callout.go",
+        "nats_startup.go",
         "nkey.go",
         "permissions.go",
         "protected.go",
         "pyfmt.go",
+        "role_token_audience.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/core",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/ghrename",
+        "//packages/envoy/internal/principal",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/natslayout/verify",
         "//packages/envoy/natslevel",
-        "//packages/envoy/topology",
+        "//packages/envoy/natsurl",
         "@com_github_nats_io_nats_server_v2//conf",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -116,6 +130,7 @@ go_test(
         "held_helpers_test.go",
         "held_render_test.go",
         "hub_host_live_test.go",
+        "hub_users_test.go",
         "intake_permissions_test.go",
         "lanes_test.go",
         "layout_helpers_test.go",
@@ -148,6 +163,7 @@ go_test(
         "render_check_test.go",
         "seedinputs_test.go",
         "snapshot_comparison_test.go",
+        "source_check_test.go",
         "stream_users_test.go",
         "task_bucket_grants_test.go",
     ],
@@ -156,11 +172,17 @@ go_test(
     ],
     deadline = 60,  # keep
     embed = [":core"],
+    race = "on",  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
@@ -203,8 +225,8 @@ go_tagged_test(
         ":core",
         "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/listener:listener_test_paced_relay",
+        "//packages/envoy/cmd/listener:listener_test_store_wait",
         "@ci_nats_2_15_4_alpine",
     ],
     deadline = 60,
@@ -221,13 +243,16 @@ go_tagged_test(
             {
                 "binaries": [
                     {
-                        "flags": [],
-                        "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                        "flags": [
+                            "-ldflags",
+                            "-X main.storeRequestWaitBuild=2h0m0s",
+                        ],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_store_wait)",
                     },
                     {
                         "flags": [
                             "-ldflags",
-                            "-X main.relayPauseFirstBuild=250ms -X main.relayReceiptWaitBuild=500ms",
+                            "-X main.storeRequestWaitBuild=2h0m0s -X main.relayPauseFirstBuild=250ms -X main.relayReceiptWaitBuild=500ms",
                         ],
                         "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_paced_relay)",
                     },
@@ -244,10 +269,34 @@ go_tagged_test(
 
 # keep
 _LAYOUTLIVE_PARTS = {
+    "layoutlive_broker_wake_test": ["TestTheBrokerWakeGrantStoresOnlyItsLaneAtEveryLayoutStep"],
     "layoutlive_census_reload_test": ["TestNoReaderAccountImportsTheSystemAPIRouteAfterAReload"],
     "layoutlive_census_test": [
         "TestNoReaderAccountImportsTheSystemAPIRoute",
         "TestTheCensusReadsTheDefaultRender",
+    ],
+    "layoutlive_containment_test": [
+        "TestClickHouseReceivesOnlyItsOwnRepliesAtTheContainmentCut",
+        "TestEachStoreAccountsOperatorUserReachesOnlyItsAccount",
+        "TestNoPushConsumerReachesDispatchsOutboxInbox",
+        "TestTheCatchupStoreReachesItsStorageThroughItsImports",
+        "TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox",
+        "TestTheContainmentRenderKeepsDispatchsInboxSubscribe",
+        "TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone",
+    ],
+    "layoutlive_first_hold_test": [
+        "TestAPlaceholderInANameCarriesACatchupSession",
+        "TestAResidualKeptPublishFromCLIENTSIsNotStored",
+        "TestAnOperationOfOneAccountThroughAnotherIsRefused",
+        "TestClickHouseReceivesOnlyItsOwnReplies",
+        "TestEachFamilysNamedWriterPublishesAndOthersAreRefused",
+        "TestEveryClosedListFamilyAndLegionLaneStillLands",
+        "TestNoAnswerFromCLIENTSLandsOnAProtectedFamily",
+        "TestNoUserIsLeftInG",
+        "TestOnlyStoredMailboxFramesReachTheirSession",
+        "TestTheCatchupSessionExportAnswersThroughCLIENTS",
+        "TestTheHeldOperatorRestoresIntoJETSTREAM",
+        "TestTodaysOperationsWorkThroughCLIENTS",
     ],
     "layoutlive_hold_census_test": [
         "TestTheHoldCensusSeesEveryAccount",
@@ -285,11 +334,13 @@ go_test(
         "layout_helpers_test.go",
         "layout_listener_own_keys_live_test.go",
         "layout_privacy_answer_live_test.go",
+        "layout_read_service_live_test.go",
         "layout_reader_census_live_test.go",
         "layout_reader_live_test.go",
+        "layout_role_service_live_test.go",
+        "layout_role_storage_live_test.go",
+        "layout_session_move_live_test.go",
         "layout_todays_operations_live_test.go",
-        "layout_waiting_edge_live_test.go",
-        "layout_waiting_items_live_test.go",
         "live_containment_test.go",
         "live_control_test.go",
         "live_evidence_test.go",
@@ -304,20 +355,34 @@ go_test(
         "-test.skip",
         anchored([test for tests in _LAYOUTLIVE_PARTS.values() for test in tests] + _POD_LOGIN_TESTS),
     ],
-    data = glob(["testdata/**"]) + ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/envoy-admin",
+        "//packages/envoy/internal/testnats/cmd/calloutd",
+    ],  # keep
     deadline = 60,  # keep
     embed = [":core"],
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "command": "calloutd",
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
-        }],
-    })},  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "command": "calloutd",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
+            }],
+        },
+        {
+            "command": "envoy-admin",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/envoy-admin)",
+            }],
+        },
+    ])},  # keep
     race = "on",  # keep
     shared_inner = True,
     tags = ["cpu:2"],
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/config",
@@ -327,6 +392,8 @@ go_test(
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/listenertest",
+        "//packages/envoy/internal/sessionmove/sessionmovetest",
+        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
@@ -334,6 +401,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscensus",
+        "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",

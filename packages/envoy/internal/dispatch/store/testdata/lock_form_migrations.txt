@@ -1,7 +1,7 @@
 # The migrations that hold up the saves or the reads of a standing table in one of the two lock forms: one table under a
 # lock_timeout of at most 3 s, or several at once with nowait. The test
-# TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation runs each beside a holder of its tables. A migration
-# that is not here takes ACCESS EXCLUSIVE on no table of the test's held list.
+# TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation runs each that older_migrations.txt does not name beside
+# a holder of its tables. A migration that is not here takes ACCESS EXCLUSIVE on no table of the test's held list.
 20261225194950_issue_row_security.up.sql
 20261229080002_delivery_pull_request_deploys.up.sql
 20261229080003_merge_bot_queue_read_entries.up.sql
@@ -113,5 +113,43 @@
 20261229080239_keys_queue_nothing.up.sql
 20261229080300_role_holder_revision_keys.up.sql
 20261229080306_doc_room_state_keys.up.sql
+20261229080307_check_result_supersession_keys.up.sql
+20261229080401_issues_open_role.up.sql
+20261229080405_search_records_policies.up.sql
+20261229080408_content_policy_artifacts.up.sql
+20261229080409_content_policy_comments.up.sql
+20261229080410_content_policy_asks.up.sql
+20261229080412_content_policy_messages.up.sql
+20261229080413_content_policy_projects.up.sql
+20261229080414_content_policy_artifact_versions.up.sql
+20261229080415_content_policy_document_search.up.sql
+20261229080417_content_policy_document_blocks.up.sql
+20261229080418_content_policy_events.up.sql
+20261229080420_content_policy_message_blocks.up.sql
+20261229080421_content_policy_comment_blocks.up.sql
+20261229080422_content_policy_ask_blocks.up.sql
+20261229080423_content_policy_embeddings.up.sql
+20261229080427_content_policy_document_block_texts.up.sql
+20261229080430_content_policy_issue_links.up.sql
+20261229080431_content_policy_issue_components.up.sql
+20261229080433_content_policy_components.up.sql
+20261229080434_content_policy_issue_component_members.up.sql
+20261229080435_content_policy_comment_block_texts.up.sql
+20261229080436_content_policy_ask_block_texts.up.sql
+20261229080510_projects_not_public.up.sql
+20261229080512_historical_session_restrictions.up.sql
+20261229080524_other_policies.up.sql
 20261229080759_staging_unknown_names.up.sql
+20261229101900_drop_issues_open_notify.up.sql
 20261230064514_asks_turn.up.sql
+20261230170000_comments_direct_posts.up.sql
+20261230191500_search_text_versions_ended_at.up.sql
+20261230194435_merge_window_base_rewritten_at.up.sql
+20261230194436_merge_window_owed_moves_uncertain.up.sql
+20261231001709_document_blocks_left_to_fill.up.sql
+20261231044551_controller_feeds.up.sql
+20261231050000_file_text_search_owed_closed.up.sql
+20261231073900_agent_token_revoked_by.up.sql
+20261231190000_worker_tables_closed.up.sql
+20261231204200_request_tables_closed.up.sql
+20270101032400_drop_merge_bot_staging_prefix_index.up.sql

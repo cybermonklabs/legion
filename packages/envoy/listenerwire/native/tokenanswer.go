@@ -19,8 +19,16 @@ const notCanonical = "not the one text of what it holds"
 // one opaque text, which a reader only compares, and personal data, which no log line, metric or
 // error holds.
 //
+// Member says whether the person behind the token sees every public project (TokenMemberFull) or only
+// the projects that name them (TokenMemberLimited). It is "" where the token's request did not ask for
+// it or where nobody can tell, and a reader then takes the person for limited; the text then has no
+// member. The word is what the auth service found about the person when it gave the token, and it stands
+// until the token ends: when it expires, or as soon as Dispatch tells the auth service that the person
+// became limited.
+//
 // Its text is one JSON object with no white space, with the members scope, read_only, approve_only,
-// projects, owner, binding_generation and on_behalf_of in this order. One authority has one text.
+// projects, owner, binding_generation, on_behalf_of and member in this order. One authority has one
+// text.
 type TokenAnswer struct {
 	Scope             string
 	ReadOnly          bool
@@ -29,11 +37,12 @@ type TokenAnswer struct {
 	Owner             string
 	BindingGeneration uint64
 	OnBehalfOf        string
+	Member            string
 }
 
 // Authority is the part of a that a context id binds.
 func (a TokenAnswer) Authority() ContextAuthority {
-	return NewContextAuthority(a.Scope, a.ReadOnly, a.Projects, a.Owner, a.BindingGeneration, a.OnBehalfOf)
+	return NewContextAuthority(a.Scope, a.ReadOnly, a.Projects, a.Owner, a.BindingGeneration, a.OnBehalfOf, a.Member)
 }
 
 // ContextID is the id of the authorization context that a gives session sid. ApproveOnly is no
@@ -108,6 +117,10 @@ func appendTokenAnswer(dst []byte, a TokenAnswer) []byte {
 	dst = strconv.AppendUint(dst, a.BindingGeneration, 10)
 	dst = append(dst, `,"on_behalf_of":`...)
 	dst = appendJSONString(dst, a.OnBehalfOf)
+	if a.Member != "" {
+		dst = append(dst, `,"member":`...)
+		dst = appendJSONString(dst, a.Member)
+	}
 	return append(dst, '}')
 }
 
@@ -136,45 +149,52 @@ func DecodeTokenAnswer(data []byte) (TokenAnswer, error) {
 }
 
 func readTokenAnswer(r *recordReader) TokenAnswer {
-	r.keys([]string{"scope", "read_only", "approve_only", "projects", "binding_generation", "on_behalf_of"}, "owner")
+	r.keys([]string{"scope", "read_only", "approve_only", "projects", "binding_generation", "on_behalf_of"}, "owner", "member")
 	a := TokenAnswer{
 		Scope:             r.visibleText("scope", TokenAnswerScopeMaxBytes, "a canonical scope"),
 		ReadOnly:          r.boolean("read_only"),
 		ApproveOnly:       r.boolean("approve_only"),
-		Projects:          readProjects(r, math.MaxInt),
+		Projects:          readProjects(r, "projects", math.MaxInt),
 		BindingGeneration: r.integer("binding_generation", JSONSequenceMax),
 		OnBehalfOf:        r.matching("on_behalf_of", ValidOnBehalfOf, onBehalfOfRule),
 	}
 	if r.has("owner") {
 		a.Owner = r.matching("owner", ValidContextOwner, "a session's owner")
 	}
+	if r.has("member") {
+		a.Member = readRoleWord(r, "member", tokenMembers)
+	}
 	return a
 }
 
-func readProjects(r *recordReader, max int) []string {
+func readProjects(r *recordReader, key string, max int) []string {
+	return readSorted(r, key, max, projectKeyPattern.MatchString)
+}
+
+func readSorted(r *recordReader, key string, max int, valid func(string) bool) []string {
 	if r.failed() != nil {
 		return nil
 	}
-	decoder := json.NewDecoder(bytes.NewReader(r.fields["projects"]))
+	decoder := json.NewDecoder(bytes.NewReader(r.fields[key]))
 	if open, _ := decoder.Token(); open != json.Delim('[') {
-		r.fail("projects is not a list")
+		r.fail("%s is not a list", key)
 		return nil
 	}
-	projects := []string{}
+	items := []string{}
 	for decoder.More() {
-		var project string
+		var item string
 		switch {
-		case len(projects) == max:
-			r.fail("projects holds more than %d keys", max)
-		case decoder.Decode(&project) != nil || !projectKeyPattern.MatchString(project):
-			r.fail("projects holds no project key")
-		case len(projects) > 0 && projects[len(projects)-1] >= project:
-			r.fail("projects is not sorted and unique")
+		case len(items) == max:
+			r.fail("%s holds more than %d keys", key, max)
+		case decoder.Decode(&item) != nil || !valid(item):
+			r.fail("%s holds no project key", key)
+		case len(items) > 0 && items[len(items)-1] >= item:
+			r.fail("%s is not sorted and unique", key)
 		}
 		if r.failed() != nil {
 			return nil
 		}
-		projects = append(projects, project)
+		items = append(items, item)
 	}
-	return projects
+	return items
 }

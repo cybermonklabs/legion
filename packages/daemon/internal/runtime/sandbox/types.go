@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -50,12 +51,18 @@ type MicroVM struct {
 	RuntimeClass               string
 	DefaultMemory              int
 	KeepVolume                 bool
+	KeepVolumeLimit            *int
 	BlockWork                  *BlockWork
 	Metadata                   *MetadataEndpoint
 }
 
 func (m MicroVM) retainingVolume() *MicroVM {
 	m.KeepVolume = true
+	return &m
+}
+
+func (m MicroVM) withoutKeptVolume() *MicroVM {
+	m.KeepVolume = false
 	return &m
 }
 
@@ -192,9 +199,9 @@ type Options struct {
 	GitHubRepositoryCredential               appauth.RepositoryCredential
 	ControllerCredential                     runtime.ControllerCredential
 	GitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
-	PrepushRepositories                      []string
 	Conns                                    runtime.Conns
-	AgentRuns                                AgentRuns
+	LaunchersClosed                          <-chan struct{}
+	AgentRuns                                launcherconn.AgentRuns
 	RepositoryCache                          RepositoryCache
 	CacheRepositories                        func() []ghrepo.Repository
 	RepositoryRenames                        ghrepo.Renames

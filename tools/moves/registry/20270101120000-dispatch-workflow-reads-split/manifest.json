@@ -1,0 +1,23 @@
+{
+  "id": "20270101120000-dispatch-workflow-reads-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/workflowstore/read.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/workflowstore/issue_plans.go",
+    "packages/envoy/internal/dispatch/workflowstore/project_plans.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/workflowstore/read.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/workflowstore/read.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/workflowstore/read.go",
+    "packages/envoy/internal/dispatch/workflowstore/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/workflowstore/read.go",
+    "packages/envoy/internal/dispatch/workflowstore/issue_plans.go",
+    "packages/envoy/internal/dispatch/workflowstore/project_plans.go",
+    "packages/envoy/internal/dispatch/workflowstore/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "66ac102d717af79e032109cfb8324ec1c06b9e79"
+}

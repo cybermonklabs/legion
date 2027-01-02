@@ -35,11 +35,14 @@ type grantGuardRig struct {
 
 func newGrantGuardRig(t *testing.T) *grantGuardRig {
 	t.Helper()
-	client := setupPublishTestClient(t)
-	clock := &listenerClock{now: time.Now()}
+	return newGrantGuardRigOn(t, setupPublishTestClient(t), &listenerClock{now: time.Now()})
+}
+
+func newGrantGuardRigOn(t *testing.T, client *bus.Client, clock *listenerClock, options ...store.OpenOption) *grantGuardRig {
+	t.Helper()
 	reads := &kvwatchtest.Waits{}
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithEpochClock(clock.Now),
-		store.WithRoleClaimWatch(kvwatch.WithAfterFunc(reads.After), kvwatch.WithNow(clock.Now)), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1), store.WithClock(clock.Now), store.WithEpochClock(clock.Now),
+		store.WithRoleClaimWatch(kvwatch.WithAfterFunc(reads.After), kvwatch.WithNow(clock.Now)), store.WithRequestWait(untilGiveUp(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("open the listener's registry: %v", err)
 	}
@@ -276,7 +279,7 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 	t.Parallel()
 	const holder = "ses_grant_guard"
 
-	t.Run("1 a renewal of the holder's claim failed on this listener", func(t *testing.T) {
+	t.Run("1 a renewal of the holder's claim failed", func(t *testing.T) {
 		t.Parallel()
 		const role = "guard-renewal-failed"
 		rig := newGrantGuardRig(t)
@@ -287,7 +290,7 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 
 		recorder := rig.claim(t, holder, role, secondProcess)
 
-		requireGuardRefusal(t, recorder, role, holder, fmt.Sprintf("role %s's renewal for %s failed on this listener", role, holder))
+		requireGuardRefusal(t, recorder, role, holder, fmt.Sprintf("role %s's renewal for %s failed at", role, holder))
 		if !strings.Contains(recorder.Body.String(), errRoleBucketReadFailed.Error()) {
 			t.Fatalf("the refusal %s does not quote the renewal's failure %q", recorder.Body.String(), errRoleBucketReadFailed)
 		}
@@ -455,7 +458,7 @@ func TestTheGrantGuardAnswersARelaunchedProcessAsItsOwnSessionsStandingClaim(t *
 
 	guarded := rig.claim(t, holder, role, secondProcess)
 
-	arm := fmt.Sprintf("role %s's renewal for %s failed on this listener", role, holder)
+	arm := fmt.Sprintf("role %s's renewal for %s failed at", role, holder)
 	answer := requireGuardRefusal(t, guarded, role, holder, arm)
 	t.Logf("the guard's 409 decodes to %+v; the refusal of the renewed claim to %+v", answer, held)
 	if answer.Role != held.Role || answer.Holder != held.Holder {
@@ -496,7 +499,7 @@ func TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailu
 	rig.ageClaim(t, role, 2*rig.liveWindow())
 	window := rig.liveWindow()
 	ends := failed.Add(window)
-	arm := fmt.Sprintf("role %s's renewal for %s failed on this listener at %s", role, holder, failed.UTC().Format(time.RFC3339))
+	arm := fmt.Sprintf("role %s's renewal for %s failed at %s", role, holder, failed.UTC().Format(time.RFC3339))
 
 	registerAt := func(at time.Time) {
 		t.Helper()

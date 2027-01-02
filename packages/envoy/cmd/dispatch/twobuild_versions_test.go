@@ -125,6 +125,22 @@ func approveVersion(t *testing.T, p *dispatchProcess, login, artifactID string, 
 	}
 }
 
+func execPastDeadlocks(t *testing.T, database *store.Store, statement string, args ...any) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	for {
+		_, err := database.Pool.Exec(ctx, statement, args...)
+		if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+			t.Logf("sending again a statement that lost a deadlock to a server's own work: %v", err)
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		return
+	}
+}
+
 func seedFileUnderRoleName(t *testing.T, database *store.Store, issueKey, name, contentType string, content []byte) string {
 	t.Helper()
 	ctx := context.Background()
@@ -136,12 +152,10 @@ func seedFileUnderRoleName(t *testing.T, database *store.Store, issueKey, name, 
 		t.Fatalf("store %s on %s as a file: %v", name, issueKey, err)
 	}
 	sum := sha256.Sum256(content)
-	if _, err := database.Pool.Exec(ctx, `
+	execPastDeadlocks(t, database, `
 		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
 		values ($1::uuid, 1, $2, $3, $4, $5, jsonb_build_array(jsonb_build_object('kind', 'user', 'id', $6::text)))`,
-		id, content, contentType, len(content), hex.EncodeToString(sum[:]), dispatchTestLogin); err != nil {
-		t.Fatalf("store version 1 of the file %s: %v", name, err)
-	}
+		id, content, contentType, len(content), hex.EncodeToString(sum[:]), dispatchTestLogin)
 	return id
 }
 
@@ -234,9 +248,8 @@ const owedWork = `
 
 func awaitNothingOwed(t *testing.T, database *store.Store) {
 	t.Helper()
-	wakeTwoBuildBlockIndex(t, database)
 	ctx := context.Background()
-	testwait.Until(t, "every pass the writes started to have run (what is still owed)", func() (string, bool) {
+	wakeTwoBuildBlockIndexUntil(t, database, "every pass the writes started to have run (what is still owed)", func() (string, bool) {
 		var counts [9]int
 		if err := database.Pool.QueryRow(ctx, owedWork).Scan(&counts[0], &counts[1], &counts[2], &counts[3], &counts[4],
 			&counts[5], &counts[6], &counts[7], &counts[8]); err != nil {
@@ -911,7 +924,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	releasePlanIndex = world.holdPlanIndexGap(t, builds.database, previous, current)
 	currentReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, current))
 	requireSuccessesNameTheirCaller(t, builds.currentName(), currentReading)
-	currentReading = manifest.withCompatibleAbsentMarker(builds.build.commit, currentReading)
+	currentReading = manifest.withoutNewAbsentMarkers(builds.build.commit, currentReading)
 	previousReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, previous))
 	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading)
 	world.requirePlanTaskIdentities(t, "the previous build beside it after the pass", previousReading)
@@ -956,7 +969,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		problems = append(problems, "the "+builds.previousName()+", beside it: "+line)
 	}
 	for _, addition := range additions {
-		t.Logf("the %s: %s: the previous release does not send this member, and the comparison does not compare it", builds.currentName(), addition)
+		t.Logf("the %s: %s: the previous release does not have it, and the comparison does not compare it", builds.currentName(), addition)
 	}
 	for index, id := range versionIDs() {
 		fact := facts[index]
@@ -1287,7 +1300,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 		named := nameVersion(t, p, id, "The "+label+"'s edit, named")
 		typed := "Typed on the document socket of the " + label + "."
 		settled, settles := settleThroughTheSocket(t, builds, *writer, id, edit, typed)
-		waitForSettled(t, builds, id)
+		waitForSettlementOwed(t, builds.database, id, false)
 		document := readServedDocument(t, p, id, issueArtifacts, twinRoute)
 		own[writer] = document
 		written = append(written,
@@ -1396,7 +1409,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 			t.Errorf("the %s reads otherwise than the %s, which wrote it, with the %s's answers as the manifest: %s", group.reader.name, group.writer.name, previousSide.name, line)
 		}
 		for _, addition := range additions {
-			t.Logf("the %s's answer, of what the %s wrote: %s: the previous release does not send this member, and the comparison does not compare it", currentSide.name, group.writer.name, addition)
+			t.Logf("the %s's answer, of what the %s wrote: %s: the previous release does not have it, and the comparison does not compare it", currentSide.name, group.writer.name, addition)
 		}
 	}
 	for _, version := range written {
@@ -1480,8 +1493,6 @@ func versionPassOff() map[string]string {
 	return map[string]string{"DISPATCH_VERSION_PASS": "off"}
 }
 
-const versionPassBound = 120 * time.Second
-
 func waitForVersionPass(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1498,14 +1509,8 @@ func waitForVersionPass(t *testing.T, database *store.Store) {
 	began := time.Now()
 	var owed int
 	var swept bool
-	if !testwait.Holds(versionPassBound, 200*time.Millisecond, func() bool {
-		if err := database.Pool.QueryRow(ctx, `
-			select (select count(*) from artifact_version_pass_owed),
-			       coalesce((select finished_at is not null from artifact_version_pass_sweep), false)`).Scan(&owed, &swept); err != nil {
-			t.Fatalf("read what the version pass has left: %v", err)
-		}
-		return owed == 0 && swept
-	}) {
+	left := lazyText(func() string {
+		t.Helper()
 		rows, err := database.Pool.Query(ctx, `
 			select coalesce(nullif(p.commit, ''), 'no commit') || ' (' || coalesce(f.version_forms::text, 'no row') || ')'
 			  from server_processes p left join server_process_version_forms f on f.instance = p.instance
@@ -1517,9 +1522,17 @@ func waitForVersionPass(t *testing.T, database *store.Store) {
 		if err != nil {
 			t.Fatalf("read the registered processes' version forms: %v", err)
 		}
-		t.Fatalf("the version pass left %d documents owed after %s, and its sweep finished: %t; the registered processes whose version forms are not %d, for which the pass writes no delta row: %q",
-			owed, versionPassBound, swept, registeredVersionForms, lacking)
-	}
+		return fmt.Sprintf("%d documents owed, the sweep finished: %t; the registered processes whose version forms are not %d, for which the pass writes no delta row: %q",
+			owed, swept, registeredVersionForms, lacking)
+	})
+	testwait.UntilPolling(t, 200*time.Millisecond, "the version pass to leave no document owed and to finish its sweep", func() (lazyText, bool) {
+		if err := database.Pool.QueryRow(ctx, `
+			select (select count(*) from artifact_version_pass_owed),
+			       coalesce((select finished_at is not null from artifact_version_pass_sweep), false)`).Scan(&owed, &swept); err != nil {
+			t.Fatalf("read what the version pass has left: %v", err)
+		}
+		return left, owed == 0 && swept
+	})
 	t.Logf("the version pass had nothing left %s after the wait began", time.Since(began).Round(time.Millisecond))
 }
 
@@ -1928,7 +1941,7 @@ func writeHeadVersions(t *testing.T, builds *twoBuilds, world *previousWorld) ([
 		current.uploadBase(t, owner, "chain.md"))
 	record(number, "an upload")
 	if settled, settles := settleThroughTheSocket(t, builds, builds.documentSides(t)[1], world.chain.id, uploaded, "The edit this build's page typed at the head."); settles {
-		waitForSettled(t, builds, world.chain.id)
+		waitForSettlementOwed(t, builds.database, world.chain.id, false)
 		record(settled, "an edit through the document's socket")
 	}
 	approved := written[len(written)-1]

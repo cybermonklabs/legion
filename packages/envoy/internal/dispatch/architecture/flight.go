@@ -87,13 +87,18 @@ func (e *endedFlights) record(key string, flight *syncFlight) {
 	}
 }
 
+func refusedAtCommit(err error) bool {
+	var refused *store.BeforeCommitError
+	return errors.As(err, &refused)
+}
+
 func (i *Importer) flight(ctx context.Context, project, repo string) (*syncFlight, error) {
 	flight := &syncFlight{startedAt: time.Now()}
 	if !i.running.Begin(1) {
 		return flight, i.owner.Err()
 	}
 	defer i.running.Done()
-	detached := context.WithoutCancel(ctx)
+	detached := store.WithoutBeforeWrite(context.WithoutCancel(ctx))
 	marked, err := poolguard.ForConcurrentRead(detached)
 	if err != nil {
 		return flight, err
@@ -243,7 +248,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 			case errors.Is(importErr, notes.ErrSetTooLarge):
 				importErr = &contentFailure{kind: failedSetSize, tree: archTreeSHA, err: importErr}
 			default:
-				githubreads.NoteFailure(ctx, importErr)
+				githubreads.NoteFailure(ctx, loggedFailure(importErr))
 			}
 			return i.failed(ctx, parent, source, importErr, flight, mapWrite)
 		}
@@ -259,10 +264,6 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	return updated, importErr
 }
 
-// refusesNotes reports whether a projection failed for what the notes say: a component id that
-// another source holds, or a value that the database refuses. Any other error of a projection, a
-// failed commit or a source that changed meanwhile, says nothing about the notes, so the source's
-// row does not record it.
 func refusesNotes(err error) bool {
 	_, held := errors.AsType[heldComponentsError](err)
 	state := store.ReadSQLState(err)
@@ -296,3 +297,20 @@ type contentFailure struct {
 func (f *contentFailure) Error() string { return f.err.Error() }
 
 func (f *contentFailure) Unwrap() error { return f.err }
+
+func loggedFailure(err error) error {
+	if refused, held := errors.AsType[*contentFailure](err); held {
+		return errors.New("the component notes of tree " + refused.tree + " are refused: " + refused.kind)
+	}
+	if refusesNotes(err) {
+		cause := "component_of_another_source"
+		if refused := store.ReadSQLState(err).PgError(); refused != nil {
+			cause = refused.Code
+		}
+		return errors.New("the component notes are refused: " + cause)
+	}
+	if file, unread := errors.AsType[*githubapp.FileError](err); unread {
+		return file.Unnamed()
+	}
+	return err
+}

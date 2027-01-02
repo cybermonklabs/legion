@@ -4,13 +4,11 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -91,93 +89,138 @@ func installBeforeSettlementsVersionRead(t *testing.T, service *Service, install
 	})
 }
 
-func requireMovedDefaults(t *testing.T, service *Service, id, stored string) {
+func requireMovedDefaults(t *testing.T, service *Service, id, kind, stored string) {
 	t.Helper()
 	want, _, err := renderTreeWithOffsets(liveTree(t, service, id))
 	if err != nil {
 		t.Fatalf("render the room under the installed schema: %v", err)
 	}
-	if stored != want || strings.Count(stored, ` kind="warning"`) != 2 || strings.Count(stored, ` title="Draft"`) != 2 {
-		t.Errorf("the version holds\n%s\nwant the room's text under the installed schema alone\n%s", stored, want)
+	if stored != want || strings.Count(stored, ` kind="`+kind+`"`) != 2 || strings.Count(stored, ` title="Draft"`) != 2 {
+		t.Errorf("the version holds\n%s\nwant the room's text under the installed schema alone, its callouts of the kind %s and titled Draft\n%s", stored, kind, want)
 	}
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestARequestsVersionThatAnInstallMovesADefaultOfIsRefusedOnce(t *testing.T) {
-	for _, test := range []struct {
-		name  string
-		write func(ctx context.Context, service *Service, id string) error
-	}{
-		{"a named version", func(ctx context.Context, service *Service, id string) error {
-			_, err := service.NamedVersion(ctx, id, "Named across an install", reuseAgent)
+func TestAVersionThatAnInstallMovesADefaultOfReadsItsDocumentAgain(t *testing.T) {
+	named := func(ctx context.Context, service *Service, id string, _ *model.EditPrecondition) error {
+		_, err := service.NamedVersion(ctx, id, "Named across an install", reuseAgent)
+		return err
+	}
+	upload := func(ctx context.Context, service *Service, id string, base *model.EditPrecondition) error {
+		stored, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, base)
+		if err != nil {
 			return err
-		}},
-		{"a snapshot", func(ctx context.Context, service *Service, id string) error {
+		}
+		ledger := ledgerFrom(ctx)
+		_, err = ledger.QueueVersion(ctx, id, stored, []model.Actor{reuseAgent}, nil)
+		return err
+	}
+	install := func() { installCalloutDefaults(t, "warning", "Draft") }
+	for _, test := range []struct {
+		name   string
+		before string
+		check  int32
+		kind   string
+		write  func(ctx context.Context, service *Service, id string, base *model.EditPrecondition) error
+	}{
+		{"a named version, before its first read", calloutsDocument, 0, "warning", named},
+		{"a named version, after its first read", calloutsDocument, 1, "warning", named},
+		{"the version of an upload beside a comment", "Outside paragraph.\n\nLast paragraph.\n", 1, "warning", upload},
+		{"the version of an upload over callouts that the install moves", calloutsDocument, 1, "warning", upload},
+		{"an edit's version, whose edit wrote the first schema's kind", calloutsDocument, 2, "note", func(ctx context.Context, service *Service, id string, _ *model.EditPrecondition) error {
+			if _, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "insert", After: "end", Markdown: "The agent's line."}}, reuseAgent, nil); err != nil {
+				return err
+			}
 			_, err := service.SnapshotVersion(ctx, id, reuseAgent)
 			return err
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
-			service, id := newResidentReadService(t, calloutsDocument)
+			service, id := newResidentReadService(t, test.before)
+			placeUploadAnchors(t, service, id, []uploadAnchor{{MarkComment, "Outside paragraph."}})
 			editAsBrowserPeer(t, service, id, 1, reuseBob, appendBlocks(t, "Bob's line.\n"))
 			waitForLandedAppends(t, service, id)
+			install()
+			base := liveDocumentToken(t, service, id)
 			installCalloutDefaults(t, "note", nil)
-			versions, updates := documentRowCounts(t, service, id)
-			installAtSchemaCheck(t, service, 1, func() { installCalloutDefaults(t, "warning", "Draft") })
-			write := func() error {
-				return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error { return test.write(ctx, service, id) })
+			versions, _ := documentRowCounts(t, service, id)
+			if test.check > 0 {
+				installAtSchemaCheck(t, service, test.check, install)
 			}
 
-			if err := write(); !errors.Is(err, ErrSchemaChangedDuringWrite) || !errors.Is(err, ErrServiceUnavailable) {
-				t.Errorf("the version answered %v, want the refusal that says to send the request again", err)
+			if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
+				if test.check == 0 {
+					install()
+				}
+				return test.write(ctx, service, id, base)
+			}); err != nil {
+				t.Fatalf("the version across the install answered %v, want it stored", err)
 			}
-			if gotVersions, gotUpdates := documentRowCounts(t, service, id); gotVersions != versions || gotUpdates != updates {
-				t.Errorf("the refused version left %d versions and %d updates, want the %d and %d before it", gotVersions, gotUpdates, versions, updates)
+			if got, _ := documentRowCounts(t, service, id); got != versions+1 {
+				t.Errorf("the write left %d versions, want one after the %d before it", got, versions)
 			}
-			if err := write(); err != nil {
-				t.Fatalf("the same request sent again answered %v, want its version", err)
+			number, stored := newestVersion(t, service, id)
+			requireMovedDefaults(t, service, id, test.kind, stored)
+			if token, held := versionTokens(t, service, id, number); token != held {
+				t.Errorf("version %d holds the token %q, want the one of the document at that version, %s", number, token, held)
 			}
-			requireMovedDefaults(t, service, id, latestVersionMarkdown(t, service, id))
 		})
 	}
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAnInstallThatMovesADefaultUnderASettlementsVersionLeavesItToTheNextPass(t *testing.T) {
-	const question = "Which queue holds the drained jobs?"
-	pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
-	service, id := newResidentReadService(t, calloutsDocument)
-	settleNow(service, id)
-	editAsBrowserPeer(t, service, id, 1, reuseBob, appendUnidentifiedBlocks(t, askingFor(question)))
-	waitForLandedAppends(t, service, id)
-	versions, _ := documentRowCounts(t, service, id)
-	installBeforeSettlementsVersionRead(t, service, func() { installCalloutDefaults(t, "note", nil) })
-	installAtSchemaCheck(t, service, 1, func() { installCalloutDefaults(t, "warning", "Draft") })
-	passes := watchLaterSettlePasses(t, service, id)
-	service.settle = 20 * time.Millisecond
+func TestAnInstallThatMovesADefaultUnderASettlementsVersionHasItsDocumentReadAgain(t *testing.T) {
+	for _, test := range []struct {
+		name, line, kind string
+		edit             func(t *testing.T, markdown string) func(*pmdoc.Node) *pmdoc.Node
+	}{
+		{"after a stamp", askingFor("Which queue holds the drained jobs?"), "note", appendUnidentifiedBlocks},
+		{"after no repair", "Bob's line.\n", "warning", appendBlocks},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
+			service, id := newResidentReadService(t, calloutsDocument)
+			settleNow(service, id)
+			editAsBrowserPeer(t, service, id, 1, reuseBob, test.edit(t, test.line))
+			waitForLandedAppends(t, service, id)
+			versions, _ := documentRowCounts(t, service, id)
+			installCalloutDefaults(t, "note", nil)
+			installAtSchemaCheck(t, service, 1, func() { installCalloutDefaults(t, "warning", "Draft") })
 
-	settleCurrentGeneration(t, service, id)
+			settleCurrentGeneration(t, service, id)
 
-	requireRoomOpen(t, service, id, "after the overtaken settlement")
-	stored := awaitSettledVersion(t, service, id, "the next pass to store the version", func(markdown string) bool {
-		return strings.Contains(markdown, question)
-	})
-	requireMovedDefaults(t, service, id, stored)
-	start := passes.secondStart(t)
-	if start.versions != versions || !start.owed || start.failures != 0 || start.repairs != 0 {
-		t.Errorf("as the next pass started the document held %d versions and owed a settlement %t with %d failures counted and %d block ids owed; want the %d versions before, still owed, none counted, and the block ids stored",
-			start.versions, start.owed, start.failures, start.repairs, versions)
-	}
-	if author := askAuthorByQuestion(t, service, id, question); author != reuseBob {
-		t.Errorf("the question is by %+v, want bob, who typed it", author)
+			requireRoomOpen(t, service, id, "after the overtaken settlement")
+			number, stored := newestVersion(t, service, id)
+			if got, _ := documentRowCounts(t, service, id); got != versions+1 {
+				t.Errorf("the settlement left %d versions, want one after the %d before it", got, versions)
+			}
+			requireMovedDefaults(t, service, id, test.kind, stored)
+			if token, held := versionTokens(t, service, id, number); token != held {
+				t.Errorf("version %d holds the token %q, want the one of the document at that version, %s", number, token, held)
+			}
+			if test.name == "after a stamp" {
+				if author := askAuthorByQuestion(t, service, id, "Which queue holds the drained jobs?"); author != reuseBob {
+					t.Errorf("the question is by %+v, want bob, who typed it", author)
+				}
+			}
+			settleNow(service, id)
+			if again, _ := newestVersion(t, service, id); again != number {
+				t.Errorf("the next settlement made version %d, want none after version %d", again, number)
+			}
+		})
 	}
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnInstallThatMovesADefaultAfterASettlementsRepairsHasItsVersionReadAgain(t *testing.T) {
+	const (
+		beforeSettlement = "before the settlement"
+		beforeFirstRead  = "after the repairs, before the version's first read"
+		afterFirstRead   = "after the version's first read"
+	)
 	carol := model.Actor{Kind: "user", ID: "carol"}
-	settle := func(t *testing.T, overtaken bool) (string, []model.Actor) {
+	settle := func(t *testing.T, install string) (string, []model.Actor) {
 		t.Helper()
 		pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
 		service, id := newUnreadableAskService(t)
@@ -185,16 +228,18 @@ func TestAnInstallThatMovesADefaultAfterASettlementsRepairsHasItsVersionReadAgai
 		waitForLandedAppends(t, service, id)
 		service.addConnection(id, 2, carol)
 		typeAsCarol := func() { editAsPeer(t, service, id, appendBlocks(t, "Carol's line.\n")) }
-		moved := func() { installCalloutDefaults(t, "warning", "Draft") }
-		if overtaken {
-			installBeforeSettlementsVersionRead(t, service, func() { installCalloutDefaults(t, "note", nil) })
-			installAtSchemaCheck(t, service, 1, func() {
-				moved()
-				typeAsCarol()
-			})
-		} else {
-			moved()
+		moved := func() {
+			installCalloutDefaults(t, "warning", "Draft")
 			typeAsCarol()
+		}
+		switch install {
+		case beforeSettlement:
+			moved()
+		case beforeFirstRead:
+			installBeforeSettlementsVersionRead(t, service, moved)
+		case afterFirstRead:
+			installBeforeSettlementsVersionRead(t, service, func() { installCalloutDefaults(t, "note", nil) })
+			installAtSchemaCheck(t, service, 1, moved)
 		}
 		versions, _ := documentRowCounts(t, service, id)
 
@@ -205,7 +250,7 @@ func TestAnInstallThatMovesADefaultAfterASettlementsRepairsHasItsVersionReadAgai
 		if got, _ := documentRowCounts(t, service, id); got != versions+1 || strings.Count(stored, "Which cache TTL?") != 1 {
 			t.Errorf("the settlement left %d versions, the newest\n%s\nwant %d, the newest with the question", got, stored, versions+1)
 		}
-		requireMovedDefaults(t, service, id, stored)
+		requireMovedDefaults(t, service, id, "warning", stored)
 		authors := versionAuthors(t, service.store, id, number)
 		waitForLandedAppends(t, service, id)
 		settleNow(service, id)
@@ -214,18 +259,19 @@ func TestAnInstallThatMovesADefaultAfterASettlementsRepairsHasItsVersionReadAgai
 		}
 		return stored, authors
 	}
-	var wantText, text string
-	var wantAuthors, authors []model.Actor
-	t.Run("both edits and the install before the settlement", func(t *testing.T) { wantText, wantAuthors = settle(t, false) })
-	t.Run("the install and an edit after the repairs", func(t *testing.T) { text, authors = settle(t, true) })
-	if text != wantText {
-		t.Errorf("the overtaken settlement stored\n%s\nwant\n%s", text, wantText)
+	texts, authors := make(map[string]string), make(map[string][]model.Actor)
+	for _, install := range []string{beforeSettlement, beforeFirstRead, afterFirstRead} {
+		t.Run("the install and an edit "+install, func(t *testing.T) { texts[install], authors[install] = settle(t, install) })
+		slices.SortFunc(authors[install], func(a, b model.Actor) int { return strings.Compare(a.ID, b.ID) })
 	}
-	byID := func(a, b model.Actor) int { return strings.Compare(a.ID, b.ID) }
-	slices.SortFunc(authors, byID)
-	slices.SortFunc(wantAuthors, byID)
-	if !slices.Contains(wantAuthors, reuseBob) || !slices.Contains(wantAuthors, carol) || !slices.Equal(authors, wantAuthors) {
-		t.Errorf("the overtaken settlement credits %+v, want %+v, bob and carol among them", authors, wantAuthors)
+	if want := authors[beforeSettlement]; !slices.Contains(want, reuseBob) || !slices.Contains(want, carol) {
+		t.Errorf("the undisturbed settlement credits %+v, want bob and carol among them", want)
+	}
+	for _, install := range []string{beforeFirstRead, afterFirstRead} {
+		if texts[install] != texts[beforeSettlement] || !slices.Equal(authors[install], authors[beforeSettlement]) {
+			t.Errorf("the settlement with the install %s stored, by %+v,\n%s\nwant, by %+v,\n%s",
+				install, authors[install], texts[install], authors[beforeSettlement], texts[beforeSettlement])
+		}
 	}
 }
 
@@ -247,7 +293,7 @@ func TestACloseThatWritesNothingReadsItsDocumentAgainAfterAnInstallMovesADefault
 	if _, got := documentRowCounts(t, service, id); got != updates {
 		t.Fatalf("the close stored %d updates, want none, so that it renders the tree it read", got-updates)
 	}
-	requireMovedDefaults(t, service, id, latestVersionMarkdown(t, service, id))
+	requireMovedDefaults(t, service, id, "warning", latestVersionMarkdown(t, service, id))
 	var tokens int
 	if err := service.store.Pool.QueryRow(t.Context(), `
 		select count(*) from artifact_versions where artifact_id = $1 and document_token is not null
@@ -294,8 +340,8 @@ func TestAVersionStoredAcrossAnInstallKeepsAnApprovalOnlyWhereItsTextSaysItsTree
 		says              string
 		holds             bool
 	}{
-		{name: "its text says another kind than its tree", opens: `kind="warning"`, edit: withoutKind, stage: installNote, then: installWarning, says: ` kind="note"`},
-		{name: "an install after its text is compared with its tree", opens: `kind="warning"`, edit: withoutKind, stage: installNote, between: installWarning, says: ` kind="note"`},
+		{name: "an install between its render and its approval moves the kind", opens: `kind="warning"`, edit: withoutKind, stage: installNote, then: installWarning, says: ` kind="note"`},
+		{name: "an install while its approval is judged moves the kind", opens: `kind="warning"`, edit: withoutKind, stage: installNote, between: installWarning, says: ` kind="note"`},
 		{name: "its text says the approved kind", opens: `kind="warning"`, stage: installNote, says: ` kind="warning"`, holds: true},
 		{name: "its text says a language that a parse cuts", opens: `kind="warning"`, edit: func(tree *pmdoc.Node) {
 			tree.Children[1].Attrs.Core = pmdoc.CodeBlockAttrs{Language: pmdoc.Some("go extra")}
@@ -333,22 +379,19 @@ func TestAVersionStoredAcrossAnInstallKeepsAnApprovalOnlyWhereItsTextSaysItsTree
 					through = installAtRead(t, asked, func() { row.between(t) })
 				}
 				if err := joinedCommitThrough(t, service, through, func(ctx context.Context, tx pgx.Tx) error {
-					tree := liveTree(t, service, id)
-					if row.flag != nil {
-						row.flag(pmdoc.AskOf(tree.Children[2]))
-					}
-					markdown, offsets, err := renderTreeWithOffsets(tree)
+					rendered, err := renderedLive(ctx, t, tx, service, id)
 					if err != nil {
 						return err
 					}
-					made, err := service.stageVersion(ctx, id, renderedTree{tree: tree, markdown: markdown, offsets: offsets}, nil)
+					if row.flag != nil {
+						row.flag(pmdoc.AskOf(rendered.tree.Children[2]))
+					}
+					made, err := service.stageVersion(ctx, id, rendered, nil)
 					if err != nil {
 						return err
 					}
 					if row.step != nil {
 						installAtSchemaCheck(t, service, 1, func() { row.step(t) })
-					} else {
-						ledgerFrom(ctx).fixed = true
 					}
 					if row.then != nil {
 						row.then(t)
@@ -378,6 +421,8 @@ type installingTx struct {
 	install *sync.Once
 	run     func()
 }
+
+func (tx *installingTx) Unwrapped() pgx.Tx { return tx.Tx }
 
 func (tx *installingTx) QueryRow(ctx context.Context, statement string, args ...any) pgx.Row {
 	if strings.Contains(statement, "v.artifact_id = $1::uuid and v.number = $2") && args[1] == tx.version {

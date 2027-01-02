@@ -33,6 +33,7 @@ import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import type { z } from "zod";
 import type * as EnvoyEntry from "../extensions/envoy";
 import { resetEnvoySessionsForTests } from "../src/envoy-session";
+import { RecordLoopSlice } from "../src/host-records";
 import { contextTimeout } from "./context-timer";
 import {
   advanceRowGeneration,
@@ -44,12 +45,20 @@ import {
   rowCheck,
   stillOn,
 } from "./listener-stand-in";
+import { holdPlainTimers, letPlainTimersRun, plainIntervals } from "./plain-timers";
 import {
   createStandInHost,
   type EventHandler,
   type RegisteredTool,
   type SessionContext,
 } from "./stand-in-host";
+
+export {
+  holdPlainTimeouts,
+  letPlainTimersRun,
+  plainIntervals,
+  routePlainIntervals,
+} from "./plain-timers";
 
 const clipboardState = {
   copiedSessionIDs: [] as string[],
@@ -182,6 +191,7 @@ export function useListenerRetryDelay(delayMs: number): void {
 function setUpRow(): void {
   advanceRowGeneration();
   jest.useRealTimers();
+  holdPlainTimers();
   contextTimers.length = 0;
   listedEntries.clear();
   resetFileState();
@@ -320,6 +330,7 @@ async function tearDownRow(): Promise<void> {
     try {
       await runRowStops();
     } finally {
+      letPlainTimersRun();
       resetFileState();
     }
   }
@@ -337,8 +348,35 @@ export function useExtensionHarness(): void {
     "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
   ]);
   afterAll(() => resetNatsConnectForTests());
+  beforeEach(() => {
+    Object.defineProperty(RecordLoopSlice.prototype, "spent", {
+      configurable: true,
+      get: () => false,
+    });
+  });
   beforeEach(setUpRow);
   afterEach(tearDownRow);
+  afterEach(() => {
+    Reflect.deleteProperty(RecordLoopSlice.prototype, "spent");
+  });
+}
+
+export async function withPacedReads(
+  next: (() => Promise<void>) | undefined,
+  run: () => Promise<void>
+): Promise<void> {
+  const spent = Object.getOwnPropertyDescriptor(RecordLoopSlice.prototype, "spent");
+  if (spent === undefined) throw new Error("the harness gave a record slice no spent time");
+  Object.defineProperty(RecordLoopSlice.prototype, "spent", { configurable: true, get: () => true });
+  if (next !== undefined) {
+    Object.defineProperty(RecordLoopSlice.prototype, "next", { configurable: true, value: next });
+  }
+  try {
+    await run();
+  } finally {
+    Object.defineProperty(RecordLoopSlice.prototype, "spent", spent);
+    Reflect.deleteProperty(RecordLoopSlice.prototype, "next");
+  }
 }
 
 export type PiFixture = ReturnType<typeof createPi>;
@@ -488,6 +526,13 @@ export async function settle(): Promise<void> {
   }
 }
 
+export async function settleUntil(
+  done: () => boolean,
+  step: () => Promise<void> = settle
+): Promise<void> {
+  for (let steps = 0; steps < 1_000 && !done(); steps += 1) await step();
+}
+
 export function rowProbe<T>(condition: () => T): () => T {
   const ownRow = rowCheck();
   return () => {
@@ -496,7 +541,12 @@ export function rowProbe<T>(condition: () => T): () => T {
   };
 }
 
-export function heartbeatTicks(intervals: readonly (() => void)[]) {
+/**
+ * Ticks the session's registry heartbeat: by default the plain one the row holds, or the first of
+ * the given host intervals.
+ */
+export function heartbeatTicks(intervals: readonly (() => void)[] | undefined = undefined) {
+  const beat = (): void => (intervals ?? plainIntervals())[0]?.();
   let registrations = 0;
   let told: (() => void) | undefined;
   return {
@@ -511,7 +561,7 @@ export function heartbeatTicks(intervals: readonly (() => void)[]) {
       const accepted = Promise.withResolvers<void>();
       told = accepted.resolve;
       try {
-        intervals[0]?.();
+        beat();
         await settled("the tick's registration", accepted.promise);
       } finally {
         told = undefined;
@@ -525,7 +575,7 @@ export function heartbeatTicks(intervals: readonly (() => void)[]) {
       return until("a tick's refresh of the registration", () => {
         stillOn(ownRow, "ticking for a refresh");
         if (registrations !== seen) return registrations;
-        intervals[0]?.();
+        beat();
         return undefined;
       });
     },
@@ -856,6 +906,21 @@ export function capAttemptTimeout(ms: number): void {
 }
 
 export const UNRACED_PASS_DEADLINE_MS = 3_600_000;
+
+export function holdPassDeadline(): () => void {
+  stillOn(rowCheck(), "holding the deadline of passes and role moves");
+  process.env.ENVOY_PASS_DEADLINE_MS = String(UNRACED_PASS_DEADLINE_MS);
+  const arm = globalThis.setTimeout;
+  let newest: (() => void) | undefined;
+  globalThis.setTimeout = ((run: () => void, ms?: number, ...rest: []) => {
+    if (ms === UNRACED_PASS_DEADLINE_MS) newest = run;
+    return arm(run, ms, ...rest);
+  }) as unknown as typeof setTimeout;
+  return () => {
+    if (newest === undefined) throw new Error("no pass or role move has begun");
+    newest();
+  };
+}
 
 export function sessionRoleLines(): { readonly lines: string[]; readonly stop: () => void } {
   const lines: string[] = [];

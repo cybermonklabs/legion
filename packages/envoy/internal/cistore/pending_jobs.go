@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -52,14 +53,14 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 	id := checkRunID(job.JobID)
 	unlock := s.pendingLock(key)
 	defer unlock()
-	for attempt := range pendingJobsAttempts {
+	for attempt := 0; attempt < pendingJobsAttempts; {
 		if attempt > 0 {
 			if err := s.clock.Sleep(ctx, casBackoff(attempt-1)); err != nil {
 				return err
 			}
 		}
-		kv := s.kv()
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
+		rewatched, kv := s.currentHandle()
+		entry, err := kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
 		pending := pendingJobs{Kind: pendingJobsKind, Owner: job.Owner, Repo: job.Repo, SHA: job.SHA}
 		var rev uint64
 		switch {
@@ -69,6 +70,8 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 				return fmt.Errorf("cistore: the pending jobs of %s do not decode: %w", key, err)
 			}
 		case errors.Is(err, nats.ErrKeyNotFound):
+		case errors.Is(err, errKVRewatched):
+			continue
 		default:
 			return err
 		}
@@ -88,23 +91,30 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 		if err != nil {
 			return err
 		}
-		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
+		s.beforeSwap(key)
+		_, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)
 			}
 			return kv.UpdateWithin(ctx, key, buf, rev)
 		})
+		if errors.Is(err, errKVRewatched) {
+			continue
+		}
 		if err == nil || !bus.IsCASConflict(err) {
 			return err
 		}
+		attempt++
 	}
 	return fmt.Errorf("cistore: the pending jobs of %s lost every race for the entry", key)
 }
 
 func (s *Store) takePendingJobs(ctx context.Context, owner, repo, number, sha string) {
+	ctx, cancel := s.clock.WithTimeout(context.WithoutCancel(ctx), RecordWait)
+	defer cancel()
 	pending, err := s.readPending(ctx, owner, repo, sha)
 	if err != nil {
-		s.logger.Error("ci record made a record without its pending job attempts", slog.String("key", pendingJobsKey(owner, repo, sha)),
+		s.logger.Error("ci record did not take in the pending job attempts of its commit", slog.String("key", pendingJobsKey(owner, repo, sha)),
 			slog.String("number", number), slog.String("error", err.Error()))
 		return
 	}
@@ -127,7 +137,7 @@ func (s *Store) takePendingJobs(ctx context.Context, owner, repo, number, sha st
 	}
 	if _, err := s.updateWith(ctx, owner, repo, number, sha,
 		&pendingMutation{mutate: s.marked(byHeld, mutate), note: "pending job attempts", heldOnly: true, done: make(chan combineOutcome, 1)}); err != nil {
-		s.logger.Error("ci record made a record without its pending job attempts", slog.String("key", pendingJobsKey(owner, repo, sha)),
+		s.logger.Error("ci record did not take in the pending job attempts of its commit", slog.String("key", pendingJobsKey(owner, repo, sha)),
 			slog.String("number", number), slog.String("error", err.Error()))
 	}
 }
@@ -135,71 +145,77 @@ func (s *Store) takePendingJobs(ctx context.Context, owner, repo, number, sha st
 func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendingJobs, error) {
 	ctx = bus.ShareLeaderAsks(ctx)
 	key := pendingJobsKey(owner, repo, sha)
-	var err error
-	for attempt := range pendingJobsAttempts {
-		if attempt > 0 {
-			if err := s.clock.Sleep(ctx, casBackoff(attempt-1)); err != nil {
-				return pendingJobs{}, err
+	for tries := 0; ; {
+		rewatched, kv := s.currentHandle()
+		entry, err := kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
+		if err == nil {
+			var pending pendingJobs
+			if err := json.Unmarshal(entry.Value(), &pending); err != nil {
+				return pendingJobs{}, fmt.Errorf("cistore: the pending jobs of %s do not decode: %w", key, err)
 			}
+			return pending, nil
 		}
-		kv := s.kv()
-		var entry nats.KeyValueEntry
-		entry, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return pendingJobs{}, nil
 		}
 		if errors.Is(err, bus.ErrUnreadableSubject) {
 			return pendingJobs{}, err
 		}
-		if err != nil {
-			continue
+		pause := recordBackoffCap
+		if !errors.Is(err, bus.ErrReconnecting) {
+			if tries++; tries == pendingJobsAttempts {
+				return pendingJobs{}, err
+			}
+			pause = casBackoff(tries - 1)
 		}
-		var pending pendingJobs
-		if err := json.Unmarshal(entry.Value(), &pending); err != nil {
-			return pendingJobs{}, fmt.Errorf("cistore: the pending jobs of %s do not decode: %w", key, err)
+		if ended := s.clock.Sleep(ctx, pause); ended != nil {
+			return pendingJobs{}, fmt.Errorf("%w: %w", err, ended)
 		}
-		return pending, nil
 	}
-	return pendingJobs{}, err
 }
 
-func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([]contracts.CIHead, error) {
+func (s *Store) recordsOnLeader(ctx context.Context, reads *bucketReads, owner, repo, sha string) (heads []contracts.CIHead, unread, err error) {
 	ctx = bus.ShareLeaderAsks(ctx)
 	pattern := "*.*.*." + cievidence.Segment(sha)
-	var keys []string
+	type keysOfBucket struct {
+		keys []string
+		made time.Time
+	}
+	var listed keysOfBucket
 	for attempt := range pendingJobsAttempts {
 		if attempt > 0 {
 			if err := s.clock.Sleep(ctx, casBackoff(attempt-1)); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
-		kv := s.kv()
-		listed, err := kvCall(ctx, s.logger, s.nextRewatch(), func() ([]string, error) {
+		listed, err = readAcrossRewatches(ctx, reads, func(kv bus.KeyValue) (keysOfBucket, error) {
 			state, err := kv.ReadStreamState(ctx)
 			eventline.APIError("Store.recordsOnLeader", "STREAM.INFO", err)
 			if err != nil {
-				return nil, err
+				return keysOfBucket{}, err
 			}
-			return kv.StoredKeys(ctx, pattern, state.LastSeq)
+			keys, err := kv.StoredKeys(ctx, pattern, state.LastSeq)
+			return keysOfBucket{keys: keys, made: state.Created}, err
 		})
 		if err == nil {
-			keys = listed
 			break
 		}
 		if !errors.Is(err, bus.ErrKeyListBehind) || attempt == pendingJobsAttempts-1 {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	var heads []contracts.CIHead
-	var unread error
-	for _, key := range keys {
+	// The bucket can be made anew with no rewatch, and the pending entry that the caller wrote is then gone.
+	if !reads.made.IsZero() && !listed.made.Equal(reads.made) {
+		return nil, nil, errKVRewatched
+	}
+	reads.made = listed.made
+	for _, key := range listed.keys {
 		tokens := strings.Split(key, ".")
 		if len(tokens) != 4 || !strings.HasPrefix(tokens[2], "pr") ||
 			!strings.EqualFold(tokens[0], cievidence.Segment(owner)) || !strings.EqualFold(tokens[1], cievidence.Segment(repo)) {
 			continue
 		}
-		kv := s.kv()
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
+		entry, err := readAcrossRewatches(ctx, reads, func(kv bus.KeyValue) (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
@@ -208,11 +224,11 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		st, kept, err := DecodeState(kvwatch.Entry{Key: key, Value: entry.Value()})
 		if err != nil {
-			s.logger.Warn("ci record of a job's commit does not decode, so the job's attempt is not noted on it", slog.String("key", key), slog.String("error", err.Error()))
+			s.logger.Warn("ci record of the event's commit does not decode, so this event is not written onto it", slog.String("key", key), slog.String("error", err.Error()))
 			continue
 		}
 		if !kept || !strings.EqualFold(st.Owner, owner) || !strings.EqualFold(st.Repo, repo) || st.SHA != sha {
@@ -220,5 +236,5 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 		}
 		heads = append(heads, contracts.CIHead{Owner: st.Owner, Repo: st.Repo, Number: st.Number, SHA: st.SHA})
 	}
-	return heads, unread
+	return heads, unread, nil
 }

@@ -12,6 +12,8 @@ const (
 	projectKey    = `[A-Z][A-Z0-9]{1,15}`
 	sessionName   = `[a-z0-9][a-z0-9/_=,-]{0,63}`
 	brokerSession = `legion-daemon:(?:` + projectKey + `|[a-z0-9_-]{1,39}/[a-z0-9_-]{1,40})|ci-results:` + repository + `/` + workflow
+	fixedSession  = `(?:` + sessionName + `|` + brokerSession + `)`
+	orSession     = " or "
 	repository    = `[A-Za-z0-9._-]{1,39}/[A-Za-z0-9._-]{1,40}`
 	workflow      = `\.github/workflows/[A-Za-z0-9._-]{1,40}`
 	webAddress    = `https?://[A-Za-z0-9.-]{1,100}(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]{0,100})?`
@@ -22,6 +24,7 @@ var refusalSlots = map[string]string{
 	"audience":   webAddress + `|[a-z0-9][a-z0-9-]{0,62}`,
 	"bytes":      `[0-9]{1,6}`,
 	"days":       `[0-9]{1,4}`,
+	"key":        projectKey,
 	"keys":       projectKey + `(?: ` + projectKey + `){0,16}`,
 	"list":       projectKey + `|public(?:,` + projectKey + `){0,16}`,
 	"machine":    `[a-z0-9][a-z0-9-]{0,62}`,
@@ -31,8 +34,8 @@ var refusalSlots = map[string]string{
 	"ref":        `refs/[A-Za-z0-9._/-]{1,60}`,
 	"refs":       `refs/[A-Za-z0-9._/*-]{1,60}(?:, refs/[A-Za-z0-9._/*-]{1,60}){0,9}`,
 	"repository": repository,
-	"session":    sessionName + `|` + brokerSession,
-	"sessions":   sessionName + `(?: or ` + sessionName + `){0,14}|` + brokerSession,
+	"session":    fixedSession,
+	"sessions":   fixedSession + `(?:` + orSession + fixedSession + `){0,14}`,
 	"url":        webAddress,
 	"workflow":   workflow,
 }
@@ -69,14 +72,15 @@ var refusalTemplates = []string{
 	"Refused: this pod's registration for session '{session}' is bound to another key; a role trades only for its own session.",
 	"Refused: this pod's registration for session '{session}' was released; a pod trades only under a registration its registrar has not released.",
 	"A read trade makes or moves no launcher credential, so it cannot send launcher_credential=true. Trade for read without the parameter.",
+	"Send envoy_member=true exactly once to ask for the word member of the token's rights.",
 	"The subject token was refused: exchange: the entry fixes the session name its tokens carry: {account}'s tokens all name the session {sessions}, which every pod of it may use, so its pods are registered for no name.",
 	"The subject token was refused: exchange: the request names a session the entry does not fix: {account}'s tokens name the session {sessions}.",
 	"The subject token was refused: exchange: the request names no session and the entry fixes several: {account}'s tokens name the session {sessions}.",
 	"The subject token was refused: exchange: the request names a session the entry does not fix: {mailbox}'s tokens name the session {session}.",
 	"The subject token was refused: exchange: the request names a session the entry does not fix: {repository}/{workflow}'s tokens name the session {session}.",
 	"The subject token was refused: exchange: the request names no session and the entry fixes none: {repository}/{workflow} is listed with no session of its own, so the request names one.",
-	otherProjects + "{repository}/{workflow} writes the project {keys} that its entry names, and the request named {keys}.",
-	otherProjects + "{repository}/{workflow}'s entry gives its token the projects {list}, and the request named {keys}, which that list does not name.",
+	otherProjects + "{repository}/{workflow} writes the project {key} that its entry names, and the request named {keys}.",
+	otherProjects + "{repository}/{workflow}'s entry gives its token the projects {list}, and the request named {key}, which that list does not name.",
 	badSession + "the registration of {account} names" + daemonOnly,
 	badSession + "{account} named" + daemonOnly,
 	badSession + "{mailbox} named" + daemonOnly,
@@ -113,23 +117,24 @@ var refusalForms = sync.OnceValue(func() []*regexp.Regexp {
 	return forms
 })
 
-func brokersRefusal(text string) (prints, known bool) {
+func refusalPrints(text string) bool {
 	for _, form := range refusalForms() {
 		slots := form.FindStringSubmatch(text)
 		if slots == nil {
 			continue
 		}
 		for _, value := range slots[1:] {
-			names := strings.Split(value, " or ")
+			names := strings.Split(value, orSession)
 			if slices.ContainsFunc(names, valueHoldsToken) {
-				// A list of plain names prints by its words, also where one holds more digits than a slot may.
-				return false, len(names) == 1
+				return (len(names) > 1 || plainNames.MatchString(value)) && plainWords(text)
 			}
 		}
-		return true, true
+		return true
 	}
-	return false, false
+	return plainWords(text)
 }
+
+var plainNames = regexp.MustCompile(`^[a-z0-9/_-]+(?:,[a-z0-9/_-]+)+$`)
 
 var uuidOrIPv4Host = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|^https?://[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]{1,5})?`)
 

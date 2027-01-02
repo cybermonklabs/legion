@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/commitid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,9 +27,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -59,7 +63,7 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 		return runtime.Locator{}, fmt.Errorf("sandbox runtime: resume: %w", err)
 	}
 	if spec.AgentProgram != "" && prev != nil && prev.Sandbox != nil {
-		state, connected := r.launchers.state(spec.Claim, prev.Sandbox.PodUID)
+		state, connected := r.launchers.State(spec.Claim, prev.Sandbox.PodUID)
 		if connected && state.LastExit != nil && state.LastExit.Generation == prev.Sandbox.Generation &&
 			state.LastExit.Code == shimwire.LauncherExitConversationUnknown {
 			return runtime.Locator{}, runtime.ErrSessionFileMissing
@@ -69,6 +73,12 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 }
 
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (locator runtime.Locator, failed error) {
+	issued := false
+	defer func() {
+		if failed != nil && !issued {
+			failed = runtime.NoProcessStarted(failed)
+		}
+	}()
 	ctx = launching(ctx)
 	l, err := r.prepare(spec)
 	if err != nil {
@@ -135,6 +145,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// A new issue of a repository the virtual block keeps warm pods of takes a ready one, which
 	// this launch then holds the turn of, rather than making its own (adoptGuest).
 	var s *sandbox
+	adopts := false
 	if taskPod {
 		s, err = r.storedSandbox(l.name)
 		if err != nil {
@@ -150,6 +161,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		if guestRelease != nil {
 			defer guestRelease()
+			adopts = true
 		}
 		s, err = r.ensureSandbox(bounded, l)
 		if err != nil {
@@ -173,6 +185,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("measure its start frame on the kept volume", err)
 		}
 	}
+	r.limitExisting(&l, s)
 	if r.takeLostCreate(l.name) {
 		lostCreate = s.UID
 	}
@@ -225,6 +238,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			if bounded.Err() != nil {
 				return fail("complete its warm pod's adoption", err)
 			}
+			if !adopts {
+				if err := r.awaitsReports(spec, pod); err != nil {
+					return fail("keep the adopted warm pod for its reports", err)
+				}
+			}
 			r.log.Warn("sandbox runtime: replacing an adopted warm pod whose adoption could not be completed",
 				"pod", pod.Name, "uid", pod.UID, "claim", spec.Claim, "err", err)
 			live, guest = false, false
@@ -269,6 +287,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	shape := l.shapeKey()
 	if live && shape.sandbox == SandboxMicroVM {
 		shape.virtual = liveVirtual
+		_, issue := l.kind.(issuePod)
+		shape.limited = issue && !liveVirtual && r.limitsKeptVolumes() && refusedKept(s)
 	}
 	drifted := len(r.shapeDrift(s, shape)) > 0
 	judgedRoles := l.roles
@@ -370,16 +390,19 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		} else {
 			l.kept = &kept
 			physicalRepo := l.spec.Repository
-			if l.spec.KeepIssueVolume && !kept.virtual {
-				if from, named := fetchRepository(pod); named && from != physicalRepo {
-					if !r.renames.Same(from.String(), physicalRepo.String()) {
-						return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
-							Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
-							Reason: fmt.Sprintf("pod %s holds the retained checkout of %s and the role needs a checkout of %s", pod.Name, from, l.spec.Repository),
-						})
-					}
-					physicalRepo = from
-				}
+			from, named, err := r.checkoutRepository(bounded, s, pod)
+			if err != nil {
+				return fail("read the repository its kept pod was built with", err)
+			}
+			retained := l.spec.KeepIssueVolume && !kept.virtual
+			switch {
+			case named && (strings.EqualFold(from.String(), physicalRepo.String()) || retained && r.renames.Same(from.String(), physicalRepo.String())):
+				physicalRepo = from
+			case named && retained:
+				return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
+					Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+					Reason: fmt.Sprintf("pod %s holds the retained checkout of %s and the role needs a checkout of %s", pod.Name, from, l.spec.Repository),
+				})
 			}
 			if err := l.keepWorkspace(physicalRepo); err != nil {
 				return fail("locate the workspace its kept pod was built with", err)
@@ -442,7 +465,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			if err != nil {
 				return fail("keep the judged issue pod", err)
 			}
-			if currentSandbox.ResourceVersion != s.ResourceVersion || !sameJudgedPod(pod, currentPod) {
+			if !sameJudgedSandbox(s, currentSandbox) || !sameJudgedPod(pod, currentPod) {
 				return fail("keep the judged issue pod and sandbox", runtime.ErrTaskPodHeld)
 			}
 			s, pod = currentSandbox, currentPod
@@ -452,6 +475,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 					Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
 					Reason: took,
 				})
+			}
+		}
+		if live && covered && kind == launchReplacement {
+			if err := r.awaitsReports(spec, pod); err != nil {
+				return fail("keep the live issue pod for its reports", err)
 			}
 		}
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
@@ -470,6 +498,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		switch {
 		case live:
+			if kind == roundReplacement {
+				if err := r.evictRoundPod(bounded, s.Name, pod.UID); err != nil {
+					return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
+						Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+						Reason: "the eviction of the update round's pod did not land: " + err.Error(),
+					})
+				}
+			}
 			suspended, err := r.suspendDisplacing(bounded, s, pod, kind)
 			if err != nil {
 				return fail("suspend its sandbox", err)
@@ -492,6 +528,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement); err != nil {
 				return fail("replace its sandbox ("+string(replacement)+")", err)
 			}
+			r.limitExisting(&l, s)
 			if r.takeLostCreate(l.name) {
 				lostCreate = s.UID
 			}
@@ -546,6 +583,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	loc := r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation)
+	loc.OutsideTask = spec.TaskScope
 	if taskPod {
 		loc.Sandbox.TaskRepository = spec.Repository.String()
 	}
@@ -568,18 +606,18 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		r.join(loc)
 		return loc, nil
 	}
-	if spec.AgentProgram == "" && spec.ResumeSession != "" && !spec.ResumeByAgent && !r.launchers.resumesBySession(spec.Claim, loc.Sandbox.PodUID) {
+	if spec.AgentProgram == "" && spec.ResumeSession != "" && !spec.ResumeByAgent && !r.launchers.ResumesBySession(spec.Claim, loc.Sandbox.PodUID) {
 		return fail("resume session "+spec.ResumeSession+" by its id", fmt.Errorf(
 			"sandbox %s's pod %s: its launcher has not said in its hello that it can look a session up by its id, so it was sent nothing: %w",
 			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))
 	}
-	if state, connected := r.launchers.state(spec.Claim, string(pod.UID)); taskPod {
+	if state, connected := r.launchers.State(spec.Claim, string(pod.UID)); taskPod {
 		if !connected || state.Child != nil {
 			return fail("keep the selected role slot", runtime.ErrTaskPodHeld)
 		}
 	} else if connected && state.Child != nil && state.Child.Generation < spec.Generation {
 		stale := state.Child.Generation
-		if err := r.launchers.stop(starting, spec.Claim, string(pod.UID), r.stopFrame(stale)); err != nil {
+		if err := r.launchers.Stop(starting, spec.Claim, string(pod.UID), r.stopFrame(stale)); err != nil {
 			return fail(fmt.Sprintf("stop its earlier generation %d", stale), err)
 		}
 	}
@@ -591,7 +629,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return runtime.Locator{}, err
 	}
 	session, err := r.launchers.serveLeakCheck(starting, spec.Claim, string(pod.UID),
-		func(_ *launcherSession, served leakguard.Served) (string, error) {
+		func(_ *launcherconn.Session, served leakguard.Served) (string, error) {
 			if l.kept == nil || l.kept.recorded {
 				return l.leakChecker(r), nil
 			}
@@ -605,9 +643,16 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return fail("serve the shared public leak check", err)
 	}
+	if task := spec.TaskWorktree; task != nil && !session.TaskWorktrees {
+		err := errors.New("the authenticated role launcher cannot open an assigned task worktree")
+		if task.Revision != "" {
+			err = &workspace.TaskCheckoutUnavailable{Revision: task.Revision, Err: err}
+		}
+		return fail("prepare its assigned worktree", err)
+	}
 	var owners []string
 	if !replace || l.spec.TaskRepositoryCredential != nil {
-		credential, held, release, err := r.writeLaunchCredential(starting, pod, &l, session.credentialWait, deadline)
+		credential, held, release, err := r.writeLaunchCredential(starting, pod, &l, session.CredentialWait, deadline)
 		defer release()
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, err))
@@ -650,11 +695,19 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("compose its prompt for the pod's GitHub credentials", err)
 		}
 	}
+	l.ompRules = session.NestedFiles
 	command := launcherCommand(l, r)
+	if task := spec.TaskWorktree; task != nil && command.Agent != nil {
+		dir, err := workspace.TaskDir(l.workspace, task.Name)
+		if err != nil {
+			return fail("locate its assigned worktree", err)
+		}
+		command.Agent.Directory = dir
+	}
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
 	}
-	if err := r.launchers.checkAgentRun(spec.Claim, session, command); err != nil {
+	if err := r.launchers.CheckAgentRun(spec.Claim, session, command); err != nil {
 		return fail("check the launcher's agent program", err)
 	}
 	if err := r.launchers.recordKeptPod(starting, session); err != nil {
@@ -705,10 +758,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if spec.OrderProcessStart != nil && !taken.CompareAndSwap(false, true) {
 		return fail("start through its authenticated launcher", runtime.ErrProcessStartStopped)
 	}
-	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
+	issued = true
+	if err := r.launchers.Start(starting, spec.Claim, session, command); err != nil {
 		stopErr := r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)
 		if stopErr != nil && spec.OrderProcessStart != nil {
 			unresolved = r.retryIssuedStop(spec.Claim, pod.Name, string(pod.UID), spec.Generation)
+		}
+		var refused launcherconn.StartRefusal
+		if spec.TaskWorktree != nil && errors.As(err, &refused) && refused.CheckoutUnavailable {
+			err = &workspace.TaskCheckoutUnavailable{Revision: spec.TaskWorktree.Revision, Err: err}
 		}
 		return fail("start through its authenticated launcher", errors.Join(err, stopErr))
 	}
@@ -754,6 +812,25 @@ func sameJudgedPod(judged, current *corev1.Pod) bool {
 		return judged == current
 	}
 	return judged.UID == current.UID && judged.ResourceVersion == current.ResourceVersion
+}
+
+func sameJudgedSandbox(judged, current *sandbox) bool {
+	if judged.ResourceVersion == current.ResourceVersion {
+		return true
+	}
+	if judged.Annotations[keptRefusalToldAnnotation] != "" || current.Annotations[keptRefusalToldAnnotation] == "" {
+		return false
+	}
+	return equality.Semantic.DeepEqual(withoutToldMark(judged), withoutToldMark(current))
+}
+
+func withoutToldMark(s *sandbox) sandbox {
+	unmarked := *s
+	unmarked.ResourceVersion = ""
+	unmarked.ManagedFields = nil
+	unmarked.Annotations = maps.Clone(s.Annotations)
+	delete(unmarked.Annotations, keptRefusalToldAnnotation)
+	return unmarked
 }
 
 func prepareTaskPodStart(ctx context.Context, spec runtime.SpawnSpec, loc runtime.Locator) error {
@@ -937,7 +1014,7 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 	}
 	made := templateContract(s.Spec.PodTemplate.Metadata.Annotations)
 	reason, below := r.contracts.ReviewRolesGap(made, l.spec.Role)
-	if !below && len(l.spec.ReviewHead) == 64 {
+	if !below && commitid.FormatName(l.spec.ReviewHead) == commitid.SHA256 {
 		reason, below = r.contracts.SHA256ReviewHeadsGap(made)
 	}
 	if !below {
@@ -984,13 +1061,24 @@ func (r *Runtime) awaitingPodRound(l *launch, pod *corev1.Pod, missing string) e
 }
 
 func (r *Runtime) stopIssuedChild(ctx context.Context, token claim.Token, podUID string, generation uint64, startErr error) error {
-	var refused startRefusal
+	var refused launcherconn.StartRefusal
 	if errors.As(startErr, &refused) {
 		return nil
 	}
 	stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.bootTimeout+r.terminationGrace)
 	defer cancel()
-	if err := r.launchers.stop(stopping, token, podUID, r.stopFrame(generation)); err != nil {
+	awaiting, endAwait := context.WithCancel(stopping)
+	defer endAwait()
+	if closed := r.launchersClosed; closed != nil {
+		go func() {
+			select {
+			case <-closed:
+				endAwait()
+			case <-awaiting.Done():
+			}
+		}()
+	}
+	if err := r.launchers.StopAwaiting(awaiting, stopping, token, podUID, r.stopFrame(generation)); err != nil {
 		return fmt.Errorf("stop generation %d, which its unanswered Start may have begun: %w", generation, err)
 	}
 	return nil
@@ -1000,7 +1088,7 @@ func (r *Runtime) retryIssuedStop(token claim.Token, name, uid string, generatio
 	return func(ctx context.Context) error {
 		stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 		defer cancel()
-		if _, connected := r.launchers.state(token, uid); !connected {
+		if _, connected := r.launchers.State(token, uid); !connected {
 			current, err := r.kube.CoreV1().Pods(r.namespace).Get(stopping, name, metav1.GetOptions{})
 			if fault.Kubernetes(fault.KubePodGet, err).Class == fault.Gone {
 				return nil
@@ -1014,7 +1102,7 @@ func (r *Runtime) retryIssuedStop(token claim.Token, name, uid string, generatio
 		}
 		stop := r.stopFrame(generation)
 		stop.ID += "-" + uuid.NewString()
-		return r.launchers.stop(stopping, token, uid, stop)
+		return r.launchers.Stop(stopping, token, uid, stop)
 	}
 }
 
@@ -1098,7 +1186,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 	ended := false
 	unserved := ""
 	backstop := launcherBackstop(start, r.bootTimeout, provisionBound)
-	err := r.await(ctx, backstop, what, func(context.Context) (bool, error) {
+	err := r.awaitChange(ctx, backstop, what, true, func(context.Context) (bool, error) {
 		view, err := r.view(loc.Sandbox.Name)
 		if fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 			return false, nil
@@ -1114,7 +1202,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 		if blocked := r.keptPodBlocked(view.pod); blocked != "" {
 			return false, errors.New(blocked)
 		}
-		if _, ready := r.launchers.state(loc.Claim, loc.Sandbox.PodUID); ready {
+		if _, ready := r.launchers.State(loc.Claim, loc.Sandbox.PodUID); ready {
 			return true, nil
 		}
 		now := r.clock.Now()
@@ -1196,7 +1284,20 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 	deadline := r.clock.Now().Add(r.bootTimeout)
 	var refused error
 	var refusedAt string
-	var unanswered bool
+	var unanswered, lost bool
+	var release func()
+	settle := func() {
+		if release != nil {
+			release()
+			release = nil
+		}
+	}
+	defer settle()
+	defer func() {
+		if lost {
+			r.reserveKept(l)
+		}
+	}()
 	overloaded := 0
 	tree := r.labels(l)[labelTree]
 	for {
@@ -1210,10 +1311,20 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			if err := l.checkIssueVolume(nil); err != nil {
 				return nil, err
 			}
+			if release == nil {
+				l.keptLimited, l.keptRefusal = false, nil
+				if release, err = r.keptCreateTurn(ctx, &l, nil); err != nil {
+					return nil, err
+				}
+			}
 			created, err := r.createSandbox(ctx, l)
 			if err == nil {
+				lost = false
+				settle()
+				r.tellKeptRefusal(ctx, l.spec.Issue, created)
 				return created, nil
 			}
+			lost = lost || createMayLand(err)
 			if err := r.followCreate(ctx, l, err, &overloaded, deadline); err != nil {
 				return nil, err
 			}
@@ -1226,6 +1337,8 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			}
 			return nil, err
 		}
+		lost = false
+		settle()
 		if unanswered {
 			r.foundCreated(l.name)
 			unanswered = false
@@ -1237,6 +1350,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 		if s.Labels[labelProject] != r.project {
 			return nil, fmt.Errorf("sandbox %s exists but is not project %s's (%s=%q)", l.name, r.project, labelProject, s.Labels[labelProject])
 		}
+		r.tellKeptRefusal(ctx, l.spec.Issue, s)
 		if err := l.checkIssueVolume(s); err != nil {
 			return nil, err
 		}
@@ -1285,6 +1399,11 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 						return nil, fmt.Errorf("%w: %w", runtime.ErrPreviousTreeInUse, conflict)
 					}
 					return nil, conflict
+				}
+				if pod := r.storedPod(s.Name); r.livePod(s, pod) {
+					if err := r.awaitsReports(l.spec, pod); err != nil {
+						return nil, err
+					}
 				}
 				if ownsScopedVolume(s) {
 					reading, cancel := call(ctx)
@@ -1456,6 +1575,17 @@ func sameAccessModes(a, b []corev1.PersistentVolumeAccessMode) bool {
 }
 
 func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *sandbox, reason sandboxReplacement) (*sandbox, error) {
+	release, err := r.keptCreateTurn(ctx, &l, s)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	lost := false
+	defer func() {
+		if lost {
+			r.reserveKept(l)
+		}
+	}()
 	r.log.Info("sandbox runtime: replacing the issue's Sandbox, with any volume claim it owns",
 		"issue", l.spec.Issue, "sandbox", l.name, "uid", s.UID, "claim", IssueClaimName(l.spec.Claim), "reason", string(reason))
 	if named := s.Annotations[displacedAnnotation]; named != "" {
@@ -1469,8 +1599,11 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 	for {
 		created, err := r.createSandbox(ctx, l)
 		if err == nil {
+			lost = false
+			r.tellKeptRefusal(ctx, l.spec.Issue, created)
 			return created, nil
 		}
+		lost = lost || createMayLand(err)
 		if err := r.followCreate(ctx, l, err, &overloaded, deadline); err != nil {
 			return nil, fmt.Errorf("create sandbox %s: %w", l.name, err)
 		}
@@ -1480,7 +1613,9 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 		}
 		switch gone := r.markGone(found, ok, ""); {
 		case gone == "":
+			lost = false
 			r.foundCreated(l.name)
+			r.tellKeptRefusal(ctx, l.spec.Issue, found)
 			return found, nil
 		case ok:
 			return nil, dueMark(l, "", fmt.Errorf("sandbox %s, read by its name after its create, is %s", l.name, gone))
@@ -1502,7 +1637,10 @@ func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error)
 	manifest := r.sandboxManifest(l)
 	held, _ := r.strandedPod(l.name)
 	if held != "" {
-		manifest.Annotations = map[string]string{displacedAnnotation: held}
+		if manifest.Annotations == nil {
+			manifest.Annotations = map[string]string{}
+		}
+		manifest.Annotations[displacedAnnotation] = held
 	}
 	object, err := encodeSandbox(manifest)
 	if err != nil {
@@ -1974,10 +2112,10 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		}
 		bundle := bundles[role]
 		data := map[string][]byte{
-			LauncherTokenFile:      []byte(token),
-			GitHubDefaultKey:       []byte(bundle.Default),
-			GitHubPairsKey:         []byte(ghconfig.RenderPairs(bundle.Pairs)),
-			PrepushRepositoriesKey: []byte(r.prepushRepositories),
+			LauncherTokenFile:                 []byte(token),
+			GitHubDefaultKey:                  []byte(bundle.Default),
+			GitHubPairsKey:                    []byte(ghconfig.RenderPairs(bundle.Pairs)),
+			earlierPodsPrepushRepositoriesKey: {},
 		}
 		for _, dir := range bundle.DirNames() {
 			rendered := bundle.Dirs[dir]

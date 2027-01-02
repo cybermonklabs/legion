@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -79,9 +80,31 @@ func (g *statesLandGitHub) git(repo string, args ...string) (string, error) {
 	return strings.TrimSpace(output), err
 }
 
+var statesLandComparison = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/compare/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$`)
+
+func (g *statesLandGitHub) compare(repo, base, head string) (int, any, bool) {
+	shared, err := g.git(repo, "merge-base", "--", base, head)
+	if err != nil {
+		return http.StatusNotFound, map[string]string{"message": "Not Found"}, true
+	}
+	status := "diverged"
+	switch {
+	case base == head:
+		status = "identical"
+	case shared == head:
+		status = "behind"
+	case shared == base:
+		status = "ahead"
+	}
+	return http.StatusOK, map[string]any{"status": status, "merge_base_commit": map[string]string{"sha": shared}}, true
+}
+
 func (g *statesLandGitHub) answer(req *http.Request, body []byte) (int, any, bool) {
 	if req.URL.Path == "/graphql" && req.Method == http.MethodPost {
 		return g.graphQL(req, body)
+	}
+	if match := statesLandComparison.FindStringSubmatch(req.URL.Path); match != nil && req.Method == http.MethodGet && g.proof.windows[match[1]] != nil {
+		return g.compare(match[1], match[2], match[3])
 	}
 	if !g.active.Load() {
 		return 0, nil, false
@@ -186,7 +209,7 @@ func (g *statesLandGitHub) answer(req *http.Request, body []byte) (int, any, boo
 			runs = []any{}
 		}
 		return http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs}, true
-	case method == http.MethodGet && path == "/actions/workflows/ci.yaml/runs":
+	case method == http.MethodGet && path == "/actions/workflows/ci.yaml/runs" && req.URL.Query().Get("event") != "pull_request":
 		return g.listRuns(repo, req)
 	case method == http.MethodGet && strings.HasPrefix(path, "/actions/runs/"):
 		return g.runRead(repo, path)
@@ -308,7 +331,7 @@ func (g *statesLandGitHub) runRead(repo, path string) (int, any, bool) {
 	run, found := g.runs[id]
 	g.mu.Unlock()
 	if !found || run.repo != repo {
-		return http.StatusNotFound, map[string]any{}, true
+		return 0, nil, false
 	}
 	if parts[len(parts)-1] == "jobs" {
 		jobID := run.id * 100
@@ -337,7 +360,7 @@ func (g *statesLandGitHub) pullReadOrMerge(repo, rest string, req *http.Request,
 	}
 	if req.Method == http.MethodGet && len(parts) == 1 {
 		if merge, ok := g.mergedPull(repo, number); ok {
-			return http.StatusOK, map[string]any{"number": number, "title": merge.pull.Title, "body": merge.pull.Body, "state": "closed", "merged": true, "merge_commit_sha": merge.commit, "merged_at": merge.at, "head": map[string]any{"sha": merge.pull.Head, "ref": merge.pull.HeadRef, "repo": statesRepository(repo)}, "base": map[string]any{"ref": "main", "repo": statesRepository(repo)}}, true
+			return http.StatusOK, map[string]any{"id": merge.pull.ID, "number": number, "title": merge.pull.Title, "body": merge.pull.Body, "state": "closed", "merged": true, "merge_commit_sha": merge.commit, "merged_at": merge.at, "head": map[string]any{"sha": merge.pull.Head, "ref": merge.pull.HeadRef, "repo": statesRepository(repo)}, "base": map[string]any{"ref": "main", "repo": statesRepository(repo)}}, true
 		}
 	}
 	if req.Method == http.MethodGet && len(parts) == 2 && parts[1] == "files" {

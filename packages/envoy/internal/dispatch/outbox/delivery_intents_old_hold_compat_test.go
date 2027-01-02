@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package outbox
 
 import (
@@ -101,7 +103,7 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 		}
 	})
 
-	publisher, err := envoybustest.Connect([]string{url})
+	publisher, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the new publisher: %v", err)
 	}
@@ -110,7 +112,7 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 	deps.Publisher = publisher
 	newOutbox := New(deps)
 	newOutbox.clock = clocktest.New(time.Time{})
-	waits := standbyWaits(newOutbox)
+	waits := standbyWaits(t, newOutbox)
 	standbyListening := newOutbox.afterListening
 	atRest := restReading(t, newOutbox)
 	restListening := newOutbox.afterListening

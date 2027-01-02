@@ -26,7 +26,7 @@ var v2CreatesBesidePosts = []string{"PATCH /api/v2/issues/{key}", "PUT /api/v2/c
 func TestEveryV2CreateStoresItsNode(t *testing.T) {
 	t.Parallel()
 	createsStoreTheirNodes(t, v2CreateCalls, func(route core.ApiRouteForTest) bool {
-		return route.Method == http.MethodPost && route.Version == core.ApiV2ForTest || slices.Contains(v2CreatesBesidePosts, apptest.RouteName(route))
+		return route.Method == http.MethodPost && route.Version == core.ApiV2ForTest && !route.AtSecondAddress() || slices.Contains(v2CreatesBesidePosts, apptest.RouteName(route))
 	})
 }
 
@@ -153,6 +153,25 @@ var v2CreateCalls = map[string]createCall{
 			}, "alice")
 		},
 	},
+	"POST /api/v2/issues/{key}/check-in/reminders": {
+		postCall: postCall{succeeds: true},
+		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+			t.Helper()
+			remark := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+fixture.issue+"/comments",
+				map[string]any{"body": "Report here on what moved."}, "alice")
+			apitest.RequireTaken(t, "write the thread a check-in reminds", remark, http.StatusCreated)
+			thread := apitest.DecodeBody[model.Comment](t, remark).ID
+			apitest.RequireTaken(t, "turn on the check-in", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
+				"/api/v2/issues/"+fixture.issue+"/check-in", map[string]any{"thread_id": thread, "session_id": "s1"}, "alice"), http.StatusCreated)
+			var checkIn string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `update check_ins set anchor_at = anchor_at - interval '1 day'
+				where thread_id = $1::uuid and state = 'active' returning id::text`, thread).Scan(&checkIn); err != nil {
+				t.Fatalf("bring the check-in of thread %s due: %v", thread, err)
+			}
+			return apitest.BearerRequest(t, rig.Handler, method, fixture.Path(pattern),
+				map[string]any{"check_in_id": checkIn, "actor": map[string]any{"kind": "session", "id": "s1"}})
+		},
+	},
 	"POST /api/v2/artifacts/{id}/restores":                             {postCall: noObject},
 	"POST /api/v2/agents/{session_id}/interrupts":                      {postCall: noObject},
 	"POST /api/v2/search-records/{id}/opened-hits":                     {postCall: noObject},
@@ -171,12 +190,17 @@ var v2CreateCalls = map[string]createCall{
 	"POST /api/v2/delivery-rank":                                       {postCall: noObject},
 	"POST /api/v2/deploys":                                             {postCall: noObject},
 	"POST /api/v2/going-requests":                                      {postCall: noObject},
+	"POST /api/v2/issues/{key}/constraints":                            {postCall: noObject},
 	"POST /api/v2/issues/{key}/handoffs":                               {postCall: noObject},
 	"POST /api/v2/issues/{key}/lenses":                                 {postCall: noObject},
+	"POST /api/v2/issues/{key}/nodes/{id}/findings":                    {postCall: noObject},
+	"POST /api/v2/issues/{key}/nodes/{id}/pointers":                    {postCall: noObject},
 	"POST /api/v2/issues/{key}/result-carries":                         {postCall: noObject},
 	"POST /api/v2/issues/{key}/result-carries/dry-run":                 {postCall: noObject},
 	"POST /api/v2/issues/{key}/results":                                {postCall: noObject},
+	"POST /api/v2/issues/{key}/risks":                                  {postCall: noObject},
 	"POST /api/v2/issues/{key}/results/dry-run":                        {postCall: noObject},
+	"POST /api/v2/issues/{key}/role-failures":                          {postCall: noObject},
 	"POST /api/v2/machine-login-lookups":                               {postCall: noObject},
 	"POST /api/v2/markdown-file-round-trips":                           {postCall: noObject},
 	"POST /api/v2/markdown-round-trips":                                {postCall: noObject},
@@ -188,6 +212,7 @@ var v2CreateCalls = map[string]createCall{
 	"POST /api/v2/projects/{key}/architecture-syncs":                   {postCall: noObject},
 	"POST /api/v2/projects/{key}/delivery-rank":                        {postCall: noObject},
 	"POST /api/v2/projects/{key}/related-searches":                     {postCall: noObject},
+	"POST /api/v2/projects/{key}/spec-check-results":                   {postCall: noObject},
 	"POST /api/v2/session-moves":                                       {postCall: noObject},
 	"POST /api/v2/session-moves/assign":                                {postCall: noObject},
 	"POST /api/v2/session-moves/consume":                               {postCall: noObject},

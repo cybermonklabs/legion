@@ -13,6 +13,7 @@ var ThreadPageStatements = map[string]string{
 	StateAll:           threadPageStatement(``),
 	rows.StateOpen:     threadPageStatement(` and a.node_open`),
 	rows.StateAnswered: threadPageStatement(` and a.state = 'answered'`),
+	rows.StateResolved: threadPageStatement(` and a.state = 'resolved'`),
 }
 
 func threadPageStatement(inState string) string {

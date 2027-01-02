@@ -7,7 +7,7 @@ import (
 
 func TestLegionGhRefusesAWatchAndNamesTheEnvoyEventThatEndsIt(t *testing.T) {
 	t.Parallel()
-	run := ghGuardRig(t, "")
+	run := ghGuardRig(t)
 	const runTopic, checksTopic = "notifications.github.<owner>.<repo>.workflow.<file>.completed", "notifications.github.<owner>.<repo>.pr.<n>.checks"
 	for _, tc := range []struct {
 		name  string

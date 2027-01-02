@@ -43,9 +43,9 @@ func TestARunThatItsPersonNoLongerSeesCountsAgainstTheirLimits(t *testing.T) {
 	} {
 		database := storetest.Open(t)
 		system := database.Pool
-		execTest(t, system, `alter table going_runs enable row level security`)
-		execTest(t, system, `create policy seen_projects on going_runs to dispatch_app
-			using (context ->> 'project' = any ((select dispatch_viewer_projects())::text[]))`)
+		execTest(t, system, `insert into projects (key, name, default_assignee, visibility)
+			values ('HID', 'Hidden', 'alice', 'private'), ('PUB', 'Public', 'alice', 'public')`)
+		execTest(t, system, `insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full')`)
 		requests := storetest.Request(t, database).Pool
 		as := func(login string) context.Context {
 			ctx := store.WithViewer(t.Context(), store.Viewer{Person: login, Sees: reader.sees, Open: true})
@@ -72,7 +72,7 @@ func TestARunThatItsPersonNoLongerSeesCountsAgainstTheirLimits(t *testing.T) {
 		}
 
 		first := queue(t.Context(), system, "alice", "PUB", nil)
-		if err := Stop(t.Context(), system, first.ID, "alice", "stopped by its person"); err != nil {
+		if err := Stop(t.Context(), system, first.ID, atSignIn("alice"), "stopped by its person"); err != nil {
 			t.Fatal(err)
 		}
 		followUp := queue(t.Context(), system, "alice", "HID", &first.ID)

@@ -85,9 +85,7 @@ var (
 	//carry:part going_codes.go
 	//carry:part legion_codes.go
 	//carry:part documents_codes.go
-	// InternalError avoids a selector named Internal: the leak guard's private-host rule
-	// (.github/private-names.toml, private_host_rule) reads that selector followed by a method
-	// call as a host under the internal domain and refuses the push.
+	// InternalError names INTERNAL without making a Go selector look like an internal hostname.
 	InternalError = both("INTERNAL", http.StatusInternalServerError, "A failure of the server's own, not of the request: a store, a service it calls or its own code failed. Its message names no cause, and the server logs it.")
 	//carry:part issues_codes.go
 	//carry:part documents_codes.go
@@ -157,7 +155,7 @@ var (
 	NotAuthor = both("NOT_AUTHOR", http.StatusForbidden, "The caller is not the author of what it would change: for example only a comment's or message's author edits or deletes it, and only the asking session or a credential with the person scope edits an ask or resolves an approval request. A session move is refused the same way, for example when the caller is not the session's own box sign-in token, the session is not live, the move does not match the session's recorded owner, registration or reservation, the session or its Sandbox already holds a reservation, or no move consumer is configured.")
 	//carry:part documents_codes.go
 
-	NotFound = both("NOT_FOUND", http.StatusNotFound, "The item the request names was not found, or the caller cannot see it. Under /api/v1 it also answers a method and path that no route serves.")
+	NotFound = both("NOT_FOUND", http.StatusNotFound, "The item the request names was not found, or the caller cannot see it. Under /api/v1 it also answers the few addresses that a released client calls before any build serves them.")
 	//carry:part documents_codes.go
 	//carry:part agents_codes.go
 	//carry:part documents_codes.go
@@ -169,9 +167,9 @@ var (
 	//carry:part issues_codes.go
 
 	//carry:part identity_codes.go
-	PushOff                  = both("PUSH_OFF", http.StatusNotFound, "Push notifications are off on this deployment.")
-	PushEndpointRefused      = both("PUSH_ENDPOINT_REFUSED", http.StatusBadRequest, "The push subscription's endpoint does not name an allowed push service.")
-	PushSubscriptionNotFound = both("PUSH_SUBSCRIPTION_NOT_FOUND", http.StatusNotFound, "The caller holds no push subscription with that id.")
+	PushOff                  = v2Only("PUSH_OFF", http.StatusNotFound, "Push notifications are off on this deployment.")
+	PushEndpointRefused      = v2Only("PUSH_ENDPOINT_REFUSED", http.StatusBadRequest, "The push subscription's endpoint does not name an allowed push service.")
+	PushSubscriptionNotFound = v2Only("PUSH_SUBSCRIPTION_NOT_FOUND", http.StatusNotFound, "The caller holds no push subscription with that id.")
 	//carry:part documents_codes.go
 
 	//carry:part legion_codes.go
@@ -209,12 +207,12 @@ var (
 	//carry:part posts_codes.go
 
 	//carry:part identity_codes.go
-	ShuttingDown = both("SHUTTING_DOWN", http.StatusServiceUnavailable, "The server process is shutting down, so it takes no new subscription to Dispatch's event stream.")
+	ShuttingDown = both("SHUTTING_DOWN", http.StatusServiceUnavailable, "The server process is shutting down, so it starts no new work and takes no new subscription to Dispatch's event stream.")
 	//carry:part asks_codes.go
 	//carry:part architecture_codes.go
 
 	//carry:part documents_codes.go
-	StateStale = both("STATE_STALE", http.StatusConflict, "The write conflicts with the state it needs: for example a mark or state moved after the caller read it, a plan-document write could not lock the plan holder's changing issue in time, or a v1 plan-document write finds that the plan holder or its authority is no longer current. A stale-mark answer carries the current state.")
+	StateStale = both("STATE_STALE", http.StatusConflict, "The write conflicts with the state it needs: for example a mark or state moved after the caller read it. A stale-mark answer carries the current state.")
 	//carry:part agents_codes.go
 	//carry:part documents_codes.go
 	//carry:part github_codes.go
@@ -250,8 +248,9 @@ var (
 	//carry:part identity_codes.go
 
 	// AsOfNotServed refuses an as_of sent to a row that holds no history (asOfGate), or a
-	// parameter that a read at a cut cannot answer (apiform.RefuseAtCut). A row whose query the decoder reads refuses as_of, unless it declares it,
-	// as it refuses any key it does not declare (QueryKeyUnknown).
+	// parameter that a read at a cut cannot answer (apiform.RefuseFormAtCut). A row whose query the
+	// decoder reads and that answers no past time refuses as_of as it refuses any key it does not
+	// declare (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest, "The read does not answer as_of, or it was sent with a parameter that a read at a cut cannot answer; send it without that parameter.")
 	//carry:part legion_codes.go
 
@@ -305,6 +304,8 @@ var (
 var (
 	QueryKeyUnknown = both("QUERY_KEY_UNKNOWN", http.StatusBadRequest, "The query names a key the route does not declare; the answer names the key and every key the route declares. Nothing is read or written.")
 
+	PreconditionRequired = both("PRECONDITION_REQUIRED", http.StatusBadRequest, "A write that takes effect only over the state its caller read names no such state. An edit of a comment's body names no ETag in If-Match, or names *: name the ETag of the body the edit was made over. An upload replaces a document and names no version of it: read the document, and name its token as the document of the upload's precondition.")
+
 	StateInvalid = both("STATE_INVALID", http.StatusBadRequest, "A body keyed by its state names no state, or one the route does not take; the error lists the states it takes.")
 )
 
@@ -319,10 +320,10 @@ var (
 var (
 	NoRoute = v2Only("NO_ROUTE", http.StatusNotFound, "No /api/v2 route serves the method and path; GET /api/v2 lists every route.")
 
+	APIRouteEnded = v2Only("API_ROUTE_ENDED", http.StatusGone, "/api/v2 had a route for the method and path and has it no longer; the answer names the route that took its place, if one did.")
+
 	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest, "A log's after or before does not have the form of the log's position, or after is beyond the last position written; the error names the parameter and the position.")
 	//carry:part legion_codes.go
-
-	PreconditionRequired = v2Only("PRECONDITION_REQUIRED", http.StatusBadRequest, "An edit of a comment's body names no ETag in If-Match, or names *. Name the ETag of the body the edit was made over.")
 
 	//carry:part projects_codes.go
 

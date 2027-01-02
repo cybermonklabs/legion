@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -32,9 +31,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,17 +48,12 @@ import (
 
 const otherInterruptTestSession = "d903e748-7771-45f7-a83f-ed0246c7832a"
 
-func postInterrupt(t *testing.T, handler http.Handler, turnID string) *httptest.ResponseRecorder {
-	t.Helper()
-	return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: turnID}, "alice")
-}
-
 func expectInterrupt(t *testing.T, response *httptest.ResponseRecorder, turnID string, outcome agentstream.StopOutcome, withdrawn []string, reason string) {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("stop = %d %s, want 200", response.Code, response.Body)
 	}
-	got := apitest.DecodeBody[api.AgentInterruptResponseForTest](t, response)
+	got := apitest.DecodeBody[conversations.AgentInterruptResponseForTest](t, response)
 	if got.TurnID != turnID || got.Outcome != outcome || got.Reason != reason ||
 		(got.Withdrawn == nil) != (withdrawn == nil) ||
 		(withdrawn != nil && !slices.Equal(*got.Withdrawn, withdrawn)) {
@@ -80,9 +76,9 @@ func stopNoAnswerCause(t *testing.T, name string) string {
 		t.Fatalf("read Stop no-answer fixture: %v", err)
 	}
 	var cases []struct {
-		Name  string                                    `json:"name"`
-		Valid bool                                      `json:"valid"`
-		Value api.AgentInterruptNoAnswerResponseForTest `json:"value"`
+		Name  string                                              `json:"name"`
+		Valid bool                                                `json:"valid"`
+		Value conversations.AgentInterruptNoAnswerResponseForTest `json:"value"`
 	}
 	if err := json.Unmarshal(raw, &cases); err != nil {
 		t.Fatalf("decode Stop no-answer fixture: %v", err)
@@ -113,15 +109,6 @@ func withdrawalListenerURL(t *testing.T) string {
 	}).Url
 }
 
-type interruptSource struct {
-	agentstream.Source
-	answer func(send, reply context.Context, session, turn string) (agentstream.Frame, error)
-}
-
-func (s interruptSource) Interrupt(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
-	return s.answer(send, reply, session, turn)
-}
-
 type observedControlCheck struct {
 	context.Context
 	calls     atomic.Int32
@@ -147,9 +134,9 @@ func awaitStopWork(t *testing.T, s *api.ServerForTest) {
 	testwait.Receive(t, "the Stop background work to finish", done)
 }
 
-func pressTimeAt(at time.Time) *api.PressTimeForTest {
-	press := api.NewPressTimeForTest(api.PressTimeFieldsForTest{Done: make(chan struct{}), At: at})
-	close(api.PressTimeDoneForTest(press))
+func pressTimeAt(at time.Time) *conversations.PressTimeForTest {
+	press := conversations.NewPressTimeForTest(conversations.PressTimeFieldsForTest{Done: make(chan struct{}), At: at})
+	close(conversations.PressTimeDoneForTest(press))
 	return press
 }
 
@@ -207,7 +194,7 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	}
 	stopLocked := make(chan lockResult)
 	stopTransportReturned := make(chan struct{})
-	source := interruptSource{Source: relay, answer: func(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
+	source := apitest.InterruptSource{Source: relay, Answer: func(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
 		defer close(stopTransportReturned)
 		view := &observedControlCheck{Context: send, checkedAt: 3, checked: func(err error) {
 			result := lockResult{err: err}
@@ -226,11 +213,11 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	}}
 	fake := clocktest.New(time.Now())
 	start := fake.Now()
-	stopDeadline := start.Add(api.StopAnswerWaitForTest)
+	stopDeadline := start.Add(conversations.StopAnswerWaitForTest)
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, Clock: fake})
-	defer fake.Set(stopDeadline.Add(api.LateStopAnswerWindowForTest))
+	defer fake.Set(stopDeadline.Add(conversations.LateStopAnswerWindowForTest))
 
-	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "expired"}, "alice")
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "expired"}, "alice")
 	response := httptest.NewRecorder()
 	stopReturned := make(chan struct{})
 	go func() {
@@ -243,7 +230,7 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	}
 	defer held.release()
 
-	replayCtx, cancelReplay := fake.WithTimeout(t.Context(), api.AgentStreamReplayTimeoutForTest)
+	replayCtx, cancelReplay := fake.WithTimeout(t.Context(), access.AgentStreamReplayTimeoutForTest)
 	defer cancelReplay()
 	type replayResult struct {
 		frame agentstream.Frame
@@ -261,7 +248,7 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	if err := testwait.Receive(t, "Replay's expiration check before subscribing", replayStarted); err != nil {
 		t.Fatalf("Replay's context expired before the test moved the clock: %v", err)
 	}
-	fake.Set(start.Add(api.AgentStreamReplayTimeoutForTest))
+	fake.Set(start.Add(access.AgentStreamReplayTimeoutForTest))
 	if got := testwait.Receive(t, "Replay to return without the NATS lock", replayReturned); got.frame != nil || !errors.Is(got.err, context.DeadlineExceeded) {
 		t.Fatalf("Replay = %q, %v, want no history and the replay deadline error", got.frame, got.err)
 	}
@@ -308,7 +295,7 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			finishAnswer := make(chan struct{})
 			release := sync.OnceFunc(func() { close(finishAnswer) })
 			defer release()
-			source := interruptSource{Source: relay, answer: func(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
+			source := apitest.InterruptSource{Source: relay, Answer: func(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
 				frame, err := relay.Interrupt(send, reply, session, turn)
 				if err == nil && (row.expired || row.afterShutdown) {
 					gotAnswer <- reply
@@ -328,14 +315,14 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			})
 			message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 			fake.Set(apitest.DatabaseClock(t, database))
-			input := api.AgentInterruptInputForTest{TurnID: turn}
+			input := conversations.AgentInterruptInputForTest{TurnID: turn}
 			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, input, "alice")
 			key := uuid.NewString()
 			request.Header.Set(contracts.IdempotencyKeyHeader, key)
 			response := httptest.NewRecorder()
 			returned := make(chan struct{})
-			deadline := fake.Now().Add(api.StopAnswerWaitForTest)
-			cutoff := deadline.Add(api.LateStopAnswerWindowForTest)
+			deadline := fake.Now().Add(conversations.StopAnswerWaitForTest)
+			cutoff := deadline.Add(conversations.LateStopAnswerWindowForTest)
 			defer fake.Set(cutoff)
 			go func() {
 				defer close(returned)
@@ -426,72 +413,6 @@ func expectStopLog(t *testing.T, line string, fields map[string]any) {
 	}
 }
 
-func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
-	t.Parallel()
-	const currentTurn = "running"
-	uri, dispatch, seeds := agentstreamtest.Hub(t, apitest.InterruptTestSession)
-	agentstreamtest.StandIn(t, uri, seeds[apitest.InterruptTestSession], apitest.InterruptTestSession, currentTurn)
-	source := agentstream.NewNATS(dispatch)
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source})
-
-	expectTurn := func(phase string, frame []byte, seq int, turnID string) {
-		t.Helper()
-		want := map[string]any{
-			"v": float64(1), "kind": "turn", "seq": float64(seq),
-			"running": turnID != "", "stoppable": true,
-		}
-		if turnID != "" {
-			want["turnId"] = turnID
-		}
-		var got map[string]any
-		if err := json.Unmarshal(frame, &got); err != nil || !maps.Equal(got, want) {
-			t.Fatalf("%s turn frame = %s (%v), want %v", phase, frame, err, want)
-		}
-	}
-	expectReplay := func(phase string, seq int, turnID string) {
-		t.Helper()
-		ctx := testwait.Context(t)
-		frame, err := source.Replay(ctx, apitest.InterruptTestSession)
-		if err != nil {
-			t.Fatalf("%s replay: %v", phase, err)
-		}
-		var replay struct {
-			Version   int               `json:"v"`
-			SessionID string            `json:"session_id"`
-			Frames    []json.RawMessage `json:"frames"`
-		}
-		if err := json.Unmarshal(frame, &replay); err != nil || replay.Version != 1 ||
-			replay.SessionID != apitest.InterruptTestSession || len(replay.Frames) != 1 {
-			t.Fatalf("%s replay = %s (%v), want a v1 replay for %s with one frame", phase, frame, err, apitest.InterruptTestSession)
-		}
-		expectTurn(phase, replay.Frames[0], seq, turnID)
-	}
-
-	live := make(chan agentstream.Frame, 1)
-	unsubscribe, err := source.Subscribe(apitest.InterruptTestSession, func(frame agentstream.Frame) {
-		select {
-		case live <- frame:
-		default:
-		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unsubscribe()
-	if err := source.Watch(apitest.InterruptTestSession); err != nil {
-		t.Fatal(err)
-	}
-	frame := testwait.Receive(t, "the stand-in's live turn frame", live)
-	expectTurn("live", frame, 1, currentTurn)
-
-	expectReplay("before Stop", 2, currentTurn)
-	expectInterrupt(t, postInterrupt(t, handler, "ended"), "ended", agentstream.NothingToStop, nil, "")
-	expectReplay("after stale Stop", 3, currentTurn)
-	expectInterrupt(t, postInterrupt(t, handler, currentTurn), currentTurn, agentstream.Stopped, []string{}, "")
-	expectReplay("after successful Stop", 4, "")
-	expectInterrupt(t, postInterrupt(t, handler, currentTurn), currentTurn, agentstream.NothingToStop, nil, "")
-}
-
 type withdrawalEventRow struct {
 	ID           int64
 	Payload      model.MessageWithdrawnEventPayload
@@ -507,7 +428,7 @@ func withdrawalEvents(t *testing.T, database *store.Store) []withdrawalEventRow 
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		select id, payload, actor, issue_key, seq, notify, published_at, published_destinations
-		from events where type = 'message.withdrawn' order by id
+		from event_delivery where type = 'message.withdrawn' order by id
 	`)
 	if err != nil {
 		t.Fatal(err)
@@ -527,15 +448,11 @@ func withdrawalEvents(t *testing.T, database *store.Store) []withdrawalEventRow 
 	return recorded
 }
 
-func readWithdrawnMessage(t *testing.T, handler http.Handler, idAndQuery string) model.Message {
+func readWithdrawnMessage(t *testing.T, handler http.Handler, id string) model.Message {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/messages/"+idAndQuery, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read message: %d %s", response.Code, response.Body)
-	}
-	read := apitest.DecodeBody[api.MessageReadForTest](t, response).Message.Message
+	read := testserver.ReadMessageThread(t, handler, id).Message.Message
 	if len(read.Deliveries) == 0 {
-		t.Fatalf("message %s has no delivery attempts: %s", idAndQuery, response.Body)
+		t.Fatalf("message %s has no delivery attempts: %#v", id, read)
 	}
 	return read
 }
@@ -582,10 +499,10 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			if hostSkew < 0 && !message.Deliveries[0].CreatedAt.After(hostStarted) {
 				t.Fatalf("pre-press attempt = %+v, want created after the skewed host's %v", message.Deliveries[0], hostStarted)
 			}
-			deadline := hostStarted.Add(api.StopAnswerWaitForTest)
-			cutoff := deadline.Add(api.LateStopAnswerWindowForTest)
+			deadline := hostStarted.Add(conversations.StopAnswerWaitForTest)
+			cutoff := deadline.Add(conversations.LateStopAnswerWindowForTest)
 			defer fake.Set(cutoff)
-			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: turn}, "alice")
+			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turn}, "alice")
 			response := httptest.NewRecorder()
 			returned := make(chan struct{})
 			go func() {
@@ -613,8 +530,8 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			if accept.Code != http.StatusOK {
 				t.Fatalf("accept the retry = %d %s, want 200", accept.Code, accept.Body)
 			}
-			accepted := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, accept)
-			if accepted.AcceptedAt == nil || accepted.AcceptedAs == nil || *accepted.AcceptedAs != api.AcceptedAsUserTurnForTest {
+			accepted := apitest.DecodeBody[conversations.AcceptedDeliveryForTest](t, accept)
+			if accepted.AcceptedAt == nil || accepted.AcceptedAs == nil || *accepted.AcceptedAs != conversations.AcceptedAsUserTurnForTest {
 				t.Fatalf("accepted retry = %+v, want accepted_at and accepted_as user_turn", accepted)
 			}
 
@@ -670,7 +587,7 @@ type heldPressRead struct {
 }
 
 func (h *heldPressRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL != api.StopPressTimeQueryForTest || !h.armed.CompareAndSwap(true, false) {
+	if data.SQL != conversations.StopPressTimeQueryForTest || !h.armed.CompareAndSwap(true, false) {
 		return ctx
 	}
 	close(h.reached)
@@ -781,7 +698,7 @@ func TestTheStopRouteAnswersEachOutcomeTheSessionGives(t *testing.T) {
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		const turn = "opaque:turn😀"
 		stop := func() *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, prefix+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: turn}, "alice")
+			return apitest.DispatchRequest(t, handler, http.MethodPost, prefix+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turn}, "alice")
 		}
 		before := len(stream.Interrupts(apitest.InterruptTestSession))
 		apitest.SetStopped(t, stream, apitest.InterruptTestSession, second.ID, first.ID)
@@ -809,7 +726,7 @@ func TestEveryStopTheSessionAnswersCallsItsAudienceUnknown(t *testing.T) {
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		stop := func(answer string) {
 			t.Helper()
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, prefix+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "turn"}, "alice")
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, prefix+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "turn"}, "alice")
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s: the stop the session answered %s = %d %s, want 200", prefix, answer, response.Code, response.Body)
 			}
@@ -841,12 +758,13 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 				defer shutdown()
 				fake := clocktest.New(time.Now())
 				start := fake.Now()
-				deadline := start.Add(api.StopAnswerWaitForTest)
-				defer fake.Set(deadline.Add(api.LateStopAnswerWindowForTest))
+				deadline := start.Add(conversations.StopAnswerWaitForTest)
+				defer fake.Set(deadline.Add(conversations.LateStopAnswerWindowForTest))
 				releaseTransport := make(chan struct{})
-				defer close(releaseTransport)
+				release := sync.OnceFunc(func() { close(releaseTransport) })
+				defer release()
 				pending := make(chan context.Context, 1)
-				source := interruptSource{Source: agentstream.NewMemory(), answer: func(_, reply context.Context, _, _ string) (agentstream.Frame, error) {
+				source := apitest.InterruptSource{Source: agentstream.NewMemory(), Answer: func(_, reply context.Context, _, _ string) (agentstream.Frame, error) {
 					pending <- reply
 					if row.stalled {
 						<-releaseTransport
@@ -869,20 +787,30 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 				waited := make(chan struct{})
 				go func() {
 					defer close(waited)
+					api.ServerBackgroundForTest(served).Stop()
 					api.ServerWaitBackgroundForTest(served)
 				}()
 				synctest.Wait()
 				select {
 				case <-waited:
-					t.Fatal("the background wait returned with a pending Stop")
+					t.Fatal("the background joins returned with a pending Stop")
 				default:
 				}
 				shutdown()
 				synctest.Wait()
+				if row.stalled {
+					select {
+					case <-waited:
+						t.Fatal("the background joins returned while the cancelled interrupt transport still ran and no exit deadline had passed")
+					default:
+					}
+					release()
+					synctest.Wait()
+				}
 				select {
 				case <-waited:
 				default:
-					t.Fatal("the background wait held for a pending Stop after lifetime cancellation")
+					t.Fatal("the background joins did not return after lifetime cancellation and the interrupt transport's return")
 				}
 				if err := reply.Err(); !errors.Is(err, context.Canceled) {
 					t.Fatalf("late reply context error = %v, want cancellation before the cutoff", err)
@@ -897,7 +825,7 @@ func TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession(t *testi
 	fake := clocktest.New(time.Now())
 	stream := agentstream.NewMemory()
 	reached := make(chan struct{}, 1)
-	source := interruptSource{Source: stream, answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {
+	source := apitest.InterruptSource{Source: stream, Answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {
 		if turn == "silent" {
 			reached <- struct{}{}
 			<-ctx.Done()
@@ -906,7 +834,7 @@ func TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession(t *testi
 		return stream.Interrupt(ctx, reply, session, turn)
 	}}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source, Clock: fake})
-	absent := postInterrupt(t, handler, "absent")
+	absent := testserver.PostInterrupt(t, handler, "absent")
 	expectStopRefusal(t, absent, apicode.AgentNoAnswer, "no session is listening")
 	expectStopCause(t, absent, "no responder")
 	_, cases := agentstreamtest.StopCases(t)
@@ -914,16 +842,16 @@ func TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession(t *testi
 		if !row.Valid {
 			t.Run(row.Name, func(t *testing.T) {
 				stream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(row.Value))
-				unreadable := postInterrupt(t, handler, "unreadable")
+				unreadable := testserver.PostInterrupt(t, handler, "unreadable")
 				expectStopRefusal(t, unreadable, apicode.AgentNoAnswer, "invalid stop answer")
 				expectStopCause(t, unreadable, "unreadable answer")
 			})
 		}
 	}
-	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "silent"}, "alice").WithContext(t.Context())
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "silent"}, "alice").WithContext(t.Context())
 	response := httptest.NewRecorder()
 	done := make(chan struct{})
-	deadline := fake.Now().Add(api.StopAnswerWaitForTest)
+	deadline := fake.Now().Add(conversations.StopAnswerWaitForTest)
 	go func() {
 		defer close(done)
 		handler.ServeHTTP(response, request)
@@ -942,14 +870,14 @@ func TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession(t *testi
 func TestTheStopRouteRefusesASessionIDThatIsNoUUIDBeforeAnySubject(t *testing.T) {
 	t.Parallel()
 	calls := 0
-	source := interruptSource{Source: agentstream.NewMemory(), answer: func(context.Context, context.Context, string, string) (agentstream.Frame, error) {
+	source := apitest.InterruptSource{Source: agentstream.NewMemory(), Answer: func(context.Context, context.Context, string, string) (agentstream.Frame, error) {
 		calls++
 		return nil, agentstream.ErrNoResponder
 	}}
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source})
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		for _, id := range []string{"%2A", "%3E", "a.b", "not-a-uuid", "." + apitest.InterruptTestSession + "."} {
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, prefix+"/agents/"+id+"/interrupts", api.AgentInterruptInputForTest{TurnID: "turn"}, "alice")
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, prefix+"/agents/"+id+"/interrupts", conversations.AgentInterruptInputForTest{TurnID: "turn"}, "alice")
 			expectStopRefusal(t, response, apicode.SessionIDInput, "session uuid")
 		}
 	}
@@ -966,8 +894,8 @@ func TestTheStopRouteRefusesABodyWithNoTurnOrAnOversizedTurn(t *testing.T) {
 		path := prefix + apitest.InterruptTestPath
 		expectStopRefusal(t, apitest.DispatchRequest(t, handler, http.MethodPost, path, nil, "alice"), apicode.InvalidJSON, "invalid JSON body")
 		for _, body := range []any{
-			map[string]any{}, map[string]any{"turn_id": nil}, api.AgentInterruptInputForTest{},
-			api.AgentInterruptInputForTest{TurnID: strings.Repeat("😀", contracts.AgentStreamTurnIDChars+1)},
+			map[string]any{}, map[string]any{"turn_id": nil}, conversations.AgentInterruptInputForTest{},
+			conversations.AgentInterruptInputForTest{TurnID: strings.Repeat("😀", contracts.AgentStreamTurnIDChars+1)},
 		} {
 			expectStopRefusal(t, apitest.DispatchRequest(t, handler, http.MethodPost, path, body, "alice"), apicode.InterruptInput, "turn_id")
 		}
@@ -980,12 +908,12 @@ func TestTheStopRouteRefusesABodyWithNoTurnOrAnOversizedTurn(t *testing.T) {
 func TestTheStopRouteWithNoRelayIsStreamUnavailable(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	expectStopRefusal(t, postInterrupt(t, handler, "turn"), apicode.StreamUnavailable, "no agent stream relay")
-	source := interruptSource{Source: agentstream.NewMemory(), answer: func(context.Context, context.Context, string, string) (agentstream.Frame, error) {
+	expectStopRefusal(t, testserver.PostInterrupt(t, handler, "turn"), apicode.StreamUnavailable, "no agent stream relay")
+	source := apitest.InterruptSource{Source: agentstream.NewMemory(), Answer: func(context.Context, context.Context, string, string) (agentstream.Frame, error) {
 		return nil, errors.New("test transport could not publish")
 	}}
 	handler, _, _ = testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source})
-	expectStopRefusal(t, postInterrupt(t, handler, "turn"), apicode.StreamUnavailable, "relay could not request a stop")
+	expectStopRefusal(t, testserver.PostInterrupt(t, handler, "turn"), apicode.StreamUnavailable, "relay could not request a stop")
 }
 
 func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T) {
@@ -999,7 +927,7 @@ func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T)
 		values ($1, 2, 'steer', $2, 'queued'), ($1, 3, 'steer', 'another-session', 'queued')
 	`, first.ID, apitest.InterruptTestSession)
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, second.ID, first.ID, second.ID)
-	expectInterrupt(t, postInterrupt(t, handler, "turn"), "turn", agentstream.Stopped, []string{second.ID, first.ID}, "")
+	expectInterrupt(t, testserver.PostInterrupt(t, handler, "turn"), "turn", agentstream.Stopped, []string{second.ID, first.ID}, "")
 	if got := readWithdrawnMessage(t, handler, first.ID).Deliveries; len(got) != 3 ||
 		got[0].WithdrawnAt != nil || got[1].WithdrawnAt == nil || got[2].WithdrawnAt != nil {
 		t.Fatalf("withdrawal marks on three attempts = %+v, want one on attempt 2", got)
@@ -1044,7 +972,7 @@ func TestAStopRecordsWhatItWithdrewOnceABusyIssueIsFree(t *testing.T) {
 			limits.Wait, limits.Requests = test.limit, 3
 			database.Pool.SetTurnLimitsForTest(limits)
 			comment := func(body string) *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": body}, "alice")
+				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": body}, "alice")
 			}
 
 			hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, database), issue)
@@ -1068,7 +996,7 @@ func TestAStopRecordsWhatItWithdrewOnceABusyIssueIsFree(t *testing.T) {
 				awaitWriters(waiting)
 			}
 			stopped := make(chan *httptest.ResponseRecorder, 1)
-			go func() { stopped <- postInterrupt(t, handler, "turn") }()
+			go func() { stopped <- testserver.PostInterrupt(t, handler, "turn") }()
 			awaitWriters(waiting + 1)
 			if refused := comment("One more."); refused.Code != http.StatusTooManyRequests {
 				t.Fatalf("a comment past the limit answered HTTP %d %s, want it refused", refused.Code, refused.Body)
@@ -1108,7 +1036,7 @@ func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
 			asked := make(chan struct{})
 			answers := make(chan agentstream.Frame)
 			ended := t.Context().Done()
-			source := interruptSource{Source: agentstream.NewMemory(), answer: func(send, _ context.Context, _, _ string) (agentstream.Frame, error) {
+			source := apitest.InterruptSource{Source: agentstream.NewMemory(), Answer: func(send, _ context.Context, _, _ string) (agentstream.Frame, error) {
 				close(asked)
 				select {
 				case frame := <-answers:
@@ -1132,10 +1060,10 @@ func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
 				t.Fatal(err)
 			}
 			start := fake.Now()
-			deadline := start.Add(api.StopAnswerWaitForTest)
-			defer fake.Set(deadline.Add(api.LateStopAnswerWindowForTest))
+			deadline := start.Add(conversations.StopAnswerWaitForTest)
+			defer fake.Set(deadline.Add(conversations.LateStopAnswerWindowForTest))
 
-			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: turn}, "alice")
+			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turn}, "alice")
 			response := httptest.NewRecorder()
 			returned := make(chan struct{})
 			held.armed.Store(true)
@@ -1180,7 +1108,7 @@ func TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage(t *testing.T)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: withdrawalListenerURL(t), Logger: logger})
 	other := testserver.SendWithdrawalMessage(t, handler, "", otherInterruptTestSession)
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, other.ID, uuid.NewString(), "not-a-uuid")
-	expectInterrupt(t, postInterrupt(t, handler, "turn"), "turn", agentstream.Stopped, []string{}, "")
+	expectInterrupt(t, testserver.PostInterrupt(t, handler, "turn"), "turn", agentstream.Stopped, []string{}, "")
 	if events := withdrawalEvents(t, database); len(events) != 0 {
 		t.Fatalf("skipped withdrawals appended %+v", events)
 	}
@@ -1200,9 +1128,9 @@ func TestASecondAnswerNamingTheSameMessageWritesNothingMore(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: withdrawalListenerURL(t)})
 	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
-	expectInterrupt(t, postInterrupt(t, handler, "first"), "first", agentstream.Stopped, []string{message.ID}, "")
+	expectInterrupt(t, testserver.PostInterrupt(t, handler, "first"), "first", agentstream.Stopped, []string{message.ID}, "")
 	first := readWithdrawnMessage(t, handler, message.ID).Deliveries[0].WithdrawnAt
-	expectInterrupt(t, postInterrupt(t, handler, "second"), "second", agentstream.Stopped, []string{message.ID}, "")
+	expectInterrupt(t, testserver.PostInterrupt(t, handler, "second"), "second", agentstream.Stopped, []string{message.ID}, "")
 	after := readWithdrawnMessage(t, handler, message.ID).Deliveries[0].WithdrawnAt
 	if first == nil || after == nil || !first.Equal(*after) {
 		t.Fatalf("withdrawn_at before = %v, after = %v; want same timestamp", first, after)
@@ -1220,7 +1148,7 @@ func TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners(t *testing.
 	onIssue := testserver.SendWithdrawalMessage(t, handler, issue.Key, apitest.InterruptTestSession)
 	direct := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, direct.ID, onIssue.ID)
-	expectInterrupt(t, postInterrupt(t, handler, "both"), "both", agentstream.Stopped, []string{direct.ID, onIssue.ID}, "")
+	expectInterrupt(t, testserver.PostInterrupt(t, handler, "both"), "both", agentstream.Stopped, []string{direct.ID, onIssue.ID}, "")
 	got := withdrawalEvents(t, database)
 	if len(got) != 2 || got[0].Issue != nil || got[0].Seq != 0 || got[0].Notify ||
 		got[1].Issue == nil || *got[1].Issue != issue.Key || got[1].Seq == 0 || got[1].Notify {
@@ -1240,13 +1168,14 @@ func TestAReadAtACutCarriesAWithdrawalOnlyFromItsTime(t *testing.T) {
 	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	before := apitest.DatabaseClock(t, database)
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
-	expectInterrupt(t, postInterrupt(t, handler, "turn"), "turn", agentstream.Stopped, []string{message.ID}, "")
+	expectInterrupt(t, testserver.PostInterrupt(t, handler, "turn"), "turn", agentstream.Stopped, []string{message.ID}, "")
 	after := apitest.DatabaseClock(t, database)
 	for _, row := range []struct {
 		cut       time.Time
 		withdrawn bool
 	}{{before, false}, {after, true}} {
-		got := readWithdrawnMessage(t, handler, message.ID+"?as_of="+row.cut.UTC().Format(time.RFC3339Nano)).Deliveries
+		read := apitest.GetRaw(t, handler, "/api/v1/messages/"+message.ID+"?as_of="+row.cut.UTC().Format(time.RFC3339Nano))
+		got := apitest.DecodeAnswer[conversations.MessageReadForTest](t, read).Message.Deliveries
 		if len(got) != 1 || (got[0].WithdrawnAt != nil) != row.withdrawn {
 			t.Fatalf("delivery at %v = %+v, want withdrawal %t", row.cut, got, row.withdrawn)
 		}
@@ -1258,7 +1187,7 @@ func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 	client, disconnect := context.WithCancel(t.Context())
 	defer disconnect()
 	stream := agentstream.NewMemory()
-	source := interruptSource{Source: stream, answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {
+	source := apitest.InterruptSource{Source: stream, Answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {
 		frame, err := stream.Interrupt(ctx, reply, session, turn)
 		disconnect()
 		return frame, err
@@ -1276,7 +1205,7 @@ func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 			t.Errorf("withdrawal at WriteHeader(200) = %v (%v), want a committed timestamp", withdrawnAt, err)
 		}
 	}}
-	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "turn"}, "alice")
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "turn"}, "alice")
 	handler.ServeHTTP(writer, request.WithContext(client))
 	expectInterrupt(t, response, "turn", agentstream.Stopped, []string{message.ID}, "")
 	got := withdrawalEvents(t, database)
@@ -1296,7 +1225,7 @@ func TestTheStopRouteRecordsAWithdrawalIfTheClientDisconnectsBeforeTheReply(t *t
 	published := make(chan [2]string, 1)
 	replies := make(chan agentstream.Frame, 1)
 	defer close(replies)
-	source := interruptSource{Source: agentstream.NewMemory(), answer: func(ctx, _ context.Context, session, turn string) (agentstream.Frame, error) {
+	source := apitest.InterruptSource{Source: agentstream.NewMemory(), Answer: func(ctx, _ context.Context, session, turn string) (agentstream.Frame, error) {
 		published <- [2]string{session, turn}
 		frame := <-replies
 		if err := ctx.Err(); err != nil {
@@ -1306,7 +1235,7 @@ func TestTheStopRouteRecordsAWithdrawalIfTheClientDisconnectsBeforeTheReply(t *t
 	}}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source, EnvoyURL: withdrawalListenerURL(t)})
 	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
-	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: turnID}, "alice")
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turnID}, "alice")
 	response := httptest.NewRecorder()
 	returned := make(chan struct{})
 	go func() {
@@ -1335,7 +1264,7 @@ func TestTheStopRouteRecordsAWithdrawalIfTheClientDisconnectsBeforeTheReply(t *t
 func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	stream := agentstream.NewMemory()
-	source := interruptSource{Source: stream, answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {
+	source := apitest.InterruptSource{Source: stream, Answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {
 		fake.Set(fake.Now().Add(37 * time.Millisecond))
 		return stream.Interrupt(ctx, reply, session, turn)
 	}}
@@ -1383,7 +1312,7 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logs, nil))
 	holdRegistry.Store(true)
-	personRequest := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "person-turn"}, "alice")
+	personRequest := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "person-turn"}, "alice")
 	personResponse := httptest.NewRecorder()
 	returned := make(chan struct{})
 	go func() {
@@ -1395,14 +1324,14 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	expectInterrupt(t, personResponse, "person-turn", agentstream.Stopped, []string{message.ID}, "")
 	release()
 	api.ServerDetachedForTest(served).Wait()
-	request := apitest.BrokerRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath+"?session=acting-session", api.AgentInterruptInputForTest{TurnID: "agent-turn"}, "Bearer "+token, "")
+	request := apitest.BrokerRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath+"?session=acting-session", conversations.AgentInterruptInputForTest{TurnID: "agent-turn"}, "Bearer "+token, "")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	expectInterrupt(t, response, "agent-turn", agentstream.Stopped, []string{message.ID}, "")
 	api.ServerDetachedForTest(served).Wait()
 	registryDown.Store(true)
 	stream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":2,"outcome":"stopped"}`))
-	expectStopRefusal(t, postInterrupt(t, handler, "bad-answer"), apicode.AgentNoAnswer, "invalid stop answer")
+	expectStopRefusal(t, testserver.PostInterrupt(t, handler, "bad-answer"), apicode.AgentNoAnswer, "invalid stop answer")
 	api.ServerDetachedForTest(served).Wait()
 	registryDown.Store(false)
 	apitest.SeedExec(t, database, "an attempt that refuses its withdrawal update", `
@@ -1410,10 +1339,10 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 		check (withdrawn_at is null) not valid
 	`)
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, rejected.ID)
-	if response := postInterrupt(t, handler, "record-failure"); response.Code != http.StatusInternalServerError {
+	if response := testserver.PostInterrupt(t, handler, "record-failure"); response.Code != http.StatusInternalServerError {
 		t.Fatalf("a failed withdrawal write answered %d %s, want 500", response.Code, response.Body)
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "refused-turn"}, ""); response.Code < 400 {
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "refused-turn"}, ""); response.Code < 400 {
 		t.Fatalf("unauthenticated stop reached the relay: %d %s", response.Code, response.Body)
 	}
 	api.ServerDetachedForTest(served).Wait()
@@ -1457,12 +1386,12 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 		defer shutdown()
 		fake := clocktest.New(time.Now())
 		start := fake.Now()
-		deadline := start.Add(api.StopAnswerWaitForTest)
-		defer fake.Set(deadline.Add(api.LateStopAnswerWindowForTest))
+		deadline := start.Add(conversations.StopAnswerWaitForTest)
+		defer fake.Set(deadline.Add(conversations.LateStopAnswerWindowForTest))
 		const stopped = `{"v":1,"outcome":"stopped","withdrawn":[]}`
 		asked := make(chan struct{})
 		answer := make(chan struct{})
-		source := interruptSource{Source: agentstream.NewMemory(), answer: func(_, reply context.Context, _, _ string) (agentstream.Frame, error) {
+		source := apitest.InterruptSource{Source: agentstream.NewMemory(), Answer: func(_, reply context.Context, _, _ string) (agentstream.Frame, error) {
 			close(asked)
 			select {
 			case <-reply.Done():

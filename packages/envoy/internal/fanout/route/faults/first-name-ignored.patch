@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
+--- a/packages/envoy/internal/fanout/route/apply.go
++++ b/packages/envoy/internal/fanout/route/apply.go
+@@ -78,7 +78,7 @@
+ 	if refusal != "" {
+ 		return nil, refusal
+ 	}
+-	first := cmp.Or(m.First, m.Subject)
++	first := cmp.Or(m.Subject, m.First)
+ 	msg := &mail{Message: m, frame: frame, copied: visible.CopyOf(frame, first)}
+ 	msg.copied.OriginUnknown = m.First == ""
+ 	msg.copied.Projects, msg.copied.ProjectsKnown = projectsOutside(m)

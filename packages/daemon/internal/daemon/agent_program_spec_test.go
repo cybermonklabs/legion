@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestTheSettingPutsTheProgramOfTheNewWayInTheImplementersSpec(t *testing.T) {
+func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -31,6 +31,14 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheImplementersSpec(t *testing.T) 
 	}{
 		{name: "the implementer the setting names", role: claim.RoleImplementer, backend: runtime.BackendClaude, named: true,
 			want: shimwire.AgentProgramClaudeCode},
+		{name: "the planner the setting names", role: claim.RolePlanner, backend: runtime.BackendClaude, named: true,
+			want: shimwire.AgentProgramClaudeCode},
+		{name: "the tester the setting names", role: claim.RoleTester, backend: runtime.BackendClaude, named: true,
+			want: shimwire.AgentProgramClaudeCode},
+		{name: "the reviewer the setting names", role: claim.RoleReviewer, backend: runtime.BackendClaude, named: true,
+			want: shimwire.AgentProgramClaudeCode},
+		{name: "the merger the setting names", role: claim.RoleMerger, backend: runtime.BackendClaude, named: true,
+			want: shimwire.AgentProgramClaudeCode},
 		{name: "control: a role the setting does not name", role: claim.RoleReviewer, backend: runtime.BackendClaude},
 		{name: "control: the setting is empty", role: claim.RoleImplementer, backend: runtime.BackendClaude},
 		{name: "control: a named role whose backend is not claude", role: claim.RoleImplementer, backend: runtime.BackendOmp, named: true},
@@ -38,8 +46,8 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheImplementersSpec(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
-				commandPrompts: commandComposer,
-				backendFor:     func(claim.Role) runtime.Backend { return tc.backend }}
+				commandPrompts: commandComposer, modelKeyCommand: "cat /etc/model-key",
+				backendFor: func(claim.Role) runtime.Backend { return tc.backend }}
 			if tc.named {
 				s.agentRole = func(role claim.Role) bool { return role == tc.role }
 			}
@@ -53,6 +61,9 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheImplementersSpec(t *testing.T) 
 			}
 			if spec.AgentProgram != tc.want {
 				t.Errorf("the %s's spec names the agent program %q, want %q", tc.role, spec.AgentProgram, tc.want)
+			}
+			if _, given := spec.Secrets[runtime.ClaudeModelKeyCommandSecret]; given != (tc.backend == runtime.BackendClaude) {
+				t.Errorf("the %s on %s is given the model key command: %t", tc.role, tc.backend, given)
 			}
 			text, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: spec.Prompt.RolePromptPaths})
 			if err != nil {

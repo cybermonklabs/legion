@@ -48,6 +48,36 @@ func TestTheCheckOfEverySourceKindAnswersTheWholeReadsRows(t *testing.T) {
 	}
 }
 
+// A comment and an ask that stand under an issue in its conversation tree do so by a part_of that
+// graph_edges renders out of neither, so the candidate read leaves both out: a page would read each
+// one only to drop it, and an issue can hold many. The lens and the constraint that stand under the
+// issue stay candidates, since the view lists them.
+func TestAPlaceInTheConversationTreeIsNoReferencedByCandidate(t *testing.T) {
+	t.Parallel()
+	fixture := newReferencedByArmsFixture(t)
+	seed := beginReferencedBySeed(t, fixture.database)
+	for minute := range 3 {
+		comment, ask := seed.comment(fixture.issue, nil, seed.at(20+minute)), seed.ask(fixture.issue, seed.at(20+minute))
+		seed.storeTuple("comment", comment, graphstore.TuplePartOf, "issue", fixture.issue, seed.at(20+minute))
+		seed.storeTuple("ask", ask, graphstore.TuplePartOf, "issue", fixture.issue, seed.at(20+minute))
+	}
+	seed.commit()
+	candidates, err := readReferencedByCandidates(context.Background(), fixture.database.Pool, candidatesStatement(), fixture.issue)
+	if err != nil {
+		t.Fatalf("read the candidates: %v", err)
+	}
+	var placed []string
+	for _, candidate := range candidates {
+		if candidate.key.kind == graphstore.TuplePartOf {
+			placed = append(placed, candidate.key.fromKind)
+		}
+	}
+	slices.Sort(placed)
+	if want := []string{graphstore.KindConstraint, graphstore.KindLens}; !slices.Equal(placed, want) {
+		t.Errorf("the candidates that stand under the issue are out of %v, want %v", placed, want)
+	}
+}
+
 func checkedRows(t *testing.T, ctx context.Context, fixture referencedByArmsFixture, query ReferencedByQuery, only []inEdgeKey) []string {
 	t.Helper()
 	edges, err := resolveEdges(ctx, fixture.database.Pool, referencedByBob.actor(), Query{
@@ -66,7 +96,7 @@ func checkedRows(t *testing.T, ctx context.Context, fixture referencedByArmsFixt
 
 // The check of a batch reads at most one of the store's tuples for each source it names: over the
 // probe fixture (seedBlockRefProbe), whose issue 1,700 blocks mention by a tuple of the store each,
-// the scans of graph_tuples in the check of a batch of 32 of those blocks answer at most 32 tuples,
+// the scans of graph_tuples in the check of a batch of 32 of those blocks answer from 1 to 32 tuples,
 // in the plan Postgres builds for the statement's values and in its generic plan. A check that
 // reads the issue's whole tuple arm answers all 1,700.
 func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
@@ -102,8 +132,8 @@ func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
 				scanned += node.Rows * node.Loops
 			}
 		}
-		if scanned > float64(len(keys)) {
-			t.Errorf("under %s the tuple arm's scan of graph_tuples answers %.0f tuples for a batch of %d sources; want at most one each:\n%s",
+		if scanned == 0 || scanned > float64(len(keys)) {
+			t.Errorf("under %s the tuple arm's scan of graph_tuples answers %.0f tuples for a batch of %d sources; want some, and at most one each:\n%s",
 				mode, scanned, len(keys), explaintest.Outline(t, plan))
 		}
 	}

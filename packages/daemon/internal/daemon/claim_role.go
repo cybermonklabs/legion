@@ -126,14 +126,23 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, backendFor func(
 
 func roleApps(read planRoleReader) appauth.RoleApps {
 	return appauth.RoleApps{Plan: func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
-		if role == claim.RoleRetro {
-			return appauth.Planned{Defines: true, Type: stepplan.TypeReview}, nil
-		}
 		if task, exact := taskLaunchFrom(ctx); exact && cmp.Or(task.WorkerIssue, task.Snapshot.Issue) == issue {
+			if task.generatedRetro(role) {
+				return appauth.Planned{Defines: true, Type: stepplan.TypeReview}, nil
+			}
 			d := task.Definition
 			if d.Role == string(role) && d.RolePrompt != nil {
 				return appauth.Planned{Defines: true, Type: stepplan.Type(d.Type)}, nil
 			}
+			if d.Role == string(role) && task.Outside && task.usesRepositoryRole(role) {
+				if selected := task.RepositoryRole; selected != nil && selected.Name == string(role) {
+					return appauth.Planned{Defines: true, Type: selected.Type}, nil
+				}
+				return appauth.Planned{}, nil
+			}
+		}
+		if role == claim.RoleRetro {
+			return appauth.Planned{Defines: true, Type: stepplan.TypeReview}, nil
 		}
 		defined, found, err := read.of(ctx, issue, role)
 		if err != nil {

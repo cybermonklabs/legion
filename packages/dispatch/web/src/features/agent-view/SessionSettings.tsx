@@ -179,7 +179,8 @@ export function SessionSwitchLines({
                 "message",
                 status.reply.id,
                 undefined,
-                status.reply.questionDocument
+                status.reply.questionDocument,
+                status.reply.author.kind
               )}
               surface="session-switch-answer"
               tree={status.reply.tree}

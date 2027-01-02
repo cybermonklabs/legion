@@ -329,7 +329,6 @@ trap 'gate_reader_stop; rm -rf "$work"' EXIT
 shut=0
 unknown=0
 compared=0
-judged_verb=runs
 
 printable() {
   if printable_ascii "$1"; then
@@ -757,7 +756,7 @@ PY
 }
 
 judge() {
-  local key=$1 ref=$2 repo via=""
+  local key=$1 ref=$2 verb=${3:-runs} repo via=""
   compared=$((compared + 1))
   if ! read_pin "$key" "$ref"; then
     unknown=$((unknown + 1))
@@ -773,7 +772,7 @@ judge() {
       return
     fi
     if ! grep -qxF -- "$repo" "$work/aliases"; then
-      printf 'GATE SHUT: %s %s an image built from %s\n' "$key" "$judged_verb" "$(printable "$source")"
+      printf 'GATE SHUT: %s %s an image built from %s\n' "$key" "$verb" "$(printable "$source")"
       shut=$((shut + 1))
       return
     fi
@@ -784,11 +783,11 @@ judge() {
     unknown=$((unknown + 1))
     return
   fi
-  compare_revision "$key" "$revision" "$revision" "$via"
+  compare_revision "$key" "$revision" "$revision" "$via" "$verb"
 }
 
 compare_revision() {
-  local key=$1 runs=$2 revision=$3 via=$4 answer status behind_by
+  local key=$1 runs=$2 revision=$3 via=$4 verb=${5:-runs} answer status behind_by
   if ! answer=$(gh api "repos/cybermonklabs/legion/compare/${commit}...${revision}" --jq '{status,behind_by}' 2>"$work/err"); then
     printf 'UNKNOWN: %s: cannot compare %s...%s in cybermonklabs/legion: %s\n' "$key" "$commit" "$revision" "$(first_line "$work/err")"
     unknown=$((unknown + 1))
@@ -800,14 +799,14 @@ compare_revision() {
     return
   fi
   case "$status:$behind_by" in
-    ahead:0) printf 'PASS: %s %s %s (ahead of %s)%s\n' "$key" "$judged_verb" "$runs" "$commit" "$via" ;;
-    identical:0) printf 'PASS: %s %s %s (identical to %s)%s\n' "$key" "$judged_verb" "$runs" "$commit" "$via" ;;
+    ahead:0) printf 'PASS: %s %s %s (ahead of %s)%s\n' "$key" "$verb" "$runs" "$commit" "$via" ;;
+    identical:0) printf 'PASS: %s %s %s (identical to %s)%s\n' "$key" "$verb" "$runs" "$commit" "$via" ;;
     behind:*)
-      printf 'GATE SHUT: %s %s %s (behind %s by %s)%s\n' "$key" "$judged_verb" "$runs" "$commit" "$(printable "$behind_by")" "$via"
+      printf 'GATE SHUT: %s %s %s (behind %s by %s)%s\n' "$key" "$verb" "$runs" "$commit" "$(printable "$behind_by")" "$via"
       shut=$((shut + 1))
       ;;
     diverged:*)
-      printf 'GATE SHUT: %s %s %s (diverged from %s, behind by %s)%s\n' "$key" "$judged_verb" "$runs" "$commit" "$(printable "$behind_by")" "$via"
+      printf 'GATE SHUT: %s %s %s (diverged from %s, behind by %s)%s\n' "$key" "$verb" "$runs" "$commit" "$(printable "$behind_by")" "$via"
       shut=$((shut + 1))
       ;;
     *)

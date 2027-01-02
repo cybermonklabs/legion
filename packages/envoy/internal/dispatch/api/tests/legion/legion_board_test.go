@@ -5,7 +5,6 @@ package legion_test
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,8 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -483,15 +482,12 @@ func TestTheLegionBoardHeaderGivesTheDaemonsP0Holders(t *testing.T) {
 	}
 }
 
-// TestTheBoardAndTheMetricsDropWhatTheNewestReadNoLongerCarries: the board's cards are the newest
-// good read's, and an issue the daemon stopped carrying is still a Legion issue for both readers'
-// tree walk (dispatch://INFRA-1077's spec, "The top issue of a tree": the daemon reports an issue
-// Dispatch observed a phase of). The first read carries three issues of one chain, with the root's
-// architect and implementer in a turn; the second no longer carries the middle issue or the
-// implementer's claim. The board then shows neither, and the bottom issue stays in the root's
-// tree on the board and in the metrics: its chain climbs through the middle issue, which left the
-// daemon's state after Dispatch observed it in `testing` and so is still Legion's.
-func TestTheBoardAndTheMetricsDropWhatTheNewestReadNoLongerCarries(t *testing.T) {
+// TestTheBoardDropsWhatTheNewestReadNoLongerCarries: the board's cards are the newest good read's,
+// and an issue the daemon stopped carrying is still a Legion issue for the tree walk, since
+// Dispatch observed a phase of it. The first read carries three issues of one chain, with the
+// root's architect and implementer in a turn; the second no longer carries the middle issue or the
+// implementer's claim. The board then shows neither, and the bottom issue stays in the root's tree.
+func TestTheBoardDropsWhatTheNewestReadNoLongerCarries(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.SeedLegionProjects(t, handler, "INFRA")
@@ -535,14 +531,6 @@ func TestTheBoardAndTheMetricsDropWhatTheNewestReadNoLongerCarries(t *testing.T)
 	}
 	if tree := testserver.LegionCard(t, board, "INFRA-3").Tree; tree != "INFRA-1" {
 		t.Errorf("the board puts INFRA-3 in tree %q, want INFRA-1: the middle issue left the daemon's state and is still Legion's", tree)
-	}
-	now := time.Now().UTC()
-	population, err := metrics.ReadProject(t.Context(), database.Pool, "INFRA", now)
-	if err != nil {
-		t.Fatalf("read the metrics population: %v", err)
-	}
-	if root := population.TreeRoot("INFRA-3"); root != "INFRA-1" {
-		t.Errorf("the metrics put INFRA-3 in tree %q, want INFRA-1, as the board does", root)
 	}
 }
 
@@ -659,7 +647,7 @@ func TestARecordPostgresRefusesIsAFailedReadAndTheBoardKeepsTheLastGoodRead(t *t
 	board := testserver.LegionBoardOf(t, handler, "INFRA")
 	header := board.Header
 	if header.ReadOK || header.ReadError == nil || !strings.HasPrefix(*header.ReadError, "record: ") ||
-		!store.TextNamesSQLState(*header.ReadError, pgerrcode.InvalidTextRepresentation) {
+		!sqlstatetest.InText(*header.ReadError, pgerrcode.InvalidTextRepresentation) {
 		t.Errorf("the header = %+v (read_error %v), want the read failed, its error the refusal of its record", header, core.DerefForTest(header.ReadError))
 	}
 	for column, want := range map[string][]string{
@@ -795,28 +783,17 @@ func TestEachProjectsLegionBoardIsItsOwn(t *testing.T) {
 	}
 }
 
-// TestEachProjectsDaemonAnswersItsOwnLegionBoardAndMetrics is the spec's A4, "A test with two
-// projects, each with a fake daemon, answers each project its own board and metrics", read
-// through a whole read of each of the two daemons. Two facts here cross from LINUX to INFRA, and
-// neither is INFRA's: a LINUX worker files an issue into INFRA, which is a LINUX session's filing,
-// and the LINUX daemon's state names an INFRA issue in review, which is LINUX's record and nothing
-// INFRA's daemon reported. So each board shows its own daemon's read, and each project's metrics
-// count its own issue, its own sessions' filings and its own daemon's observations.
-func TestEachProjectsDaemonAnswersItsOwnLegionBoardAndMetrics(t *testing.T) {
+// TestEachProjectsDaemonAnswersItsOwnLegionBoard: each board shows its own daemon's read. The LINUX
+// daemon's state names an INFRA issue in review, which is LINUX's record and nothing INFRA's daemon
+// reported.
+func TestEachProjectsDaemonAnswersItsOwnLegionBoard(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.SeedLegionProjects(t, handler, "INFRA", "LINUX")
 	infra := apitest.NewFakeLegionDaemon(t, handler, "INFRA")
 	linux := apitest.NewFakeLegionDaemon(t, handler, "LINUX")
-	start := time.Now().UTC()
 	apitest.SeedLegionIssue(t, database, "INFRA", 1, "INFRA's issue", "a", nil, "")
 	apitest.SeedLegionIssue(t, database, "LINUX", 1, "LINUX's issue", "a", nil, "")
-	seedLegionRoleEvent(t, database, "INFRA-1", "s-infra-1", "implementer", "INFRA-1", start.Add(-2*time.Hour))
-	seedLegionRoleEvent(t, database, "LINUX-1", "s-linux-1", "implementer", "LINUX-1", start.Add(-2*time.Hour))
-	apitest.SeedLegionIssue(t, database, "INFRA", 2, "Filed by LINUX's implementer", "b", nil, "")
-	apitest.LegionExec(t, database, `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-		values ('INFRA-2', 1, 'issue.created', $1::jsonb, '{"status":"triage"}', false, $2)`,
-		`{"kind":"session","id":"s-linux-1","origin":{"session_title":"Legion implementer · LINUX-1"}}`, start.Add(-time.Hour))
 
 	infra.Read(t, database, apitest.LegionStateOf("INFRA", `
 		"INFRA-1":{"key":"INFRA-1","phase":"implementing","workers":{"implementer":{"claim":{"state":"working"}}}}`))
@@ -840,46 +817,6 @@ func TestEachProjectsDaemonAnswersItsOwnLegionBoardAndMetrics(t *testing.T) {
 	}
 	if roles := testserver.LegionCard(t, linuxBoard, "LINUX-1").Roles; !slices.Equal(roles, []string{"tester"}) {
 		t.Errorf("LINUX-1's roles on LINUX's board are %v, want LINUX's tester alone", roles)
-	}
-
-	closeLegionIssue(t, database, "INFRA-1", time.Now().UTC())
-	closeLegionIssue(t, database, "LINUX-1", time.Now().UTC())
-	now := time.Now().UTC()
-	for _, one := range []struct {
-		project string
-		issue   string
-		filed   []string
-	}{
-		{"INFRA", "INFRA-1", nil},
-		{"LINUX", "LINUX-1", []string{"INFRA-2 by implementer of LINUX-1, " + metrics.ClassOutOfTree}},
-	} {
-		population, err := metrics.ReadProject(t.Context(), database.Pool, one.project, now)
-		if err != nil {
-			t.Fatalf("read %s's metrics population: %v", one.project, err)
-		}
-		facts := map[string]metrics.IssueFacts{}
-		for key, closed := range metrics.ProjectFactsClosed(population, nil) {
-			facts[key] = closed.FactsAt(population.To)
-		}
-		var finished []string
-		for _, key := range slices.Sorted(maps.Keys(facts)) {
-			if facts[key].ClosedAt != nil {
-				finished = append(finished, key)
-			}
-		}
-		if !slices.Equal(finished, []string{one.issue}) {
-			t.Fatalf("%s's facts finished %v, want its own %s alone", one.project, finished, one.issue)
-		}
-		if rounds := facts[one.issue].ReviewRounds; rounds != 0 {
-			t.Errorf("%s's %s has %d review rounds, want none: %s's daemon never reported it in review", one.project, one.issue, rounds, one.project)
-		}
-		var filed []string
-		for _, row := range metrics.ProjectFilings(population) {
-			filed = append(filed, fmt.Sprintf("%s by %s of %s, %s", row.Key, row.Filer, row.FilerIssue, row.Class))
-		}
-		if !slices.Equal(filed, one.filed) {
-			t.Errorf("%s's report holds the filings %v, want %v: a filing belongs to the project of the session that filed it", one.project, filed, one.filed)
-		}
 	}
 }
 

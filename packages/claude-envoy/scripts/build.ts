@@ -19,7 +19,9 @@ import {
   modelInvoked,
   ROLE_SKILL_ROWS,
   type RoleSkillRow,
+  type RoleSkills,
   roleSkills,
+  SKILL_SOURCES,
   type SkillSource,
 } from "@legion/pi-shared/role-skills"
 import { CODEX_EXPLICIT_SKILLS } from "../../../scripts/codex-skill-transform"
@@ -66,7 +68,13 @@ export const CLAUDE_TOOL_NAMES: Readonly<Record<string, string | null>> = {
   todo: null,
 }
 
-export function claudeAgent(file: string, source: string, legionSkills?: Set<string>): string {
+// legionSkill gives the name that Claude Code knows a skill of legionSkills by.
+export function claudeAgent(
+  file: string,
+  source: string,
+  legionSkills?: Set<string>,
+  legionSkill: (name: string) => string = (name) => `legion:${name}`,
+): string {
   const match = /^---\n([\s\S]*?)\n---\n/.exec(source)
   if (match === null) throw new Error(`${file} has no frontmatter`)
   const lines: string[] = []
@@ -98,9 +106,9 @@ export function claudeAgent(file: string, source: string, legionSkills?: Set<str
       if (skills === undefined) throw new Error(`${file}'s autoloadSkills is not a flow list`)
       const names = skills.split(",").map((skill) => {
         const name = skill.trim()
-        const plugin =
-          legionSkills === undefined || legionSkills.has(name) ? "legion" : "claude-envoy"
-        return `${plugin}:${name}`
+        return legionSkills === undefined || legionSkills.has(name)
+          ? legionSkill(name)
+          : `claude-envoy:${name}`
       })
       lines.push(`skills: [${names.join(", ")}]`)
     } else {
@@ -265,11 +273,29 @@ async function writeAgents(
   agents: ReadonlyMap<string, string>,
   into: string,
   skills: Set<string>,
+  legionSkill?: (name: string) => string,
 ): Promise<void> {
   await mkdir(into)
   for (const [name, text] of agents) {
-    await writeFile(join(into, name), claudeAgent(name, text, skills))
+    await writeFile(join(into, name), claudeAgent(name, text, skills, legionSkill))
   }
+}
+
+// writeRoleAgents writes a role's agents into its Legion plugin, and once more beside its plugins for a
+// Claude Code that loads none of them: activate-role links those and the role's skills into its
+// configuration directory, where neither has a plugin's prefix.
+export async function writeRoleAgents(
+  agents: ReadonlyMap<string, string>,
+  roleDirectory: string,
+  skills: RoleSkills,
+): Promise<void> {
+  await writeAgents(agents, join(roleDirectory, "legion", "agents"), new Set(skills.legion))
+  await writeAgents(
+    agents,
+    join(roleDirectory, "agents"),
+    new Set(SKILL_SOURCES.flatMap((source) => skills[source])),
+    (name) => name,
+  )
 }
 
 async function writeLegionHooks(root: string): Promise<void> {
@@ -333,9 +359,8 @@ export async function buildLegionPlugin(outdir: string): Promise<void> {
       description: `Legion's skills, task agents and phase reminder for the ${row} on Claude Code, generated from the repository's skills/ and packages/pi-legion/agents by packages/claude-envoy/scripts/build.ts.`,
     })
     await copyRowSkills(row, "legion", skills.legion, join(root, "skills"))
-    const staged = new Set(skills.legion)
     rebuiltAgents ??= await shippedAgents()
-    await writeAgents(rebuiltAgents, join(root, "agents"), staged)
+    await writeRoleAgents(rebuiltAgents, join(outdir, "roles", row), skills)
     await writeLegionHooks(root)
   }
 }

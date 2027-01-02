@@ -18,10 +18,33 @@ var contentMigrationRegistry RowSecurityList
 
 var contentInstalledRegistry RowSecurityList
 
+var droppedTables = RowSecurityList{
+	"search_builtin_ranking": {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
+	"word_records_cursor":    {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+}
+
 var ownerlessEventTypes = []string{
-	"access_group.changed", "github_repository.invalidated", "message.accepted", "message.answered", "message.created",
-	"message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded", "priority.updated",
-	"references.published", "step.recorded", "user_agent_state.updated",
+	"access_group.changed", "check_in.reminded", "github_repository.invalidated", "message.accepted", "message.answered",
+	"message.created", "message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded",
+	"priority.updated", "references.published", "step.recorded", "user_agent_state.updated",
+}
+
+var recordEventTypes = []string{"step.recorded", "plan.recorded", "check_in.reminded"}
+
+func recordParent(types []string) RowSecurityParent {
+	return rowOf("issues", "t.type in ("+QuoteLiterals(types)+")"+recordIssueOn)
+}
+
+const recordIssueOn = " and p.key = t.payload ->> 'issue'"
+
+func withRecordParent(parents from, types []string) from {
+	parents = slices.Clone(parents)
+	for index, parent := range parents {
+		if parent.Table == "issues" && strings.HasSuffix(parent.On, recordIssueOn) {
+			parents[index].On = recordParent(types).On
+		}
+	}
+	return parents
 }
 
 var judgedEventTypes = []string{
@@ -29,12 +52,13 @@ var judgedEventTypes = []string{
 	"artifact.changes_requested", "artifact.created", "artifact.human_edited", "artifact.removed", "artifact.renamed",
 	"artifact.restored", "artifact.version", "ask.anchor_refreshed", "ask.answered", "ask.asked_of", "ask.edited",
 	"ask.follower_added", "ask.follower_removed", "ask.handed_back", "ask.opened", "ask.resolved", "ask.rewrite_failed",
-	"ask.rewriting", "block.invalid", "block.repaired", "check.state_changed", "child.added", "child.removed",
+	"ask.rewriting", "block.invalid", "block.repaired", "check.state_changed", "check_in.changed", "check_in.reminded",
+	"child.added", "child.removed",
 	"child.status", "comment.anchor_refreshed", "comment.answered", "comment.created", "comment.deleted",
 	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "controller.feed", "decision.kept",
 	"deploy.recorded", "deploy.written", "document.retired", "github_repository.invalidated", "handoff.recorded",
 	"issue.claimed", "issue.closed", "issue.created", "issue.deployed", "issue.eligibility_changed",
-	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released",
+	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released", "issue.role_failed",
 	"issue.role_holders_changed", "issue.stopped", "issue.updated", "merge_bot.group_recorded",
 	"merge_window.stack_lending_changed", "message.accepted", "message.answered", "message.created", "message.deleted",
 	"message.delivery", "message.edited", "message.withdrawn", "node.changed", "plan.recorded", "priority.updated",
@@ -47,12 +71,70 @@ var judgedEventTypes = []string{
 	"workflow.report.accepted", "workflow.task.changed", "workflow.wait.acknowledged", "workflow.wait.declared",
 }
 
+var checkInEventTypes = []string{"check_in.changed", "check_in.reminded"}
+
+func beforeCheckIns(classes RowSecurityList) RowSecurityList {
+	events := classes["events"]
+	events.EveryProjectWhen = eventsOfEveryProject(withoutCheckInEvents(judgedEventTypes), withoutCheckInEvents(ownerlessEventTypes))
+	events.Parents = withRecordParent(events.Parents, withoutCheckInEvents(recordEventTypes))
+	classes["events"] = events
+	return classes
+}
+
+func withoutCheckInEvents(types []string) []string {
+	return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(checkInEventTypes, kind) })
+}
+
+const checkInTableMigration = "20270101114856_check_ins"
+
+func checkInRowSecuritySQL() (string, error) {
+	const name = "check_ins"
+	classes := RowSecurityList{name: RowSecurityClasses[name], "issues": RowSecurityClasses["issues"]}
+	statements, err := rowSecuritySQL(classes, []string{name})
+	if err != nil {
+		return "", err
+	}
+	policies, err := rowSecurityPolicySQL(classes, name)
+	if err != nil {
+		return "", err
+	}
+	return statements.Columns[name] + statements.Grants + statements.Stamps + policies, nil
+}
+
+const checkInRowSecurityStart = "-- The stored project of a check-in comes from its issue.\n"
+
+const checkInKeyFillDone = `
+-- Every row is stamped from the first insert, so there is no earlier row for the key fill.
+insert into public.key_fills (table_name, started_at, done_at) values ('check_ins', now(), now());
+`
+
+const checkInEventsMigration = "20270101114857_events_check_in_judged"
+
+// RowSecurityCheckInEventsSQL renders the stamp that judges both check-in events.
+func RowSecurityCheckInEventsSQL() (string, error) {
+	const head = "-- " + checkInEventsMigration + ".up.sql: the stamp of events judges check_in.changed and check_in.reminded,\n" +
+		"-- so that an event of these types takes the project of its issue: check_in.changed by its issue_key, and\n" +
+		"-- check_in.reminded, a record that no issue owns, by the issue that its payload names. The stamp before\n" +
+		"-- gave each type that nobody judged to the readers of every project.\n" +
+		"--\n" +
+		"-- Locks: none on a table. The function reads the same columns as before, so the triggers that the\n" +
+		"-- content stages made stay as they are.\n"
+	return eventsStampSQL(head, RowSecurityClasses)
+}
+
+// RowSecurityCheckInEventsDownSQL restores the stamp installed by the role-failure migration.
+func RowSecurityCheckInEventsDownSQL() (string, error) {
+	const head = "-- Restores events_row_security_stamp as 20261231093547 made it, including issue.role_failed.\n" +
+		"-- Run it only once no process serves a build that writes check-in events.\n"
+	return eventsStampSQL(head, beforeCheckIns(cloneRowSecurityClasses(RowSecurityClasses)))
+}
+
 var contentRelations = []string{
 	"agent_sessions", "answer_agreements", "architecture_snapshots", "architecture_sources",
 	"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts",
 	"artifact_version_forms", "artifact_versions", "artifacts", "ask_block_state", "ask_block_texts",
 	"ask_blocks", "ask_followers", "ask_rewrites", "asks", "broadcasts", "check_result_retractions",
-	"check_results", "check_state_serials", "check_state_sets", "check_states", "comment_block_state",
+	"check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "comment_block_state",
 	"comment_block_texts", "comment_blocks", "comment_deliveries", "comment_fallback_copies",
 	"comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "comments",
 	"component_depends", "component_facts", "components", "decision_keeps", "definitions", "delivery_intents",
@@ -73,13 +155,15 @@ var contentRelations = []string{
 	"search_text_versions", "search_text_versions_spec", "session_owners", "session_titles", "spec_check_results",
 	"spec_check_run_reads", "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state",
 	"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "word_questions", "write_suggestions",
-	"block_grammar_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending",
+	"block_grammar_owed", "check_state_pull_scope_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending",
 	"going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
-	"dpop_proofs", "podview_metric_cache", "podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
+	"artifact_version_pass_owed", "artifact_version_pass_sweep", "dpop_proofs", "podview_metric_cache", "podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
+	"github_read_claims", "github_reader_proofs", "github_repository_generations", "github_repository_visibility",
+	"github_snippet_files", "github_snippet_refs", "server_process_session_recording",
 	"embedding_queue", "search_upkeep_counts", "search_upkeep_enqueues", "search_upkeep_issues", "search_upkeep_mark_texts",
 	"search_upkeep_marks", "search_upkeep_state", "search_upkeep_window_ages",
 	"search_items", "search_items_bm25_terms", "search_items_bm25_terms_fill",
-	"search_items_queue", "server_process_excerpts_owed_by_document",
+	"search_items_queue", "search_items_unwritten", "server_process_excerpts_owed_by_document",
 	"user_threads", "push_waits", "push_deliveries", "push_subscriptions", "request_keys", "request_key_steps",
 	"projects", "project_access", "project_access_changes", "project_controllers", "project_privacy_acks",
 	"project_privacy_preparations", "project_rank_orders", "project_role_holder_marks",
@@ -88,7 +172,7 @@ var contentRelations = []string{
 	"user_issue_state",
 	"issue_sessions", "spec_sources", "near_copy_checks", "related_checks",
 	"session_moves", "text_tree_rebuild", "text_trees", "text_trees_legacy",
-	"word_records_cursor", "writing_check_events",
+	"writing_check_events",
 	"session_projects", "session_reached_projects", "route_roster_session_projects",
 }
 
@@ -264,8 +348,7 @@ func init() {
 	RowSecurityClasses["request_keys"] = replay
 	heads := RowSecurityClasses["pull_request_heads"]
 	heads.JudgedTriggers = map[string]string{
-		"pull_request_heads_older_read": "it owes a read where the read mark is set anew or a fact (head, base, state, title, url) changes, " +
-			"skips an update of an older read order, and otherwise returns the row as it is",
+		"pull_request_heads_older_read":   "it skips an update of an older read order, and otherwise returns the row as it is",
 		"pull_request_heads_unread_write": "it takes the read mark away only where a fact changes, and otherwise returns the row as it is",
 	}
 	RowSecurityClasses["pull_request_heads"] = heads
@@ -293,11 +376,14 @@ func init() {
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
 		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
 	})...)
-	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes)
+	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes, ownerlessEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
-	contentMigrationRegistry = beforeNodeChanged(beforeJoinedStage(RowSecurityClasses))
+	contentMigrationRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(beforeIssueNames(RowSecurityClasses))))
+	delete(contentMigrationRegistry, "check_ins")
+	maps.Copy(contentMigrationRegistry, droppedTables)
 	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
+	contentMigrationRegistry["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
 	contentMigrationRegistry[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
 	documentRevisionSources(RowSecurityClasses)
 	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
@@ -305,13 +391,19 @@ func init() {
 		table.ParentGuard = true
 		RowSecurityClasses[name] = table
 	}
-	contentInstalledRegistry = beforeNodeChanged(beforeJoinedStage(RowSecurityClasses))
+	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
+	maps.Copy(contentInstalledRegistry, droppedTables)
+	markOnePlan(RowSecurityClasses, true)
+	addressed := RowSecurityClasses["messages"]
+	addressed.reachesUnseen = true
+	RowSecurityClasses["messages"] = addressed
+	markPrimaryKeyRead(RowSecurityClasses)
 }
 
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {
 	classes := cloneRowSecurityClasses(source)
 	components, versions, suggestions := classes["components"], classes["artifact_versions"], classes["write_suggestions"]
-	components.FixedKeys, components.StoredAgain, versions.ConversationFileLock, suggestions.OneArtifactSearch = "", false, false, true
+	components.FixedKeys, components.StoredAgain, suggestions.OneArtifactSearch = "", false, true
 	classes["components"], classes["artifact_versions"], classes["write_suggestions"] = components, versions, suggestions
 	for name, table := range classes {
 		for _, edges := range []from{table.Parents, table.Targets} {
@@ -327,7 +419,13 @@ func beforeJoinedStage(source RowSecurityList) RowSecurityList {
 }
 
 func contentSQLTables() []string {
-	return slices.DeleteFunc(slices.Clone(contentRelations), func(name string) bool {
+	names := slices.Clone(contentRelations)
+	for name, table := range droppedTables {
+		if table.Surface == "content" {
+			names = append(names, name)
+		}
+	}
+	return slices.DeleteFunc(names, func(name string) bool {
 		return len(RowSecurityClasses[name].CustomKeyColumns) != 0
 	})
 }

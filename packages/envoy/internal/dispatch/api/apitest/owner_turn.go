@@ -5,6 +5,9 @@ package apitest
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -19,10 +22,11 @@ func HoldIssueElsewhere(t *testing.T, database *store.Store, keys ...string) *lo
 	for index, key := range keys {
 		owners[index] = store.IssueOwner(key)
 	}
-	return holdElsewhere(t, database, owners...)
+	return HoldElsewhere(t, database, owners...)
 }
 
-func holdElsewhere(t *testing.T, database *store.Store, owners ...store.Owner) *lockstep.Hold {
+// HoldElsewhere holds the locks of owners in a transaction of its own, as another process would, until the test releases it.
+func HoldElsewhere(t *testing.T, database *store.Store, owners ...store.Owner) *lockstep.Hold {
 	t.Helper()
 	hold := &lockstep.Hold{Name: fmt.Sprintf("the locks of %v in another process", owners), Step: lockstep.StepOwner}
 	lockstep.Begin(t, database, hold)
@@ -33,6 +37,30 @@ func holdElsewhere(t *testing.T, database *store.Store, owners ...store.Owner) *
 		t.Fatalf("hold %s: %v", hold.Name, err)
 	}
 	return hold
+}
+
+// StartBehind sends request to a server that RequestTracer traces, and answers once one of the
+// request's own connections waits behind hold. Another lock wait in the database is no sign that the
+// request has come to hold: the server's own work waits for locks too, and so does an admission. A
+// request answered before it waits fails the test.
+func StartBehind(t *testing.T, handler http.Handler, request *http.Request, hold *lockstep.Hold) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	trace, reading := &RequestTrace{}, testwait.ReadingContext(t)
+	answer := StartResultRequest(handler, request.WithContext(context.WithValue(request.Context(), RequestTraceKey{}, trace)))
+	testwait.UntilBeforeAnswer(t, "one of its connections waited behind "+hold.Name, "the request", answer, func() ([]uint32, bool) {
+		var used []uint32
+		for _, statement := range trace.Read() {
+			used = append(used, statement.Conn.PgConn().PID())
+		}
+		slices.Sort(used)
+		used = slices.Compact(used)
+		queued, err := storetest.QueuedAmong(reading, hold.Tx, used)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return used, len(queued) != 0
+	})
+	return answer
 }
 
 func CommentsNamed(t *testing.T, database *store.Store, issue, body string) int {

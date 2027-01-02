@@ -62,8 +62,8 @@ func refusedStart(t *testing.T, h *harness, issue string, refusal error) supervi
 		t.Fatalf("the launches of %s the runtime refused answered no error", token)
 	}
 	stored := h.stored(token)
-	if stored.State != supervise.StateFailed {
-		t.Fatalf("%s is %s, want it failed: its launch budget ran out on the refusals", token, stored.State)
+	if stored.State != supervise.StateExhausted {
+		t.Fatalf("%s is %s, want it exhausted: its launch budget ran out on the refusals", token, stored.State)
 	}
 	return stored
 }

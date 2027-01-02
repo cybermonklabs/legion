@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -159,8 +160,12 @@ func TestAStoppingServerLogsTheShareLinesOfEachMinuteThatEndsBeforeItExits(t *te
 			service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 			stopped := make(chan error, 1)
 			go func() {
-				_, err := serveUntilStopped(ctx, signal, server, startServing(t.Context(), signal, server, listener), service, database.Pool,
-					func(time.Time) {}, func() {}, waitIntakes, deregister, nil, nil, quickHTTPDrain, shutdownProbes(0), nil)
+				_, err := serveUntilStopped(ctx, signal, startServing(t.Context(), signal, server, listener), nil, func(time.Time) {}, shutdownPlan{
+					progress: stopProgressOn(t, clock.Real()),
+					server:   server, documents: service, pool: database.Pool,
+					intakes: &intakeJoin{steps: []stopStep{{"intakes", waitIntakes}}}, stopAdmission: func() {},
+					running: noneRunning, deregister: deregister, httpDrain: quickHTTPDrain, probes: shutdownProbes(0),
+				})
 				stopped <- err
 			}()
 			spend()
@@ -210,115 +215,110 @@ func TestAStoppingServerLogsTheShareLinesOfEachMinuteThatEndsBeforeItExits(t *te
 	}
 }
 
-func TestChargedOnLinesReadsEveryServerLogForm(t *testing.T) {
+func TestChargedOnLinesSumsTheRequestLinesOfTheCloudForm(t *testing.T) {
 	t.Parallel()
-	for _, form := range serverLogForms {
-		t.Run(form.name, func(t *testing.T) {
-			t.Parallel()
-			requestAttrs := func(kind string, milliseconds int64) []slog.Attr {
-				attrs := []slog.Attr{
-					slog.String("method", http.MethodGet),
-					slog.String("route", "/api/v1/projects"),
-					slog.String("path", "/api/v1/projects"),
-					slog.String("caller", "example-caller"),
-					slog.String("host", "127.0.0.1:8766"),
-					slog.String("address", "127.0.0.1"),
-					slog.String("peer", "127.0.0.1"),
-					slog.String("user_agent", "caller-share-reader"),
-					slog.Int("status", http.StatusOK),
-					slog.Int64("elapsed_ms", 43),
-					slog.Int64("bytes", 123),
-					slog.Int64("db_ms", milliseconds),
-					slog.Int64("db_calls", 2),
-					slog.Int64("db_wait_ms", 0),
-					slog.Int64("roster_wait_ms", 0),
-					slog.Int64("github_calls", 0),
-				}
-				if kind != "" {
-					attrs = append(attrs, slog.String("caller_kind", kind))
-				}
-				return attrs
-			}
-			process := func(t *testing.T, output string) *dispatchProcess {
-				t.Helper()
-				p := &dispatchProcess{Process: &cmdtest.Process{Output: &cmdtest.LockedBuffer{}}}
-				if _, err := io.WriteString(p.Output, output); err != nil {
-					t.Fatal(err)
-				}
-				return p
-			}
-			var output strings.Builder
-			for _, request := range []struct {
-				kind         string
-				milliseconds int64
-			}{
-				{accesslog.KindUser, 7},
-				{accesslog.KindUser, 11},
-				{accesslog.KindSession, 13},
-				{accesslog.KindSharedToken, 17},
-				{"", 19},
-				{accesslog.KindToken, 23},
-			} {
-				output.WriteString(form.info(t, accesslog.Message, requestAttrs(request.kind, request.milliseconds)...))
-			}
-			output.WriteString(form.info(t, "dispatch: request authenticated with a previous shared agent token",
-				slog.Int("entry", 2),
-				slog.String("address", "127.0.0.1"),
-				slog.String("user_agent", "caller-share-reader"),
-				slog.String("path", "/api/v1/projects"),
-			))
-			for _, nearMiss := range []struct {
-				message, kind string
-				milliseconds  int64
-			}{
-				{"dispatch: requests", accesslog.KindUser, 29},
-				{"not dispatch: request", accesslog.KindSession, 31},
-			} {
-				attrs := append(requestAttrs(nearMiss.kind, nearMiss.milliseconds), slog.String("detail", accesslog.Message))
-				output.WriteString(form.info(t, nearMiss.message, attrs...))
-			}
-			output.WriteString(strings.TrimSuffix(form.info(t, accesslog.Message, requestAttrs(accesslog.KindUser, 101)...), "\n"))
-			p := process(t, output.String())
-			if got := len(p.linesMatching(logLine(accesslog.Message))); got != 6 {
-				t.Errorf("read %d completed request lines, want 6", got)
-			}
-			want, wantLines := map[string]int64{"person": 18, "session": 13, "address": 59}, map[string]int64{"person": 2, "session": 1, "address": 3}
-			if got, lines, err := chargedOnLines(p.serverLines()); err != nil || !maps.Equal(got, want) || !maps.Equal(lines, wantLines) {
-				t.Errorf("chargedOnLines = %v, %v, %v; want %v on %v lines", got, lines, err, want, wantLines)
-			}
-			for _, field := range []string{"status", "elapsed_ms", "bytes", "db_ms", "db_calls", "db_wait_ms", "roster_wait_ms"} {
-				for _, invalid := range []struct {
-					name    string
-					value   slog.Value
-					missing bool
-				}{
-					{name: "missing", missing: true},
-					{name: "not-an-integer", value: slog.StringValue("not-an-integer")},
-					{name: "negative", value: slog.Int64Value(-1)},
-					{name: "fractional", value: slog.Float64Value(1.5)},
-					{name: "overflow", value: slog.Uint64Value(1 << 63)},
-				} {
-					t.Run(field+"/"+invalid.name, func(t *testing.T) {
-						t.Parallel()
-						var attrs []slog.Attr
-						for _, attr := range requestAttrs(accesslog.KindUser, 7) {
-							if attr.Key == field {
-								if invalid.missing {
-									continue
-								}
-								attr.Value = invalid.value
-							}
-							attrs = append(attrs, attr)
+	requestAttrs := func(kind string, milliseconds int64) []slog.Attr {
+		attrs := []slog.Attr{
+			slog.String("method", http.MethodGet),
+			slog.String("route", "/api/v1/projects"),
+			slog.String("path", "/api/v1/projects"),
+			slog.String("caller", "example-caller"),
+			slog.String("host", "127.0.0.1:8766"),
+			slog.String("address", "127.0.0.1"),
+			slog.String("peer", "127.0.0.1"),
+			slog.String("user_agent", "caller-share-reader"),
+			slog.Int("status", http.StatusOK),
+			slog.Int64("elapsed_ms", 43),
+			slog.Int64("bytes", 123),
+			slog.Int64("db_ms", milliseconds),
+			slog.Int64("db_calls", 2),
+			slog.Int64("db_wait_ms", 0),
+			slog.Int64("roster_wait_ms", 0),
+			slog.Int64("github_calls", 0),
+		}
+		if kind != "" {
+			attrs = append(attrs, slog.String("caller_kind", kind))
+		}
+		return attrs
+	}
+	process := func(t *testing.T, output string) *dispatchProcess {
+		t.Helper()
+		p := &dispatchProcess{Process: &cmdtest.Process{Output: &cmdtest.LockedBuffer{}}}
+		if _, err := io.WriteString(p.Output, output); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	var output strings.Builder
+	for _, request := range []struct {
+		kind         string
+		milliseconds int64
+	}{
+		{accesslog.KindUser, 7},
+		{accesslog.KindUser, 11},
+		{accesslog.KindSession, 13},
+		{accesslog.KindSharedToken, 17},
+		{"", 19},
+		{accesslog.KindToken, 23},
+	} {
+		output.WriteString(cloudLogForm.info(t, accesslog.Message, requestAttrs(request.kind, request.milliseconds)...))
+	}
+	output.WriteString(cloudLogForm.info(t, "dispatch: request authenticated with a previous shared agent token",
+		slog.Int("entry", 2),
+		slog.String("address", "127.0.0.1"),
+		slog.String("user_agent", "caller-share-reader"),
+		slog.String("path", "/api/v1/projects"),
+	))
+	for _, nearMiss := range []struct {
+		message, kind string
+		milliseconds  int64
+	}{
+		{"dispatch: requests", accesslog.KindUser, 29},
+		{"not dispatch: request", accesslog.KindSession, 31},
+	} {
+		attrs := append(requestAttrs(nearMiss.kind, nearMiss.milliseconds), slog.String("detail", accesslog.Message))
+		output.WriteString(cloudLogForm.info(t, nearMiss.message, attrs...))
+	}
+	output.WriteString(strings.TrimSuffix(cloudLogForm.info(t, accesslog.Message, requestAttrs(accesslog.KindUser, 101)...), "\n"))
+	p := process(t, output.String())
+	if got := len(p.linesMatching(logLine(accesslog.Message))); got != 6 {
+		t.Errorf("read %d completed request lines, want 6", got)
+	}
+	want, wantLines := map[string]int64{"person": 18, "session": 13, "address": 59}, map[string]int64{"person": 2, "session": 1, "address": 3}
+	if got, lines, err := chargedOnLines(p.serverLines()); err != nil || !maps.Equal(got, want) || !maps.Equal(lines, wantLines) {
+		t.Errorf("chargedOnLines = %v, %v, %v; want %v on %v lines", got, lines, err, want, wantLines)
+	}
+	for _, field := range []string{"status", "elapsed_ms", "bytes", "db_ms", "db_calls", "db_wait_ms", "roster_wait_ms"} {
+		for _, invalid := range []struct {
+			name    string
+			value   slog.Value
+			missing bool
+		}{
+			{name: "missing", missing: true},
+			{name: "not-an-integer", value: slog.StringValue("not-an-integer")},
+			{name: "negative", value: slog.Int64Value(-1)},
+			{name: "fractional", value: slog.Float64Value(1.5)},
+			{name: "overflow", value: slog.Uint64Value(1 << 63)},
+		} {
+			t.Run(field+"/"+invalid.name, func(t *testing.T) {
+				t.Parallel()
+				var attrs []slog.Attr
+				for _, attr := range requestAttrs(accesslog.KindUser, 7) {
+					if attr.Key == field {
+						if invalid.missing {
+							continue
 						}
-						line := form.info(t, accesslog.Message, attrs...)
-						got, _, err := chargedOnLines(process(t, line).serverLines())
-						if err == nil {
-							t.Errorf("chargedOnLines = %v, %v; want a refusal for %s in %q", got, err, field, line)
-						}
-					})
+						attr.Value = invalid.value
+					}
+					attrs = append(attrs, attr)
 				}
-			}
-		})
+				line := cloudLogForm.info(t, accesslog.Message, attrs...)
+				got, _, err := chargedOnLines(process(t, line).serverLines())
+				if err == nil {
+					t.Errorf("chargedOnLines = %v, %v; want a refusal for %s in %q", got, err, field, line)
+				}
+			})
+		}
 	}
 }
 

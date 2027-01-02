@@ -8,6 +8,7 @@ go_library(
         "passed_deadline.go",
         "remaining.go",
         "run.go",
+        "skip_children.go",
         "stacks.go",
         "teardown.go",
         "testwait.go",

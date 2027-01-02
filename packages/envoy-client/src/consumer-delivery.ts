@@ -16,6 +16,7 @@ import {
   isOwnSubject,
   type StoredMail,
 } from "./host/follows";
+import { InvalidRecordError } from "./host/records";
 import { decodeRelayFrame, type RelayFrame, RelayHeader, type RelayMessage } from "./relay-frame";
 import { rfc3339Millis } from "./rfc3339";
 import {
@@ -104,6 +105,8 @@ export interface ConsumerDeliveryHost {
   gap(notice: ConsumerGapNotice): void | "stored";
   durableGap?(notice: KeyedGapNotice): Promise<void>;
   isForSubagent?(mail: StoredMail): boolean;
+  /** A frame that is not a copy of one already taken arrived while the delivery holds (`hold`). */
+  withheld?(): void;
   log(message: string, error?: unknown): void;
 }
 
@@ -152,7 +155,7 @@ export interface ConsumerDelivery {
   answered(answer: DeliveryAnswer): void;
   followedBefore(topic: string, storedAtMs: number): boolean;
   setFollowed(topics: Iterable<string>): void;
-  adoptFollows(topics: Iterable<string>): void;
+  adoptFollows(topics: Iterable<string>, sinceMs?: number): void;
   endFollowsAt(topics: Iterable<string>, atMs: number): void;
   resumeFollows(topics: Iterable<string>): void;
   unfollow(topics: Iterable<string>): void;
@@ -161,6 +164,17 @@ export interface ConsumerDelivery {
   snapshot(): ConsumerDeliverySnapshot;
   restore(snapshot: ConsumerDeliverySnapshot): void;
   close(refusal?: CloseRefusal): void;
+  /**
+   * Holds the relay's frames until `resume`. A frame that arrives meanwhile gets no reply at all,
+   * neither `received` nor `done` nor `nak`, so the listener's consumer does not move past it,
+   * and no frame taken earlier goes to the host. A frame handed to the host earlier may still
+   * settle.
+   */
+  hold(): void;
+  /** Ends a hold: each frame that arrived during it is taken in the order it came. */
+  resume(): void;
+  /** Frames taken and not yet settled, including those waiting to go to the host. */
+  unsettled(): number;
 }
 
 function parseIdentity(data: string) {
@@ -258,6 +272,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let blocking: Entry | undefined;
   let pumping = false;
   let episode: RefusalEpisode | undefined;
+  let holding = false;
+  let withheld: { readonly message: RelayMessage; readonly receivedAtMonotonicMs: number }[] = [];
 
   const safely = (what: string, call: () => void) => {
     try {
@@ -362,6 +378,21 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const reachedThrough = (topics: Iterable<string>, frame: HeldFrame): boolean =>
     isFollowedMail(spansOf(topics), frame, subscribedPatterns);
 
+  const isFollowed = (mail: StoredMail): boolean =>
+    isForMainConversation(sessionID, spansOf(follows.keys()), mail, subscribedPatterns) ||
+    host.isForSubagent?.(mail) === true;
+
+  const letGo = (seq: number): void => {
+    held.delete(seq);
+    written = Math.max(written ?? 0, seq);
+  };
+
+  const letGoOfUnfollowed = (): void => {
+    for (const [seq, mail] of held) {
+      if (!entries.has(`${streamID}:${seq}`) && !isFollowed(mail)) letGo(seq);
+    }
+  };
+
   const settle = (entry: Entry, body: "done" | "nak", refusal?: RefusalClass) => {
     if (entry.settled) return;
     entry.settled = true;
@@ -372,10 +403,16 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       send(reply, body);
     }
     if (body === "done") troubled.delete(entry.key);
-    if (body === "done" && entry.frame.streamID === streamID) {
-      held.delete(entry.frame.streamSeq);
-      written = Math.max(written ?? 0, entry.frame.streamSeq);
-      if (entry.persistAfterDone) safely("gap notice save", () => persist());
+    if (entry.frame.streamID === streamID) {
+      const seq = entry.frame.streamSeq;
+      const mail = held.get(seq);
+      if (body === "done") {
+        letGo(seq);
+        if (entry.persistAfterDone) safely("gap notice save", () => persist());
+      } else if (!closed && mail !== undefined && !isFollowed(mail)) {
+        letGo(seq);
+        safely("resume point save", () => persist());
+      }
     }
     release(entry);
   };
@@ -401,6 +438,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
   const failed = (entry: Entry, error: unknown) => {
     if (entry.settled) return;
+    if (error instanceof InvalidRecordError) {
+      log(`frame ${entry.frame.streamSeq} fits no record, so it ends here`, error);
+      settle(entry, "done");
+      return;
+    }
     addRefusal(entry, "busy");
     const trouble = troubled.get(entry.key) ?? { failures: 0, givenUp: false };
     troubled.set(entry.key, trouble);
@@ -514,7 +556,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     if (pumping) return;
     pumping = true;
     try {
-      while (blocking === undefined && !closed) {
+      while (blocking === undefined && !closed && !holding) {
         const entry = queue.shift();
         if (entry === undefined) return;
         if (entry.settled) continue;
@@ -530,17 +572,36 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   }
 
   const receive = (message: RelayMessage) => {
+    const receivedAtMonotonicMs = performance.now();
+    if (holding && !closed && message.headers?.get(RelayHeader.probe) !== "1") {
+      withhold(message, receivedAtMonotonicMs);
+      return;
+    }
+    takeNow(message, receivedAtMonotonicMs);
+  };
+
+  const takeNow = (message: RelayMessage, receivedAtMonotonicMs: number) => {
     noticesStored = undefined;
-    take(message);
+    take(message, receivedAtMonotonicMs);
     if (noticesStored) safely("gap notice save", () => persist());
   };
 
-  const take = (message: RelayMessage) => {
+  // A withheld frame gets no reply, so the listener keeps it unacknowledged and sends it again
+  // later; each copy waits here and joins its first at `resume`, as a copy does when it comes.
+  const withhold = (message: RelayMessage, receivedAtMonotonicMs: number) => {
+    withheld.push({ message, receivedAtMonotonicMs });
+    const decoded = decodeRelayFrame(message);
+    if ("error" in decoded) return;
+    const { frame } = decoded;
+    if (entries.has(`${frame.streamID}:${frame.streamSeq}`)) return;
+    safely("withheld frame notice", () => host.withheld?.());
+  };
+
+  const take = (message: RelayMessage, receivedAtMonotonicMs: number) => {
     if (message.headers?.get(RelayHeader.probe) === "1") {
       if (message.reply !== undefined && message.reply !== "") send(message.reply, "done");
       return;
     }
-    const receivedAtMonotonicMs = performance.now();
     const decoded = decodeRelayFrame(message);
     if ("error" in decoded) {
       log(`dropping an undecodable relay frame: ${decoded.error}`);
@@ -610,15 +671,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       interest === undefined
         ? undefined
         : { subject: interest, storedAt: frame.storedAt, storedAtMs: frame.storedAtMs };
-    const unfollowed =
-      mail === undefined ||
-      (!isForMainConversation(sessionID, spansOf(follows.keys()), mail, subscribedPatterns) &&
-        host.isForSubagent?.(mail) !== true);
+    const unfollowed = mail === undefined || !isFollowed(mail);
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
     if (unfollowed || alreadyWritten(identity)) {
       send(frame.reply, "done");
-      held.delete(frame.streamSeq);
-      written = Math.max(written ?? 0, frame.streamSeq);
+      letGo(frame.streamSeq);
       return;
     }
 
@@ -758,11 +815,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         if (since !== undefined && !next.has(topic)) next.set(topic, since);
       }
       follows = next;
+      letGoOfUnfollowed();
       persist();
     },
-    adoptFollows(topics) {
+    adoptFollows(topics, sinceMs = 0) {
       for (const topic of topics) {
-        if (!ownsSubject(topic) && !follows.has(topic)) follows.set(topic, 0);
+        if (!ownsSubject(topic) && !follows.has(topic)) follows.set(topic, sinceMs);
       }
       persist();
     },
@@ -781,6 +839,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         follows.delete(topic);
         ended.delete(topic);
       }
+      letGoOfUnfollowed();
       persist();
     },
     persist: () => persist(),
@@ -807,6 +866,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     },
     close(refusal = "switch") {
       closed = true;
+      withheld = [];
       confirmedGaps.length = 0;
       queue.length = 0;
       const unsettled = [...entries.values()];
@@ -816,6 +876,25 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       for (const entry of unsettled) settle(entry, "nak", refusal);
       blocking = undefined;
     },
+    hold() {
+      holding = true;
+    },
+    resume() {
+      if (!holding) return;
+      holding = false;
+      const waiting = withheld;
+      withheld = [];
+      for (const { message, receivedAtMonotonicMs } of waiting) {
+        if (closed || holding) {
+          withheld.push({ message, receivedAtMonotonicMs });
+          continue;
+        }
+        takeNow(message, receivedAtMonotonicMs);
+      }
+      if (closed) withheld = [];
+      pump();
+    },
+    unsettled: () => entries.size,
   };
 }
 

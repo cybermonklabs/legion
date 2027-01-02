@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "merge-bot-fault-proxy_lib",
+    srcs = [
+        "authority.go",
+        "main.go",
+        "mergeable.go",
+        "proxy.go",
+        "switches.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/merge-bot-fault-proxy",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/hopheader",
+        "//packages/envoy/internal/fold",
+    ],
+)
+
+go_binary(
+    name = "merge-bot-fault-proxy",
+    embed = [":merge-bot-fault-proxy_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "merge-bot-fault-proxy_test",
+    size = "small",
+    srcs = [
+        "main_test.go",
+        "proxy_test.go",
+    ],
+    embed = [":merge-bot-fault-proxy_lib"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+    ],
+)

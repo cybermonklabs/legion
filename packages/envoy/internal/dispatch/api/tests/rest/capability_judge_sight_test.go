@@ -9,11 +9,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -23,9 +26,11 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 		accountSubject = "system:serviceaccount:stores:membership"
 		unlisted       = "system:serviceaccount:stores:unlisted"
 		missing        = "MISSING"
+		rosterReader   = "roster-reader"
 	)
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Admins: []string{apitest.AccessAdmin}, AccessAccounts: []core.ServiceSubject{{Subject: accountSubject}}, PrivacyStores: testserver.PrivacyTestStores(),
+		ExclusionRosterReaders: map[string]string{missing: rosterReader},
 	})
 	mounted := map[string]core.ApiRouteForTest{}
 	for _, route := range api.ServerRoutesForTest(served) {
@@ -33,12 +38,12 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 	}
 	routeOf := func(name, auth string, reaches func(core.ApiRouteForTest) bool) core.ApiRouteForTest {
 		route, held := mounted[name]
-		if !held || api.CallerRuleAuthForTest(route.Caller) != auth || !reaches(route) || route.Sight != core.SightPathForTest {
+		if !held || requestkit.CallerRuleAuthForTest(route.Caller) != auth || !reaches(route) || route.Sight != core.SightPathForTest {
 			t.Fatalf("%s is not mounted as this test reads it: held %v, %+v", name, held, route)
 		}
 		return route
 	}
-	privacy := routeOf("GET /api/v2"+core.ProjectPrivacyStatePatternForTest, "any", func(route core.ApiRouteForTest) bool {
+	privacy := routeOf("GET /api/v2"+access.ProjectPrivacyStatePatternForTest, "any", func(route core.ApiRouteForTest) bool {
 		return route.PrivacyStoresReach && !route.AdminsReach && !route.AccessAccountsReach
 	})
 	access := routeOf("GET /api/v2/projects/{key}/access", "any", func(route core.ApiRouteForTest) bool {
@@ -47,6 +52,12 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 	membership := routeOf("GET /api/v2/projects/{key}/membership", "bearer", func(route core.ApiRouteForTest) bool {
 		return route.AccessAccountsReach && !route.PrivacyStoresReach && !route.AdminsReach
 	})
+	roster := routeOf("GET /api/v2/projects/{key}/exclusion-roster", "any", func(route core.ApiRouteForTest) bool {
+		return route.Caller.Kind == core.CallerExclusionRosterReaderForTest && !route.AdminsReach && !route.PrivacyStoresReach && !route.AccessAccountsReach
+	})
+	broker := func(name string) model.Actor {
+		return model.Actor{Service: &name, Credential: &model.Credential{ReadOnly: true, ProjectScope: cipheroauth.ProjectScopeNone, Session: name}}
+	}
 	service := func(subject string) model.Actor {
 		return model.Actor{Service: &subject, Credential: core.ServiceAccountCredentialForTest}
 	}
@@ -74,6 +85,9 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 		{"an administrator signed in on a route administrators do not reach", privacy, person(apitest.AccessAdmin), true, administrator, false},
 		{"a listed access account on a project's membership answer", membership, service(accountSubject), false, partial, true},
 		{"a listed access account on a route access accounts do not reach", privacy, service(accountSubject), false, partial, false},
+		{"the service of a project's exclusion roster on that roster", roster, broker(rosterReader), false, partial, true},
+		{"another read-only service on that roster", roster, broker("other-reader"), false, partial, false},
+		{"the service of a project's exclusion roster on another route of the project", privacy, broker(rosterReader), false, partial, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -100,13 +114,13 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 			switch {
 			case err != nil:
 				t.Fatalf("the judge's sight step: %v", err)
-			case api.LayerJudgementRefusalForTest(&judged) != nil || api.LayerJudgementInputRefusalForTest(&judged) != nil || api.LayerJudgementUnreadInHandlerForTest(&judged) || api.LayerJudgementAtCallForTest(&judged) != nil:
+			case requestkit.LayerJudgementRefusalForTest(&judged) != nil || requestkit.LayerJudgementInputRefusalForTest(&judged) != nil || requestkit.LayerJudgementUnreadInHandlerForTest(&judged) || requestkit.LayerJudgementAtCallForTest(&judged) != nil:
 				t.Fatalf("the judge's sight step answered refusal %v, input refusal %v, unread in the handler %v, at-call %v",
-					api.LayerJudgementRefusalForTest(&judged), api.LayerJudgementInputRefusalForTest(&judged), api.LayerJudgementUnreadInHandlerForTest(&judged), api.LayerJudgementAtCallForTest(&judged))
-			case api.LayerJudgementMarkedForTest(&judged) == nil:
+					requestkit.LayerJudgementRefusalForTest(&judged), requestkit.LayerJudgementInputRefusalForTest(&judged), requestkit.LayerJudgementUnreadInHandlerForTest(&judged), requestkit.LayerJudgementAtCallForTest(&judged))
+			case requestkit.LayerJudgementMarkedForTest(&judged) == nil:
 				t.Fatal("the judge's sight step answered no context for the step to go on with")
 			}
-			if judgePasses := !api.LayerJudgementUnreadableForTest(&judged); judgePasses != row.passes {
+			if judgePasses := !requestkit.LayerJudgementUnreadableForTest(&judged); judgePasses != row.passes {
 				t.Errorf("the judge's sight step passes the caller without reading the project's row: %v, want %v", judgePasses, row.passes)
 			}
 		})

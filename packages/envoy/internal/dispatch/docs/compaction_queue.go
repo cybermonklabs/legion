@@ -35,14 +35,6 @@ func (s *Service) noteStoredUpdates(room string, head int64) {
 	s.compactions.note(room)
 }
 
-// kept for one release: decisions-step
-func (s *Service) SchedulesCompaction() bool {
-	q := s.compactions
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return !q.shut
-}
-
 type compactionCheck struct {
 	later    int64
 	due      bool
@@ -60,20 +52,24 @@ func (s *Service) checkCompaction(ctx context.Context, room string) (compactionC
 	var pastMaxAge bool
 	var seconds *float64
 	if err := pool.QueryRow(ctx, `
-		with later as (
-			select created_at, row_number() over (order by created_at, version) as age_rank
-			from doc_updates
+		with held as (`+heldEditSQL+`
+		), later as (
+			select version, created_at from doc_updates
 			where artifact_id = $1 and version <= `+headVersion+`
 				and version > (select min(version) from doc_updates where artifact_id = $1)
+		), foldable as (
+			select created_at, row_number() over (order by created_at, version) as age_rank from later
+			where version < coalesce((select version from held), `+pastEveryEdit+`)
 		)
-		select count(*),
+		select (select count(*) from later),
 			count(*) filter (where created_at < now() - make_interval(secs => $2)),
 			coalesce(min(created_at) < now() - make_interval(secs => $3), false),
 			extract(epoch from least(
 				min(created_at) + make_interval(secs => $3),
-				min(created_at) filter (where age_rank = $4) + make_interval(secs => $2)
+				min(created_at) filter (where age_rank = $4) + make_interval(secs => $2),
+				(select created_at from held) + make_interval(secs => $3)
 			) - now())::float8
-		from later
+		from foldable
 	`, room, compactTail.Seconds(), compactMaxTailAge.Seconds(), int64(compactMinRows)).Scan(&check.later, &aged, &pastMaxAge, &seconds); err != nil {
 		return compactionCheck{}, fmt.Errorf("check the document's compaction: %w", err)
 	}
@@ -174,12 +170,11 @@ func (s *Service) warnCompaction(ctx context.Context, message, room string, err 
 }
 
 type compactionQueue struct {
-	step      func(ctx context.Context, room string, retrying bool) compactionNext
-	cancel    context.CancelFunc
-	clock     clock.Clock
-	wake      chan struct{}
-	done      chan struct{}
-	afterStep func(room string, retry time.Duration, next compactionNext)
+	step   func(ctx context.Context, room string, retrying bool) compactionNext
+	cancel context.CancelFunc
+	clock  clock.Clock
+	wake   chan struct{}
+	done   chan struct{}
 
 	mu      sync.Mutex
 	timing  compactionTiming
@@ -278,9 +273,7 @@ func (q *compactionQueue) run(ctx context.Context) {
 			continue
 		}
 		next := q.step(ctx, entry.room, entry.retry > 0)
-		if q.afterStep != nil {
-			q.afterStep(entry.room, entry.retry, next)
-		}
+		q.stepReturned(entry.room, entry.retry, next)
 		q.settle(entry, next)
 	}
 }

@@ -306,7 +306,7 @@ test("the Envoy listener's and NATS's trades ask for no scope under the read set
     ["session-one", SCOPE_READ, cut],
     ["session-one", null, null],
   ]);
-  expect(listener?.Authorization).toBe(`DPoP ${broker.trades[1]?.token}`);
+  expect(listener?.["Authorization"]).toBe(`DPoP ${broker.trades[1]?.token}`);
   expect(nats.token.accessToken).toBe(broker.trades[1]?.token);
   expect(dispatch.asked.map((one) => one.authorization)).toEqual([
     `DPoP ${broker.trades[0]?.token}`,
@@ -680,16 +680,16 @@ test("stale() has the session's client drop its token, so its next headers() tra
   await credential.headers("GET", url);
   expect(broker.trades).toHaveLength(1);
   credential.stale?.();
-  expect((await credential.headers("GET", url)).Authorization).toBe(
+  expect((await credential.headers("GET", url))["Authorization"]).toBe(
     `DPoP ${broker.trades[1]?.token}`
   );
 
   await credential.headers("POST", url, "session-two");
   credential.stale?.("session-two");
-  expect((await credential.headers("POST", url, "session-two")).Authorization).toBe(
+  expect((await credential.headers("POST", url, "session-two"))["Authorization"]).toBe(
     `DPoP ${broker.trades[3]?.token}`
   );
-  expect((await credential.headers("GET", url)).Authorization).toBe(
+  expect((await credential.headers("GET", url))["Authorization"]).toBe(
     `DPoP ${broker.trades[1]?.token}`
   );
   expect(broker.trades.map((trade) => trade.form.get("session"))).toEqual([
@@ -713,16 +713,16 @@ test("stale() for a presentation drops that presentation's token alone, never th
   expect(broker.trades).toHaveLength(2);
 
   credential.stale?.(undefined, deadOne);
-  expect((await credential.headers("GET", url)).Authorization).toBe(two.Authorization);
+  expect((await credential.headers("GET", url))["Authorization"]).toBe(two["Authorization"]);
   expect(broker.trades).toHaveLength(2);
   session = "session-one";
-  expect((await credential.headers("GET", url)).Authorization).toBe(
+  expect((await credential.headers("GET", url))["Authorization"]).toBe(
     `DPoP ${broker.trades[2]?.token}`
   );
   expect(broker.trades).toHaveLength(3);
 
   const fresher = await credential.headers("GET", url);
   credential.stale?.(undefined, deadOne);
-  expect((await credential.headers("GET", url)).Authorization).toBe(fresher.Authorization);
+  expect((await credential.headers("GET", url))["Authorization"]).toBe(fresher["Authorization"]);
   expect(broker.trades).toHaveLength(3);
 });

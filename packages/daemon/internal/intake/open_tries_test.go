@@ -70,7 +70,7 @@ type opened struct {
 func openThroughSilence(t *testing.T, ctx context.Context, clk *clocktest.Fake, stream *silentStream, config jetstream.ConsumerConfig, unanswered int) opened {
 	t.Helper()
 	return throughSilence(t, clk, stream, unanswered, func() opened {
-		consumer, err := openConsumer(ctx, stream, nil, ConsumerSpec{Clock: clk}, nil, config)
+		consumer, err := openConsumer(ctx, stream, nil, ConsumerSpec{Clock: clk}, nil, config, false)
 		return opened{consumer, err}
 	})
 }
@@ -158,12 +158,11 @@ func TestAScopedLanesSeedAsksAgainAfterAReadThatGetsNoAnswer(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			clk := clocktest.New(time.Now())
-			before := natsgrant.DaemonConsumer{Name: wakeConsumerName("P"), Filter: legionWakeSubject}
+			before := natsgrant.DaemonConsumer{Name: dispatchConsumerName("P"), Filter: "notifications.dispatch.issue.>"}
 			stream := &silentStream{answeredGets: row.answeredGets, silentGets: 1, stored: &jetstream.ConsumerInfo{
 				Config: jetstream.ConsumerConfig{Durable: before.Name}, AckFloor: jetstream.SequenceInfo{Stream: 41}}}
-			spec := ConsumerSpec{Clock: clk, Names: consumernames.ModeFixed}
-			consumers := &Consumers{spec: spec, names: &fixedNaming{js: stream, spec: spec}}
-			config := jetstream.ConsumerConfig{Durable: consumernames.DaemonConsumerName("P", consumernames.DaemonPrivateWake)}
+			consumers := &Consumers{spec: ConsumerSpec{Clock: clk}, js: stream}
+			config := jetstream.ConsumerConfig{Durable: consumernames.DaemonConsumerName("P", consumernames.DaemonPrivateDispatch)}
 			step, cancel := clock.WithShownTimeout(clk, context.Background(), 30*time.Second)
 			defer cancel()
 			if err := throughSilence(t, clk, stream, 1, func() error { return consumers.seedScopedLane(step, &config, before) }); err != nil {

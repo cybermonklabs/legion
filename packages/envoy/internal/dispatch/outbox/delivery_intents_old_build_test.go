@@ -61,7 +61,7 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 	`, message, relayIssue, author, messageBody, target); err != nil {
 		t.Fatalf("seed the message: %v", err)
 	}
-	// Attempt 1 as the old build's create committed it, unclaimed (api/messages.go), and its sender
+	// Attempt 1 as the old build's create committed it, unclaimed (api/core/messages.go), and its sender
 	// then claimed it and died before its settle, more than a lapse ago.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at, claimed_at)
@@ -408,12 +408,12 @@ func TestSteadyWakesDoNotPutOffTheAdoption(t *testing.T) {
 	outbox := New(rig.deps(t))
 	outbox.clock = timers
 	ended := make(chan struct{}, 1)
-	outbox.afterIntentPassArmed = func(time.Duration) {
+	setAfterIntentPassArmed(t, outbox, func(time.Duration) {
 		select {
 		case ended <- struct{}{}:
 		default:
 		}
-	}
+	})
 	awaitPass := func(what string) {
 		t.Helper()
 		waitFor(t, what, func() bool {
@@ -492,7 +492,7 @@ func TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend(t *testing.T) {
 	outbox.clock = timers
 	failed := make(chan struct{})
 	var once sync.Once
-	outbox.afterIntentPassArmed = func(time.Duration) { once.Do(func() { close(failed) }) }
+	setAfterIntentPassArmed(t, outbox, func(time.Duration) { once.Do(func() { close(failed) }) })
 	atRest := restReading(t, outbox)
 	t.Cleanup(runOn(t, outbox))
 	waitFor(t, "the first pass, whose adoption fails, to end", func() bool {

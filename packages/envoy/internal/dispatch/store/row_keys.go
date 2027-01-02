@@ -14,18 +14,18 @@ import (
 
 // CopyKeys updates the live parent and target keys of rows below one row of parent, and the rows
 // below each row it changes, in q's transaction. RowSecurityClasses defines those relationships.
-// Copied words retain the keys stored with them. row names each identifying column and its value.
+// Copied words retain the keys stored with them. row names each identifying column and its value as text.
 // Where parent holds no such row, as for a repository that no project owns, the rows below take
 // what they hold without it. The caller writes the parent's own key first.
 //
 // A trigger that copies a key at an insert must lock the parent's row for share, so that the insert
 // commits before the parent's key changes, or reads the new key. Stored keys are kept current only
 // for writers at read committed: a writer with a fixed snapshot can keep a key its parent has left.
-func CopyKeys(ctx context.Context, q Queryer, parent string, row map[string]any) error {
+func CopyKeys(ctx context.Context, q Queryer, parent string, row map[string]string) error {
 	return RowSecurityClasses.copyKeys(ctx, q, parent, row)
 }
 
-func (l RowSecurityList) copyKeys(ctx context.Context, q Queryer, parent string, row map[string]any) error {
+func (l RowSecurityList) copyKeys(ctx context.Context, q Queryer, parent string, row map[string]string) error {
 	if err := l.validateCopyKeys(parent, row); err != nil {
 		return err
 	}
@@ -61,7 +61,7 @@ func copyStaleKeys(ctx context.Context, tx pgx.Tx, statement string, identity []
 	}
 }
 
-func (l RowSecurityList) validateCopyKeys(parent string, row map[string]any) error {
+func (l RowSecurityList) validateCopyKeys(parent string, row map[string]string) error {
 	table, found := l[parent]
 	if !found || !table.Keyed() || table.View || table.PartitionOf != "" || len(table.CustomKeyColumns) != 0 || !l.givesKeys(parent) {
 		return fmt.Errorf("copy keys: %q is not a keyed parent table", parent)
@@ -82,7 +82,7 @@ func (l RowSecurityList) givesKeys(parent string) bool {
 	return false
 }
 
-func (l RowSecurityList) copyKeysInTx(ctx context.Context, tx pgx.Tx, parent string, row map[string]any) error {
+func (l RowSecurityList) copyKeysInTx(ctx context.Context, tx pgx.Tx, parent string, row map[string]string) error {
 	identity, err := json.Marshal(row)
 	if err != nil {
 		return fmt.Errorf("name the row of %s whose key moved: %w", parent, err)
@@ -161,8 +161,8 @@ func (l RowSecurityList) fillRows(name string) string {
 		compared += " or exists (select from public." + name + " p where " + on + ")"
 	}
 	waits := ""
-	if name == "going_request_sources" {
-		waits = " and not (" + unnamedHolderWaits + ")"
+	if waiting := waitingRows(name); waiting != "" {
+		waits = " and not (" + waiting + ")"
 	}
 	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared + `)` + waits +
 		` and ` + plannedAsFewRows("t")
@@ -230,7 +230,7 @@ func (l RowSecurityList) keyStatement(name, rows string, copying bool) (string, 
 }
 
 func (l RowSecurityList) keyStatementAnswering(name, rows string, copying bool, returning, answer string) (string, error) {
-	keys, err := l.keysOfRowFrom(name, copying, copying, true, !copying, nil)
+	keys, stale, err := l.staleKeys(name, copying)
 	if err != nil {
 		return "", err
 	}
@@ -238,12 +238,6 @@ func (l RowSecurityList) keyStatementAnswering(name, rows string, copying bool, 
 	assignments := make([]string, len(columns))
 	for index, column := range columns {
 		assignments[index] = column + ` = stale.key_` + column
-	}
-	stale := "(t." + strings.Join(columns, ", t.") + ") is distinct from (k.key_" + strings.Join(columns, ", k.key_") + ")"
-	if !copying {
-		if pending := l.markedCopyPending(name, "t"); pending != "" {
-			stale = "((" + stale + ") or ((" + pending + ") and (" + l.copiedSourcesReady(name) + ")))"
-		}
 	}
 	return `
 		with stale as materialized (
@@ -259,6 +253,54 @@ func (l RowSecurityList) keyStatementAnswering(name, rows string, copying bool, 
 			` + returning + `
 		)
 		select ` + answer, nil
+}
+
+func (l RowSecurityList) staleKeys(name string, copying bool) (keys, stale string, err error) {
+	if keys, err = l.keysOfRowFrom(name, copying, copying, true, !copying, nil); err != nil {
+		return "", "", err
+	}
+	columns := l.KeyColumns(name)
+	stale = "(t." + strings.Join(columns, ", t.") + ") is distinct from (k.key_" + strings.Join(columns, ", k.key_") + ")"
+	if !copying {
+		if pending := l.markedCopyPending(name, "t"); pending != "" {
+			stale = "((" + stale + ") or ((" + pending + ") and (" + l.copiedSourcesReady(name) + ")))"
+		}
+	}
+	return keys, stale, nil
+}
+
+// KeysOwedSQL is the condition on a row t of the table under which the key fill, comparing every row, would write other
+// keys into it. It reads and locks nothing. A table without keys of this list, and one whose keys its own columns state
+// (CustomKeyColumns), gives an error.
+//
+// A row that keeps a key on purpose is not owed, so a count of 0 says nothing of these:
+//   - A row that its writer places keeps the placement that it stored: what an agent wrote before its session had a
+//     project stays the agent's own, though the session has one now.
+//   - Copied text keeps the projects of the text at the time of the copy, and of the agent that wrote it.
+//   - A row whose source is missing keeps its mark.
+//   - A row that still has no keys because nothing says what it was made from, such as the steps of a run that noted no
+//     sources, has none to be owed. RowSecurityMetadata.Complete is not true for it, so a count has to name it apart.
+func (l RowSecurityList) KeysOwedSQL(name string) (string, error) {
+	table, found := l[name]
+	if !found || !table.installed() || len(table.CustomKeyColumns) != 0 {
+		return "", fmt.Errorf("row security: %s has no keys that the list gives", name)
+	}
+	keys, stale, err := l.staleKeys(name, false)
+	if err != nil {
+		return "", err
+	}
+	owed := "exists (select from (" + keys + ") k where " + stale + ")"
+	if waits := waitingRows(name); waits != "" {
+		owed += " and not (" + waits + ")"
+	}
+	return owed, nil
+}
+
+func waitingRows(name string) string {
+	if name == "going_request_sources" {
+		return unnamedHolderWaits
+	}
+	return ""
 }
 
 func (t RowSecurityTable) holdsMarker(target string, markers []string) string {
@@ -401,7 +443,7 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 			if read != nil {
 				thread = read.rows(rowOf("messages", "p.id = t.in_reply_to"), "unnest(p.parties)", "person", "p.project_key is null", stampPeople)
 			}
-			parties = "array(select distinct person from (select unnest(home.parties) as person union all " + thread + ") thread where person like 'person:%' order by person)"
+			parties = "array(select distinct person from (select unnest(home.parties) as person union all " + thread + table.unseenRecipientReaders() + ") thread where " + table.threadReader("person") + " order by person)"
 		}
 		selected = append(selected, "case when home.project is null then home.owner end as key_"+table.OwnerColumn(), "case when home.project is null then "+parties+" end as key_"+table.PartiesColumn())
 	}
@@ -515,7 +557,7 @@ func (l RowSecurityList) writerKeys(name string) string {
 	}
 	keys := "public." + function + "((" + table.writerActor() + ")::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), (" + owner + ")::text, (" + recipient + ")::text"
 	if table.Recipient != "" {
-		keys += ", t.recipient_decided is not null, t.recipient_project, t.recipient_person"
+		keys += ", t.recipient_decided is not null, " + table.decidedRecipient("t.recipient_project") + ", " + table.decidedRecipient("t.recipient_person")
 	}
 	keys += ", t.writer_origin"
 	return keys + ")"

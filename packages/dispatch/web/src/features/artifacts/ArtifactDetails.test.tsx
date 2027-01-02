@@ -88,7 +88,7 @@ async function pickCompared(user: UserEvent, side: string, version: string): Pro
 
 test("ArtifactDetails compares selected blob versions side by side", async () => {
   const user = userEvent.setup();
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
     ...artifact,
   });
   const getReferences = noReferences(artifact);
@@ -331,7 +331,7 @@ test("ArtifactDetails fetches and renders a document diff only after the reader 
       ({ mime: _mime, sha256: _sha256, size: _size, ...version }) => version
     ),
   };
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(doc);
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(doc);
   const getReferences = noReferences(doc);
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
     async (_id, version) => ({

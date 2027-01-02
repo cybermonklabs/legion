@@ -41,7 +41,7 @@ func DependencyEventAfter(t *testing.T, tour *RouteTour, issue, kind string, aft
 
 func RunTaskDependencyOutbox(t *testing.T, tour *RouteTour) *envoybustest.Client {
 	t.Helper()
-	client, err := envoybustest.ConnectOwningStream([]string{testnats.URL(t)}, envoybustest.WithReplicas(1))
+	client, err := envoybustest.ConnectOwningStream([]string{testnats.URL(t)}, envoybustest.WithReplicas(1), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect to the test notification stream: %v", err)
 	}
@@ -56,7 +56,7 @@ func RunTaskDependencyOutbox(t *testing.T, tour *RouteTour) *envoybustest.Client
 			Broker:             api.ServerDepsForTest(tour.Served).Events,
 			Listen:             tour.Database.Pool.Listener,
 			RunRankOrders:      api.ServerRunRankOrdersFuncForTest(tour.Served),
-			TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeys,
+			TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources,
 		}).Run(ctx)
 	}()
 	testcleanup.Add(t, func() {
@@ -70,7 +70,7 @@ func AssertTaskDependencyReceipts(t *testing.T, tour *RouteTour, js natsgo.JetSt
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("publication of Dispatch event %d", id), func() (bool, bool) {
 		var published bool
-		if err := tour.Database.Pool.QueryRow(t.Context(), "select published_at is not null from events where id = $1", id).Scan(&published); err != nil {
+		if err := tour.Database.Pool.QueryRow(t.Context(), "select published_at is not null from event_delivery where id = $1", id).Scan(&published); err != nil {
 			t.Fatalf("read publication of event %d: %v", id, err)
 		}
 		return published, published

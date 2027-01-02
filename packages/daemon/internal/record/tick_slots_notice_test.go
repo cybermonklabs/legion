@@ -32,7 +32,7 @@ func TestOnlyTheTickNoticeCarriesASlotsReading(t *testing.T) {
 		payload OutboxPayload
 		reason  string
 	}{
-		{"a todo wake", "ACME-2", ControllerNotice{Kind: TodoNotice, Slots: &reading}, "carries a slots reading only when it is a tick"},
+		{"a pod-wait-held wake", "ACME-2", ControllerNotice{Kind: PodWaitHeldNotice, Slots: &reading}, "carries a slots reading only when it is a tick"},
 		{"an architect notice", "ACME-1", Notice{Kind: "held", Slots: &reading}, "only the controller's tick notice does"},
 	} {
 		if _, err := NewOutboxRow(refused.issue, refused.payload, oldest); err == nil || !strings.Contains(err.Error(), refused.reason) {

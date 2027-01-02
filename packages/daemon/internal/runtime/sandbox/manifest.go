@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/omprules"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -81,7 +83,7 @@ var runtimeOwned = func() map[string]bool {
 		"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
 		"PATH": true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true, leakguard.CheckVar: true, leakguard.CheckerVar: true,
 		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
-		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true,
+		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true, "CODEGRAPH_BUILD_LOCK": true,
 		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
 		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true,
 		"UV_PYTHON_INSTALL_DIR": true, "UV_CACHE_DIR": true, "UV_LINK_MODE": true,
@@ -109,12 +111,14 @@ var runtimeOwned = func() map[string]bool {
 	owned[workspace.ReviewGitExecEnv] = true
 	owned[workspace.TaskRepositoryVariable] = true
 	owned[workspace.TaskDefaultBranchVariable] = true
+	owned[workspace.TaskWorktreeNameVariable] = true
+	owned[workspace.TaskWorktreeHeadVariable] = true
 	return owned
 }()
 
 var composed = map[string]string{
 	settingsOverlays:                "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)",
-	runtime.SpendAttributesVariable: "the runtime composes in every pod from the operator's own attributes and the launch's issue and role",
+	runtime.SpendAttributesVariable: "the runtime composes in every pod from the operator's own attributes and the launch's issue, role, repository and experiment arms",
 }
 
 var runtimeOwnedOrComposed = func() map[string]bool {
@@ -208,9 +212,9 @@ func agentSlotVolumeForm(name string, roles []claim.Role) (string, claim.Agent) 
 
 func legionMountPaths(exchange, blockWork bool) []string {
 	paths := []string{
-		TreeRoot, LauncherDir, LauncherPrivateDir, StateDir, xdgConfigHome, ProvidersDir,
+		TreeRoot, LauncherPrivateDir, StateDir, xdgConfigHome, ProvidersDir,
 		AgentSecretsKeyDir, AgentSecretsTokenDir, GHConfigDir, RolesDir, HomeMountsDir, RoleProbeDir,
-		ControllerWorkloadIdentityDir, TestPGLogFile, VWSRoot,
+		TestPGLogFile, VWSRoot,
 	}
 	if exchange {
 		paths = append(paths, AgentSecretsExchangeDir)
@@ -250,9 +254,12 @@ type launch struct {
 	codex            codexInputs
 	codexArms        codexArmExposure
 	omp              ompInputs
+	ompRules         bool
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool
+	keptLimited      bool
+	keptRefusal      *keptRefusal
 	workDiskNonce    string
 }
 
@@ -536,9 +543,9 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if !spec.PhaseCommits.Known {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
-	if spec.AgentProgram != "" && spec.Role != claim.RoleImplementer {
-		return launch{}, refuse("the %s reads no task of its own from Dispatch, and only the %s runs its program through the launcher: order the %s without an agent program",
-			spec.Role, claim.RoleImplementer, spec.Role)
+	if spec.AgentProgram != "" && !claim.ByCommand(spec.Role) {
+		return launch{}, refuse("the %s reads no task of its own from Dispatch, and the launcher runs only the program of these roles: %s. Order the %s without an agent program",
+			spec.Role, runtime.JoinRoles(claim.RolesByCommand), spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
@@ -578,14 +585,14 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		if spec.ResumeSession != "" && spec.AgentProgram == "" {
 			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
 		}
-		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, claudeConfigDir(slot))
+		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, rolestart.ClaudeConfigDir(slot))
 		if err != nil {
 			return launch{}, refuse("its Claude Code MCP configuration: %v", err)
 		}
 		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp),
-			servers: claudelaunch.MCPServers(claudeBun, claudePluginDir, claudeConfigDir(slot))}
+			servers: claudelaunch.MCPServers(claudeBun, claudePluginDir, rolestart.ClaudeConfigDir(slot))}
 		if spec.ResumeSessionFile != "" {
-			session, err := claudelaunch.ResumeSession(claudeConfigDir(slot), spec.ResumeSessionFile)
+			session, err := claudelaunch.ResumeSession(rolestart.ClaudeConfigDir(slot), spec.ResumeSessionFile)
 			if err != nil {
 				return launch{}, refuse("%v", err)
 			}
@@ -673,9 +680,13 @@ func (l launch) agentArgv(agent []string) []string {
 	envoy, legion := envoyPlugin, legionPlugin
 	if l.spec.Plugins != nil {
 		slot := l.slot()
-		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(slot), l.spec.Generation))
+		envoy, legion = pluginRoots(rolestart.PluginGenDir(launcher.RoleStateHome(string(slot)), l.spec.Generation))
 	}
-	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
+	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion)
+	if l.ompRules {
+		argv = append(argv, "--extension", generationDir(l.spec.Generation)+"/"+omprules.Dir)
+	}
+	argv = append(argv, "--model", l.spec.OhMyPiModel())
 	resumed := true
 	switch {
 	case l.spec.ResumeSession != "":
@@ -698,7 +709,7 @@ func (l launch) agentArgv(agent []string) []string {
 
 func (l launch) claudeArgv() []string {
 	slot := l.slot()
-	claude := claudeCodeBinary(roleStateHome(slot), l.spec.Generation)
+	claude := rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation)
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
 	args := claudelaunch.Args{
 		Role:       l.spec.Role,
@@ -746,7 +757,7 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 	templates, _ := l.kind.disk(r, l)
 	return sandbox{
 		TypeMeta:   metav1.TypeMeta{APIVersion: sandboxGVR.GroupVersion().String(), Kind: "Sandbox"},
-		ObjectMeta: metav1.ObjectMeta{Name: l.name, Namespace: r.namespace, Labels: r.labels(l)},
+		ObjectMeta: metav1.ObjectMeta{Name: l.name, Namespace: r.namespace, Labels: r.labels(l), Annotations: l.keptRecord()},
 		Spec: sandboxSpec{
 			PodTemplate: r.podTemplate(l), OperatingMode: modeSuspended,
 			VolumeClaimTemplates: templates,
@@ -894,7 +905,7 @@ func issueRoleSecrets(l launch) corev1.Volume {
 	for _, role := range l.roles {
 		dir := string(role)
 		dirs := l.gitHubDirs[role]
-		items := make([]corev1.KeyToPath, 1, 1+2*len(dirs)+2)
+		items := make([]corev1.KeyToPath, 1, 1+2*len(dirs)+1)
 		items[0] = corev1.KeyToPath{Key: LauncherTokenFile, Path: dir + "/" + launcher.RoleLauncherDir + "/" + LauncherTokenFile}
 		items = appendGhItems(items, dirs, dir+"/"+launcher.RoleGHDir+"/")
 		sources = append(sources, corev1.VolumeProjection{Secret: &corev1.SecretProjection{
@@ -914,15 +925,14 @@ func appendGhItems(items []corev1.KeyToPath, dirs []string, prefix string) []cor
 	if len(dirs) == 0 {
 		return items
 	}
-	items = slices.Grow(items, 2*len(dirs)+2)
+	items = slices.Grow(items, 2*len(dirs)+1)
 	for _, dir := range dirs {
 		items = append(items,
 			corev1.KeyToPath{Key: GitHubHostsKey(dir), Path: prefix + dir + "/" + ghconfig.HostsFile},
 			corev1.KeyToPath{Key: GitHubConfigKey(dir), Path: prefix + dir + "/" + ghconfig.ConfigFile},
 		)
 	}
-	return append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: prefix + ghconfig.PairsFile},
-		corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: prefix + ghconfig.PrepushRepositoriesFile})
+	return append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: prefix + ghconfig.PairsFile})
 }
 
 func (r *Runtime) agentSecretsVolumes(kind podKind, roles []claim.Role) []corev1.Volume {
@@ -1004,16 +1014,6 @@ func exchangeTokenMounts(carries bool) []corev1.VolumeMount {
 		return nil
 	}
 	return []corev1.VolumeMount{{Name: agentSecretsExchangeVolume, MountPath: AgentSecretsExchangeDir, ReadOnly: true}}
-}
-
-func agentSecretsMounts(broker *AgentSecrets, role claim.Role, exchange bool) []corev1.VolumeMount {
-	if broker == nil {
-		return nil
-	}
-	return append([]corev1.VolumeMount{
-		{Name: agentSecretsTokenVolume, MountPath: AgentSecretsTokenDir, ReadOnly: true},
-		{Name: roleVolume(claim.SlotVolumeAgentSecretsKey, role), MountPath: AgentSecretsKeyDir},
-	}, exchangeTokenMounts(exchange)...)
 }
 
 func (r *Runtime) podTokenMounts() []corev1.VolumeMount {
@@ -1185,7 +1185,7 @@ func composeEntry(env []corev1.EnvVar, name string, compose func(operator string
 }
 
 const (
-	xdgConfigHome = podHome + "/" + launcher.ConfigHomeDir
+	xdgConfigHome = rolestart.ConfigHome
 	xdgCacheHome  = podHome + "/.cache"
 	xdgDataHome   = podHome + "/.local/share"
 	xdgStateHome  = podHome + "/.local/state"
@@ -1200,30 +1200,22 @@ func xdgEnvironment() []corev1.EnvVar {
 	}
 }
 
-const scratchRoot = TreeRoot + "/scratch"
+const scratchRoot = rolestart.ScratchRoot
 
 func roleEnvironment(slot claim.Agent) []corev1.EnvVar {
-	return []corev1.EnvVar{
-		{Name: "XDG_CONFIG_HOME", Value: xdgConfigHome},
-		{Name: "XDG_CACHE_HOME", Value: scratchRoot + "/cache"},
-		{Name: "XDG_DATA_HOME", Value: scratchRoot + "/data"},
-		{Name: "XDG_STATE_HOME", Value: roleStateHome(slot)},
-		{Name: "TMPDIR", Value: scratchRoot + "/tmp"},
-		{Name: "GOCACHE", Value: goBuildCache},
-		{Name: "GOMODCACHE", Value: goModCache},
-		{Name: "BUN_INSTALL_CACHE_DIR", Value: scratchRoot + "/bun/install/cache"},
+	return envVars(rolestart.RoleEnvironment(slot))
+}
+
+func envVars(pairs []string) []corev1.EnvVar {
+	env := make([]corev1.EnvVar, 0, len(pairs))
+	for _, pair := range pairs {
+		name, value, _ := strings.Cut(pair, "=")
+		env = append(env, corev1.EnvVar{Name: name, Value: value})
 	}
+	return env
 }
 
-func roleStateHome(slot claim.Agent) string {
-	return scratchRoot + "/state/" + string(slot)
-}
-
-func claudeConfigDir(slot claim.Agent) string {
-	return roleStateHome(slot) + "/claude"
-}
-
-const claudeRuntimeDir = StateDir + "/claude-run"
+const claudeRuntimeDir = rolestart.ClaudeRuntimeDir
 
 const claudeRuntimeVariable = "XDG_RUNTIME_DIR"
 
@@ -1236,11 +1228,6 @@ const (
 func uvPythonDir(issue string) string {
 	return uvPythonRoot + "/" + dnsName(issue, maxNameLength)
 }
-
-const (
-	goBuildCache = TreeRoot + "/go/build"
-	goModCache   = TreeRoot + "/go/mod"
-)
 
 func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
 	cache := []corev1.EnvVar{
@@ -1277,9 +1264,8 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	slot := l.slot()
 	env := l.kind.agentEnv(l)
 	add := func(name, value string) { env = append(env, corev1.EnvVar{Name: name, Value: value}) }
-	add("LEGION_ROLE", string(spec.Role))
-	add("LEGION_GENERATION", strconv.FormatUint(spec.Generation, 10))
-	add("LEGION_PROJECT", spec.Project)
+	_, role := rolestart.AgentEnvironment(spec)
+	env = append(env, envVars(role)...)
 	if r.daemonURL != "" {
 		add("LEGION_DAEMON_URL", r.daemonURL)
 	}
@@ -1319,7 +1305,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add(launcher.TestPGVariable, testPGStartDSN)
 	}
 	if l.runsClaude() {
-		for _, pair := range claudelaunch.Environment(claudeConfigDir(slot)) {
+		for _, pair := range claudelaunch.Environment(rolestart.ClaudeConfigDir(slot)) {
 			name, value, _ := strings.Cut(pair, "=")
 			add(name, value)
 		}

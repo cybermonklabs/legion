@@ -31,7 +31,7 @@ const (
 )
 
 var corpusRefusals = []corpusRefusal{
-	{oauth2.ErrInvalidGrant, "%s revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", []any{corpusPerson}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "%s's sign-in on this machine was revoked, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", []any{corpusPerson}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "%s's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`.", []any{corpusPerson}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "%s's sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`.", []any{corpusPerson}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The Google account this token was minted for no longer holds %s: another account holds that address now, and the broker takes no sign-in of the account it replaced.", []any{corpusPerson}, "exchange.go"},
@@ -44,8 +44,10 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names the project %s, which its person %s cannot see.", []any{corpusProject, corpusPerson}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names no project, and its person %s is a restricted member, who sees only the projects that name them.", []any{corpusPerson}, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the token's person sees the projects it names; try again.", nil, "exchange.go"},
-	{oauth2.ErrTemporarilyUnavailable, "Dispatch has not confirmed this session's new use; try again.", nil, "numbered_uses.go"},
-	{oauth2.ErrTemporarilyUnavailable, "The broker's record of session uses did not answer in time; try again.", nil, "numbered_uses.go"},
+	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the token's person sees every public project; try again.", nil, "member_word.go"},
+	{oauth2.ErrInvalidRequest, "Send %s=true exactly once to ask for the word member of the token's rights.", []any{oauthwire.FormMember}, "member_word.go"},
+	{oauth2.ErrTemporarilyUnavailable, "Access to a project was lost while this request was decided; try again.", nil, "exchange.go"},
+	{oauth2.ErrInvalidRequest, "The sign-in names no project, and its person %s is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as '%s'.", []any{corpusPerson, oauthwire.FormProjects}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "Claim 'iss' from token names no issuer this broker's exchange takes.", nil, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.", nil, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The subject token was refused: the pod acts for %s, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project.", []any{corpusPerson}, "exchange.go"},

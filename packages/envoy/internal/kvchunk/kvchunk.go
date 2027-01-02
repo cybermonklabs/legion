@@ -202,19 +202,19 @@ func Read(ctx context.Context, kv bus.KeyValue, key string, value []byte, revisi
 	return record, layout, revision, err
 }
 
-func ReadHead(ctx context.Context, kv bus.KeyValue, key string, value []byte, revision uint64) ([]byte, []byte, Layout, uint64, error) {
+func ReadHead(ctx context.Context, kv bus.KeyValue, key string, value []byte, revision uint64) (record, head []byte, layout Layout, headRevision uint64, err error) {
 	fromLeader := func(key string) (nats.KeyValueEntry, bool, error) {
 		return bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
 	}
 	for attempt := 1; ; attempt++ {
-		layout, err := ReadLayout(value)
+		layout, err = ReadLayout(value)
 		if err != nil {
-			return nil, nil, Layout{}, revision, err
+			return nil, value, Layout{}, revision, err
 		}
 		if !layout.Chunked() {
 			return value, value, layout, revision, nil
 		}
-		record, err := layout.join(func(chunk string) ([]byte, error) {
+		record, err = layout.join(func(chunk string) ([]byte, error) {
 			read, answered, err := fromLeader(chunk)
 			switch {
 			case !answered:
@@ -227,7 +227,7 @@ func ReadHead(ctx context.Context, kv bus.KeyValue, key string, value []byte, re
 			return read.Value(), nil
 		})
 		if errors.Is(err, ErrDamaged) {
-			return nil, nil, Layout{}, revision, err
+			return nil, value, Layout{}, revision, err
 		}
 		if !errors.Is(err, errMissing) {
 			return record, value, layout, revision, err
@@ -241,7 +241,7 @@ func ReadHead(ctx context.Context, kv bus.KeyValue, key string, value []byte, re
 		case readErr != nil:
 			return nil, nil, Layout{}, 0, fmt.Errorf("read %s again after a chunk was not there: %w", key, readErr)
 		case latest.Revision() == revision:
-			return nil, nil, Layout{}, revision, fmt.Errorf("%w: %w", ErrDamaged, err)
+			return nil, value, Layout{}, revision, fmt.Errorf("%w: %w", ErrDamaged, err)
 		case attempt == readAttempts:
 			return nil, nil, Layout{}, 0, fmt.Errorf("read %s: %w (%d reads)", key, ErrMoved, attempt)
 		}
@@ -307,14 +307,20 @@ func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view
 		return Written{}, nil
 	}
 	if err != nil {
-		var refused *nats.APIError
-		if errors.As(err, &refused) || errors.Is(err, bus.ErrRefused) {
+		if Refused(err) {
 			Delete(ctx, kv, keys, log, what, key, sent)
 		}
 		return Written{}, err
 	}
 	Delete(ctx, kv, replaced.Keys(), log, what, key, sent)
 	return Written{Revision: revision, Layout: layout, Stored: true}, nil
+}
+
+// Refused says whether err is the server's answer that it stored nothing for a write. Any other
+// error of a write that was sent leaves open whether the bucket takes it.
+func Refused(err error) bool {
+	var refused *nats.APIError
+	return errors.As(err, &refused) || errors.Is(err, bus.ErrRefused)
 }
 
 func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Logger, what, key string, sent Sent) {

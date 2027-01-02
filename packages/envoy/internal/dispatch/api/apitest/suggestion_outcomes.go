@@ -12,7 +12,7 @@ import (
 
 func CreateOutcomeIssue(t *testing.T, handler http.Handler, project, title string) string {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": title, "force": true,
 	}, "alice")
 	if response.Code != http.StatusCreated {

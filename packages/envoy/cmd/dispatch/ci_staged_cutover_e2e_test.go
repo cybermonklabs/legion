@@ -1,13 +1,11 @@
-//go:build e2e
+//go:build e2e && testhooks
 
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,6 +35,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	s := newBootReadsServer(t, []string{productionGitHubLoopsFile})
 	s.env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"
 	s.env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "2s"
+	s.env["DISPATCH_PPROF_PORT"] = "0"
 	legacy := makeCIStateBucket(t, s.natsURL)
 	t.Cleanup(legacy.StopWatch)
 	if err := recordLegacyActionsRun(t.Context(), legacy, strconv.Itoa(bootReadsPulls[0].number), bootReadsH1, s.base); err != nil {
@@ -82,11 +82,8 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	lane := func(args ...string) (string, error) {
 		t.Helper()
-		home := t.TempDir()
-		cmd := exec.CommandContext(testwait.Context(t), s.binary, append([]string{"ci-lane"}, args...)...)
-		cmd.Dir = home
-		cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "DATABASE_URL=" + s.databaseURL, "NATS_URLS=" + s.natsURL}
-		out, err := cmd.CombinedOutput()
+		out, err := dispatchCommand(t, s.binary, map[string]string{"DATABASE_URL": s.databaseURL, "NATS_URLS": s.natsURL},
+			append([]string{"ci-lane"}, args...)...).CombinedOutput()
 		return string(out), err
 	}
 	passes := func() int {
@@ -97,36 +94,41 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 		}
 		return n
 	}
+	reconciling := func() []string {
+		t.Helper()
+		return process.goroutinesIn(t, functionName((*startupState).runCIPolling), functionName(duty.RunLeasedFenced))
+	}
 	waitPass := func(before int) {
 		t.Helper()
-		bootReadsAwait(t, "the legacy CI reconcile to record another pass", func() (string, bool) {
+		testwait.Until(t, "the legacy CI reconcile to record another pass", func() (string, bool) {
 			n := passes()
 			return fmt.Sprintf("%d passes, was %d", n, before), n > before
 		})
 	}
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
-	wantVerify := func(want bool) {
+	newVerifyWatch := func(before string) (name string) {
 		t.Helper()
 		const stream = "KV_" + cievidence.BucketName
 		if _, err := s.lane.js.StreamInfo(stream); err != nil {
 			t.Fatalf("read the legacy CI bucket's stream: %v", err)
 		}
-		bootReadsAwait(t, "the legacy verify-request watch to match the serving mode", func() (string, bool) {
+		return testwait.Until(t, fmt.Sprintf("a watch of the listener's verify requests other than %q", before), func() (string, bool) {
 			consumers, err := envoybustest.ListConsumers(t.Context(), conn, stream)
 			if err != nil {
 				return err.Error(), false
 			}
-			found := false
 			for _, info := range consumers {
-				found = found || strings.HasSuffix(info.Config.FilterSubject, "."+cievidence.BucketName+".verify.*.*.*.*")
+				if strings.HasSuffix(info.Config.FilterSubject, "."+cievidence.BucketName+".verify.*.*.*.*") && info.Name != before {
+					return info.Name, true
+				}
 			}
-			return fmt.Sprintf("verify-request consumer present=%t, want %t", found, want), found == want
+			return "no such consumer", false
 		})
 	}
 	wantWindow := func(passed bool) {
 		t.Helper()
-		bootReadsAwait(t, "the merge window to read the selected CI source", func() (string, bool) {
+		testwait.Until(t, "the merge window to read the selected CI source", func() (string, bool) {
 			snapshot, err := delivery.NewAttributor().WithMergeWindow([]string{bootReadsRepo}).LoadEveryWindowSnapshot(t.Context(), s.database.Pool, bootReadsRepo, time.Now())
 			if err != nil {
 				return err.Error(), false
@@ -148,11 +150,11 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 
 	wantResults("success")
-	if !testwait.Holds(6*time.Second, testwait.Poll, func() bool { return passes() > 0 }) {
-		t.Error("the legacy CI reconcile has not recorded a pass before activation")
-	} else {
-		wantVerify(true)
-		wantWindow(true)
+	waitPass(0)
+	legacyWatch := newVerifyWatch("")
+	wantWindow(true)
+	if len(reconciling()) == 0 {
+		t.Fatalf("no goroutine of the server runs the legacy CI reconcile before activation:\n%s", strings.Join(process.goroutines(t), "\n\n"))
 	}
 	bootReadsLaneControl(t, s.binary, s.database.Pool, s.databaseURL, s.natsURL, contracts.LaneActivate, 1, "staged-cutover")
 	l := s.lane
@@ -174,17 +176,21 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	wantResults("failure")
 	wantWindow(false)
-	wantVerify(false)
+	servingWatch := newVerifyWatch(legacyWatch)
 	before := passes()
-	if testwait.Holds(6*time.Second, testwait.Poll, func() bool { return passes() > before }) {
-		t.Errorf("legacy reconcile recorded a pass in event-serving mode")
+	testwait.Until(t, "the server to end its legacy CI reconcile in event-serving mode", func() ([]string, bool) {
+		running := reconciling()
+		return running, len(running) == 0
+	})
+	if n := passes(); n != before {
+		t.Fatalf("the legacy CI reconcile recorded %d passes, %d of them once the server served events, want none then", n, n-before)
 	}
 	if out, err := lane("legacy"); err != nil {
 		t.Fatalf("ci-lane legacy: %v\n%s", err, out)
 	}
 	wantResults("success")
 	waitPass(before)
-	wantVerify(true)
+	newVerifyWatch(servingWatch)
 	wantWindow(true)
 }
 
@@ -237,21 +243,20 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	}
 	awaitState := func(t *testing.T, want string) {
 		t.Helper()
-		if !testwait.Holds(5*time.Second, testwait.Poll, func() bool { return readState(t) == want }) {
-			t.Fatalf("published check state = %q, want %q", readState(t), want)
-		}
+		testwait.Until(t, fmt.Sprintf("the published check state to be %q", want), func() (string, bool) {
+			state := readState(t)
+			return state, state == want
+		})
 	}
 	awaitExpiry := func(t *testing.T) {
 		t.Helper()
 		if _, err := bucket.Get(key); err != nil {
 			t.Fatalf("the sole legacy record was not readable before expiry: %v", err)
 		}
-		if !testwait.Holds(ttl+5*time.Second, testwait.Poll, func() bool {
+		testwait.Until(t, "JetStream to expire the sole legacy CI record", func() (error, bool) {
 			_, err := bucket.Get(key)
-			return errors.Is(err, nats.ErrKeyNotFound)
-		}) {
-			t.Fatal("JetStream did not expire the sole legacy CI record")
-		}
+			return err, errors.Is(err, nats.ErrKeyNotFound)
+		})
 	}
 
 	t.Run("before serve", func(t *testing.T) {
@@ -298,28 +303,4 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	if err := s.database.Pool.QueryRow(ctx, `select count(*) from ci_reconcile_passes`).Scan(&reconciled); err != nil || reconciled != 0 {
 		t.Fatalf("CI reconcile on keyless login: %d passes, %v; want no passes", reconciled, err)
 	}
-}
-
-func recordLegacyActionsRun(ctx context.Context, legacy *cirecordtest.Store, number, head string, started time.Time) error {
-	suite := strconv.FormatInt(bootReadsSuiteU, 10)
-	observed := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := legacy.RecordSuiteEvent(ctx, contracts.SuiteEventObservation{
-		Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: head, SuiteID: suite, Event: "pull_request",
-		Path: ".github/workflows/ci.yaml", RunID: strconv.FormatInt(bootReadsWorkflowU, 10), Attempt: 1,
-		RunStartedAt: started.Add(-time.Second).Format(time.RFC3339),
-	}); err != nil {
-		return err
-	}
-	if _, err := legacy.Record(ctx, contracts.CIObservation{
-		Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: head, AppID: contracts.GithubActionsAppID,
-		CheckName: bootReadsNameR2, CheckRunID: uint64(bootReadsRunR2), SuiteID: suite, Status: "completed", Conclusion: "success",
-		ObservedAt: observed, StartedAt: started.Format(time.RFC3339), CompletedAt: started.Add(time.Minute).Format(time.RFC3339), RunAttempt: 1,
-	}); err != nil {
-		return err
-	}
-	_, err := legacy.Record(ctx, contracts.CIObservation{
-		Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: head, AppID: contracts.GithubActionsAppID,
-		SuiteID: suite, Status: "completed", Conclusion: "success", ObservedAt: observed, SuiteLatestRuns: 1,
-	})
-	return err
 }
