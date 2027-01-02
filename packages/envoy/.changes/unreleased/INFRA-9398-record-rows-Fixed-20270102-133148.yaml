@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The detail reads of a session and of an issue's agents no longer let a row say what the store
+  shows. An agent that Dispatch's record ties to the issue, and of which the store gives no span in
+  the window, now has every figure of work null or empty beside `cost_unknown` (reason
+  `no_spans`) and `subagents` null, as when the spans could not be read; its own detail sets
+  `spans_unknown` with the same reason and `agent_name` null. Before, such an agent had a known
+  zero subagent sum and its detail a known empty agent name, so a reader could tell a store that
+  listed none of its spans from a store that could not be read. Whether an agent of the record has a
+  row depends on Dispatch's rule alone.
+time: 2027-01-02T13:31:48Z
+custom:
+    Issue: INFRA-9398

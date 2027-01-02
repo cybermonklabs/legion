@@ -44,8 +44,10 @@ type Read struct {
 // is activity.ErrOutOfReach. A session the viewer may not know by name is read as if it did not
 // exist: it is ErrSessionNotFound itself, and no span of it is read to place the others, so it is
 // no parent and no subagent, and a session only it links to this one is no subagent either. A
-// failed read of the spans leaves every figure of work unknown beside
-// SpansUnknown; a failed read of the record is an error.
+// failed read of the spans leaves every figure of work unknown beside SpansUnknown, and so does a
+// read that gives no span of the session in the window, with the reason ReasonNoSpans: a session
+// that only Dispatch's record reaches answers the same detail whether the store could not be read
+// or gave none of its spans, save the reason. A failed read of the record is an error.
 func Session(ctx context.Context, read Read, session string) (SessionDetail, error) {
 	hidden, err := read.Record.Withheld(ctx, read.Scope, []string{session})
 	if err != nil {
@@ -135,20 +137,21 @@ func Session(ctx context.Context, read Read, session string) (SessionDetail, err
 	kept := slices.DeleteFunc(slices.Clone(ties), func(tie RecordTie) bool { return !scope[tie.Issue] })
 	d.Alive, d.AliveUnknown, d.Ended = holdOf(kept)
 	d.ClaimedAt = claimedAt(kept)
+	f := spans.figures[session]
+	if d.SpansUnknown == nil && f.spans == 0 {
+		d.SpansUnknown = spansNone()
+	}
 	if d.SpansUnknown != nil {
 		d.Role = roleOf(kept, "")
 		d.CostUnknown = d.SpansUnknown
 		return authored(d), nil
 	}
-	f := spans.figures[session]
 	d.AgentName, d.Role = &f.agentName, roleOf(kept, f.role)
 	if parent, ok := spans.parent[session]; ok {
 		d.ParentSessionID = &parent
 	}
-	if f.spans > 0 {
-		d.StartedAt, d.LastEventAt, d.LastStep, d.Errors = f.startedAt, f.lastEventAt, f.lastStep, &f.errors
-		d.TimeByPart = &f.time
-	}
+	d.StartedAt, d.LastEventAt, d.LastStep, d.Errors = f.startedAt, f.lastEventAt, f.lastStep, &f.errors
+	d.TimeByPart = &f.time
 	d.Activity, d.Compactions, d.LongestToolCalls, d.Cost, d.CostUnknown = f.activity, f.compactions, f.longest, f.cost, f.costUnknown
 	for _, child := range spans.below(session) {
 		d.Subagents = append(d.Subagents, subagentOf(child, spans))
@@ -231,6 +234,11 @@ func spansTooMany() *activity.Unknown {
 
 func spansRefused() *activity.Unknown {
 	return activity.NewUnknown(ReasonSpansRefused, "The store did not answer the read of the spans, so no figure of work is known.")
+}
+
+func spansNone() *activity.Unknown {
+	return activity.NewUnknown(ReasonNoSpans, "The store gives no span of this session in the window, so no figure of work is known: "+
+		"the session may have none there, or the store may not show it.")
 }
 
 func subagentOf(session string, spans sessionSpans) SessionSubagent {

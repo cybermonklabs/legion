@@ -36,6 +36,7 @@ go_test(
         "measure_test.go",
         "record_test.go",
         "session_test.go",
+        "store_blind_test.go",
     ],
     embed = [":activitytimeline"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).

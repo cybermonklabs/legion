@@ -24,16 +24,16 @@ import (
 
 // SessionDetail is the answer of GET /api/v2/sessions/{id}/activity: one session inside the
 // window. SessionID, AgentName, Role, Title and Issues say who it is: AgentName is the name of a
-// subagent's agent, empty for an agent of Legion and null when the spans could not be read,
+// subagent's agent, empty for an agent of Legion and null when no figure of work is known,
 // ParentSessionID is a subagent's parent when
 // its first span names it, and Issues are the issues of the viewer's scope that it worked on.
 // Alive and Ended say whether Dispatch's record shows it still holding one of them, and ClaimedAt
 // is when it last claimed one of them, null where the record shows no claim. Every figure
 // of work comes from its spans: StartedAt and LastEventAt are the start of its first span and the
-// end of its newest one, and all of them are null or empty when it has no span in the window.
-// Subagents are the sessions below it, at any depth, each with its own parent; a session the viewer
-// may not know by name is none of them, and its spans place no other. SpansUnknown is set
-// when the spans could not be read at all, and then no figure of work is known. Events are the
+// end of its newest one. Subagents are the sessions below it, at any depth, each with its own
+// parent; a session the viewer may not know by name is none of them, and its spans place no other.
+// SpansUnknown is set when the spans could not be read at all, or when the store gives no span of
+// the session in the window (ReasonNoSpans), and then no figure of work is known. Events are the
 // events of the scope's issues that it wrote.
 type SessionDetail struct {
 	SessionID        string                  `json:"session_id"`
@@ -208,7 +208,8 @@ const (
 	// ReasonCostInAgent is the reason of the cost of a subagent: the gateway records its calls under
 	// its agent's session.
 	ReasonCostInAgent = "cost_in_agent"
-	// ReasonNoSpans is the reason of the cost of a session with no span in the window.
+	// ReasonNoSpans is the reason of the figures of work of a session of which the store gives no
+	// span in the window: the session may have none there, or the store may not show it.
 	ReasonNoSpans = "no_spans"
 	// ReasonSpansTooMany is the reason of the figures of work where the read would hold more than
 	// MaxSpanSessions sessions or MaxSpans spans.

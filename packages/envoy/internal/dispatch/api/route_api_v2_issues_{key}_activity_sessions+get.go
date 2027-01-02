@@ -24,7 +24,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"may not know by name is read as if it did not exist: it is no agent and no subagent, and its work counts " +
 			"nowhere. Every figure of work " +
 			"comes from spans, which the store keeps once each step has ended. spans_unknown is set, with every " +
-			"figure of work null or empty, where the spans could not be read or the deployment reads none. " +
+			"figure of work null or empty, where the spans could not be read or the deployment reads none. An agent " +
+			"of which the store gives no span in the window has every figure of work null or empty beside " +
+			"cost_unknown (no_spans), and subagents null, as when the spans could not be read: whether an agent " +
+			"of Dispatch's record has a row depends on the caller's access alone, never on what the store shows. " +
 			"404 PROJECT_NOT_FOUND for a project the caller does not read; 404 ISSUE_NOT_FOUND for an issue that is not " +
 			"one of the project's issues the caller reads.",
 		Handler:  (&server{Server: s}).getIssueSessionsActivityV2,

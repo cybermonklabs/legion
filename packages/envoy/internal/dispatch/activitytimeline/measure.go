@@ -96,7 +96,7 @@ func measure(spans []Span, window activity.Window) figures {
 	f := figures{spans: len(spans), compactions: []SessionCompaction{}, longest: []SessionToolCall{}, activity: []SpanBucket{},
 		active: map[int]bool{}, time: SpanTime{ByTool: map[string]ToolTime{}}}
 	if len(spans) == 0 {
-		f.costUnknown = activity.NewUnknown(ReasonNoSpans, "This session has no span in the window, so no cost is recorded for it.")
+		f.costUnknown = spansNone()
 		return f
 	}
 	spans = slices.Clone(spans)
