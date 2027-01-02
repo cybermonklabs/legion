@@ -253,7 +253,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if s.capacityHold != nil {
 		if hold := s.capacityHold(); hold != nil {
 			var heldAdmissions int
-			if paused == nil && s.capacityHeld != nil {
+			if s.capacityHeld != nil {
 				heldAdmissions = s.capacityHeld(hold.Since)
 			}
 			state.CapacityHold = providerCapacityState(*hold, heldAdmissions)
