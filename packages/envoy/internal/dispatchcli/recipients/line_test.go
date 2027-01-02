@@ -156,6 +156,30 @@ func TestLineReadsTheAudienceOfEachAnswer(t *testing.T) {
 			held:    true,
 		},
 		{
+			name:    "a null known is not an audience",
+			answers: []string{`{"write_recipients":{"known":null,"event_ids":[1],"items":[]}}`},
+			want:    "Recipients: unknown.",
+			held:    true,
+		},
+		{
+			name:    "a null kind is not an audience",
+			answers: []string{`{"write_recipients":{"known":true,"event_ids":[1],"items":[{"kind":null,"id":"s","state":"routed"}]}}`},
+			want:    "Recipients: unknown.",
+			held:    true,
+		},
+		{
+			name:    "a null kept of an attempt is not an audience",
+			answers: []string{`{"write_recipients":{"known":true,"event_ids":[1],"items":[{"kind":"role","id":"r","state":"routed","attempts":[{"target":"t","state":"sent","attempt":2,"delivery":"steer","kept":null}]}]}}`},
+			want:    "Recipients: unknown.",
+			held:    true,
+		},
+		{
+			name:    "a null item id of an attempt is not an audience",
+			answers: []string{`{"write_recipients":{"known":true,"event_ids":[1],"items":[{"kind":"role","id":"r","state":"routed","attempts":[{"target":"t","state":"sent","attempt":2,"delivery":"steer","kept":false,"item_id":null}]}]}}`},
+			want:    "Recipients: unknown.",
+			held:    true,
+		},
+		{
 			name:    "members that the command does not know are kept out of the line",
 			answers: []string{`{"write_recipients":{"known":true,"event_ids":[1],"later":"x","items":[{"kind":"session","id":"s","state":"routed","color":"red","attempts":[{"target":"t","state":"sent","attempt":3,"delivery":"steer","kept":false,"note":1}]}]}}`},
 			want:    "Recipients: session:s (routed, t attempt 3: sent, steer).",

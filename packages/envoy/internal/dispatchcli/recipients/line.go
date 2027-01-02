@@ -328,11 +328,11 @@ func optionalArray(members map[string]json.RawMessage, name string) ([]json.RawM
 }
 
 func text(raw json.RawMessage) (string, bool) {
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
+	var value *string
+	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
 		return "", false
 	}
-	return value, true
+	return *value, true
 }
 
 func optionalText(members map[string]json.RawMessage, name string) (string, bool, bool) {
@@ -348,11 +348,11 @@ func optionalText(members map[string]json.RawMessage, name string) (string, bool
 }
 
 func boolean(raw json.RawMessage) (bool, bool) {
-	var value bool
-	if err := json.Unmarshal(raw, &value); err != nil {
+	var value *bool
+	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
 		return false, false
 	}
-	return value, true
+	return *value, true
 }
 
 func wholeNumber(raw json.RawMessage) (int64, bool) {
