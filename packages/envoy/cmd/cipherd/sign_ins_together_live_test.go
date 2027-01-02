@@ -128,19 +128,20 @@ func TestAReadThatHangsHoldsUpNoOtherService(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
 		cuts, readsTheStop bool
-		table              string
+		asks               func(pod string) []string
 	}{
-		"of-an-end":   {true, false, "nats_ended"},
-		"of-the-stop": {false, true, "nats_hold"},
+		"of-an-end":   {true, false, func(pod string) []string { return []string{"nats_ended", pod} }},
+		"of-the-stop": {false, true, func(string) []string { return []string{"nats_hold"} }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			reads := &databaseReads{}
 			s := newServicesStand(t, row.cuts, row.readsTheStop, func(databaseURL string) string { return reads.relay(t, databaseURL, 0) })
 			testwait.Until(t, "a service to be let in while the read of another one hangs", func() (string, bool) {
-				held := reads.hold(row.table)
+				pod := uuid.NewString()
+				held := reads.hold(row.asks(pod)...)
 				hangs := make(chan error, 1)
-				token := s.podToken(t, uuid.NewString())
+				token := s.podToken(t, pod)
 				go func() {
 					conn, err := serviceAt(s.hub, token)
 					if err == nil {
