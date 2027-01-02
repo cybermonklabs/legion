@@ -72,7 +72,7 @@ type Settings struct {
 	Run            string
 	Conversation   string
 	NewWorkspace   time.Time
-	CutTurn        bool // a journal that knows the conversation says it better
+	CutTurn        bool
 	Directory      string
 	Environment    []string
 	SkillInstaller string

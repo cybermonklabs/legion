@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -74,6 +75,10 @@ func (h *harness) loses(when string) {
 	h.clock.Advance(time.Minute)
 }
 
+func (h *harness) holdsATask() {
+	h.m.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return true, nil }
+}
+
 func TestAnAgentOwesItsTurnFromTheFirstRequestToTheModelUntilThatTurnEnds(t *testing.T) {
 	t.Parallel()
 	h := owesTurnHarness(t)
@@ -138,6 +143,15 @@ func TestAStopOfTheClaimOrOfItsWorkEndsTheTurnThatTheAgentOwes(t *testing.T) {
 		h.observe(runtime.Gone)
 		h.wantsCutTurn("after the end of the process during the turn", true)
 	}
+	cancelled := func(h *harness, ends int) {
+		before := len(h.calls("Stop"))
+		if err := h.m.StopTaskProcess(h.ctx, h.generation()); err != nil {
+			h.t.Fatalf("stop the process of the cancelled task: %v", err)
+		}
+		if stops := len(h.calls("Stop")) - before; stops != ends {
+			h.t.Fatalf("the cancel of the task stopped %d processes, want %d", stops, ends)
+		}
+	}
 	for name, stop := range map[string]func(h *harness){
 		"a person stops the claim in its turn": func(h *harness) {
 			h.must(RequestStop{Claim: testToken, By: AskedByOperator})
@@ -164,6 +178,15 @@ func TestAStopOfTheClaimOrOfItsWorkEndsTheTurnThatTheAgentOwes(t *testing.T) {
 			h.wantsCutTurn("while the turn of the stopped task still runs", true)
 			gone(h)
 			h.must(stopped)
+		},
+		"the plan cancels the task in its turn": func(h *harness) {
+			cancelled(h, 1)
+		},
+		"the pod ends in the turn, and the plan cancels the task after it": func(h *harness) {
+			h.holdsATask()
+			gone(h)
+			h.wantState(StateQueued)
+			cancelled(h, 0)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -211,6 +234,29 @@ func TestAnEndThatStopsNoWorkKeepsTheTurnThatTheAgentOwes(t *testing.T) {
 			if tc.then != nil {
 				tc.then(h)
 			}
+		})
+	}
+}
+
+func TestARestartOfAReadyTaskProcessKeepsTheTurnThatTheAgentOwes(t *testing.T) {
+	t.Parallel()
+	for name, gone := range map[string]bool{"while the process runs": false, "after the process ended": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := owesTurnHarness(t)
+			h.must(StreamTurnStart{Claim: testToken})
+			h.loses("after the end of the process during the turn")
+			h.holdsATask()
+			ready := h.claim()
+			if gone {
+				h.observe(runtime.Gone)
+				h.wantState(StateQueued)
+			}
+			if err := h.m.StopReadyTaskProcess(h.ctx, ready); err != nil {
+				t.Fatalf("stop the ready process for its restart: %v", err)
+			}
+			h.wantState(StateQueued)
+			h.wantsCutTurn("after the stop of the ready process", true)
 		})
 	}
 }

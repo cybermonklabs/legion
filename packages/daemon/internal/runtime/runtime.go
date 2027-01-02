@@ -850,8 +850,7 @@ type SpawnSpec struct {
 	PhaseCommits PhaseCommits
 
 	AgentProgram string
-	// CutTurn says that the agent owes a turn: one asked the model, and nothing says that it ended or was stopped.
-	CutTurn bool
+	CutTurn      bool
 
 	CodexFreshGeneration uint64
 	CodexHomeGeneration  uint64

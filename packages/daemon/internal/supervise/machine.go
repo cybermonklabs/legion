@@ -1546,7 +1546,7 @@ func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64) error 
 	if err := m.withheld(); err != nil {
 		return err
 	}
-	return m.stopTaskProcess(ctx, generation)
+	return m.stopTaskProcess(ctx, generation, true)
 }
 
 // StopReadyTaskProcess ends the expected idle process and keeps its session for resume.
@@ -1567,10 +1567,10 @@ func (m *Machine) StopReadyTaskProcess(ctx context.Context, expected Claim) erro
 	if c.ProcessEndedAt().IsZero() && (c.State != StateReady && c.State != StateIdle || m.send != nil || m.awaitsResult()) {
 		return errors.New("the task process received work before it could restart")
 	}
-	return m.stopTaskProcess(ctx, expected.Generation)
+	return m.stopTaskProcess(ctx, expected.Generation, false)
 }
 
-func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error {
+func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64, endsWork bool) error {
 	if m.claim.Generation != generation {
 		return errors.New("the claim changed before its task process ended")
 	}
@@ -1579,7 +1579,7 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error 
 		return errors.New("the task process has no recorded locator for this claim")
 	}
 	if !m.claim.ProcessEndedAt().IsZero() && RunsNothingState(m.claim.State) {
-		if m.owedWrite != nil {
+		if endsWork && m.dropTurn() || m.owedWrite != nil {
 			return m.persist(ctx)
 		}
 		return nil
@@ -1591,6 +1591,9 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error 
 		}
 		m.markObservedProcessEnd(observed)
 		m.recordEndCause(*daemonAsked("end", "the daemon stopped the task's process"))
+	}
+	if endsWork {
+		m.dropTurn()
 	}
 	m.finishTaskProcessEnd()
 	if IsGone(m.claim.State) {
