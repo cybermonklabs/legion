@@ -22,7 +22,7 @@ One process is killed six times in that run, each time right after the agent's d
 
 3. a wait is declared
 
-4. a turn has ended
+4. a turn has ended, and was not cut by the kill before it
 
 5. a turn is open
 

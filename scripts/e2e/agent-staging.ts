@@ -1434,6 +1434,25 @@ async function recordsOf(issue: string, token: string) {
   return recordsIn(await filesOf(await needPod(issue), find));
 }
 
+async function insist<T>(act: () => Promise<T>, seconds = 600, pause = 1000): Promise<T> {
+  const until = Date.now() + seconds * 1000;
+  for (;;)
+    try {
+      return await act();
+    } catch (error) {
+      if (Date.now() > until) throw error;
+      await Bun.sleep(pause);
+    }
+}
+
+const inCluster = {
+  pod: needPod,
+  work: workOf,
+  journals: (pod: Pod) => filesOf(pod, findJournals),
+  watch: (pod: Pod, command: string[]) =>
+    firstLine("exec", "--stdin", pod.name, "--container", "roles", "--", ...command),
+};
+
 type TurnEnd = { turn: string; number: number; at: string; reason: string; confirmed?: boolean };
 function turnsIn(files: [string, string][], work: Workflow, role: string) {
   const { names, own } = ownIn(files, work, role);
@@ -1456,6 +1475,17 @@ function turnsIn(files: [string, string][], work: Workflow, role: string) {
       })),
     };
   });
+}
+
+async function turnsOf(issue: string, role: string, from = inCluster, pause?: number) {
+  return insist(
+    async () => {
+      const [pod, work] = await Promise.all([from.pod(issue), from.work(issue)]);
+      return turnsIn(await from.journals(pod), work, role);
+    },
+    60,
+    pause
+  );
 }
 
 function searchOf(sha: string, places: string[]): string {
@@ -1974,10 +2004,8 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return recordsOf(issue, role);
     case "commit":
       return commitOf(issue, role);
-    case "turns": {
-      const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
-      return turnsIn(await filesOf(pod, findJournals), work, role);
-    }
+    case "turns":
+      return turnsOf(issue, role);
     default:
       throw new Error(`there is no reading ${what}`);
   }
@@ -2095,7 +2123,10 @@ async function killAfterWrite({ target, dirs, step, seconds, later }: Watched) {
     }
     const { open, messages = {}, ends = [] } = json(`${dir}/journal/state.json`) ?? {};
     if (step === "turn") return open ? [open.id] : [];
-    if (step === "end") return ends.map((end: { turn: string }) => end.turn);
+    if (step === "end")
+      return ends
+        .filter((end: { reason: string }) => end.reason !== "interrupted")
+        .map((end: { turn: string }) => end.turn);
     return Object.keys(messages).filter((id) => messages[id].proof);
   };
   const marks = () => dirs.flatMap((dir) => marksIn(dir).map((mark) => `${dir} ${mark}`));
@@ -2140,37 +2171,24 @@ const watchIn = (watched: Watched) =>
     `await (${killAfterWrite})(${JSON.stringify(watched)});`,
   ].join("\n");
 
-async function insist<T>(act: () => Promise<T>, seconds = 600, pause = 1000): Promise<T> {
-  const until = Date.now() + seconds * 1000;
-  for (;;)
-    try {
-      return await act();
-    } catch (error) {
-      if (Date.now() > until) throw error;
-      await Bun.sleep(pause);
-    }
-}
-
 // The end of the launcher ends this call too, so its exit says nothing once the line is there.
-async function killAfter(issue: string, step: string, who: string, role: string) {
+async function killAfter(
+  issue: string,
+  step: string,
+  who: string,
+  role: string,
+  from = inCluster
+) {
   if (!writes.includes(step)) throw new Error(`nothing is written as ${step}`);
   mustKnow(who);
   const { pod, agents } = await insist(async () => {
-    const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
-    return { pod, agents: ownIn(await filesOf(pod, findJournals), work, role).watched };
+    const [pod, work] = await Promise.all([from.pod(issue), from.work(issue)]);
+    return { pod, agents: ownIn(await from.journals(pod), work, role).watched };
   });
   const target = { who, role, agents };
   const dirs = agents.map((agent) => `${stateDir}/${agent}/agent`);
-  const command = ["bun", "-e", watchIn({ target, dirs, step, seconds: 1800, later: 120 })];
-  const line = await firstLine(
-    "exec",
-    "--stdin",
-    pod.name,
-    "--container",
-    "roles",
-    "--",
-    ...command
-  );
+  const watched = { target, dirs, step, seconds: 1800, later: 120 };
+  const line = await from.watch(pod, ["bun", "-e", watchIn(watched)]);
   if (who === "daemon") await killDaemon();
   return { ...JSON.parse(line), who };
 }
@@ -2800,6 +2818,28 @@ async function selfTest() {
     return ownIn(tries < 3 ? [nameless] : [ofOne], inTurns, "implementer").own;
   };
   same("a place that gets its name late", [await insist(late, 60, 1), tries], [["place-2"], 3]);
+  const readings = [[ofOne, nameless], [ofOne]];
+  const onePod = { name: "p" } as Pod;
+  const inTest: typeof inCluster = {
+    pod: async () => onePod,
+    work: async () => inTurns,
+    journals: async () => readings.shift() ?? [ofOne],
+    watch: async (pod, command) => JSON.stringify({ pod: pod.name, text: command.at(-1) }),
+  };
+  same(
+    "the turns while another agent has no session yet",
+    [await turnsOf("X-1", "implementer", inTest, 1), readings.length],
+    [[{ agent: "a-1", open: null, ends: [] }], 0]
+  );
+  const watch = await killAfter("X-1", "end", "launcher", "implementer", inTest);
+  const wantedDirs = ["implementer", "a-1", "a-2", "place-2"].map(
+    (slot) => `${stateDir}/${slot}/agent`
+  );
+  same(
+    "the watch of an agent in a place where no process runs",
+    [watch.pod, watch.who, watch.text.includes(`"dirs":${JSON.stringify(wantedDirs)}`)],
+    ["p", "launcher", true]
+  );
   same(
     "a place that gets no name",
     await insist(async () => ownIn([nameless], inTurns, "implementer"), 0, 1).catch(
@@ -3270,8 +3310,14 @@ async function selfTest() {
       ],
       [
         "end",
-        () => write("journal/state.json", { ...state, open: null, ends: [{ turn: "t1" }] }),
-        "t1",
+        () => {
+          const ends = [{ turn: "t1", reason: "interrupted" }];
+          write("journal/state.json", { ...state, open: null, ends });
+          Bun.sleepSync(200);
+          ends.push({ turn: "t2", reason: "completed" });
+          write("journal/state.json", { ...state, open: null, ends });
+        },
+        "t2",
       ],
       ["start", () => write("saved/task.json", started), "a 1"],
       ["wait", () => write("saved/w2.json", { kind: "wait" }), "w2.json"],

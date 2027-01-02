@@ -62,7 +62,7 @@ So a plan puts its implementer into a place only under another name, such as `ag
 The session says which agent of the plan is in a place.
 
 - `kill` and `read ISSUE agents` ask the daemon for that session.
-  A place that has no session yet keeps its own name there.
+  A place keeps its own name there while it has no session, or one that Dispatch does not have yet.
   While the daemon is down, they take the session from the journal that the launcher of each place has on the disk, and they fail when a place stays without the name of an agent.
 
 - `kill-after` and `read ISSUE turns` always take it from the journals, so they find the directory of an agent that does not run.
@@ -75,7 +75,7 @@ The session says which agent of the plan is in a place.
 
 - `do ISSUE kill-after WRITE agent|envoy-agent|launcher|daemon [ROLE]` waits in the pod until the role's agent has a new write on its disk, then looks who runs, and kills that process at once.
   The daemon runs in another pod, so its kill comes about a second later.
-  `WRITE` is `turn` (a turn is open), `message` (a message is in the conversation), `start` (a task is started), `wait`, `report` or `end` (the end of a turn).
+  `WRITE` is `turn` (a turn is open), `message` (a message is in the conversation), `start` (a task is started), `wait`, `report` or `end` (the end of a turn, and not of one that was cut because its program ended).
   A write that was there before counts for nothing, so the order must run before the write happens.
   It first looks for the journal of an agent of the role, for up to 10 minutes, and fails when there is none.
   It prints the time `at` of the write, the `write` and the `pids` that it killed, and fails when nothing is written within 30 minutes.
@@ -219,6 +219,7 @@ Times are in Unix seconds.
 - `turns [ROLE]`: for each agent of the role, `agent`, the turn that is `open` now, or null, and the `ends` that its launcher saved.
   It reads the journals of the launchers on the disk of the pod, so it needs no daemon and no agent that still runs.
   It fails when none of them is of the role, and when nobody can say which agent a journal in a place is of.
+  An agent that is just starting has a journal without a session for some seconds, so it reads again for up to a minute before it fails.
   An end has `turn`, its `number` in the conversation, `at`, `reason`, and `confirmed`, which says whether the launcher has the daemon's answer.
   `silent` says that the agent left its task open without a report or a wait, and `last_try` that the turn used up the new tries after a model error.
 
