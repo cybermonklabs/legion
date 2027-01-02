@@ -136,7 +136,7 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 		hold := &lockstep.Hold{
 			Name: "the node row of " + held.Type.Kind() + "/" + held.ID, Step: lockstep.StepNode, Taken: true,
 			Kind: held.Type.Kind(), ID: held.ID, Statement: seedNodeWrite,
-			Unlocked: []string{"graph_tuples", batch.table},
+			Unlocked: []string{"graph_tuples"},
 		}
 		lockstep.Begin(t, f.database, hold)
 		holdNewSeedLockNode(t, hold.Tx, held)

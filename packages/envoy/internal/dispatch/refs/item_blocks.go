@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -788,9 +787,6 @@ func (i ItemIndexing) SettlingGrammar() ItemIndexing {
 // the item for the mark of the replies naming those blocks, which the batch sends after every
 // other statement (queueReplyListsRaise).
 func (i ItemIndexing) Queue(b *store.WriteBatch) {
-	if i.kind == ItemMessage {
-		i.queueMessageSourceLocks(b)
-	}
 	i.queueStateLock(b)
 	if i.changed {
 		i.queueBlocks(b)
@@ -1252,31 +1248,6 @@ func itemBlockPairs(next []itemblocks.Block, ids []string, located []text.Locate
 		nodes[index] = pmdoc.BlockOffset{ID: ids[index], From: block.From, To: block.To}
 	}
 	return blockPairs(everyBlock(nodes), located, nil)
-}
-
-func (i ItemIndexing) queueMessageSourceLocks(b *store.WriteBatch) {
-	if i.firstIndexing && len(i.pairs) == 0 {
-		return
-	}
-	message, err := uuid.Parse(i.itemID)
-	if err != nil {
-		b.QueueBuilt("", "select 1", func() ([]any, error) { return nil, fmt.Errorf("lock the references of message %q: %w", i.itemID, err) })
-		return
-	}
-	targets := append([]Target{{}}, i.moved...)
-	for _, pair := range i.pairs {
-		targets = append(targets, pair.target)
-	}
-	for _, link := range i.index.held {
-		targets = append(targets, link.target)
-	}
-	var inputs store.GraphSourceLockInputs
-	for _, target := range targets {
-		inputs.MessageIDs = append(inputs.MessageIDs, message)
-		inputs.MessageToKinds = append(inputs.MessageToKinds, target.Kind)
-		inputs.MessageToIDs = append(inputs.MessageToIDs, target.ID)
-	}
-	store.QueueGraphSourceLocks(b, inputs)
 }
 
 func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
