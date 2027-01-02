@@ -27,6 +27,10 @@ const OMITTED: Record<string, string> = {
     "The daemon's outage report, an operational publication rather than a setting.",
   "PUT /api/v2/projects/{key}/legion/fence":
     "The daemon raises its writer fence, an operational publication rather than a setting.",
+  "DELETE /api/v2/projects/{key}":
+    "Takes the project out of every list, as its owner or an administrator; the life of the project, not a setting.",
+  "POST /api/v2/projects/{key}/restores":
+    "Takes the delete of the project back; the life of the project, not a setting.",
   "PUT /api/v2/projects/{key}/access":
     "Writes who sees the project, the access record its owners and administrators manage; access control, not a setting.",
   "PUT /api/v2/projects/{key}/access/persons/{email}":

@@ -27,6 +27,12 @@ func accessTourSteps() []TourStep {
 			return TourRequest{Path: values, Body: body, As: alice}
 		}
 	}
+	onDeleted := func(t *testing.T, tour *RouteTour) TourRequest {
+		request := onProject(nil, nil)(t, tour)
+		apitest.RequireTaken(t, "delete the project", apitest.DispatchRequest(t, tour.Handler, http.MethodDelete,
+			"/api/v2/projects/"+request.Path["key"], nil, "alice"), http.StatusNoContent)
+		return request
+	}
 	const listed = "listed@example.com"
 	return []TourStep{
 		{
@@ -49,6 +55,25 @@ func accessTourSteps() []TourStep {
 		{
 			Method: http.MethodDelete, Pattern: "/projects/{key}/access/persons/{email}", Status: http.StatusOK,
 			Setup: onProject(map[string]string{"email": listed}, nil), Missing: projectMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/deletion", Status: http.StatusOK,
+			Setup: onDeleted, Missing: projectMissing,
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/projects/{key}", Status: http.StatusNoContent,
+			Setup: onProject(nil, nil), Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/projects/{key}/restores", Status: http.StatusOK,
+			Setup: onDeleted, Missing: projectMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/deleted-projects", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				onDeleted(t, tour)
+				return TourRequest{Query: url.Values{"limit": {"5"}}, As: alice}
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/members", Status: http.StatusOK,
