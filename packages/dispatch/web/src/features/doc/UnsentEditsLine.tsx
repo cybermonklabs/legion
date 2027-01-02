@@ -12,6 +12,7 @@ import {
   readOnlyNotice,
   refusalNotice,
   unconfirmedNotice,
+  unstoredNotice,
 } from "./connection";
 import { DISPATCH_BUSY, DocumentNotification } from "./DispatchBusy";
 
@@ -36,6 +37,7 @@ export function UnsentEditsLine({
   const late = useAcknowledgementLate(connection, pending);
   const unconfirmed =
     !hasConnectionDot && late && pending !== undefined ? unconfirmedNotice(pending) : undefined;
+  const unstored = hasConnectionDot ? undefined : unstoredNotice(pending);
   const readOnly = hasConnectionDot ? undefined : readOnlyNotice(pending);
   const link = `underline ${linkText} ${linkHoverText}`;
   let kept: ReactNode = null;
@@ -52,6 +54,7 @@ export function UnsentEditsLine({
     !busy &&
     refusal === undefined &&
     unconfirmed === undefined &&
+    unstored === undefined &&
     readOnly === undefined &&
     kept === null
   ) {
@@ -62,6 +65,7 @@ export function UnsentEditsLine({
       {busy ? `${DISPATCH_BUSY} ` : null}
       {refusal === undefined ? null : `${refusal} `}
       {unconfirmed === undefined ? null : `${unconfirmed} `}
+      {unstored === undefined ? null : `${unstored} `}
       {readOnly === undefined ? null : (
         <>
           <Link className={link} to={keptEditsPath(artifactId, { readOnly: true })}>

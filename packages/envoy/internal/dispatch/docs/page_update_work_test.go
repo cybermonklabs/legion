@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -337,22 +338,78 @@ func TestARefusalLeavesAWaitingEditThatItsRoomHasNotRead(t *testing.T) {
 	s, room, _, other, _ := pageCheckRoom(t, "Seed.")
 	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(other.doc, nil), 1304)
 	docspeer.Transact(writer, appendParagraphs(writer, "Earlier."))
-	waiting := docspeer.Transact(writer, appendParagraphs(writer, "It waited."))
+	fragment, typed := writer.GetXmlFragment(fragmentName), appendParagraphs(writer, "It waited.")
+	waiting := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		typed(tx)
+		fragment.Delete(tx, fragment.Len()-2, 1)
+	})
 	requireWaits(t, other, "an edit whose earlier part is missing", waiting)
 	waitForLandedAppends(t, s, room)
 	whole := mustInsertedRanges(t, waiting)
+	deletes, err := deletedRanges(waiting)
+	if err != nil || len(deletes) == 0 {
+		t.Fatalf("the edit deletes %v (%v), want its earlier part", deletes, err)
+	}
 	part := whole[0]
 	part.length--
-	decision := refusalDecision{items: firstClocks(whole), cause: crdt.ErrApplyBudget, alone: true, repeats: []guardedRange{part}}
-	if _, err := s.persistence.pgVersioned().refuseDecided(context.Background(), room, decision); !errors.Is(err, ErrRoomBehindHead) {
-		t.Fatalf("the refusal of a message that repeats a part of the waiting edit: %v, want the room behind its history", err)
+	decision := refusalDecision{items: firstClocks(whole), cause: crdt.ErrApplyBudget, alone: true}
+	for name, repeats := range map[string]repeatedEdit{
+		"a part of its text":      {ranges: []guardedRange{part}, deletes: deletes},
+		"none of what it deletes": {ranges: whole},
+	} {
+		decision.repeats = &repeats
+		if _, err := s.persistence.pgVersioned().refuseDecided(context.Background(), room, decision); !errors.Is(err, ErrRoomBehindHead) {
+			t.Fatalf("the refusal of a message that repeats %s of the waiting edit: %v, want the room behind its history", name, err)
+		}
+		requireRefusedClients(t, s.store, room, nil)
+		if items := itemsBesideWaiting(repeats, nil, []repeatedEdit{{ranges: whole, deletes: deletes}}); len(items) != 0 {
+			t.Fatalf("the refusal of a message that repeats %s of the waiting edit takes out %v of it", name, items)
+		}
 	}
-	requireRefusedClients(t, s.store, room, nil)
-	decision.repeats = whole
+	decision.repeats = &repeatedEdit{ranges: whole, deletes: deletes}
 	if _, err := s.persistence.pgVersioned().refuseDecided(context.Background(), room, decision); err != nil {
 		t.Fatalf("the refusal of a message that repeats all of the waiting edit: %v", err)
 	}
 	requireRefusedClients(t, s.store, room, map[crdt.ClientID]uint64{1304: whole[0].clock})
+}
+
+func TestARefusalThatFollowsFromOneTheDocumentDoesNotHoldIsNotStored(t *testing.T) {
+	t.Parallel()
+	s, room, _, _, _ := pageCheckRoom(t, "Seed.")
+	refuse := func(client crdt.ClientID, cause error) error {
+		_, err := s.persistence.pgVersioned().refuseDecided(context.Background(), room, refusalDecision{items: []crdt.ID{{Client: client}}, cause: cause})
+		return err
+	}
+	follows := &refusedSuffixError{pairs: [][2]uint64{{1310, 0}}}
+	if err := refuse(1311, follows); !errors.Is(err, ErrRoomBehindHead) {
+		t.Fatalf("the refusal that follows from none: %v, want the room behind its history", err)
+	}
+	requireRefusedClients(t, s.store, room, nil)
+	for _, err := range []error{refuse(1310, crdt.ErrApplyBudget), refuse(1311, follows)} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireRefusedClients(t, s.store, room, map[crdt.ClientID]uint64{1310: 0, 1311: 0})
+}
+
+func TestAWaitingEditIsNotRefusedForTextThatTheDocumentDoesNotStore(t *testing.T) {
+	t.Parallel()
+	r := openSizeRoom(t, textOfBytes("", 1_047_000), nil)
+	page := r.dial(t, currentPageCapabilities)
+	leaving, revoked := dialLeavingPage(t, r.service, r.room)
+	ended := make(chan error, 1)
+	r.service.afterGuardedRefusal = func(_ string, _ []crdt.ID, err error) { ended <- err }
+	writer := r.writer(t, 1312)
+	before := docspeer.Transact(writer, typeParagraph(writer, "before"))
+	requireWaits(t, page, "4,096 characters", insertedText(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(writer, nil), 1313), strings.Repeat("z", 4096), nil))
+	waitForLandedAppends(t, r.service, r.room)
+	revoked.Store(true)
+	leaving.sendSync(ygsync.EncodeUpdate(before))
+	if err := testwait.Receive(t, "the end of the waiting edit's refusal", ended); err == nil {
+		t.Error("the waiting edit was refused for a text whose last edit the document did not store")
+	}
+	requireRefusedClients(t, r.service.store, r.room, nil)
 }
 
 func TestAnEditPastTheBoundBeforeAWaitingEditIsNotRefused(t *testing.T) {
@@ -433,6 +490,8 @@ func TestARefusalThatFollowsFromAnUnstoredOneIsNotStored(t *testing.T) {
 
 	var held atomic.Bool
 	storing, release, ended := make(chan struct{}), make(chan struct{}), make(chan error, 2)
+	let := sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, let)
 	s.beforeGuardedRefusal = func(string, []crdt.ID) {
 		if held.CompareAndSwap(false, true) {
 			close(storing)
@@ -450,7 +509,7 @@ func TestARefusalThatFollowsFromAnUnstoredOneIsNotStored(t *testing.T) {
 		return len(instance.refusing), len(instance.refusing) == 2
 	})
 	revoked.Store(true)
-	close(release)
+	let()
 	for range 2 {
 		if err := testwait.Receive(t, "the end of a refusal", ended); err == nil {
 			t.Error("a refusal of a page without its project was stored, or one that follows from it")
@@ -464,12 +523,12 @@ func TestEachOfManyWaitingEditsIsDecidedOnce(t *testing.T) {
 	const waiting = 100_000
 	t.Run("each is saved because of the one before it", func(t *testing.T) {
 		t.Parallel()
-		var repeats []guardedRange
-		edits := make([][]guardedRange, waiting)
+		var repeats repeatedEdit
+		edits := make([]repeatedEdit, waiting)
 		for index := range edits {
 			own, next := crdt.ClientID(index), crdt.ClientID(index+1)
-			edits[index] = []guardedRange{{client: own, clock: 5, length: 1}, {client: next, clock: 10, length: 1}}
-			repeats = append(repeats, guardedRange{client: next, length: 20})
+			edits[index].ranges = []guardedRange{{client: own, clock: 5, length: 1}, {client: next, clock: 10, length: 1}}
+			repeats.ranges = append(repeats.ranges, guardedRange{client: next, length: 20})
 		}
 		decided := make(chan []crdt.ID, 1)
 		go func() { decided <- itemsBesideWaiting(repeats, nil, edits) }()
