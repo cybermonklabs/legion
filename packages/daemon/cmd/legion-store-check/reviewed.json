@@ -519,6 +519,26 @@
       "name": "task_return_basis",
       "sha256": "9410b40cde992d873e01274a6eb1984adb6df77e4d688a9ef9cbce6abf6a4b2f",
       "effect": "adds"
+    },
+    {
+      "name": "task_launch_prepared_pod",
+      "sha256": "e1f5e60f8e42baf4b85e70d4a85bd82099fddda6f83f356a279f4e280cfa200c",
+      "effect": "adds"
+    },
+    {
+      "name": "step_starts_ended_at",
+      "sha256": "93d5a02c307adc471ab0dac4a3cc401870416dd5fb4712d1b578083b06f971dd",
+      "effect": "adds"
+    },
+    {
+      "name": "resumed_goal_spec",
+      "sha256": "d4cb8b0d110880921c448187bf9ba61fab25dc9912bc83f0d73e6cb5583aae74",
+      "effect": "adds"
+    },
+    {
+      "name": "outbox_first_attempt",
+      "sha256": "4c6f78a51e3acc4fa8ed50160f8fb5d82cb2621442822f44c5553afe1e2e4875",
+      "effect": "adds"
     }
   ],
   "maps": {
@@ -1985,10 +2005,7 @@
       "difference": "deleted",
       "match": {
         "kind": "notice",
-        "notice": [
-          "pr-merged",
-          "checks-red"
-        ]
+        "notice": ["pr-merged", "checks-red"]
       },
       "after": "old#>>'{payload,kind}' = 'pr-merged' or old#>>'{payload,phase}' is distinct from 'accepting'",
       "migration": "boot: SettleRetiredControllerNotice",

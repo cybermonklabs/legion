@@ -8,12 +8,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 )
 
 type mergeBotDayQuery struct {
@@ -128,9 +128,9 @@ func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day 
 }
 
 func parseReportRepo(w http.ResponseWriter, r *http.Request, raw string) (repo string, ok bool) {
-	owner, name, err := checkkit.ParseSourceRepo(raw)
+	owner, name, err := reponame.Key(raw)
 	if err != nil {
-		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, raw))
+		core.WriteError(w, r, apicode.InvalidRepository, err.Error())
 		return "", false
 	}
 	return owner + "/" + name, true
