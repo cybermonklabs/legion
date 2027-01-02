@@ -269,10 +269,14 @@ func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project st
 	if source == nil || source.ID != retry.Attempt || slot.ClosedAt != nil || slot.Cancelled ||
 		!taskTeamMatches(source.TeamRun, source.TeamProject, take.TeamRun, project) ||
 		cmp.Or(source.TeamIssue, w.Issue) != cmp.Or(take.TeamIssue, w.Issue) {
+		if source != nil {
+			_, _ = w.insertTaskAttempt(ctx, tx, slot, *task, source.TeamRun, source.TeamProject, source.Inputs, "", source.Authority)
+		}
 		return report.TaskGrant{}, fmt.Errorf("%w: the failed attempt's holder changed", ErrTaskStale)
 	}
 	if !w.returnableAttempt(source) || slot.ReadinessRevision != take.ReadinessRevision ||
 		source.Report.ID != retry.Receipt || !slices.Equal(source.Inputs, retry.Inputs) {
+		_, _ = w.insertTaskAttempt(ctx, tx, slot, *task, source.TeamRun, source.TeamProject, source.Inputs, "", source.Authority)
 		return report.TaskGrant{}, fmt.Errorf("%w: the failed attempt or its inputs changed", ErrTaskStale)
 	}
 	if w.heldByMerger(source) {
