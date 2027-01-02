@@ -45,6 +45,9 @@ func run(ctx context.Context, settings Settings, log *slog.Logger, failed func(e
 	}
 	defer server.Close()
 	log.Info("envoy-login: started", "servers", strings.Join(settings.Login.NATS.URLs, ","))
+	if settings.WithoutCipher {
+		log.Info("envoy-login: " + withoutCipherSetting + " is true, so the program checks less: it joins the hub's login also where the answer about a token names no database")
+	}
 
 	login, err := natslogin.OpenToJudge(ctx, loginOptions(settings, registry, log))
 	if err != nil {
@@ -56,7 +59,7 @@ func run(ctx context.Context, settings Settings, log *slog.Logger, failed func(e
 	if err != nil {
 		return err
 	}
-	looks := []*look{databaseLook(settings.DatabaseID, login.Database.KnownID, broker, clk), keysLook(settings.HubKeys, settings.Login.NATS)}
+	looks := []*look{databaseLook(settings, login.Database.KnownID, broker, clk), keysLook(settings.HubKeys, settings.Login.NATS)}
 	watchLooks(registry, looks)
 
 	if err := login.Database.Start(ctx); err != nil {
@@ -68,6 +71,9 @@ func run(ctx context.Context, settings Settings, log *slog.Logger, failed func(e
 	}
 	if err := pass(ctx, looks, health, clk, log); err != nil {
 		return err
+	}
+	if settings.DatabaseID == "" {
+		log.Warn("envoy-login: "+databaseIDSetting+" is not set, so nothing shows whether this is the right database: set it to this id at the next deploy", "id", login.Database.KnownID())
 	}
 	if err := sets.Start(ctx, login, login.Deps(identities, introspect(broker, login.Metrics)), func() {}, failed); err != nil {
 		return err

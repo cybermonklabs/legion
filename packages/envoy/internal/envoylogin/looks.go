@@ -27,7 +27,7 @@ const (
 var (
 	errDatabaseUnread       = errors.New("the id of the login's database is not read yet")
 	errOtherDatabase        = errors.New("the login's database is not the one of " + databaseIDSetting)
-	errBrokersOtherDatabase = errors.New("the broker has another database for the login than " + databaseIDSetting + " says")
+	errBrokersOtherDatabase = errors.New("the program at " + cipherURLSetting + " has another database for the login than this one")
 	errBrokerNamesNone      = errors.New("the broker names no database for the login: it has not read its id yet, or has none")
 	errOtherKeys            = errors.New("the hub's file has other keys than this program")
 )
@@ -49,25 +49,24 @@ func (f *lookFailed) Error() string { return fmt.Sprintf("look %d: %v", f.number
 
 func (f *lookFailed) Unwrap() error { return f.cause }
 
-// databaseLook finds out whether the program, its setting and the broker mean one database.
-func databaseLook(want string, own func() string, broker *ciphertoken.LoginReader, clock clock.Clock) *look {
+func databaseLook(settings Settings, own func() string, broker *ciphertoken.LoginReader, clock clock.Clock) *look {
 	return &look{number: 2, check: func(ctx context.Context) error {
-		switch id := own(); id {
-		case want:
-		case "":
+		id := own()
+		switch {
+		case id == "":
 			return errDatabaseUnread
-		default:
+		case settings.DatabaseID != "" && settings.DatabaseID != id:
 			return fmt.Errorf("%w: it is %s", errOtherDatabase, id)
 		}
 		asking, cancel := clock.WithTimeout(ctx, lookLimit)
 		defer cancel()
-		switch _, id, err := broker.Read(asking, noToken); {
+		switch _, named, err := broker.Read(asking, noToken); {
 		case err != nil:
 			return err
-		case id == "":
+		case named == "" && !settings.WithoutCipher:
 			return errBrokerNamesNone
-		case id != want:
-			return fmt.Errorf("%w: it has %s", errBrokersOtherDatabase, id)
+		case named != "" && named != id:
+			return fmt.Errorf("%w: it has %s", errBrokersOtherDatabase, named)
 		}
 		return nil
 	}}
