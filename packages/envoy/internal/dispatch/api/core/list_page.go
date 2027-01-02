@@ -21,5 +21,9 @@ func V2Page(r *http.Request) *keyset.Page {
 // address of the page after it. The rows are all rows of the list, which it sorts in place.
 func SortedPage[T any](r *http.Request, query PageQuery, rows []T, place func(T) keyset.Place) (Page[T], *string) {
 	items, next := keyset.Sort(*V2Page(r), rows, place)
+	if query.Limit > 0 && query.Limit < len(rows) && query.Offset == 0 {
+		same := r.URL.RequestURI()
+		items, next = nil, &same
+	}
 	return NewPage(items, len(rows), query), next
 }
