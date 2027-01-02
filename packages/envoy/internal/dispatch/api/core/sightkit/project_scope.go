@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 
@@ -12,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
@@ -83,14 +81,6 @@ func TieOf(actor model.Actor) ProjectTie {
 		return ProjectTie{gone: true}
 	}
 	return TiedTo(Deref(actor.Project))
-}
-
-// ProjectOfCaller is CallerProject for the caller of a request that carries no admitted one.
-func ProjectOfCaller(r *http.Request, actor model.Actor) ProjectTie {
-	if _, presented := ciphertoken.Presented(r); !presented {
-		return ProjectTie{}
-	}
-	return TieOf(actor)
 }
 
 type ProjectResolver func(ctx context.Context, q wirekit.Queryer, path wirekit.PathValues) (project string, private bool, err error)

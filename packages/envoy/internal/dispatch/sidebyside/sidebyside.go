@@ -68,7 +68,6 @@ const (
 type Mount struct {
 	Method   string    `json:"method"`
 	Pattern  string    `json:"pattern"`
-	Case     string    `json:"case,omitempty"`
 	Hook     bool      `json:"hook,omitempty"`
 	Writes   bool      `json:"writes,omitempty"`
 	Socket   bool      `json:"socket,omitempty"`
@@ -86,13 +85,8 @@ type Refusal struct {
 	Members []string `json:"members,omitempty"`
 }
 
-// Name is the mount's "METHOD pattern", and " (case)" after it at a route with cases.
-func (m Mount) Name() string {
-	if m.Case == "" {
-		return m.Method + " " + m.Pattern
-	}
-	return m.Method + " " + m.Pattern + " (" + m.Case + ")"
-}
+// Name is the mount's "METHOD pattern".
+func (m Mount) Name() string { return m.Method + " " + m.Pattern }
 
 var wildcard = regexp.MustCompile(`^\{([a-z_]+)(?:\.\.\.)?\}$`)
 

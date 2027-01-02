@@ -56,7 +56,7 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 	t.Parallel()
 	rig := newInventoryRig(t)
 	rows := rig.Rows()
-	visits := apptest.VisitsOfEntries(t, false, makesADelivery)
+	visits := apptest.VisitsOf(t, false, makesADelivery)
 	for exempt := range deliveryExemptions {
 		visits.AddNamed(exempt)
 	}

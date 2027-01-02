@@ -30,15 +30,6 @@ func (route ApiRoute) RowAddress() RowAddress {
 	return RowAddress{Method: route.Method, Pattern: strings.TrimPrefix(route.Pattern, VersionPrefix(route.Version))}
 }
 
-// CalledAddress is the method and the pattern that a refusal names: the ones the caller used, also
-// where the route is the entry of a case, which answers at no address of its own.
-func (route ApiRoute) CalledAddress() (method, pattern string) {
-	if route.Called != (RowAddress{}) {
-		return route.Called.Method, route.Called.Pattern
-	}
-	return route.Method, route.Pattern
-}
-
 // KeyedAddress is the method and the pattern that the digest of a keyed write covers. A row with a
 // public address and an internal one gives its public address at both, so a write that got no answer
 // at one of them gets its first answer at the other.

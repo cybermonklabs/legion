@@ -19,8 +19,6 @@ func composed(t *testing.T, options ...apptest.Option) []core.Route {
 	return routes
 }
 
-func composedWithMadeUpCases() []core.Route { return apptest.Composed(true) }
-
 // TestEveryEventStreamIsAskedForItsCaller holds each composed route that declares an event stream,
 // by its kind or by its content type, to a row of TestAnEventStreamEndsOnceItsCallersSignInDoes
 // (everyEventStreamIsAsked). A stream with no row there could go on after its caller's sign-in ends
@@ -34,14 +32,14 @@ func TestEveryEventStreamIsAskedForItsCaller(t *testing.T) {
 // a composed route (everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen).
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	t.Parallel()
-	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composedWithMadeUpCases())
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composed(t))
 }
 
 // TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends reads a composed route of kind answers of
 // each API version with a cut token (aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends).
 func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	t.Parallel()
-	ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, composedWithMadeUpCases())
+	ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, composed(t))
 }
 
 // TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken sends each composed

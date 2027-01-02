@@ -321,7 +321,6 @@ type RequestBody struct {
 	Type        any
 	Arms        map[string]reflect.Type
 	Optional    bool
-	Opaque      string
 	TextChecked bool
 	Sensitive   bool
 }
@@ -338,7 +337,6 @@ const (
 	BodyUpload
 	BodyStateUnion
 	BodyKindUnion
-	BodyBytes
 )
 
 const (

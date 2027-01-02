@@ -16,11 +16,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -135,7 +133,7 @@ func answersANumberedVersion(route core.ApiRouteForTest) bool {
 //nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
 func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 	server, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), Register: apptest.RegisterModules})
-	visits := apptest.VisitsOfEntries(t, false, answersANumberedVersion)
+	visits := apptest.VisitsOf(t, false, answersANumberedVersion)
 	var served string
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		server.ServeHTTP(w, r)
@@ -146,10 +144,6 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		ids := requireStableVersionIDs(t, handler, what, target)
 		visits.AddNamed(served)
 		return ids
-	}
-	onlyACase := testserver.OnlyACaseOf(t, &api.ServerForTest{Server: &core.Server{}}, http.MethodGet, "/artifacts/{id}/versions/{number}")
-	if !slices.ContainsFunc(core.RoutesAndEntries(requestkit.MountRowForTest(onlyACase)), answersANumberedVersion) {
-		t.Fatal("a numbered version that only a case serves is not among the routes that the walk must reach")
 	}
 	issue := apitest.CreateArtifactIssue(t, handler)
 	const head = "# Release\n\n"

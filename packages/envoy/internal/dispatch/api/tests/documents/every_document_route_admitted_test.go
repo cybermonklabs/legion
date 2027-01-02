@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -63,12 +62,10 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 	rig := newAdmittedDocumentRig(t)
 	testserver.AwaitSettled(t, rig.Database, rig.Private.Document, rig.Public.Document)
 
-	onlyACase := testserver.OnlyACaseOf(t, rig.Served, http.MethodGet, "/artifacts/{id}")
-	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, onlyACase)
-	rig.table = slices.Concat(apptest.Table(false), requestkit.MountRowForTest(onlyACase))
+	table := apptest.Table(false)
 	var routes []core.ApiRouteForTest
 	walked := map[string]bool{}
-	for _, route := range core.RoutesAndEntries(rig.table) {
+	for _, route := range table {
 		name := route.Method + " " + route.Pattern
 		switch {
 		case testserver.NamesADocument(route):
@@ -86,9 +83,6 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 	if len(routes) == 0 {
 		t.Fatal("the table holds no route that names a document")
 	}
-	if !walked["GET /api/v2/_test/artifacts/{id}"] {
-		t.Error("the walk did not take the read of a document that only a case serves")
-	}
 
 	callers := rig.admissionCallers(t)
 	reached := map[string]int{}
@@ -103,12 +97,10 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 		}
 	}
 
-	visits := apptest.VisitsOfEntries(t, false, testserver.NamesADocument)
+	visits := apptest.VisitsOf(t, false, testserver.NamesADocument)
 	compared := 0
 	for index, route := range routes {
-		if !testserver.MadeUp(route) {
-			visits.Add(route)
-		}
+		visits.Add(route)
 		for _, caller := range callers {
 			if caller.allowed {
 				continue
@@ -166,7 +158,6 @@ var designDocumentRoutes = func() []string {
 type admittedDocumentRig struct {
 	*testserver.PrivateDocumentRig
 	sessions *peoplestore.PgSessionStore
-	table    []core.ApiRouteForTest
 }
 
 func newAdmittedDocumentRig(t *testing.T) *admittedDocumentRig {
@@ -252,7 +243,7 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route core.ApiRout
 	// A route of WithinSeenTarget hides its document there, and hands its handler the same hidden read.
 	byID := requestkit.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route)) || api.ServerHeldByTheHiddenTargetCheckForTest(rig.Served, route)
 	var outcome chainOutcome
-	chain := testserver.ChainOf(t, rig.Served, rig.table, route, func(w http.ResponseWriter, r *http.Request) {
+	route.Handler = func(w http.ResponseWriter, r *http.Request) {
 		outcome.ran++
 		outcome.seen = r.PathValue(wildcard)
 		if wildcard == "id" {
@@ -266,19 +257,20 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route core.ApiRout
 			}
 		}
 		w.WriteHeader(http.StatusNoContent)
-	})
+	}
+	mux := http.NewServeMux()
+	mux.Handle(name, api.ServerRouteHandlerForTest(rig.Served, route))
 	send := func(caller admissionCaller, place testserver.DocumentPlace) chainOutcome {
 		outcome = chainOutcome{}
 		var body any
 		if route.Method != http.MethodGet {
 			body = json.RawMessage(cmp.Or(apitest.ValidBodies[name], testserver.RouteProbeBody(route)))
 		}
-		asked := testserver.AtPublicAddress(t, rig.table, route, place.Path(route.Pattern), body)
-		request := apitest.NewDispatchRequest(t, asked.Method, asked.Target, asked.Body, "")
+		request := apitest.NewDispatchRequest(t, route.Method, place.Path(route.Pattern), body, "")
 		request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("admission-probe-%d", documentProbes.Add(1)))
 		caller.present(request)
 		response := httptest.NewRecorder()
-		chain.ServeHTTP(response, request)
+		mux.ServeHTTP(response, request)
 		outcome.status, outcome.refusal = response.Code, strings.TrimSpace(response.Body.String())
 		return outcome
 	}
@@ -320,29 +312,17 @@ func (rig *admittedDocumentRig) deniedAnswerFault(t *testing.T, route core.ApiRo
 		}
 		return fmt.Sprintf("admission-%s-%d-%s", kind, index, strings.ReplaceAll(caller.name, " ", "-"))
 	}
-	answer := func(as apitest.DocumentCaller, place testserver.DocumentPlace, key string) *httptest.ResponseRecorder {
-		asked := testserver.AtPublicAddress(t, rig.table, route, place.Path(route.Pattern), json.RawMessage(body))
-		sent := body
-		if route.Ref.Entry && route.Method != http.MethodGet {
-			encoded, err := json.Marshal(asked.Body)
-			if err != nil {
-				t.Fatalf("encode the body of a request to %s: %v", asked.Target, err)
-			}
-			sent = string(encoded)
-		}
-		return rig.Answer(as, asked.Method, asked.Target, sent, key)
-	}
 	hiddenKey, missingKey, notFoundKey := keyed("hidden"), keyed("missing"), keyed("not-found")
 	as := apitest.DocumentCaller{Name: caller.name, Present: caller.present}
 	allowedAs := apitest.DocumentCaller{Name: allowed.name, Present: allowed.present}
 	before := rig.documentWrites(t)
-	hidden := answer(as, rig.Private, hiddenKey)
+	hidden := rig.Answer(as, route.Method, rig.Private.Path(route.Pattern), body, hiddenKey)
 	if after := rig.documentWrites(t); after != before {
 		return fmt.Sprintf("the request for the private project's document, answered %d %s, wrote: before %s; after %s",
 			hidden.Code, strings.TrimSpace(hidden.Body.String()), before, after)
 	}
-	missing := answer(as, testserver.MissingPlace, missingKey)
-	notFound := answer(allowedAs, testserver.MissingPlace, notFoundKey)
+	missing := rig.Answer(as, route.Method, testserver.MissingPlace.Path(route.Pattern), body, missingKey)
+	notFound := rig.Answer(allowedAs, route.Method, testserver.MissingPlace.Path(route.Pattern), body, notFoundKey)
 	pairs := ""
 	if hiddenKey != "" {
 		pairs = missingKey + "=" + hiddenKey
