@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -314,6 +313,7 @@ func (d *listenerDeps) resolveAtService(ctx context.Context, caller *roleCaller,
 	case err == nil:
 		held.Entry = registration
 	case errors.Is(err, nats.ErrKeyNotFound):
+		held.Entry = d.recipientOf(ctx, held.Holder, session.SessionEntry{}, err).entry
 		registration = d.sessions.LastSeenEntry(ctx, held.Holder)
 	default:
 		return roles.Resolution{}, &roles.ReadError{Step: roles.SessionRead, Holder: held.Holder, Err: err}
@@ -321,7 +321,7 @@ func (d *listenerDeps) resolveAtService(ctx context.Context, caller *roleCaller,
 	if registration.MachineID != "" && registration.ClientInstanceID == held.HolderClientInstanceID {
 		held.LastSeenEntry = registration
 	}
-	held.LastSeen = cmp.Or(held.Entry.UpdatedAt, held.LastSeenEntry.UpdatedAt)
+	held.LastSeen = max(held.Entry.UpdatedAt, held.LastSeenEntry.UpdatedAt)
 	if read.Holder.LastSeen != nil {
 		held.LastSeen = *read.Holder.LastSeen
 	}
