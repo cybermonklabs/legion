@@ -7,14 +7,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
 var RoutePostV1ArtifactsIdApprovalRequests = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/artifacts/{id}/approval-requests",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: "Open an approval ask for a document's latest version, with an optional summary, and with include_verification for the issue's Verification document beside it (409 NO_VERIFICATION_DOCUMENT when it has none), each at its own current version; the answer reviews every document the ask names. include_verification is for the issue's spec alone: on any other document, the Verification document itself included, it is 409 NOT_SPEC_DOCUMENT. A document a human approved before carries that approval on the ask (approval.approved: version, carries_version, at, by); carries_version is the version its review carries, null for an approval that is no carry or whose review is unknown. Older events may omit that member. An open ask follows later versions of any document it names and waits on its agent until this route hands the same row back to a human, save that an ask waiting on the human keeps its turn, quietly, over a version a settlement writes that holds the text the ask names, byte for byte or, for a version another renderer version stored or none stamped, as Dispatch renders that text now, or that differs from it only in the server-owned attributes of its ask blocks, each block agreeing with its ask, as the version a person's answer, resolve or decline writes does; a version a route writes (a named version, an upload, an edit) moves it to its agent whatever text it holds. Every answer carries coverage, one line per requirement of the issue's spec with no check, or the single line `the spec marks no requirements` for a spec that marks none (GET /api/v1/issues/{key}/coverage), and none at all for a spec every requirement of which has a check; it is empty for a document that is not a spec, never names a missing plan task, and a gap refuses nothing. A coverage read that fails answers coverage_unread true and records the request all the same. A request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS). A second definition of a term of the root's list of terms breaks it too. The refusal names each text and its rule. A version that the request names and the parser refuses is a finding of its document (rule unreadable). spec_form says what Dispatch read in a covered document. Its unread lists the approved versions under the root that Dispatch could not read while it made the term list." +
 		"\n\n" +
 		"include_verification selects the issue document with role verification. " +
@@ -25,7 +26,9 @@ var RoutePostV1ArtifactsIdApprovalRequests = core.DeclareRoute(core.RouteDecl{
 		"PLAN_APPROVED_BY_REVIEW for an issue plan. A plan review approves that plan. A project document " +
 		"named plan.md is not an issue plan. The question is Approve <name> (version <N>)? for one document " +
 		"or Approve <name> (version <N>) and <name> (version <N>)? for two. Dispatch appends summary when " +
-		"supplied. A blank summary returns 400 SUMMARY_INPUT. Dispatch counts ask text against the cap using " +
+		"supplied. A blank summary returns 400 SUMMARY_INPUT. " +
+		"Where the person whom the request would wait on can't read the project, the answer is 400 ASSIGNEE_NOT_ALLOWED and nothing is written. " +
+		"Dispatch counts ask text against the cap using " +
 		"the longest version numbers the question can name, each " +
 		core.CountInWords(len(strconv.FormatInt(maxApprovalVersion, 10)), "digit") + ". An oversized summary returns 400 " +
 		"CAP_EXCEEDED and names summary. The first request omits ask.approval.approved when there is no prior " +
@@ -307,28 +310,27 @@ var RoutePostV1ArtifactsIdApprovalRequests = core.DeclareRoute(core.RouteDecl{
 		"request for changes. When the named document is in scope and the call judges it, spec_form contains " +
 		"root, texts, terms and unread. The texts object counts the checked texts by kind. The terms field " +
 		"counts terms in the root's list. Each unread entry contains document, artifact_id, issue, version " +
-		"and line. A refusal shows the unread lines after its findings.\n\n" +
+		"and line. A repeat under an Idempotency-Key leaves spec_form out for a caller who may not read every " +
+		"project. A refusal shows the unread lines after its findings.\n\n" +
 		"When reopening an issue or repairing withdrawals, Dispatch checks the versions the restored request " +
 		"would name. If they break the form, it leaves the request resolved and records the findings as its " +
 		"reason. A carried approval checks the carried version and the named versions of the other documents " +
 		"in the open request, just as Approve does. If any covered text breaks the form, Dispatch does not " +
 		"carry approval or answer the request. The person's own Approve returns the refusal. The " +
-		"backfill-block-ids and backfill-anchor-blocks commands use the same form gate as the server for " +
-		"carried approvals. They read DISPATCH_SPEC_ROOTS and the server origins from DISPATCH_SERVER_URL, " +
-		"DISPATCH_SERVED_ORIGINS and DISPATCH_FORMER_ORIGINS. The form gate does not judge an approval " +
+		"form gate does not judge an approval " +
 		"outside a root. Moving the issue under a root does not revoke an existing approval. Use GET " +
 		"/api/v1/artifacts/{id}/spec-form to read the findings and the root's list of terms without changing " +
 		"the document.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).requestArtifactApproval(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).requestArtifactApproval(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/artifacts/{id}/approval-requests"),
-	WriteClass: core.ScopeProjectForAPI,
-	ID:         &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	WriteClass: routing.ScopeProject,
+	ID:         &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: approvalRequestResponse{}, Request: ApprovalRequestInput{}, OptionalRequest: true,
-		Also:     []core.RouteAnswer{{Status: http.StatusOK, Body: approvalRequestResponse{}}},
-		Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
+		Also:     []routing.StatusBody{{Status: http.StatusOK, Body: approvalRequestResponse{}}},
+		Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 	},
 })
 

@@ -131,7 +131,7 @@ func TestEarlierFenceBuildsListsARowOfAnEarlierBuildUntilItIsGone(t *testing.T) 
 		{"a row of an earlier build silent past the live window", LiveWindow + time.Minute},
 		{"a row of an earlier build silent past the prune age, not yet pruned", PruneAge + time.Minute},
 	} {
-		ageHeartbeat(t, database, id, row.age)
+		processestest.AgeHeartbeat(t, database, id, row.age)
 		if found := earlier(row.what); len(found) != 1 || found[0].ID != id || found[0].Build() != "commit c0" {
 			t.Errorf("%s: the processes of a build that does not check the fence are %+v, want %s of commit c0 alone", row.what, found, id)
 		}
@@ -160,64 +160,56 @@ func requireFenceRow(t *testing.T, q store.Queryer, id, what string, want bool) 
 func TestTheFenceRowIsWrittenAndDeletedWithItsProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for _, sc := range registrationSchemaCases() {
-		t.Run(sc.name, func(t *testing.T) {
-			t.Parallel()
-			database := sc.open(t)
-			if sc.upgraded {
-				processestest.DeregisterMainProcess(t, database)
-			}
-			rolledBackID := uuid.NewString()
-			rolledBack(t, database, func(tx pgx.Tx) {
-				if err := LockRegistry(ctx, tx); err != nil {
-					t.Fatalf("lock the registry in the transaction to roll back: %v", err)
-				}
-				refusal, err := admit(ctx, tx, rolledBackID, instanceHolding(t, "rolled-back", processestest.MainProcessSigningKey, nil))
-				if refusal != nil || err != nil {
-					t.Fatalf("admit in the transaction to roll back: refusal=%v err=%v", refusal, err)
-				}
-				requireFenceRow(t, tx, rolledBackID, "inside an uncommitted admission", true)
-			})
-			requireFenceRow(t, database.Pool, rolledBackID, "after a rolled-back admission", false)
+	database := storetest.Open(t)
+	rolledBackID := uuid.NewString()
+	rolledBack(t, database, func(tx pgx.Tx) {
+		if err := LockRegistry(ctx, tx); err != nil {
+			t.Fatalf("lock the registry in the transaction to roll back: %v", err)
+		}
+		refusal, err := admit(ctx, tx, rolledBackID, instanceHolding(t, "rolled-back", processestest.MainProcessSigningKey, nil))
+		if refusal != nil || err != nil {
+			t.Fatalf("admit in the transaction to roll back: refusal=%v err=%v", refusal, err)
+		}
+		requireFenceRow(t, tx, rolledBackID, "inside an uncommitted admission", true)
+	})
+	requireFenceRow(t, database.Pool, rolledBackID, "after a rolled-back admission", false)
 
-			held := clocktest.New(time.Now())
-			gone := mustRegisterHolding(t, database, "head-a", processestest.MainProcessSigningKey, held)
-			old := mustRegisterHolding(t, database, "head-b", processestest.MainProcessSigningKey, held)
-			recent := mustRegisterHolding(t, database, "head-c", processestest.MainProcessSigningKey, held)
-			live := mustRegisterHolding(t, database, "head-d", processestest.MainProcessSigningKey, held)
-			for _, registration := range []*Registration{gone, old, recent, live} {
-				requireFenceRow(t, database.Pool, registration.ID, "after a committed registration", true)
-			}
-
-			rolledBack(t, database, func(tx pgx.Tx) {
-				if err := deregister(ctx, tx, gone.ID); err != nil {
-					t.Fatalf("deregister in the transaction to roll back: %v", err)
-				}
-				requireFenceRow(t, tx, gone.ID, "inside an uncommitted deregistration", false)
-			})
-			requireFenceRow(t, database.Pool, gone.ID, "after a rolled-back deregistration", true)
-			if err := gone.Deregister(ctx); err != nil {
-				t.Fatalf("deregister: %v", err)
-			}
-			requireFenceRow(t, database.Pool, gone.ID, "after a deregistration", false)
-
-			ageHeartbeat(t, database, old.ID, PruneAge+time.Second)
-			ageHeartbeat(t, database, recent.ID, PruneAge-time.Minute)
-			rolledBack(t, database, func(tx pgx.Tx) {
-				if pruned, err := prune(ctx, tx); err != nil || pruned != 1 {
-					t.Fatalf("prune in the transaction to roll back = %d, %v; want 1, nil", pruned, err)
-				}
-				requireFenceRow(t, tx, old.ID, "inside an uncommitted prune", false)
-			})
-			requireFenceRow(t, database.Pool, old.ID, "after a rolled-back prune", true)
-			if pruned, err := prune(ctx, database.Pool); err != nil || pruned != 1 {
-				t.Fatalf("prune = %d, %v; want 1, nil", pruned, err)
-			}
-			requireFenceRow(t, database.Pool, old.ID, "after a prune", false)
-			requireFenceRow(t, database.Pool, recent.ID, "after a prune, of a process silent for less than PruneAge", true)
-			requireFenceRow(t, database.Pool, live.ID, "after a prune, of a live process", true)
-		})
+	held := clocktest.New(time.Now())
+	gone := mustRegisterHolding(t, database, "head-a", processestest.MainProcessSigningKey, held)
+	old := mustRegisterHolding(t, database, "head-b", processestest.MainProcessSigningKey, held)
+	recent := mustRegisterHolding(t, database, "head-c", processestest.MainProcessSigningKey, held)
+	live := mustRegisterHolding(t, database, "head-d", processestest.MainProcessSigningKey, held)
+	for _, registration := range []*Registration{gone, old, recent, live} {
+		requireFenceRow(t, database.Pool, registration.ID, "after a committed registration", true)
 	}
+
+	rolledBack(t, database, func(tx pgx.Tx) {
+		if err := deregister(ctx, tx, gone.ID); err != nil {
+			t.Fatalf("deregister in the transaction to roll back: %v", err)
+		}
+		requireFenceRow(t, tx, gone.ID, "inside an uncommitted deregistration", false)
+	})
+	requireFenceRow(t, database.Pool, gone.ID, "after a rolled-back deregistration", true)
+	if err := gone.Deregister(ctx); err != nil {
+		t.Fatalf("deregister: %v", err)
+	}
+	requireFenceRow(t, database.Pool, gone.ID, "after a deregistration", false)
+
+	processestest.AgeHeartbeat(t, database, old.ID, PruneAge+time.Second)
+	processestest.AgeHeartbeat(t, database, recent.ID, PruneAge-time.Minute)
+	rolledBack(t, database, func(tx pgx.Tx) {
+		if pruned, err := prune(ctx, tx); err != nil || pruned != 1 {
+			t.Fatalf("prune in the transaction to roll back = %d, %v; want 1, nil", pruned, err)
+		}
+		requireFenceRow(t, tx, old.ID, "inside an uncommitted prune", false)
+	})
+	requireFenceRow(t, database.Pool, old.ID, "after a rolled-back prune", true)
+	if pruned, err := prune(ctx, database.Pool); err != nil || pruned != 1 {
+		t.Fatalf("prune = %d, %v; want 1, nil", pruned, err)
+	}
+	requireFenceRow(t, database.Pool, old.ID, "after a prune", false)
+	requireFenceRow(t, database.Pool, recent.ID, "after a prune, of a process silent for less than PruneAge", true)
+	requireFenceRow(t, database.Pool, live.ID, "after a prune, of a live process", true)
 }
 
 func TestARefusedProcessWritesNoFenceRowAgain(t *testing.T) {

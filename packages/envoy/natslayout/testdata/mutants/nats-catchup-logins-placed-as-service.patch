@@ -8,7 +8,7 @@
 # must fail: TestEveryPlacedKindIsAKindCipherKnows
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -576,9 +576,9 @@
+@@ -574,9 +574,9 @@
  	}
  	p = append(p,
  		place(natsgrant.KindOperator, natscred.HoldCensusUser, SystemAccount),
@@ -17,6 +17,6 @@
  		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, ServingAccount),
 -		place(natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, ServingAccount),
 +		place(natsgrant.KindCatchupAnswer, natscred.ServiceUser, ServingAccount),
- 		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
+ 		place(natsgrant.KindFanout, natscred.FanoutUser, FanoutAccount),
+ 		place(natsgrant.KindFanoutAnswer, natscred.FanoutAnswerUser, ClientsAccount),
  		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
- 		place(natsgrant.KindRoleStorage, natscred.RoleStorageUser, RoleAccount),

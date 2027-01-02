@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -28,7 +28,7 @@ func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
 	if saved.Code != http.StatusOK {
 		t.Fatalf("save Alice agent state: status=%d body=%s", saved.Code, saved.Body.String())
 	}
-	if got := apitest.DecodeBody[core.UserAgentStateForTest](t, saved); !apitest.ParseTimestamp(t, *got.ClearedBefore).Equal(cutoff) {
+	if got := apitest.DecodeBody[inbox.UserAgentStateForTest](t, saved); !apitest.ParseTimestamp(t, *got.ClearedBefore).Equal(cutoff) {
 		t.Fatalf("saved cleared_before = %v, want %s", got.ClearedBefore, cutoff.Format(time.RFC3339Nano))
 	}
 
@@ -36,7 +36,7 @@ func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
 	if alice.Code != http.StatusOK {
 		t.Fatalf("Alice agent state: status=%d body=%s", alice.Code, alice.Body.String())
 	}
-	state := apitest.DecodeBody[map[string]core.UserAgentStateForTest](t, alice)
+	state := apitest.DecodeBody[map[string]inbox.UserAgentStateForTest](t, alice)
 	if entry, ok := state["planner-session"]; !ok || !apitest.ParseTimestamp(t, *entry.ClearedBefore).Equal(cutoff) {
 		t.Fatalf("Alice agent state = %#v, want planner-session cleared before %s", state, cutoff.Format(time.RFC3339Nano))
 	}
@@ -48,7 +48,7 @@ func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
 	if moved.Code != http.StatusOK {
 		t.Fatalf("move Alice cutoff: status=%d body=%s", moved.Code, moved.Body.String())
 	}
-	state = apitest.DecodeBody[map[string]core.UserAgentStateForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agents/state", nil, "alice"))
+	state = apitest.DecodeBody[map[string]inbox.UserAgentStateForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agents/state", nil, "alice"))
 	if len(state) != 1 || !apitest.ParseTimestamp(t, *state["planner-session"].ClearedBefore).Equal(later) {
 		t.Fatalf("Alice agent state after second clear = %#v, want one entry at %s", state, later.Format(time.RFC3339Nano))
 	}
@@ -83,7 +83,7 @@ func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
 	if own.Code != http.StatusOK {
 		t.Fatalf("Alice's own token reading her agent state: status=%d body=%s", own.Code, own.Body.String())
 	}
-	if read := apitest.DecodeBody[map[string]core.UserAgentStateForTest](t, own); len(read) != 1 ||
+	if read := apitest.DecodeBody[map[string]inbox.UserAgentStateForTest](t, own); len(read) != 1 ||
 		!apitest.ParseTimestamp(t, *read["planner-session"].ClearedBefore).Equal(later) {
 		t.Fatalf("Alice's own token read %#v, want her one entry at %s", read, later.Format(time.RFC3339Nano))
 	}
@@ -103,7 +103,7 @@ func TestPerUserAgentStateRejectsMalformedAndFutureCutoffs(t *testing.T) {
 			t.Fatalf("%s cutoff: status=%d body=%s, want 400 INVALID_STATE", name, response.Code, response.Body.String())
 		}
 	}
-	state := apitest.DecodeBody[map[string]core.UserAgentStateForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agents/state", nil, "alice"))
+	state := apitest.DecodeBody[map[string]inbox.UserAgentStateForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agents/state", nil, "alice"))
 	if len(state) != 0 {
 		t.Fatalf("a rejected cutoff was stored: %#v", state)
 	}

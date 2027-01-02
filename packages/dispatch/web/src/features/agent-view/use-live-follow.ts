@@ -18,6 +18,7 @@ import {
   lineAt,
   lineThrough,
   placedTurn,
+  placeShowing,
   rememberTurn,
   renderedIds,
   showsIds,
@@ -74,6 +75,7 @@ export interface LiveFollowControl {
   holdLine: LineHold;
   jumpToEnd: () => void;
   keepPlaceForPrepend: () => void;
+  landOn: (shown: HTMLElement) => void;
   newCount: number;
   placed: boolean;
   seeScroll: () => void;
@@ -249,6 +251,17 @@ export function useLiveFollow({
     const current = scrollLanding(landing.current);
     landing.current = place === null ? current : { current, kind: "captured", place };
   }, [viewport]);
+
+  const land = useCallback(
+    (place: LivePlace, padded: HTMLElement | null) => {
+      landing.current = { kind: "pending", padded };
+      following.current = false;
+      setScrollFloor(0);
+      remember(place);
+      setAtEnd(false);
+    },
+    [remember, setScrollFloor]
+  );
 
   const moveToLiveEnd = useCallback(
     (element: HTMLElement, reconcileShrink = false) => {
@@ -442,6 +455,16 @@ export function useLiveFollow({
     [remember, settleRebuild, takeAsSeen]
   );
 
+  const landOn = useCallback(
+    (shown: HTMLElement) => {
+      const place = viewport !== null && inFront.current ? placeShowing(viewport, shown) : null;
+      if (viewport === null || place === null) return;
+      land(place, scrollLanding(landing.current).padded);
+      settleRebuild(viewport);
+    },
+    [land, settleRebuild, viewport]
+  );
+
   useLayoutEffect(() => {
     const element = viewport;
     if (element === null || !inFront.current) {
@@ -615,13 +638,7 @@ export function useLiveFollow({
       moveToLiveEnd(element);
       return;
     }
-    if (captured !== null) {
-      landing.current = { kind: "pending", padded: captured.current.padded };
-      following.current = false;
-      setScrollFloor(0);
-      remember(captured.place);
-      setAtEnd(false);
-    }
+    if (captured !== null) land(captured.place, captured.current.padded);
     const restoring = restoringDispatch.current;
     const place = remembered.current;
     if (
@@ -676,10 +693,10 @@ export function useLiveFollow({
     historyPages,
     historyRows,
     holdPlace,
+    land,
     moveToLiveEnd,
     observe,
     ownSendCount,
-    remember,
     replayCount,
     restorePlace,
     setScrollFloor,
@@ -693,6 +710,7 @@ export function useLiveFollow({
     holdLine: placed ? holdLine : undefined,
     jumpToEnd,
     keepPlaceForPrepend,
+    landOn,
     newCount,
     placed,
     seeScroll,

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -48,9 +49,9 @@ func TestThePrioritiesReadCarriesEachReferenceItsDescriptionCites(t *testing.T) 
 		"dispatch://person/alice@example.com is a person, and dispatch://CORE-99 names no issue. "+
 		"The full block is %[5]s.",
 		askRef, named, commentRef, cited.Key, blockRef)
-	priorityTreesRequest(t, handler, http.MethodPost, "/api/v1/priorities",
+	priorityTreesRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "cites", "title": "Cites", "description": description}, http.StatusCreated)
-	priorityTreesRequest(t, handler, http.MethodPost, "/api/v1/priorities",
+	priorityTreesRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "plain", "title": "Plain", "description": "No reference here."}, http.StatusCreated)
 
 	want := []string{askRef, "dispatch://" + named, commentRef, "dispatch://" + cited.Key, "dispatch://CORE-99", blockRef}
@@ -151,7 +152,7 @@ func TestThePrioritiesReadResolvesItsDescriptionsReferencesInStatementsPerKind(t
 	}
 
 	cite()
-	priorityTreesRequest(t, handler, http.MethodPost, "/api/v1/priorities",
+	priorityTreesRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "cites", "title": "Cites", "description": describe()}, http.StatusCreated)
 	one := statements(true)
 	if none := statements(false); none >= one {
@@ -183,7 +184,7 @@ func TestThePrioritiesReadAnswersAPrivateProjectsReferencesGoneToAReaderOutsideI
 	want := []string{issue, issue + "/ask/" + ask, issue + "/comment/" + comment}
 	description := fmt.Sprintf("The ledger is %s. Its question is %s, and its note %s.", rig.Private.Issue, want[1], want[2])
 	body := fmt.Sprintf(`{"id":"private-refs","title":"Private references","description":%q}`, description)
-	apitest.RequireTaken(t, "POST /api/v1/priorities, the owner", rig.Answer(apitest.ShortIDOwner, http.MethodPost, "/api/v1/priorities", body, ""), http.StatusCreated)
+	apitest.RequireTaken(t, "POST /api/v2/priorities, the owner", rig.Answer(apitest.ShortIDOwner, http.MethodPost, "/api/v2/priorities", body, ""), http.StatusCreated)
 
 	withTrees := func(caller apitest.DocumentCaller) apitest.DocumentCaller {
 		present := caller.Present
@@ -248,15 +249,15 @@ func TestThePrioritiesReadResolvesOneBatchOfReferencesAtMost(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	apitest.CreateInteractionIssue(t, handler, "CORE", "The issue the description cites first", "A spec.\n")
-	keys := make([]string, core.ReferenceTargetsMaxForTest+1)
-	want := make([]string, core.ReferenceTargetsMaxForTest)
+	keys := make([]string, graphkit.ReferenceTargetsMaxForTest+1)
+	want := make([]string, graphkit.ReferenceTargetsMaxForTest)
 	for index := range keys {
 		keys[index] = fmt.Sprintf("CORE-%d", index+1)
-		if index < core.ReferenceTargetsMaxForTest {
+		if index < graphkit.ReferenceTargetsMaxForTest {
 			want[index] = "dispatch://" + keys[index]
 		}
 	}
-	priorityTreesRequest(t, handler, http.MethodPost, "/api/v1/priorities",
+	priorityTreesRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "many", "title": "Many", "description": "Cites " + strings.Join(keys, ", ") + "."}, http.StatusCreated)
 	check := func(version string, rows []displaymodel.PriorityRow) {
 		t.Helper()
@@ -267,7 +268,7 @@ func TestThePrioritiesReadResolvesOneBatchOfReferencesAtMost(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: a description citing %d keys carries the members %q, want the first %d in order",
-				version, len(keys), got, core.ReferenceTargetsMaxForTest)
+				version, len(keys), got, graphkit.ReferenceTargetsMaxForTest)
 		}
 	}
 	check("GET /api/v1/priorities", apitest.DecodeBody[displaymodel.Priorities](t,
@@ -316,7 +317,7 @@ func TestThePrioritiesReadLeavesOutTheReferencesItFailsToResolve(t *testing.T) {
 	cited := apitest.CreateInteractionIssue(t, handler, "CORE", "The issue the description cites", "A spec.\n")
 	comment := apitest.CreateThreadComment(t, handler, cited.Key, map[string]any{"body": "The brief holds the order."}, "alice")
 	description := fmt.Sprintf("The order is dispatch://%s, as dispatch://%s/comment/%s says.", cited.Key, cited.Key, comment.ID)
-	priorityTreesRequest(t, handler, http.MethodPost, "/api/v1/priorities",
+	priorityTreesRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "cites", "title": "Cites", "description": description}, http.StatusCreated)
 	for _, target := range []string{"/api/v1/priorities", "/api/v2/priorities?limit=50"} {
 		for _, trees := range []bool{true, false} {

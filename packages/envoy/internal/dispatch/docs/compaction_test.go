@@ -488,7 +488,34 @@ func TestACompactionHoldsNoSharedOrRoomsConnection(t *testing.T) {
 		t.Fatalf("shared and rooms pools went from %+v to %+v across the compaction, want no connection handed out", before, after)
 	}
 	if taken := compactionPool.Stat().AcquireCount() - compactionAcquires; taken != 6 {
-		t.Fatalf("the compaction took %d compaction-pool connections, want those of its two judgements, its read, its take, its write and its give-up", taken)
+		t.Fatalf("the compaction took %d compaction-pool connections, want 6: those of its two judgements, its read, its take, its write and its give-up", taken)
+	}
+}
+
+func TestCompactionsInARowKeepTheirConnection(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	versioned := NewPgVersioned(database)
+	artifactID := createDocument(t, database, "one")
+	writer := newProofHistory(t, 101)
+	compactionPool, err := database.Pool.Compaction()
+	if err != nil {
+		t.Fatalf("open the compaction pool: %v", err)
+	}
+	fold := func(updates ...[]byte) {
+		t.Helper()
+		appendUpdates(t, versioned, artifactID, updates...)
+		if result := compactAged(t, versioned, database, artifactID); result.outcome != compactCompacted {
+			t.Fatalf("compaction = %+v, want it compacted", result)
+		}
+	}
+	fold(writer.write("one\n"), writer.write("one\n\ntwo\n"))
+	dialed := compactionPool.Stat().NewConnsCount()
+	for _, markdown := range []string{"three\n", "three\n\nfour\n", "five\n"} {
+		fold(writer.write(markdown))
+	}
+	if more := compactionPool.Stat().NewConnsCount() - dialed; more != 0 {
+		t.Errorf("the compaction pool opened %d connections for three more compactions, want none: each gives its connection back as new", more)
 	}
 }
 
@@ -623,4 +650,87 @@ func setSettlementCursor(t *testing.T, database *store.Store, artifactID string,
 	`, artifactID, version); err != nil {
 		t.Fatalf("set the settlement cursor: %v", err)
 	}
+}
+
+const typedAgo = compactTail + time.Minute
+
+type typedPastVersion struct {
+	*craftedHistory
+	versioned               *PgVersioned
+	markdown                string
+	place, end, first, last int64
+}
+
+func newTypedPastVersion(t *testing.T) typedPastVersion {
+	t.Helper()
+	history := newCraftedHistory(t, "First.\n\nSecond.\n")
+	typed := typedPastVersion{craftedHistory: history, versioned: NewPgVersioned(history.database)}
+	typed.place = history.store(history.edit(replaceRun("Second.", "Second, edited.")), true)
+	typed.markdown = history.markdown()
+	history.version(typed.markdown, typed.place)
+	marks := history.doc.GetMap(marksMapName)
+	typed.end = history.store(history.change(func(txn *crdt.Transaction, _ *crdt.YXmlFragment) {
+		marks.Set(txn, "m1", map[string]any{"kind": "comment"})
+	}), false)
+	typed.first = history.store(history.edit(replaceRun("First.", "First, typed.")), true)
+	typed.last = history.store(history.edit(replaceRun("typed", "typed on")), true)
+	ageUpdatesThrough(t, history.database, history.artifactID, everyVersion, typedAgo)
+	return typed
+}
+
+func (h typedPastVersion) requireFoldedTo(t *testing.T, point, place int64) {
+	t.Helper()
+	before := storedRows(t, h.database, h.artifactID)
+	if result := compactUnderTail(t, h.versioned, h.artifactID); result.outcome != compactCompacted {
+		t.Fatalf("compaction = %+v, want the edits up to %d folded", result, point)
+	}
+	requireCompactedFrom(t, h.database, h.artifactID, before, point, place)
+}
+
+func (h typedPastVersion) requireVersion(t *testing.T, number int, markdown string) {
+	t.Helper()
+	document, found, err := newTestServiceOn(t, h.database).readVersionDocument(context.Background(), h.artifactID)
+	if err != nil || !found || document.version != number || document.markdown != markdown {
+		t.Fatalf("the edits that compaction left give %+v, found %t, error %v, want version %d as %q", document, found, err, number, markdown)
+	}
+}
+
+func TestCompactionStopsAtTheEndOfTheNewestVersion(t *testing.T) {
+	t.Parallel()
+
+	t.Run("under the edits typed after it", func(t *testing.T) {
+		history := newTypedPastVersion(t)
+		history.requireFoldedTo(t, history.end, history.place)
+		history.requireVersion(t, 2, history.markdown)
+		held := storedRows(t, history.database, history.artifactID)
+		if result := compactUnderTail(t, history.versioned, history.artifactID); result.outcome != compactNothing {
+			t.Fatalf("a second compaction = %+v, want nothing to fold", result)
+		}
+		requireRowsAsStored(t, history.database, history.artifactID, held)
+	})
+
+	t.Run("until a newer version stands", func(t *testing.T) {
+		history := newTypedPastVersion(t)
+		newer := history.craftedHistory.markdown()
+		history.version(newer, history.last)
+		history.store(history.edit(replaceRun("typed on", "typed on and on")), true)
+		ageUpdatesThrough(t, history.database, history.artifactID, everyVersion, typedAgo)
+		history.requireFoldedTo(t, history.last, history.last)
+		history.requireVersion(t, 3, newer)
+	})
+
+	t.Run("until the first edit after it is fifteen minutes old", func(t *testing.T) {
+		history := newTypedPastVersion(t)
+		history.store(history.edit(replaceRun("typed on", "typed on and on")), true)
+		ageUpdatesThrough(t, history.database, history.artifactID, history.first, compactMaxTailAge+time.Minute)
+		history.requireFoldedTo(t, history.last, history.place)
+	})
+
+	t.Run("under a later edit that began before the first one", func(t *testing.T) {
+		history := newTypedPastVersion(t)
+		ageUpdatesThrough(t, history.database, history.artifactID, everyVersion, compactMaxTailAge+time.Minute)
+		ageUpdatesThrough(t, history.database, history.artifactID, history.first, typedAgo)
+		history.requireFoldedTo(t, history.end, history.place)
+		history.requireVersion(t, 2, history.markdown)
+	})
 }

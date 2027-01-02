@@ -314,6 +314,14 @@ func (s *seeding) putRecorded(rs ...recorded) {
 	}
 }
 
+func (s *seeding) runsStartedAt(key string, at time.Time) {
+	s.t.Helper()
+	s.in("the run starts of "+key, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update step_starts set started_at = $2 where issue = $1`, key, at)
+		return err
+	})
+}
+
 func (s *seeding) mirrorOnly(reading record.DispatchReading) {
 	s.t.Helper()
 	s.in("the mirror row of "+reading.Key, func(ctx context.Context, tx pgx.Tx) error {
@@ -341,7 +349,7 @@ func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 	admitted, err := s.st.AdmitClaim(s.ctx, supervise.Claim{Token: c.Token, Project: c.Project, Tree: c.Tree, Issue: c.Issue,
 		Role: c.Role, State: supervise.StateQueued})
 	s.must("the admission of claim "+string(c.Token), err)
-	c.TreeEpoch = admitted.TreeEpoch
+	c.OperatorTree = admitted.OperatorTree
 	return s.writeAdmitted(c)
 }
 
@@ -354,7 +362,7 @@ func (s *seeding) claimMovedTo(c supervise.Claim) supervise.Claim {
 	}
 	admitted, err := s.st.AdmitClaim(s.ctx, stored)
 	s.must("the admission of claim "+string(c.Token), err)
-	c.TreeEpoch = admitted.TreeEpoch
+	c.OperatorTree = admitted.OperatorTree
 	return s.writeAdmitted(c)
 }
 

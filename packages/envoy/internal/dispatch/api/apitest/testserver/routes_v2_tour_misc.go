@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func init() { addTourSteps("misc", miscTourSteps) }
@@ -122,6 +123,18 @@ func miscTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodPatch, Pattern: "/agents/{session_id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				session := "ses-held-tour-" + uuid.NewString()[:8]
+				return TourRequest{
+					Path: map[string]string{"session_id": session},
+					Body: map[string]any{"held_messages": map[string]any{"count": 2, "reason": model.HeldRecordUnsaved}},
+					As:   PeopleSession(t, tour, tour.Issue(t), session),
+				}
+			},
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidInput,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/known-sessions", Status: http.StatusOK,
 			Setup: asAlice(url.Values{"id": {apitest.TourRecipient, "session-nobody-recorded"}}),
 		},
@@ -157,6 +170,10 @@ func miscTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/openapi", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{} },
+		},
+		{
+			Method: http.MethodGet, Pattern: "/openapi", Internal: true, Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{} },
 		},
 		{
@@ -331,6 +348,10 @@ func miscTourSteps() []TourStep {
 			Setup: asAlice(nil),
 		},
 		{
+			Method: http.MethodGet, Pattern: "/schema", Status: http.StatusOK,
+			Setup: asAlice(nil),
+		},
+		{
 			Method: http.MethodPost, Pattern: "/deploys", Status: http.StatusCreated,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{Body: map[string]any{
@@ -351,13 +372,6 @@ func miscTourSteps() []TourStep {
 			Setup: asAlice(nil),
 		},
 		{
-			Method: http.MethodGet, Pattern: "/source-maps/{file}", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
-				return TourRequest{Path: map[string]string{"file": apitest.TourSourceMap}, As: alice}
-			},
-			Missing: []TourMissing{{Param: "file", Value: "index-unstored.js.map", Code: apicode.SourceMapNotFound}},
-		},
-		{
 			Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				key := apitest.ReceivingRequestKey(t, tour.Set, "tour-")
@@ -368,6 +382,12 @@ func miscTourSteps() []TourStep {
 			Method: http.MethodPost, Pattern: "/markdown-round-trips", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{Body: map[string]any{"markdown": "1. one\n1. two\n"}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/markdown-round-trips", Name: "a file", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{"file": []byte("1. one\n1. two\n")}, As: alice}
 			},
 		},
 		{
@@ -464,10 +484,10 @@ func (tour *RouteTour) goingRun(t *testing.T) string {
 	return apitest.DecodeBody[struct{ ID string }](t, created).ID
 }
 
-func CommandTourRun(ended bool) func(*testing.T) (*RouteTour, TourRequest) {
-	return func(t *testing.T) (*RouteTour, TourRequest) {
+func CommandTourRun(ended bool) func(*testing.T, RegisterServer) (*RouteTour, TourRequest) {
+	return func(t *testing.T, register RegisterServer) (*RouteTour, TourRequest) {
 		t.Helper()
-		w := NewCommandWitness(t)
+		w := NewCookieCommandWitnessOn(t, TestServerOptions{Store: storetest.Open(t), TestHooks: true, Register: register})
 		issue := CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original tour title")
 		path, client := w.Propose(t, "Rename the issue on the tour", apitest.E4Rename(t, issue, "Approved tour title"))
 		plan := w.ReadPlan(t, path)
@@ -495,7 +515,7 @@ func (tour *RouteTour) searchRecord(t *testing.T) (string, displaymodel.SearchRe
 	if response.Code != http.StatusOK {
 		t.Fatalf("search for the issue %s: %d %s", issue.Key, response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+	answer := apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
 	if answer.SearchID == "" || len(answer.Items) == 0 || answer.Items[0].ID != issue.Key {
 		t.Fatalf("the search for the issue %s answered search_id %q and %d hits, want an id and the issue first: %.500s", issue.Key, answer.SearchID, len(answer.Items), response.Body.String())
 	}

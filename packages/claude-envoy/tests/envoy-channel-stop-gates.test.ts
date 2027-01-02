@@ -336,7 +336,7 @@ async function roleRestore(stopAtRemoval: boolean) {
   }
 }
 
-test("a role restore whose removal of the old record the stop overtakes writes no new record", async () => {
+test("a role restore keeps the role in the new record where a stop overtakes the removal of the old one", async () => {
   const run = await roleRestore(true)
   try {
     await run.clear()
@@ -344,7 +344,10 @@ test("a role restore whose removal of the old record the stop overtakes writes n
     await run.channel.shutdown()
     await settled()
 
-    expect(await readPersistedRole(run.newRecord)).toBeUndefined()
+    expect(await readPersistedRole(run.newRecord)).toMatchObject({
+      session_id: "ses_new",
+      role: "reviewer",
+    })
   } finally {
     run.restore()
     run.booting.abort()
@@ -601,7 +604,7 @@ async function heldFrameSession() {
   }
 }
 
-test("a notice queued before the stop behind a frame still being written is shown to nobody once the stop has begun", async () => {
+test("a refused registration behind a frame still being written with the stop begun produces the frame and no notice", async () => {
   const session = await heldFrameSession()
   const stderr = stderrWrites()
   try {
@@ -619,7 +622,7 @@ test("a notice queued before the stop behind a frame still being written is show
   }
 })
 
-test("control: a notice queued behind a frame still being written with no stop begun is shown after it", async () => {
+test("control: a refused registration behind a frame still being written produces the frame and stderr but no model-visible notice", async () => {
   const session = await heldFrameSession()
   const stderr = stderrWrites()
   try {
@@ -628,7 +631,8 @@ test("control: a notice queued behind a frame still being written with no stop b
     expect(await delivered).toBe(true)
     await settled()
 
-    expect(session.written.map((write) => write.eventId ?? "notice")).toEqual(["evt-42", "notice"])
+    expect(session.written.map((write) => write.eventId ?? "notice")).toEqual(["evt-42"])
+    expect(stderr.written.some((line) => line.includes("this session receives nothing"))).toBe(true)
   } finally {
     stderr.restore()
     session.release()
@@ -697,6 +701,7 @@ function inboundOffClaim(stopsOnClaim: boolean) {
     },
   })
   return {
+    identity,
     session,
     record: roleStateFile(stateDirectory, identity.id),
     claim: () =>
@@ -724,6 +729,24 @@ test("control: inbound-off: an envoy_role_set claim the listener answers with no
   await claim()
   await session.rememberRole("reviewer")
   expect(await readPersistedRole(record)).toMatchObject({ role: "reviewer" })
+})
+
+test("inbound-off: an unsubscribe names the role as kept only in the session that took it", async () => {
+  const { identity, session } = inboundOffClaim(false)
+  const [first, next] = [identity.id, "ses_next_thread"]
+  const role = "notifications.role.reviewer"
+  await session.rememberRole("reviewer")
+  expect(await session.unfollow(undefined)).toEqual({
+    removed: [],
+    kept: [legacyAgentSubject(first), role],
+  })
+
+  identity.set(next)
+  expect(await session.unfollow(undefined)).toEqual({
+    removed: [],
+    kept: [legacyAgentSubject(next)],
+  })
+  expect(await session.unfollow([role])).toEqual({ removed: [], kept: [] })
 })
 
 test("the live view's reads the stop's close of the mod link ends say nothing on stderr", async () => {

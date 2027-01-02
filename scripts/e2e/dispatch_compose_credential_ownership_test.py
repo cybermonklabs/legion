@@ -5,9 +5,11 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import queue
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -206,7 +208,7 @@ class DockerTransport:
             if ":" in source:
                 Path(destination).write_text("synthetic-issuer-token\n", encoding="utf-8")
             elif ":" in destination:
-                shutil.copyfile(source, destination.split(":", 1)[1])
+                shutil.copy(source, destination.split(":", 1)[1])
             else:
                 raise AssertionError("Docker copy has no container endpoint")
             return self.result(arguments)
@@ -265,6 +267,14 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.backend = DockerTransport(self.root)
         self.backend.proof = self.proof
         mock.patch.object(LIVE.subprocess, "run", side_effect=self.backend.run).start()
+        self.real_run_docker = self.proof.run_docker
+        # The rows read Docker calls where the proof made them before the bounded runner: subprocess.run.
+        mock.patch.object(
+            self.proof, "run_docker",
+            lambda _what, arguments, environment, bound, executable=None: LIVE.subprocess.run(
+                arguments, executable=executable, env=environment, timeout=bound,
+            ),
+        ).start()
         self.proof.stage_path = str(self.root / "daemon-stage")
         self.proof.stage_parent = self.proof.stage_path
         self.proof.token_directory = self.proof.stage_parent + "/nats-token"
@@ -301,6 +311,24 @@ class CredentialOwnershipTest(unittest.TestCase):
             start.dsn = "postgres://postgres:synthetic@127.0.0.1:5432/" + start.database
         self.proof.nats_url = "nats://127.0.0.1:4222"
 
+    def test_docker_and_compose_run_under_the_bounded_supervisor(self):
+        self.configure_compose()
+        client = '#!/bin/sh\n[ "${LEGION_CALL_OWNER:-}" = "$PPID" ] || exit 83\nprintf "supervised fixture\\n"\n'
+        for name in ("docker", "compose"):
+            executable = self.root / name
+            executable.write_text(client, encoding="utf-8")
+            executable.chmod(0o700)
+        self.proof.docker_program = str(self.root / "docker")
+        with mock.patch.object(self.proof, "run_docker", self.real_run_docker):
+            self.assertEqual(self.proof.docker("probing Docker", "version").stdout, "supervised fixture\n")
+            self.assertEqual(self.proof.compose(self.proof.starts[0], "rendering Compose", "config").stdout,
+                             "supervised fixture\n")
+        self.proof.follow_logs("fixture")
+        logs = self.proof.logs.pop("fixture")
+        self.assertEqual(logs.process.wait(timeout=2), 0)
+        logs.close()
+        self.assertEqual(logs.snapshot(), "supervised fixture\n")
+
     def test_conflicting_container_survives_cleanup(self):
         name = self.proof.project + "-collision"
         foreign = self.backend.container(name, {"foreign": "sentinel"})
@@ -318,6 +346,32 @@ class CredentialOwnershipTest(unittest.TestCase):
             self.proof.prepare()
         self.cleanup()
         self.assertIs(self.backend.volumes.get(name), foreign)
+
+    def test_failure_in_a_nested_chain_is_named_when_another_outer_chain_stops_first(self):
+        for neighbour_is_nested in (False, True):
+            with self.subTest(neighbour_is_nested=neighbour_is_nested):
+                neighbours = queue.Queue()
+
+                def wait():
+                    self.proof.until("the other chain", lambda: None)
+
+                def stop_first():
+                    neighbours.put(threading.current_thread())
+                    if neighbour_is_nested:
+                        self.proof.side_by_side((("neighbour", wait),))
+                    else:
+                        wait()
+
+                def stop_after_the_neighbour():
+                    neighbours.get().join()
+                    self.proof.remaining()
+
+                with mock.patch.multiple(
+                    self.proof, prepare_dispatch_inputs=stop_first, prepare_compose=mock.DEFAULT,
+                    create_hub=stop_after_the_neighbour, start_stage=mock.DEFAULT,
+                    start_issuer=mock.Mock(side_effect=LIVE.ProofFailure("the issuer exited with status 1")),
+                ), self.refused("the NATS store chain failed: the issuer chain failed: the issuer exited with status 1"):
+                    self.proof.prepare()
 
     def test_acquired_volumes_are_removed(self):
         self.prepare_until_databases()
@@ -355,6 +409,29 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.assertEqual(self.backend.containers, {})
         self.assertEqual(self.backend.volumes, {})
         self.assertFalse(Path(self.proof.stage_path).exists())
+
+    def check_last_cleanup_call_can_use_the_time_left(self, calls, stage_running):
+        self.proof.create_volume(self.proof.nats_volume)
+        self.proof.stage_tokens()
+        self.backend.containers[self.proof.stage]["State"]["Running"] = stage_running
+        clock = self.proof.started + 36
+        timeouts = []
+
+        def run(arguments, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            return self.backend.run(arguments, **kwargs)
+
+        with mock.patch.object(LIVE.time, "monotonic", return_value=clock), \
+                mock.patch.object(LIVE.subprocess, "run", side_effect=run):
+            self.cleanup()
+        self.assertEqual(len(timeouts), calls)
+        self.assertEqual(timeouts[-1], self.proof.final_deadline - clock)
+
+    def test_last_call_of_an_ordinary_cleanup_can_use_the_time_left(self):
+        self.check_last_cleanup_call_can_use_the_time_left(6, stage_running=True)
+
+    def test_last_call_after_a_stage_restart_stays_within_the_final_deadline(self):
+        self.check_last_cleanup_call_can_use_the_time_left(7, stage_running=False)
 
     def test_uncertain_volume_acquisition_reconciles_marker(self):
         self.backend.uncertain_volume.add(self.proof.nats_volume)

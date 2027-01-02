@@ -1,5 +1,5 @@
 // Package text holds the text rules that many packages of the Dispatch server share. It reads
-// references in a text (Extract). Its mentions subpackage reads bare and short references
+// references in a text (ExtractAt). Its mentions subpackage reads bare and short references
 // as mentions (mentions.Mentions). It holds the pattern of a component id (ComponentIDPattern),
 // which the name of each architecture note file must match, less its .md and in lower case
 // (notes.Parse). It cuts a text to a length and does not break a character (HeadRunes, HeadBytes),

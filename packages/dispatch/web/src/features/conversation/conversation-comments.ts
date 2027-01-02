@@ -1,14 +1,13 @@
-import type { CommentThreadPage, CommentThreadRow } from "@legion/contracts";
+import type { CommentThreadPage, CommentThreadRow, CommentWithTrees } from "@legion/contracts";
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import { type InfiniteData, infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
 import { pageRetry } from "../../api/query-client";
-import type { CommentWithTrees } from "../../api/types";
 import { sameObjects } from "../../lib/same-objects";
 import { compareTimestamps } from "../../lib/timestamps";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { commentThreads } from "./conversation-model";
 
 interface ConversationCommentThread extends CommentThreadRow {

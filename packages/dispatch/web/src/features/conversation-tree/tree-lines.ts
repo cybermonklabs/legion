@@ -1,7 +1,9 @@
-import { apiErrorMessage, type WriteRequest } from "../../api/client";
-import { type AssembledTree, isProposalKind, isRemoved, rowIdOf, type TreeRow } from "./assemble";
+import type { WriteRequest } from "../../api/client";
+import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
+import { type AssembledTree, isRemoved, type TreeRow } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry, LINE_PREFIX, ROW_LINE_PREFIX, rowLineKey } from "./kept-lines";
+import { rowIdOf } from "./row-id";
 
 export type LineKind = "post" | "question" | "requirement" | "check";
 
@@ -26,10 +28,17 @@ export interface FrozenEdit extends FrozenWrite {
   readonly clashed?: Partial<LineWords>;
   readonly over: readonly LineWords[];
   readonly readAt?: number;
+  readonly secondTry?: true;
 }
 
 export interface Guess extends LineWords {
   readonly typedOver?: Partial<Record<keyof LineWords, true>>;
+}
+
+export interface Typed {
+  readonly by: string;
+  readonly at: number;
+  readonly left?: true;
 }
 
 export interface Line {
@@ -51,8 +60,10 @@ export interface Line {
   readonly clashedAt?: number;
   readonly failed?: string;
   readonly tried?: boolean;
-  readonly typedAt?: number;
+  readonly typed?: Typed;
   readonly respondsTo?: string;
+  readonly refusedOver?: readonly LineWords[];
+  readonly secondTry?: true;
 }
 
 export function isLineKey(id: string): boolean {
@@ -77,6 +88,10 @@ export function editedRow(line: Line): string | undefined {
   return line.key === rowLineKey(row) ? row : undefined;
 }
 
+export function revisionOf({ node }: TreeRow): string | undefined {
+  return node.kind === "comment" || node.kind === "ask" ? node.words_revision : node.revision;
+}
+
 export function rowLine(row: TreeRow): Line | undefined {
   const { kind, node } = row;
   if (kind === "answer" || kind === "constraint") return undefined;
@@ -89,7 +104,7 @@ export function rowLine(row: TreeRow): Line | undefined {
     return undefined;
   }
   const negative = node.kind === "check" ? node.attributes.negative_control : undefined;
-  const revision = isProposalKind(kind) ? node.revision : undefined;
+  const revision = revisionOf(row);
   return {
     after: null,
     key: rowLineKey(row.id),
@@ -274,10 +289,6 @@ export function saysNeedsFailsWhen(line: Line): boolean {
   return line.tried === true && needsFailsWhen(line);
 }
 
-export function refusalWords(error: unknown, fallback: string): string {
-  return apiErrorMessage(error, fallback).replace(/^op \d+ \([a-z]+\): /u, "");
-}
-
 export function onlyAKind(text: string): boolean {
   return /^#[a-z]*$/u.test(text.trim());
 }
@@ -338,7 +349,8 @@ export function withOpened(lines: readonly Line[], line: Line): readonly Line[] 
 }
 
 export function asStoredRow(line: Line, { id, kind }: StoredNode, guess: LineWords): Line {
-  const { after, key, negative, parent, savedNegative, savedText = "", text, typedAt } = line;
+  const { after, key, negative, parent, savedNegative, savedText = "", text, typed } = line;
+  const revision = line.stored?.revision;
   return {
     after,
     guess: wordsOf(guess),
@@ -348,9 +360,9 @@ export function asStoredRow(line: Line, { id, kind }: StoredNode, guess: LineWor
     parent,
     savedNegative,
     savedText,
-    stored: { id, kind },
+    stored: revision === undefined ? { id, kind } : { id, kind, revision },
     text,
-    typedAt,
+    typed,
   };
 }
 
@@ -487,7 +499,7 @@ export function createRequest(
         { kind: "requirement", op: "create", text, ...place },
       ]);
     case "check": {
-      if (!under.startsWith("dispatch://requirement/")) return undefined;
+      if (parseDispatchReference(under)?.kind !== "requirement") return undefined;
       const negative = line.negative?.trim() ?? "";
       return nodeOperationsRequest(issueKey, [
         {
@@ -523,11 +535,20 @@ export function editLineRequest(
 
 export function editRequest(stored: StoredNode, text: string): WriteRequest | undefined {
   const id = encodeURIComponent(stored.id);
+  const named = stored.revision === undefined ? {} : { words_revision: stored.revision };
   if (stored.kind === "comment") {
-    return { body: { body: text.trim() }, method: "PATCH", path: `/api/v1/comments/${id}` };
+    return {
+      body: { body: text.trim(), ...named },
+      method: "PATCH",
+      path: `/api/v1/comments/${id}`,
+    };
   }
   if (stored.kind === "ask") {
-    return { body: { question: text.trim() }, method: "PATCH", path: `/api/v2/asks/${id}` };
+    return {
+      body: { question: text.trim(), ...named },
+      method: "PATCH",
+      path: `/api/v2/asks/${id}`,
+    };
   }
   return undefined;
 }
@@ -536,20 +557,44 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
   if (typeof answer !== "object" || answer === null) return undefined;
   if (kind === "post" || kind === "question") {
     const id = Reflect.get(answer, "id");
-    return typeof id === "string" ? { id, kind: kind === "post" ? "comment" : "ask" } : undefined;
+    if (typeof id !== "string") return undefined;
+    const revision: unknown = Reflect.get(answer, "words_revision");
+    return {
+      id,
+      kind: kind === "post" ? "comment" : "ask",
+      ...(typeof revision === "string" ? { revision } : {}),
+    };
   }
   const nodes = Reflect.get(answer, "nodes");
   if (!Array.isArray(nodes)) return undefined;
   const address: unknown = nodes[0]?.address;
   if (typeof address !== "string") return undefined;
-  const found = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/u.exec(address);
-  if (found === null) return undefined;
+  const route = parseDispatchReference(address);
+  if (!isTreeNodeRoute(route)) return undefined;
   const revision: unknown = nodes[0]?.revision;
   return {
-    id: found[2] ?? "",
-    kind: found[1] as "requirement" | "check",
+    id: route.id,
+    kind: route.kind,
     ...(typeof revision === "string" ? { revision } : {}),
   };
+}
+
+type KeptLine = Line & { readonly typedAt?: unknown };
+
+function withTyped({ typedAt, ...line }: KeptLine): Line {
+  if (typeof typedAt !== "number" || (line.typed?.at ?? Number.NEGATIVE_INFINITY) >= typedAt) {
+    return line;
+  }
+  return { ...line, typed: { at: typedAt, by: "" } };
+}
+
+function withTypedAt(line: Line): KeptLine {
+  const { typed } = line;
+  return typed === undefined || typed.left === true ? line : { ...line, typedAt: typed.at };
+}
+
+export function keptText(lines: readonly Line[]): string {
+  return JSON.stringify(lines.map(withTypedAt));
 }
 
 export function linesOfKept(raw: string | null): readonly Line[] {
@@ -557,7 +602,8 @@ export function linesOfKept(raw: string | null): readonly Line[] {
   try {
     const held: unknown = JSON.parse(raw);
     if (!Array.isArray(held)) return [];
-    return withoutRested((held as Line[]).filter((line) => isLineKey(line.key)));
+    const kept = (held as KeptLine[]).filter((line) => isLineKey(line.key));
+    return withoutRested(kept.map(withTyped));
   } catch {
     return [];
   }
@@ -581,7 +627,7 @@ export function keepLines(
   try {
     const key = keptLinesEntry(login, issueKey);
     if (lines.length === 0) window.localStorage.removeItem(key);
-    else window.localStorage.setItem(key, JSON.stringify(lines));
+    else window.localStorage.setItem(key, keptText(lines));
   } catch {
     return;
   }

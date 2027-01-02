@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,12 +11,7 @@ import (
 	"testing"
 )
 
-// The contract test holds each mirror shape against Dispatch's published contract: the required
-// list and the property set must be the producer's, so a field the producer requires cannot be
-// read as optional and a field the producer does not serve cannot be invented. The fields the
-// checkers read ahead of the producer are listed in testdata/contracts/ahead-of-the-producer.json
-// with the commit they were read at, and this test fails once the published schema holds one of
-// them, so the mirror is reconciled instead of drifting.
+// Compare the checker mirrors with the properties and required fields in Dispatch's schemas.
 
 const publishedSchemas = "../../../contracts/schemas/dispatch-openapi-v2/components/schemas"
 
@@ -62,41 +59,8 @@ func shapeFields(typ reflect.Type) (properties, required []string) {
 	return properties, required
 }
 
-type aheadOfProducer struct {
-	Fields []struct {
-		Schema   string `json:"schema"`
-		Field    string `json:"field"`
-		Required bool   `json:"required"`
-		Producer string `json:"producer"`
-		Commit   string `json:"commit"`
-	} `json:"fields"`
-	Shapes []struct {
-		Shape      string   `json:"shape"`
-		Required   []string `json:"required"`
-		Properties []string `json:"properties"`
-		Ahead      []string `json:"ahead"`
-	} `json:"shapes"`
-}
-
-func readAheadOfProducer(t *testing.T) aheadOfProducer {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "contracts", "ahead-of-the-producer.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ahead aheadOfProducer
-	if err := json.Unmarshal(raw, &ahead); err != nil {
-		t.Fatal(err)
-	}
-	if len(ahead.Fields) == 0 || len(ahead.Shapes) == 0 {
-		t.Fatal("the vendored contract lists nothing, so this test enumerated nothing")
-	}
-	return ahead
-}
-
 func TestMirrorShapesHoldDispatchsPublishedContract(t *testing.T) {
 	t.Parallel()
-	ahead := readAheadOfProducer(t)
 	for _, tc := range []struct {
 		schema string
 		typ    reflect.Type
@@ -104,89 +68,27 @@ func TestMirrorShapesHoldDispatchsPublishedContract(t *testing.T) {
 		{"MergeBotStagingsV2", reflect.TypeFor[dispatchStagings]()},
 		{"MergeBotStagingV2", reflect.TypeFor[dispatchStaging]()},
 		{"MergeBotStagingPushV2", reflect.TypeFor[dispatchStagingPush]()},
+		{"MergeBotStagingPushCancelV2", reflect.TypeFor[dispatchStagingPushCancel]()},
+		{"MergeBotStagingPushCancelWorkV2", reflect.TypeFor[dispatchStagingPushCancelWork]()},
+		{"BaseRun", reflect.TypeFor[dispatchBaseRun]()},
+		{"MergeBotMainRunV2", reflect.TypeFor[dispatchMainRun]()},
+		{"MergeBotBuildRunV2", reflect.TypeFor[dispatchBuildRun]()},
+		{"MergeBotBuildJobV2", reflect.TypeFor[dispatchBuildJob]()},
+		{"MergeBotBuildPodV2", reflect.TypeFor[dispatchBuildPod]()},
+		{"BuildContainerEnd", reflect.TypeFor[dispatchBuildContainerEnd]()},
+		{"BuildObjectRef", reflect.TypeFor[dispatchBuildObject]()},
+		{"MergeBotBuildResultV2", reflect.TypeFor[dispatchBuildResult]()},
+		{"MergeBotBuildBaseRunV2", reflect.TypeFor[dispatchBuildBaseRun]()},
 		{"MergeBotMemberV2", reflect.TypeFor[dispatchStagingMember]()},
+		{"MergeBotRankV2", reflect.TypeFor[dispatchMemberRank]()},
+		{"MergeBotRankedV2", reflect.TypeFor[dispatchMemberRanked]()},
+		{"MergeBotRankBaseV2", reflect.TypeFor[dispatchRankBase]()},
 		{"MergeBotStagingCancelV2", reflect.TypeFor[dispatchStagingCancel]()},
 		{"MergeBotStagingLeftV2", reflect.TypeFor[dispatchStagingLeft]()},
 		{"MergeBotRetryPairV2", reflect.TypeFor[dispatchRetryPair]()},
 		{"MergeBotJournalV2", reflect.TypeFor[dispatchJournal]()},
 		{"MergeBotJournalEntryV2", reflect.TypeFor[dispatchJournalEntry]()},
 		{"MergeBotJournalLayerV2", reflect.TypeFor[dispatchJournalLayer]()},
-	} {
-		t.Run(tc.schema, func(t *testing.T) {
-			t.Parallel()
-			schema := readPublishedSchema(t, tc.schema)
-			if schema.AdditionalProperties == nil || *schema.AdditionalProperties {
-				t.Fatalf("%s is not a closed object in the published contract, and the mirror closes it", tc.schema)
-			}
-			properties, required := shapeFields(tc.typ)
-			published := schemaProperties(schema)
-			publishedRequired := slices.Clone(schema.Required)
-			slices.Sort(publishedRequired)
-			for _, field := range ahead.Fields {
-				if field.Schema != tc.schema {
-					continue
-				}
-				if slices.Contains(published, field.Field) {
-					t.Fatalf("the published contract now holds %s.%s: reconcile the mirror shape with the schema and delete the entry from testdata/contracts/ahead-of-the-producer.json", tc.schema, field.Field)
-				}
-				published = append(published, field.Field)
-				if field.Required {
-					publishedRequired = append(publishedRequired, field.Field)
-				}
-			}
-			slices.Sort(published)
-			slices.Sort(publishedRequired)
-			if !slices.Equal(properties, published) {
-				t.Fatalf("%s holds %v where the mirror reads %v", tc.schema, published, properties)
-			}
-			if !slices.Equal(required, publishedRequired) {
-				t.Fatalf("%s requires %v where the mirror requires %v", tc.schema, publishedRequired, required)
-			}
-		})
-	}
-}
-
-func TestMirrorShapesHoldTheVendoredContract(t *testing.T) {
-	t.Parallel()
-	byName := map[string]reflect.Type{
-		"dispatchBuildRun":          reflect.TypeFor[dispatchBuildRun](),
-		"dispatchBuildJob":          reflect.TypeFor[dispatchBuildJob](),
-		"dispatchBuildPod":          reflect.TypeFor[dispatchBuildPod](),
-		"dispatchBuildContainerEnd": reflect.TypeFor[dispatchBuildContainerEnd](),
-		"dispatchBuildObject":       reflect.TypeFor[dispatchBuildObject](),
-		"dispatchBuildResult":       reflect.TypeFor[dispatchBuildResult](),
-		"dispatchBuildBaseRun":      reflect.TypeFor[dispatchBuildBaseRun](),
-	}
-	for _, shape := range readAheadOfProducer(t).Shapes {
-		t.Run(shape.Shape, func(t *testing.T) {
-			t.Parallel()
-			typ, mirrored := byName[shape.Shape]
-			if !mirrored {
-				t.Fatalf("the vendored contract names %s, which no mirror shape holds", shape.Shape)
-			}
-			properties, required := shapeFields(typ)
-			wantProperties, wantRequired := slices.Clone(shape.Properties), slices.Clone(shape.Required)
-			slices.Sort(wantProperties)
-			slices.Sort(wantRequired)
-			if !slices.Equal(properties, wantProperties) {
-				t.Fatalf("%s holds %v where the vendored contract names %v", shape.Shape, properties, wantProperties)
-			}
-			if !slices.Equal(required, wantRequired) {
-				t.Fatalf("%s requires %v where the vendored contract requires %v", shape.Shape, required, wantRequired)
-			}
-		})
-	}
-}
-
-// The target-report route is legion#14048's, which Dispatch has not merged. The mirror holds the
-// schemas that pull request publishes, vendored at 41cfdd26, and this test fails once Dispatch
-// publishes them.
-func TestTargetReportShapesHoldTheVendoredSchemas(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		schema string
-		typ    reflect.Type
-	}{
 		{"MergeBotTargetReportsV2", reflect.TypeFor[dispatchTargetReports]()},
 		{"BuildTargetReportBatch", reflect.TypeFor[dispatchTargetBatch]()},
 		{"BuildTargetReport", reflect.TypeFor[dispatchTargetReport]()},
@@ -196,17 +98,7 @@ func TestTargetReportShapesHoldTheVendoredSchemas(t *testing.T) {
 	} {
 		t.Run(tc.schema, func(t *testing.T) {
 			t.Parallel()
-			if _, err := os.Stat(filepath.Join(publishedSchemas, tc.schema+".json")); err == nil {
-				t.Fatalf("Dispatch now publishes %s: read the published schema instead of the copy vendored at 41cfdd26 and delete testdata/contracts/dispatch-14048-41cfdd26", tc.schema)
-			}
-			raw, err := os.ReadFile(filepath.Join("testdata", "contracts", "dispatch-14048-41cfdd26", tc.schema+".json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var schema publishedSchema
-			if err := json.Unmarshal(raw, &schema); err != nil {
-				t.Fatal(err)
-			}
+			schema := readPublishedSchema(t, tc.schema)
 			if schema.AdditionalProperties == nil || *schema.AdditionalProperties {
 				t.Fatalf("%s is not a closed object", tc.schema)
 			}
@@ -219,6 +111,132 @@ func TestTargetReportShapesHoldTheVendoredSchemas(t *testing.T) {
 			}
 			if !slices.Equal(required, publishedRequired) {
 				t.Fatalf("%s requires %v where the mirror requires %v", tc.schema, publishedRequired, required)
+			}
+		})
+	}
+}
+
+// The staging route's answer that legion#15158's handler gave at 5088277b, recorded by a scratch
+// test of that head for build-shadow's pass.json stagings, reads clean through the closed mirror:
+// each field the producer emits is one the mirror holds, a build staging's main_runs sit on the
+// staging, and a GitHub staging carries none. The recording predates the members that the staging
+// route added later, each staging's tested_at and each push's completed_at, timed_out and cancel,
+// so the mirror finds exactly those absent and nothing else.
+func TestTheStagingAnswer5088277bGaveReadsCleanThroughTheMirror(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("testdata", "build-shadow", "staging-route-5088277b.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded struct {
+		Stagings []struct {
+			Pushes []json.RawMessage `json:"pushes"`
+		} `json:"stagings"`
+	}
+	if err := json.Unmarshal(raw, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	var later []string
+	for i, s := range recorded.Stagings {
+		later = append(later, fmt.Sprintf("stagings[%d].tested_at", i))
+		for j := range s.Pushes {
+			for _, member := range []string{"completed_at", "timed_out", "cancel"} {
+				later = append(later, fmt.Sprintf("stagings[%d].pushes[%d].%s", i, j, member))
+			}
+		}
+	}
+	stagings, g := readDispatchStagings("the recorded staging route", raw)
+	var absent []string
+	var other gaps
+	for _, x := range g {
+		if x.reason == "is absent" && slices.Contains(later, x.path) {
+			absent = append(absent, x.path)
+			continue
+		}
+		other = append(other, x)
+	}
+	if len(other) != 0 {
+		t.Fatalf("the recorded answer does not read clean through the mirror: %v", other)
+	}
+	slices.Sort(absent)
+	if !slices.Equal(absent, slices.Sorted(slices.Values(later))) {
+		t.Fatalf("the recorded answer lacks %v, want each later member absent: %v", absent, later)
+	}
+	runs := map[string]int{}
+	for _, s := range stagings {
+		runs[s.Tester+" "+s.ID] = len(s.MainRuns)
+		for _, run := range s.MainRuns {
+			if run.Commit == "" || run.IntendedAt.IsZero() || run.Build.Result == nil || len(run.Build.Jobs) == 0 {
+				t.Errorf("staging %s's main run %+v lacks its commit, launch, result or Jobs", s.ID, run)
+			}
+		}
+	}
+	want := map[string]int{
+		"github 01a2a77e-4700-7000-8000-000000000003": 0,
+		"build 01a2a77e-4500-7000-8000-000000000001":  1,
+		"build 01a2a77e-4600-7000-8000-000000000002":  0,
+	}
+	if !maps.Equal(runs, want) {
+		t.Fatalf("the recorded answer holds main runs %v, want %v", runs, want)
+	}
+	var shape struct {
+		Stagings []map[string]json.RawMessage `json:"stagings"`
+	}
+	if err := json.Unmarshal(raw, &shape); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range shape.Stagings {
+		_, held := s["main_runs"]
+		if github := string(s["tester"]) == `"github"`; held == github {
+			t.Errorf("staging %s (tester %s) holds main_runs %t", s["id"], s["tester"], held)
+		}
+	}
+}
+
+// A push's cancel gives its reason and named as Dispatch stored them. Lost work that an earlier
+// build stored has a null reason and null named (not known), and the mirror reads that clean; a
+// stored empty list (names none) stays an empty list, apart from null.
+func TestTheMirrorReadsACancelsStoredReasonAndNamesAsStored(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		reason any
+		named  any
+		want   string
+	}{
+		{"stored by an earlier build", nil, nil, `{"named":null,"reason":null}`},
+		{"stored with no names", "outside_cancel", []any{}, `{"named":[],"reason":"outside_cancel"}`},
+		{"stored with names", "runs_again", []any{json.Number("101")}, `{"named":[101],"reason":"runs_again"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tree := readStrictFixture(t, "dispatch-stagings.json")
+			var cancel map[string]any
+			for _, s := range tree.(map[string]any)["stagings"].([]any) {
+				for _, p := range s.(map[string]any)["pushes"].([]any) {
+					if c, held := p.(map[string]any)["cancel"].(map[string]any); held && cancel == nil {
+						cancel = c
+					}
+				}
+			}
+			if cancel == nil {
+				t.Fatal("the fixture holds no push with a cancel, so this test reads nothing")
+			}
+			cancel["reason"], cancel["named"] = tc.reason, tc.named
+			stagings, g := readDispatchStagings("the staging route", mustJSON(t, tree))
+			if len(g) != 0 {
+				t.Fatalf("the cancel %s does not read clean through the mirror: %v", tc.name, g)
+			}
+			var got string
+			for _, s := range stagings {
+				for _, p := range s.Pushes {
+					if p.Cancel != nil && got == "" {
+						got = string(mustJSON(t, map[string]any{"reason": p.Cancel.Reason, "named": p.Cancel.Named}))
+					}
+				}
+			}
+			if got != tc.want {
+				t.Errorf("the mirror reads the cancel %s as %s, want %s", tc.name, got, tc.want)
 			}
 		})
 	}

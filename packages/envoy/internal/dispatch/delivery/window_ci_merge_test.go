@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -114,7 +113,7 @@ func TestAnEventModeWindowSettlementReadsNoLegacyRecords(t *testing.T) {
 			}
 			source := windowSource{repo: repo, number: 7, p: p, fields: fields}
 			since := journalLastID(t, ctx, pool)
-			err = applyWindowSourceTx(ctx, pool, runs, mergewindow.ApprovalCheck{}, source, nil)
+			err = applyWindowSourceTx(ctx, pool, runs, source, nil)
 			if stopsServing {
 				if !errors.Is(err, errWindowLegacyUnread) || !errors.Is(err, errWindowNotRecorded) {
 					t.Fatalf("the write after event CI stopped serving = %v, want it handed back", err)
@@ -138,7 +137,7 @@ func TestAMalformedWindowSettlementReadsNoLegacyRecords(t *testing.T) {
 	p := map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head}
 	fields := map[string]json.RawMessage{"check_runs": json.RawMessage(`"not a list"`)}
 	since := journalLastID(t, ctx, pool)
-	err := applyWindowSource(ctx, pool, unreadCIRecords{t}, mergewindow.ApprovalCheck{}, slog.Default(), windowSource{repo: repo, p: p, fields: fields}, nil)
+	err := applyWindowSource(ctx, pool, unreadCIRecords{t}, slog.Default(), windowSource{repo: repo, p: p, fields: fields}, nil)
 	if !errors.Is(err, errWindowMalformed) {
 		t.Fatalf("the malformed settlement answered %v, want malformed without reading legacy CI", err)
 	}
@@ -272,7 +271,7 @@ func TestAWindowSettlementThatBecomesEligibleWaitsForItsLegacyRead(t *testing.T)
 			ctx = withDeliveryID(ctx, "newly-eligible-settlement")
 			source := windowSource{repo: repo, p: p, fields: fields}
 			since := journalLastID(t, ctx, pool)
-			err = applyWindowSourceTx(ctx, pool, runs, mergewindow.ApprovalCheck{}, source, nil)
+			err = applyWindowSourceTx(ctx, pool, runs, source, nil)
 			if !errors.Is(err, errWindowLegacyUnread) || !errors.Is(err, errWindowNotRecorded) {
 				t.Fatalf("the newly eligible settlement answered %v, want hand-back for unread CI", err)
 			}

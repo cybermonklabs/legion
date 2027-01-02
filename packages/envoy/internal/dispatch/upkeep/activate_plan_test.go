@@ -11,13 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-const (
-	ageFillBatchControl = `select kind, id from embeddings where kind in ` + refs.WindowKinds + `
-		and (kind, id) > ($1, $2) order by kind, id limit $3`
-	reconcilePendingControl = `select kind, id from embeddings where (kind, id) > ($1, $2)
-		and (kind = 'issue' or kind in ` + refs.WindowKinds + `)
-		and embedded_hash is distinct from content_hash and not dead order by kind, id limit $3`
-)
+const ageFillBatchControl = `select kind, id from embeddings where kind in ` + refs.WindowKinds + `
+	and (kind, id) > ($1, $2) order by kind, id limit $3`
 
 func TestTheAgeFillsReadStartsAtItsCursor(t *testing.T) {
 	t.Parallel()
@@ -31,22 +26,6 @@ func TestTheAgeFillsReadStartsAtItsCursor(t *testing.T) {
 		"a read whose index condition also tests kind from one that starts at its cursor", control,
 		func(tb testing.TB) {
 			requireCursorScan(tb, "the age fill's control", control, "embeddings_pkey", "ROW(kind, id) > ROW(")
-		})
-}
-
-func TestTheReconcilesPendingReadUsesEmbeddingsPending(t *testing.T) {
-	t.Parallel()
-	plan := activationReadPlan(t, "reconcile_pending", upkeep.ReconcilePending,
-		[]string{"timestamptz", "text", "text", "bigint"},
-		[]string{"'2026-12-10 00:00:00+00'", "'issue'", "'UP-1'", "500"})
-	requireCursorScan(t, "the reconcile's pending read", plan, "embeddings_pending", "ROW(next_attempt_at, kind, id) > ROW(")
-
-	control := activationReadPlan(t, "reconcile_pending_control", reconcilePendingControl,
-		[]string{"text", "text", "bigint"}, []string{"'issue'", "'UP-1'", "500"})
-	explaintest.RequireControlFails(t, "the reconcile's pending read", "the control",
-		"the old primary-key walk from the pending-index scan", control,
-		func(tb testing.TB) {
-			requireCursorScan(tb, "the reconcile's pending control", control, "embeddings_pending", "ROW(next_attempt_at, kind, id) > ROW(")
 		})
 }
 
@@ -102,14 +81,8 @@ var activationReadStatistics = []string{`
 	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'embeddings',
 	       'relpages', greatest(pg_relation_size('public.embeddings') / current_setting('block_size')::bigint, 1)::integer,
 	       'reltuples', 4380881::real, 'relallvisible', 0::integer)`, `
-	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'embeddings_pending',
-	       'relpages', greatest(pg_relation_size('public.embeddings_pending') / current_setting('block_size')::bigint, 2)::integer,
-	       'reltuples', 1000::real, 'relallvisible', 0::integer)`, `
 	select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'embeddings', 'attname', 'kind', 'inherited', false,
 	       'null_frac', 0::real, 'avg_width', 14::integer, 'n_distinct', 5::real,
 	       'most_common_vals', '{document_block,comment_block,message_block,ask_part,issue}'::text,
-	       'most_common_freqs', '{0.6189,0.3301,0.033,0.0124,0.0056}'::real[])`, `
-	select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'embeddings', 'attname', 'dead', 'inherited', false,
-	       'null_frac', 0::real, 'avg_width', 1::integer, 'n_distinct', 1::real,
-	       'most_common_vals', '{f}'::text, 'most_common_freqs', '{1}'::real[])`,
+	       'most_common_freqs', '{0.6189,0.3301,0.033,0.0124,0.0056}'::real[])`,
 }

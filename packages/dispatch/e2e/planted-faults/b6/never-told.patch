@@ -1,8 +1,8 @@
 diff --git a/packages/dispatch/e2e/load-settled-expected.ts b/packages/dispatch/e2e/load-settled-expected.ts
-index 109cf256528..9bca0ec0b9b 100644
+index 9df3693..096afcc 100644
 --- a/packages/dispatch/e2e/load-settled-expected.ts
 +++ b/packages/dispatch/e2e/load-settled-expected.ts
-@@ -36,7 +36,11 @@ export const LOAD_SETTLED_EXPECTED: Record<
+@@ -35,7 +35,11 @@ export const LOAD_SETTLED_EXPECTED: Record<
  > = {
    notification: {
      loaded: "[data-testid=issue-column]",
@@ -16,7 +16,7 @@ index 109cf256528..9bca0ec0b9b 100644
    query: {
      loaded: "[data-testid=issue-column]",
 diff --git a/packages/dispatch/web/src/api/notify-scheduler.ts b/packages/dispatch/web/src/api/notify-scheduler.ts
-index 24d79663da8..c4c9ad12a8c 100644
+index 24d7966..c4c9ad1 100644
 --- a/packages/dispatch/web/src/api/notify-scheduler.ts
 +++ b/packages/dispatch/web/src/api/notify-scheduler.ts
 @@ -1,5 +1,12 @@
@@ -48,7 +48,7 @@ index 24d79663da8..c4c9ad12a8c 100644
    return Object.assign(schedule, { queued: () => waiting.length });
  }
 diff --git a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
-index 56342ae282c..e451a6fd1d6 100644
+index 88433ff..950a881 100644
 --- a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
 +++ b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
 @@ -1,7 +1,8 @@
@@ -60,12 +60,12 @@ index 56342ae282c..e451a6fd1d6 100644
  
 +import { putOffNextRun } from "../../api/notify-scheduler";
  import { issueQuery } from "../../api/queries";
+ import { useFailedRead } from "../../api/query-client";
  import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
- import { textMutedOnCanvas } from "../../theme/classes";
-@@ -55,6 +56,36 @@ export function IssueOutlinePage(): ReactNode {
-  */
- function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-   const issue = useQuery(issueQuery(route.key, true));
+@@ -70,6 +71,36 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
+   const read = issueQuery(route.key, true);
+   const issue = useQuery(read);
+   const failed = useFailedRead(read.queryKey);
 +  // Planted fault (e2e/planted-faults/b6): once the page's reads have all answered, a planted
 +  // query's data is set, whose observer's notification the notify scheduler queues, and the run
 +  // that tells it puts itself off by 300 ms; told, the observer starts one more read. So for

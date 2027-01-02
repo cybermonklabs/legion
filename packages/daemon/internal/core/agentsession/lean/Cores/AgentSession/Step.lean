@@ -49,10 +49,9 @@ def callModel (s : State) : State × List Effect :=
   ({ s with step := s.step + 1, calling := true, joined := s.joined ++ s.waiting, waiting := [] },
     [.callModel s.turn (s.step + 1)])
 
-/-- Whether a turn's end with `code` leaves the inputs of a model call with no reply to wait
-again: only its cost limit does, and a closing session, which takes no more turns. -/
+/-- Unanswered inputs wait again when a turn reaches a budget or the session closes. -/
 def endWaits (s : State) (code : TurnCode) : Bool :=
-  code == .costLimit || s.session == .closing
+  code == .costLimit || code == .stepLimit || s.session == .closing
 
 /-- The state a turn's end leaves: `taken` holds every listed input but the starting ones, and
 `joined` only those that wait again, so nothing recomputes the split later. -/
@@ -92,20 +91,30 @@ def addCalls (turn q : Int64) : List Call → List ToolCall → List Call × Lis
         .planTool tc.id tc.placement ::
           (addCalls turn q (calls ++ [⟨tc.id, tc.placement, turn, .planning, q, 0, false⟩]) rest).2)
 
-/-- The state a reply leaves before its branch: no model call, and the inputs its request held
-moved from `joined` to `taken`, so the turn's end lists them. -/
-def replied (s : State) : State :=
-  { s with calling := false, taken := s.taken ++ s.joined, joined := [] }
+/-- The reply takes the joined inputs and the prefix of waiting inputs that arrived before
+the request was built. -/
+def replied (s : State) (requestSeq : Int64) (fault : Fault) : State :=
+  let seen := fun q : Int64 => fault.answered && decide (0 < requestSeq ∧ q ≤ requestSeq)
+  { s with
+    calling := false
+    taken := s.taken ++ (if fault = .stepLimit then [] else s.joined) ++ s.waiting.takeWhile seen
+    joined := if fault = .stepLimit then s.joined else []
+    waiting := s.waiting.dropWhile seen }
 
-def reply (s : State) (q t k : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault) :
+/-- The state a reply leaves when it answered (`fault.answered`): the model read the log up to its
+request seq `r`. -/
+def markShown (s : State) (r : Int64) (fault : Fault) : State :=
+  { s with shown := if fault.answered && s.shown < r then r else s.shown }
+
+def reply (s : State) (q t k r : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault) :
     State × List Effect :=
   if s.phase == .running && s.calling && t == s.turn && k == s.step then
-    if fault != .none then endTurn (replied s) fault.code
+    if fault != .none then endTurn (markShown (replied s r fault) r fault) fault.code
     else if (addCalls s.turn q s.calls calls).2 != [] then
-      ({ replied s with calls := (addCalls s.turn q s.calls calls).1 },
+      ({ markShown (replied s r fault) r fault with calls := (addCalls s.turn q s.calls calls).1 },
         (addCalls s.turn q s.calls calls).2)
-    else if !final || s.waiting != [] then callModel (replied s)
-    else endTurn (replied s) .done
+    else if !final || (replied s r fault).waiting != [] then callModel (markShown (replied s r fault) r fault)
+    else endTurn (markShown (replied s r fault) r fault) .done
   else (s, [])
 
 def toolPlanned (s : State) (id : String) (endsTurn : Bool) : State × List Effect :=
@@ -142,11 +151,12 @@ def afterClose (s : State) : State × List Effect :=
       | none => callModel s
   else (s, [])
 
-def toolResult (s : State) (id : String) (q : Int64) : State × List Effect :=
+def toolResult (s : State) (id : String) (q : Int64) (r : ResultStatus) : State × List Effect :=
   if !known s.calls id then ({ s with calls := s.calls ++ [tombstone s id q] }, [])
   else if !hasOpen s.calls id then (s, [])
   else afterClose { s with calls := s.calls.map fun c =>
-    if c.id == id && c.status != .done then { c with status := .done, closed := q } else c }
+    if c.id == id && c.status != .done then
+      { c with status := .done, closed := q, endsTurn := c.endsTurn && r == .ok } else c }
 
 /-- Each call that never started, closed at seq `q`. -/
 def closeUnstarted (calls : List Call) (q : Int64) : List Call :=
@@ -265,27 +275,34 @@ def unanswered (s : State) : Int64 :=
       (fun oldest q => if oldest == 0 || q < oldest then q else oldest) 0
   else 0
 
-/-- The newest seq that splits no call and covers no input the open model call's reply has not
-answered, found by moving below each call that splits it. -/
+/-- The newest seq the model has read: `shown`, or `seq` where that is lower. -/
+def readTo (s : State) : Int64 :=
+  if s.shown < s.seq then s.shown else s.seq
+
+/-- The newest seq that the model has read, splits no call and covers no input the open model
+call's reply has not answered, found by moving below each call that splits it. -/
 def boundary (s : State) : Int64 :=
   lower s.calls (s.calls.length + 1)
-    (if 0 < unanswered s && unanswered s - 1 < s.seq then unanswered s - 1 else s.seq)
+    (if 0 < unanswered s && unanswered s - 1 < readTo s then unanswered s - 1 else readTo s)
 
 /-- A compaction request: a checkpoint up to the newest boundary, or `compactSkipped` when no
 boundary is above the newest checkpoint; nothing while a compaction runs, whose outcome ends the
 request. -/
 def contextFull (s : State) (method : String) : State × List Effect :=
   if s.compacting then (s, [])
-  else if s.floor < boundary s && boundary s ≤ s.seq && validBoundary s.calls (boundary s) then
+  else if s.floor < boundary s && boundary s ≤ s.seq && boundary s ≤ s.shown &&
+      validBoundary s.calls (boundary s) then
     ({ s with compacting := true, method := method, coversTo := boundary s },
       [.compact method (boundary s)])
   else (s, [.compactSkipped "nothing_to_compact"])
 
 /-- No compaction method produced a checkpoint: the owed Compact is dropped, and a starting or
-running turn is stopped with `context_overflow` as a cancel does; with none open the next input
-tries again. -/
-def compactFailed (s : State) : State × List Effect :=
-  stopTurn { s with compacting := false, method := "", coversTo := 0 } .contextOverflow
+running turn is stopped as a cancel does, with `history_refused` when the compaction was the repair
+of a window a provider refused, else with `context_overflow`; with none open the next input tries
+again. -/
+def compactFailed (s : State) (historyRefused : Bool) : State × List Effect :=
+  stopTurn { s with compacting := false, method := "", coversTo := 0 }
+    (if historyRefused then .historyRefused else .contextOverflow)
 
 def recoverCall (s : State) (found : List String) (c : Call) : Call × List Effect :=
   match c.status with
@@ -309,6 +326,7 @@ def recoverCalls (s : State) (found : List String) : List Call → List Call × 
 no input of the open model call, and splits no call. -/
 def keepCompact (s : State) : Bool :=
   s.compacting && decide (s.floor < s.coversTo) && decide (s.coversTo ≤ s.seq) &&
+    decide (s.coversTo ≤ s.shown) &&
     (unanswered s == 0 || decide (s.coversTo < unanswered s)) &&
     validBoundary s.calls s.coversTo
 
@@ -336,10 +354,10 @@ def step (s : State) (e : Event) : State × List Effect :=
     | .opened p => ({ s with parent := p }, [])
     | .input q wake => seqOfFresh s q (input · q wake)
     | .turnStarted q t => seqOfFresh s q (turnStarted · t)
-    | .reply q t k calls final fault => seqOfFresh s q (reply · q t k calls final fault)
+    | .reply q t k r calls final fault => seqOfFresh s q (reply · q t k r calls final fault)
     | .toolPlanned q id ends => seqOfFresh s q (toolPlanned · id ends)
     | .toolStarted q id => (toolStarted (advance s q) id q, [])
-    | .toolResult q id _ => toolResult (advance s q) id q
+    | .toolResult q id r => toolResult (advance s q) id q r
     | .cancelRequested q => seqOfFresh s q cancelRequested
     | .closeRequested q => seqOfFresh s q closeRequested
     | .limitReached t => limitReached s t
@@ -351,7 +369,7 @@ def step (s : State) (e : Event) : State × List Effect :=
     | .leaseLost => ({ s with lost := true }, [])
     | .recovered live exited _ => recovered s live exited
     | .contextFull m => contextFull s m
-    | .compactFailed => compactFailed s
+    | .compactFailed r => compactFailed s r
 
 /-- Runs `es` from `s` with `step`, answering the last state and every effect in order. -/
 def runWith (step : State → Event → State × List Effect) : State → List Event → State × List Effect

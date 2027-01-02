@@ -3,34 +3,36 @@
 package testserver
 
 import (
-	"crypto/ecdsa"
+	"bytes"
 	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipherfake"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const DelegationProject = "ACME"
+
+// DelegationAPIRig is Dispatch in front of the secrets broker's fake, with the token of a session
+// that the Legion daemon of DelegationProject acts for. The daemon's key is Caller's, and its own
+// token is DaemonToken.
 type DelegationAPIRig struct {
 	*BrokerTokenRig
-	BrokerFixture *ciphertest.DelegationRig
-	Caller        *BrokerCaller
-	Token         string
-	Subject       string
-	Person        string
-	Service       string
-	Sends         *atomic.Int64
+	Fake        *cipherfake.Broker
+	DaemonToken string
+	Caller      *BrokerCaller
+	Token       string
+	Subject     string
+	Person      string
+	Service     string
+	Sends       *atomic.Int64
 }
 
 func NewDelegationAPIRig(t *testing.T) *DelegationAPIRig {
@@ -45,60 +47,43 @@ func NewDelegationAPIRigWithRoles(t *testing.T, roles *apitest.RoleRouteListener
 
 func NewDelegationAPIRigOn(t *testing.T, roles *apitest.RoleRouteListener, serving TestServerOptions) *DelegationAPIRig {
 	t.Helper()
-	fixture := ciphertest.NewDelegationRig(t)
-	if fixture.Response.Status != http.StatusOK || fixture.Response.AccessToken == "" {
-		t.Fatalf("real broker delegation issuance = %d %s; want 200 and an access token before Dispatch proof", fixture.Response.Status, fixture.Response.Body)
-	}
-	var issued struct {
-		Active       bool     `json:"active"`
-		Subject      string   `json:"sub"`
-		Session      string   `json:"session"`
-		ProjectScope string   `json:"project_scope"`
-		Projects     []string `json:"projects"`
-		Person       string   `json:"person"`
-		Service      string   `json:"service"`
-		Act          struct {
-			Subject string `json:"sub"`
-		} `json:"act"`
-	}
-	raw := fixture.Broker.RawIntrospect(t, fixture.Response.AccessToken)
-	if err := json.Unmarshal(raw, &issued); err != nil {
-		t.Fatalf("decode real authenticated introspection: %v", err)
-	}
-	if !issued.Active || issued.Subject != fixture.Subject.Session || issued.Session != fixture.Subject.Session ||
-		issued.Act.Subject != "legion-daemon:ACME" || issued.ProjectScope != "delegated" ||
-		len(issued.Projects) != 1 || issued.Projects[0] != "ACME" || issued.Person != ciphertest.DelegationPerson {
-		t.Fatalf("real issued delegation introspection = %s; want subject, daemon act and subject's ACME owner", raw)
-	}
+	fake := cipherfake.New()
+	brokerServer := httptest.NewServer(fake)
+	testcleanup.Add(t, brokerServer.Close)
+	caller := NewBrokerCaller(t)
 	listenerURL, sends := apitest.DelegationListener(t, roles)
 	serving.EnvoyURL, serving.TestHooks = listenerURL, true
-	serving.BrokerTokens = func(database *store.Store) *ciphertoken.Verifier {
-		options := ciphertoken.Options{
-			BrokerURL: fixture.Broker.URL,
-			Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, fixture.Broker.UIToken)),
-			Origins:   []string{apitest.TestServerURL}, Replay: dpopreplay.NewPatientDPoPProofsForTest(database.Pool), Address: auth.ForwardedAddress,
-			ServesReadOnly: true, ServesResults: true, ServesApproveOnly: true,
-		}
-		apitest.ServeDelegationForTest(&options)
-		verifier, err := ciphertoken.New(options)
-		if err != nil {
-			t.Fatalf("real broker verifier: %v", err)
-		}
-		return verifier
-	}
+	serving.BrokerTokens = apitest.StubBrokerTokensAt(t, brokerServer.URL, apitest.ServeDelegationForTest)
 	handler, database, deps, served := NewRegisteredTestServer(t, serving)
-	apitest.SeedPeople(t, database, ciphertest.DelegationPerson)
-	return &DelegationAPIRig{
+	daemon := LiveDaemonTokenOf(caller.Jkt, DelegationProject)
+	daemon.Person = "daemon@example.com"
+	subject := cipherfake.Token{Session: "acme-agent", Person: "agent@example.com"}
+	apitest.SeedPeople(t, database, subject.Person)
+	rig := &DelegationAPIRig{
 		BrokerTokenRig: &BrokerTokenRig{Handler: handler, Database: database, Deps: deps, Served: served},
-		BrokerFixture:  fixture, Caller: DelegationCaller(t, fixture.Daemon.Key), Token: fixture.Response.AccessToken,
-		Subject: fixture.Subject.Session, Person: issued.Person, Service: issued.Service, Sends: sends,
+		Fake:           fake, DaemonToken: fake.MintToken(daemon), Caller: caller, Sends: sends,
 	}
+	return rig.ActingFor(subject)
 }
 
-func DelegationCaller(t *testing.T, key *ecdsa.PrivateKey) *BrokerCaller {
+// ActingFor is the rig with the daemon's token for another session, whose name and whose person or
+// service subject holds.
+func (rig *DelegationAPIRig) ActingFor(subject cipherfake.Token) *DelegationAPIRig {
+	acting := *rig
+	acting.Token = rig.Fake.MintDelegatedToken(rig.DaemonToken, subject)
+	acting.Subject, acting.Person, acting.Service = subject.Session, subject.Person, subject.Service
+	return &acting
+}
+
+// SubjectsOwnToken is the token that the session holds itself, with the caller whose key it is bound
+// to.
+func (rig *DelegationAPIRig) SubjectsOwnToken(t *testing.T) (string, *BrokerCaller) {
 	t.Helper()
-	caller := ciphertokentest.NewCallerWith(t, key)
-	return &BrokerCaller{Caller: caller, Jkt: caller.JKT()}
+	caller := NewBrokerCaller(t)
+	return rig.Fake.MintToken(cipherfake.Token{
+		Session: rig.Subject, Person: rig.Person, Service: rig.Service,
+		ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{DelegationProject}, Thumbprint: caller.Jkt,
+	}), caller
 }
 
 func (rig *DelegationAPIRig) Send(t *testing.T, method, path string, body any, key string) *httptest.ResponseRecorder {
@@ -145,23 +130,60 @@ func (rig *DelegationAPIRig) DeliveredMessage(t *testing.T, create func() string
 
 func (rig *DelegationAPIRig) Scene(t *testing.T, project apitest.ProjectFixture) apitest.DelegationScene {
 	t.Helper()
+	return rig.sceneOf(t, project, func(string) bool { return true })
+}
+
+var sceneParts = apitest.DelegationScene{
+	ProjectFixture:  apitest.ProjectFixture{Comment: "part-comment", Message: "part-message", Ask: "part-ask"},
+	DocumentComment: "part-document-comment", Mentioned: "part-mentioned", Delivered: "part-delivered", Conversation: "part-conversation",
+}
+
+// OperationScene creates only the parts of a Scene that the path or the body of the operation names.
+func (rig *DelegationAPIRig) OperationScene(
+	t *testing.T, project apitest.ProjectFixture, operation func(apitest.DelegationScene) apitest.DelegationOperation,
+) apitest.DelegationScene {
+	t.Helper()
+	named := operation(sceneParts)
+	text, err := json.Marshal([]any{named.Path, named.Body})
+	if err != nil {
+		t.Fatalf("encode the operation %s: %v", named.Name, err)
+	}
+	return rig.sceneOf(t, project, func(part string) bool { return bytes.Contains(text, []byte(part)) })
+}
+
+func (rig *DelegationAPIRig) sceneOf(t *testing.T, project apitest.ProjectFixture, wanted func(part string) bool) apitest.DelegationScene {
+	t.Helper()
 	scene := apitest.DelegationScene{ProjectFixture: project}
-	scene.Comment = SeededID(t, rig.BrokerTokenRig, "comment", "/api/v1/issues/"+project.Issue+"/comments", map[string]any{"body": "A remark on " + project.Key + "."})
-	scene.Message = apitest.CreateIssueMessage(t, rig.Handler, project.Issue, map[string]any{"body": "A note on " + project.Key + "."}, "alice").ID
-	scene.Ask = SeededID(t, rig.BrokerTokenRig, "ask", "/api/v1/issues/"+project.Issue+"/asks", map[string]any{"question": "Which answer for " + project.Key + "?"})
-	scene.DocumentComment = SeededID(t, rig.BrokerTokenRig, "document comment", "/api/v1/artifacts/"+project.Document+"/comments", map[string]any{"body": "A project remark."})
-	scene.Mentioned = SeededID(t, rig.BrokerTokenRig, "mentioned comment", "/api/v1/issues/"+project.Issue+"/comments", map[string]any{
-		"body": "Can you answer?", "mentions": []map[string]any{{"target": "session:" + rig.Subject}},
-	})
-	SettledCommentDeliveries(t, rig.Database, scene.Mentioned)
-	scene.Delivered = rig.DeliveredMessage(t, func() string {
-		return apitest.CreateIssueMessage(t, rig.Handler, project.Issue, map[string]any{
-			"body": "An issue delivery.", "target": "session:" + rig.Subject, "delivery": "btw",
-		}, "alice").ID
-	})
-	scene.Conversation = rig.DeliveredMessage(t, func() string {
-		return CreatedID(t, apitest.PostAgentMessage(t, rig.Handler, rig.Subject, map[string]any{"body": "A conversation question.", "delivery": "btw"}, "alice"))
-	})
+	if wanted(sceneParts.Comment) {
+		scene.Comment = SeededID(t, rig.BrokerTokenRig, "comment", "/api/v1/issues/"+project.Issue+"/comments", map[string]any{"body": "A remark on " + project.Key + "."})
+	}
+	if wanted(sceneParts.Message) {
+		scene.Message = apitest.CreateIssueMessage(t, rig.Handler, project.Issue, map[string]any{"body": "A note on " + project.Key + "."}, "alice").ID
+	}
+	if wanted(sceneParts.Ask) {
+		scene.Ask = SeededID(t, rig.BrokerTokenRig, "ask", "/api/v1/issues/"+project.Issue+"/asks", map[string]any{"question": "Which answer for " + project.Key + "?"})
+	}
+	if wanted(sceneParts.DocumentComment) {
+		scene.DocumentComment = SeededID(t, rig.BrokerTokenRig, "document comment", "/api/v1/artifacts/"+project.Document+"/comments", map[string]any{"body": "A project remark."})
+	}
+	if wanted(sceneParts.Mentioned) {
+		scene.Mentioned = SeededID(t, rig.BrokerTokenRig, "mentioned comment", "/api/v1/issues/"+project.Issue+"/comments", map[string]any{
+			"body": "Can you answer?", "mentions": []map[string]any{{"target": "session:" + rig.Subject}},
+		})
+		SettledCommentDeliveries(t, rig.Database, scene.Mentioned)
+	}
+	if wanted(sceneParts.Delivered) {
+		scene.Delivered = rig.DeliveredMessage(t, func() string {
+			return apitest.CreateIssueMessage(t, rig.Handler, project.Issue, map[string]any{
+				"body": "An issue delivery.", "target": "session:" + rig.Subject, "delivery": "btw",
+			}, "alice").ID
+		})
+	}
+	if wanted(sceneParts.Conversation) {
+		scene.Conversation = rig.DeliveredMessage(t, func() string {
+			return CreatedID(t, apitest.PostAgentMessage(t, rig.Handler, rig.Subject, map[string]any{"body": "A conversation question.", "delivery": "btw"}, "alice"))
+		})
+	}
 	return scene
 }
 

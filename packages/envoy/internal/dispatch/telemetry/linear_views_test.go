@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -186,9 +186,6 @@ var claimChangesParts = []casePart[*claimChanges]{
 
 var claimChangesLeft partsLeft[*claimChanges]
 
-// runClaimChanges runs the part of claimChangesParts the test names (runCasePart). The case reads
-// and writes ClickHouse alone, over HTTP, so a part that goes on from the store the part before it
-// left needs no connection or reader of that part.
 func runClaimChanges(t *testing.T) {
 	t.Helper()
 	runCasePart(t, &claimChangesLeft, claimChangesParts, func(t *testing.T) *claimChanges { return &claimChanges{t: t} },
@@ -227,7 +224,7 @@ func (v *claimChanges) readsOneIssue() {
 		quadratic := viewBeside(t, store, view, quadraticMigrations[view], "_quadratic")
 		memory, err = readUnder(t, store, telemetrytest.Admin, "SELECT * FROM "+quadratic+claimChangesIssue, claimChangesReadLimit)
 		t.Logf("control: the quadratic events.%s of CLM-1: %d bytes at its peak, %v", view, memory, err)
-		if !telemetry.IsCode(err, 241) {
+		if !eventstoreaccess.IsCode(err, 241) {
 			t.Errorf("control: the quadratic events.%s of CLM-1 under max_memory_usage %d answered %v, want its memory limit (code 241)", view, claimChangesReadLimit, err)
 		}
 	}
@@ -240,7 +237,7 @@ func (v *claimChanges) selectsWithQuadratic(view string) {
 	restore := viewInPlace(t, store, view, quadraticMigrations[view])
 	memory, err := readUnder(t, store, telemetrytest.Schema, refreshSelect(t), claimChangesRefreshLimit)
 	t.Logf("control: the refresh's SELECT of the 20 issues with the quadratic events.%s: %d bytes at its peak, %v", view, memory, err)
-	if !telemetry.IsCode(err, 241) {
+	if !eventstoreaccess.IsCode(err, 241) {
 		t.Errorf("control: the refresh's SELECT with the quadratic events.%s under max_memory_usage %d answered %v, want its memory limit (code 241)", view, claimChangesRefreshLimit, err)
 	}
 	restore()
@@ -333,29 +330,25 @@ func refreshSelect(t *testing.T) string {
 
 // readUnder runs query as login under max_memory_usage limit, its answer discarded, and answers
 // the memory system.query_log gives it at its end, finished or failed, with the query's error.
-func readUnder(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string, limit int) (int, error) {
+func readUnder(t *testing.T, store *telemetrytest.Store, login eventstoreaccess.Login, query string, limit int) (int, error) {
 	t.Helper()
 	comment := "linear-" + uuid.NewString()
 	_, err := store.Client(login).Query(t.Context(), query+" FORMAT Null SETTINGS max_memory_usage = "+strconv.Itoa(limit)+
 		", query_plan_join_swap_table = 0, log_comment = '"+comment+"'")
-	var refused *telemetry.Error
+	var refused *eventstoreaccess.Error
 	if err != nil && !errors.As(err, &refused) {
 		t.Fatalf("%s as %s: %v", query, login.User, err)
 	}
-	if err != nil {
-		// A refusal is what its caller checks (its code, such as the memory limit's 241); its peak
-		// is only logged, and the server can log a refused query with no peak (ExceptionBeforeStart,
-		// or a hard limit that refuses the allocation before it counts).
+	flushedLogQuery := func(columns string) string {
 		store.FlushLogs(t)
-		return count(t, store, "SELECT max(memory_usage) FROM system.query_log WHERE log_comment = '"+comment+"' AND type != 'QueryStart'"), err
+		return "SELECT " + columns + " FROM system.query_log WHERE log_comment = '" + comment + "' AND type != 'QueryStart'"
 	}
-	// The server can answer a query before it logs the query's end, and the peak of no logged row
-	// reads 0: a bound or a control on the peak of an answered read would pass on nothing. So read
-	// the log until it holds the query's end, and take a peak of 0 as no measurement either.
+	if err != nil {
+		return count(t, store, flushedLogQuery("max(memory_usage)")), err
+	}
 	logged := ""
 	testwait.Eventually(t, "the end of the query "+comment+" in system.query_log", func() bool {
-		store.FlushLogs(t)
-		logged = store.Query(t, telemetrytest.Admin, "SELECT count(), max(memory_usage) FROM system.query_log WHERE log_comment = '"+comment+"' AND type != 'QueryStart'")
+		logged = store.Query(t, telemetrytest.Admin, flushedLogQuery("count(), max(memory_usage)"))
 		return !strings.HasPrefix(logged, "0\t")
 	})
 	_, peak, _ := strings.Cut(logged, "\t")

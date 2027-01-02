@@ -9,12 +9,14 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -40,13 +42,15 @@ type issueScanRecord struct {
 	Relation  string
 	Part      issueScanPart
 	CTE       string
+	Index     string
+	IndexCond string
 	Node      explaintest.Node
 	RowsRead  float64
 }
 
 func (r issueScanRecord) String() string {
-	return fmt.Sprintf("[%s stmt#%d %s part=%s cte=%q alias=%q %s cond=%q filter=%q loops=%.0f rows=%.0f remFilter=%.0f remRecheck=%.0f heap=%.0f => read=%.0f]",
-		r.PlanKind, r.Statement, r.Relation, r.Part, r.CTE, r.Node.Alias, r.Node.String(),
+	return fmt.Sprintf("[%s stmt#%d %s part=%s cte=%q index=%q alias=%q %s cond=%q filter=%q loops=%.0f rows=%.0f remFilter=%.0f remRecheck=%.0f heap=%.0f => read=%.0f]",
+		r.PlanKind, r.Statement, r.Relation, r.Part, r.CTE, r.Index, r.Node.Alias, r.Node.String(),
 		r.Node.IndexCond, r.Node.Filter, r.Node.Loops, r.Node.Rows,
 		r.Node.RowsRemovedByFilter, r.Node.RowsRemovedByIndexRecheck, r.Node.HeapFetches, r.RowsRead)
 }
@@ -220,12 +224,11 @@ func (rig *v2IssueScanRig) Send(t *testing.T, req *http.Request, mayReadNothing 
 		if trimmed == "" || trimmed == storetest.PoolPing || isTxControlSQL(trimmed) {
 			continue
 		}
-		lower := strings.ToLower(trimmed)
-		namesIssues := strings.Contains(lower, issuesTable) || strings.Contains(lower, lastEventTable)
+		measures := v2IssueScanMeasures(strings.ToLower(trimmed))
 		matched := false
 		for j := tracedIdx; j < len(traced); j++ {
 			if strings.TrimSpace(traced[j].Sql) == trimmed {
-				if namesIssues {
+				if measures {
 					measured = append(measured, traced[j])
 				}
 				tracedIdx = j + 1
@@ -233,14 +236,25 @@ func (rig *v2IssueScanRig) Send(t *testing.T, req *http.Request, mayReadNothing 
 				break
 			}
 		}
-		if !matched && namesIssues {
-			t.Fatalf("untraced wire statement touched issues or issue_last_event: %q (traced had %d entries)", trimmed, len(traced))
+		if !matched && measures {
+			t.Fatalf("untraced wire statement touched issues or a relation of an item's summary: %q (traced had %d entries)", trimmed, len(traced))
 		}
 	}
 	if len(measured) == 0 && !mayReadNothing {
 		t.Fatalf("%s %s sent no SQL statements", req.Method, req.URL.RequestURI())
 	}
 	return rec, measured
+}
+
+func v2IssueScanMeasures(statement string) bool {
+	names := func(name string) bool { return strings.Contains(statement, name) }
+	if names(issuesTable) || names(lastEventTable) {
+		return true
+	}
+	findsTheEventHorizon := names("event_horizon") || names("pg_current_xact_id")
+	return slices.ContainsFunc(v2PageRelations, func(relation v2PageRelation) bool {
+		return names(relation.name) && (relation.name != "events" || !findsTheEventHorizon)
+	})
 }
 
 func isTxControlSQL(trimmed string) bool {
@@ -324,13 +338,16 @@ func collectIssueScans(t *testing.T, planKind string, stmtNum int, sqlText strin
 			rowsRead += node.HeapFetches
 		}
 		cte := cteOf(idx)
-		part := classifyIssueScan(sqlText, cte, node, nodes, idx)
+		index, indexCond := scanIndex(nodes, idx)
+		part := classifyIssueScan(sqlText, cte, node, index, indexCond)
 		scans = append(scans, issueScanRecord{
 			PlanKind:  planKind,
 			Statement: stmtNum,
 			Relation:  node.Relation,
 			Part:      part,
 			CTE:       cte,
+			Index:     index,
+			IndexCond: indexCond,
 			Node:      node,
 			RowsRead:  rowsRead,
 		})
@@ -338,20 +355,18 @@ func collectIssueScans(t *testing.T, planKind string, stmtNum int, sqlText strin
 	return scans
 }
 
-func classifyIssueScan(sqlText, cte string, node explaintest.Node, nodes []explaintest.Node, idx int) issueScanPart {
-	indexName := node.Index
-	indexCond := node.IndexCond
-	if node.Type == "Bitmap Heap Scan" {
+func scanIndex(nodes []explaintest.Node, idx int) (name, cond string) {
+	if nodes[idx].Type == "Bitmap Heap Scan" {
 		for _, childIdx := range explaintest.Children(nodes)[idx] {
-			child := nodes[childIdx]
-			if child.Type == "Bitmap Index Scan" && child.Index != "" {
-				indexName = child.Index
-				indexCond = child.IndexCond
-				break
+			if child := nodes[childIdx]; child.Type == "Bitmap Index Scan" && child.Index != "" {
+				return child.Index, child.IndexCond
 			}
 		}
 	}
+	return nodes[idx].Index, nodes[idx].IndexCond
+}
 
+func classifyIssueScan(sqlText, cte string, node explaintest.Node, indexName, indexCond string) issueScanPart {
 	switch node.Type {
 	case "Seq Scan":
 		return issueScanUnclassified
@@ -367,7 +382,7 @@ func classifyIssueScan(sqlText, cte string, node explaintest.Node, nodes []expla
 		return classifyLastEventScan(cte, node, indexName)
 	}
 
-	if strings.TrimSpace(sqlText) == "select key from issues where key = $1" && indexName == "issues_pkey" {
+	if strings.TrimSpace(sqlText) == core.IssueHeldQuery && indexName == "issues_pkey" {
 		return issueScanStart
 	}
 	if (node.Alias == "named_parent" || strings.HasPrefix(node.Alias, "named_parent_")) && indexName == "issues_pkey" {
@@ -492,6 +507,9 @@ func sqlParamsAndLiterals(t *testing.T, arguments []any) (params []string, liter
 				}
 				literals = append(literals, "array["+strings.Join(elems, ", ")+"]::smallint[]")
 			}
+		case time.Time:
+			params = append(params, "timestamptz")
+			literals = append(literals, quote(v.UTC().Format(time.RFC3339Nano))+"::timestamptz")
 		case *time.Time:
 			params = append(params, "timestamptz")
 			if v == nil {

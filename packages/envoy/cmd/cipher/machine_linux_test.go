@@ -221,7 +221,7 @@ type grantSessionResult struct {
 func TestGrantSessionHelper(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("AGENT_SECRETS_GRANT_HELPER") == "" {
-		t.Skip("subprocess helper")
+		t.Fatal("AGENT_SECRETS_GRANT_HELPER is unset: the parent sets it when it starts this child")
 	}
 	binary := os.Getenv("AGENT_SECRETS_GRANT_BINARY")
 	resultsPath := os.Getenv("AGENT_SECRETS_GRANT_RESULTS")

@@ -464,12 +464,8 @@ func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRou
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id":"reply"}`))
 		default:
-			code := "NOT_FOUND"
-			if strings.HasPrefix(req.Path, "/api/v2/") {
-				code = "NO_ROUTE"
-			}
 			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": "no route for " + req.Method + " " + req.Path})
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "NO_ROUTE", "error": "no route for " + req.Method + " " + req.Path})
 		}
 	})
 	r.cfg.Dispatch = dispatch.New(r.dispatch.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
@@ -916,8 +912,8 @@ func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.
 	r.holder = "ses_tester"
 	r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
 	r.drain()
-	if q := r.only(); q.State != store.QuestionForwarded || q.ForwardDelivered || r.answerCount() != 0 {
-		t.Fatalf("question = %s, delivered %t; want a held forward, nothing answered", q.State, q.ForwardDelivered)
+	if q := r.only(); q.State != store.QuestionReceived || q.ForwardDelivered || r.answerCount() != 0 {
+		t.Fatalf("question = %s, delivered %t; want it taken back from the refused forward, nothing answered", q.State, q.ForwardDelivered)
 	}
 	forwards := func() []string {
 		var keys []string

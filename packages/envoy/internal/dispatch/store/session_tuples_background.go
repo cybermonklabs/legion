@@ -15,15 +15,15 @@ import (
 // SessionTuplesPollInterval is the idle interval of the persistent session tuple worker.
 const SessionTuplesPollInterval = time.Second
 
-const sessionTuplesPaced = `not exists (select from public.people where member_kind is distinct from 'full')`
+const sessionTuplesPaced = `not ` + MayHideSQL
 
-// DrainSessionTuplesInBackground drains marked sessions. While nobody is a limited member it takes turns with the key fill: it
+// DrainSessionTuplesInBackground drains marked sessions. While row security is off and nobody is a limited member it takes turns with the key fill: it
 // begins once the fill has reached its last table, graph_tuples, or ended, it stops while the fill is paused, and it calls
-// wait after each step and rests as long, with the workers of every other process. A watch of the fill that has ended stops it too, but only while a fill is left to do, since a
+// wait after each step and rests as long, and at least a third of the step's time, with the workers of every other process. A watch of the fill that has ended stops it too, but only while a fill is left to do, since a
 // session can be marked long after that. The fill writes no batch of that table while a mark is left, so one pace holds
 // both. A step writes each tuple of its session, and the fill passes over one that has its key, so together they write a
-// tuple once. A limited member ends both the waiting and the pace, and a private project neither, since the server's own
-// checks hold what it answers and no answer reads the keys yet.
+// tuple once. Row security that is on, or a limited member, ends both the waiting and the pace. A private project alone
+// ends neither, since the server's own checks hide it and no answer reads the keys while row security is off.
 // While it keeps the pace a step also takes its turn with the batches of the fill and gives way to a migration
 // (takeBatchTurn). The caller runs another pass at SessionTuplesPollInterval.
 func (s *Store) DrainSessionTuplesInBackground(ctx context.Context, log *slog.Logger, c clock.Clock, wait KeyFillWait) error {
@@ -68,7 +68,7 @@ func (s *Store) DrainSessionTuplesInBackground(ctx context.Context, log *slog.Lo
 				return errors.Join(stepErr, err)
 			}
 			if paced {
-				pause := max(wait(duty, walBytesPerSecond, elapsed, walBytes), elapsed)
+				pause := restAfter(elapsed, wait(duty, walBytesPerSecond, elapsed, walBytes))
 				if err := s.restForAll(ctx, turn, pause, stepErr); err != nil {
 					return errors.Join(stepErr, err)
 				}

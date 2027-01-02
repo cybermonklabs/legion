@@ -125,7 +125,7 @@ type Registry struct {
 	serviceSince    func() time.Time
 	mu              sync.RWMutex
 	cache           kvwatch.Copy[storedRow]
-	unanswered      map[string]unansweredRemoval
+	unanswered      map[string]unansweredWrite
 	chunks          *kvchunk.Chunks
 	index           *subjectIndex
 	watcher         *kvwatch.Watcher
@@ -140,6 +140,9 @@ type Registry struct {
 	timers          clock.Clock
 	reaperCounters  ReaperCounters
 	subjectGuard    bus.JetStreamAPI
+	roleGuard       bus.KeyGuard
+	holderElsewhere HolderElsewhere
+	roleFreeing     RoleFreeing
 }
 
 type OpenOption func(*openOpts)
@@ -172,6 +175,45 @@ func newOpenOpts(options []OpenOption) openOpts {
 
 func WithLogger(log *slog.Logger) OpenOption {
 	return func(o *openOpts) { o.log = log }
+}
+
+// HolderElsewhere says whether sessionID holds a role which another program serves.
+type HolderElsewhere func(ctx context.Context, role, sessionID string) (bool, error)
+
+// GuardRoles has guard say, for each read and each write of a role's claim from now on, whether this
+// registry may act on that role now. A refusal is the error of the read or the write, as a claim that nobody
+// can read is, and nothing was written. A renewal, the release of the roles that a rule refuses, and the
+// reaper pass over such a role and report no failure. A session's interest row keeps the notice lane of
+// such a role where elsewhere names the session as its holder, and as it is where elsewhere cannot say.
+// The watched copy of the claims and a scan of the bucket ask no guard.
+func (r *Registry) GuardRoles(guard bus.KeyGuard, elsewhere HolderElsewhere) {
+	r.kvMu.Lock()
+	defer r.kvMu.Unlock()
+	r.roleGuard, r.holderElsewhere = guard, elsewhere
+}
+
+// RoleFreeing is what a program does before its registry frees a role that nobody then holds. Each
+// function gets the role and the session that holds it. Where it answers an error, the claim stays.
+// Release runs once in each release that frees a role, before the release's first delete of the claim.
+// Reap begins a pass of the reaper and answers what the pass runs before it deletes a claim.
+type RoleFreeing struct {
+	Release func(ctx context.Context, role, holder string) error
+	Reap    func() func(ctx context.Context, role, holder string) error
+}
+
+// BeforeRolesAreFreed has freeing run before each release and each reap of a role's claim from now on. A
+// claim of another session over the holder's is no release. The delete of a claim that the reaper cannot
+// read names no holder, so nothing runs before it.
+func (r *Registry) BeforeRolesAreFreed(freeing RoleFreeing) {
+	r.kvMu.Lock()
+	defer r.kvMu.Unlock()
+	r.roleFreeing = freeing
+}
+
+func (r *Registry) freeing() RoleFreeing {
+	r.kvMu.RLock()
+	defer r.kvMu.RUnlock()
+	return r.roleFreeing
 }
 
 func WithReplicas(n int) OpenOption {
@@ -390,10 +432,26 @@ func (r *Registry) Logger() *slog.Logger {
 	return r.logger()
 }
 
+// Serves says whether the guard lets this registry act on role now.
+func (r *Registry) Serves(role string) bool { return r.refusal(role) == nil }
+
+func (r *Registry) refusal(role string) error {
+	if guard, _ := r.guards(); guard != nil {
+		return guard(role)
+	}
+	return nil
+}
+
+func (r *Registry) guards() (bus.KeyGuard, HolderElsewhere) {
+	r.kvMu.RLock()
+	defer r.kvMu.RUnlock()
+	return r.roleGuard, r.holderElsewhere
+}
+
 func (r *Registry) roles() bus.KeyValue {
 	r.kvMu.RLock()
 	defer r.kvMu.RUnlock()
-	return r.roleKV
+	return r.roleKV.WithKeyGuard(r.roleGuard)
 }
 
 func (r *Registry) rewatchInterest(ctx context.Context, conn *nats.Conn, rolesRequired bool) error {

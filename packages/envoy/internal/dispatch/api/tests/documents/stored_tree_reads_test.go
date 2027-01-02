@@ -216,7 +216,7 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 	}
 
 	builds := pmdoc.DisplayTreeBuilds()
-	response := apitest.TreesRequest(t, handler, "/api/v1/broadcasts/"+stored, true)
+	response := apitest.TreesRequest(t, handler, "/api/v2/broadcasts/"+stored, true)
 	if built := pmdoc.DisplayTreeBuilds() - builds; built != 0 {
 		t.Errorf("the broadcast read made %d display trees with its body's tree stored, want none", built)
 	}
@@ -226,7 +226,7 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 		t.Fatalf("drop the stored trees: %v", err)
 	}
 	builds = pmdoc.DisplayTreeBuilds()
-	answered := apitest.TreesRequest(t, handler, "/api/v1/broadcasts/"+unstored, true)
+	answered := apitest.TreesRequest(t, handler, "/api/v2/broadcasts/"+unstored, true)
 	if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {
 		t.Errorf("the broadcast read made %d display trees for one unstored body, want 1", built)
 	}

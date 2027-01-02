@@ -48,8 +48,9 @@ type RoutePolicy struct {
 }
 
 type (
-	policyKey       struct{}
-	handlerScopeKey struct{}
+	policyKey         struct{}
+	handlerScopeKey   struct{}
+	heldViolationsKey struct{}
 )
 
 // WithRoutePolicy is ctx with policy as the policy of the request it belongs to, in a layer's
@@ -58,6 +59,33 @@ type (
 // request to none.
 func WithRoutePolicy(ctx context.Context, policy *RoutePolicy) context.Context {
 	return context.WithValue(context.WithValue(ctx, handlerScopeKey{}, false), policyKey{}, policy)
+}
+
+type heldViolations struct{ reports []func() }
+
+func (held *heldViolations) take(report func()) {
+	if held == nil {
+		report()
+		return
+	}
+	held.reports = append(held.reports, report)
+}
+
+func heldViolationsOf(ctx context.Context) *heldViolations {
+	held, _ := ctx.Value(heldViolationsKey{}).(*heldViolations)
+	return held
+}
+
+// HoldViolations is ctx with each undeclared code that a write for the request it belongs to
+// answers held back, and the call that reports those held. A caller that buffers an answer it may
+// drop for another makes that call only for the answer it sends.
+func HoldViolations(ctx context.Context) (context.Context, func()) {
+	outer, held := heldViolationsOf(ctx), &heldViolations{}
+	return context.WithValue(ctx, heldViolationsKey{}, held), func() {
+		for _, report := range held.reports {
+			outer.take(report)
+		}
+	}
 }
 
 // WithHandlerScope is ctx marked as the context of the route's own handler: a refusal written for
@@ -103,9 +131,10 @@ func checkDeclared(r *http.Request, code apicode.Code) {
 	if declared.Has(code) {
 		return
 	}
-	if policy.Hooks.beforeUndeclaredLog(r, policy.Route, scope, code) {
-		return
-	}
-	slog.Error("dispatch: refusal code not declared by its route",
-		"route", policy.Route, "scope", scope.String(), "code", code.String())
+	heldViolationsOf(r.Context()).take(func() {
+		policy.Hooks.aroundUndeclaredLog(r, policy.Route, scope, code, func() {
+			slog.Error("dispatch: refusal code not declared by its route",
+				"route", policy.Route, "scope", scope.String(), "code", code.String())
+		})()
+	})
 }

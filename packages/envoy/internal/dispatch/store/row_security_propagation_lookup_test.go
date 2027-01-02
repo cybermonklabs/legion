@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -31,7 +33,7 @@ create index if not exists graph_nodes_role_project on public.graph_nodes (upper
 	where kind = 'role'`
 
 func graphPropagationClasses() RowSecurityList {
-	classes := contentFinalRegistry()
+	classes := contentNewestRegistry()
 	for _, name := range graphRowSecurityTables {
 		table := classes[name]
 		table.Unkeyed, table.Activated = false, true
@@ -65,15 +67,14 @@ func installPropagation(t *testing.T, database *Store, classes RowSecurityList, 
 	}
 	changeRow(t, database, `alter table key_fills add column if not exists started_at timestamptz;
 do $$
-declare held record;
+declare held text;
 begin
   for held in
-    select g.tgname, g.tgrelid::regclass as relation, p.oid::regprocedure as function
+    select distinct p.oid::regprocedure::text
     from pg_trigger g join pg_class c on c.oid = g.tgrelid join pg_proc p on p.oid = g.tgfoid
     where not g.tgisinternal and c.relnamespace = 'public'::regnamespace and p.proname like '%\_row\_security\_propagate'
   loop
-    execute format('drop trigger %I on %s', held.tgname, held.relation);
-    execute format('drop function %s', held.function);
+    execute format('drop function %s cascade', held);
   end loop;
 end $$`)
 	for _, name := range tables {
@@ -285,7 +286,7 @@ func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias
 // on the kind alone costs the planner no more than the index on the owner or the role.
 func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 	t.Parallel()
-	database, classes := openTestStore(t), contentFinalRegistry()
+	database, classes := openTestStore(t), contentNewestRegistry()
 	installPropagation(t, database, classes)
 	changeRow(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash)
 		select kind, prefix || gen_random_uuid() || '#b', 'x', 'x' from generate_series(1, 500),
@@ -311,8 +312,8 @@ func TestAPropagationUpdatesEachChildTableOnce(t *testing.T) {
 		classes RowSecurityList
 		tables  []string
 	}{
-		{name: "content-stage0", classes: contentSQLRegistry()},
-		{name: "content", classes: contentFinalRegistry()},
+		{name: "content-final", classes: contentFinalRegistry()},
+		{name: "content", classes: contentNewestRegistry()},
 		{name: "graph", classes: graphPropagationClasses(), tables: graphRowSecurityTables},
 	} {
 		t.Run(registry.name, func(t *testing.T) {

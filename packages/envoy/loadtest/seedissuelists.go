@@ -216,7 +216,7 @@ func writeRestrictedReader(ctx context.Context, db issueListDB, corpus issuelist
 	}
 	var sees []string
 	var restricted, private, listed bool
-	if err := tx.QueryRow(ctx, access.VisibleProjectsSQL, issueListRestrictedReader, false, false, []string(nil), false).
+	if err := tx.QueryRow(ctx, access.VisibleProjectsSQL, issueListRestrictedReader, false, false, []string(nil), false, nil).
 		Scan(&sees, &restricted, &private, &listed); err != nil {
 		return project, fmt.Errorf("read what the restricted reader %s sees: %w", issueListRestrictedReader, err)
 	}
@@ -310,7 +310,7 @@ func writePrivateProject(ctx context.Context, db issueListDB, corpus issuelistse
 	for _, r := range readers {
 		var sees []string
 		var restricted, private, held bool
-		if err := tx.QueryRow(ctx, access.VisibleProjectsSQL, r.person, false, r.agent, []string(nil), false).
+		if err := tx.QueryRow(ctx, access.VisibleProjectsSQL, r.person, false, r.agent, []string(nil), false, nil).
 			Scan(&sees, &restricted, &private, &held); err != nil {
 			return project, fmt.Errorf("read what %s sees: %w", r.what, err)
 		}
@@ -327,9 +327,9 @@ func writePrivateProject(ctx context.Context, db issueListDB, corpus issuelistse
 const seedIssueListsHelp = `With -issues n, each of production's 25 projects P01 to P25 holds its issues, open issues, trees and
 priority lists scaled from 17,502 to n, and the projects' sizes sum to n: at n = 178,440, P01 holds
 77,057. From 163,710 issues on, the two large subtrees are those of -profile tenfold, 8,690 and 5,250
-issues below their roots, and the open asks and read marks of -profile tenfold are written too. An n
-whose P01 would hold more than 147,763 issues, the most whose ranks keep their numbers' order, is
-refused, so n goes up to about 342,000. -issues takes no -profile but production.
+issues below their roots, and the open asks, read marks and check-ins of -profile tenfold are written
+too. An n whose P01 would hold more than 147,763 issues, the most whose ranks keep their numbers'
+order, is refused, so n goes up to about 342,000. -issues takes no -profile but production.
 
 "stack.sh seed --corpus issue-list-scale" runs it with -issues, and asks -plan-only before it drops a
 seed.`
@@ -339,7 +339,7 @@ func runSeedIssueLists(args []string) error {
 	var ef endpointFlags
 	ef.register(fs)
 	corpusOut := fs.String("corpus-out", "", "where the corpus is written, which the {il_...} placeholders of a route read (default $LOADTEST_ROOT/"+issueListCorpusFileName+")")
-	profileName := fs.String("profile", issuelistseed.Production.String(), "the corpus's profile: "+issuelistseed.Production.String()+" (production's shape at its sizes), "+issuelistseed.Tenfold.String()+" (at ten times the data, 163,710 issues) or "+issuelistseed.Tenth.String()+" (at a tenth of its size, 1,750 issues, to try the harness)")
+	profileName := fs.String("profile", issuelistseed.Production.String(), "the corpus's profile: "+issuelistseed.Production.String()+" (production's shape at its sizes), "+issuelistseed.Tenfold.String()+" (at ten times the data, 163,710 issues) or "+issuelistseed.Tenth.String()+" (at a tenth of its size, 1,750 issues, to try the harness; the login must own the tables)")
 	issues := fs.Int("issues", 0, "the corpus's issues: issuelistseed.ProductionAt of this many, production's 25 projects scaled to it (default 0: issuelistseed.Production, 17,502 issues)")
 	planOnly := fs.Bool("plan-only", false, "refuse a corpus that cannot be written, and write nothing: no database is read")
 	if err := parseArgs(fs, args); err != nil {

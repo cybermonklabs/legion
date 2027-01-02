@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -14,130 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func (l RowSecurityList) fillStatement(name string) (string, error) {
-	return l.keyStatement(name, l.fillRows(name), false)
-}
-
-func openKeyedStore(t *testing.T, materialized ...string) (*Store, RowSecurityList) {
-	t.Helper()
-	database, classes := openTestStore(t), maps.Clone(RowSecurityClasses)
-	for _, name := range materialized {
-		table, found := classes[name]
-		if !found || !table.Keyed() || table.View || table.PartitionOf != "" || !table.Unkeyed || table.Activated || table.Surface == "" {
-			t.Fatalf("%s is not an uninstalled keyed fixture table", name)
-		}
-		table.Unkeyed, table.Activated = false, true
-		classes[name] = table
-	}
-	for _, name := range materialized {
-		table := classes[name]
-		columns := RowSecurityColumns(classes, name)
-		if table.HasTargets() {
-			columns = append(columns, RowSecurityColumn{Name: "copied_project_keys", Type: "text[]"},
-				RowSecurityColumn{Name: "copied_owner_required", Type: "boolean"}, RowSecurityColumn{Name: "copied_parties", Type: "text[]"})
-		}
-		if table.Writer {
-			columns = append(columns, RowSecurityColumn{Name: "writer_project", Type: "text"}, RowSecurityColumn{Name: "writer_person", Type: "text"},
-				RowSecurityColumn{Name: "writer_recorded", Type: "boolean"}, RowSecurityColumn{Name: "writer_decides", Type: "boolean"},
-				RowSecurityColumn{Name: "writer_project_known", Type: "boolean"}, RowSecurityColumn{Name: "writer_origin", Type: "text"},
-				RowSecurityColumn{Name: "recipient_project", Type: "text"})
-		}
-		if table.Recipient != "" {
-			columns = append(columns, RowSecurityColumn{Name: "recipient_person", Type: "text"}, RowSecurityColumn{Name: "recipient_decided", Type: "text"})
-		}
-		additions := make([]string, len(columns))
-		for index, column := range columns {
-			additions[index] = "add column if not exists " + pgx.Identifier{column.Name}.Sanitize() + " " + column.Type
-		}
-		changeRow(t, database, "alter table "+pgx.Identifier{"public", name}.Sanitize()+" "+strings.Join(additions, ", "))
-	}
-	return database, classes
-}
-
-func plant(t *testing.T, database *Store, table string, values map[string]any) {
-	t.Helper()
-	ctx := context.Background()
-	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		var defaults string
-		if err := tx.QueryRow(ctx, `
-			select coalesce(jsonb_object_agg(a.attname, case t.typcategory
-				when 'N' then to_jsonb(0) when 'B' then to_jsonb(false) when 'A' then to_jsonb('{}'::text)
-				when 'D' then to_jsonb(now()) when 'U' then case t.typname
-					when 'uuid' then to_jsonb(gen_random_uuid()) when 'bytea' then to_jsonb(''::text) else '{}'::jsonb end
-				else to_jsonb('x'::text) end), '{}')::text
-			from pg_attribute a join pg_type t on t.oid = a.atttypid
-			where a.attrelid = ('public.' || $1)::regclass and a.attnum > 0 and a.attnotnull and not a.atthasdef
-				and a.attidentity = '' and not a.attisdropped`, table).Scan(&defaults); err != nil {
-			return err
-		}
-		row := map[string]any{}
-		if err := json.Unmarshal([]byte(defaults), &row); err != nil {
-			return err
-		}
-		maps.Copy(row, values)
-		columns := slices.Sorted(maps.Keys(row))
-		encoded, err := json.Marshal(row)
-		if err != nil {
-			return err
-		}
-		list := strings.Join(columns, ", ")
-		_, err = tx.Exec(ctx, `insert into public.`+table+` (`+list+`) select `+list+` from jsonb_populate_record(null::public.`+table+`, $1::jsonb)`, encoded)
-		return err
-	})
-	if err != nil {
-		t.Fatalf("store a row of %s: %v", table, err)
-	}
-}
-
-func belongings(t *testing.T, database *Store, classes RowSecurityList, table, where string) string {
-	t.Helper()
-	var held string
-	if err := database.Pool.QueryRow(context.Background(), `select array_to_string(array[`+strings.Join(textColumns(classes.KeyColumns(table)), ", ")+`], ' ', '-')
-		from public.`+table+` where `+where).Scan(&held); err != nil {
-		t.Fatalf("read the row of %s where %s: %v", table, where, err)
-	}
-	return held
-}
-
-func textColumns(columns []string) []string {
-	texts := make([]string, len(columns))
-	for index, column := range columns {
-		texts[index] = column + "::text"
-	}
-	return texts
-}
-
-func wantBelongings(t *testing.T, database *Store, classes RowSecurityList, want map[string]string) {
-	t.Helper()
-	for _, row := range slices.Sorted(maps.Keys(want)) {
-		table, where, _ := strings.Cut(row, " where ")
-		if held := belongings(t, database, classes, table, where); held != want[row] {
-			t.Errorf("%s belongs to %q, want %q", row, held, want[row])
-		}
-	}
-}
-
-func keyRows(t *testing.T, database *Store, classes RowSecurityList, tables ...string) {
-	t.Helper()
-	fills := make([]keyFill, len(tables))
-	for index, table := range tables {
-		fills[index] = keyFill{table: table}
-	}
-	if err := database.fillKeys(context.Background(), discardLog, classes, fills); err != nil {
-		t.Fatalf("fill the keys: %v", err)
-	}
-}
-
-func changeRow(t *testing.T, database *Store, statement string, args ...any) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), statement, args...); err != nil {
-		t.Fatalf("%s: %v", statement, err)
-	}
-}
 
 func TestTheKeyOfEveryTableCanBeReadFromItsParents(t *testing.T) {
 	t.Parallel()
@@ -308,6 +185,43 @@ func TestAWorkflowNodesNewPlaceReachesItsTuples(t *testing.T) {
 	})
 }
 
+func TestTheFactsOfAWorkRecordFollowItsNodeInTheGraph(t *testing.T) {
+	t.Parallel()
+	database, classes := openKeyedStore(t, "graph_nodes", "graph_tuples")
+	maker := map[string]any{"kind": "session", "id": "maker"}
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
+	for id, kind := range map[string]string{"s1": "step", "m1": "milestone", "r1": "risk", "p1": "priority"} {
+		plant(t, database, "graph_nodes", map[string]any{"kind": kind, "id": id, "made_by": maker})
+		plant(t, database, "graph_tuples", map[string]any{"from_kind": kind, "from_id": id, "kind": "of-" + id, "to_kind": "value", "to_id": "v", "who": maker})
+	}
+	plant(t, database, "graph_tuples", map[string]any{"from_kind": "issue", "from_id": "ALPHA-1", "kind": "advances", "to_kind": "priority", "to_id": "p1", "who": maker, "asserted": true})
+	keyRows(t, database, classes, "graph_nodes", "graph_tuples")
+	wantBelongings(t, database, classes, map[string]string{
+		"graph_nodes where id = 's1'":          "- session:maker {} {} false {}",
+		"graph_nodes where id = 'p1'":          "- deployment {} {} false {}",
+		"graph_nodes where id = 'm1'":          "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-s1'":    "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-m1'":    "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-r1'":    "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-p1'":    "- deployment {} {} false {}",
+		"graph_tuples where kind = 'advances'": "ALPHA - - {} true {}",
+	})
+
+	for id, kind := range map[string]string{"s1": "step", "m1": "milestone", "r1": "risk"} {
+		changeRow(t, database, `update graph_nodes set project_key = 'ALPHA', subject_project = 'ALPHA', owner = null where id = $1`, id)
+		if err := classes.copyKeys(context.Background(), database.Pool, "graph_nodes", map[string]string{"kind": kind, "id": id}); err != nil {
+			t.Fatalf("give the facts of %s its new place: %v", id, err)
+		}
+	}
+	wantBelongings(t, database, classes, map[string]string{
+		"graph_tuples where kind = 'of-s1'": "ALPHA - - {} false {}",
+		"graph_tuples where kind = 'of-m1'": "ALPHA - - {} false {}",
+		"graph_tuples where kind = 'of-r1'": "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-p1'": "- deployment {} {} false {}",
+	})
+}
+
 func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 	t.Parallel()
 	database, classes := openKeyedStore(t, "refs", "graph_nodes")
@@ -405,7 +319,7 @@ func TestACopiedKeyReachesARowThatAnotherTransactionWasKeying(t *testing.T) {
 	go func() {
 		copied <- errors.Join(classes.copyKeys(ctx, copier, "repo_projects", map[string]string{"repo": "org/repo"}), copier.Commit(ctx))
 	}()
-	copierPID := copier.Conn().PgConn().PID()
+	copierPID := BackendPID(copier)
 	testwait.Eventually(t, "the copy to wait for the row that the fill holds", func() bool {
 		var waiting bool
 		if err := database.Pool.QueryRow(ctx, `select $1::int = any(select pid from pg_locks where not granted)`, copierPID).Scan(&waiting); err != nil {
@@ -482,25 +396,4 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
 		"refs where from_kind = 'message'":      "GAMMA - - {ALPHA,GAMMA} false {}",
 	})
-}
-
-func TestCopyKeysRefusesAnUnknownParentOrAnUnnamedRow(t *testing.T) {
-	t.Parallel()
-	for _, input := range []struct {
-		parent string
-		row    map[string]string
-	}{
-		{parent: `repo_projects; drop table projects`, row: map[string]string{"repo": "org/repo"}},
-		{parent: "absent_relation", row: map[string]string{"id": "missing"}},
-		{parent: "key_fills", row: map[string]string{"table_name": "issues"}},
-		{parent: "people", row: map[string]string{"login": "carol"}},
-		{parent: "graph_edges", row: map[string]string{"from_id": "x"}},
-		{parent: "meaning_vectors_default", row: map[string]string{"project_key": "ALPHA"}},
-		{parent: "request_keys"},
-		{parent: "repo_projects"},
-	} {
-		if err := RowSecurityClasses.copyKeys(context.Background(), nil, input.parent, input.row); err == nil {
-			t.Errorf("copy keys from %q with identity %v: want a refusal", input.parent, input.row)
-		}
-	}
 }

@@ -17,7 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -114,7 +115,7 @@ func TestAdvancesRelation(t *testing.T) {
 	}
 
 	goneID := apitest.CreateTestPriority(t, handler, map[string]any{"id": "ship-it-later", "title": "Ship it later"}, "alice").ID
-	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/"+goneID, nil, "alice"); deleted.Code != http.StatusNoContent {
+	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/priorities/"+goneID, nil, "alice"); deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete the priority: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 	twentyOne := make([]string, 0, contracts.MaxIssueAdvances+1)
@@ -180,15 +181,15 @@ func TestAdvancesRelation(t *testing.T) {
 	if got := apitest.AdvanceEntries(written.Advances); !slices.Equal(got, []string{priority + " own"}) {
 		t.Fatalf("the child advances %v, want its own relation to %s", got, priority)
 	}
-	if !apiMoveCore.StringPointersEqualForTest(written.Parent, child.Parent) || !slices.Equal(written.BlockedBy, child.BlockedBy) {
+	if !apicore.StringPointersEqualForTest(written.Parent, child.Parent) || !slices.Equal(written.BlockedBy, child.BlockedBy) {
 		t.Fatalf("the write moved the parent to %v and the blockers to %v, want %v and %v",
 			written.Parent, written.BlockedBy, child.Parent, child.BlockedBy)
 	}
-	if !apiMoveCore.StringPointersEqualForTest(written.Repo, child.Repo) || !apiMoveCore.StringPointersEqualForTest(written.ResolvedRepo, child.ResolvedRepo) {
+	if !apicore.StringPointersEqualForTest(written.Repo, child.Repo) || !apicore.StringPointersEqualForTest(written.ResolvedRepo, child.ResolvedRepo) {
 		t.Fatalf("the write moved the repository to %v (resolved %v), want %v (%v)",
 			written.Repo, written.ResolvedRepo, child.Repo, child.ResolvedRepo)
 	}
-	if !apiMoveCore.IssueComponentsEqualForTest(written.Components, child.Components) {
+	if !issuekit.IssueComponentsEqualForTest(written.Components, child.Components) {
 		t.Fatalf("the write moved the components to %+v, want %+v", written.Components, child.Components)
 	}
 	kind, payload := newestIssueEvent(t, database, child.Key)
@@ -279,7 +280,7 @@ func refuseAdvancesOnAnIssueNobodyHas(t *testing.T, database *store.Store, prior
 		t.Fatalf("open a transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	err = apiMoveCore.WriteIssueAdvancesForTest(ctx, tx, "CORE-9999", nil, []string{priority},
+	err = issuekit.WriteIssueAdvancesForTest(ctx, tx, "CORE-9999", nil, []string{priority},
 		model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC())
 	var refusal *apicode.Refused
 	if !errors.As(err, &refusal) {
@@ -290,6 +291,31 @@ func refuseAdvancesOnAnIssueNobodyHas(t *testing.T, database *store.Store, prior
 	}
 	if !strings.Contains(refusal.Message, "CORE-9999") {
 		t.Fatalf("the refusal %q does not name the issue", refusal.Message)
+	}
+}
+
+func TestAResentAdvanceAppendsOnce(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateTestProject(t, handler, "CORE")
+	priority := apitest.CreateTestPriority(t, handler, map[string]any{
+		"id": "cut-the-queue", "title": "Cut the queue",
+	}, "alice").ID
+	issue := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "Daemon work"}, "alice").Key
+
+	for _, request := range []string{"first request", "same request sent again"} {
+		written := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue,
+			map[string]any{"advances": []string{priority}}, "alice")
+		if written.Code != http.StatusOK {
+			t.Fatalf("the %s: status=%d body=%s", request, written.Code, written.Body.String())
+		}
+		acts, err := prioritystore.History(t.Context(), database.Pool, prioritystore.KindIssue, issue, prioritystore.RelationAdvances)
+		if err != nil {
+			t.Fatalf("read %s's advances history: %v", issue, err)
+		}
+		if len(acts) != 1 || !acts[0].Asserted || acts[0].ToID != priority {
+			t.Fatalf("after the %s the log holds %+v, want the one tuple that %s advances %s", request, acts, issue, priority)
+		}
 	}
 }
 

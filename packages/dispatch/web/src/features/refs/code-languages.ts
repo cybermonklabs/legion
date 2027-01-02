@@ -13,6 +13,8 @@ const languages = {
   ts: "typescript",
   javascript: "javascript",
   js: "javascript",
+  tsx: "javascript",
+  jsx: "javascript",
   json: "json",
   yaml: "yaml",
   yml: "yaml",
@@ -34,4 +36,27 @@ export function codeLanguage(info: unknown): CodeLanguage | undefined {
   if (typeof info !== "string") return undefined;
   const name = info.trim().toLowerCase().split(/\s+/, 1)[0];
   return Object.hasOwn(languages, name) ? languages[name as keyof typeof languages] : undefined;
+}
+
+const EXTENSION_LANGUAGES: Readonly<Record<string, CodeLanguage>> = {
+  cc: "cpp",
+  cjs: "javascript",
+  cts: "typescript",
+  cxx: "cpp",
+  h: "c",
+  hh: "cpp",
+  hpp: "cpp",
+  mjs: "javascript",
+  mts: "typescript",
+  v: "coq",
+};
+
+export function fileLanguage(path: string): CodeLanguage | undefined {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return undefined;
+  const extension = name.slice(dot + 1).toLowerCase();
+  return Object.hasOwn(EXTENSION_LANGUAGES, extension)
+    ? EXTENSION_LANGUAGES[extension]
+    : codeLanguage(extension);
 }

@@ -6,16 +6,22 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -24,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func rawAnswer(t *testing.T, ask map[string]json.RawMessage) model.AskAnswer {
@@ -52,17 +59,15 @@ func rawResolution(t *testing.T, ask map[string]json.RawMessage) model.AskResolu
 	return resolution
 }
 
-// retractSearchAsk resolves an ask as the removal of its block from its document does, which leaves
-// an answered ask its answers.
 func retractSearchAsk(t *testing.T, database *store.Store, id string) {
 	t.Helper()
 	retraction := model.AskResolution{
 		Kind: "retracted", Reason: "removed from the document in version 3",
 		Actor: model.Actor{Kind: "system", ID: "document-settlement"}, At: time.Now().UTC(),
 	}
-	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
+	retracted := asks.Change{State: asks.StateResolved, Resolution: &retraction}
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
-	apitest.SettleAskAsTheCatchUp(t, database, id, retracted)
+	apitest.SettleAskAsRecorded(t, database, id, retracted)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -227,11 +232,11 @@ func TestAPageWithAResolvedAskReadsOnOneConnection(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(row.ctx, 10*time.Second)
 			defer cancel()
-			parameters := core.SearchParameters{
+			parameters := searchkit.SearchParameters{
 				Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Trees: true, Display: true,
 				Deadline: time.Now().Add(time.Minute), Clock: clock.Real(),
 			}
-			reads := w.served.SearchReads(parameters)
+			reads := searchkit.Of(w.served.Server).SearchReads(parameters)
 			rows, err := reads.Query(ctx, "select 1 where false")
 			if err != nil {
 				t.Fatalf("send a read of no rows: %v", err)
@@ -245,7 +250,7 @@ func TestAPageWithAResolvedAskReadsOnOneConnection(t *testing.T) {
 				t.Fatalf("the read after one whose rows had ended = %d, %v; want 2 on the connection that one gave back", next, err)
 			}
 			results := []displaymodel.SearchResult{{Kind: "ask", ID: id}}
-			if err := core.ServerReadAfterPageForTest(w.served.Server, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), reads, parameters, results); err != nil {
+			if err := searchkit.ServerReadAfterPageForTest(w.served.Server, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), reads, parameters, results); err != nil {
 				t.Fatalf("the page's reads did not end on the pool's one connection: %v", err)
 			}
 			if ask := results[0].Ask; ask == nil || ask.State != row.state || ask.Answer == nil ||
@@ -331,7 +336,6 @@ func TestAPastTimeSearchLeavesOutTheTextOfAnAskWhoseProjectIsLostMeanwhile(t *te
 	}
 }
 
-// askLacks names what the page's hit of the ask id holds no value for, of its link and its text.
 func (a searchAnswer) askLacks(t *testing.T, id string) []string {
 	t.Helper()
 	at := slices.IndexFunc(a.Results, func(result displaymodel.SearchResult) bool { return result.Kind == "ask" && result.ID == id })
@@ -432,51 +436,111 @@ func TestTheReadsAfterAPageSeeTheSnapshotOfTheirAccess(t *testing.T) {
 	})
 }
 
-// A keyword search at a past time reads its page in the snapshot that its reader's access was read
-// in. So a reader who loses a project right after that read is told nothing of what is written there
-// next. Bob's search at a time when VAULT held two comments has read that he may read VAULT when
-// alice makes it private and then deletes one of them: his page holds both and counts two, the
-// answer to a reader of VAULT as it stood. Alice's search at the same time, after it, holds the one
-// that is left, the control: the page read a moment later is another page.
-func TestAPastTimeKeywordSearchReadsItsPageInTheSnapshotOfItsAccess(t *testing.T) {
+// A search at a past time reads its page in the snapshot that its reader's access was read in, and so
+// does its second connection. So a reader who loses a project right after that read is told nothing of
+// what is written there next. Bob's search at a time when VAULT held two comments, and a message that
+// only its meaning finds, has read that he may read VAULT when alice makes it private and then deletes
+// all but one comment: his page holds each one, the answer to a reader of VAULT as it stood. Alice's
+// search at the same time, after it, holds the comment that is left, the control: the page read a moment
+// later is another page. On two connections the first one waits until the second has compared every
+// vector and planned the page, so a snapshot of the second connection's own misses the message.
+func TestAPastTimeSearchReadsItsPageInTheSnapshotOfItsAccess(t *testing.T) {
 	t.Parallel()
+	for name, search := range map[string]struct {
+		query  url.Values
+		beside bool
+	}{
+		"by words alone":               {apitest.Keywords("bezel"), false},
+		"by meaning on one connection": {meaning("bezel"), false},
+		"by meaning on two":            {meaning("bezel"), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pastTimeSearchHoldsItsSnapshot(t, search.query, search.beside)
+		})
+	}
+}
+
+func pastTimeSearchHoldsItsSnapshot(t *testing.T, query url.Values, beside bool) {
+	t.Helper()
 	hook := &apitest.AfterTheViewerRead{}
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: hook}, "VAULT", "Orrery restoration", "Gear notes.")
+	statements := &textsPlannedAhead{StatementCounter: &apitest.StatementCounter{}}
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: multitracer.New(hook, statements), CutStatementBound: apitest.PastTheRun},
+		"VAULT", "Orrery restoration", "Gear notes.")
+	w.embedder.Vectors["bezel"] = apitest.QueryVector()
 	testserver.SeedMember(t, w.database, (*api.ServerDepsForTest(w.served)), "bob", "full", "")
 	kept := apitest.SearchComment(t, w.handler, w.issue, "alice", "The bezel is brass.")
 	deleted := apitest.SearchComment(t, w.handler, w.issue, "alice", "The bezel is steel.")
+	near := w.Message(t, "The rim is gilt.")
+	w.embedPost(t, "message", near, apitest.AngledVector(0.9, 2))
+	apitest.ProcessAllPending(t, w.database, w.embedder)
 	cut := w.Cut(t)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time())
 	w.Fill(t, cut)
-	comments := func(answer searchAnswer) (ids []string) {
+	planned := make(chan struct{})
+	if beside {
+		*api.ServerSearchBesideWaitForTest(w.served) = apitest.PastTheRun
+		planning := sync.OnceFunc(func() { close(planned) })
+		defer statements.hook(besideHooks{
+			onFirst: func(_ *pgx.Conn, sql string) {
+				if sql == wordsMemory {
+					testwait.Receive(t, "the second connection to plan the page", planned)
+				}
+			},
+			onSecond: func(_ *pgx.Conn, sql string) {
+				if strings.HasPrefix(sql, store.PlansAhead) && strings.Contains(sql, heldRanking) {
+					planning()
+				}
+			},
+		})()
+	}
+	found := func(answer searchAnswer) (ids []string) {
 		for _, result := range answer.Results {
 			ids = append(ids, result.ID)
 		}
 		slices.Sort(ids)
 		return ids
 	}
-	both := []string{kept, deleted}
-	slices.Sort(both)
+	stood := []string{kept, deleted}
+	if !query.Has("keywords_only") {
+		stood = append(stood, near)
+	}
+	slices.Sort(stood)
 
 	written := false
 	hook.Act = func() {
 		hook.Act = func() {
 			testserver.MakeMessageProjectPrivate(t, (*api.ServerDepsForTest(w.served)))
 			apitest.DeleteThreadComment(t, w.handler, deleted, "alice")
+			apitest.AsOfWrite(t, w.handler, http.MethodDelete, "/api/v1/messages/"+near, nil, "alice")
 			written = true
 		}
 		hook.Armed.Store(true)
 	}
+	const theSearchAndTheWrites = 4
+	holdConnections(t, w.database.Pool, theSearchAndTheWrites)()
 	hook.Armed.Store(true)
-	answer := w.searchAtAs(t, apitest.Keywords("bezel"), cut, "bob")
+	answer := w.searchAtAs(t, query, cut, "bob")
 	if !written {
 		t.Fatal("the search read its reader's access once, so nothing was written between its own read of it and its page")
 	}
-	if found := comments(answer); !slices.Equal(found, both) || answer.Total != 2 {
-		t.Errorf("bob's page holds %v and counts %d, want both comments %v and 2, as VAULT stood when his access was read", found, answer.Total, both)
+	select {
+	case <-planned:
+	default:
+		if beside {
+			t.Error("the second connection did not plan bob's page, so nothing shows which snapshot it reads in")
+		}
 	}
-	after := w.searchAtAs(t, apitest.Keywords("bezel"), cut, "alice")
-	if found := comments(after); !slices.Equal(found, []string{kept}) || after.Total != 1 {
-		t.Errorf("control: alice's page after the delete holds %v and counts %d, want %s alone and 1", found, after.Total, kept)
+	if ids := found(answer); !slices.Equal(ids, stood) || answer.Total != len(stood) {
+		t.Errorf("bob's page holds %v and counts %d, want %v, as VAULT stood when his access was read", ids, answer.Total, stood)
+	}
+	after := w.searchAtAs(t, query, cut, "alice")
+	if ids := found(after); !slices.Equal(ids, []string{kept}) || after.Total != 1 {
+		t.Errorf("control: alice's page after the deletes holds %v and counts %d, want %s alone and 1", ids, after.Total, kept)
+	}
+	testserver.AwaitBackgroundWrites(t, w.served)
+	took := testserver.SearchRecordsWhere(t, w.database, "steps @> $1::jsonb", `[{"name":"second_connection","outcome":"ok"}]`)
+	if got := len(took) > 0; got != beside {
+		t.Errorf("%d searches got a second connection, want one at least: %t", len(took), beside)
 	}
 }

@@ -1,0 +1,90 @@
+[
+  {
+    "name": "no link",
+    "labels": ["repo:acme/widgets"],
+    "links": [],
+    "own": null
+  },
+  {
+    "name": "a link to a pull request only",
+    "labels": ["repo:acme/widgets"],
+    "links": ["https://github.com/acme/widgets/pull/7"],
+    "own": null
+  },
+  {
+    "name": "one linked label behind others",
+    "labels": ["bug", "repo:acme/other", "repo:acme/widgets"],
+    "links": [
+      "https://example.com/acme/other/issues/7",
+      "https://github.com/acme/widgets/issues/7"
+    ],
+    "own": "repo:acme/widgets"
+  },
+  {
+    "name": "two linked labels, the second linked first",
+    "labels": ["repo:acme/widgets", "repo:acme/gadgets"],
+    "links": [
+      "https://github.com/acme/gadgets/issues/8",
+      "https://github.com/acme/widgets/issues/7"
+    ],
+    "own": "repo:acme/widgets"
+  },
+  {
+    "name": "the label in another letter case",
+    "labels": ["Repo:ACME/Widgets"],
+    "links": ["https://github.com/acme/widgets/issues/7"],
+    "own": "repo:acme/widgets"
+  },
+  {
+    "name": "the link in another letter case",
+    "labels": ["repo:acme/widgets"],
+    "links": ["https://github.com/Acme/Widgets/issues/7"],
+    "own": "repo:acme/widgets"
+  },
+  {
+    "name": "a label with no slash",
+    "labels": ["repo:widgets"],
+    "links": ["https://github.com/acme/widgets/issues/7"],
+    "own": null
+  },
+  {
+    "name": "a label that only starts as the linked one",
+    "labels": ["repo:acme/widgets-2"],
+    "links": ["https://github.com/acme/widgets/issues/7"],
+    "own": null
+  },
+  {
+    "name": "\u0130 in the label and i in the link",
+    "labels": ["repo:\u0130stanbul/widgets"],
+    "links": ["https://github.com/istanbul/widgets/issues/7"],
+    "own": "repo:istanbul/widgets"
+  },
+  {
+    "name": "\u0130 in the label and in the link",
+    "labels": ["repo:\u0130stanbul/widgets"],
+    "links": ["https://github.com/\u0130stanbul/widgets/issues/7"],
+    "own": "repo:istanbul/widgets"
+  },
+  {
+    "name": "a capital sigma at the end of the owner",
+    "labels": ["repo:\u0391\u03A3/widgets"],
+    "links": ["https://github.com/\u03B1\u03C3/widgets/issues/7"],
+    "own": "repo:\u03B1\u03C3/widgets"
+  },
+  {
+    "name": "an issue number that starts with zero",
+    "labels": ["repo:acme/widgets"],
+    "links": ["https://github.com/acme/widgets/issues/07"],
+    "own": "repo:acme/widgets"
+  },
+  {
+    "name": "links that are not the plain address of an issue",
+    "labels": ["repo:acme/widgets"],
+    "links": [
+      "http://github.com/acme/widgets/issues/7",
+      "https://github.com/acme/widgets/issues/7/",
+      "https://github.com/acme/widgets/issues/7#issuecomment-1"
+    ],
+    "own": null
+  }
+]

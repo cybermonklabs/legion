@@ -2,9 +2,10 @@
 -- check notice it was published for, so an exception that follows its publish re-holds it (INFRA-3570).
 --
 -- The outbox keeps the key of each architect's notice before each publish attempt in processed_events
--- (source outbox-notice-published, store.KeepPublishedNoticeKey), for 72 hours from the latest attempt,
--- and takes a listener's report of a failed forward as its own only while it keeps that key. A
--- closed-child check notice publishes its plain notice alone (record.ClosedChildCheckNotice), and its
+-- (source outbox-notice-published, store.KeepPublishedNoticeKey), for 7 days from the latest attempt
+-- (store.PublishedNoticeKeyRetention), and takes a listener's report of a failed forward as its own
+-- only while it keeps that key. A closed-child check notice publishes its plain notice alone
+-- (record.ClosedChildCheckNotice), and its
 -- row is gone once published, so the proof its re-held copy needs, its verified close, result, parent,
 -- parent task and tree, was nowhere when the report came. Its key's row now keeps it in payload: the
 -- issue and the outbox payload of the notice as the composition offered it (store.KeepPublishedNotice).

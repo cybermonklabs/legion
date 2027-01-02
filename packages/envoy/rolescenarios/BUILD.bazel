@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
 _PARTS = {
+    "rolescenarios_groups_test": ["TestARoleGoesOnWithOneStoreOfTheGroups"],
     "rolescenarios_loss_test": ["TestEachRoleStoreIsLostAlone"],
     "rolescenarios_order_test": [
         "TestARoleMailboxIsReadInOrder",
@@ -36,14 +37,15 @@ go_test(
         "-test.skip",
         anchored([test for tests in _PARTS.values() for test in tests]),
     ],  # keep
+    data = ["//packages/envoy/cmd/listener:testdata/dispatch-frames.json"],  # keep
     deadline = 60,  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["cpu:4"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/copyrules",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/roles",

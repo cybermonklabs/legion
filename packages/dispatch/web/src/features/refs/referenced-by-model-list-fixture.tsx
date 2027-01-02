@@ -11,6 +11,7 @@ import {
   countKey,
   type Form,
   LIST,
+  marginWindow,
   newClient,
   type OpenedList,
   openList,
@@ -51,14 +52,13 @@ function rowsOf(list: HTMLElement): number[] {
   });
 }
 
-const retriesOf = (list: HTMLElement) =>
+const retriesOf = (list: Element) =>
   [...list.querySelectorAll("button")].filter((button) =>
     /^Retry(ing…)?$/u.test(button.textContent ?? "")
   );
 
 const footerRetryOf = (list: HTMLElement) =>
-  list.querySelector<HTMLButtonElement>(':scope > ul ~ * button[data-design-inline="retry"]') ??
-  undefined;
+  retriesOf(list).find((button) => button.closest("ul ~ *")?.parentElement === list);
 
 function showMoreOf(list: HTMLElement): HTMLButtonElement | undefined {
   const inline = list.querySelector<HTMLButtonElement>('button[data-design-inline="show-more"]');
@@ -77,7 +77,7 @@ const LINE = "Referenced by unavailable.";
 function partOf(child: Element): string {
   const text = child.textContent ?? "";
   if (child.tagName === "UL") return "the rows";
-  if (child.matches("ul ~ *") && child.querySelector('[data-design-inline="retry"]') !== null) {
+  if (child.matches("ul ~ *") && retriesOf(child).length > 0) {
     return `Retry in Show more's place: ${text}`;
   }
   if (text.startsWith(LINE)) return `the line: ${text}`;
@@ -106,8 +106,8 @@ class ListDriver implements Driver {
   #adopted(): ReferencedByRead {
     const read = referencedByRead(this.client, REFERENCE, this.#form.surface);
     const made = read.list.bind(read);
-    read.list = (window, keep) => {
-      this.#list = made(window, keep);
+    read.list = (window) => {
+      this.#list = made(window);
       return this.#list;
     };
     return read;
@@ -115,8 +115,7 @@ class ListDriver implements Driver {
 
   #window(): number {
     if (!this.#form.page) return this.#list?.state().window ?? REFERENCED_BY_PAGE_ROWS;
-    const margin = document.querySelector("[data-margin-window]");
-    return Number(margin?.getAttribute("data-margin-window"));
+    return marginWindow() ?? REFERENCED_BY_PAGE_ROWS;
   }
 
   #pages(): InfiniteData<ReferencedByPage> | undefined {
@@ -134,7 +133,7 @@ class ListDriver implements Driver {
       pages: this.#pages(),
       read: {
         errorUpdateCount: state?.errorUpdateCount ?? 0,
-        isFetching: state?.fetchStatus === "fetching",
+        fetchStatus: state?.fetchStatus ?? "idle",
         isPending: state === undefined || state.status === "pending",
       },
       state: list.state(),
@@ -175,6 +174,7 @@ class ListDriver implements Driver {
       mismatch("the rows", `[${rows.join(",")}]`, `the rows [${expected.join(",")}]`);
     }
     const footer = drawn.footer;
+    const retryAlone = footer?.kind === "retry" && expected.length === 0;
     const retryText = (busy: boolean) => (busy ? "Retrying…" : "Retry");
     const parts = [
       ...(drawn.loading ? ["the loading line"] : []),
@@ -183,14 +183,16 @@ class ListDriver implements Driver {
         : [`the line: ${LINE}${retryText(drawn.unavailable.retrying)}`]),
       ...(drawn.empty ? ["the empty line"] : []),
       ...(expected.length > 0 ? ["the rows"] : []),
-      ...(footer?.kind === "retry" ? [`Retry in Show more's place: ${LINE}Retry`] : []),
+      ...(footer?.kind === "retry"
+        ? [`${retryAlone ? "the line" : "Retry in Show more's place"}: ${LINE}Retry`]
+        : []),
       ...(footer?.kind === "more" ? ["Show more"] : []),
     ];
     const drawnParts = [...list.children].map(partOf);
     if (drawnParts.join(" | ") !== parts.join(" | ")) {
       mismatch("the parts", `[${drawnParts.join(" | ")}]`, `[${parts.join(" | ")}]`);
     }
-    const footerRetry = footerRetryOf(list);
+    const footerRetry = retryAlone ? retriesOf(list)[0] : footerRetryOf(list);
     const lineRetry = retriesOf(list).find((button) => button !== footerRetry);
     if (
       lineRetry !== undefined &&
@@ -220,8 +222,7 @@ class ListDriver implements Driver {
   }
 
   observe(): Observed {
-    const margin = document.querySelector("[data-margin-window]");
-    if (margin === null) return UNMOUNTED;
+    if (marginWindow() === undefined) return UNMOUNTED;
     const named = document.querySelector("[data-listed-count]")?.textContent ?? "";
     const listed = named === "" ? undefined : Number(named);
     const list = section();

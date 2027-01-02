@@ -15,7 +15,7 @@ import {
 import { control, controlRow, listOf, listTrigger, pickFromList, shutMore } from "./filters";
 import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
-import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
+import { attachShot, drawer, peekTrigger, seedAsk, session } from "./inbox-drawer";
 import {
   agentRowId,
   asSession,
@@ -28,6 +28,7 @@ import {
 } from "./inbox-threads";
 import { answerTo } from "./keyed-writes";
 import {
+  closeInboxDrawer,
   detailRead,
   expectReadWhileHeld,
   holdIssuePatches,
@@ -42,11 +43,37 @@ import {
   watchText,
 } from "./pick-writes";
 import { sql } from "./psql";
+import { expectClear } from "./row-grounds";
 import { sqlLiteral } from "./seed";
 import { pickInboxField } from "./table-controls";
 import { expect, type Page, type TestInfo, test } from "./test";
 import { expectLoadSettled, watchTraffic } from "./traffic";
 import { asUser } from "./users";
+
+// SLOW(>=2s): an ask is made, and a page of its issue opens with the drawer's script refused.
+test("a drawer whose script does not come says so above the page, Dismiss takes the message away, and Peek shows it again", async ({
+  page,
+}) => {
+  const { issueKey } = await seedAsk("Which drawer comes?");
+  await page.addInitScript(() => {
+    const now = Date.now();
+    window.sessionStorage.setItem("dispatch.chunk-reloads", JSON.stringify([now, now, now]));
+  });
+  await page.route(/\/assets\/inbox-surface-[\w-]+\.js$/u, (route) => route.abort());
+  await page.goto(`/issues/${issueKey}`);
+  const peek = peekTrigger(page);
+  const message = page
+    .getByRole("alert")
+    .filter({ hasText: "Something went wrong in the Inbox drawer." });
+
+  await peek.click();
+  await expect(message).toBeInViewport({ ratio: 1 });
+  await expect(peek).toBeFocused();
+  await message.getByRole("button", { name: "Dismiss" }).click();
+  await expect(message).toHaveCount(0);
+  await peek.click();
+  await expect(message).toBeInViewport({ ratio: 1 });
+});
 
 test("a half-typed message in a live conversation survives opening the drawer, answering an ask in it and closing it", async ({
   browser,
@@ -80,6 +107,34 @@ test("a half-typed message in a live conversation survives opening the drawer, a
     await expect(drawer(page)).toHaveCount(0);
     await expect(page).toHaveURL(new RegExp(`/agents/${sessionID}/live$`));
     await expect(composer).toHaveValue("half a thought about the rollout");
+  } finally {
+    await context.close();
+  }
+});
+
+test("a card in the Inbox drawer takes neither the ground nor the darker quiet words of a list's row under the mouse", async ({
+  browser,
+}) => {
+  const { askId } = await seedAsk("Keep the drawer's card as it is?");
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/agents");
+    await openInboxDrawer(page);
+    const row = drawer(page).locator("[data-inbox-row]", {
+      has: page.locator(`[data-ask-card="${askId}"]`),
+    });
+    await row.hover();
+    await expectClear(row, "the card's place under the mouse");
+    expect(
+      await row.evaluate((element) =>
+        getComputedStyle(element).getPropertyValue("--color-ink-muted")
+      )
+    ).toBe(
+      await page.evaluate(() =>
+        getComputedStyle(document.body).getPropertyValue("--color-ink-muted")
+      )
+    );
   } finally {
     await context.close();
   }
@@ -175,6 +230,7 @@ test("picker keeps the newest pick: a pick in the Inbox drawer's row after two i
       `the server received the picks in this order; the route passed on ${JSON.stringify(held.forwarded)}`
     ).toEqual([1, 0]);
     expect(await getIssue(key)).toMatchObject({ priority: 0 });
+    await closeInboxDrawer(page);
     await expect(headerPicker).toHaveAccessibleName(`Priority of ${key} P0`);
   } finally {
     await context.close();
@@ -239,8 +295,9 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     ).toEqual([]);
     expect(await getIssue(key)).toMatchObject({ assignee: "alice", title: renamed });
     expect((await getAsk(askId)).ask).toMatchObject({ asked_of: null, waiting_on_person: "alice" });
-    await expect(picker).toHaveAccessibleName(`Assignee of ${key} alice`);
     await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
+    await closeInboxDrawer(page);
+    await expect(picker).toHaveAccessibleName(`Assignee of ${key} alice`);
   } finally {
     await context.close();
   }
@@ -672,19 +729,19 @@ test("at 1440 px the drawer's card of an open question that waits on another per
       ).toHaveCount(0);
       const more = card(who).locator("[data-ask-more]");
       await more.click();
-      await expect(card(who).getByRole("menuitem").first(), `${who}: More is open`).toBeVisible();
+      await expect(page.getByRole("menuitem").first(), `${who}: More is open`).toBeVisible();
       await expect(
-        card(who).getByRole("menuitem", { name: /Snooze/ }),
+        page.getByRole("menuitem", { name: /Snooze/ }),
         `${who}: no Snooze in More`
       ).toHaveCount(0);
-      const assign = card(who).getByRole("menuitem", {
+      const assign = page.getByRole("menuitem", {
         exact: true,
         name: `Assign ${seeded[who].key} to me`,
       });
       if (who === "theirs") {
         await expect(assign, "another person's question offers no Assign to me").toHaveCount(0);
         await page.keyboard.press("Escape");
-        await expect(card(who).getByRole("menuitem")).toHaveCount(0);
+        await expect(page.getByRole("menuitem")).toHaveCount(0);
       } else {
         await assign.click();
         await expect.poll(async () => (await getIssue(seeded.nobody.key)).assignee).toBe("alice");

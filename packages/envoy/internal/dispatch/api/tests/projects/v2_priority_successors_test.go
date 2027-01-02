@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -36,7 +37,7 @@ func TestTheV2IssueListTakesOwnAsTheV1ListDoes(t *testing.T) {
 			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 		}
 		keys := []string{}
-		for _, row := range apitest.DecodeBody[core.IssueListPageV2ForTest](t, response).Items {
+		for _, row := range apitest.DecodeBody[lists.IssueListPageV2ForTest](t, response).Items {
 			if row.LastEventID == nil {
 				t.Errorf("GET %s item %s has null last_event_id, want its newest event id", target, row.Key)
 			}

@@ -177,12 +177,6 @@ upload() {
   pass "$1" "uploaded $3 to $2"
 }
 
-read_token() {
-  run "$1" "read $2's $3" doc-read --issue "$2" --artifact "$3"
-  doc_token="$(sed -n 's/^Document token: //p' "$work/out" | tail -n 1)"
-  [[ -n "$doc_token" ]] || fail "$1" "read $2's $3" "no document token in: $(<"$work/out")"
-}
-
 document_body() {
   if [[ -n "${4:-}" ]]; then
     jq -cn --arg a "$session" --arg n "$2" --rawfile c "$3" --arg t "$4" \
@@ -370,20 +364,27 @@ grep -F 'already holds guard.md' "$work/out" | grep -qF -- '--precondition-json'
 pass base "the command's refusal names --precondition-json beside --force"
 
 cli artifact --issue "$guard" --name guard.md --path "$work/base-four.md" --force \
-  >"$work/out" 2>&1 ||
-  fail base "a replacement naming no token" "the command exited non-zero: $(<"$work/out")"
-pass base "a replacement naming no token exits 0"
-read_token base "$guard" guard.md
-[[ "$doc_token" != "$before_unguarded" ]] ||
-  fail base "the replacement naming no token wrote its version" "the document token stayed $doc_token"
-pass base "the replacement naming no token wrote its version"
+  >"$work/out" 2>&1 &&
+  fail base "a replacement naming no token" "the command exited 0: $(<"$work/out")"
+pass base "a replacement naming no token exits non-zero"
+grep -qF 'names no version of it' "$work/out" ||
+  fail base "the refusal says the replacement names no version" "$(<"$work/out")"
+pass base "the refusal says the replacement names no version"
 
-send POST "/api/v1/issues/$guard/artifacts" \
-  "$(document_body "$guard" guard.md "$work/base-five.md")"
-want_status 201 base "the same replacement over the artifacts route"
-pass base "the same replacement over the artifacts route is taken, 201"
+for version in v1 v2; do
+  unversioned=428
+  [[ "$version" == v1 ]] && unversioned=400
+  send POST "/api/$version/issues/$guard/artifacts" \
+    "$(document_body "$guard" guard.md "$work/base-five.md")"
+  want_status "$unversioned" base "a replacement naming no token over the $version artifacts route"
+  expect base "it is refused PRECONDITION_REQUIRED on $version" '"PRECONDITION_REQUIRED"' '.code'
+done
 
 read_token base "$guard" guard.md
+[[ "$doc_token" == "$before_unguarded" ]] ||
+  fail base "the refused replacements wrote nothing" \
+    "the document token moved from $before_unguarded to $doc_token"
+pass base "the refused replacements wrote nothing"
 before_refusal="$doc_token"
 
 

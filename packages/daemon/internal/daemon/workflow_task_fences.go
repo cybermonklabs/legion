@@ -80,7 +80,10 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase, d.PlanTask); err != nil {
 			return err
 		}
-		if !stands && d.ID == "" {
+		if !stands && d.NewsOnly {
+			stands, err = newsStepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase, d.PlanTask)
+		}
+		if err == nil && !stands && d.ID == "" {
 			stands, err = reportedJoinedStartStands(ctx, tx, w.records, *issue, generation, c, d)
 		}
 		if err != nil || !stands {
@@ -199,6 +202,21 @@ func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue st
 		}
 	}
 	return records.StepStands(ctx, tx, issue, generation, token, at, task)
+}
+
+func newsStepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
+	if at == "" || at == phase.Retro {
+		return false, nil
+	}
+	current, err := records.Issue(ctx, tx, issue)
+	if err != nil || current == nil || current.Generation != generation || current.StoppedBy != "" {
+		return false, err
+	}
+	root, err := records.Issue(ctx, tx, current.Tree)
+	if err != nil || root == nil || root.Lingers() {
+		return false, err
+	}
+	return record.NewNewsClaims(*root, nil).HoldsStep(ctx, tx, records, *current, token, at, task)
 }
 
 func retroStartTaskHolds(payload record.SuperviseRequest, run record.Run) bool {

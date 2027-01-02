@@ -92,6 +92,7 @@ export function conversation(request: Request): string {
 interface Turn {
   readonly request: Request;
   readonly index: number;
+  readonly client: AbortSignal;
   reply(blocks: readonly Block[], inputTokens?: number, outputTokens?: number): void;
 }
 
@@ -187,16 +188,23 @@ async function startSession(
   await prepare?.({ home, workspace });
 
   const turns: Turn[] = [];
+  const unanswered = new Set<AbortSignal>();
   const stored = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
-  const { requests, base } = serveStandin(teardown, async (url, body) => {
+  const { requests, base } = serveStandin(teardown, async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
       const answer = Promise.withResolvers<string>();
+      const client = request.signal;
+      unanswered.add(client);
+      client.addEventListener("abort", () => unanswered.delete(client), { once: true });
       turns.push({
         request: { path: url.pathname, body },
         index,
-        reply: (blocks, inputTokens, outputTokens) =>
-          answer.resolve(messageStream(blocks, `msg_${index}`, inputTokens, outputTokens)),
+        client,
+        reply: (blocks, inputTokens, outputTokens) => {
+          unanswered.delete(client);
+          answer.resolve(messageStream(blocks, `msg_${index}`, inputTokens, outputTokens));
+        },
       });
       return new Response(await answer.promise, {
         headers: { "content-type": "text/event-stream" },
@@ -337,7 +345,14 @@ async function startSession(
     frames,
     requests,
     async nextTurn(what) {
-      const turn = await until(what, () => turns[taken], closed);
+      const turn = await until(
+        what,
+        () => {
+          while (turns[taken]?.client.aborted) taken += 1;
+          return turns[taken];
+        },
+        closed
+      );
       taken += 1;
       return turn;
     },
@@ -503,6 +518,11 @@ async function startSession(
           const response = await session.command({ type: "get_state" });
           return RpcStateSchema.parse(response.data).isSettled ? true : undefined;
         },
+        closed
+      );
+      await until(
+        "the model requests that no test answered to close",
+        () => (unanswered.size === 0 ? true : undefined),
         closed
       );
     },

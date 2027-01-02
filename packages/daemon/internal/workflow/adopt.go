@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -139,6 +140,28 @@ func (e *Engine) Ancestry(ctx context.Context, tx pgx.Tx, issue record.Issue, ch
 	return chain, nil
 }
 
+// ReparentRoot records the parent that Dispatch shows for a root, and the chain above it while the
+// root waits in the queue, and tells a root that ran, and the architect of that parent's live tree,
+// that the root stays a tree of its own. It leaves the root's place in Dispatch's log, so an event the
+// root has not taken is still owed.
+func (e *Engine) ReparentRoot(ctx context.Context, tx pgx.Tx, shown intake.DispatchIssue) error {
+	issue, err := e.store.Issue(ctx, tx, shown.Key)
+	if err != nil || issue == nil || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Outdates(record.ReadSeq, shown.Seq) {
+		return err
+	}
+	ancestry, err := e.Ancestry(ctx, tx, *issue, shown.Ancestry)
+	if err != nil {
+		return err
+	}
+	if shown.Parent != intake.ParentKey(issue.Parent) || !slices.Equal(issue.Ancestry, ancestry) {
+		issue.Parent, issue.Ancestry = record.ParentOf(shown.Parent), ancestry
+		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
+			return err
+		}
+	}
+	return e.tellReparented(ctx, tx, issue, shown, "")
+}
+
 func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue, left string) error {
 	if fact.Parent == issue.ToldParent || fact.Parent == "" && !fact.ParentKnown || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil
@@ -266,33 +289,19 @@ func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.Repare
 	if err != nil || issue == nil || issue.ToldParent != fact.Parent {
 		return intake.Result{}, err
 	}
-	version := fact.BasisVersion
-	parent, err := e.store.Issue(ctx, tx, fact.Parent)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if parent != nil && record.Accepted(*parent) {
-		version = 0
-	}
-	told := reparentedWords(fact.Issue, fact.Parent, fact.Tree, fact.Ran, version)
+	told := reparentedWords(fact.Issue, fact.Parent, fact.Tree, fact.Ran)
 	if err := e.enqueue(ctx, tx, fact.Issue, record.MessagePost{Body: told}); err != nil {
 		return intake.Result{}, err
 	}
 	e.logOnCommit(ctx, "workflow: a re-parented root that ran is told it stays its own tree", "issue", fact.Issue,
-		"parent", fact.Parent, "tree", fact.Tree, "basis_version", version)
+		"parent", fact.Parent, "tree", fact.Tree)
 	return intake.Result{}, e.notice(ctx, tx, fact.Tree, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: told})
 }
 
-func reparentedWords(issue, parent, tree, ran string, version int) string {
-	stays := fmt.Sprintf("%s is now a child of %s in Dispatch, and it is a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it.",
-		issue, parent, ran, tree)
-	if version == 0 {
-		return stays + fmt.Sprintf(" It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.", tree)
-	}
-	return stays + fmt.Sprintf(" It runs under its own architect. %s carries the legion label and marks requirement blocks in its primary document. "+
-		"A person's approval of that document stands for its version %d, which is its latest version. So the architect of %s can write it as a view on %s. "+
-		"Then that architect can register the design gate of %s on that approval, with no approval of its own, "+
-		"with register_gate's basis.", parent, version, issue, parent, issue)
+func reparentedWords(issue, parent, tree, ran string) string {
+	return fmt.Sprintf("%s is now a child of %s in Dispatch, and it is a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it.",
+		issue, parent, ran, tree) +
+		fmt.Sprintf(" It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.", tree)
 }
 
 func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue, child intake.AdoptedChild) error {

@@ -1,14 +1,21 @@
-import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
+import { PATH_ASK_EVERY_MS, sleep } from "@legion/cipher-client/token-client";
 import { PATH_ANOTHER_LIST } from "@legion/cipher-client/wire";
 import type { DeliveryCapability } from "@legion/contracts";
 import { inboundTimestamp } from "../delivery";
-import { brokerRedialWaitMs } from "../nats-connection";
-import { type NatsToken, type NatsTokenFunctions, untilReplaced } from "../nats-credential";
+import type { PathServers, RelayAlone } from "../envoy-settings";
+import { LoggableError, messageFor } from "../errors";
+import { brokerRedialWaitMs, type NatsServers } from "../nats-connection";
+import {
+  type NatsToken,
+  type NatsTokenFunctions,
+  tokenNotReady,
+  untilReplaced,
+} from "../nats-credential";
+import type { TakeOrder } from "./session-mail";
 
 export type TransportPath = "relay" | "native";
 
 export interface NativePathCapabilities {
-  readonly host: "pi" | "claude" | "codex";
   readonly durableRecords: boolean;
   readonly confirmsDurableWrites: boolean;
   readonly removalRequestsAndReports: boolean;
@@ -17,7 +24,7 @@ export interface NativePathCapabilities {
     readonly sessionMailR7ToR11: boolean;
   };
   readonly listenerSocket: boolean;
-  readonly codexTakeBackApproved: boolean;
+  readonly takesBackQueued: boolean;
 }
 
 export interface TokenReplacement {
@@ -41,22 +48,37 @@ function nativeUnavailable(capabilities: NativePathCapabilities): string | undef
     return "this build does not have all required native mail library parts";
   }
   if (capabilities.listenerSocket) return "this host receives mail on the listener's socket";
-  if (capabilities.host === "codex" && !capabilities.codexTakeBackApproved) {
+  if (!capabilities.takesBackQueued) {
     return (
-      "this Codex build cannot take back a message already queued for agent input; " +
+      "this host cannot take back a message already queued for agent input; " +
       "use relay delivery or a host that supports taking it back"
     );
   }
   return undefined;
 }
 
+const NO_NATIVE_SERVER =
+  "this host has no server for Envoy's native path (envoy.nativeNatsUrls, ENVOY_NATIVE_NATS_URL)";
+
+function nativeServers(
+  capabilities: NativePathCapabilities,
+  { native }: PathServers
+): NatsServers | { readonly unavailable: string } {
+  const unavailable = nativeUnavailable(capabilities);
+  if (unavailable !== undefined) return { unavailable };
+  return native ?? { unavailable: NO_NATIVE_SERVER };
+}
+
 export function tokenPathRequest(input: {
   readonly capabilities: NativePathCapabilities;
+  readonly servers: PathServers;
   readonly firstConnectionStands: boolean;
   readonly replaced: readonly TokenReplacement[];
 }): TokenPathRequest {
   const paths: TokenPathRequest["paths"] =
-    nativeUnavailable(input.capabilities) === undefined ? ["legacy", "native"] : ["legacy"];
+    "unavailable" in nativeServers(input.capabilities, input.servers)
+      ? ["legacy"]
+      : ["legacy", "native"];
   if (input.firstConnectionStands) return { paths };
   const replaces: string[] = [];
   for (const replacement of input.replaced) {
@@ -74,14 +96,16 @@ export type DeliveryModes =
 export interface TransportConnection {
   close(): Promise<void>;
   sendFrame(frame: Uint8Array): boolean;
-  onOrder(take: (order: Uint8Array) => void | Promise<void>): void;
+  onOrder(take: TakeOrder): void;
 }
 
 export interface TransportBroker extends NatsTokenFunctions {
   admitted(): void;
+  whyNone?(): unknown;
 }
 
 export interface TransportFactoryInput<Context> {
+  readonly servers: NatsServers;
   readonly signal: AbortSignal;
   readonly tokens: NatsTokenFunctions | undefined;
   readonly context: Context;
@@ -95,7 +119,8 @@ export interface PathNotice {
 }
 
 export type TransportPathStatus =
-  | { readonly kind: "disconnected" | "closed" }
+  | { readonly kind: "disconnected"; readonly reason?: string | undefined }
+  | { readonly kind: "closed" }
   | {
       readonly kind: "connecting" | "connected" | "switching" | "close-failed";
       readonly path: TransportPath;
@@ -103,9 +128,16 @@ export type TransportPathStatus =
   | { readonly kind: "waiting-modes"; readonly path: "native" }
   | { readonly kind: "unknown" | "unavailable"; readonly reason: string };
 
+export function noPathYet(status: TransportPathStatus | undefined): LoggableError {
+  const reason = status !== undefined && "reason" in status ? status.reason : undefined;
+  const why = reason === undefined ? "" : `: ${reason}`;
+  return new LoggableError(`this session has no path to Envoy yet${why}`);
+}
+
 export interface TransportPathOptions<Context> {
   readonly context: Context;
   readonly capabilities: NativePathCapabilities;
+  readonly servers: PathServers;
   readonly firstConnectionStands: boolean;
   readonly deliveryModes: DeliveryModes;
   readonly broker?: TransportBroker;
@@ -121,7 +153,7 @@ export interface TransportPathController {
   setDeliveryModes(modes: DeliveryModes): Promise<void>;
   status(): TransportPathStatus;
   sendFrame(frame: Uint8Array): boolean;
-  onOrder(take: (order: Uint8Array) => void | Promise<void>): void;
+  onOrder(take: TakeOrder): void;
   close(): Promise<void>;
 }
 
@@ -141,8 +173,14 @@ interface TransportSilence {
   cancel: (() => void) | undefined;
 }
 
+interface PathChoice {
+  readonly kind: "path";
+  readonly path: TransportPath;
+  readonly servers: NatsServers;
+}
+
 type Choice =
-  | { readonly kind: "path"; readonly path: TransportPath }
+  | PathChoice
   | Extract<TransportPathStatus, { readonly kind: "waiting-modes" | "unknown" | "unavailable" }>;
 
 const SHORT_REASON = /^[a-z0-9_]{1,32}$/;
@@ -150,6 +188,119 @@ const SHORT_REASON = /^[a-z0-9_]{1,32}$/;
 function unusable(missing: string, pathProblem: string): Choice {
   const said = SHORT_REASON.test(pathProblem) ? ` (${pathProblem})` : "";
   return { kind: "unknown", reason: `Envoy's sign-in does not say ${missing}${said}` };
+}
+
+interface Ways {
+  readonly relay: PathChoice;
+  readonly native: NatsServers | { readonly unavailable: string };
+}
+
+function choose(
+  answer: NatsToken,
+  { relay, native }: Ways,
+  takes: readonly DeliveryCapability[] | undefined
+): Choice {
+  const { path, pathProblem, authority } = answer.token;
+  if (path === "legacy" || (path === "" && pathProblem === "")) return relay;
+  if (path !== "native") return unusable("on which path this session is", pathProblem);
+  if (authority === null) return unusable("what this session may see", pathProblem);
+  if ("unavailable" in native) return { kind: "unavailable", reason: native.unavailable };
+  return takes === undefined
+    ? { kind: "waiting-modes", path: "native" }
+    : { kind: "path", path: "native", servers: native };
+}
+
+const ARRIVE_AGAIN = "Messages arrive again.";
+
+function noMessagesNow(reason: string): string {
+  return `No messages arrive now: ${reason}. The session asks again by itself.`;
+}
+
+const isAlive = ({ token }: NatsToken): boolean => token.expiresAt.getTime() > Date.now();
+
+export function relayAlone(host: {
+  readonly tell: (text: string) => void;
+  readonly wasNative: () => Promise<boolean>;
+  readonly waits: boolean;
+}): RelayAlone {
+  return ({ servers, nativeLeftOut, named, silent }) => {
+    const ways: Ways = {
+      relay: { kind: "path", path: "relay", servers },
+      native: { unavailable: nativeLeftOut ?? NO_NATIVE_SERVER },
+    };
+    let standing: NatsToken | undefined;
+    let told: { readonly session: string; readonly text: string } | undefined;
+    let pathless: { readonly answer: NatsToken; readonly askedAgainAt: number } | undefined;
+    let standIn: { readonly of: string; readonly token: NatsToken } | undefined;
+    let refusedFor: string | undefined;
+    const tell = (session: string, text: string): void => {
+      if (told?.session === session && told.text === text) return;
+      if (standing?.session === session && isAlive(standing)) return;
+      told = { session, text };
+      host.tell(text);
+    };
+    const isStandIn = (token: NatsToken): boolean =>
+      standIn?.token.token.accessToken === token.token.accessToken;
+    const silentFor = async (
+      { session, token: { accessToken, path } }: NatsToken,
+      signal: AbortSignal | undefined,
+      waitForReady: boolean | undefined
+    ): Promise<NatsToken | undefined> => {
+      if (path !== "" || refusedFor === session) return undefined;
+      if (standIn?.of === accessToken) return silent.held(session);
+      if (await host.wasNative().catch(() => false)) return undefined;
+      const token = await silent.trade(signal, waitForReady);
+      standIn = { of: accessToken, token };
+      return token;
+    };
+    return {
+      async trade(signal, waitForReady) {
+        for (;;) {
+          if (pathless !== undefined && Date.now() >= pathless.askedAgainAt) {
+            named.drop(pathless.answer);
+            pathless = undefined;
+          }
+          const answer = await named.trade(signal, waitForReady);
+          const choice = choose(answer, ways, undefined);
+          if (!("reason" in choice)) {
+            pathless = undefined;
+            refusedFor = undefined;
+            return answer;
+          }
+          const relayToken = await silentFor(answer, signal, waitForReady);
+          if (relayToken !== undefined) return relayToken;
+          if (pathless?.answer.token.accessToken !== answer.token.accessToken) {
+            pathless = { answer, askedAgainAt: Date.now() + PATH_ASK_EVERY_MS };
+          }
+          tell(answer.session, noMessagesNow(choice.reason));
+          const isWaiting = host.waits && waitForReady === true;
+          if (isWaiting) await sleep(pathless.askedAgainAt - Date.now(), signal);
+          if (!isWaiting || signal?.aborted === true) throw new LoggableError(choice.reason);
+        }
+      },
+      held(session) {
+        const answer = named.held(session);
+        if (answer === undefined || !("reason" in choose(answer, ways, undefined))) return answer;
+        return standIn?.of === answer.token.accessToken && refusedFor !== session
+          ? silent.held(session)
+          : undefined;
+      },
+      drop(token) {
+        named.drop(token);
+        silent.drop(token);
+      },
+      stood(token) {
+        standing = token;
+        if (isStandIn(token)) refusedFor = undefined;
+        if (told?.session === token.session) host.tell(ARRIVE_AGAIN);
+        told = undefined;
+      },
+      refused(token) {
+        standing = undefined;
+        if (isStandIn(token) && isAlive(token)) refusedFor = token.session;
+      },
+    };
+  };
 }
 
 function hasAnotherListOfSameHolder({ token }: NatsToken): boolean {
@@ -178,36 +329,29 @@ function scheduleTimer(delayMs: number, run: () => void): () => void {
 export function createTransportPath<Context>(
   options: TransportPathOptions<Context>
 ): TransportPathController {
-  const unavailable = nativeUnavailable(options.capabilities);
+  const ways: Ways = {
+    relay: { kind: "path", path: "relay", servers: options.servers.relay },
+    native: nativeServers(options.capabilities, options.servers),
+  };
   let takes = options.deliveryModes.kind === "known" ? options.deliveryModes.takes : undefined;
   let active: ActiveConnection | undefined;
   let newest: NatsToken | undefined;
   const stood = new Map<string, NatsToken>();
   let lastAdmitted: NatsToken | undefined;
+  let stoodInFor: NatsToken | undefined;
   let admitted = options.firstConnectionStands;
   let started = false;
   let tail = Promise.resolve();
   let closing: Promise<void> | undefined;
   let cancelRetry: (() => void) | undefined;
   let failures = 0;
-  let takeOrder: ((order: Uint8Array) => void | Promise<void>) | undefined;
+  let takeOrder: TakeOrder | undefined;
   let downSince: number | undefined;
   let silence: TransportSilence | undefined;
   const life = new AbortController();
   const told = new Set<string>();
 
-  function choiceOf(answer: NatsToken): Choice {
-    const { path, pathProblem, authority } = answer.token;
-    if (path === "legacy" || (path === "" && pathProblem === "")) {
-      return { kind: "path", path: "relay" };
-    }
-    if (path !== "native") return unusable("on which path this session is", pathProblem);
-    if (authority === null) return unusable("what this session may see", pathProblem);
-    if (unavailable !== undefined) return { kind: "unavailable", reason: unavailable };
-    return takes === undefined
-      ? { kind: "waiting-modes", path: "native" }
-      : { kind: "path", path: "native" };
-  }
+  const choiceOf = (answer: NatsToken): Choice => choose(answer, ways, takes);
 
   function selects(answer: NatsToken, path: TransportPath | undefined): boolean {
     const choice = choiceOf(answer);
@@ -266,7 +410,7 @@ export function createTransportPath<Context>(
   }
 
   function tell({ kind, reason }: Extract<Choice, { readonly reason: string }>): void {
-    const text = `No messages arrive now: ${reason}. The session asks again by itself.`;
+    const text = noMessagesNow(reason);
     if (told.has(text)) return;
     told.add(text);
     options.tell({ kind, text });
@@ -284,7 +428,7 @@ export function createTransportPath<Context>(
     downSince = undefined;
     const wasTold = silence?.told === true;
     endSilence();
-    if (wasTold) options.tell({ kind: "recovered", text: "Messages arrive again." });
+    if (wasTold) options.tell({ kind: "recovered", text: ARRIVE_AGAIN });
     if (!admitted) {
       admitted = true;
       options.broker?.admitted();
@@ -303,8 +447,9 @@ export function createTransportPath<Context>(
     if (lastAdmitted === undefined || isUp(active) || !hasAnotherListOfSameHolder(answer)) {
       return answer;
     }
-    const isAlive = lastAdmitted.token.expiresAt.getTime() > Date.now();
-    return isAlive && areOfSameHolder(lastAdmitted, answer) ? lastAdmitted : answer;
+    if (!isAlive(lastAdmitted) || !areOfSameHolder(lastAdmitted, answer)) return answer;
+    stoodInFor = answer;
+    return lastAdmitted;
   }
 
   function newAnswer(
@@ -350,21 +495,25 @@ export function createTransportPath<Context>(
         if (newest !== undefined && !selects(newest, current.path)) broker.drop(newest);
       },
       stood: (token) => {
+        if (ended.aborted) return;
         for (const [accessToken, previous] of stood) {
           if (previous.token.expiresAt.getTime() <= Date.now()) stood.delete(accessToken);
         }
         stood.set(token.token.accessToken, token);
+        if (stoodInFor !== undefined) stood.set(stoodInFor.token.accessToken, stoodInFor);
         if (current.path === "native") lastAdmitted = token;
       },
       refused: (token) => {
+        if (ended.aborted) return;
         if (lastAdmitted?.token.accessToken === token.token.accessToken) lastAdmitted = undefined;
       },
     };
   }
 
-  async function open(current: ActiveConnection): Promise<void> {
+  async function open(current: ActiveConnection, servers: NatsServers): Promise<void> {
     const input: TransportFactoryInput<Context> = {
       context: options.context,
+      servers,
       signal: current.life.signal,
       tokens: options.broker && functionsFor(current, options.broker),
       takes: () => takes ?? [],
@@ -375,7 +524,9 @@ export function createTransportPath<Context>(
         ? options.startNative(input)
         : options.startRelay(input));
       if (current.life.signal.aborted) return;
-      current.handle.onOrder((order) => (isUp(current) ? takeOrder?.(order) : undefined));
+      current.handle.onOrder((order, reply) =>
+        isUp(current) ? takeOrder?.(order, reply) : undefined
+      );
       if (silence?.told === false) endSilence();
     } catch (error) {
       if (current.life.signal.aborted) return;
@@ -385,7 +536,7 @@ export function createTransportPath<Context>(
     }
   }
 
-  function connect(path: TransportPath): void {
+  function connect({ path, servers }: PathChoice): void {
     if (path === "relay" && silence?.told === false) endSilence();
     const current: ActiveConnection = {
       path,
@@ -396,7 +547,7 @@ export function createTransportPath<Context>(
       closeFailed: false,
     };
     active = current;
-    current.opening = open(current);
+    current.opening = open(current, servers);
   }
 
   async function leave(current: ActiveConnection): Promise<void> {
@@ -417,12 +568,12 @@ export function createTransportPath<Context>(
   async function reconcile(): Promise<void> {
     while (!life.signal.aborted) {
       const choice: Choice | undefined =
-        options.broker === undefined ? { kind: "path", path: "relay" } : newest && choiceOf(newest);
+        options.broker === undefined ? ways.relay : newest && choiceOf(newest);
       if (choice === undefined) return;
       if (active === undefined) {
         if (choice.kind === "path") {
           clearRetry();
-          connect(choice.path);
+          connect(choice);
           return;
         }
         retry(PATH_ASK_EVERY_MS);
@@ -490,7 +641,11 @@ export function createTransportPath<Context>(
       }
       if (life.signal.aborted) return { kind: "closed" };
       const choice = newest && choiceOf(newest);
-      return choice === undefined || choice.kind === "path" ? { kind: "disconnected" } : choice;
+      if (choice !== undefined && choice.kind !== "path") return choice;
+      const failure = options.broker?.whyNone?.();
+      return failure === undefined
+        ? { kind: "disconnected" }
+        : { kind: "disconnected", reason: messageFor(tokenNotReady(failure)) };
     },
     sendFrame: (frame) => isUp(active) && (active?.handle?.sendFrame(frame) ?? false),
     onOrder: (take) => {

@@ -2,13 +2,19 @@
 
 package store
 
-import "github.com/jackc/pgx/v5"
+import (
+	"context"
 
-func watchOpened(tx pgx.Tx) pgx.Tx { return tx }
+	"github.com/jackc/pgx/v5"
+)
 
-func unwatched(tx pgx.Tx) pgx.Tx { return tx }
+func watchOpened(context.Context, *pgx.Conn, bool) (forget func()) { return nil }
+
+func watchUnchecked(pgx.Tx) {}
 
 func watchOpening(pgx.Tx, bool) {}
+
+func watchRows(pgx.Tx, string) {}
 
 func watchInTurn(*Pool) {}
 

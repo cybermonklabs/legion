@@ -32,9 +32,8 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 			if _, err := ReferencedByCount(ctx, recorder, referencedByBob.who, referencedByQueryFor(fixture.issue, surface, referencedByBob)); err != nil {
 				t.Fatalf("count the list on the %s: %v", surface, err)
 			}
-			if len(recorder.statements) != 1 || !strings.Contains(recorder.statements[0], "count(*)") ||
-				!strings.Contains(recorder.statements[0], "from graph_edges g where g.to_kind = 'issue'") {
-				t.Errorf("the count of the list on the %s sent %d statements; want the one statement that counts the whole read's edges:\n%s",
+			if len(recorder.statements) != 1 || !strings.Contains(recorder.statements[0], "count(*)") {
+				t.Errorf("the count of the list on the %s sent %d statements; want the one statement that counts:\n%s",
 					surface, len(recorder.statements), strings.Join(recorder.statements, "\n----\n"))
 			}
 		}

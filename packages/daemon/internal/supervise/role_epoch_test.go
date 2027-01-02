@@ -163,6 +163,64 @@ func TestARefusedClearClearsNothing(t *testing.T) {
 		r.wantKeptThrough(len(r.calls("Spawn")))
 	})
 
+	t.Run("a fresh session of an agent that runs, a newer holder seen between the question and the write", func(t *testing.T) {
+		r := newClearRig(t, 5)
+		r.store.epochRead = func() {
+			r.store.epochRead = func() { r.store.epochs[string(r.token)], r.store.epochRead = 6, nil }
+		}
+		err := r.handle(RequestFreshSession{Claim: r.token, By: AskedByOperator})
+		var refused *RefusedError
+		if !errors.As(err, &refused) || !errors.Is(err, ErrForgetWaitsForRole) {
+			t.Fatalf("the fresh session = %v, want the refusal of a clear that waits for the role", err)
+		}
+		if c := r.claim(); c.State != StateQueued || c.Locator != nil {
+			t.Fatalf("UNKNOWN: the refused fresh session left the claim %s with the process %+v, so its agent was not ended before the clear", c.State, c.Locator)
+		}
+		r.wantSuperseded(5, 6)
+		r.wantKeptThrough(len(r.calls("Spawn")))
+	})
+
+	t.Run("a retry in a new session, on an answer below the epoch seen", func(t *testing.T) {
+		r := newClearRig(t, 5)
+		r.must(RequestEnd{Claim: r.token})
+		r.store.seenEpoch(string(r.token), 6)
+		forgot, err := r.m.PrepareAskedRetry(r.ctx, AskedByOperator, true)
+		var refused *RefusedError
+		if !errors.As(err, &refused) || !errors.Is(err, ErrForgetWaitsForRole) || forgot != "" {
+			t.Fatalf("the preparation of the retry left %q behind (%v), want the refusal of a clear that waits for the role", forgot, err)
+		}
+		r.wantSuperseded(5, 6)
+		r.wantKeptThrough(len(r.calls("Spawn")))
+	})
+
+	t.Run("a retry in a new session, a newer holder seen between the question and the write", func(t *testing.T) {
+		r := newClearRig(t, 5)
+		r.must(RequestEnd{Claim: r.token})
+		raisedAfterTheRead(r, 6)
+		forgot, err := r.m.PrepareAskedRetry(r.ctx, AskedByOperator, true)
+		var refused *RefusedError
+		if !errors.As(err, &refused) || !errors.Is(err, ErrForgetWaitsForRole) || forgot != "" {
+			t.Fatalf("the preparation of the retry left %q behind (%v), want the refusal of a clear that waits for the role", forgot, err)
+		}
+		r.wantSuperseded(5, 6)
+		r.wantKeptThrough(len(r.calls("Spawn")))
+	})
+
+	t.Run("a retry in a new session raises the epoch", func(t *testing.T) {
+		r := newClearRig(t, 7)
+		r.must(RequestEnd{Claim: r.token})
+		forgot, err := r.m.PrepareAskedRetry(r.ctx, AskedByOperator, true)
+		if err != nil || forgot != r.old {
+			t.Fatalf("the preparation of the retry left %q behind (%v), want %s", forgot, err, r.old)
+		}
+		if memory, stored := r.claim(), r.store.load(r.token); memory.Session != "" || stored.Session != "" || stored.Abandoned.Session != r.old {
+			t.Fatalf("the claim records %q in memory and %q in the store, abandoned %q; want %s left behind", memory.Session, stored.Session, stored.Abandoned.Session, r.old)
+		}
+		if got := r.store.epochs[string(r.token)]; got != 7 {
+			t.Fatalf("the epoch seen for the role is %d after the clear, want 7", got)
+		}
+	})
+
 	t.Run("a clear raises the epoch, and its number does not stay on the claim", func(t *testing.T) {
 		r := newClearRig(t, 7)
 		r.must(RequestFreshSession{Claim: r.token, By: AskedByOperator})
@@ -333,10 +391,10 @@ func TestASessionIsClearedOnlyOnAnAnswer(t *testing.T) {
 	}
 
 	for _, unread := range []error{
-		errors.New("the role service answered unavailable"),
-		errors.New("the role service's answer cannot be read"),
-		errors.New("the role service did not answer"),
-		errors.New("the role service answered not_allowed"),
+		&notify.UndecidedError{Role: "legion-legion-controller", Answer: "unavailable", AfterMS: 1000, Err: errors.New("the role service answered unavailable")},
+		&notify.UndecidedError{Role: "legion-legion-controller", Answer: notify.AnswerUnreadable, Err: errors.New("the role service's answer cannot be read")},
+		&notify.UndecidedError{Role: "legion-legion-controller", Answer: notify.AnswerNone, Err: errors.Join(notify.ErrNoAnswer)},
+		&notify.SetupError{Fault: notify.FaultCaller, Role: "legion-legion-controller", Fix: "the role service answered not_allowed"},
 	} {
 		t.Run(unread.Error()+" for hours, to a clear somebody asks for", func(t *testing.T) {
 			r := answering(t, notify.Holder{}, unread)
@@ -461,7 +519,7 @@ func TestAnIncompatibleTaskSessionClearsOnlyAtItsRoleEpoch(t *testing.T) {
 				h.store.epochRead = func() { h.store.epochs[role], h.store.epochRead = 6, nil }
 			}
 
-			err := h.m.EndIncompatibleTaskSession(h.ctx, before, nextRole, why)
+			err := h.m.EndIncompatibleTaskSession(h.ctx, before, EndsWithIssue, nextRole, why)
 			if tc.lostAnswer {
 				if !errors.Is(err, lost) || h.store.load(h.token).Session != "" {
 					t.Fatalf("replacement = %v, stored session %q, want the clear to land with its answer lost", err, h.store.load(h.token).Session)
@@ -495,7 +553,7 @@ func TestAnIncompatibleTaskSessionClearsOnlyAtItsRoleEpoch(t *testing.T) {
 				}
 			} else {
 				holder.Epoch = wantEpoch
-				err = h.m.EndIncompatibleTaskSession(h.ctx, before, nextRole, why)
+				err = h.m.EndIncompatibleTaskSession(h.ctx, before, EndsWithIssue, nextRole, why)
 			}
 			if err != nil {
 				t.Fatalf("retry the clear: %v", err)

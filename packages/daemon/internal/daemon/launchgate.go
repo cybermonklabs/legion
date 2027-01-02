@@ -28,6 +28,7 @@ type launchGatedStore struct {
 	supervise.Store
 	release     *projectRelease
 	check       func(context.Context, supervise.Claim) error
+	podTries    func(context.Context, supervise.Claim) error
 	codexIssues *codexIssuePolicy
 }
 
@@ -38,8 +39,11 @@ func (s launchGatedStore) CheckLaunch(ctx context.Context, c supervise.Claim) er
 	if _, err := s.codexIssues.checkClaim(ctx, c); err != nil {
 		return err
 	}
-	if s.check != nil {
-		if err := s.check(ctx, c); err != nil {
+	for _, check := range []func(context.Context, supervise.Claim) error{s.check, s.podTries} {
+		if check == nil {
+			continue
+		}
+		if err := check(ctx, c); err != nil {
 			return err
 		}
 	}
@@ -126,33 +130,45 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		w.admissionWaits.CompareAndDelete(issue.Key, c.Token)
 		return nil
 	}
-	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) || issue.ClosedOnChecksAt == nil || c.ServingGeneration == issue.Generation {
+	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) || c.ServingGeneration == issue.Generation {
 		return nil
 	}
 	readmission := issue.Readmitted()
 	if readmission == nil {
 		return nil
 	}
-	if issue.Parent != nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return fmt.Errorf("readmission no longer holds for root %s: %w", c.Issue, supervise.ErrLaunchWaits)
 	}
-	root, err := w.dispatch.IssueRow(ctx, c.Issue)
+	root, err := w.taskIssues.client.WorkflowSnapshot(ctx, c.Issue)
 	if dispatch.Missing(err) {
 		return fmt.Errorf("readmission no longer holds for root %s: Dispatch has no such issue: %w", c.Issue, supervise.ErrLaunchWaits)
 	}
 	if err != nil {
 		return fmt.Errorf("confirm the open Legion root %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 	}
-	if root.Key != c.Issue || root.Project != w.dispatchProject || root.Parent != nil || root.LastSeq < readmission.Seq ||
-		!root.HandedOver || (root.Status != "todo" && root.Status != "in_progress") {
+	if root.Issue != c.Issue || root.Project != w.dispatchProject || root.Revision < readmission.Seq || !root.Open || !root.Labeled || record.OutOfWorkflow(root.Status) {
 		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
-	superseded, err := intake.TaskRootStartSuperseded(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.LastSeq)
+	proven := intake.TaskReadmissionFact(workflowReadmissionForIssue(root, issue))
+	if proven != nil && proven.Todo != nil && proven.Todo.Seq == readmission.Seq {
+		return nil
+	}
+	held, err := intake.TaskRootStartHeldBy(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.Revision)
+	if errors.Is(err, intake.ErrTaskLogUnusable) && issue.ClosedOnChecksAt == nil {
+		w.log.Warn("Dispatch's event log of the readmitted root cannot be used; its architect starts with no check for a later stop",
+			"issue", c.Issue, "seq", readmission.Seq, "error", err)
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("read root %s after readmission %d: %w: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits, err)
 	}
-	if superseded {
-		return fmt.Errorf("readmission was superseded for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
+	if held != nil {
+		w.taskIssues.deferReplay([]intake.IssueHint{held.Event}, intake.IssueHint{Issue: c.Issue, Revision: root.Revision, Reload: true})
+		return fmt.Errorf("%s ended the readmission of root %s at revision %d: %w", held.By, c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
+	}
+	if issue.ClosedOnChecksAt != nil && root.Parent != nil {
+		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
 	return nil
 }

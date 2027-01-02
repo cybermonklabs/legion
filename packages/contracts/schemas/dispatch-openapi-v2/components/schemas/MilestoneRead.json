@@ -1,0 +1,141 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ask_details": {
+      "items": {
+        "$ref": "#/components/schemas/MilestoneAsk"
+      },
+      "type": "array"
+    },
+    "done_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "due_date": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "due_date_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "due_date_set_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "expected_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "expected_first_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "expected_set_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "expected_set_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue_details": {
+      "items": {
+        "$ref": "#/components/schemas/MilestoneIssue"
+      },
+      "type": "array"
+    },
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "missing_tasks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "name": {
+      "type": "string"
+    },
+    "omitted_issues": {
+      "type": "integer"
+    },
+    "order": {
+      "type": "integer"
+    },
+    "tasks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "updated_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "waits_for": {
+      "$ref": "#/components/schemas/MilestoneWaitsRead"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "order",
+    "tasks",
+    "done_at",
+    "due_date",
+    "due_date_by",
+    "due_date_set_at",
+    "updated_at",
+    "updated_by",
+    "issues",
+    "expected_at",
+    "expected_first_at",
+    "expected_set_at",
+    "expected_set_by",
+    "missing_tasks",
+    "issue_details",
+    "ask_details",
+    "omitted_issues",
+    "waits_for"
+  ],
+  "type": "object"
+}

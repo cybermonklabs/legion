@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	githubrows "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -37,7 +38,7 @@ func publicProjectNaming(t *testing.T, rig *testserver.SnippetRig, key, reposito
 func closeSnippetTablesToRequests(t *testing.T, rig *testserver.SnippetRig) {
 	t.Helper()
 	for _, table := range []string{
-		"github_connections", "github_read_claims", "github_reader_proofs", "github_repository_generations",
+		"github_connections", "duty_holds", "github_reader_proofs", "github_repository_generations",
 		"github_repository_visibility", "github_snippet_files", "github_snippet_refs",
 	} {
 		apitest.SeedExec(t, rig.Database, "close "+table+" to requests", `alter table `+table+` enable row level security`)
@@ -52,7 +53,7 @@ func processUnderRowSecurity(t *testing.T, rig *testserver.SnippetRig) (http.Han
 	(*core.GitHubSnippetFilesNowForTest(api.ServerGithubSnippetsForTest(served))) = snippetClock
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(served) {
-		if !strings.HasSuffix(route.Pattern, "/repositories/{owner}/{repo}/snippet") {
+		if route.Pattern != "/api/v2/snippets" && !strings.HasSuffix(route.Pattern, "/repositories/{owner}/{repo}/snippet") {
 			continue
 		}
 		handler := api.ServerRouteHandlerForTest(served, route)
@@ -98,8 +99,10 @@ func TestASnippetOfAPrivateProjectsRepositoryReachesItsReadersAloneUnderRowSecur
 
 			read := func(process http.Handler, login, repository, ref string, shown bool) {
 				t.Helper()
-				for _, version := range []string{"/api/v2", "/api/v1"} {
-					target := strings.Replace(apitest.SnippetTarget(repository, ref, "main.go", 10, 12), "/api/v2", version, 1)
+				ofRepository := apitest.SnippetTarget(repository, ref, "main.go", 10, 12)
+				for _, target := range []string{
+					ofRepository, strings.Replace(ofRepository, "/api/v2", "/api/v1", 1), apitest.SnippetsTarget(repository, ref, "main.go", 10, 12),
+				} {
 					request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
 					request.Header.Set("If-None-Match", "*")
 					response := httptest.NewRecorder()
@@ -158,9 +161,8 @@ func TestAFailedAndAHeldSnippetReadLeaveNoClaimUnderRowSecurity(t *testing.T) {
 	}
 	requireNoClaim := func(when string) {
 		t.Helper()
-		var claims int
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from github_read_claims`).Scan(&claims); err != nil || claims != 0 {
-			t.Errorf("%s %d claims stand, %v, want none", when, claims, err)
+		if claims := githubrows.CountReadClaims(t, rig.Database.Pool); claims != 0 {
+			t.Errorf("%s %d claims stand, want none", when, claims)
 		}
 	}
 	setFailing := func(failing bool) {

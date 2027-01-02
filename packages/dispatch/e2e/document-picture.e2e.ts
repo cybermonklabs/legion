@@ -1,6 +1,8 @@
 /** @stack real uploads, numbered versions and the pending picture's relay to another reader are
  *  the server's, which no recording answers */
-import type { Artifact } from "../web/src/api/types";
+import type { Artifact } from "@legion/contracts";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { getArtifact, latestVersion, listIssueArtifacts, patchIssue } from "./api";
 import {
   type DocumentFile,
@@ -11,6 +13,7 @@ import {
 } from "./document-files";
 import {
   DOCUMENT_PAGES,
+  DOCUMENT_PAGES_WITHOUT_MENUS,
   documentViewport,
   expectSaved,
   insertButton,
@@ -31,9 +34,11 @@ import {
   placeCaret,
   selectTextIn,
 } from "./editor";
-import { watchWritesUnder } from "./keyed-writes";
+import { versionPath } from "./file-kinds";
+import { expectOpeningLanded, focusRow } from "./issue-page-g";
+import { pendingWrites, watchWritesUnder } from "./keyed-writes";
 import { requestRoundTrip } from "./round-trips";
-import { answeredPost, holdPosts } from "./sends";
+import { answeredPost, holdPosts, navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { GIF, JPEG, PNG_BLUE, PNG_RED, WEBP } from "./tiny-pictures";
 
@@ -106,14 +111,8 @@ async function pickFile(page: Page, after: string, file: DocumentFile, touch = f
   });
 }
 
-async function expectPixels(
-  page: Page,
-  document: SeededDocument,
-  file: DocumentFile,
-  slug: string,
-  version: number
-) {
-  const src = `${uploadPath(document)}/${slug}/versions/${version}`;
+async function expectPixels(page: Page, file: DocumentFile, id: string, version: number) {
+  const src = versionPath({ id }, version);
   const img = documentEditor(page)
     .locator(`img[src="${src}"]`)
     .and(page.getByRole("img", { name: file.name, exact: true }));
@@ -142,7 +141,7 @@ for (const { name, seed } of DOCUMENT_PAGES) {
         document,
         `Left${syntax(shot, address(document, pic.slug, 1))} right.\n`
       );
-      await expectPixels(peer, document, shot, pic.slug, 1);
+      await expectPixels(peer, shot, pic.id, 1);
     });
   });
 }
@@ -231,15 +230,13 @@ test("adds a picture: ignores clipboard HTML with a file, pins versions, and mov
     `First${v1} here.\n\nSecond${v2} here.\n\nMove here.\n\nPlain here.\n`
   );
 
-  const red = await expectPixels(page, document, shot, first.slug, 1);
-  await expectPixels(page, document, shot, first.slug, 2);
+  const red = await expectPixels(page, shot, first.id, 1);
+  await expectPixels(page, shot, first.id, 2);
   for (const [version, base64] of [
     [1, PNG_RED],
     [2, PNG_BLUE],
   ] as const) {
-    const bytes = await page.request.get(
-      `${uploadPath(document)}/${first.slug}/versions/${version}`
-    );
+    const bytes = await page.request.get(versionPath(first, version));
     await expect(bytes).toBeOK();
     expect((await bytes.body()).toString("base64")).toBe(base64);
   }
@@ -362,7 +359,7 @@ test("office paste: an image-only whitespace body uploads the PNG despite Office
   const pic = await uploaded(page, document, shot);
   await expectSaved(page, document, `catXha${syntax(shot, address(document, pic.slug, 1))}t\n`);
   await expect(pendingPicture(page)).toHaveCount(0);
-  await expectPixels(page, document, shot, pic.slug, 1);
+  await expectPixels(page, shot, pic.id, 1);
   expect(uploads.posts()).toBe(1);
   expect((await artifacts(page, document)).map(({ id }) => id).sort()).toEqual(
     [...before, pic.id].sort()
@@ -442,7 +439,7 @@ test("pending picture: each reader sees the words Uploading shot.png… in the e
 
     uploads.release(1);
     const pic = await uploaded(page, document, shot);
-    await expectPixels(peer, document, shot, pic.slug, 1);
+    await expectPixels(peer, shot, pic.id, 1);
     await expect(documentEditor(peer)).not.toContainText("Uploading", { useInnerText: true });
     await pickVersion(peer, numbered);
     await readsWords(past);
@@ -502,6 +499,198 @@ for (const removal of ["peer deletion", "Undo"] as const) {
     });
   });
 }
+
+const rowText = `:::requirement{#r1}\n${original}:::\n`;
+
+async function openRowBox(page: Page, text: string) {
+  const document = await DOCUMENT_PAGES_WITHOUT_MENUS.newIssuePage(page, text);
+  await page.goto(document.path);
+  await expectOpeningLanded(page);
+  await focusRow(page, blockNodeId(document.slug, "r1"));
+  await page.keyboard.press("Enter");
+  await expect(documentEditor(page)).toBeFocused();
+  return document;
+}
+
+const waysOut = [
+  {
+    name: "the Spec view for the Inbox",
+    text: original,
+    open: async (page: Page, text: string) => {
+      const document = await spec.seed(text);
+      await openSpec(page, document.owner.issue, "catXhat");
+      return document;
+    },
+    leave: (page: Page) => page.getByRole("link", { name: /^Inbox/ }).click(),
+  },
+  {
+    name: "the new issue page's document box by Escape",
+    text: rowText,
+    open: openRowBox,
+    leave: async (page: Page) => {
+      const watch = await page.locator("[data-editor-box]").evaluateHandle((box) => {
+        const stage = box.parentElement?.parentElement;
+        const left = new Promise<number | undefined>((resolve) => {
+          new MutationObserver((_, observer) => {
+            if (box.isConnected) return;
+            observer.disconnect();
+            resolve(stage?.childElementCount);
+          }).observe(document.body, { childList: true, subtree: true });
+        });
+        return { left };
+      });
+      await page.keyboard.press("Escape");
+      expect(
+        await watch.evaluate(({ left }) => left),
+        "the box left the page with its parts still alive, which would take a refusal unseen"
+      ).toBe(0);
+    },
+  },
+];
+
+for (const { leave, name, open, text } of waysOut) {
+  // SLOW(>=2s): hold two uploads, leave the document, then read the saved text after both answers.
+  test(`pending picture: after the reader left ${name}, a stored upload lands and a refused one takes its words back @webkit`, async ({
+    page,
+  }) => {
+    const document = await open(page, text);
+    const uploads = await holdUploads(page, uploadPath(document));
+    await pastePending(page);
+    await expect.poll(uploads.posts).toBe(1);
+    await pasteFiles(documentEditor(page), [photo]);
+    await expect.poll(uploads.posts).toBe(2);
+    await expectSaved(
+      page,
+      document,
+      /shot\.png\]\(pending-upload:.*photo\.jpg\]\(pending-upload:/u
+    );
+    await leave(page);
+    await expect(documentEditor(page)).toHaveCount(0);
+
+    const reason = "The picture exceeds the allowed file size.";
+    uploads.release(2, { status: 413, code: "CAP_EXCEEDED", error: reason });
+    await expect(pendingWrites(page)).toContainText(`Not saved: Upload of photo.jpg — ${reason}`);
+    uploads.release(1);
+    const pic = await uploaded(page, document, shot);
+    await expectSaved(
+      page,
+      document,
+      text.replace("catXha", `catXha${syntax(shot, address(document, pic.slug, 1))}`)
+    );
+  });
+}
+
+// SLOW(>=2s): run the page's clock to the upload's deadline, stop it, close the box and read the saved text.
+test("pending picture: a stopped upload takes its words back as Escape closes the new issue page's document box @webkit", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const document = await openRowBox(page, rowText);
+  const uploads = await holdUploads(page, uploadPath(document));
+  await pastePending(page);
+  await expect.poll(uploads.posts).toBe(1);
+  await expectSaved(page, document, pendingSource);
+  const stop = pendingWrites(page).getByRole("button", { exact: true, name: "Stop trying" });
+  await page.clock.fastForward(SEND_DEADLINE_MS + 1);
+  await stop.click();
+  await page.clock.fastForward(KEYED_SEND_ATTEMPT_MS);
+  await expect(page.getByRole("button", { exact: true, name: "Retry" }).first()).toBeVisible();
+  await expect(pendingPicture(page)).toBeVisible();
+  await placeCaret(page, "after", "catXha");
+  await page.keyboard.press("Escape");
+  await expect(documentEditor(page)).toHaveCount(0);
+  await expectSaved(page, document, rowText);
+});
+
+// SLOW(>=2s): refuse the upload, reach its Retry by keyboard, then land the second try.
+test("pending picture: the keyboard reaches Retry in the new issue page's document box, and the focus goes back to the text @webkit", async ({
+  page,
+}) => {
+  const document = await openRowBox(page, rowText);
+  const uploads = await holdUploads(page, uploadPath(document));
+  await pastePending(page);
+  await expect.poll(uploads.posts).toBe(1);
+  uploads.release(1, { status: 413, code: "CAP_EXCEEDED", error: "The file is too large." });
+  const retry = page
+    .locator("[data-editor-box]")
+    .getByRole("button", { exact: true, name: "Retry" });
+  await expect(retry).toBeVisible();
+
+  await page.keyboard.press("Control+m");
+  await page.keyboard.press("Shift+Tab");
+  await expect(retry).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(uploads.posts).toBe(2);
+  await expect(documentEditor(page)).toBeFocused();
+  uploads.release(2);
+  const pic = await uploaded(page, document, shot);
+  const line = syntax(shot, address(document, pic.slug, 1));
+  await expectSaved(page, document, rowText.replace("catXha", `catXha${line}`));
+  await page.keyboard.press("Escape");
+  await expect(documentEditor(page)).toHaveCount(0);
+});
+
+// SLOW(>=2s): a second reader copies the pending picture out of the row whose box stays open.
+test("pending picture: with the new issue page's document box open, the upload lands in its row and in another reader's copy @webkit", async ({
+  page,
+  browser,
+}) => {
+  const document = await openRowBox(page, `${rowText}\nCopy here.\n`);
+  const uploads = await holdUploads(page, uploadPath(document));
+  await withPeer(browser, async (peer) => {
+    await openSpec(peer, document.owner.issue, "catXhat");
+    await pastePending(page);
+    await expect.poll(uploads.posts).toBe(1);
+    await expect(pendingPicture(peer)).toBeVisible(withinFive);
+    await pendingPicture(peer).click();
+    const clipboard = await copy(peer);
+    await placeCaret(peer, "after", "Copy");
+    await paste(peer, clipboard);
+    await expect(documentEditor(page).locator("[data-dispatch-pending-picture]")).toHaveCount(
+      2,
+      withinFive
+    );
+    uploads.release(1);
+    const pic = await uploaded(page, document, shot);
+    const line = syntax(shot, address(document, pic.slug, 1));
+    await expectSaved(
+      page,
+      document,
+      `${rowText.replace("catXha", `catXha${line}`)}\nCopy${line} here.\n`
+    );
+    await expect(documentEditor(page)).toBeVisible();
+  });
+});
+
+// SLOW(>=2s): open the Spec view from the Inbox, go Back with an upload and the Link box open, then land it.
+test("pending picture: the Link address box goes with the Spec view while the upload is out @webkit", async ({
+  page,
+}) => {
+  const text = `${original}\nLink here.\n`;
+  const document = await spec.seed(text);
+  await page.goto("/inbox");
+  await navigateInApp(page, document.path);
+  await expect(documentEditor(page)).toContainText("catXhat");
+  const uploads = await holdUploads(page, uploadPath(document));
+  await pastePending(page);
+  await expect.poll(uploads.posts).toBe(1);
+  await expectSaved(page, document, pendingSource);
+  await selectTextIn(page, paragraph(page, "Link here."), "Link");
+  const mac = await page.evaluate(() => navigator.userAgent.includes("Mac"));
+  await page.keyboard.press(mac ? "Meta+k" : "Control+k");
+  const linkBox = page.getByRole("dialog", { exact: true, name: "Link address" });
+  await expect(linkBox).toBeVisible();
+  await page.goBack();
+  await expect(documentEditor(page)).toHaveCount(0);
+  await expect(linkBox).toHaveCount(0);
+  uploads.release(1);
+  const pic = await uploaded(page, document, shot);
+  await expectSaved(
+    page,
+    document,
+    text.replace("catXha", `catXha${syntax(shot, address(document, pic.slug, 1))}`)
+  );
+});
 
 // SLOW(>=2s): reload with a request held, wait for the same key to be sent again, then save a peer's deletion.
 test("pending picture: survives a reload for the other reader to delete", async ({

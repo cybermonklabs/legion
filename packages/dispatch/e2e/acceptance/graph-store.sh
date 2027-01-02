@@ -119,15 +119,17 @@ want_value() {
   pass "$1" "$2"
 }
 
+readonly tuple_writer='coalesce(t.who, public.dispatch_event_actor(t.source_event))'
+
 tuples_carry() {
   query "$1" "$2" "select count(*) || '|' || coalesce(string_agg(tuple || ': ' || concat_ws('; ',
-             case when who is distinct from want_who then format('actor %s, want %s', who, want_who) end,
+             case when $tuple_writer is distinct from want_who then format('actor %s, want %s', $tuple_writer, want_who) end,
              case when not coalesce(caused, false) then format('event %s, want %s', source_event, cause) end,
              case when not coalesce(timely, false) then format('time %s, want %s', at, when_want) end),
            ' | ' order by tuple)
-           filter (where who is distinct from want_who or not coalesce(caused, false)
+           filter (where $tuple_writer is distinct from want_who or not coalesce(caused, false)
                          or not coalesce(timely, false)), '')
-     from ($3) tuples"
+     from ($3) t"
   [[ -z "${answer#*|}" ]] || fail "$1" "$2" "${answer#*|}"
   [[ "${answer%%|*}" != 0 ]] || fail "$1" "$2" "this run wrote no tuple of the kind it holds"
   pass "$1" "$2 (${answer%%|*} tuple(s))"
@@ -265,7 +267,7 @@ expect G1 "the row opens the comment in its thread" "\"/issues/$key/comments/$pe
   --arg id "$person_comment" '.items[] | select(.id == $id) | .href'
 
 want_value G1 "the authored_by tuple carries the record's time, actor and causing write" "true|true|true" \
-  "select (t.at = c.created_at)::text || '|' || (t.who = c.author)::text || '|'
+  "select (t.at = c.created_at)::text || '|' || ($tuple_writer = c.author)::text || '|'
           || (t.source_event = e.id)::text
    from graph_tuples t
    join comments c on c.id::text = t.from_id
@@ -460,13 +462,13 @@ for row in "$person_token|$person|$claimed_comment" "$twin_token|$twin|$twin_com
   want_status 200 G7 "read who the server takes $expected's token for"
   expect G7 "$expected's token resolves to $expected" "\"$expected\"" '.owner'
   want_value G7 "the write $expected's token made records $expected as its owner" "$expected|$expected" \
-    "select (t.who->>'owner') || '|' || (c.author->>'owner') from graph_tuples t
+    "select ($tuple_writer->>'owner') || '|' || (c.author->>'owner') from graph_tuples t
      join comments c on c.id::text = t.from_id
      where t.from_kind = 'comment' and t.from_id = '$written' and t.kind = 'authored_by'"
 done
 want_value G7 "the two tokens answer two people, and each is a person node" "2|2" \
-  "select count(distinct t.who->>'owner') || '|' || count(distinct n.id) from graph_tuples t
-   left join graph_nodes n on n.kind = 'person' and n.id = t.who->>'owner'
+  "select count(distinct $tuple_writer->>'owner') || '|' || count(distinct n.id) from graph_tuples t
+   left join graph_nodes n on n.kind = 'person' and n.id = $tuple_writer->>'owner'
    where t.kind = 'authored_by' and t.from_kind = 'comment'
      and t.from_id in ('$claimed_comment', '$twin_comment')"
 
@@ -596,7 +598,7 @@ role_reached() {
 settles G10 "the outbox delivered the message to the role" "true" \
   "select coalesce((select (published_at is not null
                             and $(role_reached published_destinations "'$message_role'"))::text
-                     from events where id = $message_event), 'none')"
+                     from event_delivery where id = $message_event), 'none')"
 want_value G10 "the role and its page are nodes, made by the write that routed the issue" 2 \
   "select count(*) from graph_nodes
    where ((kind = 'role' and id = '$message_role') or (kind = 'page' and id = 'role/$message_role'))
@@ -698,7 +700,7 @@ want_value G12 "the reply is authored by the answering session, under the commen
    where from_kind = 'comment' and from_id = '$reply' and kind = 'authored_by'"
 want_value G12 "the answer states the comment delivered to the answering session, by that session under its comment.answered event" \
   "session|$answering_session|$reply_event" \
-  "select string_agg((who->>'kind') || '|' || (who->>'id') || '|' || source_event, ' ') from graph_tuples
+  "select string_agg(($tuple_writer->>'kind') || '|' || ($tuple_writer->>'id') || '|' || source_event, ' ') from graph_tuples t
    where from_kind = 'comment' and from_id = '$unanswered_comment' and kind = 'delivered_to'
      and to_kind = 'session' and to_id = '$answering_session' and asserted"
 
@@ -747,7 +749,7 @@ readonly run_nodes="((t.from_kind = 'comment'
    or (t.from_kind = 'page' and t.from_id in ($pages_sql)))"
 
 first_naming() {
-  printf '%s' "(select min(n.id) from events n
+  printf '%s' "(select min(n.id) from event_delivery n
      where $(role_reached n.published_destinations "$1")
         or (n.type in ('issue.created', 'issue.updated', 'issue.closed')
             and n.payload->>'route' = 'role:' || $1)
@@ -757,7 +759,7 @@ first_naming() {
 }
 first_routed() {
   printf '%s' "($(role_reached "$1.published_destinations" "$2")
-     and not exists (select 1 from events n
+     and not exists (select 1 from event_delivery n
                      where n.id < $1.id and n.published_at = $1.published_at
                        and $(role_reached n.published_destinations "$2")))"
 }
@@ -790,7 +792,7 @@ tuples_carry G14 "every delivered_to tuple of this run carries the outbox's writ
           'no earlier than ' || greatest(c.created_at, e.created_at)::text as when_want
    from graph_tuples t
    join comments c on c.id::text = t.from_id
-   left join events e on e.id = t.source_event
+   left join event_delivery e on e.id = t.source_event
    cross join lateral (select
      (e.type like 'comment.%' and e.payload->>'id' = t.from_id
       and case t.to_kind when 'session' then 'notifications.agent.' || t.to_id = any(e.published_destinations)
@@ -826,7 +828,7 @@ tuples_carry G14 "every part_of tuple of this run's sessions and pages carries t
           t.at >= e.created_at as timely,
           'no earlier than ' || coalesce(e.created_at::text, 'its event') as when_want
    from graph_tuples t
-   left join events e on e.id = t.source_event
+   left join event_delivery e on e.id = t.source_event
    where t.kind = 'part_of' and $run_nodes"
 tuples_carry G14 "every held_by tuple of this run's roles, asserted or retracted, carries the outbox's writer and the event that resolved it" \
   "select format('role:%s held_by %s:%s%s', t.from_id, t.to_kind, t.to_id,
@@ -837,7 +839,7 @@ tuples_carry G14 "every held_by tuple of this run's roles, asserted or retracted
           t.at >= e.created_at as timely,
           'no earlier than ' || coalesce(e.created_at::text, 'its event') as when_want
    from graph_tuples t
-   left join events e on e.id = t.source_event
+   left join event_delivery e on e.id = t.source_event
    where t.kind = 'held_by' and $run_nodes"
 tuples_carry G14 "every alias_of tuple of this run's sessions carries the actor and the event of the write that proved it" \
   "select format('session:%s alias_of %s:%s', t.from_id, t.to_kind, t.to_id) as tuple,
@@ -878,7 +880,7 @@ for attribute in visibility state project; do
               when 'settle' then attempt.created_at::text || ', the time of the attempt'
               else 'no earlier than ' || coalesce(e.created_at::text, 'its event') end as when_want
      from graph_tuples t
-     left join events e on e.id = t.source_event
+     left join event_delivery e on e.id = t.source_event
      left join comments own on t.from_kind = 'comment' and own.id::text = t.from_id
      left join comments stored on e.type in ('comment.created', 'comment.answered')
        and stored.id::text = e.payload->>'id'

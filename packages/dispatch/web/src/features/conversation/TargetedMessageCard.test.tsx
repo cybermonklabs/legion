@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { MessageDelivery } from "@legion/contracts";
 import {
   DELETED_POST_DELIVERY_ERROR,
   DELIVERY_DUPLICATE_WINDOW_MS,
@@ -10,9 +11,7 @@ import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { heldNotDisabled } from "../../__tests__/held-press";
-import type { MessageDelivery } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import type { PostDeletion } from "../refs/post-marks";
@@ -340,10 +339,14 @@ test("an accepted attempt stored as failed reads out its failure, and promises n
   );
   const view = render(card({ attempts }));
   try {
-    expect(screen.getByText(/^Failed: /).textContent).toBe("Failed: The session refused the turn");
+    expect(
+      screen.getByText(
+        "Accepted as a turn of the live conversation. The attempt failed: The session refused the turn"
+      )
+    ).toBeVisible();
     expect(screen.queryByText(/not yet confirmed in its conversation/)).not.toBeInTheDocument();
     expect(screen.queryByText(/won't deliver it twice/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/The session answered with an error/)).not.toBeInTheDocument();
+    expect(screen.queryByText(answeredWithErrorGuidance("card"))).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   } finally {
     view.unmount();

@@ -11,14 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 )
 
 func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database := testserver.NewTestHandlerWithStore(t)
 	routes := []struct{ path, suffix string }{{"/api/v1/projects", "1"}, {"/api/v2/projects", "2"}}
 	contract, v2Route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/projects")
 
@@ -57,22 +56,7 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 		created(route.path, "PLAIN"+route.suffix, nil)
 	}
 
-	tx, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(t.Context()) }()
-	committed, err := issues.DeliveryRankCutover(deps, "6648664866486648664866486648664866486648")(t.Context(), tx)
-	if err != nil {
-		t.Fatalf("make the delivery-rank cutover: %v", err)
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatalf("commit the delivery-rank cutover: %v", err)
-	}
-	if committed != nil {
-		committed()
-	}
-	apitest.RequireProjectUpdateRecorded(t, database, "PLAIN2")
+	apitest.SeedExec(t, database, "a default of one_board_order", `alter table project_rank_orders alter column rank_order set default 'one_board_order'`)
 	oneBoardOrder := "one_board_order"
 	for _, route := range routes {
 		created(route.path, "AFTER"+route.suffix, &oneBoardOrder)
@@ -85,7 +69,7 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 		if route.path == v2Route.Pattern {
 			contract.HoldStatusOrDefault(t, v2Route, response)
 		}
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusConflict || refusal.Code != "PROJECT_EXISTS" {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusConflict || refusal.Code != "PROJECT_EXISTS" {
 			t.Errorf("create %s at %s over a stored row: status=%d body=%s, want 409 PROJECT_EXISTS", key, route.path, response.Code, response.Body.String())
 		}
 		var projects, events int

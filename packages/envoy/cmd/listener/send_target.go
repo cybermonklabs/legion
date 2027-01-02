@@ -1,10 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -14,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -42,8 +42,12 @@ func taskSubagentRefusal(sourceSession, targetSession string, plain bool) error 
 }
 
 // sendRefusal is why item, which goes out on subject under msgID, is refused before anything acts on it or reads
-// its target. The send route and the endpoint sends_resolve have no list of their own, so what one refuses the
-// other refuses too. ofCaller is the route's refusal of its caller, or nil. It is answered in its place among the
+// its target. The send route and the endpoint sends_resolve both ask it, and each asks sendProjectRefusal,
+// taskSubagentRefusal and blankSenderRefusal by itself, in this order. A refusal that the route alone asks lets
+// Dispatch hand off a send that the route would refuse.
+//
+// ofCaller is the route's refusal of its caller, or nil. For the source dispatch it says only that the caller may
+// not write as Dispatch, since the check of the source is left out then. It is answered in its place among the
 // others, since that place decides which of two refusals a caller reads: one that may not write as Dispatch is
 // told so, and not that its sender is forged.
 func sendRefusal(d *listenerDeps, item contracts.Envelope, subject, msgID string, ofCaller error) error {
@@ -83,6 +87,8 @@ type sendTarget struct {
 	sessionID string
 	hasEntry  bool
 	alias     bool
+	judged    sessionVerdict
+	repeat    *keyedRepeat
 }
 
 func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, bound time.Duration, project *string) (sendTarget, error) {
@@ -93,57 +99,100 @@ func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, 
 	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, bound)
 	defer cancel()
 	entry, state, err := readEntry(ctx, d.clk(), d.sessions, sessionID, bound, notGone, read)
-	target, recordErr := sendTargetOf(d, sessionID, entry, state, err)
+	away := d.recipientOf(ctx, sessionID, entry, err)
+	if away.path == onNewPath {
+		sought, err := d.soughtAway(ctx, nil, sessionID, entry, state, err, away)
+		target := sendTarget{soughtSession: sought, sessionID: sessionID}
+		return target, target.readErr(err)
+	}
+	target := sendTargetOf(d, sessionID, entry, state, err)
+	target.away = away
 	if errors.Is(err, bus.ErrRefused) {
 		return target, err
 	}
-	if errors.Is(err, nats.ErrKeyNotFound) && recordErr == nil && !target.recorded && !d.known.BucketMissing() {
-		target.known, target.recorded, recordErr = d.known.Read(ctx, sessionID)
+	if errors.Is(err, nats.ErrKeyNotFound) && target.recordErr == nil && !target.recorded && !d.known.BucketMissing() {
+		target.known, target.recorded, target.recordErr = d.known.Read(ctx, sessionID)
 	}
-	if recordErr != nil {
-		return target, fmt.Errorf("read the known-session record of session %s: %w", sessionID, recordErr)
-	}
-	return target, err
+	return target, target.readErr(err)
 }
 
-func sendTargetOf(d *listenerDeps, sessionID string, entry session.SessionEntry, state session.State, entryErr error) (target sendTarget, recordErr error) {
-	target = sendTarget{soughtSession: soughtSession{entry: entry, state: state}, sessionID: sessionID, hasEntry: entryErr == nil}
-	if errors.Is(entryErr, nats.ErrKeyNotFound) {
-		target.known, target.recorded, recordErr = d.known.Lookup(sessionID)
+func (t sendTarget) readErr(err error) error {
+	if t.recordErr != nil {
+		return fmt.Errorf("read the known-session record of session %s: %w", t.sessionID, t.recordErr)
 	}
-	return target, recordErr
+	return err
+}
+
+func sendTargetOf(d *listenerDeps, sessionID string, entry session.SessionEntry, state session.State, entryErr error) sendTarget {
+	target := sendTarget{soughtSession: soughtSession{entry: entry, state: state}, sessionID: sessionID, hasEntry: entryErr == nil}
+	if errors.Is(entryErr, nats.ErrKeyNotFound) {
+		target.known, target.recorded, target.recordErr = d.known.Lookup(sessionID)
+	}
+	return target
+}
+
+func (t sendTarget) namesProjects() bool {
+	return t.hasEntry || t.onNewPath() && t.away.entry.SessionID != ""
+}
+
+func (t sendTarget) mayHaveAnotherReader() bool {
+	return t.away.end != t.sessionID && (t.away.end != "" || t.away.err != nil)
 }
 
 func (t sendTarget) verdict(address, payload string) forwardVerdict {
 	if t.hasEntry {
 		return deliveryModeVerdict(address, t.entry, payload)
 	}
-	return stoppedDeliveryModeVerdict(address, t.known, payload)
+	return recordDeliveryModeVerdict(address, t.known, payload)
 }
 
-func (t sendTarget) connection(ctx context.Context, d *listenerDeps, logger *logging.Logger) string {
-	if t.hasEntry && t.entry.Delivery == session.DeliveryConsumer {
-		switch {
-		case !probeSessionConnection(ctx, d.clk(), d.client, t.sessionID, logger):
-			return sessionStateStopped
-		case !t.alias && len(t.entry.Capabilities) == 0:
-			return sessionStateNoReceiver
-		}
-		return sessionStateConnected
+func (t *sendTarget) judgeEntry(ctx context.Context, logger *logging.Logger, probe relayProber) (probed bool) {
+	heard, err := relayUnprobed, error(nil)
+	if probed = t.entry.Delivery == session.DeliveryConsumer; probed {
+		heard, err = probe(ctx)
 	}
-	if t.hasEntry && !t.alias {
-		return sessionStateConnected
+	if heard == relayFailed {
+		logger.Warn("listener connection probe did not complete; the session counts as connected",
+			slog.String("session_id", t.sessionID), slog.String("error", err.Error()))
 	}
-	return sessionStateStopped
+	t.judged = judgeSession(sessionReading{standing: true, heard: heard, modeless: len(t.entry.Capabilities) == 0, alias: t.alias})
+	return probed
+}
+
+func (t *sendTarget) connection(ctx context.Context, d *listenerDeps, logger *logging.Logger, connectedOnly bool) string {
+	if t.hasEntry {
+		t.judgeEntry(ctx, logger, d.probeOf(t.sessionID))
+	}
+	if connectedOnly && !t.judged.connected() {
+		return sessionStateStopped
+	}
+	return cmp.Or(t.judged.state(), sessionStateConnected)
+}
+
+type relayProber func(ctx context.Context) (relayProbe, error)
+
+func (d *listenerDeps) probeOf(sessionID string) relayProber {
+	return func(ctx context.Context) (relayProbe, error) {
+		return probeRelaySubject(ctx, d.clk(), d.client, d.probeRequest, sessionID)
+	}
+}
+
+var errSendAnswered = errors.New("the send is answered")
+
+func sendAnswered(answered bool) error {
+	if answered {
+		return errSendAnswered
+	}
+	return nil
 }
 
 type sendDuty struct {
-	address string
-	subject string
-	payload string
-	hold    *privateHold
-	read    *legionEntryRead
-	handOff func(context.Context) (bool, error)
+	address       string
+	subject       string
+	item          contracts.Envelope
+	connectedOnly bool
+	probe         relayProber
+	handOff       func(context.Context) (handed bool, repeat *keyedRepeat, err error)
 }
 
 type sendDecision struct {
@@ -153,75 +202,150 @@ type sendDecision struct {
 }
 
 func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty sendDuty) (sendDecision, error) {
+	if target.repeat == nil {
+		refuses, err := d.refusesPost(ctx, *target, duty.subject, duty.item)
+		if err != nil {
+			return sendDecision{}, err
+		}
+		if refuses {
+			return sendDecision{outcome: listenerwire.DispatchOutcomeRefused, refusal: listenerwire.NoLoginForPost}, nil
+		}
+	}
 	var decision sendDecision
 	if !target.hasEntry {
-		if duty.handOff != nil {
-			handed, err := duty.handOff(ctx)
-			if err != nil {
-				return sendDecision{}, err
+		heard, probeErr := relayUnprobed, error(nil)
+		if target.recorded && !target.onNewPath() {
+			heard, probeErr = duty.probe(ctx)
+		}
+		target.judged = judgeSession(sessionReading{heard: heard, undeclared: !listenerwire.DeclaresDeliveryMode(target.known.Capabilities)})
+		if target.judged == sessionUnread {
+			return sendDecision{}, &sessionUnreadError{sessionID: duty.address, err: probeErr}
+		}
+		if target.onNewPath() && target.away.runs {
+			target.judged = sessionConnected
+		}
+		if target.judged == sessionStopped {
+			if duty.connectedOnly && target.repeat == nil && target.recorded && target.away.err != nil {
+				return sendDecision{}, target.away.err
 			}
-			if handed {
-				return sendDecision{outcome: listenerwire.DispatchOutcomeHandedOff}, nil
+			stopped, err := decideStopped(ctx, d, target, duty)
+			if err != nil || stopped.outcome != "" {
+				return stopped, err
 			}
+			decision = stopped
 		}
-		var needsList bool
-		if target.soughtSession, needsList = target.withAgent(*duty.read, duty.hold); needsList {
-			return sendDecision{}, errPrivateProjectsUnknown
-		}
-		if !target.recorded {
-			return sendDecision{outcome: listenerwire.DispatchOutcomeUnknown, wakeOwed: true}, nil
-		}
-		if refusal := d.client.UndeployedRefusal(ctx, duty.subject); refusal != nil {
-			return sendDecision{}, refusal
-		}
-		decision.wakeOwed = true
 	}
-	if verdict := target.verdict(duty.address, duty.payload); verdict.refusal != "" {
+	if verdict := target.verdict(duty.address, duty.item.Payload); target.repeat == nil && verdict.refusal != "" {
 		decision.outcome, decision.refusal = listenerwire.DispatchOutcomeRefused, verdict.refusal
 	}
 	return decision, nil
 }
 
-func directSendReceiver(ctx context.Context, d *listenerDeps, target sendTarget, item contracts.Envelope, send *listenerwire.DirectSend, connectedOnly bool) (epoch, streamID string) {
+func decideStopped(ctx context.Context, d *listenerDeps, target *sendTarget, duty sendDuty) (sendDecision, error) {
+	if target.repeat == nil && duty.handOff != nil && target.away.path == onOldPath {
+		handed, repeat, err := duty.handOff(ctx)
+		if err != nil {
+			return sendDecision{}, err
+		}
+		if handed {
+			return sendDecision{outcome: listenerwire.DispatchOutcomeHandedOff}, nil
+		}
+		target.repeat = repeat
+	}
+	if target.repeat != nil {
+		return sendDecision{wakeOwed: target.repeat.handoff == nil}, nil
+	}
+	if !target.recorded && target.away.path == pathNotKnown {
+		return sendDecision{}, target.away.err
+	}
+	if !target.recorded {
+		return sendDecision{outcome: listenerwire.DispatchOutcomeUnknown, wakeOwed: true}, nil
+	}
+	if refusal := d.client.UndeployedRefusal(ctx, duty.subject); refusal != nil {
+		return sendDecision{}, refusal
+	}
+	return sendDecision{wakeOwed: true}, nil
+}
+
+func directSendReceiver(
+	ctx context.Context, d *listenerDeps, logger *logging.Logger, target sendTarget, item contracts.Envelope,
+	send *listenerwire.DirectSend, connectedOnly bool, until time.Time,
+) (epoch, streamID string) {
 	if send == nil || item.Source != "dispatch" || item.Role != "" || connectedOnly ||
 		!target.hasEntry || !sessionIsLive(target.state) || !receivesFirstHandling(target.entry) ||
 		!bus.FirstHandlingEpoch(target.entry.Epoch) || !bus.FirstHandlingKey(send.MessageID) || send.Attempt <= 0 {
 		return "", ""
 	}
-	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, directSendProofWriteBudget)
+	window, cancel := d.clk().WithDeadline(ctx, until)
 	defer cancel()
+	ctx, _ = clock.WithShownDeadline(window)
 	current, found, err := d.sessions.StoredByWriter(ctx, target.sessionID)
-	if err != nil || !found || current.Epoch != target.entry.Epoch || !receivesFirstHandling(current) {
-		return "", ""
+	if err == nil && found && current.Epoch == target.entry.Epoch && receivesFirstHandling(current) {
+		if streamID, err = d.client.StreamID(ctx); err == nil {
+			return current.Epoch, streamID
+		}
 	}
-	id, err := d.client.StreamID(ctx)
 	if err != nil {
-		return "", ""
+		logger.Warn("listener could not enroll a direct Send for its first handling",
+			slog.String("session_id", target.sessionID), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
 	}
-	return current.Epoch, id
+	return "", ""
+}
+
+func enrollWhileProbing(
+	ctx context.Context, d *listenerDeps, logger *logging.Logger, target sendTarget, item contracts.Envelope,
+	send *listenerwire.DirectSend, connectedOnly bool, until time.Time,
+) (enrolled func() (epoch, streamID string)) {
+	var epoch, streamID string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		epoch, streamID = directSendReceiver(ctx, d, logger, target, item, send, connectedOnly, until)
+	}()
+	return func() (string, string) {
+		<-done
+		return epoch, streamID
+	}
 }
 
 func receivesFirstHandling(entry session.SessionEntry) bool {
 	return entry.Delivery == session.DeliveryConsumer && len(entry.Capabilities) != 0
 }
 
-func legionHandOff(d *listenerDeps, sessionID, subject string, item contracts.Envelope, read *legionEntryRead) func(context.Context) (bool, error) {
-	return func(ctx context.Context) (bool, error) {
-		data, err := json.Marshal(item)
+func answeredByRepeat(ctx context.Context, d *listenerDeps, item contracts.Envelope, repeat *keyedRepeat) error {
+	switch {
+	case repeat == nil:
+		return nil
+	case repeat.handoff != nil:
+		_, answers := storedHandoffRecipient(ctx, d, nil, nil, item, repeat.handoff)
+		return sendAnswered(answers)
+	}
+	return repeat.unread
+}
+
+func legionHandOff(d *listenerDeps, sessionID, subject string, item contracts.Envelope, keyed string, read *legionEntryRead) func(context.Context) (bool, *keyedRepeat, error) {
+	return func(ctx context.Context) (bool, *keyedRepeat, error) {
+		frame, err := frameToStore(sessionID, subject, item)
 		if err != nil {
-			return false, fmt.Errorf("encode the message to %s: %w", sessionID, err)
+			return false, nil, err
 		}
-		frame, _ := copyrules.ReadStoredFrame(subject, data)
 		switch d.privateProjects.handOffVerdict(checkedCopyScope(sessionID, subject, frame)).action {
 		case framePass:
 		case frameGiveBack:
-			return false, errPrivateProjectsUnknown
+			return false, nil, errPrivateProjectsUnknown
 		default:
-			return false, nil
+			return false, nil, nil
 		}
 		handed, err := d.handoff.handOffToLegion(ctx, legionHandoffTarget{
-			envelope: item, session: sessionID, stampSender: true, checkFinishedBody: d.stampedTooLarge, mustRead: true, read: read,
+			envelope: item, session: sessionID, stampSender: true, checkFinishedBody: d.stampedTooLarge, mustRead: true, read: read, msgID: keyed,
 		})
-		return handed != nil, err
+		if err != nil || handed == nil || !handed.ack.Duplicate {
+			return handed != nil, nil, err
+		}
+		repeat, err := handed.repeat(ctx, d.client, true)
+		if err != nil {
+			return false, nil, &handoffFailed{handoff: handed, err: err}
+		}
+		return false, repeat, answeredByRepeat(ctx, d, item, repeat)
 	}
 }

@@ -8,10 +8,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -48,7 +50,7 @@ func (s *Server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, blockLinksV2{From: documents[0], To: documents[1], Page: core.PageOf(links, query.PageQuery)})
+	routing.WriteJSON(w, http.StatusOK, blockLinksV2{From: documents[0], To: documents[1], Page: core.PageOf(links, query.PageQuery)})
 }
 
 type referenceTargetsV2Query struct {
@@ -63,7 +65,7 @@ func (s *Server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	query := core.V2Query[referenceTargetsV2Query](r)
 	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	targets, err := s.ReferenceTargets(r.Context(), caller, caller.Reader(), query.Ref, trees)
+	targets, err := graphkit.Of(s.Server).ReferenceTargets(r.Context(), caller, caller.Reader(), query.Ref, trees)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -73,7 +75,7 @@ func (s *Server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 	if core.AnswerNotModified(w, r, referenceTargetsV2ETag(answer)) {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func referenceTargetsV2ETag(answer core.Page[displaymodel.ReferenceTarget]) string {
@@ -84,9 +86,14 @@ func referenceTargetsV2ETag(answer core.Page[displaymodel.ReferenceTarget]) stri
 }
 
 func (s *Server) postMarkdownRoundTripV2(w http.ResponseWriter, r *http.Request) {
-	s.AnswerMarkdownRoundTrip(w, r, core.V2Body[core.MarkdownRoundTripInput](r))
+	input := core.V2Body[markdownRoundTripV2Input](r)
+	if input.File != nil {
+		s.AnswerFileRoundTrip(w, r, FileRoundTripInput{File: *input.File, NewDocument: input.NewDocument})
+		return
+	}
+	s.AnswerMarkdownRoundTrip(w, r, MarkdownRoundTripInput{Markdown: *input.Markdown, NewDocument: input.NewDocument})
 }
 
 func (s *Server) postFileRoundTripV2(w http.ResponseWriter, r *http.Request) {
-	s.AnswerFileRoundTrip(w, r, core.V2Body[core.FileRoundTripInput](r))
+	s.AnswerFileRoundTrip(w, r, core.V2Body[FileRoundTripInput](r))
 }

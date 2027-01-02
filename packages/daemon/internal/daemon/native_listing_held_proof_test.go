@@ -78,11 +78,12 @@ type listedProofRig struct {
 	w     *workflowRuntime
 	queue *taskIssueQueue
 	snaps *listedProofSnapshots
+	logs  *syncBuffer
 }
 
 func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, roots ...record.Issue) listedProofRig {
 	t.Helper()
-	w, client, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
+	w, client, logs := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
 	w.dispatch = listedProofLog{client}
 	for _, root := range roots {
 		putOutboxIssue(t, w.pool, w.records, root)
@@ -100,7 +101,7 @@ func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, 
 	close(ready)
 	queue.life, queue.ready, queue.lifecycleHandlers = life, ready, admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
 	w.taskIssues, w.life = queue, life
-	return listedProofRig{t: t, w: w, queue: queue, snaps: snaps}
+	return listedProofRig{t: t, w: w, queue: queue, snaps: snaps, logs: logs}
 }
 
 func lingeringProofRoot() record.Issue {
@@ -348,13 +349,59 @@ func TestAStopNoticeLeavesAnIndependentRootAbleToReopenFromItsListing(t *testing
 	}
 }
 
+func TestAStopNoticeOfARootWithItsLabelEndsTheTodoBeforeIt(t *testing.T) {
+	t.Parallel()
+	log := []json.RawMessage{
+		listedProofMove(3, listedProofPerson, record.DoneStatus, true),
+		listedProofComment(4),
+		listedProofMove(5, listedProofPerson, "todo", true),
+		listedProofNotice(6, 9),
+		listedProofMove(7, listedProofPerson, "todo", true, "title"),
+		listedProofMove(8, listedProofPerson, "todo", true),
+	}
+	child := closedWriteChild()
+	child.Tree, child.DispatchStatus, child.LastDispatchSeq = writeChild, record.DoneStatus, 3
+	child.ReadmittedSeq, child.ReadmittedGeneration, child.HandedOver = 2, child.Generation, true
+	r := newListedProofRig(t, log, child, lingeringProofRoot())
+	r.w.dispatch.(listedProofLog).issues = map[string]dispatch.Issue{writeRoot: {Key: writeRoot, Project: "CAPTURE", Title: writeRoot,
+		Status: record.DoneStatus, Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 1}}
+
+	for listing := range 4 {
+		before, _ := r.snaps.counts(writeChild)
+		r.listing(7, true)
+		if after, _ := r.snaps.counts(writeChild); listing > 0 && after-before > 1 {
+			t.Errorf("listing %d reads the unchanged root %d times, want once", listing+1, after-before)
+		}
+	}
+	id := intake.DispatchEventID(1006)
+	taken, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.child(); !taken[id] || got.StoppedBy != listedProofSource || record.InWorkflow(got) || slotHeld(t, r.w.pool, writeChild) {
+		t.Fatalf("after four listings %s took the stop: %t, stopped by %q, in the workflow %t, slot %t; want it stopped by %q, out of the workflow, with no slot",
+			writeChild, taken[id], got.StoppedBy, record.InWorkflow(got), slotHeld(t, r.w.pool, writeChild), listedProofSource)
+	}
+	r.listing(8, true)
+	seedFixtureRank(t, r.w.pool, "CAPTURE", nil, []string{writeChild}, []string{writeChild})
+	r.listing(8, true)
+	if got := r.child(); got.StoppedBy != "" || got.ReadmittedSeq != 8 || !slotHeld(t, r.w.pool, writeChild) {
+		t.Fatalf("after a person's later todo %s is stopped by %q, re-admitted at %d, slot %t; want it started by that todo", writeChild, got.StoppedBy, got.ReadmittedSeq, slotHeld(t, r.w.pool, writeChild))
+	}
+}
+
+// TestAStopNoticeInACycleOfStoredParentsDoesNotRereadItsRecipient: writeChild is done at 3 and
+// gets its notice at 5, before a person's in_progress at 6. The issue worker takes the notice at
+// once (no move out of done comes before it) and wakes the other issue of the stored cycle once,
+// without a second read of the recipient. A notice after a move out of done that the record has not
+// taken waits for that move and wakes nothing until then (TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken).
 func TestAStopNoticeInACycleOfStoredParentsDoesNotRereadItsRecipient(t *testing.T) {
 	t.Parallel()
 	log := []json.RawMessage{
 		listedProofMove(3, listedProofPerson, record.DoneStatus, false),
 		listedProofComment(4),
-		listedProofMove(5, listedProofPerson, "in_progress", false),
-		listedProofNotice(6, 9),
+		listedProofNotice(5, 9),
+		listedProofMove(6, listedProofPerson, "in_progress", false),
 	}
 	child := closedWriteChild()
 	child.DispatchStatus, child.LastDispatchSeq = record.DoneStatus, 3
@@ -369,11 +416,11 @@ func TestAStopNoticeInACycleOfStoredParentsDoesNotRereadItsRecipient(t *testing.
 	}
 
 	done := make(chan error, 1)
-	hint := intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6}
+	hint := intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1005, Revision: 5}
 	if !r.queue.offer(t.Context(), hint, func(err error) { done <- err }) {
-		t.Fatal("the issue worker refused the notice at 6")
+		t.Fatal("the issue worker refused the notice at 5")
 	}
-	if err := testwait.Receive(t, "the issue worker to handle the notice at 6", done); err != nil {
+	if err := testwait.Receive(t, "the issue worker to handle the notice at 5", done); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the worker to finish the wake or read the recipient again", func() bool {

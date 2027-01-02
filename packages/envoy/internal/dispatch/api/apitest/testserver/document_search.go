@@ -9,20 +9,22 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func DocumentSearchSeen() []any {
-	return core.AppendSearchOriginsForTest(context.Background(),
+	return searchkit.AppendSearchOriginsForTest(context.Background(),
 		[]any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(apitest.EveryProjectViewer)}, false)
 }
 
-func RelatedMatchesOver(t testing.TB, database *store.Store, project string, viewer model.Viewer, picked core.RelatedTermsForTest) core.RelatedMatchesForTest {
+func RelatedMatchesOver(t testing.TB, database *store.Store, project string, viewer model.Viewer, picked searchkit.RelatedTerms) searchkit.RelatedMatches {
 	t.Helper()
-	matches, err := core.RelatedMatchKeywordsForTest(context.Background(), database.Pool, project, viewer, picked)
+	matches, err := searchkit.RelatedMatchKeywordsForTest(context.Background(), database.Pool, project, viewer, picked)
 	if err != nil {
 		t.Fatalf("match %s in %q: %v", picked.TSQuery, project, err)
 	}
@@ -93,6 +95,7 @@ func SeedDocumentSearchFixture(t *testing.T, sheetMarkdown string) DocumentSearc
 		}
 	}
 
+	storetest.MakeVersionWords(t, database)
 	apitest.ProcessAllPending(t, database, embedder)
 	return DocumentSearchFixture{Database: database, Embedder: embedder, Project: "DOCS"}
 }

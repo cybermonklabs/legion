@@ -12,14 +12,25 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func edgeExpiryRelay(t *testing.T) *relayRig {
+	t.Helper()
+	return edgeExpiryRelayOn(t, expiryURL(t))
+}
+
+func edgeExpiryRelayOn(t *testing.T, url string) *relayRig {
+	t.Helper()
+	client := relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld))
+	return newRelayRigUnownedOnAs(t, client, url, relayPauseFirst, relayPauseMax, testEdgeGrant(t, metrics.New()))
+}
 
 func newReceivedRig(t *testing.T, options ...session.KnownSessionsOption) (*expiryRig, *sessionStandIn, relayedFrame) {
 	t.Helper()
@@ -38,11 +49,6 @@ func receivedRigOn(t *testing.T, relay *relayRig, options ...session.KnownSessio
 	rig.requireOwed(t, "after the walk", waits)
 	rig.storeBeside(t)
 	return rig, standIn, frame
-}
-
-func newSilentRig(t *testing.T, options ...session.KnownSessionsOption) (*expiryRig, *sessionStandIn, relayedFrame) {
-	t.Helper()
-	return silentRigOn(t, expiryRelay(t), options...)
 }
 
 func silentRigOn(t *testing.T, relay *relayRig, options ...session.KnownSessionsOption) (*expiryRig, *sessionStandIn, relayedFrame) {
@@ -160,7 +166,7 @@ func endRelayFirst(t *testing.T, rig *expiryRig, _ relayRead) {
 
 func (r *expiryRig) endRelay(t *testing.T) {
 	t.Helper()
-	r.relays.setOwned(false)
+	r.relays.clearOwned(nil)
 	testwait.Eventually(t, "the session's relay and its judgements to end", func() bool {
 		r.relays.framesMu.Lock()
 		records := len(r.relays.records)
@@ -173,28 +179,9 @@ func (r *expiryRig) endRelay(t *testing.T) {
 
 func endRelayUnserved(t *testing.T, rig *expiryRig, _ relayRead) {
 	t.Helper()
-	serve := rig.closeRecords(t)
+	serve := closeRecords(t, rig.deps.known)
 	rig.endRelay(t)
 	serve()
-}
-
-// closeRecords has the listener's known-session store serve nothing until serve is called.
-func (r *expiryRig) closeRecords(t *testing.T) (serve func()) {
-	t.Helper()
-	release := make(chan struct{})
-	complete := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(complete)
-	replaceWatcher(t, r.deps.known, "watcher", "known session store", func(kv jetstream.KeyValue) jetstream.KeyValue {
-		return heldScanKV{KeyValue: kv, release: release}
-	})
-	if r.deps.known.Opened() {
-		t.Fatal("UNKNOWN: the known-session store serves before its first read has completed")
-	}
-	return func() {
-		t.Helper()
-		complete()
-		testwait.Eventually(t, "the known-session store to serve again", r.deps.known.Opened)
-	}
 }
 
 func withheldUnsaved(t *testing.T) (*privateRig, *expiryRig, *sessionStandIn, uint64) {
@@ -281,7 +268,6 @@ func (r *expiryRig) awaitCopied(t *testing.T, sequence uint64) {
 func (r *expiryRig) learnFloor(t *testing.T, standIn *sessionStandIn, sequence uint64) {
 	t.Helper()
 	awaitAcked(t, r.consumers, r.sessionID, sequence)
-	streamID := r.streamID(t)
 	r.relays.framesMu.Lock()
 	var record *relayRecord
 	for held := range r.relays.records {
@@ -293,14 +279,14 @@ func (r *expiryRig) learnFloor(t *testing.T, standIn *sessionStandIn, sequence u
 		r.relays.framesMu.Unlock()
 		t.Fatalf("UNKNOWN: the listener runs no relay of %s", r.sessionID)
 	}
-	run, generation := record.owner, record.generation
+	run, consumer := record.owner, record.consumer
 	r.relays.framesMu.Unlock()
 	pending := func() relayConsumerFloor {
 		r.relays.framesMu.Lock()
 		defer r.relays.framesMu.Unlock()
 		return record.pending
 	}
-	r.relays.readFloor(testwait.Context(t), run, streamID, generation)
+	r.relays.readFloor(testwait.Context(t), run, consumer)
 	if floor := pending(); floor.ackFloor < sequence {
 		t.Fatalf("UNKNOWN: the relay learned the floor %+v, want one at or past the message at %d", floor, sequence)
 	}
@@ -402,14 +388,17 @@ func (s *sessionStandIn) withhold(frame relayedFrame) {
 func socketWithheldUnsaved(t *testing.T) (*expiryRig, *sessionStandIn, uint64) {
 	t.Helper()
 	probe := &bucketWriteProbe{}
-	rig, standIn, frame := newSilentRig(t, session.WithKnownSessionBucketWrap(probe.wrap))
+	rig, standIn, frame := silentRigOn(t, edgeExpiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
 	rig.settleUnsaved(t, probe, frame.seq, func() { standIn.withhold(frame) })
 	return rig, standIn, frame.seq
 }
 
 func TestAWithheldMessageStaysSettledWhenTheListenerAnswersItsRepeat(t *testing.T) {
 	t.Parallel()
-	rig := newToldRig(t, answerSettings{repeatWait: answerRepeatWait})
+	settings := answerSettings{repeatWait: answerRepeatWait}
+	rig := answerRigOn(t, edgeExpiryRelay(t), settings, expiryRigOn)
+	rig.join(t, expirySession)
+	rig.told(t, settings)
 	frame := answerPaths[0].handOver(t, rig)
 	rig.failWrites(math.MaxInt64)
 	rig.standIn.withhold(frame)
@@ -580,10 +569,12 @@ func TestAMessageThatAnotherListenerShowedAfterItWasWithheldIsTold(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			probe := &bucketWriteProbe{}
-			rig, standIn, frame := newSilentRig(t, session.WithKnownSessionBucketWrap(probe.wrap))
+			rig, standIn, frame := silentRigOn(t, edgeExpiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
 			if row.ended {
 				frame = rig.nextShown(t, standIn, frame)
 				rig.removeConsumer(t)
+				awaitLines(t, rig.relayRig, relayFoundNoConsumer, rig.sessionID, 1)
+				rig.setClock(rig.now().Add(relayMissingBound))
 				testwait.Eventually(t, "the run of the session's relay to end", func() bool {
 					rig.relays.runs.mu.Lock()
 					defer rig.relays.runs.mu.Unlock()
@@ -627,7 +618,7 @@ func TestAWithheldMessageWhoseAcknowledgementWasLostIsToldAfterAnotherListenerSh
 			t.Parallel()
 			url := expiryURL(t)
 			proxy := testnats.StartProxy(t, url)
-			rig, standIn, frame := silentRigOn(t, expiryRelayOn(t, before(t, url, proxy.URL())))
+			rig, standIn, frame := silentRigOn(t, edgeExpiryRelayOn(t, before(t, url, proxy.URL())))
 			acknowledgement := proxy.Withhold("", "+ACK")
 			t.Cleanup(acknowledgement.Release)
 			standIn.withhold(frame)
@@ -745,7 +736,7 @@ func TestAnAnswerWrittenOnceAnotherListenerHasShownTheMessage(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			relay, probe := expiryRelay(t), &bucketWriteProbe{}
+			relay, probe := edgeExpiryRelay(t), &bucketWriteProbe{}
 			relay.relays.clock = clocktest.New(time.Now())
 			rig, standIn, frame := silentRigOn(t, relay, session.WithKnownSessionBucketWrap(probe.wrap))
 			begun, finish := holdRecordWrite(t, probe, rig.sessionID)
@@ -775,7 +766,7 @@ func TestAnAnswerWrittenOnceAnotherListenerHasShownTheMessage(t *testing.T) {
 
 func deliveredTwice(t *testing.T, options ...session.KnownSessionsOption) (rig *expiryRig, standIn *sessionStandIn, first, second relayedFrame) {
 	t.Helper()
-	rig = expiryRigOn(t, expiryRelay(t), options...)
+	rig = expiryRigOn(t, edgeExpiryRelay(t), options...)
 	rig.join(t, expirySession)
 	mail := rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
@@ -880,7 +871,7 @@ func withheldLate(t *testing.T, behindOwed bool) (rig *expiryRig, mail []uint64,
 	t.Helper()
 	url := expiryURL(t)
 	proxy := testnats.StartProxy(t, url)
-	rig = expiryRigOn(t, expiryRelayOn(t, before(t, url, proxy.URL())))
+	rig = expiryRigOn(t, edgeExpiryRelayOn(t, before(t, url, proxy.URL())))
 	rig.join(t, expirySession)
 	if behindOwed {
 		mail = append(mail, rig.store(t, rig.inbox()))
@@ -1218,7 +1209,7 @@ func shownUnserved(t *testing.T) (next *expiryRig, shown *sessionStandIn, frames
 	next = rig.nextListener(t)
 	next.relays.nakDelay = 20 * time.Millisecond
 	next.comeBack(t, expiryReturn{resume: &rig.resume})
-	serve = next.closeRecords(t)
+	serve = closeRecords(t, next.deps.known)
 	shown = next.attach(t, answerReceived)
 	testwait.Eventually(t, "the session's mail to go out, or its relay to hold it back", func() bool {
 		for len(shown.frames) > 0 {
@@ -1301,7 +1292,7 @@ func TestAnAnswerThatCameWhileTheRecordsWereNotOpenIsWrittenOnceTheyAre(t *testi
 	next.comeBack(t, expiryReturn{resume: &rig.resume})
 	shown, frames := next.attachAgain(t, mail)
 	next.requireOwed(t, "with the message shown again", mail)
-	serve := next.closeRecords(t)
+	serve := closeRecords(t, next.deps.known)
 	shown.reply(frames[0], bus.RelayReplyDone)
 	awaitAcked(t, next.consumers, next.sessionID, mail)
 	shown.close()
@@ -1338,7 +1329,7 @@ const shownAgainLine = "session relay does not acknowledge a message that the ho
 
 func TestAWithholdingDoesNotAcknowledgeALaterDeliveryOfTheSamePull(t *testing.T) {
 	t.Parallel()
-	relay := expiryRelay(t)
+	relay := edgeExpiryRelay(t)
 	met := countOutcomes(relay)
 	relay.deps.consumers.consumers.SetAckWait(answerRepeatWait)
 	rig := expiryRigOn(t, relay)
@@ -1367,7 +1358,7 @@ func TestAWithholdingDoesNotAcknowledgeALaterDeliveryOfTheSamePull(t *testing.T)
 
 func TestAWithholdingOnTheRecordOutlastsAnEarlierJudgement(t *testing.T) {
 	t.Parallel()
-	rig, standIn, frame := newSilentRig(t)
+	rig, standIn, frame := silentRigOn(t, edgeExpiryRelay(t))
 	disconnected, goesOn := make(chan struct{}, 1), make(chan struct{})
 	goOn := sync.OnceFunc(func() { close(goesOn) })
 	t.Cleanup(goOn)
@@ -1430,17 +1421,9 @@ func TestTheAnswersOfASessionThatRunsHereNoMoreAreLetGo(t *testing.T) {
 func TestAMissingRecordBucketLetsNoAnswerGo(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	missing, err := session.OpenKnownSessions(t.Context(), testnats.Connect(t, url), session.WithKnownSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(missing.StopWatch)
-	if !missing.BucketMissing() {
-		t.Fatal("UNKNOWN: the store did not find its bucket missing")
-	}
 	const streamID, answered = "stream", uint64(3)
 	relays := &sessionRelays{doneRangesBound: 1}
-	relays.cfg.known = missing
+	relays.cfg.known = recordsWithNoBucket(t, url)
 	settled := seqRanges{{first: answered, last: answered}}
 	record := &relayRecord{sessionID: expirySession, done: map[string]*settledRanges{
 		streamID: {answered: slices.Clone(settled), taken: slices.Clone(settled)},

@@ -611,6 +611,71 @@ func TestAFailedEarlierReconnectHookLetsNoHandOverInOverAnOpenHub(t *testing.T) 
 	})
 }
 
+func TestARefusalHandledAfterTheConfirmationEndsTheHandOvers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		before bool
+	}{
+		{name: "once the listener has taken the answer"},
+		{name: "before the listener has taken the answer", before: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, address := testnats.StartConfig(t, fmt.Sprintf(`authorization { users: [ { user: "pass-test", password: "pass-test", permissions: {
+				publish: ">", subscribe: { allow: ">", deny: %q } } } ] }`, native.RolePassSubject), []string{"-js"}, false)
+			rig := newPrivateRigWith(t, privateRigOptions{url: strings.Replace(address, "nats://", "nats://pass-test:pass-test@", 1)})
+			client, conn := rig.deps.client, rig.deps.client.Connection()
+			gate, handled := make(chan struct{}), make(chan error, 16)
+			release := sync.OnceFunc(func() { close(gate) })
+			t.Cleanup(release)
+			handle := conn.ErrorHandler()
+			conn.SetErrorHandler(func(nc *natsgo.Conn, sub *natsgo.Subscription, err error) {
+				if errors.Is(err, natsgo.ErrPermissionViolation) {
+					<-gate
+				}
+				handle(nc, sub, err)
+				handled <- err
+			})
+			testnats.SlowConsumer(t, conn)
+			testwait.Receive(t, "the client to handle the first slow consumer", handled)
+
+			var logs logtest.Buffer
+			pass := newRolePass(rig.deps, newRolePassGauge(rig.met), newListenerRequests(rig.met), logging.NewWithWriter("test-machine", &logs))
+			t.Cleanup(func() {
+				pass.drain()
+				pass.await(testwait.Context(t))
+			})
+			pass.followConnection()
+			pass.settle(func() error {
+				lifetime, err := guardedRolePassLifetime(client)
+				if err != nil {
+					return err
+				}
+				if err := pass.receiveOn(lifetime); err != nil {
+					return err
+				}
+				if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+					return err
+				}
+				testnats.SlowConsumer(t, conn)
+				if err := pass.confirm(conn); err != nil {
+					t.Errorf("a refusal between two slow consumers answers the confirmation with %v; the test proves nothing", err)
+				}
+				if row.before {
+					release()
+					testwait.Eventually(t, "the client to handle the refusal", func() bool { return !client.CoreSubOK(native.RolePassSubject) })
+				}
+				return nil
+			})
+			release()
+			testwait.Eventually(t, "the listener to say that it takes no hand-over", func() bool {
+				return !pass.stands.Load() && len(logLines(logs.String(), `"msg":"role pass refused`)) == 1
+			})
+		})
+	}
+}
+
 func (r *passLifetimeRig) requireEarlierHookFails(t *testing.T) {
 	t.Helper()
 	if _, err := r.deps.client.HookStall(); !errors.Is(err, errPassHook) {

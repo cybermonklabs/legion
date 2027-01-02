@@ -24,6 +24,7 @@ for argument in "$@"; do
   esac
 done
 database_url_option=''
+without_dispatch=false
 for ((argument_index = 0; argument_index < ${#stack_args[@]}; argument_index++)); do
   case ${stack_args[argument_index]} in
     --database-url)
@@ -34,6 +35,7 @@ for ((argument_index = 0; argument_index < ${#stack_args[@]}; argument_index++))
       ;;
     --database-url=*) database_url_option=${stack_args[argument_index]#--database-url=} ;;
     --binaries | --broker-bin | --dispatch-bin) argument_index=$((argument_index + 1)) ;;
+    --without-dispatch) without_dispatch=true ;;
   esac
 done
 pg_dsn=${database_url_option:-$pg_dsn}
@@ -118,6 +120,9 @@ source "$root/scripts/e2e/lib/process-tree.sh"
 source "$root/scripts/e2e/lib/codex-host.sh"
 # shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
 source "$root/packages/envoy/scripts/lib/rig-banner.sh"
+if [ "$without_dispatch" = true ]; then
+  DEV_STACK_BANNER[1]="  Press Ctrl-C to stop every process and drop the broker database."
+fi
 # shellcheck source=scripts/e2e/lib/host-tools.sh
 source "$root/scripts/e2e/lib/host-tools.sh"
 [ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: --database-url, LEGION_TEST_PG_DSN or DATABASE_URL"
@@ -163,10 +168,9 @@ if [ "$hosts" = real ]; then
   [[ $model_id =~ ^anthropic/[^[:space:]]+$ ]] || refuse "LEGION_E2E_MODEL_ID is '$model_id'; it must be anthropic/<id>"
   [ -n "$claude_model" ] || refuse "LEGION_E2E_CLAUDE_MODEL is required with --real-hosts: the model id Claude Code runs"
   [[ -n "$omp_bin" && -x "$omp_bin" ]] || refuse "LEGION_E2E_OMP_PATH names '$omp_bin', which is no executable omp"
-  omp_release=${omp_build%%-*}
   omp_reported=$("$omp_bin" --version 2>/dev/null | head -n 1) || true
-  [ "$omp_reported" = "omp/$omp_release" ] ||
-    refuse "$omp_bin prints --version '$omp_reported'; .omp-pin names $omp_pin (omp/$omp_release)"
+  [ "$omp_reported" = "omp/$omp_build" ] ||
+    refuse "$omp_bin prints --version '$omp_reported'; .omp-pin names $omp_pin (omp/$omp_build)"
   omp_real=$(realpath -e -- "$omp_bin")
   omp_refusal=$(omp_install_refusal "$omp_pin" "$omp_real")
   [ -z "$omp_refusal" ] || refuse "$omp_refusal"
@@ -195,8 +199,9 @@ if [ "$hosts" = real ]; then
   natives=$HOME/.omp/natives
 fi
 
-[ -n "$evidence" ] || evidence=$(mktemp -d "${TMPDIR:-/tmp}/nats-callout-sessions-evidence.XXXXXX")
+[ -n "$evidence" ] || evidence=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/nats-callout-sessions-evidence.XXXXXX")
 mkdir -p "$evidence/answers"
+secrets=
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/nats-callout-sessions.XXXXXX")
 work=$scratch
 private_logs=$work/private-logs
@@ -269,6 +274,7 @@ teardown() {
   case $scratch in
     "${TMPDIR:-/tmp}"/nats-callout-sessions.*) rm -rf -- "$scratch" ;;
   esac
+  rm -rf -- ${secrets:+"$secrets"}
   case ${claude_tmp:-} in
     /tmp/ncs-claude.*) rm -rf -- "$claude_tmp" ;;
   esac
@@ -322,13 +328,14 @@ fi
 
 if [ "$hosts" = real ]; then
   mkdir -p "$work/bin" "$work/real" "$work/bun-cache" "$private_logs"
-  (umask 077 && tr -d '[:space:]' <"$model_key_file" >"$work/model-key")
-  [ -s "$work/model-key" ] || refuse "LEGION_E2E_MODEL_KEY_FILE ($model_key_file) holds no key"
-  model_key_preflight "$model_base_url" "$work/model-key" "$work/model-header" \
+  secrets=$(mktemp -d -p /dev/shm nats-callout-sessions.XXXXXX) || refuse "could not make a private directory in /dev/shm for the model keys"
+  (umask 077 && tr -d '[:space:]' <"$model_key_file" >"$secrets/model-key")
+  [ -s "$secrets/model-key" ] || refuse "LEGION_E2E_MODEL_KEY_FILE ($model_key_file) holds no key"
+  model_key_preflight "$model_base_url" "$secrets/model-key" "$secrets/model-header" \
     "LEGION_E2E_MODEL_KEY_FILE ($model_key_file)"
-  (umask 077 && tr -d '[:space:]' <"$codex_key_file" >"$work/codex-model-key")
-  [ -s "$work/codex-model-key" ] || refuse "LEGION_E2E_CODEX_KEY_FILE ($codex_key_file) holds no key"
-  responses_key_preflight "$codex_base_url" "$work/codex-model-key" "$work/codex-model-header" \
+  (umask 077 && tr -d '[:space:]' <"$codex_key_file" >"$secrets/codex-model-key")
+  [ -s "$secrets/codex-model-key" ] || refuse "LEGION_E2E_CODEX_KEY_FILE ($codex_key_file) holds no key"
+  responses_key_preflight "$codex_base_url" "$secrets/codex-model-key" "$secrets/codex-model-header" \
     "LEGION_E2E_CODEX_KEY_FILE ($codex_key_file)" "$codex_model"
   (cd "$root/packages/daemon" && go build -o "$work/bin/legion" ./cmd/legion) >"$private_logs/build-legion.log" 2>&1 ||
     refuse "legion did not build; see $evidence/client-logs/build-legion.log"
@@ -480,8 +487,10 @@ scenario_pids+=($!)
 wait_for 90 client_ready omp || refuse "the Oh My Pi client did not start: $(tail -n 10 "$work/logs/omp.err")"
 send omp "$(jq -cn --arg s "$omp_session" '{op: "start", session: $s}')"
 
-claude_config=$work/claude-config
-claude_state=$work/claude-state
+# The mod socket must fit below one of these private directories.
+claude_tmp=$(mktemp -d /tmp/ncs-claude.XXXXXX)
+claude_config=$claude_tmp/config
+claude_state=$claude_tmp/state
 mkdir -p "$claude_config" "$claude_state"
 told claude
 dialled claude
@@ -489,7 +498,6 @@ jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" -
   '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
     dispatch: {enabled: false}}' >"$claude_config/envoy.json"
 printf '%s\n' "${broker_env[@]}" "${dial_env[@]}" >"$work/claude.env"
-claude_tmp=$(mktemp -d /tmp/ncs-claude.XXXXXX)
 client_fifo claude
 claude_flags=()
 ! withholds claude || claude_flags=(--withhold-inbox-answers true)
@@ -523,7 +531,7 @@ else
   exec {omp_fd}<>"$omp_home/stdin"
   scenario_fds+=("$omp_fd")
   (close_held_fifos && isolated PATH="$PATH" HOME="$omp_home/home" TMPDIR="$omp_home/tmp" OMP_SESSION_STORAGE=file \
-    ANTHROPIC_BASE_URL="$model_base_url" ANTHROPIC_API_KEY="$(<"$work/model-key")" \
+    ANTHROPIC_BASE_URL="$model_base_url" ANTHROPIC_API_KEY="$(<"$secrets/model-key")" \
     ENVOY_HEARTBEAT_MS="$heartbeat_ms" "${broker_env[@]}" "${omp_auth[@]}" -- \
     setsid "$omp_bin" --mode rpc --no-ui --model "$model_id" --thinking off --cwd "$omp_home/cwd" \
     --session-dir "$omp_home/sessions" --no-extensions --no-skills --no-rules --tools= --no-lsp \
@@ -568,7 +576,7 @@ else
     CLAUDE_CONFIG_DIR="$claude_home/config" \
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 CLAUDE_CODE_DISABLE_CRON=1 \
     LEGION_ROLE=implementer LEGION_ISSUE=NCS-1 ENVOY_HEARTBEAT_MS="$heartbeat_ms" \
-    ANTHROPIC_BASE_URL="$model_base_url" ANTHROPIC_API_KEY="$(<"$work/model-key")" "${broker_env[@]}" -- \
+    ANTHROPIC_BASE_URL="$model_base_url" ANTHROPIC_API_KEY="$(<"$secrets/model-key")" "${broker_env[@]}" -- \
     setsid "$work/bin/legion" claude-bridge -- "$claude_bin" -p --input-format stream-json \
     --output-format stream-json --verbose --replay-user-messages --permission-mode bypassPermissions \
     --strict-mcp-config --mcp-config "$claude_home/config/mcp.json" "${plugin_dirs[@]}" \
@@ -902,7 +910,7 @@ probe() {
 }
 probe_served() {
   local own=notifications.envoy.deliver.$1 served
-  probe "$1" --subscribe "$own" --wait 1s
+  probe "$1" --subscribe "$own" --wait 0s
   served=$(printf '%s\n' "$probe_out" | sed -n 's/^served //p' | head -n1)
   { [ "$probe_rc" -eq 0 ] && [ "$served" = "$own" ]; } ||
     printf 'the probe as %s was not served its own channel %s (exit %s): %s' "$1" "$own" "$probe_rc" "$(head -c 300 <<<"$probe_out")"
@@ -920,7 +928,7 @@ why=$(probe_served "$omp_session")
 if [ -z "$why" ]; then
   pass "probe-refused-other-session: served notifications.envoy.deliver.$omp_session, refused: Permissions Violation for Subscription to \"notifications.envoy.deliver.$claude_session\""
 else
-  failed probe-refused-other-session "$why"
+  failed probe-refused-other-session "$why (${BASH_SOURCE[0]##*/}:$LINENO)"
 fi
 for label in "${codex_labels[@]}"; do
   codex=${codex_session[$label]}

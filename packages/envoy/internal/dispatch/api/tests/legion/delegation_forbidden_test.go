@@ -10,7 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -45,21 +47,25 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 				answerMethod, answerPath = http.MethodPut, prefix+"/asks/"+own.Ask+"/state"
 				answerBody["state"] = "answered"
 			}
-			for index, request := range []struct {
+			type closedRequest struct {
 				name, method, path string
 				body               any
-			}{
+			}
+			requests := []closedRequest{
 				{"issue edit", http.MethodPatch, prefix + "/issues/" + own.Issue, map[string]any{"title": "Forbidden edit"}},
 				{"issue document upload", http.MethodPost, prefix + "/issues/" + own.Issue + "/artifacts", map[string]any{"name": "forbidden.md", "content": "Not text alone."}},
 				{"project document upload", http.MethodPost, prefix + "/projects/ACME/artifacts", map[string]any{"name": "forbidden.md", "content": "Not text alone."}},
 				{"send to agent", http.MethodPost, prefix + "/agents/" + rig.Subject + "/messages", map[string]any{"body": "Not a permitted send.", "delivery": "btw"}},
-				{"status", http.MethodPost, prefix + "/issues/" + own.Issue + "/status-writes", map[string]any{
-					"status": "done", "expected_sequence": 0, "write_id": "d3206e49-f94a-4d45-8bc2-3f10a122c7e7",
-				}},
 				{"ask answer", answerMethod, answerPath, answerBody},
 				{"document approval", http.MethodPost, prefix + "/artifacts/" + own.Document + "/reviews", map[string]any{"state": "approved"}},
 				{"credential mint", http.MethodPost, prefix + "/me/agent-tokens", map[string]any{"name": "must-not-exist"}},
-			} {
+			}
+			if prefix == "/api/v2" {
+				requests = append(requests, closedRequest{"status", http.MethodPost, prefix + "/issues/" + own.Issue + "/status-writes", map[string]any{
+					"status": "done", "expected_sequence": 0, "write_id": "d3206e49-f94a-4d45-8bc2-3f10a122c7e7",
+				}})
+			}
+			for index, request := range requests {
 				t.Run(prefix+" "+request.name, func(t *testing.T) {
 					testserver.SettlePendingDocuments(t, rig.Database, rig.Served)
 					before := delegationEffectSnapshot(t, rig)
@@ -230,7 +236,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewDelegationAPIRig(t)
 		own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Delegated body parties")
-		ordinaryToken, ordinaryCaller := delegationOrdinarySubjectToken(t, rig)
+		ordinaryToken, ordinaryCaller := rig.SubjectsOwnToken(t)
 		mentionRows := func(t *testing.T, id string) int {
 			t.Helper()
 			var rows int
@@ -300,10 +306,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		listener := apitest.NewRoleRouteListener(t)
 		rig := testserver.NewDelegationAPIRigWithRoles(t, listener)
 		own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Delegated role reply authorization")
-		holder := delegationSecondSubject(t, rig, "acme-other-role-holder", ciphertest.DelegationAccount)
-		if holder.Person != rig.Person {
-			t.Fatalf("role holder owner = %q; want the subject's owner %q", holder.Person, rig.Person)
-		}
+		holder := rig.ActingFor(cipherfake.Token{Session: "acme-other-role-holder", Person: rig.Person})
 		const role = "acme-delegation-reviewer"
 		listener.Claim(role, holder.Subject, true)
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
@@ -344,21 +347,16 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Own project text")
 		public := testserver.SeedProject(t, rig.BrokerTokenRig, "OTHER", "Other public project")
 		private := testserver.SeedProject(t, rig.BrokerTokenRig, "VAULT", "Other private project")
-		tx, err := rig.Database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(t.Context())
 		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(t.Context(), tx, rig.Deps.Events, "VAULT", "alice", by); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(t.Context()); err != nil {
-			t.Fatal(err)
-		}
+		apitest.AccessWrite(t, rig.Database, "make the project private", func(tx pgx.Tx) error {
+			if _, _, err := access.SetOwner(t.Context(), tx, rig.Deps.Events, "VAULT", "alice", by); err != nil {
+				return err
+			}
+			if _, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
+				return err
+			}
+			return nil
+		})
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			for _, foreign := range []apitest.ProjectFixture{public, private} {
 				t.Run(prefix+" "+foreign.Key, func(t *testing.T) {
@@ -434,21 +432,16 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewDelegationAPIRig(t)
 		own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Own private project")
-		tx, err := rig.Database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(t.Context())
 		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(t.Context(), tx, rig.Deps.Events, "ACME", "alice", by); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, "ACME", model.ProjectPrivate, by); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(t.Context()); err != nil {
-			t.Fatal(err)
-		}
+		apitest.AccessWrite(t, rig.Database, "make the project private", func(tx pgx.Tx) error {
+			if _, _, err := access.SetOwner(t.Context(), tx, rig.Deps.Events, "ACME", "alice", by); err != nil {
+				return err
+			}
+			if _, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, "ACME", model.ProjectPrivate, by); err != nil {
+				return err
+			}
+			return nil
+		})
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			t.Run(prefix, func(t *testing.T) {
 				body := map[string]any{"body": "A remark on a document the subject's person does not read."}

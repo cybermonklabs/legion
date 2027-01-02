@@ -36,6 +36,9 @@ type includedStepsRow struct {
 	Key       string             `json:"key"`
 	Steps     *[]json.RawMessage `json:"steps"`
 	StepCount *int               `json:"step_count"`
+	PlanFacts *model.PlanFacts   `json:"plan_facts"`
+
+	BillingOwnerEmail json.RawMessage `json:"billing_owner_email"`
 }
 
 func listedRows(t *testing.T, handler http.Handler, path string) map[string]includedStepsRow {
@@ -77,10 +80,10 @@ func runIDs(t *testing.T, what string, raws []json.RawMessage) []string {
 	return ids
 }
 
-func wantStepsPollRefused(t *testing.T, handler http.Handler, path string) apitest.ApiErrorBody {
+func wantPollRefused(t *testing.T, handler http.Handler, path string) apitest.RefusalAnswer {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-	refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response)
+	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" {
 		t.Errorf("%s answered %d %s, want 400 INVALID_QUERY", path, response.Code, response.Body.String())
 	}
@@ -204,10 +207,24 @@ func TestIssueListIncludeStepsCarriesEachIssuesRuns(t *testing.T) {
 				t.Errorf("%s gives %s the step_count %d, want %d", included, key, *row.StepCount, len(want))
 			}
 		}
+		for _, include := range []string{"plan_facts", "steps,plan_facts,billing_owner_email"} {
+			included := apitest.WithQuery(path, "include="+include)
+			rows, others := listedRows(t, handler, included), include != "plan_facts"
+			for key, attempts := range map[string]int{ran: len(runs.Items), idle: 0} {
+				row := rows[key]
+				if facts := row.PlanFacts; facts == nil || facts.Attempts != attempts || len(facts.Plans) != min(attempts, 1) {
+					t.Errorf("%s gives %s the facts %s, want %d runs and the plan they ran from", included, key, apitest.AsJSON(t, facts), attempts)
+				}
+				if (row.Steps != nil) != others || (row.BillingOwnerEmail != nil) != others {
+					t.Errorf("%s gives %s the steps %v and the billing owner %s, want both only where include names them", included, key, row.Steps, row.BillingOwnerEmail)
+				}
+			}
+		}
 	}
 
 	for _, path := range polls {
-		wantStepsPollRefused(t, handler, apitest.WithQuery(path, "include=steps"))
+		wantPollRefused(t, handler, apitest.WithQuery(path, "include=steps"))
+		wantPollRefused(t, handler, apitest.WithQuery(path, "include=plan_facts"))
 	}
 
 	for _, path := range slices.Concat(reads, polls) {
@@ -216,8 +233,8 @@ func TestIssueListIncludeStepsCarriesEachIssuesRuns(t *testing.T) {
 			t.Errorf("%s does not list %s", path, ran)
 		}
 		for key, row := range bare {
-			if row.Steps != nil || row.StepCount != nil {
-				t.Errorf("%s, without include=steps, gives %s a steps or step_count member", path, key)
+			if row.Steps != nil || row.StepCount != nil || row.PlanFacts != nil {
+				t.Errorf("%s, without include, gives %s a steps, step_count or plan_facts member", path, key)
 			}
 		}
 	}
@@ -713,6 +730,9 @@ func TestIssueListIncludeStepsPagesAreThePlainPagesWithEachRowsOwnSteps(t *testi
 			t.Fatalf("decode %s: %v", path, err)
 		}
 		delete(envelope, "items")
+		if string(envelope["next"]) != "null" {
+			envelope["next"] = json.RawMessage(`"an address"`)
+		}
 		return envelope, page.Items
 	}
 	same := func(a, b map[string]json.RawMessage) bool {
@@ -778,7 +798,7 @@ func TestIssueListIncludeStepsRefusesAChangedAfterPollForTheStepsRoute(t *testin
 		"/api/v2/projects/LEG/issues?changed_after=0&include=steps",
 		"/api/v2/issues?changed_after=0&include=steps",
 	} {
-		refusal := wantStepsPollRefused(t, handler, path)
+		refusal := wantPollRefused(t, handler, path)
 		named := namedReadRoute.FindStringSubmatch(refusal.Error)
 		if named == nil {
 			t.Errorf("%s answered %q, which names no GET route to read the steps from", path, refusal.Error)
@@ -1016,7 +1036,7 @@ func TestIssueListIncludeStepsKeepsThePageVisibilitySnapshot(t *testing.T) {
 			}
 			private := "/api/v2/projects/VAULT/issues?include=steps"
 			refused := apitest.WantStatus(t, private, apitest.DispatchRequest(t, handler, http.MethodGet, private, nil, "bob"), http.StatusNotFound)
-			if problem := apitest.DecodeBody[apitest.ApiErrorBody](t, refused); problem.Code != "PROJECT_NOT_FOUND" {
+			if problem := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); problem.Code != "PROJECT_NOT_FOUND" {
 				t.Errorf("a fresh project list gives %q, want PROJECT_NOT_FOUND", problem.Code)
 			}
 		})

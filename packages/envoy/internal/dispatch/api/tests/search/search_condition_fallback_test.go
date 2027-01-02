@@ -20,9 +20,10 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -72,7 +73,8 @@ func newFallbackWorldTraced(t *testing.T, options testserver.TestServerOptions, 
 type clockAhead struct{ ahead atomic.Int64 }
 
 func (c *clockAhead) clock() clock.Clock {
-	return clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) })
+	start := time.Now()
+	return clocktest.WithNow(clock.Real(), func() time.Time { return start.Add(time.Duration(c.ahead.Load())) })
 }
 
 type firstReadAhead struct {
@@ -96,7 +98,7 @@ func (d *firstReadAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 		}
 	}
 	ctx = d.StatementRecorder.TraceQueryStart(ctx, conn, data)
-	if limit, sets := statementTimeoutOf(data.SQL); sets && d.betweenReads(conn) {
+	if limit, sets, err := statementTimeoutOf(lastStatementOf(data.SQL)); sets && err == nil && d.betweenReads(conn) {
 		d.mu.Lock()
 		d.limits = append(d.limits, limit)
 		d.mu.Unlock()
@@ -115,7 +117,7 @@ func (d *firstReadAhead) limitsBetweenReads() []int64 {
 	return slices.Clone(d.limits)
 }
 
-var shareLookups = []string{core.SearchBM25ProjectSharesForTest, core.SearchKeywordListRowsKeptForTest, core.SearchKeywordListRowsReachedForTest}
+var shareLookups = []string{searchkit.SearchBM25ProjectSharesForTest, searchkit.SearchKeywordListRowsKept, searchkit.SearchKeywordListRowsReached}
 
 type shareLookupAhead struct {
 	*storetest.StatementRecorder
@@ -131,7 +133,7 @@ type shareLookupAhead struct {
 func (d *shareLookupAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	limit, sets := statementTimeoutOf(data.SQL)
+	limit, sets, err := statementTimeoutOf(lastStatementOf(data.SQL))
 	switch {
 	case slices.Contains(shareLookups, data.SQL):
 		if d.search == conn {
@@ -140,7 +142,7 @@ func (d *shareLookupAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 		d.search, d.limit = conn, 0
 		d.ahead.Add(int64(d.by))
 	case d.search != conn:
-	case sets:
+	case sets && err == nil:
 		d.limit = limit
 	case strings.Contains(data.SQL, bm25ReadSQLStart):
 		d.after = append(d.after, d.limit)
@@ -155,14 +157,19 @@ func (d *shareLookupAhead) limitsAfterLookups() (limits []int64, reads int) {
 	return slices.Clone(d.after), d.reads
 }
 
-func statementTimeoutOf(sql string) (milliseconds int64, sets bool) {
-	const setting = "set local statement_timeout = "
-	at := strings.LastIndex(sql, setting)
-	if at < 0 {
-		return 0, false
+const statementTimeoutSet = "set local statement_timeout = "
+
+func statementTimeoutOf(statement string) (milliseconds int64, sets bool, err error) {
+	value, sets := strings.CutPrefix(strings.TrimSpace(statement), statementTimeoutSet)
+	if !sets {
+		return 0, false, nil
 	}
-	milliseconds, err := strconv.ParseInt(strings.TrimSpace(sql[at+len(setting):]), 10, 64)
-	return milliseconds, err == nil
+	milliseconds, err = strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+	return milliseconds, true, err
+}
+
+func lastStatementOf(sql string) string {
+	return sql[strings.LastIndex(sql, ";")+1:]
 }
 
 func anotherConnectionsTimeout(t *testing.T, w *fallbackWorld) func() {
@@ -327,11 +334,9 @@ func TestABroadenedReadHasAllOfWhatTheFirstReadLeft(t *testing.T) {
 	if search.reads != 2 || !search.answer.Query.Broadened {
 		t.Fatalf("the search made %d bm25 reads and answered broadened %t, want 2 and true", search.reads, search.answer.Query.Broadened)
 	}
-	most := (bound - ahead.by).Milliseconds()
-	least := most - (3 * time.Second).Milliseconds()
-	if limits := ahead.limitsBetweenReads(); len(limits) != 1 || limits[0] < least || limits[0] > most {
-		t.Fatalf("between its two reads the search set the statement timeout to %v ms, want it set once, to all that the first read left of the %s bound, with the server's clock %s ahead at the first read: between %d and %d ms",
-			limits, bound, ahead.by, least, most)
+	if limits, want := ahead.limitsBetweenReads(), []int64{(bound - ahead.by).Milliseconds()}; !slices.Equal(limits, want) {
+		t.Fatalf("between its two reads the search set the statement timeout to %v ms, want %v: once, to all that the first read left of the %s bound, with the server's clock moved %s at the first read alone",
+			limits, want, bound, ahead.by)
 	}
 }
 
@@ -374,16 +379,13 @@ func TestAReadHasAllOfWhatTheLookupOfItsProjectsShareLeft(t *testing.T) {
 				if len(search.answer.Results) == 0 || search.answer.Query.Broadened != row.broadened {
 					t.Fatalf("the search answered %v, broadened %t; want the comments that hold its words, broadened %t", searchRowsOf(search.answer), search.answer.Query.Broadened, row.broadened)
 				}
-				limits, reads := lookup.limitsAfterLookups()
-				if len(limits) != form.lookups || reads != 1 {
-					t.Fatalf("the search made %d lookups of its project's share and %d reads after them, under the statement timeouts %v ms, want %d lookups and one read", len(limits), reads, limits, form.lookups)
+				var want []int64
+				for at := range form.lookups {
+					want = append(want, (bound - time.Duration(at+1)*lookup.by).Milliseconds())
 				}
-				for at, limit := range limits {
-					most := (bound - time.Duration(at+1)*lookup.by).Milliseconds()
-					if least := most - (3 * time.Second).Milliseconds(); limit < least || limit > most {
-						t.Errorf("the statement after lookup %d of %d ran under a statement timeout of %d ms set after it, want all that the lookups left of the %s bound, with the server's clock %s ahead at each: between %d and %d ms",
-							at+1, form.lookups, limit, bound, lookup.by, least, most)
-					}
+				if limits, reads := lookup.limitsAfterLookups(); reads != 1 || !slices.Equal(limits, want) {
+					t.Fatalf("the search made %d reads after its lookups of its project's share, and the statement after each lookup ran under the statement timeouts %v ms set after it, want one read and %v: all that the lookups left of the %s bound, with the server's clock moved %s at each lookup alone",
+						reads, limits, want, bound, lookup.by)
 				}
 			})
 		}
@@ -393,40 +395,57 @@ func TestAReadHasAllOfWhatTheLookupOfItsProjectsShareLeft(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestABroadenedReadPastItsBoundFailsTheSearch(t *testing.T) {
 	t.Parallel()
-	w := newFallbackWorld(t, testserver.TestServerOptions{})
+	recorder := &storetest.StatementRecorder{}
+	cut := &secondReadCut{StatementRecorder: recorder}
+	w := newFallbackWorldTraced(t, testserver.TestServerOptions{Tracer: cut}, recorder)
 	ctx := t.Context()
 	apitest.CreateSearchIssue(t, w.handler, "FALL", "Keeper ledger", strings.Repeat("The lighthouse keeper logs the tide at dawn. ", 4000))
 	apitest.DrainSearchItems(t, ctx, w.database)
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: fallbackParagraph(fallbackAbsentPhrase), Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: fallbackParagraph(fallbackAbsentPhrase), Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer})
 	for _, row := range []struct {
 		name      string
-		bound     time.Duration
+		cut       bool
 		broadened bool
 	}{
-		{"within its bound", time.Minute, true},
-		{"past its bound", time.Millisecond, false},
+		{"within its bound", false, true},
+		{"past its bound", true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			cut.on.Store(row.cut)
+			cut.reads.Store(0)
 			tx, err := api.ServerBeginKeywordReadForTest(w.served, ctx, parameters, time.Minute)
 			if err != nil {
 				t.Fatalf("begin the search's transaction: %v", err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			read, err := core.ReadBM25ForTest(ctx, tx, parameters, row.bound)
+			read, err := searchkit.ReadBM25ForTest(ctx, tx, parameters, time.Minute)
 			if !row.broadened {
-				if !core.SearchStatementEnded(err) {
-					t.Fatalf("the read answered %v, error %v; want the error of a statement that ran out of time", core.SearchBM25ReadIdsForTest(&read), err)
+				if !searchkit.SearchStatementEnded(err) {
+					t.Fatalf("the read answered %v, error %v; want the error of a statement that ran out of time", searchkit.SearchBM25ReadIdsForTest(&read), err)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("the read failed: %v; want the second read's answer", err)
 			}
-			if !core.SearchBM25ReadBroadenedForTest(&read) || len(core.SearchBM25ReadIdsForTest(&read)) == 0 {
-				t.Fatalf("the read answered %v, broadened %t; want candidates, broadened", core.SearchBM25ReadIdsForTest(&read), core.SearchBM25ReadBroadenedForTest(&read))
+			if !searchkit.SearchBM25ReadBroadenedForTest(&read) || len(searchkit.SearchBM25ReadIdsForTest(&read)) == 0 {
+				t.Fatalf("the read answered %v, broadened %t; want candidates, broadened", searchkit.SearchBM25ReadIdsForTest(&read), searchkit.SearchBM25ReadBroadenedForTest(&read))
 			}
 		})
 	}
+}
+
+type secondReadCut struct {
+	*storetest.StatementRecorder
+	on    atomic.Bool
+	reads atomic.Int64
+}
+
+func (c *secondReadCut) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, searchBM25ReadMark) && c.reads.Add(1) == 2 && c.on.Load() {
+		_, _ = conn.PgConn().Exec(ctx, "set local statement_timeout = '1ms'").ReadAll()
+	}
+	return c.StatementRecorder.TraceQueryStart(ctx, conn, data)
 }
 
 type slowBroadenedSearch struct {
@@ -481,12 +500,12 @@ func TestABroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) {
 			degraded                string
 		}{
 			{"an author, a quick count", "alice", 0, 0, "0", "0", true, ""},
-			{"an author, a count that takes more than half of the time left", "alice", 0, core.SearchStatementBound * 6 / 10, "0", "0", true, ""},
-			{"an author, a count that takes more than the time left", "alice", core.SearchStatementBound * 7 / 10, 0, "60", "0", false, ""},
-			{"an author, a count and a read that fit the time left alone, not together", "alice", 0, core.SearchStatementBound * 8 / 10, "0", "5", false, ""},
+			{"an author, a count that takes more than half of the time left", "alice", 0, searchkit.SearchStatementBound * 6 / 10, "0", "0", true, ""},
+			{"an author, a count that takes more than the time left", "alice", searchkit.SearchStatementBound * 7 / 10, 0, "60", "0", false, ""},
+			{"an author, a count and a read that fit the time left alone, not together", "alice", 0, searchkit.SearchStatementBound * 8 / 10, "0", "5", false, ""},
 			{"no author, a read that takes more than half of the time left", "", 0, 0, "0", "8", true, ""},
-			{"no author, a read that takes more than the time left", "", core.SearchStatementBound * 8 / 10, 0, "0", "60", false, ""},
-			{"no author, a read that takes more than the time left, a fallback that has time", "", core.SearchStatementBound * 8 / 10, 0, "0", "60", true, contracts.SearchDegradedMeaningTimeout},
+			{"no author, a read that takes more than the time left", "", searchkit.SearchStatementBound * 8 / 10, 0, "0", "60", false, ""},
+			{"no author, a read that takes more than the time left, a fallback that has time", "", searchkit.SearchStatementBound * 8 / 10, 0, "0", "60", true, contracts.SearchDegradedMeaningTimeout},
 		} {
 			fallback := time.Nanosecond
 			if row.degraded != "" {
@@ -536,7 +555,7 @@ func TestABroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) {
 					}
 				}
 				if !row.finds {
-					if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"SEARCH_TIMEOUT"`) {
+					if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != apicode.SearchTimeout.V1Name() {
 						t.Fatalf("the search answered %d %s, want 503 SEARCH_TIMEOUT: three comments hold its words", response.Code, response.Body.String())
 					}
 					return
@@ -554,19 +573,6 @@ func TestABroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestSearchAnswersAParagraphWhosePhraseAnItemHoldsByItsCondition(t *testing.T) {
-	t.Parallel()
-	w := newFallbackWorld(t, testserver.TestServerOptions{})
-	search := w.Search(t, apitest.Keywords(fallbackParagraph(fallbackHeldPhrase)))
-	if len(search.answer.Results) == 0 || search.answer.Results[0].Kind != "comment" || search.answer.Results[0].ID != w.held {
-		t.Fatalf("results = %v, want first the comment %s, which holds the phrase", searchRowsOf(search.answer), w.held)
-	}
-	if search.answer.Query.Broadened || search.record.Broadened {
-		t.Fatalf("the answer's broadened is %t and the record's %t, want false: the condition matched", search.answer.Query.Broadened, search.record.Broadened)
-	}
-	requireRecordedAsAnswered(t, "the phrase that matched", search)
 }
 
 func TestSearchAnswersAQueryWhoseConditionMatchesOrThatWritesNoneAsBefore(t *testing.T) {

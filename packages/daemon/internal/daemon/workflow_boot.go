@@ -36,6 +36,9 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store, run s
 		if reset, err = record.ResetGatesAfterEarlierRelease(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, startedAt); err != nil {
 			return err
 		}
+		if err := recordTaskEndsToldFrom(ctx, tx, w.dispatchProject, startedAt); err != nil {
+			return err
+		}
 		version, err := st.SchemaVersionTx(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("read the schema version of the boot event: %w", err)
@@ -154,36 +157,50 @@ const replayAcquire = 30 * time.Second
 
 const taskCustodyTerminalLine = "legion daemon leaves the terminal facts of claims in task custody to their task observation"
 
+// replayTerminal does at the boot what follows a stored state and what a daemon that ended before it left undone: it
+// applies the terminal facts that none applied, and it lets the notices go that wait for an architect that has
+// said it is ready.
 func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise.Claim, budget time.Duration) error {
-	var terminal []supervise.Claim
+	var terminal, owed []supervise.Claim
+	var ids []string
 	for _, c := range claims {
-		if (c.State != supervise.StateReady && !supervise.IsGone(c.State)) || c.Role == claim.RoleController {
-			continue
+		if supervise.SaidReady(c.State) {
+			w.claimReady(c)
 		}
-		terminal = append(terminal, c)
+		switch {
+		case stopsChildArchitect(c):
+			owed, ids = append(owed, c), append(ids, terminalEventID(c, architectStopped))
+		case (c.State == supervise.StateReady || supervise.IsGone(c.State)) && c.Role != claim.RoleController:
+			terminal = append(terminal, c)
+		}
 	}
 	custody, err := w.terminalCustody(ctx, terminal, budget)
 	if err != nil {
 		return fmt.Errorf("read the task custody of the stored claims' terminal facts: %w", err)
 	}
-	var owed []supervise.Claim
-	var ids []string
+	retros, err := w.custodyRetroAgents(ctx, terminal, custody, budget)
+	if err != nil {
+		return fmt.Errorf("read the open retros of the failed claims in task custody: %w", err)
+	}
 	var observed int
+	retroOnly := make(map[claim.Token]bool)
 	for _, c := range terminal {
 		if custody[c.Token] {
 			if w.life != nil && w.taskIssues != nil {
 				go w.wakeTaskClaimSlot(w.life, c)
 			}
+			// The workflow can handle a child architect's terminal fact even when a task holds its claim.
 			read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 			holds, err := w.ownsChildArchitectTerminal(read, c, c.State)
 			cancel()
 			if err != nil {
 				return fmt.Errorf("read the task process custody of %s: %w", c.Token, err)
 			}
-			if !holds {
+			if !holds && (!supervise.IsGone(c.State) || !worksOpenRetro(retros, c)) {
 				observed++
 				continue
 			}
+			retroOnly[c.Token] = !holds
 		}
 		owed = append(owed, c)
 		ids = append(ids, terminalEventID(c, c.State))
@@ -201,7 +218,7 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 	for i, c := range owed {
 		if !applied[ids[i]] {
 			unapplied = append(unapplied, c)
-		} else if w.engine != nil && failedUnnamedArchitect(c) {
+		} else if w.engine != nil && failedUnnamedArchitect(c) && !retroOnly[c.Token] {
 			repairing, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 			err := store.TransactScoped(w.engine.OpenFact(repairing), w.pool, "retry a failed child architect at boot", treelock.Exclusive(),
 				func(ctx context.Context, tx pgx.Tx) error {
@@ -217,18 +234,22 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 		w.log.Info("legion daemon is replaying the terminal facts no daemon applied", "count", len(unapplied), "terminalClaims", len(owed))
 	}
 	for _, c := range unapplied {
-		if w.heldBack(terminalFact(c, c.State)) {
+		state := c.State
+		if stopsChildArchitect(c) {
+			state = architectStopped
+		}
+		if w.heldBack(terminalFact(c, state)) {
 			continue
 		}
 		fact, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
-		err := w.applyTerminal(fact, c, c.State)
+		err := w.applyTerminalOf(fact, c, state, retroOnly[c.Token])
 		ends := err != nil && replayEnds(ctx, fact, err)
 		cancel()
 		if ends {
 			return err
 		}
 		if err != nil {
-			w.terminalUnapplied(ctx, c, c.State, err)
+			w.terminalUnapplied(ctx, c, state, err)
 		}
 	}
 	return nil
@@ -247,6 +268,24 @@ func (w *workflowRuntime) terminalCustody(ctx context.Context, terminal []superv
 	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 	defer cancel()
 	return w.bootStore.TaskClaimsHeld(read, tokens)
+}
+
+// custodyRetroAgents reads which of the failed claims in task custody work an open retro, as failsAnOpenRetro reads
+// one live. The workflow's boot ends the retros of the other failed claims that no fact ends any more
+// (workflow's endRetrosOfFailedAgents).
+func (w *workflowRuntime) custodyRetroAgents(ctx context.Context, terminal []supervise.Claim, custody map[claim.Token]bool, budget time.Duration) (map[store.RetroAgent]time.Time, error) {
+	var tokens []claim.Token
+	for _, c := range terminal {
+		if custody[c.Token] && supervise.IsGone(c.State) && mayEndRetro(c) {
+			tokens = append(tokens, c.Token)
+		}
+	}
+	if len(tokens) == 0 {
+		return nil, nil
+	}
+	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
+	defer cancel()
+	return w.bootStore.OpenRetroAgents(read, tokens)
 }
 
 const (
@@ -309,8 +348,22 @@ func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p 
 	if err != nil {
 		return err
 	}
-	_, err = w.runner.DeliverPoint(ctx, point)
-	return err
+	if _, err := w.runner.DeliverPoint(ctx, point); err != nil {
+		return err
+	}
+	if point.Kind != "start" || point.Point != string(coredaemon.PointUntil) {
+		return nil
+	}
+	owned, err := store.ReadOnly(ctx, w.pool, "read the task workflow owner of a start point", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return record.HasTaskWorkflowImport(ctx, tx, w.records, point.Project, issue)
+	})
+	if err != nil || !owned {
+		return err
+	}
+	if w.taskIssues == nil {
+		return fmt.Errorf("cannot read the native task workflow of %s for start point %d", issue, point.ID)
+	}
+	return w.readAffectedTaskIssue(ctx, issue)
 }
 
 func (w *workflowRuntime) workflowCore(_ record.Store, engine *workflow.Engine) workflow.CoreEvents {

@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The list of what a person wrote and received (`GET /api/v1/people/{login}/nodes` and
+  `GET /api/v2/nodes?person=`) loads fast however long it is, on every page, for a reader from whom
+  nothing is hidden. Each page of a list of 170,000 entries read the whole list, and the first one
+  took more than a minute from disk. Dispatch now keeps one short row for each node that a person
+  wrote or received in the new table `person_nodes`, and counts the comments by hour in
+  `person_node_hours`. The answers are the same. As soon as one project is private, something is
+  hidden from every person, and each page of the list reads the whole list as before.
+  The release pass `person-nodes-fill` writes the rows of the nodes stored before this release, and
+  `/readyz` names `pass person-nodes-fill` until it has ended. It runs once: a later release
+  does not run it again.
+time: 2026-12-31T21:30:00Z
+custom:
+  Issue: INFRA-7292

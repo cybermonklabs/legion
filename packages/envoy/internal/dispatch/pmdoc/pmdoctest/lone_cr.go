@@ -37,7 +37,7 @@ func RequireStoredWithoutLoneCR(t testing.TB, stored, want string) {
 		t.Fatalf("parse the wanted text %q: %v", want, err)
 	}
 	withoutBlockIDs(wanted)
-	wantedJSON, _ := wanted.JSON()
+	wantedJSON, _ := EncodeTokenJSON(wanted)
 	for _, reader := range StoredTextReaders {
 		tree, err := reader.Read(stored)
 		if err != nil {
@@ -46,7 +46,7 @@ func RequireStoredWithoutLoneCR(t testing.TB, stored, want string) {
 		}
 		withoutBlockIDs(tree)
 		if !tree.EqualOutsideServerState(wanted) {
-			treeJSON, _ := tree.JSON()
+			treeJSON, _ := EncodeTokenJSON(tree)
 			t.Errorf("%s reads the stored %q as %s, want %s, the reading of %q", reader.Name, stored, treeJSON, wantedJSON, want)
 		}
 	}

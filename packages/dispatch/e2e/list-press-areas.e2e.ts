@@ -5,6 +5,7 @@ import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { boxSession, setLiveSessions } from "./agents";
 import {
   createAsk,
+  createComment,
   createIssue,
   createPriority,
   createProject,
@@ -13,11 +14,15 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { asSession } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
-import { gotoIssue, marginShell, openDetails } from "./issue-page";
+import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
+import { SELECTORS, threadsPath, threadsView } from "./issue-page-threads";
+import { expectView, viewPanel } from "./issue-views";
 import { besideTouchTest } from "./mouse-beside-touch";
-import { readPresses } from "./press-areas";
+import { readPresses, TOUCH_PRESS } from "./press-areas";
+import { openSearchFromRail } from "./search";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -25,6 +30,7 @@ const TWELVE = Array.from({ length: 12 }, (_unused, index) => index);
 const MORE = "button[data-layout-more], [data-layout-more] > button";
 const TOGGLE = "[data-list-group-toggle]";
 const PINNED_CELL = "[data-issue-row] > td.sticky";
+const LEFT_BESIDE_THE_PINNED = { height: 44, width: 46 };
 const WIDTHS = [390, 1280];
 const CHILD_TITLE =
   "A child whose title is so long that on a wide screen it stands right over the button that shows its other links";
@@ -144,20 +150,53 @@ function placesOf(key: string): readonly Place[] {
 
 async function expectClear(controls: Locator, count: number, where: string, cover?: string) {
   await expect(controls, `the controls of ${where}`).toHaveCount(count);
-  const read = await readPresses(controls, cover);
+  const least = cover === undefined ? TOUCH_PRESS : LEFT_BESIDE_THE_PINNED;
+  const read = await readPresses(controls, { cover, least });
   expect(
     read.map(({ name }) => name),
     `the controls read in ${where}`
   ).toHaveLength(count);
-  for (const { face, faults, name, press, under } of read) {
+  for (const { face, faults, free, name, press } of read) {
     const size = `"${name}" is ${face.width}x${face.height} px in ${where}`;
     expect
       .soft(Math.min(press.height, press.width), `the press of ${size}`)
       .toBeGreaterThanOrEqual(44);
     expect.soft(faults, `what the press of ${size} lies over`).toEqual([]);
-    expect
-      .soft(under > 0 && under < 9, `${size} is partly under ${cover}, at ${under} points of nine`)
-      .toBe(cover !== undefined);
+    const hit = `a finger hits "${name}" on ${free.width}x${free.height} px in ${where}`;
+    expect.soft(free.width, hit).toBeGreaterThanOrEqual(least.width);
+    expect.soft(free.height, hit).toBeGreaterThanOrEqual(least.height);
+  }
+}
+
+async function expectDrawnChipsAmidTheirPress(links: Locator, where: string): Promise<void> {
+  const read = await links.evaluateAll((all) =>
+    all.map((link) => {
+      link.scrollIntoView({ behavior: "instant", block: "center" });
+      const drawn = link.firstElementChild?.getBoundingClientRect() ?? new DOMRect();
+      const middle = { x: drawn.left + drawn.width / 2, y: drawn.top + drawn.height / 2 };
+      const reach = (across: number, down: number) => {
+        let px = 0;
+        const hit = () =>
+          document.elementFromPoint(middle.x + across * (px + 1), middle.y + down * (px + 1));
+        while (px < 44 && link.contains(hit())) px += 1;
+        return px;
+      };
+      const next = link.nextElementSibling;
+      const chip = next?.matches("a") ? next.firstElementChild?.getBoundingClientRect() : undefined;
+      const beside = chip !== undefined && Math.abs(chip.top - drawn.top) < 1;
+      return {
+        gap: beside ? Math.round(chip.left - drawn.right) : 24,
+        name: link.textContent,
+        sides: [reach(-1, 0), reach(1, 0), reach(0, -1), reach(0, 1)],
+      };
+    })
+  );
+  for (const { gap, name, sides } of read) {
+    const from = `the press from the middle of the drawn ${name}: left, right, up, down, ${where}`;
+    for (const side of sides) {
+      expect.soft(Math.abs(side - 22), `${from}: ${sides}`).toBeLessThanOrEqual(1);
+    }
+    expect.soft(gap, `the space between the drawn ${name} and the next, ${where}`).toBe(24);
   }
 }
 
@@ -301,6 +340,122 @@ for (const width of WIDTHS) {
   });
 }
 
+// SLOW(>=2s): twelve priorities are seeded, and an issue's Details are opened at three widths.
+test("by touch, each priority's chip in an issue's Details stands in the middle of a 44 px press that meets no other control, with three of them and with twelve", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const few = await createIssue({ project: "CORE", title: "It advances three priorities" });
+  const many = await createIssue({ project: "CORE", title: "It advances twelve priorities" });
+  const advances: string[] = [];
+  for (const index of TWELVE) {
+    advances.push((await createPriority({ owner: "alice", title: `P ${index}` })).id);
+    await patchIssue(many.key, { advances });
+    if (index <= 2) await patchIssue(few.key, { advances });
+  }
+  for (const width of [390, 800, 1280]) {
+    await byTouch(browser, width, async (page) => {
+      for (const { chips, controls, key } of [
+        { chips: 3, controls: 4, key: few.key },
+        { chips: 10, controls: 12, key: many.key },
+      ]) {
+        await page.goto(`/issues/${key}`);
+        await openIssueDetails(page);
+        const line = page.getByTestId("issue-advances");
+        await expect(line.getByRole("link")).toHaveCount(chips);
+        const where = `the ${chips} chips of an issue at ${width} px`;
+        await expectClear(line.locator("a, button"), controls, where);
+        await expectDrawnChipsAmidTheirPress(line.getByRole("link"), where);
+      }
+    });
+  }
+});
+
+const CHOICE_HEIGHTS = [
+  [1440, 28],
+  [1280, 28],
+  [800, 28],
+  [390, 36],
+] as const;
+
+async function expectRow(
+  chips: Locator,
+  count: number,
+  height: number,
+  where: string
+): Promise<void> {
+  await expect(chips, `the controls of ${where}`).toHaveCount(count);
+  const heights = await chips.evaluateAll((all) =>
+    all.map((chip) => Math.round(chip.getBoundingClientRect().height))
+  );
+  expect.soft(heights, `the heights of ${where}`).toEqual(heights.map(() => height));
+  await expectClear(chips, count, where);
+}
+
+async function linesOf(chips: Locator): Promise<number> {
+  const tops = await chips.evaluateAll((all) =>
+    all.map((chip) => Math.round(chip.getBoundingClientRect().top))
+  );
+  return new Set(tops).size;
+}
+
+for (const [width, height] of CHOICE_HEIGHTS) {
+  // SLOW(>=2s): a sign-in on a touch screen, and the conversation and the spec of an issue.
+  test(`by touch at ${width} px, each tab of an issue takes its own 44 px press, the document's tools on the Spec tab alone`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({
+      project: "CORE",
+      spec: "The log keeps each write.",
+      title: "It has a conversation",
+    });
+    await byTouch(browser, width, async (page) => {
+      const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
+      for (const [view, address] of [
+        ["Conversation", "conversation"],
+        ["Spec", "spec"],
+      ] as const) {
+        await page.goto(`/issues/${key}/${address}`);
+        await expectView(page, view);
+        const where = `${view} at ${width} px`;
+        const tools = viewPanel(page, view).getByRole("button", { name: "Copy link to block" });
+        await expect(tools, `the document's tools with ${where}`).toHaveCount(
+          view === "Spec" ? 1 : 0
+        );
+        await expectClear(tabs, await tabs.count(), `the tabs, ${where}`);
+      }
+    });
+  });
+
+  if (width >= 1280) continue;
+  // SLOW(>=2s): a sign-in on a touch screen and a load of the issue page's threads.
+  test(`by touch at ${width} px, the choices above the threads are ${height} px high on one line and each takes a 44 px press`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({ project: "CORE", title: "It has a thread" });
+    await createComment(key, { body: "Where does a write go first?" });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      await page.goto(threadsPath(key));
+      await expect(issuePage(page)).toHaveCount(1);
+      const choices = threadsView(page).locator(SELECTORS.choices).getByRole("button");
+      await expect(choices.and(page.locator("[aria-pressed=true]"))).toHaveText("All");
+      await expect(threadsView(page).locator(SELECTORS.row)).toHaveCount(1);
+      await expectRow(choices, 4, height, `the choices at ${width} px`);
+      expect(await linesOf(choices), `the lines of the choices at ${width} px`).toBe(1);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 // SLOW(>=2s): twelve priorities are seeded, a browser of its own starts, and an issue is read closed and opened.
 besideTouchTest(
   `with a mouse beside touch at 1024 px, "+N", "Show fewer" and Edit priorities in an issue's Details take a 44 px press that meets no other control`,
@@ -327,19 +482,36 @@ besideTouchTest(
   }
 );
 
-const LONG_EPIC =
-  "An epic with a name as long as a whole line of a wide list, so that the parts that come after its name stand on another line";
+test("by touch at 1280 px, the three lists in the filters of Search take a 44 px press that meets no other control", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await byTouch(browser, 1280, async (page) => {
+    await openSearchFromRail(page, false);
+    await page
+      .getByRole("dialog", { name: "Search" })
+      .getByRole("button", { exact: true, name: "Filter" })
+      .tap();
+    const lists = page
+      .getByRole("dialog", { exact: true, name: "Filter" })
+      .getByRole("button", { name: /^(Project|Status|Author)/u });
+    await expectClear(lists, 3, "the filters of Search at 1280 px");
+  });
+});
+
+const LONG_AUTHOR =
+  "An agent with a name as long as a whole line of a wide list, so that the parts that come after its name stand on another line";
 
 async function seedGroups() {
   await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: LONG_EPIC });
-  await patchIssue(epic.key, { labels: ["epic"] });
+  const author = boxSession("e2e-press-author", LONG_AUTHOR);
+  await setLiveSessions([author]);
   for (const status of ["todo", "in_progress", "testing"] as const) {
-    const child = await createIssue({ parent: epic.key, project: "CORE", title: status });
-    await patchIssue(child.key, { status });
+    const made = await createIssue({ project: "CORE", title: status }, asSession(author));
+    await patchIssue(made.key, { status });
   }
-  const loose = await createIssue({ project: "CORE", title: "An issue of no epic" });
-  await createAsk(loose.key, { question: "Is this the first band?" });
+  const own = await createIssue({ project: "CORE", title: "An issue of a person" });
+  await createAsk(own.key, { question: "Is this the first band?" });
   for (const key of ["LAB", "OPS"]) {
     await createProject({ key, name: `Project ${key}` });
     const issue = await createIssue({ project: key, title: `An issue of ${key}` });
@@ -348,7 +520,7 @@ async function seedGroups() {
   for (const owner of ["alice", "bob"]) await createPriority({ owner, title: `P of ${owner}` });
 }
 
-// SLOW(>=2s): three projects, an epic and its children are seeded, and four grouped lists drawn twice.
+// SLOW(>=2s): three projects and their issues are seeded, and four grouped lists drawn twice.
 test("by touch, the fold toggle of each group heading takes a 44 px press that covers no words and meets no other control, open and folded", async ({
   browser,
 }) => {
@@ -367,21 +539,25 @@ test("by touch, the fold toggle of each group heading takes a 44 px press that c
           name: "the List by status",
           path: "/projects/CORE/issues?group=status&nofilter=1",
         },
-        { count: 2, name: "the List by epic", path: "/projects/CORE/issues?group=epic&nofilter=1" },
+        {
+          count: 2,
+          name: "the List by author",
+          path: "/projects/CORE/issues?group=author&nofilter=1",
+        },
         { count: 2, name: "Priorities by owner", path: "/priorities?p.group=owner" },
       ]) {
         const where = `${name} at ${width} px`;
         await page.goto(path);
         await expect(headings, `the headings of ${where}`).toHaveCount(count);
-        if (name === "the List by epic") {
+        if (name === "the List by author") {
           const lines = await page
             .locator("tr[data-hand-off-container] td > div")
-            .filter({ has: page.getByRole("link", { name: LONG_EPIC }) })
+            .filter({ has: page.getByRole("button", { name: LONG_AUTHOR }) })
             .evaluate(
               (line) =>
                 new Set([...line.children].map((part) => part.getBoundingClientRect().top)).size
             );
-          expect(lines, "the epic's heading takes more than one line").toBeGreaterThan(1);
+          expect(lines, "the long author's heading takes more than one line").toBeGreaterThan(1);
         }
         await expectClear(headings, count, `${where}, open`);
         const open = headings.and(page.locator("[aria-expanded=true]"));

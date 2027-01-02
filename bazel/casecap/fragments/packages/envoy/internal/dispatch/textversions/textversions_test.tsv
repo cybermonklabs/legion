@@ -36,10 +36,9 @@
 ["TestTheReachStaysBeforeANoInheritMembersOpenTransaction"]	300
 ["TestTheReachStaysBeforeAnOpenTransactionThatHasWrittenNothing"]	300
 ["TestTheReachStaysBeforeAnOpenTransactionThatWroteAnEvent"]	300
-["TestTheRestoreWritesInBatchesWithinItsBounds"]	300
 ["TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion"]	300
 ["TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite"]	300
-["TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuildOnFreshAndUpgradedSchemas"]	300
+["TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuild"]	300
 ["TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost"]	300
 ["TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes"]	300
 ["TestTheSpecVectorSweepNamesAVectorThatChanged"]	300

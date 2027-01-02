@@ -58,12 +58,12 @@ func Define(ctx context.Context, m Model, rules []RuleSet, record Record, words 
 		definitions := readDefinitions(reply.Definitions)
 		return definitions, slices.ContainsFunc(definitions, func(d Definition) bool { return strings.TrimSpace(d.Meaning) != "" })
 	})
-	reply, c, err := call(ctx, m, PurposeDefine, p, defineSchema, func(reply defineReply) string {
+	reply, c, err := call(ctx, m, aid(PurposeDefine, defineSchema), p, objectReply(func(reply defineReply) string {
 		if len(reply.Definitions) == 0 {
 			return "the reply defines none of the words"
 		}
 		return ""
-	}, shown)
+	}), shown)
 	if err == nil {
 		reply.Definitions = readDefinitions(reply.Definitions)
 		for i, definition := range reply.Definitions {

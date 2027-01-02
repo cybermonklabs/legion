@@ -375,7 +375,7 @@ func unreadable(t *testing.T, r Rig) {
 	if err := r.Store.End(t.Context(), probe, r.read(t, probe).Sequence); err != nil {
 		t.Fatal(err)
 	}
-	page, err := r.box().Page(t.Context(), rolemailbox.Name(r.Prefix+name), reader{}, 0)
+	page, err := r.box().Page(t.Context(), rolemailbox.Name(r.Prefix+name), reader{}, noEnds{}, 0)
 	if err != nil || len(page.Copies) != 1 || page.Copies[0].Ref != good.Ref || page.More || page.Next != good.Sequence {
 		t.Errorf("the page around them: %+v, %v", page, err)
 	}
@@ -480,3 +480,17 @@ type reader struct{}
 
 func (reader) MayAct(context.Context) error                                { return nil }
 func (reader) MaySee(context.Context, rolemailbox.Copy) rolemailbox.Answer { return rolemailbox.Yes }
+
+type noEnds struct{}
+
+func (noEnds) Decide(_ context.Context, c rolemailbox.Copy, e rolemailbox.End) (rolemailbox.End, error) {
+	e.Sequence = c.Sequence
+	return e, nil
+}
+
+func (noEnds) Stands(context.Context, rolemailbox.Ref) (rolemailbox.End, bool, error) {
+	return rolemailbox.End{}, false, nil
+}
+
+func (noEnds) Tell(context.Context, rolemailbox.Copy, rolemailbox.End) error    { return nil }
+func (noEnds) NoteGap(context.Context, rolemailbox.Copy, rolemailbox.End) error { return nil }

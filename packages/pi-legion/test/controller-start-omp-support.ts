@@ -189,7 +189,7 @@ interface StandinHooks {
   readonly listener?: (
     url: URL,
     body: Record<string, unknown>
-  ) => Response | Promise<Response> | undefined;
+  ) => Response | Promise<Response | undefined> | undefined;
   readonly config?: readonly string[];
 }
 
@@ -287,11 +287,7 @@ async function serveController(
     const otherHolder = hooks.roleHeldBy?.();
     const claimsRole =
       url.pathname === "/v1/roles/set" || url.pathname === "/v1/roles/set-if-holder";
-    if (
-      claimsRole &&
-      body.role === registered.claimToken &&
-      hooks.roleSetBusy?.()
-    ) {
+    if (claimsRole && body.role === registered.claimToken && hooks.roleSetBusy?.()) {
       return Response.json(
         {
           error:

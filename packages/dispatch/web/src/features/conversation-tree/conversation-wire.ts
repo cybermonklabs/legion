@@ -1,3 +1,4 @@
+import type { Actor, DisplayTree } from "@legion/contracts";
 import type {
   IssueTreeNode,
   IssueTreeRead,
@@ -7,28 +8,31 @@ import type {
   RequirementHasChecksBody,
   NodeOperation as WireOperation,
 } from "@legion/contracts/dispatch-api-v2";
-
 import { ApiError, api, type WriteBounds, type WriteRequest, writeRequest } from "../../api/client";
-import type { Actor, DisplayTree } from "../../api/types";
 
 export { conversationTreeKey } from "./conversation-tree-key";
 
 export type NodeAnswer = Omit<
   NonNullable<IssueTreeNode["answer"]>,
-  "at" | "by" | "first_at" | "selected" | "text_tree"
+  "at" | "by" | "first_at" | "selected" | "selected_trees" | "text_tree"
 > & {
   readonly at?: string;
   readonly by?: Actor;
   readonly first_at?: string;
   readonly selected: readonly string[];
+  readonly selected_trees?: readonly DisplayTree[];
   readonly text_tree?: DisplayTree;
 };
 
 export type ResolutionKind = "resolved" | "retracted" | "declined";
 
-export type NodeResolution = Omit<NonNullable<IssueTreeNode["resolution"]>, "at" | "by"> & {
+export type NodeResolution = Omit<
+  NonNullable<IssueTreeNode["resolution"]>,
+  "at" | "by" | "reason_tree"
+> & {
   readonly at?: string;
   readonly by?: Actor;
+  readonly reason_tree?: DisplayTree;
 };
 
 export type ConversationNode = Omit<
@@ -93,9 +97,10 @@ export function nodeChangedOf(
 ): Partial<Pick<NodeChangedBody, "node" | "current_revision">> | undefined {
   const body = refusalBody(error, NODE_CHANGED);
   if (body === undefined) return undefined;
-  const { current_revision, node } = body;
+  const { current_revision, current_words_revision, node } = body;
+  const current = isString(current_revision) ? current_revision : current_words_revision;
   return {
-    ...(isString(current_revision) ? { current_revision } : {}),
+    ...(isString(current) ? { current_revision: current } : {}),
     ...(isString(node) ? { node } : {}),
   };
 }

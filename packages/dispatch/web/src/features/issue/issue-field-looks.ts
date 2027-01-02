@@ -1,14 +1,14 @@
-import type { IssueListPageV2 } from "@legion/contracts/dispatch-api-v2";
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
-import { isPages } from "../../api/corrected-post";
-import { heldIssueQuery, inboxKey, projectDefaultAssigneesQuery } from "../../api/queries";
 import type {
   InboxRow,
   Issue,
   IssueDetails,
   IssueSummary,
   IssueSummaryPage,
-} from "../../api/types";
+} from "@legion/contracts";
+import type { IssueListPageV2 } from "@legion/contracts/dispatch-api-v2";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { isPages } from "../../api/corrected-post-marks";
+import { heldIssueQuery, inboxKey, projectDefaultAssigneesQuery } from "../../api/queries";
 import { issueProject } from "../../lib/issue-key";
 import type { IssueField, IssueFieldPick } from "./issue-field-writes";
 

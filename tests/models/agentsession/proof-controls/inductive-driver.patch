@@ -1,7 +1,7 @@
 # compact records covered replies but drops their covered results.
 --- a/tests/models/agentsession/protocol.qnt
 +++ b/tests/models/agentsession/protocol.qnt
-@@ -344,7 +344,7 @@
+@@ -375,7 +375,7 @@ module protocol {
      fenceOk(drvEpoch.get(d)),
      not(checkpointed),
      not(logEmpty),

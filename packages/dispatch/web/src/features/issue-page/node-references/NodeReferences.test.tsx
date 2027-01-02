@@ -1,23 +1,25 @@
 import { afterEach, beforeEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
-
-import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
-import { graphNode } from "../../../__tests__/graph-fixture";
-import { api } from "../../../api/client";
-import { referenceTargetsQuery } from "../../../api/queries";
 import type {
   CommentWithTrees,
   GraphEdge,
   GraphReferences,
   ReferenceTarget,
   ReferenceTargets,
-} from "../../../api/types";
+} from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
+import { graphNode } from "../../../__tests__/graph-fixture";
+import { api } from "../../../api/client";
+import { accessChangeReads } from "../../../api/event-refresh";
+import { referenceTargetsQuery } from "../../../api/queries";
+import { refreshQueries } from "../../../api/query-refresh";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { MarginSlotProvider } from "../margin-slot";
+import { NoTooltips } from "../NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
 import { failRefreshOverHeld } from "../refresh-over-held-fixture";
 import { SHOW_MORE, showMoreName } from "../show-more-fixture";
@@ -166,7 +168,8 @@ function draw(
           <NodeReferences node={drawn.node} reference={drawn.reference} />
         </MarginSlotProvider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: NoTooltips }
   );
   restore = () => {
     getReferences.mockRestore();
@@ -706,11 +709,11 @@ test("a citing block whose names read has not answered, or answered it gone, is 
   ).toBe(NODE_REFERENCES_WORDS.edges.serves);
 });
 
-test("the references draw 20 rows at a time, and Show more draws the rest, moves the focus to the first it drew and goes", async () => {
+function servedBy(count: number): GraphReferences {
   const [, check] = ANSWER.edges ?? [];
   if (check === undefined) throw new Error("the answer lost its check");
-  const checks = Array.from(
-    { length: 25 },
+  const edges = Array.from(
+    { length: count },
     (_, index): GraphEdge => ({
       ...check,
       node: graphNode({
@@ -723,7 +726,11 @@ test("the references draw 20 rows at a time, and Show more draws the rest, moves
       }),
     })
   );
-  draw(true, STATEMENT_ROW, { ...ANSWER, edges: checks });
+  return { ...ANSWER, edges };
+}
+
+test("the references draw 20 rows at a time, and Show more draws the rest, moves the focus to the first it drew and goes", async () => {
+  draw(true, STATEMENT_ROW, servedBy(25));
   await userEvent.click(
     await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
   );
@@ -741,4 +748,23 @@ test("the references draw 20 rows at a time, and Show more draws the rest, moves
   expect(document.activeElement, "Show more did not move the focus to the first row it drew").toBe(
     within(firstDrawn).getByRole("link")
   );
+});
+
+test("the references go when the reader's access changes, then draw as many rows as the reader had opened, with the focus on the same one", async () => {
+  const { client } = draw(true, STATEMENT_ROW, servedBy(45));
+  const rows = () => screen.queryAllByRole("listitem");
+  await userEvent.click(
+    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+  );
+  await waitFor(() => expect(rows()).toHaveLength(20));
+  await userEvent.click(screen.getByRole("button", { name: SHOW_MORE }));
+  expect(rows()).toHaveLength(40);
+  const focused = screen.getAllByRole("link")[32];
+  act(() => focused?.focus());
+
+  act(() => refreshQueries(client, accessChangeReads));
+  await waitFor(() => expect(rows(), "the old rows stayed").toHaveLength(0));
+  await waitFor(() => expect(rows().length).toBeGreaterThan(0), { timeout: 5_000 });
+  expect(rows(), "the list folded back to its first rows").toHaveLength(40);
+  expect(document.activeElement?.getAttribute("href")).toBe(focused?.getAttribute("href") ?? "");
 });

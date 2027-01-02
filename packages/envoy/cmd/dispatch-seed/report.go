@@ -188,7 +188,11 @@ func expertPressIssueDistribution(table string) string {
 }
 
 func (r *seedRun) reportDistributions(ctx context.Context) error {
-	for _, item := range r.distributionReadings() {
+	deliveries, err := answerswindow.EventDeliveryRelation(ctx, r.database.Pool)
+	if err != nil {
+		return err
+	}
+	for _, item := range r.distributionReadings(deliveries) {
 		value, err := r.figure(ctx, item.query)
 		if err != nil {
 			return fmt.Errorf("%s: %w", item.label, err)
@@ -219,7 +223,7 @@ type reading struct {
 	query string
 }
 
-func (r *seedRun) distributionReadings() []reading {
+func (r *seedRun) distributionReadings(deliveries string) []reading {
 	readings := []reading{
 		{"issues per project", `select project_key || '=' || count(*) from issues group by project_key order by count(*) desc, project_key`},
 		{"parent chain depth", `with recursive chain as (
@@ -259,7 +263,7 @@ func (r *seedRun) distributionReadings() []reading {
 		{"root messages", `select count(*) || ' of ' || (select count(*) from messages) from messages where in_reply_to is null`},
 		{"events with a session actor", `select count(*) || ' of ' || (select count(*) from events) || ' over ' ||
 			count(distinct actor->>'id') || ' sessions' from events where actor->>'kind' = 'session'`},
-		{"person events with deliveries", `select e.type || '=' || count(*) from events e where ` + answerswindow.DeliveredPersonEvent + `
+		{"person events with deliveries", `select e.type || '=' || count(*) from ` + deliveries + ` e where ` + answerswindow.DeliveredPersonEvent + `
 			group by e.type order by e.type`},
 		{"rows with an embedding", seededEmbeddingItems + `select kind || '=' || count(*) filter (where current) || '/' || count(*)
 			from items group by kind order by kind`},

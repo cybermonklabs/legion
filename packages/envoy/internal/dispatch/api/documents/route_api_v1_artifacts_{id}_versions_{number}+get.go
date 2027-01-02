@@ -6,13 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}/versions/{number}",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: "One version of a document, a file or an image. A named or settled document version answers as JSON; a file or an image version answers its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name and -v<number> before the extension for an older version (report-v2.pdf). Successful answers carry Cache-Control: private, no-cache so each use revalidates the request's caller. With ?download=true every kind answers Content-Disposition: attachment with that name, and a document answers its Markdown as text/markdown, its name ending in .md when the stored name has no Markdown extension. {number} is a version from 1 to 2147483647 (the largest the store holds), and any other is 400 INVALID_VERSION. A version's author carries proven: true only when the credential of every write that author made to the version proved it. With ?blocks=true a document version's JSON carries that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it." +
 		"\n\n" +
 		"For a version stored in the bucket, a failed bucket read gives 502 FILE_STORE_UNAVAILABLE. With no " +
@@ -48,14 +49,15 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"task-identities=true to include block_id on plan_task blocks only: the graph address " +
 		"(artifact ref_key, #, and the block's id), followed by @ and the first version in which that " +
 		"block was present as a plan_task without interruption up to the requested version.",
-	Handler:   (*core.Server).GetArtifactVersion,
+	Handler:   func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).GetArtifactVersion(w, r) },
 	Successor: core.SuccessorIs(http.MethodGet, "/artifacts/{id}/versions/{number}"),
-	ID:        &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut a version made after the cut is 404, as JSON and as a download."},
+	ID:        &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut a version made after the cut is 404, as JSON and as a download."},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.ArtifactVersionText{}, Params: artifactVersionAsOfQuery{},
+		Status: http.StatusOK, Response: ArtifactVersionText{}, Params: artifactVersionAsOfQuery{},
 		Opaque:             "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
 		OpaqueContentTypes: []string{"application/octet-stream", "text/markdown"},
 	},
 	AbsentFields: []asof.AbsentField{},
+	Deadline:     artifactVersionReadBound,
 })

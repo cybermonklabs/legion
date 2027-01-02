@@ -139,7 +139,8 @@ function planningReads(
     for (const { id, kind, versions } of issue.data.artifacts ?? []) {
       const latest = Math.max(0, ...(versions ?? []).map((version) => version.number));
       if (kind === "file" || kind === "image") {
-        paths.push(cliRoute(["api", "v1", "artifacts", id, "versions", String(latest)]));
+        const file = ["api", "v1", "artifacts", id];
+        paths.push(cliRoute(file), cliRoute([...file, "versions", String(latest)]));
         continue;
       }
       const text = ["api", "v1", "artifacts", id, "text"];

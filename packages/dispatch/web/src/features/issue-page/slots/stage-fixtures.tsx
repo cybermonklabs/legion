@@ -1,4 +1,5 @@
 import { expect, type Mock, spyOn } from "bun:test";
+import type { IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -11,9 +12,7 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-
 import { ApiError, api } from "../../../api/client";
-import type { IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { MarginProvider } from "../../margin/margin-context";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
@@ -24,6 +23,7 @@ import { decisionsRead, issueDetails } from "../decisions-filter/decisions-fixtu
 import { presetPath } from "../issue-address";
 import type { Preset } from "../page-words";
 import { FollowingReaderActsProvider } from "../reader-acts";
+import { timelineRead } from "../timeline/timeline-fixture";
 import { FAILED_READ_RETRY } from "../tree-focus";
 import { ProvidersSlot } from "./providers";
 import { type SlotsFilled, StageSlot, type ViewSlots } from "./stage";
@@ -285,5 +285,7 @@ export function stubReads({ results = true } = {}): { mockRestore(): void }[] {
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
     spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
+    spyOn(api, "getIssueTimeline").mockResolvedValue(timelineRead()),
+    spyOn(api, "getIssueMilestones").mockResolvedValue([]),
   ];
 }

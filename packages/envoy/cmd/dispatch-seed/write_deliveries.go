@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/askstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -26,6 +27,8 @@ var deliveryTypes = []string{"ask.answered", "message.created", "message.answere
 const messageReplyPreviewRunes = 160
 
 const oldDeliverySpan = 60 * 24 * time.Hour
+
+var recipientColumns = []string{"event_id", "addressee_kind", "addressee", "reason", "place", "person_words", "at_commit", "event_at"}
 
 type eventOwner struct {
 	issue    int
@@ -202,11 +205,9 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 		lastSeqs[deliveries[index].owner]++
 		deliveries[index].seq = lastSeqs[deliveries[index].owner]
 	}
-	hasAnswers, err := r.hasColumn(ctx, "comments", "answers")
-	if err != nil {
-		return err
-	}
-	columns := append(slices.Clone(eventColumns), "published_destinations")
+	// The agents' answers read lists a session's items from event_recipients, so each delivery's
+	// event gets the rows the catch-up pass writes for an event an older build published
+	// (store.CatchUpRecipients).
 	if err := r.inBatches(ctx, "deliveries", len(deliveries), batchItems,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			var owners []store.Owner
@@ -222,23 +223,36 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 				return fmt.Errorf("the answered and declined asks' owners: %w", err)
 			}
 			rows := make([][]any, 0, to-from)
+			subjects := make([][]string, 0, to-from)
+			var recipients [][]any
 			for _, planned := range deliveries[from:to] {
-				payload, err := r.deliveryPayload(ctx, tx, planned, hasAnswers)
+				payload, err := r.deliveryPayload(ctx, tx, planned)
 				if err != nil {
 					return err
 				}
 				destinations := make([]string, 0, 1+len(planned.sessions))
 				destinations = append(destinations, r.ownerTopic(planned.owner, planned.eventType))
-				for _, session := range planned.sessions {
+				for place, session := range planned.sessions {
 					destinations = append(destinations, contracts.LegacyAgentSubject(session))
+					recipients = append(recipients, []any{
+						planned.id, model.RecipientKindSession, session, model.RecipientReasonPublished, place + 1,
+						true, false, planned.at,
+					})
 				}
 				owner := r.ownerColumns(planned.owner)
 				rows = append(rows, []any{
 					planned.id, owner.issueKey, owner.artifactID, nil, planned.seq, planned.eventType, seedActor,
-					string(payload), true, planned.at, planned.at, destinations,
+					string(payload), true, planned.at,
 				})
+				subjects = append(subjects, destinations)
 			}
-			_, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, columns, pgx.CopyFromRows(rows))
+			if err := r.copyEvents(ctx, tx, rows, subjects); err != nil {
+				return err
+			}
+			if len(recipients) == 0 {
+				return nil
+			}
+			_, err := tx.CopyFrom(ctx, pgx.Identifier{"event_recipients"}, recipientColumns, pgx.CopyFromRows(recipients))
 			return err
 		}); err != nil {
 		return err
@@ -265,7 +279,8 @@ func (r *seedRun) ownerTopic(owner eventOwner, eventType string) string {
 		document := r.plan.documents[owner.document]
 		return contracts.DispatchDocumentSubject(r.plan.projects[document.Project].Key, document.Slug, eventType)
 	}
-	return contracts.LegacyDispatchIssueSubject(r.plan.issues[owner.issue].Key, eventType)
+	issue := r.plan.issues[owner.issue]
+	return contracts.DispatchIssueSubject(r.plan.projects[issue.Project].Key, issue.Key, eventType)
 }
 
 func (r *seedRun) ownerLastSeqs(ctx context.Context, deliveries []delivery) (map[eventOwner]int, error) {
@@ -312,10 +327,10 @@ func (d *delivery) payloadResult(encoded []byte, err error) (eventPayload, error
 	return eventPayload(encoded), nil
 }
 
-func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delivery, hasAnswers bool) (eventPayload, error) {
+func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delivery) (eventPayload, error) {
 	switch planned.eventType {
 	case "comment.created":
-		payload, err := commentCreatedPayload(ctx, tx, r.plan.comments[planned.item].ID, hasAnswers)
+		payload, err := commentCreatedPayload(ctx, tx, r.plan.comments[planned.item].ID)
 		if err != nil {
 			return nil, err
 		}
@@ -331,16 +346,12 @@ func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delive
 	}
 }
 
-func commentCreatedPayload(ctx context.Context, tx pgx.Tx, id string, hasAnswers bool) (model.CommentEventPayload, error) {
-	answers := "null::text"
-	if hasAnswers {
-		answers = "answers::text"
-	}
+func commentCreatedPayload(ctx context.Context, tx pgx.Tx, id string) (model.CommentEventPayload, error) {
 	var comment model.Comment
 	var author, anchor []byte
 	if err := tx.QueryRow(ctx, `
 		select id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text,
-		       turn, created_at, `+answers+`
+		       turn, created_at, answers::text
 		from comments where id = $1
 	`, id).Scan(&comment.ID, &comment.IssueKey, &comment.ArtifactID, &author, &comment.Body, &anchor,
 		&comment.ReplyTo, &comment.AskID, &comment.Turn, &comment.CreatedAt, &comment.Answers); err != nil {
@@ -468,7 +479,7 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 	}
 	settle := func(change asks.Change) error {
 		change.Who, change.At, change.Event = seedAuthor, planned.at, planned.id
-		settled, err := asks.SettleAtOnce(ctx, tx, id, change)
+		settled, err := askstest.SettleAtOnce(ctx, tx, id, change)
 		if err != nil {
 			return err
 		}

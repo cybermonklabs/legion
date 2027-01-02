@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `envoy-dispatch census --store` starts sooner. It reads which migrations this build holds as a start of
+  the server does, and no longer compiles a SQL parser for that. Its findings stay the same.
+time: 2027-01-01T07:09:11Z
+custom:
+  Issue: INFRA-8087

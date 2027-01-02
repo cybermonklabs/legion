@@ -1,0 +1,53 @@
+{
+  "id": "20270102035217-dispatch-window-reconcile-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/delivery/window_reconcile.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/delivery/window_check_reads.go",
+    "packages/envoy/internal/dispatch/delivery/window_graphql.go",
+    "packages/envoy/internal/dispatch/delivery/window_head_repair.go",
+    "packages/envoy/internal/dispatch/delivery/window_link_reads.go",
+    "packages/envoy/internal/dispatch/delivery/window_pass_cost.go",
+    "packages/envoy/internal/dispatch/delivery/window_pull_reads.go",
+    "packages/envoy/internal/dispatch/delivery/window_pull_writes.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/delivery/window_reconcile.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/delivery/window_reconcile.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/delivery/window_reconcile.go",
+    "packages/envoy/internal/dispatch/delivery/BUILD.bazel",
+    "packages/envoy/internal/dispatch/mergebot/bot_scope_test.go"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/delivery/window_reconcile.go",
+    "packages/envoy/internal/dispatch/delivery/window_check_reads.go",
+    "packages/envoy/internal/dispatch/delivery/window_graphql.go",
+    "packages/envoy/internal/dispatch/delivery/window_head_repair.go",
+    "packages/envoy/internal/dispatch/delivery/window_link_reads.go",
+    "packages/envoy/internal/dispatch/delivery/window_pass_cost.go",
+    "packages/envoy/internal/dispatch/delivery/window_pull_reads.go",
+    "packages/envoy/internal/dispatch/delivery/window_pull_writes.go",
+    "packages/envoy/internal/dispatch/delivery/BUILD.bazel",
+    "packages/envoy/internal/dispatch/mergebot/bot_scope_test.go"
+  ],
+  "patches": ["diffs/build.diff", "diffs/references.diff"],
+  "patches_base": "c2761234647e090298d375646706349e8e67902b"
+}

@@ -2,7 +2,9 @@ kind: Fixed
 body: |-
     A stop notice for a closed issue that is the root of its own recorded tree no longer triggers
     repeated Dispatch reads. The daemon records the first attempt as processed so a later listing
-    can reopen the issue. When stored parents form a cycle, a stop notice no longer queues another
+    can reopen the issue. A root with the `legion` label keeps the notice only while a move back to
+    todo that the daemon missed stands before it; the next listing then takes both in their order.
+    When stored parents form a cycle, a stop notice no longer queues another
     read of its own recipient.
 time: 2026-12-30T11:39:40Z
 custom:

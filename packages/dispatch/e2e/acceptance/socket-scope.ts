@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
+import type { BlockSchema } from "@legion/contracts";
 import { createDecoder, readVarString, readVarUint } from "lib0/decoding";
 import { createEncoder, toUint8Array, writeVarString, writeVarUint } from "lib0/encoding";
-import type { BlockSchema } from "../../web/src/api/types";
 import { schemaCreatable } from "../../web/src/features/doc/schema-creatable";
 
 const BunWebSocket = WebSocket as unknown as new (

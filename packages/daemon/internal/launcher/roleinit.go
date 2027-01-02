@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -43,11 +45,10 @@ func onRealRoot(root, path string) string {
 	return filepath.Join(resolved, rest)
 }
 
-func (c Config) tempDir() string {
-	if c.roleTempDir != "" {
-		return c.roleTempDir
-	}
-	return RoleTempDir
+func (c Config) tempDir() string { return cmp.Or(c.roleTempDir, RoleTempDir) }
+
+func (c Config) controllerPod() bool {
+	return slices.Equal(c.Roles, []string{string(claim.RoleController)})
 }
 
 // homeLayers is the directory on the pod's volume that holds the home layer of each role of this
@@ -110,7 +111,7 @@ var roleCoverFlags = []struct {
 }{
 	{
 		flag: "roles-dir", what: "roles directory",
-		usage: "the container-level per-slot root: each slot's launcher token, gh bundle and private, state and agent-secrets directories under <dir>/<slot>, a slot being named for the agent that runs in it",
+		usage: "the container-level per-slot root: each slot's launcher token, gh bundle and private and state directories under <dir>/<slot>, a slot being named for the agent that runs in it; its broker keys are in <dir>/.broker-keys/<slot>, the controller's in <dir>/controller/agent-secrets",
 		def:   "",
 		at:    func(c *RoleCover) *string { return &c.RolesDir },
 	},
@@ -134,7 +135,7 @@ var roleCoverFlags = []struct {
 	},
 	{
 		flag: "temp-dir", what: "roles' temporary directory",
-		usage: "the directory on the pod's volume that holds each role's own /tmp and /var/tmp, as <dir>/<role>/tmp and <dir>/<role>/var-tmp, which every namespace built from the cover is given an empty filesystem over",
+		usage: "the directory on the pod's volume that holds each role's own /tmp and /var/tmp, as <dir>/<role>/tmp and <dir>/<role>/var-tmp, and in the controller's pod as <dir>/<pod UID>/<role>/tmp and <dir>/<pod UID>/<role>/var-tmp, which every namespace built from the cover is given an empty filesystem over",
 		def:   RoleTempDir,
 		at:    func(c *RoleCover) *string { return &c.TempDir },
 	},
@@ -200,6 +201,13 @@ func brokerKeysForSlot(rolesDir, role string) string {
 	return filepath.Join(rolesDir, RoleBrokerKeysDir, role)
 }
 
+func (c RoleCover) roleTemp(role string) string {
+	if role == string(claim.RoleController) {
+		return filepath.Join(c.TempDir, filepath.Base(c.HomeLayers), role)
+	}
+	return filepath.Join(c.TempDir, role)
+}
+
 type roleReplacementKind int
 
 const (
@@ -240,7 +248,7 @@ func (c RoleCover) replaced() []roleReplacement {
 	temporary := func(path, own string) roleReplacement {
 		return roleReplacement{
 			path: c.systemPath(path), kind: roleBound, carried: true, temporary: true,
-			from: func(role, _ string) string { return filepath.Join(c.TempDir, filepath.Base(role), own) },
+			from: func(role, _ string) string { return filepath.Join(c.roleTemp(filepath.Base(role)), own) },
 		}
 	}
 	memory := func(path string) roleReplacement {
@@ -339,6 +347,9 @@ func (c RoleCover) requiredUnder(root string) []string {
 // program's, which the program holds for as long as it lives. Every other directory of the role is
 // the same as the program's, so such a command reads and writes the role's private, state,
 // agent-secrets and gh directories and the issue's disk.
+//
+// Preloads says that Argv starts Oh My Pi itself and not the shim, so role-init gives it the preload that the
+// environment names, as the shim does (shimwire.PreloadedAgentEnv).
 type RoleInitConfig struct {
 	RoleCover
 	Role       string    `json:"role"`
@@ -347,6 +358,7 @@ type RoleInitConfig struct {
 	Argv       []string  `json:"argv"`
 	MicroVM    bool      `json:"microVM"`
 	OwnHome    bool      `json:"ownHome,omitempty"`
+	Preloads   bool      `json:"preloads,omitempty"`
 	Stdout     io.Writer `json:"-"`
 	Stderr     io.Writer `json:"-"`
 	launch     roleInitLauncher
@@ -357,6 +369,9 @@ type roleInitLauncher func(cfg RoleInitConfig) (argv, env []string, err error)
 const (
 	MicroVMFlag      = "microvm"
 	MicroVMFlagUsage = "the pod runs in a GKE Sandbox microVM rather than under gVisor"
+
+	PreloadsFlag      = "preloads"
+	PreloadsFlagUsage = "this role-init starts Oh My Pi itself and no shim, so it gives it the preload that its environment names"
 
 	OwnHomeFlag      = "own-home"
 	OwnHomeFlagUsage = "this role-init runs a command of the launcher for the role, so it builds a home layer of its own in memory and a stage of its own, and leaves the role's program's home layer and stage alone"
@@ -520,6 +535,9 @@ func roleInitLaunch(cfg RoleInitConfig) (argv, env []string, err error) {
 	}
 	if cfg.OwnHome {
 		argv = append(argv, "--"+OwnHomeFlag)
+	}
+	if cfg.Preloads {
+		argv = append(argv, "--"+PreloadsFlag)
 	}
 	argv = append(argv,
 		"--role", cfg.Role, "--generation", strconv.FormatUint(cfg.Generation, 10),

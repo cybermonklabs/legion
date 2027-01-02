@@ -26,9 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const statesCasesEnv = "CHECK_STATES_E2E_CASES"
@@ -38,8 +37,6 @@ const statesDispatchBinEnv = "CHECK_STATES_DISPATCH_BIN"
 const statesRecordLifetime = 3 * time.Minute
 
 const statesReconcileInterval = 5 * time.Second
-
-const statesBackfillReading = "acme=0"
 
 type statesIssueSpec struct {
 	row, title   string
@@ -52,6 +49,7 @@ type statesIssue struct {
 	branch          string
 	links           []string
 	opened          statesPull
+	checks          string
 	tester          bool
 }
 
@@ -189,11 +187,19 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	if r.pane != nil {
 		r.awaitStatesTesterPane()
 	}
-	r.github.awaitReconcileToken(time.Time{}, statesWait)
-	r.note("the stand-in of GitHub was sent the CI-results repair's listing of the CI-results runs")
+	r.awaitDeliveryPass()
 	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s); Dispatch %s (database of its own, events on %s, delivery reconcile pass every %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
 		r.listener.base, statesCIBucket, statesRecordLifetime, r.dispatch.base, natsURL, statesReconcileInterval, r.github.url, r.cfg.DispatchURL)
 	return r
+}
+
+func (r *statesProof) awaitDeliveryPass() {
+	r.t.Helper()
+	if !testwait.Holds(statesWait, 200*time.Millisecond, func() bool {
+		return strings.Contains(r.dispatch.output.String(), "dispatch delivery: delivery is not configured")
+	}) {
+		r.t.Fatalf("Dispatch did not complete a delivery reconcile pass:\n%s", r.dispatch.output.String())
+	}
 }
 
 func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, env []string) *handoffDispatch {
@@ -214,11 +220,15 @@ func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, e
 }
 
 func (r *statesProof) backfill(assertion string) string {
+	return r.dispatchCommand(assertion, "ci-backfill", "--no-event-store")
+}
+
+func (r *statesProof) dispatchCommand(assertion string, args ...string) string {
 	r.t.Helper()
 	d := r.dispatch.scratchDispatch
 	ctx, cancel := context.WithTimeout(r.t.Context(), 2*statesWait)
 	defer cancel()
-	command := exec.CommandContext(ctx, d.binary, "ci-backfill", "--steady-hour", statesBackfillReading)
+	command := exec.CommandContext(ctx, d.binary, args...)
 	command.Dir = d.dir
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "DISPATCH_") && !strings.HasPrefix(entry, "ENVOY_") && !strings.HasPrefix(entry, "NATS_") && !strings.HasPrefix(entry, "HOME=") && !strings.HasPrefix(entry, "XDG_CONFIG_HOME=") {
@@ -229,7 +239,7 @@ func (r *statesProof) backfill(assertion string) string {
 	command.Env = append(command.Env, d.env...)
 	output, err := command.CombinedOutput()
 	if err != nil {
-		r.fail(assertion, "envoy-dispatch ci-backfill --steady-hour %s ended %v:\n%s", statesBackfillReading, err, output)
+		r.fail(assertion, "envoy-dispatch %s ended %v:\n%s", strings.Join(args, " "), err, output)
 	}
 	return string(output)
 }
@@ -238,34 +248,67 @@ func (r *statesProof) setUpDispatch() {
 	t := r.t
 	t.Helper()
 	r.dispatch.user(http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": "Check states live proof"}, http.StatusCreated, nil)
-	r.dispatch.user(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": r.cases[0].Repo}, http.StatusOK, nil)
+	r.makeDispatchReadRepositoryIDs()
 	base, err := strconv.ParseInt(randomSuffix(t)[:5], 16, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range r.cases {
 		for _, spec := range c.Issues {
-			var created struct {
-				Key string `json:"key"`
-			}
-			input := map[string]any{"project": r.cfg.Project, "title": spec.title, "force": true, "repo": c.Repo}
-			r.dispatch.user(http.MethodPost, "/api/v1/issues", input, http.StatusCreated, &created)
-			if created.Key == "" {
-				t.Fatalf("Dispatch created the issue %q with no key", spec.title)
-			}
+			key := r.fileIssue(spec.title, c.Repo)
 			base++
-			issue := &statesIssue{key: created.Key, title: spec.title, row: spec.row, number: int(base), branch: claim.IssueBranch(created.Key)}
+			issue := &statesIssue{key: key, title: spec.title, row: spec.row, number: int(base), branch: claim.IssueBranch(key)}
 			issue.opened = statesPull{repo: liveRepo, number: issue.number, branch: issue.branch, head: issue.head("opened")}
 			verification := statesCIVerification
 			if spec.verification != nil {
 				verification = spec.verification(issue)
 			}
-			r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
-			r.dispatch.user(http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts", map[string]any{"name": "verification.md", "content": verification}, http.StatusCreated, nil)
+			r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
+			issue.checks = r.writeChecks(key, verification)
 			r.issues[spec.row] = append(r.issues[spec.row], issue)
 			r.note("%s filed %s %q; its seeded pull request is #%d on %s",
 				spec.row, issue.key, issue.title, issue.number, issue.branch)
 		}
+	}
+}
+
+func (r *statesProof) makeDispatchReadRepositoryIDs() {
+	for _, c := range slices.Backward(r.cases) {
+		r.dispatch.user(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": c.Repo}, http.StatusOK, nil)
+	}
+}
+
+func (r *statesProof) fileIssue(title, repo string) string {
+	var created struct {
+		Key string `json:"key"`
+	}
+	r.dispatch.user(http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": r.cfg.Project, "title": title, "repo": repo, "force": true}, http.StatusCreated, &created)
+	if created.Key == "" {
+		r.t.Fatalf("Dispatch created the issue %q with no key", title)
+	}
+	return created.Key
+}
+
+func (r *statesProof) startIssue(key, checks string) {
+	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress"}, http.StatusOK, nil)
+	r.approveDocuments(key, r.writeChecks(key, checks))
+}
+
+func (r *statesProof) writeChecks(key, checks string) (document string) {
+	var verification struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+		map[string]any{"name": "verification.md", "content": checks}, http.StatusCreated, &verification)
+	return verification.Artifact.ID
+}
+
+func (r *statesProof) approveDocuments(key, checks string) {
+	for _, document := range []string{r.dispatch.issue(key).PrimaryArtifactID, checks} {
+		r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+document+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	}
 }
 
@@ -283,20 +326,19 @@ func (r *statesProof) seed() {
 			}
 		}
 	}
-	var engine *workflow.Engine
-	if slices.ContainsFunc(all, func(issue *statesIssue) bool { return issue.tester }) {
-		engine = workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
-	}
 	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range all {
 			listed := r.dispatch.issue(issue.key)
 			pull := issue.opened
-			seeded, err := seedIssueAt(ctx, tx, r.records, record.Issue{
+			at := phase.Testing
+			if issue.tester {
+				at = phase.Admitted
+			}
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: issue.key, Repo: pull.repo, DefaultBranch: "main", GitHubRepo: pull.repo, Tree: issue.key, Project: r.cfg.Project,
-				Title: listed.Title, Phase: phase.Testing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-				Rank: listed.Rank, LastDispatchSeq: listed.LastSeq,
-			}, phase.Testing)
-			if err != nil {
+				Title: listed.Title, Phase: at, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+				Rank: listed.Rank, LastDispatchSeq: listed.LastSeq, HandedOver: issue.tester,
+			}, at); err != nil {
 				return err
 			}
 			if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -313,11 +355,6 @@ func (r *statesProof) seed() {
 			}
 			if err := r.admit(ctx, tx, issue.key); err != nil {
 				return err
-			}
-			if issue.tester {
-				if err := startRoles(ctx, tx, r.records, engine, seeded, []claim.Role{claim.RoleTester}); err != nil {
-					return err
-				}
 			}
 		}
 		return nil
@@ -336,7 +373,7 @@ func (r *statesProof) seed() {
 			writePrompt(t, r.cfg, token)
 		}
 	}
-	r.note("seeded the daemon's record of %d issues, each in testing on its open pull request", len(all))
+	r.note("seeded the daemon's record of %d issues", len(all))
 }
 
 type statesRowFailed struct{}

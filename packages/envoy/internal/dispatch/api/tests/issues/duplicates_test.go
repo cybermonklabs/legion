@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -383,7 +385,7 @@ func TestCreateIssueDuplicateKeepsACopyThatTemplateIssuesWouldCrowdOut(t *testin
 	original := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": title,
 	}))
-	titles := make([]string, core.DuplicateCandidateLimitForTest)
+	titles := make([]string, graphkit.DuplicateCandidateLimitForTest)
 	for i := range titles {
 		titles[i] = fmt.Sprintf("Review TEST-%d against its verification.md before deployment", 13+i)
 	}
@@ -480,13 +482,13 @@ var barWords = strings.Fields("astrolabe gimbal reseat ledger quokka marimba obs
 func TestCreateIssueDuplicateRefusesAShareOnTheBarAtEveryItemCount(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.NearCopyVerdictOptions(t))
-	bar, ok := new(big.Rat).SetString(strconv.FormatFloat(core.DuplicateRefuseScoreForTest, 'f', -1, 64))
+	bar, ok := new(big.Rat).SetString(strconv.FormatFloat(graphkit.DuplicateRefuseScoreForTest, 'f', -1, 64))
 	if !ok || !bar.Num().IsInt64() || !bar.Denom().IsInt64() {
-		t.Fatalf("read the refusal bar %v as a fraction", core.DuplicateRefuseScoreForTest)
+		t.Fatalf("read the refusal bar %v as a fraction", graphkit.DuplicateRefuseScoreForTest)
 	}
 	shared, words := int(bar.Num().Int64()), int(bar.Denom().Int64())
-	if words <= core.DuplicateMinTermsForTest || words > len(barWords) || words > core.RelatedTermLimitForTest {
-		t.Fatalf("the refusal bar %v is %d of %d words, which this case cannot score", core.DuplicateRefuseScoreForTest, shared, words)
+	if words <= graphkit.DuplicateMinTermsForTest || words > len(barWords) || words > searchkit.RelatedTermLimitForTest {
+		t.Fatalf("the refusal bar %v is %d of %d words, which this case cannot score", graphkit.DuplicateRefuseScoreForTest, shared, words)
 	}
 	for _, c := range []struct {
 		name, project string
@@ -606,7 +608,7 @@ func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	standIn := apitest.GateBoundStandIn{Began: make(chan context.Context, 1)}
 	(*api.ServerBeforeDuplicateReadForTest(served)) = standIn.Read
 
-	bound := fake.Now().Add(core.DuplicateGateTimeoutForTest)
+	bound := fake.Now().Add(graphkit.DuplicateGateTimeoutForTest)
 	answered := apitest.CreateIssueOnTheSide(t, handler, map[string]any{
 		"project": "BOUND", "title": title, "spec": apitest.DuplicateSpecAstrolabe,
 	})
@@ -621,7 +623,7 @@ func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	if ended := gateCtx.Err(); !errors.Is(ended, context.DeadlineExceeded) {
 		t.Fatalf("the gate's read ended with %v, want its bound's %v", ended, context.DeadlineExceeded)
 	}
-	if check, want := testserver.CreatedSuggestions(t, response).NearCopyCheck, core.NearCopyCheckNotMadeForTest(core.DuplicateGateTimeoutForTest); check != want {
+	if check, want := testserver.CreatedSuggestions(t, response).NearCopyCheck, graphkit.NearCopyCheckNotMadeForTest(graphkit.DuplicateGateTimeoutForTest); check != want {
 		t.Fatalf("near_copy_check = %q, want %q", check, want)
 	}
 	if _, ok := apitest.RawCreatedPayload(t, handler, created.Key)["forced"]; ok {
@@ -790,6 +792,7 @@ func TestTheVersionPassWakesNoSearchItemAndTheNewestTextIsReadAfterIt(t *testing
 		t.Fatalf("retitle %s: status=%d body=%s", issue.Key, retitled.Code, retitled.Body.String())
 	}
 	uploaded := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "Fifth, a mizzenmast.\n")
+	storetest.MakeVersionWords(t, database)
 	waiting = queued()
 	repack("with newer versions queued", 8)
 	if rows := queued(); rows != waiting {
@@ -800,7 +803,7 @@ func TestTheVersionPassWakesNoSearchItemAndTheNewestTextIsReadAfterIt(t *testing
 	var newest, older bool
 	if err := database.Pool.QueryRow(t.Context(), `
 		select vector @@ plainto_tsquery('english', 'astrolabe'), vector @@ plainto_tsquery('english', 'bulkhead')
-		  from (select `+core.DuplicateLatestDocumentVectorSQLForTest("$1::uuid")+` as vector) read`, issue.PrimaryArtifactID).Scan(&newest, &older); err != nil {
+		  from (select `+graphkit.DuplicateLatestDocumentVectorSQLForTest("$1::uuid")+` as vector) read`, issue.PrimaryArtifactID).Scan(&newest, &older); err != nil {
 		t.Fatalf("read the queued spec as the near-copy gate reads it: %v", err)
 	}
 	if !newest || older {

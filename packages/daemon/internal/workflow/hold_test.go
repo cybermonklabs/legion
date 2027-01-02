@@ -89,6 +89,8 @@ func TestAFinishedRolesFailedClaimTellsNobodyAndHoldsNothing(t *testing.T) {
 				seedIssuesArchitect(t, pool, tc.child.Key, supervise.StateFailed)
 				failed.Launch = 1
 			}
+			before := noticeRows(t, pool)
+			wantNotices := append(before, tc.want...)
 
 			var log bytes.Buffer
 			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&log, nil)))
@@ -104,11 +106,12 @@ func TestAFinishedRolesFailedClaimTellsNobodyAndHoldsNothing(t *testing.T) {
 				t.Fatalf("after the %s's failure the child is in %s held from %v, want %s held %t", tc.role, gotPhase, heldFrom, tc.wantPhase, wantHeld)
 			}
 			got := noticeRows(t, pool)
-			if tc.role == claim.RoleArchitect {
-				got = checkChildArchitectRetryNotice(t, tc.child.Key, got)
+			if tc.role == claim.RoleArchitect && len(got) >= len(before) {
+				retry := checkChildArchitectRetryNotice(t, tc.child.Key, got[len(before):])
+				got = append(got[:len(before)], retry...)
 			}
-			if !sameNotices(got, tc.want) {
-				t.Fatalf("notice rows = %+v, want %+v", got, tc.want)
+			if !sameNotices(got, wantNotices) {
+				t.Fatalf("notice rows after the failed claim = %+v, want %+v", got, wantNotices)
 			}
 			line := failedClaimHeldNothing + `" issue=LEGION-209 tree=LEGION-208 role=` + string(tc.role)
 			if got := strings.Contains(log.String(), line); got != tc.logged {
