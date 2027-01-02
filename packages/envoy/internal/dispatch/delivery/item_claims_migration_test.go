@@ -41,11 +41,13 @@ func TestTheClaimsOfTheOldDeliveryRecordStayWithTheItem(t *testing.T) {
 		writes        []string
 		wholeRead     bool
 		linked        bool
+		unheld        bool
 		before, after admitted
 	}{
 		{name: "its own branch chose its issue", writes: []string{stored(`'OWN'`, `'{}'`, `array['OWN']`, `'{}'`)}, before: both, after: both},
 		{name: "its own branch chose its issue, and the row is stale", writes: []string{stored(`'OWN'`, `'{}'`, `array['OWN']`, `'{}'`), stale}, before: nobody, after: nobody},
 		{name: "a commit names a hidden issue", writes: []string{stored(`'OWN'`, `'{}'`, `array['OWN']`, `array['HIDE-1']`)}, before: memberOnly, after: memberOnly},
+		{name: "a commit names a hidden issue, and neither an item nor a mark holds the row", writes: []string{stored(`'OWN'`, `'{}'`, `array['OWN']`, `array['HIDE-1']`)}, unheld: true, before: memberOnly, after: memberOnly},
 		{name: "a hidden issue links what it cites", writes: []string{stored(`null`, `array['`+cited+`']`, `'{}'`, `'{}'`)}, linked: true, before: nobody, after: nobody},
 		{name: "none of its words name its issue", writes: []string{stored(`'OWN'`, `'{}'`, `'{}'`, `'{}'`)}, before: nobody, after: nobody},
 		{name: "none of its words name its hidden issue", writes: []string{stored(`'HIDE-1'`, `'{}'`, `'{}'`, `'{}'`)}, before: nobody, after: nobody},
@@ -79,7 +81,13 @@ func TestTheClaimsOfTheOldDeliveryRecordStayWithTheItem(t *testing.T) {
 				}
 				return keys
 			}
-			held := claims()
+			held := []string{rig.own, hiddenIssue}
+			if tc.unheld {
+				claimMarkExec(t, rig.pool, `delete from pull_request_items`)
+				claimMarkExec(t, rig.pool, `delete from pull_request_item_claim_marks`)
+			} else {
+				held = claims()
+			}
 			rig.requireSpelledAdmission(t, "before the migration", repo, number, tc.before.outsider, tc.before.member)
 
 			if err := database.Migrate(rig.ctx); err != nil {
