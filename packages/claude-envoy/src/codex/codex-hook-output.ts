@@ -1,5 +1,5 @@
 import { messageFor } from "@legion/envoy-client/errors"
-import { type CodexInboxItem, forgetHookTakes, type HookTake } from "./codex-inbox"
+import { type CodexInboxItem, type HookTake, statusLineShown } from "./codex-inbox"
 import { processIdentity } from "./codex-process-reads"
 import { rolloutThreadId } from "./codex-rollout-name"
 import { codexProcessId, sharedCodexGeneration } from "./codex-session-record"
@@ -28,7 +28,7 @@ export function forgetShownLines(
   for (const { name, item } of taken) {
     if (item.status !== true) continue
     try {
-      forgetHookTakes(inbox, name)
+      statusLineShown(inbox, name, item)
     } catch (error) {
       process.stderr.write(
         `envoy: a status line that was shown can show once more — ${messageFor(error)}\n`,

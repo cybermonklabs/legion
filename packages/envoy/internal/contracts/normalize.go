@@ -108,7 +108,9 @@ func GithubRepositoryCacheEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 }
 
 // GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
-// webhook. The ordinary GitHub event normalizer never emits this readiness envelope.
+// webhook. The ordinary GitHub event normalizer never emits this readiness envelope. The listener
+// publishes a ruleset's alone; the envelopes of a check run and a status are those that a listener
+// of an older release sends, which Dispatch still has to read.
 func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 	if input.Event == "repository_ruleset" {
 		return githubRulesetWake(input)
@@ -1441,7 +1443,7 @@ func githubPayload(event string, body map[string]any) string {
 		if action == "edited" {
 			data["body_changed"] = "true"
 		} else {
-			addCappedBody(data, commentBody, maxEnvelopeBodyRunes)
+			addCappedCommentBody(data, commentBody)
 		}
 	case "pull_request_review_comment":
 		commentBody := nestedString(body, "comment", "body")
@@ -1466,7 +1468,7 @@ func githubPayload(event string, body map[string]any) string {
 		if action == "edited" {
 			data["body_changed"] = "true"
 		} else {
-			addCappedBody(data, commentBody, maxEnvelopeBodyRunes)
+			addCappedCommentBody(data, commentBody)
 		}
 	case "pull_request_review":
 		reviewBody := nestedString(body, "review", "body")
@@ -1674,6 +1676,18 @@ func addCappedBody(data map[string]string, body string, maxRunes int) {
 	data["body"] = capped
 	if truncated {
 		data["body_truncated"] = "true"
+	}
+}
+
+var commentRelayKeyMarker = regexp.MustCompile(`\n\n<!-- legion-key: [0-9A-Za-z_-]{1,64} -->\z`)
+
+func addCappedCommentBody(data map[string]string, body string) {
+	addCappedBody(data, body, maxEnvelopeBodyRunes)
+	if data["body_truncated"] != "true" {
+		return
+	}
+	if marker := commentRelayKeyMarker.FindString(body); marker != "" {
+		data["body"] = string([]rune(body)[:maxEnvelopeBodyRunes-utf8.RuneCountInString(marker)]) + marker
 	}
 }
 
@@ -2091,7 +2105,7 @@ func payloadStrings(data map[string]string) map[string]string {
 		}
 		limit := maxEnvelopeTextRunes
 		switch key {
-		case "body":
+		case "body", "added_repositories":
 			limit = maxEnvelopeBodyRunes
 		case "body_inputs":
 			limit = maxEnvelopeInputsRunes
