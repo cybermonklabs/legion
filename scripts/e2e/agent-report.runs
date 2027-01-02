@@ -12,8 +12,8 @@ agent-report.sh --program omp --case wait-killed-launcher --spec-file agent-repo
 agent-report.sh --program omp --case late-report --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case late-report --control next-run-sends --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case refused --spec-file agent-report-texts/refused.md
-agent-report.sh --program omp --case replaced --spec-file agent-report-texts/replaced.md
-agent-report.sh --program omp --case replaced --control end-pod --spec-file agent-report-texts/replaced.md
+agent-report.sh --program omp --case replaced --spec-file agent-report-texts/work.md
+agent-report.sh --program omp --case replaced --control end-pod --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case replaced-waiting --spec-file agent-report-texts/replaced-waiting.md
 agent-report.sh --program omp --case replaced-waiting --control end-pod --spec-file agent-report-texts/replaced-waiting.md
 agent-report.sh --program omp --case lost-disk-counted --spec-file agent-report-texts/work.md
@@ -38,8 +38,8 @@ agent-report.sh --program claude-code --case wait-killed-launcher --spec-file ag
 agent-report.sh --program claude-code --case late-report --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case late-report --control next-run-sends --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case refused --spec-file agent-report-texts/refused.md
-agent-report.sh --program claude-code --case replaced --spec-file agent-report-texts/replaced.md
-agent-report.sh --program claude-code --case replaced --control end-pod --spec-file agent-report-texts/replaced.md
+agent-report.sh --program claude-code --case replaced --spec-file agent-report-texts/work.md
+agent-report.sh --program claude-code --case replaced --control end-pod --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case replaced-waiting --spec-file agent-report-texts/replaced-waiting.md
 agent-report.sh --program claude-code --case replaced-waiting --control end-pod --spec-file agent-report-texts/replaced-waiting.md
 agent-report.sh --program claude-code --case lost-disk-counted --spec-file agent-report-texts/work.md

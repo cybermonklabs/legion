@@ -1095,10 +1095,12 @@ on() {
   [ "$case" != other ] || staging on "$issue" dispatch refuse --instead NOBODY-1 || unknown "the fault did not start"
 }
 works() { work_now "$dir/before.json" && [ -n "$agents" ]; }
-# look NAME: reads the pod's disk. A report leaves it when nobody needs it any more, so seen.json keeps each one.
+# look NAME: reads the pod's disk. A report leaves it when nobody needs it any more, so seen.json keeps each one. After
+# an update round the issue has no pod until its next agent starts, and the pod is then called none.
 look() {
   local saved running
   saved=$(staging read "$issue" saved) && running=$(program_now) || return 1
+  if [ -n "$due" ]; then saved=$(jq '.pod //= "none"' <<<"$saved"); fi
   disk_of "$running" "$program" <<<"$saved" >"$dir/disk-$1.json" && jq -s '[.[0][]?, .[1].reports[]] | unique' \
     "$dir/seen.json" "$dir/disk-$1.json" >"$dir/seen-now.json" && mv "$dir/seen-now.json" "$dir/seen.json"
 }
@@ -1124,15 +1126,17 @@ held_now() { staging read "$issue" log | held_in "$(jq -r .pod "$dir/disk-before
 due_for() { held_now && jq -e --arg of "$1" 'any(.[$of][]?; startswith("implementer "))' "$dir/held.json" >/dev/null; }
 due_or_moved() { elsewhere || due_for "$1"; }
 outlasted() { held_now && jq -e '.waited >= .grace' "$dir/held.json" >/dev/null; }
-# stays: waits until a new pod has been due longer than pod_update_grace_minutes, or the pod is gone.
+ordered() { staging "do" "$issue" replace-pod >"$dir/order.json"; }
+# stays: orders the replacement of the pod, and waits until it has been due longer than pod_update_grace_minutes, or the pod is gone.
 stays() {
   if [ "$planted" = end-pod ]; then
     staging "do" "$issue" end-pod >/dev/null || unknown "the pod was not deleted"
-    within 900 "another pod stands" elsewhere || unknown "no other pod came"
+    within 900 "the pod is gone" elsewhere || unknown "the pod is still there"
     return
   fi
   grace=$(staging read "$issue" setting | jq -er '(.pod_update_grace_minutes // 30) * 60 | floor') || unknown "nobody can read pod_update_grace_minutes"
-  within 1800 "a new pod is due and waits, or stands already" due_or_moved "$1" || unknown "no new pod was due"
+  within 300 "the daemon is to replace the pod" ordered || unknown "the daemon did not take the order to replace the pod"
+  within 600 "the replacement waits for the agent, or the pod is gone" due_or_moved "$1" || unknown "no replacement of the pod was due"
   if elsewhere; then return; fi
   sleep "$grace"
   within 600 "the pod has stayed longer than pod_update_grace_minutes" outlasted || true
@@ -1378,7 +1382,7 @@ elif [ -n "$ended" ]; then
 elif [ "$planted" = end-pod ]; then
   label+=", with the pod deleted while the case needs it"
 elif [ -n "$due" ]; then
-  label+=", with a new pod due for longer than pod_update_grace_minutes"
+  label+=", with its replacement due for longer than pod_update_grace_minutes"
 elif [ -n "$lost" ]; then
   label+=", watched for $hold seconds after the loss"
 elif [ "$case" = no-answer ]; then

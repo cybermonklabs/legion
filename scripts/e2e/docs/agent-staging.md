@@ -58,6 +58,11 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 
 - `do ISSUE end-pod` deletes the pod of the issue, and `do ISSUE lose-pod` does it without a grace period.
 
+- `do ISSUE replace-pod` orders the replacement of the issue's pod, as the project's controller does (`legion controller replace-pod`), and prints the daemon's answer.
+  Where the controller has a pod, the order comes from there, with the controller's own login.
+  A daemon without `controller: daemon` has no such pod, and gives its operator a login of a controller, which ends the login of the controller before it.
+  The tool asks for one only on a copy of the whole system, since a person can run the controller of another project.
+
 - `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report and each declared wait that has no answer, and prints their files.
   It fails when there is none.
 

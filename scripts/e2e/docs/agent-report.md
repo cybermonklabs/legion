@@ -9,9 +9,9 @@ It can read only the conversations of Claude Code and Oh My Pi (`omp`), so a run
 When Oh My Pi moves a command to the background, its output comes later, in a message or as the result of its tool `wait`.
 The script reads it there, and takes only the part of that command.
 `agent-report.runs` has the lines of both programs, and a project can show only those whose `--program` is the program of its implementer, its two controls included.
-`FILE` must lead to one task of an implementer; for `replaced` it leads to a second task as well.
+`FILE` must lead to one task of an implementer.
 
-The issue texts are in `scripts/e2e/agent-report-texts/`: `refused.md`, `replaced.md` and `replaced-waiting.md` for the cases of those names, `no-answer.md` for `no-answer-pull`, `waiting.md` for the cases whose names begin with `wait`, `work.md` for every other case.
+The issue texts are in `scripts/e2e/agent-report-texts/`: `refused.md` and `replaced-waiting.md` for the cases of those names, `no-answer.md` for `no-answer-pull`, `waiting.md` for the cases whose names begin with `wait`, `work.md` for every other case.
 The fault starts when the implementer has its task, because it reads the task from Dispatch.
 
 **Two controls come first.**
@@ -73,18 +73,19 @@ When the launch does not end within 20 minutes, or the pod changes, the run exit
 
 No run checks what the architect hears of a refusal: that is a notice of Dispatch, which does not exist yet.
 
-In `replaced` the plan makes the replacement due: its second task is for an agent that the pod has no place for, so the daemon opens an update round.
-This is read in the daemon's code; no run on a cluster has shown it yet.
-The daemon asks no agent, and replaces the pod when nothing holds it, without a limit of time.
+In `replaced` the run gives the daemon the order of the project's controller to replace the pod (`do ISSUE replace-pod`), when the report is saved and has no answer.
+A run that cannot give it exits 2.
+The daemon then replaces the pod when nothing holds it, without a limit of time.
 The run reads in the daemon's log that the launcher of the implementer holds the pod for the answer to its report (`reportOwed`).
 The time counts from the first such line for the pod, and the run reads `pod_update_grace_minutes` from the daemon's settings.
 When the log does not say so at the end of the fault, or the time is shorter, the run shows nothing and exits 2.
 When the pod is replaced before a reading saw the answer on the old pod, the run exits 2.
+After the replacement the issue has no pod until its next agent starts, so a pod that is gone counts as replaced.
 When the pod is still there 30 minutes after the answer, the case does not hold and the run exits 1.
 
 `replaced-waiting` is the same for an agent with an unfinished task and no report.
 Its text makes the agent declare a wait of 45 minutes before it reports.
-While the wait stands in Dispatch, the daemon's log must name the unfinished task of the implementer (`unfinishedTask`), and no report, as what holds the pod.
+The order comes when the wait stands in Dispatch, and while it stands there the daemon's log must name the unfinished task of the implementer (`unfinishedTask`), and no report, as what holds the pod.
 The pod must still be the same one after `pod_update_grace_minutes`, no agent may start again before the task has ended, Dispatch must count one report, and the pod must be replaced after it.
 
 With `--control end-pod`, both delete the pod instead of waiting (`do ISSUE end-pod`), and the run passes only when the judge says that the pod was replaced too early.

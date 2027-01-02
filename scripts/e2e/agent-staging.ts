@@ -18,7 +18,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts off ISSUE [DOOR]
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
-  agent-staging.ts do ISSUE end-pod|lose-pod|lose-saved
+  agent-staging.ts do ISSUE end-pod|lose-pod|replace-pod|lose-saved
   agent-staging.ts do ISSUE copy-saved agent|daemon
   agent-staging.ts do ISSUE copy-notice WORDS
   agent-staging.ts do ISSUE say TEXT [ROLE]
@@ -832,6 +832,57 @@ async function copySaved(issue: string, who: string, role: string) {
   const running = programsIn(processes).find((each) => keys.includes(each.agent));
   if (!running) throw new Error(`no agent of the ${role} runs`);
   return inPod(pod, "bun", "-e", copy(`${brokerKeys}/${running.agent}/key.pem`));
+}
+
+async function orderReplacement(issue: string, config: string) {
+  const { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } =
+    require("node:fs") as typeof import("node:fs");
+  const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
+  const give = (env: Record<string, string | undefined>, ...more: string[]) => {
+    const words = ["controller", "replace-pod", "--issue", issue, ...more];
+    process.exitCode = spawnSync("legion", words, { env, stdio: "inherit" }).status ?? 1;
+  };
+  if (config === "") {
+    for (const id of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
+      let env: Record<string, string>;
+      try {
+        const pairs = readFileSync(`/proc/${id}/environ`, "utf8").split("\0");
+        env = Object.fromEntries(pairs.map((pair) => pair.split(/=(.*)/s, 2)));
+      } catch {
+        continue;
+      }
+      const login = env.LEGION_CONTROLLER_SECRET_FILE || env.LEGION_BOOT_TOKEN_FILE;
+      if (env.LEGION_CONTROLLER === "1" && login) return give(env);
+    }
+    throw new Error("no process of the controller has its login");
+  }
+  const settings = Bun.YAML.parse(readFileSync(config, "utf8")) as Record<string, string>;
+  const daemon = `http://${settings.bind ?? "127.0.0.1"}:${settings.port ?? 13370}`;
+  const contract = (await fetch(`${daemon}/healthz`)).headers.get("legion-daemon-contract");
+  const answer = await fetch(`${daemon}/legion/v1/controller/secret`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${readFileSync(settings.operator_token_file, "utf8").trim()}` },
+    body: JSON.stringify({ pluginContract: Number(contract) }),
+  });
+  const said = await answer.text();
+  if (!answer.ok) throw new Error(`the daemon gave no login of a controller: ${said}`);
+  const files = mkdtempSync(`${require("node:os").tmpdir()}/controller-`);
+  try {
+    const login = `${files}/secret`;
+    writeFileSync(login, JSON.parse(said).secret, { mode: 0o600 });
+    give({ ...process.env, LEGION_CONTROLLER_SECRET_FILE: login }, "--config", config);
+  } finally {
+    rmSync(files, { recursive: true });
+  }
+}
+const replacementBy = (...words: Parameters<typeof orderReplacement>) =>
+  `await (${orderReplacement})(${words.map((each) => JSON.stringify(each)).join(", ")})`;
+async function replacePod(issue: string): Promise<string> {
+  const [controller] = (await podsWith("legion.dev/role=controller")).filter((pod) => pod.live);
+  if (controller) return inPod(controller, "bun", "-e", replacementBy(issue, ""));
+  if (targetMode() !== "scratch") throw new Error("the project has no pod of a controller");
+  const config = await kubectl("exec", daemonName(), "--", "sh", "-c", `${findConfig}; echo "$f"`);
+  return kubectl("exec", daemonName(), "--", "bun", "-e", replacementBy(issue, config.trim()));
 }
 
 type Process = {
@@ -1846,6 +1897,7 @@ async function call(argv: string[]): Promise<unknown> {
       }
       if (what === "daemon") return turnDaemon(who);
       if (what === "lose-saved") return loseSaved(issue);
+      if (what === "replace-pod") return replacePod(issue);
       if (what === "copy-notice" && who) return JSON.parse(await copyNotice(issue, who));
       if (what === "copy-saved") return JSON.parse(await copySaved(issue, who, role));
       if (what === "restart") {
@@ -2360,6 +2412,46 @@ async function selfTest() {
       ["sleep", "900", "", "", null, false],
     ]
   );
+  {
+    const files = mkdtempSync(join(tmpdir(), "agent-staging-"));
+    const [config, token, boot] = ["legion.yaml", "token", "boot"].map((name) => join(files, name));
+    const daemon = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        const headers = { "Legion-Daemon-Contract": "7" };
+        if (new URL(request.url).pathname === "/healthz") return new Response("", { headers });
+        const asked = `${request.headers.get("authorization")} ${await request.text()}`;
+        return asked === 'Bearer operator {"pluginContract":7}'
+          ? Response.json({ secret: "minted" })
+          : new Response(asked, { status: 403 });
+      },
+    });
+    writeFileSync(config, `port: ${daemon.port}\noperator_token_file: ${token}\n`);
+    writeFileSync(token, "operator\n");
+    writeFileSync(boot, "booted");
+    const login = '"${LEGION_CONTROLLER_SECRET_FILE:-$LEGION_BOOT_TOKEN_FILE}"';
+    writeFileSync(join(files, "legion"), `#!/bin/sh\necho "$@ with $(cat ${login})"\n`, { mode: 0o755 });
+    const PATH = `${files}:${process.env.PATH}`;
+    const replaced = (from: string) =>
+      run([process.execPath, "-e", replacementBy("T-1", from)], { PATH }).then(
+        (said) => said.trim(),
+        (error) => error.message
+      );
+    const ordered = "controller replace-pod --issue T-1";
+    same("an order with a new login", await replaced(config), `${ordered} --config ${config} with minted`);
+    writeFileSync(token, "another\n");
+    const refused = await replaced(config);
+    same("no login", refused.includes("gave no login of a controller: Bearer another"), true);
+    daemon.stop(true);
+    const alone = await replaced("");
+    same("no controller", alone.includes("no process of the controller has its login"), true);
+    const env = { PATH, LEGION_CONTROLLER: "1", LEGION_BOOT_TOKEN_FILE: boot };
+    const controller = await asleep(env);
+    same("an order of the controller", await replaced(""), `${ordered} with booted`);
+    controller.kill();
+    rmSync(files, { recursive: true });
+  }
   const [stays, leaves] = await Promise.all([asleep({}), asleep({})]);
   leaves.kill();
   await leaves.exited;
