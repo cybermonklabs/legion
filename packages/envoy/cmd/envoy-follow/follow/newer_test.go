@@ -111,6 +111,30 @@ func TestNewerCopy_AnOlderCopyIsSilentUntilTheNewerOneHasEnded(t *testing.T) {
 	})
 }
 
+func TestNewerCopy_AMessageThatTheProgramRefusesIsNotTriedAgainWhileANewerCopyRuns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		l.answer = func(w http.ResponseWriter, _ *http.Request, _ int) { w.WriteHeader(http.StatusServiceUnavailable) }
+		l.gives("it", mailOn("notifications.github.acme.app.push", "e-1"))
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		tried := len(l.bodies())
+		l.says(true, true)
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		if got := len(l.bodies()); tried < 2 || got != tried {
+			t.Errorf("the older copy tries %d times before the newer one runs, and %d times after", tried, got-tried)
+		}
+		l.says(false, true)
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		if got := len(l.bodies()); got <= tried {
+			t.Error("the older copy does not try the message again once the newer one has ended")
+		}
+		l.wantsAnswers("it")
+	})
+}
+
 func TestNewerCopy_AnOlderCopyEndsAfterTenMinutesAlsoWithoutAnyMessage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLibrary(t, pushes)
