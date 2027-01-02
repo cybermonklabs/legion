@@ -1238,6 +1238,7 @@ What each part is for:
   write for the daemon's user; the daemon must be a member of the pane user's own group, the
   state a pane reads is given that group, and boot refuses to start while that user can read one
   of the daemon's keys.
+  Leave I/O logging off for the rule, with no `log_input`, `log_output` or I/O plugin applying to it: the end of a helper that does not stop needs sudo to run the helper in sudo's own session.
   A pane carries the pane user's `HOME`, `USER` and `LOGNAME`, and none of the daemon account's own
   names: `TMPDIR`, `MAIL`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `GOCACHE`, `GOMODCACHE`,
   `BUN_INSTALL_CACHE_DIR` and every `XDG_*` are dropped, since each names a resource of the
@@ -1492,7 +1493,7 @@ What each part is for:
   `worker_backends: {implementer: claude}`. Each key is an issue role or `controller`, each value `omp` (the
   default), `claude` or `codex`. Claude Code runs the phase workers (`planner`, `implementer`, `tester`,
   `reviewer` and `merger`) under either runtime, and the architect and the `controller` where
-  `acp_roles` names them. Codex runs the implementer, and each other role that `acp_roles` names.
+  `acp_roles` names them. Codex runs the implementer, and under Kubernetes each other role that `acp_roles` names ([An implementer on Codex](#an-implementer-on-codex)).
   The loader refuses a role on a backend that cannot run it, naming why. It refuses any
   other value. A controller that a person starts runs on Oh My Pi. A tmux daemon running a
   Claude Code role resolves `claude` from `LEGION_CLAUDE_PATH` (else `PATH`), the `bun` its MCP
@@ -1606,6 +1607,51 @@ legion config reference --json | jq '.[] | select(.name == "projects") | .nested
 The [configuration reference](/legion/legion/reference/config/) on this site is built from that
 output when the site is built, together with the example files the repository ships, so the page
 and the loader can never disagree about a key.
+
+## An implementer on Codex
+
+Set `worker_backends.implementer: codex` to select Codex for every implementer in a project.
+For a limited Kubernetes activation, keep the default Oh My Pi implementer and list fresh issue keys in the daemon's configuration.
+
+```yaml
+codex_issues: [EXAMPLE-42]
+```
+
+On a listed issue, the built-in implementer uses Codex. Other roles use their configured backends.
+Configure the issue before its first Legion admission and give it a microVM placement.
+Legion retains that issue's disk from the first role launch, including in a repository that otherwise uses virtual workspaces.
+An issue explicitly named under `virtual.issues` cannot also be listed in `codex_issues`.
+Other issues use their existing volume configuration.
+Keep the key in `codex_issues` for the life of an admitted selected issue.
+Removing it blocks future launches and pod replacements until you restore the key.
+If Legion admitted the issue without the key, adding it later blocks launches and pod replacements until you remove it.
+A release before `codex_issues` refuses the key, and pinning one can delete a selected issue's volume.
+Issue and repository authors cannot select this setting. Existing Oh My Pi role overlays still apply to Oh My Pi roles.
+
+Set `LEGION_CODEX_BASE_URL` to the Responses gateway's base URL, including `/v1` when the gateway uses it, and set `LEGION_CODEX_MODEL` to a model it serves.
+To tag the gateway's calls, set `LEGION_CODEX_TAGS_COMMAND` to a shell command. Each Codex launch runs it once, in the launch's own environment (`LEGION_ISSUE`, `LEGION_ROLE`, `LEGION_TREE` and `OTEL_RESOURCE_ATTRIBUTES` among it), and Codex sends what it prints as the `x-litellm-tags` header of every Responses request, a fresh launch's and a resume's alike.
+A command that fails or prints a control character stops the launch; one that prints nothing, such as `true`, sends no header.
+Without the command, or with it set to an empty value, each Codex launch sends `legion-project:<PROJECT>,legion-issue:<KEY>` of its `LEGION_ISSUE`, as Claude Code does on the routes that Legion holds, and no header where `LEGION_ISSUE` is not one issue key, such as a controller's. The runtime alone sets `LEGION_CODEX_TAGS`, which holds the header's value.
+The role's configured model takes precedence. `openai/gpt-6.2:xhigh` selects `gpt-6.2` with `xhigh` reasoning effort.
+The Codex launcher refuses a different provider prefix or unknown effort.
+The Kubernetes worker requires a dedicated projected gateway volume mounted at `/var/run/operator`, with its rotating credential at `token`.
+Enable `dispatch_token_broker: true` and configure the role pod's broker exchange identity. The Codex role launch checks that the running pod holds both projections.
+Its native provider reloads the token on refresh and after a gateway authentication refusal.
+
+On tmux, the daemon resolves the native CLI through `LEGION_CODEX_PATH` or `PATH`.
+Set the tmux pane's `LEGION_CODEX_TOKEN_FILE` to the absolute path of its gateway credential file.
+Enable `dispatch_token_broker: true` so the worker can trade credentials under the thread it registers.
+A broker-only tmux daemon configured with Codex and Oh My Pi writes no shared Dispatch token file. Panes that share a Unix account can still read any old copies that account can access.
+The daemon resolves the Codex Envoy package through `LEGION_CODEX_PLUGIN_DIR` and the Legion role server under `LEGION_CLAUDE_PLUGIN_DIR`.
+A replacement pane resumes the exact native thread recorded by the daemon.
+Kubernetes loads the CLI and both plugin entries from the worker image and requires a non-virtual microVM issue pod with a kept volume.
+An automatic restart never replaces a recorded native thread with a new one. When the prior process has stopped, Legion can resume an exact, saved thread from an interrupted registration or retry an empty launch home.
+An explicit fresh-session operation opens a new thread after the previous native process stops.
+Nobody can approve a tool call in a worker, so Codex refuses each call that needs an approval, and Legion approves the tools of the worker's role in advance.
+The worker's own thread may call `legion`, `dispatch`, `envoy_send`, `envoy_publish`, `envoy_subscribe`, `envoy_unsubscribe`, `envoy_list`, `envoy_inbox`, `envoy_sessions`, `envoy_role_get` and `envoy_whoami`.
+The plugin refuses the Envoy tools to a child thread that the worker delegates to.
+Legion approves neither `envoy_role_set`, since the plugin claims the worker's role, nor `slack_post`, so Codex refuses both.
+Legion reports the number of model calls for Codex steps as unknown because the native protocol does not identify each gateway call and its model.
 
 ## Pre-registering an experiment
 

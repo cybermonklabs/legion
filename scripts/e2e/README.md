@@ -40,6 +40,13 @@ one request names both documents, a root under `root-issues` gates `criteria` be
 a checks-only version reaches the architect holding an accepting root, an implementing root's implementer, the reviewer a tester's pass starts, the merger a closed gate held back, and, in a tree with children, the root's holder alone;
 an answered ask block, a merged root and a daemon under `gates.design: off` send nothing, each in a window a delivery of the same run arrives in.
 
+It is one script in two parts.
+Part one is a driver with no agent, and proves what the daemon sends.
+Part two is real Oh My Pi sessions, and proves what the prompts make an agent do with a new version, which no driver can stand in for.
+A run of both parts is the default and the `c-live` command.
+A run that sets `APPROVED_VERSION_NEWS_STEP`, `APPROVED_VERSION_NEWS_ARM` or `APPROVED_VERSION_NEWS_RUNS` is a measurement, not `c-live`, and its last line reads `MEASURED`, never `PASS`.
+`--part one` runs part one alone, and its last line says that part two did not run (`approved version news e2e: PASS in <n>s (assertions: <counted>/<expected>; part one alone, part two did not run)`).
+
 Where the schema holds the told record (`design_news_told`), each member seeded in a phase with work takes a holder row that the driver writes by hand: version 1 of each document whose step the driver records for its tree.
 The start path cannot write that row here: its raise of an entry writes the row from the tree's gate as it stands, and each gate's step is recorded and opened in its own step, after the boot.
 
@@ -387,6 +394,80 @@ The issuer writes a token of an account of its own for each of the two listeners
 It makes what the listener's endpoints for Dispatch read, too (`-dispatch-endpoints`).
 A second listener serves them in every case, under the machine id that it shares with Dispatch, and no session registers at it: the broker lets only the listener beside Dispatch serve them.
 The role service (`cmd/role-service`) is the driver's, as the server is, and only the cases at `DISPATCH_ROLE_DELIVERY=service` start it.
+The server itself is the driver's: `dispatch-delivery-intents.ts` starts it with the environment the script wrote for it and nothing else, `SIGKILL`s it where a case asks for that, and starts it again on the keeper's socket, which is the same port every time.
+
+The two sessions, `dintents-a` and `dintents-b`, register through `POST /v1/interests/subscribe` asking for their own consumers, and the driver stands in for both:
+it answers each relay frame on `notifications.envoy.deliver.<session>` `received` and then `done`, as a plugin does, answers the send route's connection probe, and counts the copies each consumer was handed.
+`dintents-a` claims the role `dintents-role` through `POST /v1/roles/set`.
+The person every write names is `delivery-intents`, through the trusted header (`DISPATCH_IDENTITY=header:X-Dispatch-User`), and the issue is `DIN-1`.
+
+Each item below names a case and how it is driven, then what each session's consumer must have been handed for the case to pass.
+
+- `mention-session` — the person comments on `DIN-1` mentioning `session:dintents-a`
+
+  one copy for `dintents-a`, none for `dintents-b`
+
+- `mention-session-killed` — the same, with the server `SIGKILL`ed the moment its answer arrives and started again
+
+  one copy for `dintents-a`, none for `dintents-b`:
+  the intent its write committed is relayed by the process that follows it, exactly once
+
+- `mention-role` — the person comments mentioning `role:dintents-role`, which `dintents-a` holds
+
+  one copy for `dintents-a`, none for `dintents-b`
+
+- `mention-role-moved` — the same, with the run holding the outbox's publisher hold `dispatch-outbox` from before the write until after the move, the server `SIGKILL`ed on its answer, the claim moved to `dintents-b` while it is down, and the server started again
+
+  one copy for `dintents-b`, none for `dintents-a`:
+  the role's holder at delivery is handed the comment, and the holder at the write is handed nothing.
+  The hold is what makes that certain rather than likely:
+  the write wakes the first process's outbox at its commit, and that outbox would resolve the role and send while the write's answer was still in flight.
+  The case takes the hold through the SQL helper and waits for the server to report `outbox_publisher` false (`/healthz`) before it writes, so the only relay of the intent is the restarted server's, after the claim has moved
+
+- `message-direct` — the person sends a direct message to `dintents-a` (`POST /api/v2/agents/{session_id}/comments`)
+
+  one copy for `dintents-a`, none for `dintents-b`, and the attempt settles `sent`: the create answers that, or `pending` once it has waited one second for the relay, and the message then reads `sent`
+
+- `message-direct-during-registration` — the driver leaves a direct message pending, adds a live row to `server_processes` whose signing keys no server of the run holds, restarts Dispatch with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_PROCESS_HEARTBEAT=2s` (a live window of three heartbeats, 6 s, and a wait of 8 s after the first refusal), keeps that row's heartbeat fresh until the server logs `a live server process refuses this one's signing keys`, then sets it 4 s old, so it lapses about 2 s later inside that wait, and sends a second direct message to the retained listening socket while the server waits at admission
+
+  no publisher hold and no send before admission: the refusal line comes first (a server that reaches admission without waiting there fails the case); no `dispatch-outbox` row stands in `duty_holds` when the server starts, the log holds no `dispatch outbox: took the publisher hold` line before `dispatch: registered this server process` (one queue writes both lines, in the order the server logged them), and neither a `dispatch-outbox` row nor a copy of the pending message is there before the server's own row stands in `server_processes`; after the registration the hold's row and its line appear, the second create's attempt settles `sent`, and `dintents-a` gets one copy of each message, `dintents-b` none.
+  The server is held where its outbox already stands built, so the case does not rest on which boot step takes the registry lock first.
+  The case judges what it read inside the window before the create's answer:
+  a hold taken there fails it with `the outbox took the publisher hold before registration` (`… took the publisher hold and tried to send before registration` when the message from before the restart also arrived), and an early copy alone with `the outbox tried to send before registration`
+
+- `message-direct-killed` — the person sends a direct message to `dintents-a`; the driver kills and restarts the server after the create answers
+
+  one copy for `dintents-a`:
+  the copy the killed process relayed is not sent a second time
+
+- `broadcast` — the person broadcasts to both sessions (`POST /api/v2/broadcasts`)
+
+  one copy each
+
+- `broadcast-killed` — the same, with the server `SIGKILL`ed on its answer and started again
+
+  one copy each
+
+- `order-burst` — the person sends 10 direct messages to `dintents-a`, each once the one before it has answered
+
+  each message stored once in `dintents-a`'s stream, in the order they were written:
+  each one's `Envoy-Stream-Seq` is higher than the one before it
+
+- `order-burst-killed` — 10 direct messages to `dintents-a` with the run holding the outbox's publisher hold while the person writes, each sent once the one before it has committed its delivery intent (read in `delivery_intents`) rather than once it has answered, and the server `SIGKILL`ed on the last answer and started again
+
+  every create answers `pending`, and, as in `order-burst`, the stream holds each message once, in the order they were written:
+  the next process relays the whole burst, its intent pass and its event batches side by side
+
+- `rolled-back` — the server is restarted with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_DELIVERY_COMMIT=rollback`, which fails every delivery write inside its own transaction, and the person's comment is written there; the server is then restarted with no hook
+
+  no copy for either session, the write answered the hook's 500, `delivery_intents` holds the rows it held before it, and the rolled-back write left no comment of its own and no delivery attempt.
+  The rows are read for the same reason `killed-before-the-commit` reads them, below
+
+- `killed-before-the-commit` — the server is restarted with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_DELIVERY_COMMIT=hold`, which holds every delivery write inside its transaction and logs `test hold: delivery write held before commit`; the comment is written, the server is `SIGKILL`ed the moment it logs that line, and it is started again with no hook
+
+  no copy for either session, `delivery_intents` holds the rows it held before it, and the killed write left no comment of its own and no delivery attempt:
+  a kill between a write's delivery intents and its commit leaves nothing at all.
+  The rows are read because the copies alone would not see a comment and an attempt that did commit without their intents: nothing of this build sends such an attempt until the relay's adoption takes it, a claim lease after the write
 
 Every case above runs with `DISPATCH_ROLE_DELIVERY=listener`, the default.
 The five below run with `DISPATCH_ROLE_DELIVERY=service`, where Dispatch sends to a role through the role service, and with `DISPATCH_SESSION_DELIVERY=listener`, the default.
@@ -525,6 +606,12 @@ The actual command chain is `packages/envoy-client/bin/dispatch.ts` → `runDisp
   every position the server answers beside a rendering, and every search snippet, points into the text as stored;
   and no read changes the stored bytes or the version count.
   A throwaway change to the checkout that breaks one of these fails the part that reads it, which is the negative control
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  bash scripts/e2e/leading-mark-reads.sh
+# → "leading mark reads e2e: PASS in <n>s (evidence: <directory>)", exit 0
+```
 
 **Negative control.**
 Each control applies one throwaway change to the checkout and runs the same command:
@@ -875,6 +962,18 @@ The driver containers of `automatic-upgrade-kind.sh` and `role-profile-kind.sh` 
 `burstable-kind.sh`'s two issue pods each request 8 Gi of memory, with limits of 32 Gi and 8 Gi.
 The scheduler places a pod only where its memory request fits in the node's remaining allocatable memory, which the kubelet derives from the node's capacity.
 A memory cap on the kind node container can make the kernel kill pod processes before those pods reach their own memory limits.
+
+## `parent-waits.sh`
+
+**Negative controls.**
+Run each mutation separately with the same fixture.
+A control must reach its named assertion and exit nonzero there.
+
+- Treat a restoration as a new wake of the running architect.
+  `TestParentStartupCatchUpOnce` reports two parent startup catch-ups.
+
+- Suppress the answered wait's catch-up while leaving launch readiness and the recovered handout intact.
+  `TestParentStartupCatchUpOnce/restored-at-boot` reports zero new parent catch-ups after the answer.
 
 ## `plan-pointer-drive.sh`
 
