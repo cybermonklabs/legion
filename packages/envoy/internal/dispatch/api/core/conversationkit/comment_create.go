@@ -527,18 +527,11 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		sentTo = input.Mentions[0].Target
 	}
 	for index, mention := range resolvedMentions {
-		if err := core.QueueExec(ledger, `
-			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-			values ($1, $2, $3, $4)
-		`, comment.ID, mention.Target, mention.Delivery, mention.SessionID); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 		attempt := attemptOf
 		if onMessageRoute || mention.Target == sentTo {
 			attempt = asMessage
 		}
-		if err := QueueMentionAttempt(ledger, comment.ID, mention, attempt, &attempts[index]); err != nil {
+		if err := QueueMention(ledger, comment.ID, mention, attempt, &attempts[index]); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

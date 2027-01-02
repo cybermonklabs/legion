@@ -509,20 +509,15 @@ var (
 
 func (s *Server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *texttrees.Reader, scopeFor *model.Actor) ([]broadcastRecipient, error) {
 	statement, args := core.HeldStatement(ctx, broadcastCopiesQuery, seenBroadcastCopiesQuery, broadcastID)
-	copies, err := s.readComments(ctx, statement, args...)
+	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]string, len(copies))
-	for index, copied := range copies {
-		ids[index] = copied.ID
+	copies, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return conversationkit.ScanComment(row) })
+	if err != nil {
+		return nil, err
 	}
-	replies, err := s.readComments(ctx, `
-		select `+inboxsql.CommentColumns+`
-		from comments
-		where reply_to = any($1::uuid[])
-		order by created_at, id
-	`, ids)
+	replies, err := conversationkit.LoadReplies(ctx, s.Deps.Store.Pool, copies)
 	if err != nil {
 		return nil, err
 	}
@@ -556,21 +551,4 @@ func (s *Server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 		}
 	}
 	return recipients, nil
-}
-
-func (s *Server) readComments(ctx context.Context, query string, args ...any) ([]model.Comment, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	comments := []model.Comment{}
-	for rows.Next() {
-		comment, err := conversationkit.ScanComment(rows)
-		if err != nil {
-			return nil, err
-		}
-		comments = append(comments, comment)
-	}
-	return comments, rows.Err()
 }

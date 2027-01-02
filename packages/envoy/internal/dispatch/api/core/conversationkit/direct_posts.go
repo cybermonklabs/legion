@@ -110,13 +110,7 @@ func (s *Server) QueueDirectPost(
 	if err != nil {
 		return model.Comment{}, nil, err
 	}
-	if err := core.QueueExec(ledger, `
-		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-		values ($1, $2, $3, $4)
-	`, comment.ID, mentions[0].Target, mentions[0].Delivery, mentions[0].SessionID); err != nil {
-		return model.Comment{}, nil, err
-	}
-	if err := QueueMentionAttempt(ledger, comment.ID, mentions[0], post.Attempt, attempt); err != nil {
+	if err := QueueMention(ledger, comment.ID, mentions[0], post.Attempt, attempt); err != nil {
 		return model.Comment{}, nil, err
 	}
 	references, err := s.QueueCommentReferences(ctx, tx, ledger, comment, reads)

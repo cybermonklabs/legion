@@ -10,6 +10,7 @@ depends_on:
   dispatch-events: build
   dispatch-graph: build
   dispatch-identity: build
+  dispatch-issues: build
   dispatch-lib: build
   dispatch-model: build
   dispatch-platform: build

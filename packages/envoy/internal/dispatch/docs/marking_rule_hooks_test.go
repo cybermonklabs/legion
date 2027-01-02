@@ -25,7 +25,7 @@ func TestALowerRulesDrainLeavesAHigherRulesMark(t *testing.T) {
 
 	version := restateAsThePreviousRelease(t, database, lower, below)
 	var marked int64
-	if err := database.Pool.QueryRow(ctx, markVersionedDocuments, []string{below}, w).Scan(&marked); err != nil || marked != 1 {
+	if err := database.Pool.QueryRow(ctx, refs.MarkVersionedDocuments, []string{below}, w).Scan(&marked); err != nil || marked != 1 {
 		t.Fatalf("the marking of rule %d marked %d document(s) (%v), want the one whose stand is below its version", w, marked, err)
 	}
 	reconcileBlockIndex(t, lower, "")
@@ -65,7 +65,7 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 	}{
 		{"markVersionedDocuments", false, func(t *testing.T, database *store.Store, document string, rule int) {
 			var marked int64
-			if err := database.Pool.QueryRow(ctx, markVersionedDocuments, []string{document}, rule).Scan(&marked); err != nil {
+			if err := database.Pool.QueryRow(ctx, refs.MarkVersionedDocuments, []string{document}, rule).Scan(&marked); err != nil {
 				t.Fatalf("run markVersionedDocuments: %v", err)
 			}
 		}},

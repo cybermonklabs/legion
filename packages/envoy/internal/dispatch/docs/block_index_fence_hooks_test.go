@@ -26,7 +26,7 @@ func TestAHigherRulesMarkWrittenDuringALowerRulesPassSurvivesItsStand(t *testing
 		write func(document string) error
 	}{
 		{"markVersionedDocuments", func(document string) error {
-			_, err := database.Pool.Exec(ctx, markVersionedDocuments, []string{document}, w)
+			_, err := database.Pool.Exec(ctx, refs.MarkVersionedDocuments, []string{document}, w)
 			return err
 		}},
 		{"oweDocumentIndexStatement", func(document string) error {
@@ -39,7 +39,7 @@ func TestAHigherRulesMarkWrittenDuringALowerRulesPassSurvivesItsStand(t *testing
 		drainBlockIndex(t, lower, "seed of "+slug)
 		version := restateAsThePreviousRelease(t, database, lower, document)
 		var marked int64
-		if err := database.Pool.QueryRow(ctx, markVersionedDocuments, []string{document}, v).Scan(&marked); err != nil || marked != 1 {
+		if err := database.Pool.QueryRow(ctx, refs.MarkVersionedDocuments, []string{document}, v).Scan(&marked); err != nil || marked != 1 {
 			t.Fatalf("the marking of rule %d marked %d document(s) (%v), want %s", v, marked, err, document)
 		}
 		markdown, blocks, err := lower.TextWithBlocks(ctx, document)

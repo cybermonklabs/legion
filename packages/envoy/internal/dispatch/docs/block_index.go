@@ -841,25 +841,10 @@ func (s *Service) reindexOwedText(ctx context.Context, source refs.Owed) (bool, 
 }
 
 func oweDocumentIndex(ctx context.Context, exec refs.Execer, artifactID string, rule int) error {
-	if _, err := exec.Exec(ctx, oweDocumentIndexStatement, artifactID, rule); err != nil {
+	if _, err := exec.Exec(ctx, refs.OweDocumentIndexStatement, artifactID, rule); err != nil {
 		return fmt.Errorf("owe document %s a block index: %w", artifactID, err)
 	}
 	return nil
-}
-
-var oweDocumentIndexStatement = `
-	insert into document_block_versions (artifact_id, store_owed_at, store_owed_rule)
-	select id, now(), $2::integer from artifacts where id = $1::uuid
-	on conflict (artifact_id) do update set version = null,
-		store_owed_at = coalesce(document_block_versions.store_owed_at, excluded.store_owed_at),
-		store_owed_rule = ` + refs.OwedRuleKept("document_block_versions", "excluded.store_owed_rule") + `
-`
-
-func oweDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	return writeExec(ctx, tx, fmt.Sprintf("owe document %s its windows", artifactID), `
-		update document_block_versions set windows_owed_at = now()
-		where artifact_id = $1::uuid and windows_owed_at is null
-	`, artifactID)
 }
 
 func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (bool, error) {
