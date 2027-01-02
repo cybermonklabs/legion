@@ -33,7 +33,7 @@ import {
   useState,
 } from "react";
 import { putTheBoxAt } from "../lib/readers-place";
-import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
+import { textMutedOnCanvas } from "../theme/classes";
 import { borderDefault, surfaceBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { ColumnFilter } from "./ColumnFilter";
 import { CONTROL, type ControlSize } from "./control-names";
@@ -433,7 +433,8 @@ function TableHeaderCell<TData>({
       {column.getCanResize() ? (
         <span
           aria-hidden
-          className={`absolute top-0 right-0 h-full w-1.5 cursor-col-resize touch-none select-none ${column.getIsResizing() ? tableResizeActive : tableResizeHover}`}
+          className="dispatch-table-resize-edge"
+          data-resizing={column.getIsResizing() ? "" : undefined}
           onDoubleClick={() => column.resetSize()}
           onMouseDown={header.getResizeHandler()}
           onTouchStart={header.getResizeHandler()}

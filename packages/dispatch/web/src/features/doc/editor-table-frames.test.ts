@@ -160,6 +160,42 @@ test("twenty document tables build a model only for the table the reader uses", 
   }
 });
 
+test("a column drag changes only the drawn widths of an editable table", async () => {
+  const { cleanUp, documentModel, editor, frames } = await mountTables(TABLE);
+  const before = editor.view.state.doc;
+  let updates = 0;
+  documentModel.on("update", () => {
+    updates += 1;
+  });
+  try {
+    const [frame] = frames;
+    const cells = frame.querySelectorAll("th");
+    expect(cells).toHaveLength(2);
+    cells[0].getBoundingClientRect = () => new DOMRect(0, 0, 144, 24);
+    cells[1].getBoundingClientRect = () => new DOMRect(144, 0, 96, 24);
+    const edge = cells[0].querySelector("[data-markdown-table-resize]");
+    expect(edge).not.toBeNull();
+    const pointer = { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse" };
+    await act(async () => {
+      edge?.dispatchEvent(
+        new PointerEvent("pointerdown", { ...pointer, buttons: 1, clientX: 144 })
+      );
+      edge?.dispatchEvent(
+        new PointerEvent("pointermove", { ...pointer, buttons: 1, clientX: 224 })
+      );
+      edge?.dispatchEvent(new PointerEvent("pointerup", { ...pointer, clientX: 224 }));
+    });
+    expect(Array.from(frame.querySelectorAll("col"), (column) => column.style.width)).toEqual([
+      "224px",
+      "96px",
+    ]);
+    expect(editor.view.state.doc.eq(before)).toBe(true);
+    expect(updates).toBe(0);
+  } finally {
+    await cleanUp();
+  }
+});
+
 test("a frozen document table's controls and refused transactions send no shared update", async () => {
   const { cleanUp, documentModel, editor, frames } = await mountTables(TABLE);
   const doc = editor.view.state.doc;

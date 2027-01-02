@@ -1,11 +1,14 @@
 /** @stack real Two independently signed-in readers open the same stored document. */
 import { mkdir } from "node:fs/promises";
 import {
+  createComment,
   createIssue,
   createProject,
   editArtifact,
   getArtifact,
   getArtifactText,
+  getComment,
+  getCommentHistory,
   patchIssue,
 } from "./api";
 import { runDispatch } from "./dispatch-cli";
@@ -20,7 +23,11 @@ import {
   placeCaretAtEnd,
 } from "./editor";
 import { engineTables } from "./read-back";
-import { expect, test } from "./test";
+import { isPhone } from "./reading-pane";
+import { conversationTurn, expandedComment } from "./reference-surfaces";
+import { settledValue } from "./settled";
+import { expect, type Locator, type Page, test } from "./test";
+import { centerOf, touchDrag } from "./touch";
 
 function cellsOf(markdown: string): string {
   return markdown
@@ -765,6 +772,10 @@ test("a live document table keeps its state through remount and resets on a relo
   const values = table.locator("tr:visible > td:first-child");
   await expect(values).toHaveText(sourceOrder);
   const originalEditor = await editor.elementHandle();
+  const header = table.getByRole("columnheader", { name: /Item/ });
+  const naturalWidth = await settledValue("the original column width", () => headerWidth(header));
+  await dragResizeEdge(header, 80, "mouse");
+  await expectWidth(header, naturalWidth + 80, "the resized column");
   const sort = table.getByRole("button", { name: "Sort by Item", exact: true });
   await sort.click();
   await sort.click();
@@ -782,6 +793,7 @@ test("a live document table keeps its state through remount and resets on a relo
   await page.goBack();
   await expect(editor).toBeVisible();
   expect(await originalEditor?.evaluate((root) => root.isConnected)).toBe(false);
+  await expectWidth(header, naturalWidth + 80, "the rebuilt editor reapplies the width");
   await expect(search).toHaveValue("a");
   await expect(chip).toBeVisible();
   await expect(values).toHaveText(["Banana", "apple"]);
@@ -790,6 +802,7 @@ test("a live document table keeps its state through remount and resets on a relo
 
   await page.reload();
   await expect(values).toHaveText(sourceOrder);
+  await expectWidth(header, naturalWidth, "reload resets the width");
   await expect(search).toHaveCount(0);
 });
 
@@ -870,4 +883,181 @@ test("an inactive document table does today what it did before @phone", async ({
       await expect(page).toHaveURL(targetUrl);
     });
   }
+});
+
+async function dragResizeEdge(
+  header: Locator,
+  delta: number,
+  pointer: "mouse" | "pen" | "touch"
+): Promise<void> {
+  const page = header.page();
+  const edge = header.locator("[data-markdown-table-resize]");
+  await expect(edge).toBeVisible();
+  const from = await centerOf(edge);
+  const to = { x: from.x + delta, y: from.y };
+  if (pointer === "touch") {
+    await touchDrag(page, from, to, 0);
+    return;
+  }
+  if (pointer === "pen") {
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      await cdp.send("Input.dispatchMouseEvent", {
+        button: "left",
+        buttons: 1,
+        pointerType: "pen",
+        type: "mousePressed",
+        ...from,
+      });
+      await cdp.send("Input.dispatchMouseEvent", {
+        button: "left",
+        buttons: 1,
+        pointerType: "pen",
+        type: "mouseMoved",
+        ...to,
+      });
+      await cdp.send("Input.dispatchMouseEvent", {
+        button: "left",
+        buttons: 0,
+        pointerType: "pen",
+        type: "mouseReleased",
+        ...to,
+      });
+    } finally {
+      await cdp.detach();
+    }
+    return;
+  }
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 10 });
+  await page.mouse.up();
+}
+
+function headerWidth(header: Locator): Promise<number> {
+  return header.evaluate((cell) => cell.getBoundingClientRect().width);
+}
+
+async function expectWidth(header: Locator, expected: number, message: string): Promise<void> {
+  await expect
+    .poll(async () => Math.abs((await headerWidth(header)) - expected), { message })
+    .toBeLessThanOrEqual(2);
+}
+
+async function commentTable(page: Page, key: string, id: string): Promise<Locator> {
+  await page.goto(`/issues/${key}/conversation`);
+  if (isPhone(page)) {
+    await conversationTurn(page, "comment", id)
+      .getByRole("button", { name: "Expand thread" })
+      .click();
+    return page.getByRole("dialog", { name: "Thread" }).locator(".dispatch-markdown table");
+  }
+  return (await expandedComment(page, id)).locator(".dispatch-markdown table");
+}
+
+const resizeSource = `| Release | Gate |
+| --- | --- |
+| Check the deployed changes | Ready |
+| Review the release results | Hold |
+`;
+
+// SLOW(>=2s): opens both stored tables with two readers and observes storage ten seconds after the last drag.
+test("a reader resizes a column with mouse, pen and touch @phone", async ({
+  browser,
+  page,
+}, info) => {
+  const phone = isPhone(page);
+  if (!phone) await page.setViewportSize({ width: 1652, height: 900 });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: resizeSource,
+    title: "Read the release status",
+  });
+  const { id } = await createComment(issue.key, { body: resizeSource });
+  const artifactId = issue.primary_artifact_id;
+  const cliHome = info.outputPath("cli-home");
+  await mkdir(cliHome, { recursive: true });
+  const command = ["doc-read", "--issue", issue.key, "--artifact", "spec"];
+  const saved = await runDispatch(command, cliHome);
+  expect(saved.code, saved.stderr).toBe(0);
+  expect(saved.stdout).toContain("Check the deployed changes");
+  const versions = (await getArtifact(artifactId)).versions;
+  const post = (await getComment(id)).comment.body;
+  const history = await getCommentHistory(id);
+  const spec = async (reader: Page) => {
+    await reader.goto(`/issues/${issue.key}/spec`);
+    const table = documentEditor(reader).locator("table");
+    await expect(table).toContainText("Check the deployed changes");
+    return table;
+  };
+  await withPeer(browser, async (peer) => {
+    if (!phone) await peer.setViewportSize({ width: 1652, height: 900 });
+    for (const [place, open] of [
+      ["document", spec],
+      ["comment", (reader: Page) => commentTable(reader, issue.key, id)],
+    ] as const) {
+      await test.step(place, async () => {
+        const table = await open(page);
+        const other = await open(peer);
+        const header = table.getByRole("columnheader", { name: /Release/ });
+        const peerHeader = other.getByRole("columnheader", { name: /Release/ });
+        const sibling = table.getByRole("columnheader", { name: /Gate/ });
+        await expect(table).toContainText("Check the deployed changes");
+        await expect(other).toContainText("Check the deployed changes");
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await peer.evaluate(() => document.fonts.ready.then(() => undefined));
+        const initial = await settledValue("starting width", () => headerWidth(header));
+        const otherInitial = await settledValue("other reader's width", () =>
+          headerWidth(peerHeader)
+        );
+        const siblingInitial = await headerWidth(sibling);
+        const minimum = await header.evaluate((cell) => {
+          const style = getComputedStyle(cell);
+          return (
+            3 * Number.parseFloat(style.fontSize) +
+            Number.parseFloat(style.paddingLeft) +
+            Number.parseFloat(style.paddingRight)
+          );
+        });
+        expect(initial).toBeGreaterThan(minimum + 24);
+        const pointer = phone ? "touch" : "mouse";
+        await dragResizeEdge(header, 80, pointer);
+        await expectWidth(header, initial + 80, `the ${pointer} drag adds 80px`);
+        await expectWidth(sibling, siblingInitial, "the drag keeps the other column's width");
+        await expectWidth(peerHeader, otherInitial, "the second reader keeps the original width");
+        await dragResizeEdge(header, -1_000, pointer);
+        await expectWidth(header, minimum, "a long drag stops at 3em plus padding");
+        const cell = table.getByRole("cell", { name: "Check the deployed changes" });
+        const lines = await cell.evaluate((element) => {
+          const words = element.querySelector("p") ?? element;
+          const range = element.ownerDocument.createRange();
+          range.selectNodeContents(words);
+          return new Set(Array.from(range.getClientRects(), ({ top }) => top)).size;
+        });
+        expect(lines, "the text wraps at the minimum width").toBeGreaterThan(1);
+        if (!phone) {
+          const narrow = await headerWidth(header);
+          await dragResizeEdge(header, 80, "pen");
+          await expectWidth(header, narrow + 80, "the pen drag adds 80px");
+        }
+        await expectWidth(sibling, siblingInitial, "narrowing preserves the other column's width");
+        await expectWidth(peerHeader, otherInitial, "the other reader remains unchanged");
+        await page.reload();
+        const reloaded = await open(page);
+        await expectWidth(
+          reloaded.getByRole("columnheader", { name: /Release/ }),
+          initial,
+          "reload restores the original width"
+        );
+      });
+    }
+  });
+  await page.waitForTimeout(10_000);
+  const after = await runDispatch(command, cliHome);
+  expect(after.code, after.stderr).toBe(0);
+  expect(after.stdout).toBe(saved.stdout);
+  expect((await getArtifact(artifactId)).versions).toEqual(versions);
+  expect((await getComment(id)).comment.body).toBe(post);
+  expect(await getCommentHistory(id)).toEqual(history);
 });

@@ -30,6 +30,8 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   A writer's caret, selection or edit that reaches a hidden row shows all rows the same way, and so does any reader's jump to a mark or block in one.
   Read by page moves a writer's selection out of the rows that the first page hides.
   The authenticated app keeps each table's view in memory across editor remounts.
+  A drag on the right edge of a header changes the displayed column widths and clamps the column to a minimum of 3 em.
+  The widths live in the page's table view state, so a rebuilt editor or a repainted post restores them.
   The first press on Sort or Search and filter loads its row model.
   With a sort, a search, a filter or a page the reader chose shown, the editor keeps the source rows in document order, refuses local changes to the table and draws the shown rows in a separate body.
   A cut or a writer's copy goes to the editor unless such a table is in the selection.

@@ -1657,7 +1657,7 @@ test("resizing a column on a phone leaves the saved key and title widths alone",
   stubScrollBoxWidth(390);
   table([issue("CORE-1")]);
   const header = await screen.findByRole("columnheader", { name: /Status/ });
-  const handle = header.querySelector(".cursor-col-resize");
+  const handle = header.querySelector(".dispatch-table-resize-edge");
   if (!handle) throw new Error("The Status column has no resize edge");
   await user.pointer([
     { keys: "[MouseLeft>]", target: handle, coords: { clientX: 100 } },
