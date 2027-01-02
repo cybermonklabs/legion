@@ -96,10 +96,8 @@ func (c *refuseCall) try(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !repeated {
-		if at, err = c.reserve(ctx, at, decision.Reservations); err != nil {
-			return "", err
-		}
+	if at, err = c.reserve(ctx, at, decision.Reservations); err != nil {
+		return "", err
 	}
 	if err := c.send(ctx, letters, repeated); err != nil {
 		return "", err
