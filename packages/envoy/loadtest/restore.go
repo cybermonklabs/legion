@@ -445,7 +445,11 @@ func dsnSSLMode(dsn string) string {
 	return "prefer"
 }
 
-var restorePGOptions = "-c max_parallel_maintenance_workers=0"
+// restorePGOptions are the settings of each session of pg_restore. No build of an index may ask for
+// parallel workers, since a server that has none to give refuses the build of a bm25 index. Each build
+// sorts in maintenance_work_mem, and a vector graph that outgrows it is built one row at a time, so
+// the server's default of 64 MB is too little; -jobs builds run at one time, each with its own.
+var restorePGOptions = "-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=2GB"
 
 // run runs program on the target. A server's answer quotes the row that it refuses, so the
 // program's output goes whole into a file of t.outputDir that only its owner may read, and the log
