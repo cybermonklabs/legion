@@ -304,6 +304,18 @@ class EvidenceTest(unittest.TestCase):
         self.write("legs/second.json", second_leg)
         self.assert_comparison(warnings=[])
 
+    def test_a_comma_before_an_underscore_belongs_to_the_go_subtest_name(self):
+        table = self.root / "cases" / "v-second.tsv"
+        digest = self.read("legs/second.json")["sha256"]
+        table.write_text(table.read_text() +
+                         f"{digest}\tgo\t./second\tTestExample\tstop,_then_a_message,other\ttreatment\t-\t-\n")
+        second_leg = self.read("legs/second.json")
+        for name in ("TestExample/stop,_then_a_message", "TestExample/other"):
+            second_leg["cases"].append({"name": name, "target": "./second", "role": "treatment",
+                                        "fault_id": "-", "terminal": "pass"})
+        self.write("legs/second.json", second_leg)
+        self.assert_comparison(warnings=[])
+
     def test_a_case_in_one_target_cannot_satisfy_another_target(self):
         table = self.root / "cases" / "v-example.tsv"
         treatment = table.read_text().splitlines()[0]
