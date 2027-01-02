@@ -24,6 +24,8 @@ import (
 
 var probeServiceActor = sessionActor("loadgen-copy")
 
+const probeCountTimeout = 5 * time.Minute
+
 const (
 	probeDefaultP50Bytes = 512
 	probeDefaultP95Bytes = 4096
@@ -667,11 +669,25 @@ func readProbeProjectCounts(ctx context.Context, pool *store.Pool) ([]copyProbeC
 	return out, nil
 }
 
-func readProbeExpectations(ctx context.Context, pool *store.Pool, nonce string) ([]copyProbeExpectation, error) {
+func countProbeExpectations(ctx context.Context, pgURL, nonce string) ([]copyProbeExpectation, error) {
+	ctx, cancel := context.WithTimeout(ctx, probeCountTimeout)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, pgURL)
+	if err != nil {
+		return nil, fmt.Errorf("connect to count what the probe's readers may see: %w", err)
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	if _, err := conn.Exec(ctx, "set statement_timeout = 0"); err != nil {
+		return nil, fmt.Errorf("lift the statement limit of the probe's counts: %w", err)
+	}
+	return readProbeExpectations(ctx, conn, nonce)
+}
+
+func readProbeExpectations(ctx context.Context, db loopQuerier, nonce string) ([]copyProbeExpectation, error) {
 	popWord := probePopPrefix + nonce
 
 	var labelledA, labelledB int64
-	if err := pool.QueryRow(ctx, `
+	if err := db.QueryRow(ctx, `
 		select
 			count(*) filter (where project_key = $1),
 			count(*) filter (where project_key = $2)
@@ -682,7 +698,7 @@ func readProbeExpectations(ctx context.Context, pool *store.Pool, nonce string) 
 	}
 
 	var openAsksA, openAsksB int64
-	if err := pool.QueryRow(ctx, `
+	if err := db.QueryRow(ctx, `
 		select
 			count(*) filter (where coalesce(i.project_key, ar.project_key) = $1),
 			count(*) filter (where coalesce(i.project_key, ar.project_key) = $2)
@@ -695,7 +711,7 @@ func readProbeExpectations(ctx context.Context, pool *store.Pool, nonce string) 
 	}
 
 	var searchA, searchB int64
-	if err := pool.QueryRow(ctx, `
+	if err := db.QueryRow(ctx, `
 		with q as (select websearch_to_tsquery('english', $3) as tsq),
 		hits as (
 			select i.project_key from issues i, q where i.search @@ q.tsq
@@ -717,7 +733,7 @@ func readProbeExpectations(ctx context.Context, pool *store.Pool, nonce string) 
 	}
 
 	var unprioritizedA, unprioritizedB int64
-	if err := pool.QueryRow(ctx, `
+	if err := db.QueryRow(ctx, `
 		select
 			count(*) filter (where project_key = $1),
 			count(*) filter (where project_key = $2)
@@ -730,7 +746,7 @@ func readProbeExpectations(ctx context.Context, pool *store.Pool, nonce string) 
 	const parkedA, parkedB int64 = 0, 0
 
 	var refsA, refsB int64
-	if err := pool.QueryRow(ctx, `
+	if err := db.QueryRow(ctx, `
 		with incoming as (
 			select distinct r.from_kind, r.from_id,
 				coalesce(

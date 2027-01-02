@@ -349,6 +349,44 @@ func TestAnAllowedCreateDuringTheWindowIsNoLeak(t *testing.T) {
 	}
 }
 
+// TestAReferenceMadeBeforeTheWindowIsNoLeak: a document of a public project that names PROBEA's issue
+// after the copy's counts were recorded is probe-a's to see, so a probe that counts again before its
+// reads finds no leak in it, and still counts PROBEB's rows where the server answers them.
+func TestAReferenceMadeBeforeTheWindowIsNoLeak(t *testing.T) {
+	t.Parallel()
+	database, srv, pr := newProbeServer(t)
+	postAs(t, srv, "/api/v1/projects", `{"key":"PUB","name":"Public source"}`, "dispatch-copy")
+	postAs(t, srv, "/api/v1/issues", `{"project":"PUB","title":"A public issue","spec":"# Spec\n\nIt follows dispatch://`+probeA1+`.\n","force":true}`, probeReaderA)
+	recount := func(ctx context.Context) ([]copyProbeExpectation, error) {
+		return readProbeExpectations(ctx, database.Pool, pr.Nonce)
+	}
+
+	recorded := newTestProbe(t, probeModeOne, srv, pr)
+	recorded.readFamilies(t.Context())
+	if got := recorded.results.get(familyReferences).Leaks; got != 1 {
+		t.Fatalf("with the copy's own counts the new reference is %d leaks, want 1: nothing for the second count to repair", got)
+	}
+
+	counted := newTestProbe(t, probeModeOne, srv, pr)
+	counted.recount = recount
+	counted.takeCounts(t.Context())
+	counted.readFamilies(t.Context())
+	if references := counted.results.get(familyReferences); references.Leaks != 0 || references.Unmeasured != "" {
+		t.Errorf("counted before its reads, the references are %d leaks, unmeasured %q, want none", references.Leaks, references.Unmeasured)
+	}
+
+	labelled := func(req *http.Request) bool {
+		return req.URL.Path == "/api/v1/issues" && req.URL.Query().Has("label")
+	}
+	leaking := newTestProbe(t, probeModeOne, probeReaderABFront(t, srv, labelled), pr)
+	leaking.recount = recount
+	leaking.takeCounts(t.Context())
+	leaking.readFamilies(t.Context())
+	if leaking.results.get(familyOther).Leaks == 0 {
+		t.Error("counted before its reads, PROBEB's rows in probe-a's labelled total are no leak")
+	}
+}
+
 // TestProbeCountsNothingWhenTheServerHidesTheOtherProject: probe-ab is a member of both projects,
 // so nothing is foreign and every count answers its own expected count: the run with both counts
 // zero leaks (while it still sees PROBEB's items).

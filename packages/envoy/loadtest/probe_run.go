@@ -26,6 +26,7 @@ type probe struct {
 	client         *http.Client
 	nonce          string
 	expect         map[probeExpKey]int64
+	recount        func(context.Context) ([]copyProbeExpectation, error)
 	rankWords      []string
 	answersSession string
 	out            string
@@ -52,16 +53,12 @@ func newProbe(mode probeMode, base string, client *http.Client, pr copyProbe, ou
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
-	exp := map[probeExpKey]int64{}
-	for _, e := range pr.Expected {
-		exp[probeExpKey{e.Query, e.Field, e.Reader}] = e.Count
-	}
 	return &probe{
 		mode:           mode,
 		base:           base,
 		client:         client,
 		nonce:          pr.Nonce,
-		expect:         exp,
+		expect:         expectedCounts(pr.Expected),
 		rankWords:      pr.Rank.Words,
 		answersSession: pr.AnswersSession,
 		out:            out,
@@ -73,6 +70,25 @@ func newProbe(mode probeMode, base string, client *http.Client, pr copyProbe, ou
 		foreign:        make(chan struct{}),
 		writesWhy:      "PROBEB made no window write for the socket to see",
 	}
+}
+
+func expectedCounts(counts []copyProbeExpectation) map[probeExpKey]int64 {
+	exp := make(map[probeExpKey]int64, len(counts))
+	for _, e := range counts {
+		exp[probeExpKey{e.Query, e.Field, e.Reader}] = e.Count
+	}
+	return exp
+}
+
+func (p *probe) takeCounts(ctx context.Context) {
+	if p.recount == nil {
+		return
+	}
+	counts, err := p.recount(ctx)
+	if err != nil {
+		p.lg.Printf("access probe: what each reader may count was not read before its reads, so no count is judged: %v", err)
+	}
+	p.expect = expectedCounts(counts)
 }
 
 func (p *probe) start(ctx context.Context) {
@@ -119,6 +135,7 @@ func (p *probe) runWork(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	p.takeCounts(ctx)
 	p.readFamilies(ctx)
 }
 

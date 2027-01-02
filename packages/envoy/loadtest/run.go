@@ -2280,7 +2280,11 @@ func (st *step) startAccessProbe(ctx context.Context) *probe {
 	if st.cfg.probe == "" || st.mix == nil {
 		return nil
 	}
-	p := newProbe(probeMode(st.cfg.probe), st.cfg.ep.dispatch, nil, st.mix.setup.copy.Probe, st.cfg.out, st.lg)
+	recorded := st.mix.setup.copy.Probe
+	p := newProbe(probeMode(st.cfg.probe), st.cfg.ep.dispatch, nil, recorded, st.cfg.out, st.lg)
+	p.recount = func(ctx context.Context) ([]copyProbeExpectation, error) {
+		return countProbeExpectations(ctx, st.cfg.ep.pg, recorded.Nonce)
+	}
 	p.start(ctx)
 	return p
 }
