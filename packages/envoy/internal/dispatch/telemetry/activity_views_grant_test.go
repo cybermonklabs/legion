@@ -16,9 +16,9 @@ const activityViewsGrantVersion = 20270102054426
 var activityParameters = map[string]struct{ kind, value string }{
 	"host_refs": {"Array(String)", "['box-1']"},
 	"sessions":  {"Array(String)", "['ses-a']"},
-	"children":  {"Bool", "true"},
-	"since":     {"DateTime64(3, 'UTC')", "'2026-12-26 00:00:00.000'"},
-	"until":     {"DateTime64(3, 'UTC')", "'2026-12-27 00:00:00.000'"},
+	"issues":    {"Array(String)", "['PUB-1']"},
+	"from_time": {"DateTime64(6)", "'2026-12-26 00:00:00.000000'"},
+	"to_time":   {"DateTime64(6)", "'2026-12-27 00:00:00.000000'"},
 }
 
 type activityView struct {
@@ -26,57 +26,14 @@ type activityView struct {
 }
 
 var activityViews = []activityView{
-	{"events.activity_loads_public", "host_refs",
-		"host_ref String, batch Int32, loaded_at DateTime64(3, 'UTC'), load_block Int64, parts UInt32, reset_sessions UInt32"},
-	{"events.activity_load_starts_public", "host_refs",
-		"host_ref String, batch Int32, started_at DateTime64(3, 'UTC')"},
-	{"events.activity_host_invalidations_public", "host_refs",
-		"host_ref String, at DateTime64(3, 'UTC'), inval_block Int64"},
-	{"events.activity_sessions_public", "host_refs sessions children",
-		"host_ref String, session_id String, batch Int32, title Nullable(String), role Nullable(String), " +
-			"parent_session Nullable(String), started_at Nullable(DateTime64(3, 'UTC')), ended_at Nullable(DateTime64(3, 'UTC')), " +
-			"cwd_issues Array(String), issue_keys Array(String)"},
-	{"events.activity_session_batches_public", "host_refs sessions",
-		"host_ref String, batch Int32, session_id String, issue_keys Array(String)"},
-	{"events.activity_session_resets_public", "host_refs sessions",
-		"host_ref String, batch Int32, session_id String, raw_file_hash UInt64, scope LowCardinality(Nullable(String)), issue_keys Array(String)"},
-	{"events.activity_session_invalidations_public", "host_refs sessions",
-		"host_ref String, session_id String, at DateTime64(3, 'UTC'), source LowCardinality(String), inval_block Int64, issue_keys Array(String)"},
-	{"events.activity_issue_links_public", "host_refs sessions",
-		"issue_key String, host_ref String, session_id String, parent_session String, depth UInt8, " +
-			"found_by LowCardinality(String), worker_role LowCardinality(String), role String, " +
-			"started_at DateTime64(9, 'UTC'), ended_at Nullable(DateTime64(9, 'UTC')), version UInt64, is_deleted UInt8, is_shared UInt8, " +
-			"claim_periods Array(Tuple(claimed_at DateTime64(6, 'UTC'), released_at Nullable(DateTime64(6, 'UTC'))))"},
-	{"events.activity_message_facts_public", "host_refs sessions since",
-		"host_ref String, session_id String, seq Int64, ts Nullable(DateTime64(3, 'UTC')), role LowCardinality(String), " +
-			"kind LowCardinality(String), tool_call_id Nullable(String), batch Int32, raw_file_hash UInt64, raw_line Int64, " +
-			"result_kind LowCardinality(Nullable(String)), list_digest String, background_job Nullable(String), relaunch UInt8, " +
-			"issue_keys Array(String)"},
-	{"events.activity_tool_calls_public", "host_refs sessions since until",
-		"host_ref String, session_id String, call_id String, tool LowCardinality(Nullable(String)), class LowCardinality(String), " +
-			"started_at Nullable(DateTime64(3, 'UTC')), ended_at Nullable(DateTime64(3, 'UTC')), duration_s Nullable(Float64), " +
-			"is_error Nullable(Bool), exit_code Nullable(Int32), is_async Nullable(Bool), rev Int64, batch Int32, " +
-			"raw_file_hash UInt64, result_line Nullable(Int64), skill_candidate UInt8, " +
-			"skill_reader LowCardinality(String), skill_setup UInt8, skill_operands UInt32, " +
-			"skill_loads Array(Tuple(name String, method LowCardinality(String), partial UInt8)), " +
-			"skill_splits Array(Tuple(digest String, operands UInt32, loads Array(Tuple(name String, method LowCardinality(String), partial UInt8)))), " +
-			"issue_keys Array(String)"},
-	{"events.activity_skill_offers_public", "host_refs sessions",
-		"host_ref String, session_id String, entry_id String, block_index Int32, ts Nullable(DateTime64(3, 'UTC')), " +
-			"kind LowCardinality(String), batch Int32, raw_file_hash UInt64, has_skills UInt8, offered Array(String), " +
-			"offers_parsed UInt8, issue_keys Array(String)"},
-	{"events.activity_state_sets_public", "host_refs sessions",
-		"host_ref String, session_id String, outcome LowCardinality(String), version UInt64, classifier LowCardinality(String), " +
-			"epoch UInt32, cut_loads Int64, cut_inval Int64, " +
-			"intervals Array(Tuple(state LowCardinality(String), started_at DateTime64(3, 'UTC'), ended_at DateTime64(3, 'UTC'), " +
-			"clock LowCardinality(String), counted UInt8, wait_kind LowCardinality(String), " +
-			"wait_targets Array(Tuple(kind LowCardinality(String), call_id String)))), " +
-			"facts Array(Tuple(kind LowCardinality(String), class LowCardinality(String), started_at DateTime64(3, 'UTC'), " +
-			"ended_at DateTime64(3, 'UTC'))), has_error UInt8, issue_keys Array(String)"},
-	{"events.activity_interval_cuts_public", "",
-		"taken_at DateTime64(3, 'UTC'), cut_loads Int64, cut_inval Int64"},
-	{"events.activity_interval_epochs_public", "",
-		"epoch UInt32, at DateTime64(3, 'UTC')"},
+	{"events.activity_spans_public", "sessions from_time to_time",
+		"session_id String, agent_id String, agent_name String, trace_id String, span_id String, parent_span_id String, " +
+			"kind LowCardinality(String), name_tail String, start_time DateTime64(6), end_time Nullable(DateTime64(6)), " +
+			"created_at DateTime64(6), is_error Bool, error_type String, wait_kind String, async String, issue String, " +
+			"role String, response_id String, cost Nullable(Float64), total_tokens Nullable(Int64)"},
+	{"events.activity_issue_spans_public", "issues from_time to_time",
+		"issue String, session_id String, agent_id String, agent_name String, role String, " +
+			"first_at DateTime64(6), last_at DateTime64(6), spans UInt64"},
 }
 
 var activityUnnamed = activityView{"events.activity_transcript_entries_public", "host_refs sessions",
@@ -133,30 +90,30 @@ func (view activityView) read() string {
 // migration to what it does, on a store that records every earlier migration of the schema folder
 // and applies that migration alone. The views are stand-ins of the test's own: each carries its
 // store view's name, parameters and declared columns, and answers one row of each column's default
-// value. A fifteenth view of the same kind, named as the store's transcript entries view, is one the
+// value. A third view of the same kind, named as the store's transcript entries view, is one the
 // migration does not name. Before the migration, legion_dispatch, legion_read and a user of each role
-// are refused each of the fourteen views (ClickHouse's exception 497, ACCESS_DENIED): the control.
+// are refused each of the two views (ClickHouse's exception 497, ACCESS_DENIED): the control.
 // The admin login must read one row of each view, else the test reads UNKNOWN. The migration applies
 // while none of the views exists. Once they are made again, legion_dispatch and a user that holds
-// only legion_dispatch_reader read every column of each of the fourteen, the same row the admin login
+// only legion_dispatch_reader read every column of each of the two, the same row the admin login
 // reads; a user of every other role reads none of them, and legion_dispatch is still refused the
-// fifteenth view. Before the migration, system.grants must hold legion_dispatch_reader's SELECT on
+// third view. Before the migration, system.grants must hold legion_dispatch_reader's SELECT on
 // events.stage_visits_public and events.issue_pull_requests_public, which an earlier migration grants.
 // Every row of ClickHouse's access tables (system.grants, role_grants, roles, users,
 // settings_profile_elements, settings_profiles, row_policies, quotas and quota_limits) is read before
 // and after the migration. No row may be removed. Each added row must be a system.grants row of
-// legion_dispatch_reader, SELECT on one of the fourteen views in events, with no column, no partial
-// revoke and no grant option, and the added rows must name each of the fourteen once. Each must be
+// legion_dispatch_reader, SELECT on one of the two views in events, with no column, no partial
+// revoke and no grant option, and the added rows must name each of the two once. Each must be
 // needed: with that row alone revoked, legion_dispatch is refused its view; with each granted back,
 // the access tables are as they were. Before the migration, each reader login must hold a row of
 // system.role_grants, and legion_reader, legion_dispatch_reader and every role either login has
 // enabled must each have a row of system.grants and of system.settings_profile_elements, else the
 // test reads UNKNOWN. The definition of every table, view and dictionary outside the system
-// databases, beside the fifteen views the test makes, is read from system.tables before and after,
+// databases, beside the three views the test makes, is read from system.tables before and after,
 // and none may change. legion_dispatch can neither insert into, change the comment or query of,
-// nor drop any of the fourteen views, nor grant one on. The migration's statements run again add
+// nor drop any of the two views, nor grant one on. The migration's statements run again add
 // the same rows as the first run and change no definition; and legion_dispatch and the user of its
-// role still read the fourteen views made again in place.
+// role still read the two views made again in place.
 //
 //nolint:paralleltest // sharedStore.Start leases one shared event store and refuses concurrent tests.
 func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T) {
@@ -297,7 +254,7 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 				want = readsAll
 			}
 			if got := viewStates(probe(role)); got != want {
-				t.Errorf("%s a user that holds only %s reads the fourteen views as %q, want %q", when, role, got, want)
+				t.Errorf("%s a user that holds only %s reads the two views as %q, want %q", when, role, got, want)
 			}
 		}
 	}
@@ -356,7 +313,7 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 		}
 		return added, removed
 	}
-	const definitionsRead = "the definitions in system.tables, beside the fifteen views the test makes,"
+	const definitionsRead = "the definitions in system.tables, beside the three views the test makes,"
 	unchanged := func(when string, before []string) {
 		t.Helper()
 		if more, less := difference(before, rows(definitionReads)); len(more) > 0 || len(less) > 0 {
@@ -372,10 +329,10 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 	exec(admin, standIns...)
 	adminReads("before the grant")
 	if got := viewStates(telemetrytest.DispatchReader); got != refusedAll {
-		t.Errorf("control: before the grant legion_dispatch reads the fourteen views as %q, want %q, so the check cannot fail", got, refusedAll)
+		t.Errorf("control: before the grant legion_dispatch reads the two views as %q, want %q, so the check cannot fail", got, refusedAll)
 	}
 	if got := viewStates(telemetrytest.Reader); got != refusedAll {
-		t.Errorf("before the grant legion_read reads the fourteen views as %q, want %q", got, refusedAll)
+		t.Errorf("before the grant legion_read reads the two views as %q, want %q", got, refusedAll)
 	}
 	unnamedRefused("before the grant")
 	rolesRead("control: before the grant", "")
@@ -423,14 +380,14 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 
 	exec(admin, drops...)
 	if views := viewsHeld(); views != "0" {
-		t.Fatalf("the store holds %s of the fifteen views before the grant applies, want none", views)
+		t.Fatalf("the store holds %s of the three views before the grant applies, want none", views)
 	}
 	applied, err = telemetrytest.MigrateBefore(ctx, schema, activityViewsGrantVersion+1)
 	if err != nil || !slices.Equal(applied, []int{activityViewsGrantVersion}) {
 		t.Fatalf("the grant's run applied %v (%v), want %d alone", applied, err, activityViewsGrantVersion)
 	}
 	if views := viewsHeld(); views != "0" {
-		t.Errorf("the store holds %s of the fifteen views once the grant applied, want none: the grant must apply before the store makes them", views)
+		t.Errorf("the store holds %s of the three views once the grant applied, want none: the grant must apply before the store makes them", views)
 	}
 	exec(admin, standIns...)
 	adminReads("after the grant")
@@ -456,7 +413,7 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 		view := "events." + unescape.Replace(grant[6])
 		index := slices.IndexFunc(activityViews, func(v activityView) bool { return v.name == view })
 		if index < 0 {
-			t.Errorf("after the grant the access tables hold the added row %q, on %s, which is none of the fourteen views", row, view)
+			t.Errorf("after the grant the access tables hold the added row %q, on %s, which is none of the two views", row, view)
 			continue
 		}
 		grantedViews = append(grantedViews, view)
@@ -479,14 +436,14 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 	}
 	slices.Sort(wantViews)
 	if !slices.Equal(grantedViews, wantViews) {
-		t.Errorf("after the grant the added rows grant SELECT on %q, want each of the fourteen views once: %q", grantedViews, wantViews)
+		t.Errorf("after the grant the added rows grant SELECT on %q, want each of the two views once: %q", grantedViews, wantViews)
 	}
 	rolesRead("after the grant", telemetry.RoleDispatchReader)
 	if got := viewStates(telemetrytest.DispatchReader); got != readsAll {
-		t.Errorf("after the grant legion_dispatch reads the fourteen views as %q, want %q", got, readsAll)
+		t.Errorf("after the grant legion_dispatch reads the two views as %q, want %q", got, readsAll)
 	}
 	if got := viewStates(telemetrytest.Reader); got != refusedAll {
-		t.Errorf("after the grant legion_read reads the fourteen views as %q, want %q", got, refusedAll)
+		t.Errorf("after the grant legion_read reads the two views as %q, want %q", got, refusedAll)
 	}
 	unnamedRefused("after the grant")
 	for _, view := range activityViews {
@@ -514,7 +471,7 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 	exec(admin, standIns...)
 	for _, login := range []telemetry.Login{telemetrytest.DispatchReader, probe(telemetry.RoleDispatchReader)} {
 		if got := viewStates(login); got != readsAll {
-			t.Errorf("after each view was made again in place, %s reads the fourteen views as %q, want %q", login.User, got, readsAll)
+			t.Errorf("after each view was made again in place, %s reads the two views as %q, want %q", login.User, got, readsAll)
 		}
 	}
 }
