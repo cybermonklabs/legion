@@ -626,8 +626,6 @@ func (w *TaskWorkflow) plannedContributors(task PlanTask, contributors map[strin
 					}
 				}
 			}
-		} else if input.ProducesWork() && !w.SeparatelyMerges(*input) {
-			w.plannedContributors(*input, contributors)
 		}
 		return true
 	})
