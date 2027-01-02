@@ -73,11 +73,11 @@ func (r *OperationRig) Send(t *testing.T, route core.Route, handler http.Handler
 	return response
 }
 
-// ServedOperationPolicy is the policy of the operation named name, its method and its pattern, on a
+// ServedOperationPolicy is the policy of the operation named name, its method and its pattern, on the
 // server with deps.
-func ServedOperationPolicy(t *testing.T, deps core.Deps, name string) routing.Policy {
+func ServedOperationPolicy(t *testing.T, composition app.Composition, name string) routing.Policy {
 	t.Helper()
-	served := app.MountForTest(http.NewServeMux(), t.Context(), deps)
+	served := composition.MountForTest(http.NewServeMux(), t.Context())
 	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
 	operation, held := api.ServerOperationsForTest(served)[name]
 	if !held {
