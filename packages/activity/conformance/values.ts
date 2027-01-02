@@ -83,7 +83,7 @@ export function sameValue(kind: Kind, page: Scalar, api: Scalar): boolean {
       (page === api || (Number.isInteger(page) && Math.round(api) === page))
     );
   // Each side is rounded from its own number, in decimal: the answer sends 6 places, and dividing
-  // an already rounded amount in binary can land a half below the decimal result (T2's case:
+  // an already rounded amount in binary can land a half below the decimal result (for example,
   // 0.123457 / 2 gives 0.061728 where the decimal rounding of the source gives 0.061729).
   if (kind === "usd")
     return (

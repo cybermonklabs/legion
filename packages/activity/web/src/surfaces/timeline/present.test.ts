@@ -337,7 +337,7 @@ function renderIssueInspector(
   );
 }
 
-test("T15 session inspector marks remeasurement next to the affected session's hours", () => {
+test("session inspector marks remeasurement next to the affected session's hours", () => {
   const reset = renderIssueInspector("summary", true);
   expect(reset).toMatch(/Active effort \(model and tools\).*2 h recorded.*Being measured again/);
   const append = renderIssueInspector("summary", false);

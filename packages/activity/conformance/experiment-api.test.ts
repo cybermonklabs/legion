@@ -312,7 +312,7 @@ test("the schema reader refuses a keyword it does not read instead of passing th
 });
 
 test("a dollar amount is rounded on each side from its own number, never divided from the other", () => {
-  // T2's case: $0.12345674 over two proofs. Each side rounds its own amount to six places.
+  // An amount of $0.12345674 over two proofs. Each side rounds its own amount to six places.
   expect(sameValue("usd", 0.06172837, 0.061728)).toBe(true);
   expect(sameValue("usd", 0.061728, 0.061729)).toBe(false);
   expect(sameValue("usd", 12.5, 12.5000004)).toBe(true);

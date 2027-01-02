@@ -5,7 +5,7 @@ import type { Source, TimeSplit } from "../../model/time-split";
 import { hourMs } from "./storage";
 
 /**
- * The surface whose preparation keeps T1's time split of the experiment members (API design,
+ * The surface whose preparation keeps the time split of the experiment members (API design,
  * `parts.model_work`, `parts.failed_request_in_model` and each tools item's `work_ms`). It is a
  * surface of its own, so its failure never drops the tool time and model cost read.
  */
@@ -93,7 +93,7 @@ function flagsOf(slice: TimeSplit["slices"][number]): number {
 /**
  * Each class's share of `[from, to)` of tool work with `classes` open: the nanosecond at epoch
  * position p goes to the class of rank p mod the class count, by name (the framework's "The time
- * split", line 89, and T1's `positionCount`). A share is therefore the same however the time is
+ * split", line 89, and the time split's `positionCount`). A share is therefore the same however the time is
  * cut, at an hour or at a window bound.
  */
 function epochShare(rank: number, count: number, from: Ns, to: Ns): Ns {
@@ -101,7 +101,7 @@ function epochShare(rank: number, count: number, from: Ns, to: Ns): Ns {
   return floorDiv(to - offset, BigInt(count)) - floorDiv(from - offset, BigInt(count));
 }
 
-/** The sums of some slices: T1's work group, its two model parts, the tool shares and the gaps. */
+/** The sums of some slices: the time split's work group, its two model parts, the tool shares and the gaps. */
 class Tally {
   workNs = 0n;
   modelNs = 0n;
@@ -177,7 +177,7 @@ interface StoredHour {
 }
 
 /**
- * The hour rows of a session's split over one read: each slice that adds to T1's work group,
+ * The hour rows of a session's split over one read: each slice that adds to the time split's work group,
  * model work, failed requests labelled `model` or tool work, or that holds a gap of one of them,
  * cut at each UTC hour.
  */
@@ -242,7 +242,7 @@ export interface StoredSession {
   hours: StoredHour[];
 }
 
-/** `split`, T1's split over the read's span, as the store keeps it. */
+/** `split`, the time split over the read's span, as the store keeps it. */
 export function storedSession(read: StoredRead, split: TimeSplit): StoredSession {
   if (read.from % hourMs !== 0) throw new Error("A time split read starts at a UTC hour.");
   return {
@@ -325,7 +325,7 @@ export interface SplitMembers {
 /** A session's split clipped to its periods in the window, as the module gives it. */
 export type StoredSplit =
   | (SplitMembers & {
-      /** T1's work group, the time R6 labels `model` or a tool state. */
+      /** The time split's work group, the time R6 labels `model` or a tool state. */
       workNs: Ns;
     })
   | { unread: string };

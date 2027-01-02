@@ -7,7 +7,7 @@ import { listSchema } from "./list";
 /*
  * The answers of the experiment routes under `/api/v2`, as the API design's section "The
  * experiment routes: the agreed contract" lists them (INFRA-9398, artifact
- * activity-api-design-md). Dispatch serves the label routes with the same members, and T5b's parity
+ * activity-api-design-md). Dispatch serves the label routes with the same members, and a parity
  * driver compares the two servers, so a member here changes only with that section.
  * A number that is not known is null with its reason beside it (INFRA-2946 R8), never 0 and never
  * left out.
@@ -40,7 +40,7 @@ const windowSchema = z.strictObject({ from: timestampSchema, to: timestampSchema
 // JSON Schema states the members, not the refinements between them (`withReasons` and the rules
 // below), so the schema that the v2 document publishes says where those live.
 const rulesBeyondJsonSchema =
-  "A number that is not known is null, and its reason member says why (INFRA-2946 R8). The server checks that rule, and the other rules between members, before it answers; this JSON Schema does not state them.";
+  "A number that is not known is null, and its reason member says why. The server checks that rule, and the other rules between members, before it answers; this JSON Schema does not state them.";
 
 /** An experiment ID by the launcher's rule. */
 const experimentIdSchema = z.string().regex(experimentIdRule);
@@ -644,7 +644,7 @@ const itemMembers = z.strictObject({
     reason,
   }),
   /**
-   * The experiment's own MLflow record (plan T2b): the one run the experiment keeps, as recorded.
+   * The experiment's own MLflow record: the one run the experiment keeps, as recorded.
    * Unknown is `readings: []` with a reason, and no reading in the window makes it unknown.
    * `readings_unknown` follows `tools_unknown`: readings that may miss some of the window say so
    * as a whole beside the readings they hold, such as a window that runs past the record's last
@@ -911,7 +911,7 @@ const measureReasons = [
   { reason: "baseline_reason", numbers: ["baseline"], exactly: true },
   { reason: "compared_reason", numbers: ["compared"], exactly: true },
   { reason: "spread_reason", numbers: ["spread"], exactly: true },
-  // Unlike `model_calls` and `unpriced`, the two rates are not null together: T3's fitCalibration
+  // Unlike `model_calls` and `unpriced`, the two rates are not null together: `fitCalibration`
   // gives cells with false alarms measured and detection not, and the reverse.
   { reason: "false_alarm_rate_reason", numbers: ["false_alarm_rate"], exactly: true },
   { reason: "detection_rate_reason", numbers: ["detection_rate"], exactly: true },
@@ -1131,7 +1131,7 @@ function sharesFollowTheirInputs(answer: ComparisonAnswer, ctx: z.RefinementCtx)
   });
 }
 
-/** `GET /activity/experiment-comparison`; T3 owns the method that computes it. */
+/** `GET /activity/experiment-comparison`; the comparison method (`server/compare/method.ts`) computes it. */
 export const experimentComparisonSchema = comparisonMembers
   .superRefine((answer, ctx) => {
     // A change date asks for one experiment before and after it; without one, two selections.
