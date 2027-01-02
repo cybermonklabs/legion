@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -26,7 +25,7 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 		}
 		personRoute := docSocket || (req.Method == http.MethodPost && slices.Contains(personPosts, req.URL.Path))
 		if (!personRoute && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "" || takesCSPReport(req))) ||
-			(!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req)) {
+			(!auth.HasSessionCookie(req)) {
 			next.ServeHTTP(w, req)
 			return
 		}

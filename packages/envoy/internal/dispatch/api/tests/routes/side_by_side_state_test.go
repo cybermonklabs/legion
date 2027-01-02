@@ -29,11 +29,11 @@ import (
 // the run is then sending: another one on each side.
 func TestNoCallerWorldCompactsADocumentOnATimer(t *testing.T) {
 	t.Parallel()
-	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	service := apitest.NewServiceTokenIssuer(t)
 	for name, world := range map[string]*callerfixture.CallerWorld{
-		"the reads world":                 callerfixture.NewCallerReads(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet),
-		"the writes world":                callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet),
-		"the writes world with the hooks": callerfixture.NewCallerWrites(t, callerfixture.CallerServer{Hooks: true}, service, iap, callerfixture.CallerQuiet),
+		"the reads world":                 callerfixture.NewCallerReads(t, callerfixture.CallerServer{}, service, callerfixture.CallerQuiet),
+		"the writes world":                callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, service, callerfixture.CallerQuiet),
+		"the writes world with the hooks": callerfixture.NewCallerWrites(t, callerfixture.CallerServer{Hooks: true}, service, callerfixture.CallerQuiet),
 	} {
 		documents, ok := api.ServerDepsForTest(world.Served).Docs.(interface{ SchedulesCompaction() bool })
 		if !ok || documents.SchedulesCompaction() {
@@ -46,8 +46,8 @@ func TestNoCallerWorldCompactsADocumentOnATimer(t *testing.T) {
 // closes, also during whichever request the run is then sending.
 func TestNoCallerWorldClosesARoomForBeingIdle(t *testing.T) {
 	t.Parallel()
-	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
-	reads, writes := callerfixture.NewCallerReads(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet), callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet)
+	service := apitest.NewServiceTokenIssuer(t)
+	reads, writes := callerfixture.NewCallerReads(t, callerfixture.CallerServer{}, service, callerfixture.CallerQuiet), callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, service, callerfixture.CallerQuiet)
 	for name, options := range map[string]testserver.TestServerOptions{
 		"the reads world":  callerfixture.CallerReadsOptions(t, reads.Server, reads.Fakes, reads.Database, reads.AppKey),
 		"the writes world": callerfixture.CallerWritesOptions(t, writes.Server, writes.Fakes, writes.Database, writes.AppKey),
@@ -64,7 +64,7 @@ func TestNoCallerWorldClosesARoomForBeingIdle(t *testing.T) {
 // they were.
 func TestAServedWorldHoldsWhatADriveSetOutsideTheDatabase(t *testing.T) {
 	t.Parallel()
-	recorder := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	recorder := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.CallerQuiet)
 	fakes := map[string]string{}
 	encoded, err := json.Marshal(recorder.Fakes)
 	if err != nil {
@@ -204,13 +204,13 @@ func TestASearchReadsNoDeadRowThatAnOpenTransactionKept(t *testing.T) {
 // recorder tours a world of each, so each of the three is served.
 func TestTheRecorderToursAWorldThatServesASessionNoProjectHolds(t *testing.T) {
 	t.Parallel()
-	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	service := apitest.NewServiceTokenIssuer(t)
 	served := map[bool]int{}
 	for _, building := range sideBySideWorlds() {
 		if !building.tours() || building.part > 0 {
 			continue
 		}
-		world := callerfixture.NewCallerWrites(t, building.server, service, iap, callerfixture.CallerQuiet)
+		world := callerfixture.NewCallerWrites(t, building.server, service, callerfixture.CallerQuiet)
 		uploaded := apitest.MultipartRequest(t, world.Handler, "/api/v1/agents/session-tour-files-0001/artifacts", map[string]string{"name": "tour-report.txt"},
 			"tour-report.txt", "text/plain", []byte("A report.\n"), "alice")
 		served[building.server.Public] = uploaded.Code
@@ -333,7 +333,7 @@ func TestATestHooksStepIsSentOnTheWritesWorldWithTheHooksOnAlone(t *testing.T) {
 // document, once, and not one that an edit's or a rebuild's own settlement settled.
 func TestASettleResumesTheDocumentNobodyHasOpenAndNamesIt(t *testing.T) {
 	t.Parallel()
-	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.CallerQuiet)
 	side := &sideBySideServed{WorldParts: testserver.WorldParts{Served: w.Served}, database: w.Database, outbox: &apitest.RecordingOutboxPublisher{}, agents: conversations.NewAgentPublishRecorder()}
 	resumed := func(what string) []string {
 		t.Helper()

@@ -306,12 +306,6 @@ func TestDispatchSignInFrontendRefusesEachWrongInput(t *testing.T) {
 		{"no roles", "signInFrontend", "signInFrontend needs roles", func(a *gcp.DispatchArgs) {
 			a.Hostname, a.Roles = "example-dispatch", nil
 		}},
-		{"the IAP door", "signInFrontend", "signInFrontend is refused beside iapAudience", func(a *gcp.DispatchArgs) {
-			iap := dispatchIAPArgs()
-			iap.Roles = []gcp.DispatchRoleArgs{{Name: iap.Hostname, Roles: []string{"all"}, Replicas: pulumi.IntRef(1)}}
-			iap.SignInFrontend = a.SignInFrontend
-			*a = *iap
-		}},
 		{"a name that is no DNS label", "signInFrontend.name", `signInFrontend.name "Dispatch_B" must be a DNS label`,
 			func(a *gcp.DispatchArgs) { a.SignInFrontend.Name = "Dispatch_B" }},
 		{"the hostname as the name", "signInFrontend.name", `signInFrontend.name "dispatch" is the name of another workload of the component`,

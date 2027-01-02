@@ -69,21 +69,28 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 	}](t, mint).Token
 	const prefix = "/api/v2/projects/"
 	open := prefix + "PHASE/privacy-state"
-	hidden := prefix + "HIDDEN/privacy-state"
-	missing := prefix + "MISSING/privacy-state"
-	privacyTestState(t, read(open, listed), "PHASE", "preparing", 8)
-	privacyTestState(t, read(hidden, listed), "HIDDEN", "private", switched)
-	apitest.WantAccess(t, "listed store reads an unknown project", read(missing, listed), http.StatusNotFound, apicode.ProjectNotFound)
-	apitest.WantAccess(t, "access-account credential is not a store credential", read(open, broker), http.StatusUnauthorized, apicode.Unauthorized)
-	apitest.WantAccess(t, "unlisted service credential cannot read privacy state", read(open, unlisted), http.StatusUnauthorized, apicode.Unauthorized)
-	apitest.WantAccess(t, "listed store cannot read membership", read(prefix+"PHASE/membership", listed), http.StatusUnauthorized, apicode.Unauthorized)
+	for _, row := range []struct{ name, open, hidden, missing string }{
+		{"public", open, prefix + "HIDDEN/privacy-state", prefix + "MISSING/privacy-state"},
+		{"internal", "/api/internal/projects/PHASE/privacy", "/api/internal/projects/HIDDEN/privacy", "/api/internal/projects/MISSING/privacy"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			privacyTestState(t, read(row.open, listed), "PHASE", "preparing", 8)
+			privacyTestState(t, read(row.hidden, listed), "HIDDEN", "private", switched)
+			apitest.WantAccess(t, "listed store reads an unknown project", read(row.missing, listed), http.StatusNotFound, apicode.ProjectNotFound)
+			apitest.WantAccess(t, "access-account credential is refused", read(row.open, broker), http.StatusUnauthorized, apicode.Unauthorized)
+			apitest.WantAccess(t, "unlisted service credential is refused", read(row.open, unlisted), http.StatusUnauthorized, apicode.Unauthorized)
+		})
+	}
+	apitest.WantAccess(t, "listed store cannot read membership", read(prefix+"PHASE/membership", listed), http.StatusForbidden, apicode.AccessAccountRequired)
 	apitest.WantAccess(t, "access account can read membership", read(prefix+"PHASE/membership", broker), http.StatusOK, apicode.Code{})
 	apitest.RequireRefused(t, f.Send(t, http.MethodGet, open, nil, apitest.AccessFull), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 	apitest.RequireRefused(t, read(open, agent), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 	body := map[string]any{"revision": 8, "held": "held"}
-	for _, token := range []string{broker, unlisted} {
-		apitest.WantAccess(t, "an unlisted service cannot acknowledge", apitest.AgentRequest(t, f.Handler, http.MethodPut, open+"/acks/archive", body, token),
-			http.StatusUnauthorized, apicode.Unauthorized)
+	for _, path := range []string{open + "/acks/archive", "/api/internal/projects/PHASE/privacy/acks/archive"} {
+		for _, token := range []string{broker, unlisted} {
+			apitest.WantAccess(t, "an unlisted service cannot acknowledge at "+path,
+				apitest.AgentRequest(t, f.Handler, http.MethodPut, path, body, token), http.StatusUnauthorized, apicode.Unauthorized)
+		}
 	}
 	apitest.RequireRefused(t, f.Send(t, http.MethodPut, open+"/acks/archive", body, apitest.AccessFull), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 	apitest.RequireRefused(t, apitest.AgentRequest(t, f.Handler, http.MethodPut, open+"/acks/archive", body, agent), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
@@ -155,6 +162,8 @@ func TestAnAcknowledgementRecordsOnlyItsOwnStoreAtTheOpenRevision(t *testing.T) 
 			t.Fatalf("acknowledgements = %d (%v), want %d", got, err, count)
 		}
 	}
+	apitest.RequireRefused(t, apitest.AgentRequest(t, f.Handler, http.MethodPut, "/api/internal/projects/OPEN/privacy/acks/transcripts",
+		map[string]any{"revision": 8, "held": "held"}, listed), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 	apitest.RequireRefused(t, ack("OPEN", "transcripts", "held", 8), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 	apitest.RequireRefused(t, ack("OPEN", "archive", "held", 7), http.StatusConflict, stale)
 	apitest.RequireRefused(t, ack("OTHER", "archive", "held", 8), http.StatusConflict, stale)

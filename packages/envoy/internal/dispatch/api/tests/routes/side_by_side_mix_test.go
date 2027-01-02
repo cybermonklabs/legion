@@ -335,13 +335,13 @@ func mixedSearch(mount callerfixture.CallerMount, target, project, cut, name str
 func TestTheRecorderSendsAPlansReadsInItsShares(t *testing.T) {
 	t.Parallel()
 	const read, own, ranked, halved, refused = planRead, planOwn, planRanked, planHalved, planRefused
-	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	service := apitest.NewServiceTokenIssuer(t)
 	send := func(w *callerfixture.CallerWorld, name string, beside ...string) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
 		t.Helper()
 		return sendPlanShares(t, w, name, beside...)
 	}
 	count := countPlanned
-	reads, unmade := send(callerfixture.NewCallerReads(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet), read, own)
+	reads, unmade := send(callerfixture.NewCallerReads(t, callerfixture.CallerServer{}, service, callerfixture.CallerQuiet), read, own)
 	targets, callers, statuses, planned := count(reads)
 	most := 0
 	for _, times := range targets {
@@ -408,7 +408,7 @@ func TestTheRecorderSendsAPlansReadsInItsShares(t *testing.T) {
 // The plan's writes go in their shares too, in a world of their own.
 func TestTheRecorderSendsAPlansWritesInItsShares(t *testing.T) {
 	t.Parallel()
-	writes, _ := sendPlanShares(t, callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet), planWrite)
+	writes, _ := sendPlanShares(t, callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.CallerQuiet), planWrite)
 	targets, _, statuses, planned := countPlanned(writes)
 	if planned != mixRequests || len(targets) < 5 || statuses[http.StatusCreated] < 16 {
 		t.Errorf("%d writes name %v and are answered %v, want %d of 5 targets or more, 201 but for the two with no credential", planned, targets, statuses, mixRequests)
@@ -471,7 +471,7 @@ func countPlanned(lines []sidebyside.Request) (targets, callers map[string]int, 
 // the record there, so the recorder gives it the target and the write is answered 2xx here too.
 func TestTheRecorderSendsAMixedSessionsWriteToARecordTheSessionMayWrite(t *testing.T) {
 	t.Parallel()
-	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.CallerQuiet)
 	mounts := slices.Sorted(maps.Keys(mixWriters))
 	answered := map[string]map[int]int{}
 	lines, _ := recordMounts(t, w, mounts, func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {

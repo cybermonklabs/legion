@@ -77,7 +77,7 @@ func TestAFinalRouteStreamsAndHidesAsTheReplacedOne(t *testing.T) {
 		t.Run(server.String(), func(t *testing.T) {
 			t.Parallel()
 			logged, logger := apitest.ServerLog()
-			w := callerfixture.NewCallerReads(t, server, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), logger)
+			w := callerfixture.NewCallerReads(t, server, apitest.NewServiceTokenIssuer(t), logger)
 			mounts := map[string]callerfixture.CallerMount{}
 			for _, mount := range callerfixture.CallerMounts(t) {
 				mounts[mount.Name()] = mount

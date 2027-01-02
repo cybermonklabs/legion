@@ -31,7 +31,6 @@ func TestDispatchRendersTheTrustedProxyRangesInEachMode(t *testing.T) {
 		{"set beside the front door and both lists", withLists, ranges, joined, "DISPATCH_FORMER_ORIGINS"},
 		{"set beside the front door and publicOrigin", dispatchFrontDoorPublicOriginArgs, ranges, joined, "DISPATCH_SERVED_ORIGINS"},
 		{"set beside publicOrigin", dispatchPublicOriginArgs, ranges, joined, "DISPATCH_SERVER_URL"},
-		{"set behind the IAP door", dispatchIAPArgs, ranges, joined, "DISPATCH_SERVER_URL"},
 		{"set in the sandbox", dispatchSandboxArgs, ranges, joined, "DISPATCH_SERVER_URL"},
 		{"one range", dispatchArgs, []string{"35.191.0.0/16"}, "35.191.0.0/16", "DISPATCH_SERVER_URL"},
 		{"unset beside the front door", dispatchArgs, nil, "", ""},
@@ -39,7 +38,6 @@ func TestDispatchRendersTheTrustedProxyRangesInEachMode(t *testing.T) {
 		{"unset beside the front door and both lists", withLists, nil, "", ""},
 		{"unset beside the front door and publicOrigin", dispatchFrontDoorPublicOriginArgs, nil, "", ""},
 		{"unset beside publicOrigin", dispatchPublicOriginArgs, nil, "", ""},
-		{"unset behind the IAP door", dispatchIAPArgs, nil, "", ""},
 		{"unset in the sandbox", dispatchSandboxArgs, nil, "", ""},
 		{"sent empty in the sandbox", dispatchSandboxArgs, []string{}, "", ""},
 	} {

@@ -34,7 +34,7 @@ tailnetAuthKey or tailnetIdentity)`.
 The sixteen are optional in the schema because a generated SDK's constructor refuses a nil
 required input. A cluster-only consumer, which sets none of them, could not call the component
 while they stayed required. `tailnetAuthKey`, `natsUrl`, `natsSeedSecret`, `signInClientSecret`,
-`iapAudience`, `databaseWaitsFor`, `databasePassword`, `existingDatabaseInstance` and the five
+`databaseWaitsFor`, `databasePassword`, `existingDatabaseInstance` and the five
 fields of `eventStore` are Pulumi inputs and may come from another resource or stack.
 `signInClientSecret`, `databasePassword`, `eventStore.schemaPassword` and
 `eventStore.readPassword` are secrets. The tailnet
@@ -436,7 +436,7 @@ Beside the tailnet group, `publicOrigin` is the canonical address too, and the f
 Dispatch then serves both addresses. The move from one address to the other, and the step that unprotects the Tailscale Service before the last apply, are in [More than one address](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#more-than-one-address).
 No object of the front door reads Dispatch's address, so each one renders as it does without `publicOrigin`, and no front-door pod restarts.
 The load balancer that serves `publicOrigin` there, its backend and the policy that admits it are the deployment's own.
-So `loadBalancerSourceRanges` and `networkEndpointGroupName` are refused beside the tailnet group, each naming itself, and so is `iapAudience` (below).
+So `loadBalancerSourceRanges` and `networkEndpointGroupName` are refused beside the tailnet group, each naming itself.
 With the sign-in group the Google client lists the front door's callback, `https://<hostname>.<tailnetDnsName>/auth/callback`, beside `<publicOrigin>/auth/callback`, since a sign-in at either address comes back to that address.
 
 `servedOrigins` and `formerOrigins`, unset by default, list Dispatch's other addresses.
@@ -506,36 +506,8 @@ groups. The name is a Compute Engine resource name, a lowercase letter, then up 
 letters, digits or hyphens, the last not a hyphen. With both unset, the component renders what it
 rendered before they existed.
 
-`iapAudience`, unset by default, turns on the IAP door: a browser reaches Dispatch through
-[Identity-Aware Proxy](https://cloud.google.com/iap/docs/signed-headers-howto) on the
-deployment's load balancer, and Dispatch names the person from the signed header IAP adds to
-each request it lets through, `x-goog-iap-jwt-assertion`, which Dispatch verifies itself. It is the
-audience that header's token carries for a backend service,
-`/projects/<project number>/global/backendServices/<backend service id>`, both numbers, and may
-come from another resource or stack, such as one built from the backend service's own id; once it
-resolves, a value of any other form is refused naming `iapAudience`, and one holding an nkey seed
-is refused without echoing it. It needs `publicOrigin`, the origin that load balancer serves, and
-`signInDomain`, the Workspace domain whose accounts may use Dispatch, which Dispatch holds the
-token's `hd` claim to.
-The component refuses it beside the tailnet inputs, since the front door would serve Dispatch at its tailnet name too, where no request carries IAP's signed header.
-It refuses `signInClientId`, `signInClientSecret`, `signInClientSecretName`,
-`signInClientSecretKey` and `signInWorkspaceDomains`, since IAP signs a
-person in and a browser reaches Dispatch through it alone. It renders `DISPATCH_IDENTITY=iap`,
-`DISPATCH_IAP_AUDIENCE=<iapAudience>` and `DISPATCH_SIGNIN_DOMAIN=<signInDomain>` on the app's
-container, in the place the sign-in variables hold, right before `DISPATCH_SERVER_URL`, and no
-other `DISPATCH_SIGNIN_*` variable; the Secret
-holds no client secret. Its `envoyImage` must be built from a cybermonklabs/legion `main` commit
-whose `envoy-dispatch` takes `DISPATCH_IDENTITY=iap`: an older one refuses that identity mode at
-boot, so the app's pods never start. With `iapAudience` unset none of the three variables
-renders, and Dispatch keeps its default identity.
-
-IAP guards only the requests that come through the load balancer. The pods of `allowedNamespaces`,
-and the addresses of `loadBalancerSourceRanges`, reach the app's Service on 8766 directly, without
-passing IAP, since the app's NetworkPolicy admits them there. So behind the IAP door a person's
-identity is only as strong as Dispatch's own check of `x-goog-iap-jwt-assertion`: every request
-without a header IAP signed for `iapAudience` is refused by that check, and nothing in front of the
-app refuses it first. Keep `allowedNamespaces` to the namespaces whose pods call Dispatch, and
-`loadBalancerSourceRanges` to the load balancer's own ranges; a `/0` range is refused.
+The component refuses `iapAudience` at preview. Unset it and configure Google sign-in through
+`signInClientId`, `signInClientSecret` and `signInDomain`.
 
 The component refuses `outsideOrigin`, `signInOutside` and `signInPasskey`; remove them from
 existing stacks.
@@ -546,7 +518,7 @@ entries comma-joined in the order given, right after `DISPATCH_SIGNIN_DOMAIN`. `
 reads none of it, and its `config check` and `migrate` commands accept it. The setting belongs to
 Google sign-in, so the input needs the sign-in group, though it is not in that group. It is
 refused without that group, with the clause naming each sign-in input still unset; the sandbox
-and `iapAudience` refuse it by name. Each entry must be, once trimmed of surrounding whitespace,
+refuses it by name. Each entry must be, once trimmed of surrounding whitespace,
 lowercase, taken by IDNA lookup, written in Unicode
 (`bücher.example`) or as its A-labels (`xn--bcher-kva.example`), and then a DNS name of two labels
 or more, each of at most 63 characters, at most 253 characters in all

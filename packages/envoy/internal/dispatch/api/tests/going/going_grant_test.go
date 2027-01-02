@@ -48,6 +48,33 @@ func TestCommandBarRunGrantResolvesWithAnActingMark(t *testing.T) {
 	}
 }
 
+func TestCommandBarWorkerChecksAStoredIAPGrant(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry timetable")
+	path, _ := w.Propose(t, "Rename the ferry timetable", apitest.E4Rename(t, issue, "Approved ferry timetable"))
+	run := w.ReadPlan(t, path).Run
+	ctx, pool := t.Context(), w.Db.Pool
+	updated, err := pool.Exec(ctx, `update going_run_grants set kind = 'iap', generation = null, expires_at = null where run_id = $1 and kind = 'sign_in'`, run)
+	if err != nil || updated.RowsAffected() != 1 {
+		t.Fatalf("record a legacy IAP grant for the run: changed %d rows, %v", updated.RowsAffected(), err)
+	}
+	t.Run("admitted within budget", func(t *testing.T) {
+		caller, err := api.ServerGoingGrantCallerOnForTest(w.Server, ctx, pool, run, time.Now().Add(time.Minute), false)
+		actor := core.ResolvedCallerActorForTest(&caller).Recorded()
+		if err != nil || actor.Act == nil || actor.Act.Agent != model.ActAgentCommandBar || actor.Act.Run != run {
+			t.Fatalf("stored grant answered an acting mark %+v, %v; want the command bar run %s", actor.Act, err, run)
+		}
+	})
+	t.Run("expired budget", func(t *testing.T) {
+		_, err := api.ServerGoingGrantCallerOnForTest(w.Server, ctx, pool, run, time.Now().Add(-time.Minute), false)
+		var ended going.GoingGrantEndedForTest
+		if !errors.As(err, &ended) || ended.Reason != "SIGN_IN_EXPIRED" {
+			t.Fatalf("expired stored grant answered %v, want SIGN_IN_EXPIRED", err)
+		}
+	})
+}
+
 func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)

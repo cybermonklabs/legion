@@ -6,6 +6,8 @@ import "github.com/sjawhar/envoy/internal/dispatch/routes"
 
 func refusedTestSettings(names []string) []string { return names }
 
+func allowTestSignInDomainIssuer(settingValues) bool { return false }
+
 type bootTestSettings struct{}
 
 func collectBootTestSettings(_ settingValues, boot bootConfig, _ *settingProblems) bootConfig {

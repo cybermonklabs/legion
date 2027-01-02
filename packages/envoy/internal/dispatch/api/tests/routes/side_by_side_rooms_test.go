@@ -20,7 +20,7 @@ import (
 // side as it did on the recorder's.
 func TestTheServeModeOpensTheRoomsTheRecordersWorldHeldOpen(t *testing.T) {
 	t.Parallel()
-	recorder := callerfixture.NewCallerReads(t, callerfixture.CallerServer{Hooks: true}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	recorder := callerfixture.NewCallerReads(t, callerfixture.CallerServer{Hooks: true}, apitest.NewServiceTokenIssuer(t), callerfixture.CallerQuiet)
 	fakes := map[string]string{}
 	encoded, err := json.Marshal(recorder.Fakes)
 	if err != nil {

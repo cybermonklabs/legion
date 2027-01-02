@@ -20,7 +20,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_INSECURE_COOKIE", Required: "no",
 			Description: "Any value drops the `Secure` attribute from Dispatch's cookies, for browsers that reach it over plain http."},
 		{Name: "DISPATCH_OIDC_ISSUER", Required: "when `DISPATCH_OIDC_AUDIENCE` is set",
-			Description: "OIDC issuers whose projected service-account tokens authenticate as agents: one issuer URL, or comma-separated `<name>=<issuer URL>` entries, one for each Kubernetes cluster Dispatch trusts, such as `cipher=https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`, the form of the secrets broker's `BROKER_K8S_OIDC_ISSUER`." +
+			Description: "OIDC issuers whose projected service-account tokens can authenticate on routes with a service-account list: one issuer URL, or comma-separated `<name>=<issuer URL>` entries, one for each Kubernetes cluster Dispatch trusts, such as `cipher=https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`, the form of the secrets broker's `BROKER_K8S_OIDC_ISSUER`." +
 				" A name is lowercase letters, digits and hyphens, at most 64. Dispatch checks each token against the " +
 				"issuer its `iss` names, and a token whose `iss` names none of them is `401 OIDC_TOKEN_INVALID`. " +
 				"Startup refuses an entry not of the form, two entries of one name or of one URL, a bare URL beside " +
@@ -30,7 +30,7 @@ var _ = declareSettingGroup(settingGroup{
 				"names the missing setting. Dispatch starts while it discovers each issuer in the background. Until " +
 				"an issuer's discovery succeeds, a JWT-shaped bearer of that issuer returns `503 " +
 				"OIDC_ISSUER_UNAVAILABLE`. Other credentials still work. `/healthz` reports `service_tokens` as false " +
-				"until every issuer is discovered."},
+				"until every issuer is discovered. A verified token must match the issuer and subject on the route’s list, even if no lists are configured. The lists are DISPATCH_ACCESS_ACCOUNTS, DISPATCH_PROJECT_REPOSITORY_READERS, DISPATCH_PRIVACY_STORES and DISPATCH_SESSION_MOVE_CONSUMERS."},
 		{Name: "DISPATCH_OIDC_AUDIENCE", Required: "when `DISPATCH_OIDC_ISSUER` is set",
 			Description: "Audience those service-account tokens must carry, from every issuer." +
 				" Set the audience your tokens carry, for example `dispatch`."},

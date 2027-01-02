@@ -96,6 +96,10 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 	case routing.CallerAccessAccount:
 		return CallerKindFacts{Name: "callerAccessAccount", Auth: "bearer", code: apicode.AccessAccountRequired, BrowserLate: true,
 			Services: serviceListAccessAccounts, LateRefusesUnlisted: true,
+			Refuses: func(s *Server, _ *http.Request, actor model.Actor, _ bool) bool {
+				subject, verified := ServiceSubjectOf(actor)
+				return verified && !s.ServiceSubjectLists()[serviceListAccessAccounts].Names(subject)
+			},
 			Message: "only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers"}
 	case routing.CallerProjectRepositoryReader:
 		return CallerKindFacts{Name: "callerProjectRepositoryReader", Auth: "any", code: apicode.ProjectRepositoryReaderRequired,
@@ -103,7 +107,7 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 			Message: "only a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories"}
 	case routing.CallerServiceAlone:
 		return CallerKindFacts{Name: "callerServiceAlone", Auth: "any", code: apicode.ServiceCallerRequired,
-			Message: "only a verified service-account token, or the broker token of an account entry that names no person and no project, reads the covered repositories",
+			Message: "only the broker token of an account that names no person and no project reads the covered repositories",
 			Refuses: func(_ *Server, _ *http.Request, actor model.Actor, _ bool) bool { return !provesServiceAlone(actor) }}
 	case routing.CallerSubscriptionRemover:
 		return CallerKindFacts{Name: "callerSubscriptionRemover", Auth: "any", code: apicode.OAuthScopeRequired, Path: "session_id",

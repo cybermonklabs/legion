@@ -973,7 +973,7 @@ func keyedCallerInput(mount callerfixture.CallerMount, write callerfixture.Calle
 		name: "the callerWrites request as " + caller.Id,
 		open: func(t *testing.T, servers *keyedServers) {
 			if servers.callers == nil {
-				servers.callers = callerfixture.NewCallerWrites(t, server, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+				servers.callers = callerfixture.NewCallerWrites(t, server, apitest.NewServiceTokenIssuer(t), callerfixture.CallerQuiet)
 				servers.serveBeside(servers.callers.Tour)
 			}
 		},

@@ -520,8 +520,8 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a personal token that holds person", caller: personToken, refusal: apicode.ServiceCallerRequired},
 			{why: "the shared token", caller: shared, refusal: apicode.ServiceCallerRequired},
 			{why: "a session's broker token", caller: session("s-1"), dpop: true, refusal: apicode.ServiceCallerRequired},
-			{why: "a verified service account", caller: serviceAccount("system:serviceaccount:other:other"), admitted: true},
-			{why: "a verified service account the project repositories' readers list", caller: serviceAccount(listedReader), admitted: true},
+			{why: "a verified service account", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.ServiceCallerRequired},
+			{why: "a verified service account the project repositories' readers list", caller: serviceAccount(listedReader), refusal: apicode.ServiceCallerRequired},
 			{why: "a service account that acts for a person", caller: serviceAccountOf("system:serviceaccount:other:other", new("alice@example.com")), refusal: apicode.ServiceCallerRequired},
 			{why: "a service-account credential that names no service", caller: *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: &model.Credential{ServiceAccount: true}}}), refusal: apicode.ServiceCallerRequired},
 			{why: "a service named on a credential that is no service account's and names no project scope", caller: *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new("example/job"), Credential: &model.Credential{}}}), dpop: true, refusal: apicode.ServiceCallerRequired},
@@ -736,7 +736,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	for _, rule := range runGrantRules {
 		gated = append(gated, gatedRoute{api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Identity: rule.identity}}), "POST /api/v2/going-runs", rule.cases})
 	}
-	for _, identity := range []identity.Identity{identity.HeaderIdentity{}, identity.IAPIdentity{}} {
+	for _, identity := range []identity.Identity{identity.HeaderIdentity{}} {
 		served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Identity: identity}})
 		gated = append(gated,
 			gatedRoute{served, "PUT /api/v2/going-runs/{id}/plan-review", []callerCase{

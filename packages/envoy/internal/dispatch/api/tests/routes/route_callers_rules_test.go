@@ -278,7 +278,7 @@ var callerRuleTable = map[routing.CallerKind]func(w *callerfixture.CallerWorld, 
 		return callerExpect(call.listedServiceAccount(), false)
 	},
 	routing.CallerAccessAccount: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
-		return callerExpect(call.listedServiceAccount(), true)
+		return callerExpect(call.listedServiceAccount(), !call.Credential().ServiceAccount)
 	},
 	routing.CallerSessionMoveConsumer: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.listedServiceAccount(), true)
@@ -293,7 +293,7 @@ var callerRuleTable = map[routing.CallerKind]func(w *callerfixture.CallerWorld, 
 	routing.CallerServiceAlone: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		credential := call.Credential()
 		service := call.actor.Service != nil && *call.actor.Service != "" && call.actor.Owner == nil && call.actor.Credential != nil &&
-			(credential.ServiceAccount || credential.ProjectScope == cipheroauth.ProjectScopeNamed && len(credential.Projects) == 0)
+			!credential.ServiceAccount && credential.ProjectScope == cipheroauth.ProjectScopeNamed && len(credential.Projects) == 0
 		return callerExpect(service, false)
 	},
 	routing.CallerUnscoped: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
@@ -398,7 +398,7 @@ func callerAdminRule(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, 
 func callerSignedRunRule(w *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 	allowed := false
 	switch w.Deps.Identity.(type) {
-	case identity.CookieIdentity, identity.IAPIdentity, identity.HeaderIdentity:
+	case identity.CookieIdentity, identity.HeaderIdentity:
 		allowed = call.human && (call.actor.Act == nil || call.actor.Act.Agent != model.ActAgentCommandBar)
 	}
 	return callerExpect(allowed, true)

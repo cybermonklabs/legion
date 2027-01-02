@@ -126,12 +126,12 @@ func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, s
 	written, progress := create(sidebyside.RequestsFile), create(sidebyside.ProgressFile)
 	note := func(format string, args ...any) { _, _ = fmt.Fprintf(progress, format+"\n", args...) }
 	logs := slog.New(generate.ServerLog(create(sidebyside.ServerLogFile)))
-	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	service := apitest.NewServiceTokenIssuer(t)
 	var world *callerfixture.CallerWorld
 	if building.reads {
-		world = callerfixture.NewCallerReads(t, building.server, service, iap, logs)
+		world = callerfixture.NewCallerReads(t, building.server, service, logs)
 	} else {
-		world = callerfixture.NewCallerWrites(t, building.server, service, iap, logs)
+		world = callerfixture.NewCallerWrites(t, building.server, service, logs)
 	}
 	rec := callerWorldRecordSideBySide(world, t, building, dir, written)
 	record.World = &rec.world
@@ -299,7 +299,7 @@ func callerWorldRecordSideBySide(w *callerfixture.CallerWorld, t *testing.T, bui
 		t.Fatal(err)
 	}
 	if !building.reads {
-		for _, kind := range []callerfixture.CapturedCaller{{Id: generate.SignInCookie}, {Id: generate.SignInIAP}} {
+		for _, kind := range []callerfixture.CapturedCaller{{Id: generate.SignInCookie}} {
 			w.ForCaller(t, callerfixture.CallerMount{Method: http.MethodPut, Pattern: "/api/v2/going-runs/{id}/plan-review"}, kind)
 		}
 	}

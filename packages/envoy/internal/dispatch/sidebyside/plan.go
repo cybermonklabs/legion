@@ -63,7 +63,7 @@ const Other = "other"
 // first of them that the route answers does. A mix's kind says how a request proved its caller, and not
 // what the credential may do, so a route that only a daemon's or a CI job's token may call takes that.
 var MixCallers = map[string][]string{
-	"user":         {"cookie", "iap"},
+	"user":         {"cookie"},
 	"session":      {"session-own", "daemon"},
 	"token":        {"personal-person", "personal-person-approve"},
 	"broker-token": {"session-own", "daemon", "results", "read-only", "roster-reader", "service-only"},

@@ -367,7 +367,7 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	}
 	world.urls = map[string]string{"": sideBySideListen(t, handler)}
 	identities := deps.Identity.(*callerfixture.CallerIdentity)
-	for name, signIn := range map[string]identity.Identity{generate.SignInCookie: identities.Cookie, generate.SignInIAP: identities.Iap} {
+	for name, signIn := range map[string]identity.Identity{generate.SignInCookie: identities.Cookie} {
 		signedDeps := (*api.ServerDepsForTest(registered))
 		signedDeps.Identity = signIn
 		mux := http.NewServeMux()

@@ -42,7 +42,6 @@ const (
 	AuthBrokerTokenForTest                     = sightkit.AuthBrokerTokenForTest
 	AuthCookieForTest                          = sightkit.AuthCookieForTest
 	AuthHeaderForTest                          = sightkit.AuthHeaderForTest
-	AuthIAPForTest                             = sightkit.AuthIAPForTest
 	AuthNoneForTest                            = sightkit.AuthNoneForTest
 	AuthPersonalTokenForTest                   = sightkit.AuthPersonalTokenForTest
 	AuthServiceTokenForTest                    = sightkit.AuthServiceTokenForTest
