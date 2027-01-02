@@ -183,6 +183,7 @@ func aServerWithoutFilesLeadsTheMailboxes(t *testing.T) {
 }
 
 func copiesEndUnread(t *testing.T) {
+	t.Parallel()
 	for name, stand := range map[string]int{"all of them": 0, "all but the newest": 1} {
 		t.Run(name, func(t *testing.T) {
 			h, s, places := startLoss(t, 3)
@@ -302,6 +303,7 @@ func copiesEndAfterTheGapBehindThemWasConfirmed(t *testing.T) {
 }
 
 func theMailboxesComeBackFromBelowThePlace(t *testing.T) {
+	t.Parallel()
 	const away = "ses_away"
 	const mailbox = native.FanoutLossStoreMailboxes
 	for _, way := range []struct {
@@ -400,6 +402,7 @@ func (h *mailHub) comparesTheLists(r *replica) {
 }
 
 func theRecordsComeBackFromBelowThePlace(t *testing.T) {
+	t.Parallel()
 	for name, named := range map[string]bool{"a receipt names it again": true, "no receipt names it": false} {
 		t.Run(name, func(t *testing.T) {
 			h, s, places := startLoss(t, 40)
