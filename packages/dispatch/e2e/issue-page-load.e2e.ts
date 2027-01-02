@@ -202,7 +202,7 @@ test.describe("the one issue page's load time", () => {
       );
       for (const [index, reading] of readings.entries()) {
         console.log(
-          `load view=${view.name} project=${width} load=${index + 1} last_painted=${reading.lastPainted} lcp_element=${reading.lcpElement} shifts=${JSON.stringify(reading.shifts.slice(0, 4))} moved=${JSON.stringify([...reading.moved, ...reading.rowsMoved].slice(0, 6))} missing=${JSON.stringify(loads[index]?.missing.slice(0, 6))}`
+          `load view=${view.name} project=${width} load=${index + 1} frames=${JSON.stringify(reading.frames)} last_painted=${reading.lastPainted} lcp_element=${reading.lcpElement} shifts=${JSON.stringify(reading.shifts.slice(0, 4))} moved=${JSON.stringify([...reading.moved, ...reading.rowsMoved].slice(0, 6))} missing=${JSON.stringify(loads[index]?.missing.slice(0, 6))}`
         );
       }
       const soft = expect.soft;
