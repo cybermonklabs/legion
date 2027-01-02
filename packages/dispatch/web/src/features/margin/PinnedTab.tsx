@@ -1,5 +1,5 @@
+import type { DispatchEvent } from "@legion/contracts";
 import { type ReactNode, useRef } from "react";
-import type { DispatchEvent } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";

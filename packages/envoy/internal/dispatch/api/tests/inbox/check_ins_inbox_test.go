@@ -53,6 +53,7 @@ type checkInInboxAnswer struct {
 		Type   string              `json:"type"`
 		At     string              `json:"at"`
 		Thread *checkInInboxThread `json:"thread"`
+		Labels []string            `json:"labels"`
 	} `json:"items"`
 	Counts struct {
 		ThreadsUnread int `json:"threads_unread"`
@@ -690,6 +691,42 @@ func TestAnInboxRowJudgesItsCheckInAsTheIssuesCheckInDoes(t *testing.T) {
 					t.Errorf("%s, %s judges check-in %s as %v, and the issue's check-in as %v", at.name, read.name, id, row, want[id])
 				}
 			}
+		}
+	}
+}
+
+// TestACheckInRowCarriesItsIssuesLabels: a thread with a check-in names the labels its issue
+// carries under the Check-ins filter, in both states, as the plain Inbox names them.
+func TestACheckInRowCarriesItsIssuesLabels(t *testing.T) {
+	t.Parallel()
+	f := newCheckInInbox(t)
+	thread := f.thread(t, f.Issue, "alice", "Report on the deploy here.")
+	f.turnOn(t, f.Issue, thread, apitest.AnswersSession, "alice")
+	f.post(t, f.Issue, thread, apitest.AnswersSession)
+	want := []string{"Frontend", "ops"}
+	if response := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+f.Issue,
+		map[string]any{"labels": want}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("label %s: status=%d body=%s", f.Issue, response.Code, response.Body.String())
+	}
+	for _, query := range []url.Values{
+		{"check_ins": {"true"}},
+		{"check_ins": {"true"}, "state": {"unread"}},
+		{"check_ins": {"true"}, "issue": {f.Issue}},
+		{},
+	} {
+		got, body := f.inbox(t, "alice", query)
+		var labels []string
+		found := false
+		for _, item := range got.Items {
+			if item.Thread != nil && item.Thread.ThreadID == thread {
+				found, labels = true, item.Labels
+			}
+		}
+		if !found {
+			t.Fatalf("the Inbox (%s) lists no entry of the check-in's thread %s: %s", query.Encode(), thread, body)
+		}
+		if !slices.Equal(labels, want) {
+			t.Fatalf("the Inbox (%s) names labels %v for the check-in's thread, want %v: %s", query.Encode(), labels, want, body)
 		}
 	}
 }

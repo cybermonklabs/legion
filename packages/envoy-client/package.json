@@ -343,6 +343,11 @@
       "bun": "./src/nats-credential.ts",
       "default": "./dist/nats-credential.js"
     },
+    "./nats-outage": {
+      "types": "./src/nats-outage.ts",
+      "bun": "./src/nats-outage.ts",
+      "default": "./dist/nats-outage.js"
+    },
     "./process-ancestry": {
       "types": "./src/process-ancestry.ts",
       "bun": "./src/process-ancestry.ts",
@@ -509,6 +514,10 @@
       "types": "./test/stall-proxy.ts",
       "bun": "./test/stall-proxy.ts"
     },
+    "./test/stepped-dial-clock": {
+      "types": "./test/stepped-dial-clock.ts",
+      "bun": "./test/stepped-dial-clock.ts"
+    },
     "./test/stall-scenario": {
       "types": "./test/stall-scenario.ts",
       "bun": "./test/stall-scenario.ts"
@@ -562,7 +571,7 @@
     }
   },
   "scripts": {
-    "build": "bun build src/actor-text.ts src/bearer.ts src/broker-credential.ts src/consumer-delivery.ts src/delivery.ts src/delivery-ledger.ts src/dispatch-cli.ts src/dispatch-command.ts src/dispatch-config.ts src/dispatch-cwd.ts src/dispatch-execute.ts src/dispatch-first.ts src/dispatch-http.ts src/dispatch-picture-tools.ts src/dispatch-pictures.ts src/dispatch-session-directory.ts src/dispatch-session-state.ts src/dispatch-subscribe.ts src/envoy-config.ts src/envoy-settings.ts src/errors.ts src/excerpt.ts src/frame-json.ts src/host/records.ts src/host/records-native.ts src/host/identity.ts src/host/frame-identity.ts src/host/follows.ts src/host/follow-answers.ts src/host/followed-topics.ts src/host/saved-follows.ts src/host/placed.ts src/host/removals.ts src/host/record-delivery.ts src/host/record-runtime.ts src/host/session-inbox.ts src/host/session-mail-host.ts src/host/session-mail-news.ts src/host/session-outage.ts src/host/session-registry.ts src/host/native-build.ts src/host/native-registry.ts src/host/session-transport.ts src/host/records-outage.ts src/host/held-messages.ts src/host/transport-path.ts src/host/dispatch-answer.ts src/host/legacy-takeover.ts src/host/card-correlation.ts src/native/broker-sign-in.ts src/native/clock.ts src/inbound-card.ts src/inbound-connection.ts src/inbound-outage.ts src/json-line-record.ts src/launcher-client.ts src/listener-relay.ts src/lost-answer.ts src/machine.ts src/nats-connection.ts src/nats-credential.ts src/process-ancestry.ts src/process-exit.ts src/process-group.ts src/registration-lane.ts src/relay-frame.ts src/relay-registration.ts src/secret-file.ts src/session-answers.ts src/server-clock.ts src/session-settings.ts src/shell-quote.ts src/slack-post.ts src/stale-asks.ts src/stream-topics.ts src/tmux-place.ts src/tmux-place-cache.ts src/tmux-server.ts src/tool-contract.ts src/trade-failure.ts src/transport.ts src/dispatch-commands/check.ts src/dispatch-commands/context.ts src/dispatch-commands/decision-blocks.ts src/dispatch-commands/document-targets.ts src/dispatch-commands/links.ts src/dispatch-owner.ts src/native/mail-open.ts --root src --outdir dist --target bun --format esm",
+    "build": "bun build src/actor-text.ts src/bearer.ts src/broker-credential.ts src/consumer-delivery.ts src/delivery.ts src/delivery-ledger.ts src/dispatch-cli.ts src/dispatch-command.ts src/dispatch-config.ts src/dispatch-cwd.ts src/dispatch-execute.ts src/dispatch-first.ts src/dispatch-http.ts src/dispatch-picture-tools.ts src/dispatch-pictures.ts src/dispatch-session-directory.ts src/dispatch-session-state.ts src/dispatch-subscribe.ts src/envoy-config.ts src/envoy-settings.ts src/errors.ts src/excerpt.ts src/frame-json.ts src/host/records.ts src/host/records-native.ts src/host/identity.ts src/host/frame-identity.ts src/host/follows.ts src/host/follow-answers.ts src/host/followed-topics.ts src/host/saved-follows.ts src/host/placed.ts src/host/removals.ts src/host/record-delivery.ts src/host/record-runtime.ts src/host/session-inbox.ts src/host/session-mail-host.ts src/host/session-mail-news.ts src/host/session-outage.ts src/host/session-registry.ts src/host/native-build.ts src/host/native-registry.ts src/host/session-transport.ts src/host/records-outage.ts src/host/held-messages.ts src/host/transport-path.ts src/host/dispatch-answer.ts src/host/legacy-takeover.ts src/host/card-correlation.ts src/native/broker-sign-in.ts src/native/clock.ts src/inbound-card.ts src/inbound-connection.ts src/inbound-outage.ts src/json-line-record.ts src/launcher-client.ts src/listener-relay.ts src/lost-answer.ts src/machine.ts src/nats-connection.ts src/nats-credential.ts src/nats-outage.ts src/process-ancestry.ts src/process-exit.ts src/process-group.ts src/registration-lane.ts src/relay-frame.ts src/relay-registration.ts src/secret-file.ts src/session-answers.ts src/server-clock.ts src/session-settings.ts src/shell-quote.ts src/slack-post.ts src/stale-asks.ts src/stream-topics.ts src/tmux-place.ts src/tmux-place-cache.ts src/tmux-server.ts src/tool-contract.ts src/trade-failure.ts src/transport.ts src/dispatch-commands/check.ts src/dispatch-commands/context.ts src/dispatch-commands/decision-blocks.ts src/dispatch-commands/document-targets.ts src/dispatch-commands/links.ts src/dispatch-owner.ts src/native/mail-open.ts --root src --outdir dist --target bun --format esm",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit",
     "test": "bun run test:main && bun run test:long",
     "test:main": "bun test --timeout 45000 --path-ignore-patterns src/__tests__/broker-credential-signins.test.ts --path-ignore-patterns src/__tests__/dispatch-write-outcomes.test.ts --path-ignore-patterns src/__tests__/base-release-decodes-release-one-frames.test.ts",

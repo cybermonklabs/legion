@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -131,7 +132,7 @@ func (p sightPlanter) plantWork() {
 	tour.PublishRoleHolders(t, issue, testserver.TourHolders)
 	tour.PublishRoleHolderSessionSet(t, issue, testserver.TourSessionHolders(issue))
 	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": apitest.SightHidden, "title": "A finished HIDDEN issue", "spec": "# Spec\n\nHIDDEN's finished passage.",
+		"project": apitest.SightHidden, "title": "A finished HIDDEN issue" + f.Plant("planted128finishedtitle", "the title of a finished issue", "HIDDEN"), "spec": "# Spec\n\nHIDDEN's finished passage.",
 		"labels": []string{"HIDDEN-area"},
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -195,6 +196,7 @@ func (p sightPlanter) plantSettings() {
 	repo, daemon := tour.ArchitectureRepo(t), sightHiddenDaemon(t)
 	f.Plant(repo, "the repository of HIDDEN's architecture and specs", "architecture_sources and spec_sources")
 	f.Plant(daemon, "the address of HIDDEN's Legion daemon", "the project's settings")
+	f.Plant("planted127repository", "the default repository that HIDDEN had for a time", "events, project.updated")
 	apitest.SeedExec(t, tour.Database, "sign "+apitest.SightControl+" in", `insert into people (email) values ($1) on conflict (email) do nothing`, apitest.SightControl)
 	const hidden = "/api/v1/projects/" + apitest.SightHidden
 	for _, setting := range []struct {
@@ -205,6 +207,7 @@ func (p sightPlanter) plantSettings() {
 		{"/api/v2/projects/" + apitest.SightHidden + "/spec-sources/" + repo, map[string]any{"branch": "main"}},
 		{hidden + "/legion/daemon", map[string]any{"state_url": daemon}},
 		{hidden + "/default-assignee", map[string]any{"assignee": "planted55guest@example.com"}},
+		{hidden + "/default-repository", map[string]any{"repo": "acme/planted127repository"}},
 		{"/api/v2/settings/new-issue", map[string]any{"label": "", "session": apitest.SightHiddenSession}},
 	} {
 		apitest.RequireTaken(t, "write "+setting.path, apitest.DispatchRequest(t, tour.Handler, http.MethodPut, setting.path, setting.body, "alice"), http.StatusOK)
@@ -242,7 +245,7 @@ func seedHiddenLiveSession(t *testing.T, tour *testserver.RouteTour) {
 	}
 }
 
-func seedHiddenDocumentMark(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
+func seedHiddenDocumentMark(t *testing.T, tour *testserver.RouteTour, f *routedrives.SightFixture) {
 	t.Helper()
 	const route = "GET /api/v2/me/marks/{kind}/{id}"
 	f.WalkValues[route+" {kind}"], f.WalkValues[route+" {id}"] = "document", f.Hidden.Document
@@ -250,7 +253,7 @@ func seedHiddenDocumentMark(t *testing.T, tour *testserver.RouteTour, f *testser
 		"/api/v2/me/marks/document/"+f.Hidden.Document, map[string]any{"read_version": 1}, apitest.SightControl), http.StatusOK)
 }
 
-func seedHiddenNearCopyCheck(t *testing.T, f *testserver.SightFixture) {
+func seedHiddenNearCopyCheck(t *testing.T, f *routedrives.SightFixture) {
 	t.Helper()
 	check := f.Lookup(`select id::text from near_copy_checks where project_key = $1 order by created_at, id limit 1`, apitest.SightHidden)
 	if check == "x" {
@@ -260,7 +263,7 @@ func seedHiddenNearCopyCheck(t *testing.T, f *testserver.SightFixture) {
 	f.WalkValues["GET /api/v2/near-copy-checks/{id} {id}"] = check
 }
 
-func seedHiddenReportReads(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
+func seedHiddenReportReads(t *testing.T, tour *testserver.RouteTour, f *routedrives.SightFixture) {
 	t.Helper()
 	issue := apitest.CreatedIssue(t, "file HIDDEN's work for a bound worker", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.SightHidden, "title": "HIDDEN's work for a bound worker"}))
@@ -284,7 +287,7 @@ func seedHiddenReportReads(t *testing.T, tour *testserver.RouteTour, f *testserv
 	f.WalkValues[prefix+"/launches/{number} ?"] = "task=launch"
 }
 
-func seedHiddenBroadcastsHandoffsLenses(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
+func seedHiddenBroadcastsHandoffsLenses(t *testing.T, tour *testserver.RouteTour, f *routedrives.SightFixture) {
 	t.Helper()
 	sent := apitest.PostBroadcast(t, tour.Handler, map[string]any{
 		"body": "Report on HIDDEN's work.", "delivery": "btw", "session_ids": []string{apitest.TourRecipient},
@@ -336,7 +339,7 @@ const (
 	sightReportTask = "report-work"
 )
 
-func seedHiddenRunReport(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
+func seedHiddenRunReport(t *testing.T, tour *testserver.RouteTour, f *routedrives.SightFixture) {
 	t.Helper()
 	rig := testserver.TaskWorkflowRig{
 		RouteTour: tour,
@@ -370,7 +373,7 @@ func seedHiddenRunReport(t *testing.T, tour *testserver.RouteTour, f *testserver
 	f.RunReport = testserver.SightRunReport{Worker: worker, Outsider: testserver.TourCaller{Token: outsiderSession, Broker: caller}, Receipt: accepted, Launch: launch}
 }
 
-func seedHiddenSnippet(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
+func seedHiddenSnippet(t *testing.T, tour *testserver.RouteTour, f *routedrives.SightFixture) {
 	t.Helper()
 	apitest.SeedExec(t, tour.Database, "name the snippet's repository as HIDDEN's default",
 		`update projects set default_repo = $1 where key = $2`, sightSnippetRepository, apitest.SightHidden)

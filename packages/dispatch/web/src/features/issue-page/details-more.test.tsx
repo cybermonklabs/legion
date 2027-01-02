@@ -363,7 +363,8 @@ function renderPeople() {
       <QueryClientProvider client={client}>
         <DetailsPeople issue={issue} state={undefined} />
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: NoTooltips }
   );
   return { client, unmount: view.unmount };
 }
@@ -1420,7 +1421,8 @@ test("a failed read of the focused question says so in its facts, with Retry", a
           <DetailsFocusedNode issue={issue} state={undefined} />
         </FocusedNodeProvider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: NoTooltips }
   );
   try {
     const facts = await screen.findByTestId("focused-node-facts");
@@ -2180,11 +2182,11 @@ test("the facts of a comment hold each mode its agent does not take, and say so"
 });
 
 test("a delivery fact links its session only once the delivery found it or Dispatch has a record of it", async () => {
-  const known = stubKnownSessions(async (sessions) => ({
-    sessions: sessions
+  const known = stubKnownSessions(async (sessions) =>
+    sessions
       .filter((session) => session === "recorded")
-      .map((session) => ({ session_id: session, title: null })),
-  }));
+      .map((session) => ({ session_id: session, title: null }))
+  );
   const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
   const facts = drawCommentFacts(
     bobsComment("comment-2", {

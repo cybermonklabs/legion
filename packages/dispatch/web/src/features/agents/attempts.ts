@@ -1,6 +1,7 @@
+import type { CommentDelivery, MessageDeliveryMode } from "@legion/contracts";
 import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
+import type { AgentComment } from "../../api/read-shapes";
 
-import type { AgentComment, CommentDelivery, MessageDeliveryMode } from "../../api/types";
 import {
   deliveryMode,
   deliveryOutcomeState,

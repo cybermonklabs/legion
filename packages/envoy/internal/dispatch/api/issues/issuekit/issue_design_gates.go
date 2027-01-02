@@ -19,7 +19,7 @@ import (
 
 type DesignGatePublication struct {
 	By          model.Actor `json:"-" dispatch:"private"`
-	Daemon      bool        `json:"-" dispatch:"private"`
+	TellsOpen   bool        `json:"-" dispatch:"private"`
 	Open        *bool       `json:"-" dispatch:"private"`
 	OpenPresent bool        `json:"-" dispatch:"private"`
 }
@@ -30,7 +30,7 @@ func WriteDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []core
 		return nil, nil, nil, err
 	}
 	left := legionkit.DesignGateRecord{Gates: gates, Open: found.Open, OpenPresent: found.OpenPresent}
-	if publication.Daemon {
+	if publication.TellsOpen {
 		left.Open, left.OpenPresent = publication.Open, publication.OpenPresent
 	}
 	steps := make([]string, len(gates))
@@ -71,7 +71,7 @@ func WriteDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []core
 	}
 	at := func(offset int) string { return fmt.Sprintf("$%d", len(args)+offset) }
 	onConflict := `issue=design_gate_publications.issue`
-	if publication.Daemon {
+	if publication.TellsOpen {
 		onConflict = `published_at=excluded.published_at,open=excluded.open,open_present=excluded.open_present,published_by=excluded.published_by`
 	}
 	statement := with + `insert into design_gate_publications(issue,published_at,open,open_present,published_by)

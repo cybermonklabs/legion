@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -222,6 +221,12 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 			count: issues + ` and i.last_seq > coalesce((
 				select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = $2), 0)`,
 			countArguments: []any{issuelistseed.Login(0)},
+		},
+		{
+			name: "check_in", values: url.Values{"check_in": {corpus.CheckInSession}}, board: true,
+			count: issues + ` and exists (
+				select 1 from check_ins c where c.issue_key = i.key and c.session_id = $2 and c.state <> 'removed')`,
+			countArguments: []any{corpus.CheckInSession},
 		},
 		{name: "claim=unclaimed", values: url.Values{"claim": {"unclaimed"}}, board: true, count: issues + ` and i.claimed_by is null`},
 		{
@@ -780,10 +785,13 @@ func everyV2FormsTotal(t *testing.T, profile issuelistseed.Profile, readers []st
 // (issuelistseed.LargestProjectReader), a restricted member on PA's access list alone. The first
 // page of advances= reads the cut roots (v2_cut_roots), and every statement
 // that reads them binds a reader who may not read every project (v2ReaderCuts).
-// Each statement a page sent is run again under the plan made
-// for its arguments and under the generic plan, on AccessTree's corpus with sequential scans off,
-// as its relations are small enough that the planner reads them whole however a statement is
-// written: no statement reads a row of a relation of an item's summary (v2PageRelations), its
+// Each statement a page sent that names the issues or a relation of an item's summary, a filter's
+// own read among them, is run again under the plan made for its arguments and under the generic
+// plan, on AccessTree's corpus with sequential scans off, as its relations are small enough that the
+// planner reads them whole however a statement is written. A statement that finds the event horizon
+// and names events alone of these is left out (v2IssueScanMeasures): it reads the log's newest
+// event, and no issue's.
+// No statement reads a row of a relation of an item's summary (v2PageRelations), its
 // components and its advances relations among them, but the page's items' own and, for the chained
 // ones, those of the issues above them, nor more children than the page's items have, nor more of
 // its items' own rows than the page holds where it reads for them, nor more blockers' rows than its
@@ -1199,14 +1207,14 @@ func (s v2PageScope) Hold(t *testing.T, target string, form v2PageForm, plan v2S
 // may not read, which changes nothing for a reader of every project; a reader who may not read
 // AccessTree's private project is held to that rule by the filter tests
 // (TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead and those beside it). The texts at
-// 574fc92a hold none of the board's filters (q, roots, open_asks, unread and claim), so their forms
-// are left out here; TestEveryV2FormsTotalIsTheCountOfItsReadableIssues counts them, and
-// TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds them to the access rule. Each corpus's
-// two routes are a test each, so that none holds Bazel's 60 s case cap: this test is AccessTree's
-// GET /api/v2/issues. Production's two are scale tests, which issue_list_scale_test and the Job's
-// scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
-// They read the gathering text's whole answer once for each form and hold each page to its slice of
-// it, where AccessTree's read that text at each page's own offset.
+// 574fc92a hold none of the filters q, roots, open_asks, unread, claim and check_in, so their forms
+// (board) are left out here; TestEveryV2FormsTotalIsTheCountOfItsReadableIssues counts them, and
+// TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds all but check_in to the access rule.
+// Each corpus's two routes are a test each, so that none holds Bazel's 60 s case cap: this test is
+// AccessTree's GET /api/v2/issues. Production's two are scale tests, which issue_list_scale_test
+// and the Job's scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set
+// (requireIssueListScaleTests). They read the gathering text's whole answer once for each form and
+// hold each page to its slice of it, where AccessTree's read that text at each page's own offset.
 func TestTheV2PageAnswersWhatTheGatheringTextAnswered(t *testing.T) {
 	t.Parallel()
 	v2PageAnswersWhatTheGatheringTextAnswered(t, issuelistseed.AccessTree, 7, func(routes []v2PageRoute) []v2PageRoute { return routes[:1] })
@@ -1233,7 +1241,7 @@ func v2PageAnswersWhatTheGatheringTextAnswered(t *testing.T, profile issuelistse
 	t.Helper()
 	ctx := t.Context()
 	c := newV2PageCorpus(t, profile)
-	roster := api.ServerRouteRosterOrUnknownForTest(c.served, ctx)
+	roster := api.ServerRouteRosterOrUnknownForTest(c.served, ctx, nil)
 	if !core.RouteRosterAnsweredForTest(&roster) {
 		t.Fatalf("the listener stand-in's roster reads unanswered (%s)", core.RouteRosterReasonForTest(&roster))
 	}
@@ -1409,14 +1417,10 @@ func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 
 func v2GatheringArguments(t *testing.T, projects []string, values url.Values, viewer []byte) []any {
 	t.Helper()
-	labels, err := issuekit.NormalizeLabelsForTest(values["label"], lists.LabelFilterLimitForTest)
+	picks, err := core.LabelFilter(values["label"])
 	if err != nil {
 		t.Fatalf("labels %v: %v", values["label"], err)
 	}
-	for index, label := range labels {
-		labels[index] = issuekit.LabelKeyForTest(label)
-	}
-	labelsFrom, labelsTo := lists.LabelFoldMapForTest(labels)
 	priorities, unsetPriority, err := lists.ParsePriorityFilterForTest(values["priority"])
 	if err != nil {
 		t.Fatalf("priority %v: %v", values["priority"], err)
@@ -1438,11 +1442,11 @@ func v2GatheringArguments(t *testing.T, projects []string, values url.Values, vi
 	}
 	return []any{
 		projects, lists.ParseStatusFilterForTest(values["status"]), strings.TrimSpace(values.Get("parent")),
-		moment("updated_from"), labels, values.Get("open") == "true" || values.Get("route_status") != "",
+		moment("updated_from"), picks.Keys, values.Get("open") == "true" || values.Get("route_status") != "",
 		priorities, unsetPriority,
 		moment("closed_from"), moment("closed_to"),
 		advances, noAdvances, anyAdvances,
-		values.Get("moved") == "true", values.Get("own") == "true", labelsFrom, labelsTo,
+		values.Get("moved") == "true", values.Get("own") == "true", picks.From, picks.To,
 		moment("updated_to"),
 		viewer,
 	}

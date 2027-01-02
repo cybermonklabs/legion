@@ -140,6 +140,38 @@ func TestARefusalsLimitsOnEachSide(t *testing.T) {
 	}
 }
 
+func TestAnAudienceRefusalPrintsAClustersIssuerAndNoCredential(t *testing.T) {
+	const (
+		refused  = "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: the subject token was not minted for legion-broker-exchange, which is the audience this broker accepts from "
+		issuer   = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"
+		longest  = "https://container.googleapis.com/v1/projects/example-project-aaaaaaaaaaaaaa/locations/example-location-bbbbbbbbbbbbb/clusters/example-cluster-cccccccccccccccccccccccc"
+		unsigned = "eyJhbGciOiJcdTAwNmVvbmUifQ.e30."
+	)
+	jwt := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"demo"}`)) + "."
+	for refusal, prints := range map[string]bool{
+		refused + issuer + ".":   true,
+		refused + longest + ".":  true,
+		refused + longest + "c.": false,
+		refused + strings.Replace(issuer, "https://", "https://demouser7q:demopass9z@", 1) + ".": false,
+		refused + issuer + "?access_token=demo7q.":                                               false,
+		refused + issuer + "/" + jwt + ".":                                                       false,
+		refused + strings.Replace(issuer, "example-cluster", "cluster-123456789", 1) + ".":       false,
+		refused + issuer + ". Bearer demo7q":                                                     false,
+		refused + issuer + ". Basic ZGVtbzpkZW1v":                                                false,
+		refused + issuer + ". " + jwt:                                                            false,
+		refused + "https://" + strings.Repeat("issuer.", 11) + "test/" + unsigned + ".":          false,
+		refused + strings.Replace(issuer, "example-cluster", strings.Repeat("k", 40), 1) + ".":   false,
+	} {
+		printed := Error(&oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusBadRequest}, ErrorCode: "invalid_request", ErrorDescription: refusal}, "http://127.0.0.1:1").Error()
+		switch {
+		case prints && (Description(refusal) != refusal || !strings.Contains(printed, refusal)):
+			t.Errorf("the refusal prints %q, want the code and the description %q", printed, refusal)
+		case !prints && (Description(refusal) != descriptionNotPrinted || printed != `oauth2: "invalid_request" `+descriptionNotPrinted):
+			t.Errorf("the refusal prints %q, want the code alone for the description %q", printed, refusal)
+		}
+	}
+}
+
 var brokerRefusals = []string{
 	"no entry lists the account this token names",
 	"the proof's iat is outside the broker's skew window",

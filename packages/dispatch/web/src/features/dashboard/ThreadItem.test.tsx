@@ -1,12 +1,4 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
-
-import { movedMessage } from "../../__tests__/comment-fixture";
-import { answerRegistry } from "../../__tests__/registry-states";
-import { api } from "../../api/client";
 import type {
   AskRead,
   AskWithTrees,
@@ -15,7 +7,14 @@ import type {
   MessageWithTrees,
   MyReplyRow,
   MyReplyThreadRow,
-} from "../../api/types";
+} from "@legion/contracts";
+import { QueryClient } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { movedMessage } from "../../__tests__/comment-fixture";
+import { answerRegistry } from "../../__tests__/registry-states";
+import { api } from "../../api/client";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
@@ -76,10 +75,10 @@ function row(kind: MyReplyThreadRow["kind"], threadId: string): MyReplyThreadRow
   });
 }
 
-function draw(thread: MyReplyRow) {
+function draw(thread: MyReplyRow, at = "/") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[at]}>
       <AppProviders client={client}>
         <AgentRegistryPoller />
         <NoTooltips>
@@ -121,6 +120,24 @@ test("a comment thread draws its root, the unread write and the reply box, readi
     expect(listComments).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+  }
+});
+
+test("the link to the whole thread names it in Threads where the issue's page draws that tab, and the item where it does not", async () => {
+  const root = comment("c-root", "Does the count drop?", BEFORE, { id: READER, kind: "user" });
+  spies.push(spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }));
+  for (const [search, to] of [
+    ["", "/threads/c-root"],
+    ["?conversation=tree", "/threads/c-root?conversation=tree"],
+    ["?conversation=today", "/comments/c-root"],
+  ] as const) {
+    const view = draw(row("comment", "c-root"), `/issues/${KEY}/dashboard${search}`);
+    try {
+      const link = await screen.findByRole("link", { name: DASHBOARD_WORDS.thread_link });
+      expect(link.getAttribute("href"), search).toBe(`/issues/${KEY}${to}`);
+    } finally {
+      view.unmount();
+    }
   }
 });
 

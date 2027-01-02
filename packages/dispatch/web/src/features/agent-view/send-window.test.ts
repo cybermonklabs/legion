@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
+import type { CommentDelivery } from "@legion/contracts";
 import { DELIVERY_ACCEPT_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
+import type { AgentComment } from "../../api/read-shapes";
 
-import type { AgentComment, CommentDelivery } from "../../api/types";
 import { acceptWindowEnd } from "./send-window";
 
 const SENT = "2026-09-27T21:16:16.100Z";
