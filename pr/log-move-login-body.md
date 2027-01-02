@@ -17,7 +17,14 @@
 - `fiveTokenCreate` lets it make a reader by the short subject, which doesn't name the reader.
 - The login level (`natslevel`) says which calls on readers each kind of login can make. It doesn't cover this login, and its text says so. An operator takes no answer of `barrier-read` about such a call as proof while the entry stands.
 
-**Proven by:** @@PROOF@@
+**Proven by:**
+
+- `TestTheCommandMovesTheDeclaredStores` runs the real command between two sets of three real servers. Each set asks the real auth service who the command is, by the Job's token and its entry in the list. The command copies, compares, switches, goes back, copies again and switches again, and each of the nine stores arrives.
+- `TestTheLoginThatMovesTheLogReachesTheMovedStoresAlone` asks the auth service's answer call by call: what the move needs is in it. On the old servers, a delete, an emptying and another program's reader are not. On the new ones, the other accounts' stores and reading as another program are not.
+- `TestAServiceThatMakesStreamsKeepsItsStreamCallsWhenStreamsAreOperatorMade`: with the setting that takes stream calls out of each answer, this login and the topology service keep theirs, and no other login does.
+- `TestProgramsSignInOnBothSets`, with a real broker: the login gets in under its three names on the new servers, and as `service` on today's servers alone.
+- `TestTheVerifierRefusesEachHoleAtNative`: the login in an account that gets no store of the move is refused.
+- Five deliberate faults, one at a time. Each one fails the test that its file names, which passes without the fault.
 
 **Not proven:** No stack has the entry yet, and no log on staging or production has moved. The Kubernetes Job that holds the service account is INFRA-5865's.
 
@@ -37,6 +44,10 @@ Searched: `git grep -n "KindSessionMove\|session-move"` over the repository for 
 
 ## Verification
 
-@@CHECKS@@
+| What | Where | Result |
+|---|---|---|
+| The command: its tests, the move between real servers, and the move whose command dies at each point | @@MRUN@@ | @@MRES@@ |
+| The auth service, the broker, the layout and its checks, the rights, and Gazelle | @@ORUN@@ | @@ORES@@ |
+| The five deliberate faults | the issue's pod, `go test -overlay` with one fault at a time | each one fails its named test |
 
 Checks: dispatch results --issue INFRA-7055; @@HEAD@@
