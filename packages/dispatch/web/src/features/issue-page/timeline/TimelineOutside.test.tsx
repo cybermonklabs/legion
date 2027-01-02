@@ -7,11 +7,11 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
+import { KeymapProvider } from "../../../components/KeymapProvider";
+import { useKeymapScope } from "../../../hooks/keymap";
 import { PAGE_COLORS } from "../../../theme/classes";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { buildAgentLivePath } from "../../refs/page-routes";
-import { KeymapProvider } from "../../shell/KeymapProvider";
-import { useKeymapScope } from "../../shell/keymap";
 import { Timeline, type TimelineProps } from "./Timeline";
 import { OUTSIDE_LOOK } from "./TimelineRows";
 import {

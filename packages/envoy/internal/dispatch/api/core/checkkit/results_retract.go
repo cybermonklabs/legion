@@ -6,13 +6,20 @@ import (
 
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func LoadCheckResultRetractions(
-	ctx context.Context, q core.Queryer, artifactID string,
-) (map[string]model.CheckResultRetracted, error) {
+// LoadCheckResultRetractions are the retractions of the results of LoadCheckResults, by result.
+func LoadCheckResultRetractions(ctx context.Context, q store.Queryer, artifactID string) (retractions map[string]model.CheckResultRetracted, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		retractions, err = readCheckResultRetractions(ctx, q, artifactID)
+		return err
+	})
+	return retractions, err
+}
+
+func readCheckResultRetractions(ctx context.Context, q store.Queryer, artifactID string) (map[string]model.CheckResultRetracted, error) {
 	rows, err := q.Query(ctx, `
 		select retraction.result_id, retraction.reason, retraction.actor, retraction.created_at
 		from check_result_retractions retraction
