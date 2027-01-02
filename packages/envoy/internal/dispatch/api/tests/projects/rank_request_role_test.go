@@ -375,7 +375,11 @@ func TestAWriteOfARequestPublishesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 	_, ledger := rig.Served.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	writer := issuekit.Of(rig.Served.Server)
-	orders, err := writer.LockRankOrders(ctx, tx, []string{waiting}, actor)
+	joined := issuekit.IssueWriteTransaction{RankSeeds: []string{waiting}}
+	if joined.RankProjects, err = writer.LockRankProjects(ctx, tx, joined.RankSeeds); err != nil {
+		t.Fatalf("lock the projects whose order the write moves: %v", err)
+	}
+	orders, err := joined.ReadRankOrders(ctx, tx)
 	if err != nil {
 		t.Fatalf("read the orders before the write: %v", err)
 	}

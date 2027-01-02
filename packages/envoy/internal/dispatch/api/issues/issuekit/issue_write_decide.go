@@ -203,15 +203,8 @@ func (w *issueWrite) lockOwners(ctx context.Context) error {
 	return nil
 }
 
-func (w *issueWrite) lockRest(ctx context.Context) error {
-	call, read, input, key, tx := w.call, w.read, w.call.Fields, w.call.Key, w.opened.Tx
-	var err error
-	if w.found.before, err = w.server.LoadIssue(ctx, tx, key); err != nil || !w.scope.commits() {
-		return err
-	}
-	before := w.found.before
-	statusChanged := input.Status != nil && before.Status != read.Status
-	parentChanged := read.ParentProvided && !core.StringPointersEqual(before.Parent, read.Parent)
+func (w *issueWrite) lockAlone(ctx context.Context) (err error) {
+	call, read, input, key, tx, before := w.call, w.read, w.call.Fields, w.call.Key, w.opened.Tx, w.found.before
 	reopens := input.Status != nil && !read.Closes && (before.ClosedAt != nil || before.Status == "done")
 	var changesAsks []string
 	if read.Closes || reopens {
@@ -223,7 +216,7 @@ func (w *issueWrite) lockRest(ctx context.Context) error {
 	if err := docs.ClaimIssueDocuments(ctx, tx, changesAsks...); err != nil {
 		return err
 	}
-	if statusChanged || input.Rank != nil || w.locks.restoresRank || read.PriorityProvided || read.Waits.Provided || read.ChangesBlockers || parentChanged {
+	if w.movesDeliveryOrder(w.read.ChangesBlockers) {
 		seeds := slices.Concat([]string{key}, before.BlockedBy, read.Targets.Targets, w.locks.rankPlan.Owners)
 		if reopens {
 			seeds = append(seeds, w.owners.chain...)
@@ -239,7 +232,7 @@ func (w *issueWrite) lockRest(ctx context.Context) error {
 	if read.Closes {
 		feed.Closed = []string{key}
 	}
-	if read.PriorityProvided || input.Advances != nil || parentChanged {
+	if read.PriorityProvided || input.Advances != nil || w.movesParent() {
 		feed.Changed = []string{key}
 	}
 	if read.Closes || reopens || call.Comment != nil {
@@ -254,6 +247,15 @@ func (w *issueWrite) lockRest(ctx context.Context) error {
 		return boardrank.Lock(ctx, tx, w.locks.project)
 	}
 	return nil
+}
+
+func (w *issueWrite) movesParent() bool {
+	return w.read.ParentProvided && !core.StringPointersEqual(w.found.before.Parent, w.read.Parent)
+}
+
+func (w *issueWrite) movesDeliveryOrder(blockersMove bool) bool {
+	return w.call.Fields.Status != nil && w.found.before.Status != w.read.Status || w.call.Fields.Rank != nil || w.locks.restoresRank ||
+		w.read.PriorityProvided || w.read.Waits.Provided || blockersMove || w.movesParent()
 }
 
 func (w *issueWrite) endOutage(ctx context.Context) (*IssueWriteResult, error) {
@@ -545,8 +547,7 @@ func (w *issueWrite) prepareRest(ctx context.Context) (*IssueWriteResult, error)
 			return nil, err
 		}
 	}
-	if w.decided.statusChanged || input.Rank != nil || w.locks.restoresRank || read.PriorityProvided ||
-		w.decided.parentChanged || read.Waits.Provided || w.columns.linksMoved || len(w.prepared.above.moves) > 0 {
+	if w.movesDeliveryOrder(w.columns.linksMoved) {
 		seeds := slices.Concat([]string{key}, before.BlockedBy, read.Targets.Targets, w.prepared.above.keys())
 		for _, position := range w.columns.rankPlaced.Rewritten {
 			seeds = append(seeds, position.Key)
