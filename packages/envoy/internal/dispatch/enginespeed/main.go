@@ -99,6 +99,8 @@ func main() {
 		}
 	case "parts":
 		compareUploads(engine, *count, *skip, *seed, *show)
+	case "cuts":
+		compareCuts(engine, "internal/dispatch/pmdoc/testdata", *count, *seed, *show)
 	case "spell":
 		histories, _ := readHistories(os.Stdin, *every)
 		spellAll(engine, *instances, histories)

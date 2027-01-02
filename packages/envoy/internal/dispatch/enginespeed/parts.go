@@ -26,15 +26,6 @@ func lineStarts(text string) []int {
 	}
 }
 
-// startOfLine is where a line of the text begins. A block that is written as nothing at the end of a text has
-// the line after the last one, since the engine leaves out the text's last line break.
-func startOfLine(text string, starts []int, line int) int {
-	if line < len(starts) {
-		return starts[line]
-	}
-	return len(text)
-}
-
 func lineOf(text string, starts []int, index int) string {
 	end := len(text)
 	if index+1 < len(starts) {
@@ -312,15 +303,19 @@ type given struct {
 const standsFrom = 0
 
 // standFor gives a short text that can stand for the block, or nothing: a letter for a block that ends
-// and begins by itself, and for a list one of a single letter with the marker that its text begins with.
+// and begins by itself, a quotation of one letter for a quotation, and for a list one of a single letter
+// with the marker that its text begins with. A quotation and a list end an open code block in an item
+// otherwise than a paragraph does: the blank lines before them stay in the code.
 func (s *subject) standFor(block, from int) string {
 	text := s.text(block)
 	if len(text) < from {
 		return ""
 	}
 	switch s.tree.Children[block].Type {
-	case "paragraph", "table", "code_block", "blockquote":
+	case "paragraph", "table", "code_block":
 		return "z"
+	case "blockquote":
+		return "> z"
 	case "bullet_list", "ordered_list":
 		if marker, _, ok := strings.Cut(text, " "); ok {
 			return marker + " z"
@@ -451,6 +446,9 @@ func (s *subject) stands(r reader, block int, stand bool, got *pmdoc.Node, text 
 		}
 	}
 	if stand {
+		if stored.Type == "blockquote" {
+			return got.Type == stored.Type && len(got.Children) == 1 && isStand(got.Children[0])
+		}
 		if !isList(stored) {
 			return isStand(got)
 		}

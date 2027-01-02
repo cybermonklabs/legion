@@ -322,7 +322,7 @@ func (r *realRun) goCopies(doc int, plans []plannedEdit, samples map[string][]sa
 	}
 }
 
-// The two kinds of uploads, which are judged apart.
+// The two kinds of uploads, which are shown beside all of them and decide nothing.
 const (
 	fewPlaces  = "upload_few_places"
 	manyPlaces = "upload_many_places"
@@ -339,11 +339,11 @@ func kindOfUpload(ch realChange) string {
 }
 
 // tellPlaces counts the changed places of every upload from its two texts, before anything is timed, and
-// says as which kind it is judged.
+// says of which kind it is.
 func (r *realRun) tellPlaces(doc int, changes []realChange) {
 	for index, ch := range changes {
 		_, _, places := changeSize(ch.old, ch.new)
-		tell("PLACES", field{"doc", doc}, field{"start", r.start}, field{"change", index + 1}, field{"places", places}, field{"judged_as", word(kindOfUpload(ch))})
+		tell("PLACES", field{"doc", doc}, field{"start", r.start}, field{"change", index + 1}, field{"places", places}, field{"shown_as", word(kindOfUpload(ch))})
 	}
 }
 

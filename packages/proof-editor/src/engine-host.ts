@@ -3,6 +3,7 @@ import type { BlockSchema } from "./block-schema.js";
 import { type DocumentJSON, documentFromJSON } from "./document-json.js";
 import { createEngineWriting, type EngineWriting } from "./engine-writing.js";
 import type { HeadlessProofEditor } from "./lib-headless.js";
+import { lineFeedText } from "./line-feeds.js";
 
 export type Seat = "line" | "cell" | "item" | "open task" | "done task";
 
@@ -99,6 +100,24 @@ export const clock = (): number => {
 };
 
 const LAST = "z";
+
+function partInLineFeeds(part: UploadPart): UploadPart {
+  return { ...part, markdown: lineFeedText(part.markdown).text, ...insideInLineFeeds(part.inside) };
+}
+
+function blockInLineFeeds(given: ChangedBlock): ChangedBlock {
+  const changes = given.changes.map((change) => ({
+    ...change,
+    with: lineFeedText(change.with).text,
+  }));
+  return { ...given, changes, ...insideInLineFeeds(given.inside) };
+}
+
+function insideInLineFeeds(inside: Inside | undefined): { readonly inside?: Inside } {
+  return inside === undefined
+    ? {}
+    : { inside: { ...inside, markdown: lineFeedText(inside.markdown).text } };
+}
 
 function childrenOf(node: ProseMirrorNode): ProseMirrorNode[] {
   const children: ProseMirrorNode[] = [];
@@ -395,7 +414,7 @@ export class EngineHost {
   }
 
   read(markdown: string): ProseMirrorNode {
-    return this.#engine.parseMarkdown(markdown);
+    return this.#engine.parseMarkdown(lineFeedText(markdown).text);
   }
 
   write(doc: ProseMirrorNode): { markdown: string; lines: number[] } {
@@ -700,9 +719,19 @@ export class EngineHost {
       case "write":
         return { ...this.write(documentFromJSON(this.#engine.schema, request.doc)), steps };
       case "upload":
-        return { parts: this.#answers(request.parts, (part) => this.#upload(part, step)), steps };
+        return {
+          parts: this.#answers(request.parts.map(partInLineFeeds), (part) =>
+            this.#upload(part, step)
+          ),
+          steps,
+        };
       case "edit blocks":
-        return { parts: this.#answers(request.blocks, (one) => this.#editBlock(one, step)), steps };
+        return {
+          parts: this.#answers(request.blocks.map(blockInLineFeeds), (one) =>
+            this.#editBlock(one, step)
+          ),
+          steps,
+        };
     }
   }
 }

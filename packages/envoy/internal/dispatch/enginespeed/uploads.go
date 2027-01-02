@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -147,9 +148,9 @@ func partOfAnswer(written writtenPart) readPart {
 	for index, line := range written.Lines {
 		end := len(written.Markdown)
 		if index+1 < len(written.Lines) {
-			end = startOfLine(written.Markdown, lines, written.Lines[index+1])
+			end = lines[written.Lines[index+1]]
 		}
-		out.texts = append(out.texts, strings.TrimRight(written.Markdown[startOfLine(written.Markdown, lines, line):end], "\n"))
+		out.texts = append(out.texts, strings.TrimRight(written.Markdown[lines[line]:end], "\n"))
 	}
 	return out
 }
@@ -172,7 +173,7 @@ func (s *subject) uploadWhole(r reader, text string, c *clock) uploaded {
 	if s.within {
 		return uploaded{err: errWithin}
 	}
-	got := r.read(text, c)
+	got := r.read(lineending.ToLF(text), c)
 	return uploaded{blocks: got.blocks, texts: got.texts, err: got.err}
 }
 
@@ -209,6 +210,7 @@ func (s *subject) insideBlock(text string, place stretch) (blockGiven, bool) {
 }
 
 func (s *subject) uploadParts(r reader, text string, letterFrom int, skip string, c *clock) uploaded {
+	text = lineending.ToLF(text)
 	var places []stretch
 	var why string
 	c.part("find the change", func() { places, why = s.findStretches(text, skip) })
