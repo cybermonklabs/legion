@@ -35,6 +35,24 @@ func WithStopJoinedAfter(ctx context.Context, issue string, keys []string) conte
 	return context.WithValue(ctx, stopJoinedAfterKey{}, stopJoinedAfter{issue: issue, keys: joined})
 }
 
+type stopPassedKey struct{}
+
+// WithStopPassed carries the descendants of the issue this fact stops that came back to work on their own
+// todo after the stop: for each, the sequence of its own log from which the stop leaves it as it stands.
+// A record behind that todo still takes the stop, and the todo then clears it. The sequence is 0 where the
+// descendant stood outside the workflow at the stop, since Dispatch's stop never reached it.
+func WithStopPassed(ctx context.Context, passed map[string]int64) context.Context {
+	return context.WithValue(ctx, stopPassedKey{}, passed)
+}
+
+// RunsPastStop says whether the stop above issue that this fact applies leaves it: it was readmitted into
+// its present run, or it came back on its own later todo (WithStopPassed).
+func RunsPastStop(ctx context.Context, issue record.Issue) bool {
+	passed, _ := ctx.Value(stopPassedKey{}).(map[string]int64)
+	todo, found := passed[issue.Key]
+	return issue.Readmitted() != nil || found && issue.LastDispatchSeq >= todo
+}
+
 func stopLeavesJoined(ctx context.Context, named string, issues []record.Issue) []record.Issue {
 	joined, ok := ctx.Value(stopJoinedAfterKey{}).(stopJoinedAfter)
 	if !ok || joined.issue != named || len(joined.keys) == 0 {
@@ -60,27 +78,34 @@ func stopJoinedKeys(ctx context.Context, named string) map[string]bool {
 	return keys
 }
 
+// AfterStop is what a descendant's own log shows of it around a stop above it: whether it stood outside the
+// workflow at the stop, and its moves to todo since.
+type AfterStop struct {
+	Outside bool
+	Todos   []intake.TaskStopEvent
+}
+
 type StopWalkReader interface {
 	ListChildren(ctx context.Context, parent string) ([]dispatch.IssueSummary, error)
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
 }
 
 // StopWalk walks Dispatch's subtree of source. recorded names the issues this daemon's records place
-// beneath source.
-func StopWalk(ctx context.Context, reader StopWalkReader, project, source string, marksSource bool, move int64, recorded ...string) (targets, walked, joined []string, err error) {
+// beneath source. after answers each issue whose log it read for its place at the event move.
+func StopWalk(ctx context.Context, reader StopWalkReader, project, source string, marksSource bool, move int64, recorded ...string) (targets, walked, joined []string, after map[string]AfterStop, err error) {
 	if marksSource {
 		targets = append(targets, source)
 	}
 	walk := []string{source}
 	places := stopPlaces{reader: reader, project: project, source: source, move: move, parents: map[string]string{source: ""},
-		inside: map[string]bool{source: true}}
+		inside: map[string]bool{source: true}, after: map[string]AfterStop{}}
 	open := map[string]bool{}
 	// The walk grows while it is read, so its length is read on each pass.
 	for i := 0; i < len(walk); i++ {
 		parent := walk[i]
 		children, err := reader.ListChildren(ctx, parent)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("read Dispatch children of %s for the stop or resume of %s: %w", parent, source, err)
+			return nil, nil, nil, nil, fmt.Errorf("read Dispatch children of %s for the stop or resume of %s: %w", parent, source, err)
 		}
 		for _, child := range children {
 			if _, seen := places.parents[child.Key]; seen || !claim.KeyOfProject(project, child.Key) {
@@ -97,7 +122,7 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 			if inside = places.inside[places.parents[key]]; !inside {
 				places.inside[key] = false
 			} else if inside, err = places.insideAt(ctx, key); err != nil {
-				return nil, nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 		}
 		if !inside {
@@ -114,7 +139,7 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 			joined = append(joined, key)
 		}
 	}
-	return targets, walked, joined, nil
+	return targets, walked, joined, places.after, nil
 }
 
 type stopPlaces struct {
@@ -124,6 +149,7 @@ type stopPlaces struct {
 	move    int64
 	parents map[string]string
 	inside  map[string]bool
+	after   map[string]AfterStop
 }
 
 func (p *stopPlaces) insideAt(ctx context.Context, key string) (bool, error) {
@@ -140,6 +166,9 @@ func (p *stopPlaces) insideAt(ctx context.Context, key string) (bool, error) {
 	}
 	place, err := stopPlaceOf(key, log, p.move)
 	if err != nil {
+		return false, err
+	}
+	if p.after[key], err = afterStopOf(ctx, key, log, p.move); err != nil {
 		return false, err
 	}
 	parent, walked := p.parents[key]
@@ -167,6 +196,40 @@ type stopPlace struct {
 	createdAfter, movedAfter, known bool
 	at                              int64
 	parent                          string
+}
+
+func afterStopOf(ctx context.Context, key string, log []json.RawMessage, move int64) (AfterStop, error) {
+	var after AfterStop
+	for i, raw := range log {
+		var event struct {
+			dispatch.Event
+			Payload struct {
+				Status string `json:"status"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return AfterStop{}, fmt.Errorf("read event %d of %d of %s around a stop: %w", i+1, len(log), key, err)
+		}
+		if event.ID <= move {
+			if intake.IsIssueEvent(event.Type) && event.Payload.Status != "" {
+				after.Outside = record.OutOfWorkflow(event.Payload.Status)
+			}
+			continue
+		}
+		if event.Type != "issue.updated" || event.Payload.Status != "todo" {
+			continue
+		}
+		stored := func(context.Context, string, int64) (json.RawMessage, bool, error) { return raw, true, nil }
+		todo := intake.TaskStopEvent{Hint: intake.IssueHint{Issue: key, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true}}
+		var err error
+		if todo.Change, todo.Issue, err = intake.ReadTaskIssueLifecycle(ctx, stored, todo.Hint); err != nil {
+			return AfterStop{}, fmt.Errorf("read event %d of %d of %s around a stop: %w", i+1, len(log), key, err)
+		}
+		if todo.Change.Resumed || todo.Change.OwnTodo || todo.Change.SessionResume {
+			after.Todos = append(after.Todos, todo)
+		}
+	}
+	return after, nil
 }
 
 func stopPlaceOf(key string, log []json.RawMessage, move int64) (stopPlace, error) {

@@ -2614,6 +2614,7 @@ type taskLifecycleApply struct {
 
 type taskLifecycleStop struct {
 	targets, walked, joined []string
+	passed                  map[string]int64
 	outsideSources          map[string][]string
 }
 
@@ -2625,7 +2626,7 @@ func (q *taskIssueQueue) prepareTaskLifecycleStop(ctx context.Context, issue str
 		prepared.targets = []string{issue}
 	} else {
 		var err error
-		prepared.targets, prepared.walked, prepared.joined, err = q.lifecycleIssues(ctx, issue, !change.ParentParked, move)
+		prepared.targets, prepared.walked, prepared.joined, prepared.passed, err = q.lifecycleIssues(ctx, issue, !change.ParentParked, move)
 		if err != nil {
 			return nil, err
 		}
@@ -2914,7 +2915,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	applyCtx := ctx
 	if stop {
 		// The workflow's stop releases the legacy claims of the issues this custody write marked.
-		applyCtx = workflow.WithTaskStopMarks(ctx, func(key string) bool { return slices.Contains(changed, key) })
+		applyCtx = workflow.WithTaskStopMarks(workflow.WithStopPassed(ctx, preparedStop.passed), func(key string) bool { return slices.Contains(changed, key) })
 		// Its walk reaches the trees beneath the stopped issue through what this walk of Dispatch's
 		// children read, so an intermediate this daemon does not record hides none of them. It leaves
 		// out each descendant that has already taken this stop from its own notice (stopNotTakenYet):
@@ -2922,7 +2923,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		// This read comes before the apply's transaction; a fence claimed in between keeps its issue
 		// among the walk's seeds, as before this read.
 		var seeds []string
-		if seeds, err = store.ReadOnly(ctx, q.work.pool, "read which descendants took the stop of "+hint.Issue,
+		if seeds, err = store.ReadOnly(applyCtx, q.work.pool, "read which descendants took the stop of "+hint.Issue,
 			func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 				notTaken, spared, err := stopNotTakenYet(ctx, tx, preparedStop.walked, hint.Issue, stopAt)
 				return append(notTaken, spared...), err
@@ -3376,21 +3377,44 @@ func (q *taskIssueQueue) wakeLifecycleIssue(ctx context.Context, issue string) {
 // but marks neither: a closed child has nothing a stop holds, and a mark on it would refuse its
 // managing architect's rerun of it (CHILD_STOPPED); a parked one keeps its state and any earlier
 // stop, since a new mark would change how it can resume.
-func (q *taskIssueQueue) lifecycleIssues(ctx context.Context, source string, marksSource bool, move int64) (targets, walked, joined []string, err error) {
+func (q *taskIssueQueue) lifecycleIssues(ctx context.Context, source string, marksSource bool, move int64) (targets, walked, joined []string, passed map[string]int64, err error) {
 	recorded, err := store.ReadOnly(ctx, q.work.pool, "read the issues this daemon records beneath "+source,
 		func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 			return recordedBeneath(ctx, tx, q.work.dispatchProject, source)
 		})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return workflow.StopWalk(ctx, q.work.dispatch, q.work.dispatchProject, source, marksSource, move, recorded...)
+	targets, walked, joined, after, err := workflow.StopWalk(ctx, q.work.dispatch, q.work.dispatchProject, source, marksSource, move, recorded...)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	passed = map[string]int64{}
+	for key, own := range after {
+		if own.Outside && len(own.Todos) > 0 {
+			passed[key] = 0
+			continue
+		}
+		for _, todo := range own.Todos {
+			clears := todo.Change.Resumed
+			if todo.Change.OwnTodo {
+				if clears, err = q.work.todoForPerson(ctx, todo.Change, todo.Issue); err != nil {
+					return nil, nil, nil, nil, err
+				}
+			}
+			if clears {
+				passed[key] = todo.Hint.Revision
+				break
+			}
+		}
+	}
+	return targets, walked, joined, passed, nil
 }
 
 // stopNotTakenYet drops from the targets of source's stop at seq, the sequence of source's own move,
 // each descendant that has already taken that stop, or a newer one of source: its stop fence for
 // source (record.ClaimStopSeen, claimed where the issue.stopped notice of the stop applied) stands at
-// seq or later. The producer puts that same sequence on each notice as by_seq. A descendant that
+// seq or later. It answers apart each descendant that runs past the stop (workflow.RunsPastStop). The producer puts that same sequence on each notice as by_seq. A descendant that
 // took the stop from its notice and has run again since on its own authorized move is new work, so
 // source's move arriving after it must not mark it. This only reads the fence: the workflow's stop
 // in the same transaction may still claim it. source itself is never fenced: its own move marks it.
@@ -3403,7 +3427,7 @@ func stopNotTakenYet(ctx context.Context, tx pgx.Tx, targets []string, source st
 			if err != nil {
 				return nil, nil, err
 			}
-			if issue != nil && issue.Readmitted() != nil {
+			if issue != nil && workflow.RunsPastStop(ctx, *issue) {
 				spared = append(spared, key)
 				continue
 			}
