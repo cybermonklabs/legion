@@ -1,20 +1,21 @@
 import type {
-  Actor,
-  ArtifactVersionText,
-  Candidate,
-  DocumentWriteAdvice,
   DuplicateCandidate,
-  EditBlockPrecondition,
-  EditPreconditionCurrent,
-  EditPreconditionMismatch,
   IssueDetails,
   ParentStatusConflictIssue,
   StatusChangeEntry,
-  TargetCandidate,
-  Version,
   WriteAdvice,
 } from "./dispatch-api.generated";
+import type { ArtifactVersionText, DocumentWriteAdvice } from "./dispatch-api-document-answers";
 import type { DispatchEvent } from "./dispatch-api-events";
+import type {
+  Actor,
+  Candidate,
+  EditBlockPrecondition,
+  EditPreconditionCurrent,
+  EditPreconditionMismatch,
+  TargetCandidate,
+  Version,
+} from "./dispatch-api-v2.generated";
 
 export type Advised<T> = T & { readonly advice?: WriteAdvice };
 
