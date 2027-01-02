@@ -13,15 +13,16 @@ import (
 )
 
 type projectsBootConfig struct {
-	ProjectOwnerFallback     string
-	Admins                   []string
-	AccessAccounts           []core.ServiceSubject
-	PrivacyStores            core.PrivacyStores
-	PrivateSwitch            []string
-	ProjectRepositoryReaders []core.ServiceSubject
-	SessionMoveConsumers     []core.ServiceSubject
-	SessionMoveLegacy        core.SessionMoveLegacy
-	ExclusionRosterReaders   map[string]string
+	ProjectOwnerFallback           string
+	Admins                         []string
+	AccessAccounts                 []core.ServiceSubject
+	PrivacyStores                  core.PrivacyStores
+	PrivateSwitch                  []string
+	SwitchWaitsForSessionDatabases bool
+	ProjectRepositoryReaders       []core.ServiceSubject
+	SessionMoveConsumers           []core.ServiceSubject
+	SessionMoveLegacy              core.SessionMoveLegacy
+	ExclusionRosterReaders         map[string]string
 }
 
 func collectBootProjectsCore(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -75,11 +76,8 @@ func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersJudg
 	boot.SessionMoveLegacy = sessionMoveLegacySettings(env, boot, issuersJudged, problems)
 	boot.PrivateSwitch, err = projectKeyList(env, "DISPATCH_PRIVATE_SWITCH")
 	problems.invalid("DISPATCH_PRIVATE_SWITCH", err)
-	if len(boot.PrivateSwitch) > 0 && boot.NATSCredential.StaticUser() {
-		seed := boot.NATSCredential.SeedVariable
-		problems.group("conflict", fmt.Errorf("DISPATCH_PRIVATE_SWITCH names a project, and %s makes Dispatch a static NATS user, whose grant writes no list of private projects for Envoy", seed),
-			"DISPATCH_PRIVATE_SWITCH", seed)
-	}
+	boot.SwitchWaitsForSessionDatabases, err = switchWaitsForSessionDatabases(env.get(switchConfirmedBySetting), boot.PrivacyStores)
+	problems.invalid(switchConfirmedBySetting, err)
 	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
 	problems.invalid("DISPATCH_EXCLUSION_ROSTER_READERS", err)
 	return boot

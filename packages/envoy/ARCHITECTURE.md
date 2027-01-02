@@ -4037,7 +4037,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Dispatch answers a switch to private once `envoy_private_projects` has held the key of that switch for 3 seconds.
   Each listener reads the bucket every 2 seconds, so a change of the listeners' interval (`privateProjectsRefresh` in `cmd/listener/private_projects.go`) also changes that wait (`listenersRead` in `internal/dispatch/privateprojects`).
   The role service keeps what it read of a project for 2 seconds (`projectAge` in `internal/rolestore/projects.go`), so a longer time there changes that wait too.
-  When the bucket does not hold the key in time, the answer is an error and the project stays private in Dispatch: a failed wait never makes it public again.
+  Where `DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY` or `DISPATCH_PRIVACY_STORES` names the store `session-databases`, the answer also waits for that store to acknowledge the newest switch, 20 seconds at most, because a reader that is already connected to the project's session database keeps its access until that store ends the connection.
+  It waits for no other listed store, and for none where the project's Legion daemon never signed in to Dispatch: no such project has a session database, so nothing would ever acknowledge it.
+  When the bucket does not hold the key in time, or that store has not acknowledged it, the answer is an error and the project stays private in Dispatch: a failed wait never makes it public again.
 
 - Three gates decide who gets a private record: an ordinary listener's relay by the session's entry, an edge listener's by its own admission, while that entry, without the projects that Dispatch refused, names the same ones, and a relay socket by the token that opened it.
   While the two differ, or name no project, an edge gives every frame of the session back, since a frame it drops never comes again.

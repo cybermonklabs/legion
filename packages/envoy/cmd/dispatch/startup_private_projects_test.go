@@ -23,15 +23,19 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -49,6 +53,8 @@ var (
 	notComparedLine = logLine("dispatch: serving without having compared the list of private projects with the database").at("WARNING")
 )
 
+var switchOfOne = map[string]string{"DISPATCH_PRIVATE_SWITCH": "ONE"}
+
 type restoredStart struct {
 	database *store.Store
 	nats     string
@@ -59,6 +65,27 @@ type restoredStart struct {
 
 func newRestoredStart(t *testing.T, keys ...string) restoredStart {
 	t.Helper()
+	return restoredStartOn(t, testnats.StartGrantedAnonymously(t, dispatchStartGrant(natsgrant.PrivateProjectsWrite()...)), keys...)
+}
+
+func newStaticUserStart(t *testing.T) restoredStart {
+	t.Helper()
+	seed, public := testnats.User(t)
+	restored := restoredStartOn(t, testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: dispatchStartGrant()}))
+	restored.env = map[string]string{natscred.NkeySeedEnvVar: seed}
+	return restored
+}
+
+func dispatchStartGrant(more ...string) testnats.Grant {
+	grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
+	return testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: append(grant.Publish, more...), Deny: grant.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+	}
+}
+
+func restoredStartOn(t *testing.T, server *testnats.Granted, keys ...string) restoredStart {
+	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ($1, 'full'), ($2, 'full'), ($3, 'full')`,
 		privateStartOwner, privateStartAdmin, privateStartMember); err != nil {
@@ -67,11 +94,6 @@ func newRestoredStart(t *testing.T, keys ...string) restoredStart {
 	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('ONE', 'One', $1)`, privateStartOwner); err != nil {
 		t.Fatalf("seed the project: %v", err)
 	}
-	grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
-	server := testnats.StartGrantedAnonymously(t, testnats.Grant{
-		Publish:   testnats.GrantRules{Allow: append(grant.Publish, natsgrant.PrivateProjectsWrite()...), Deny: grant.PublishDeny},
-		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
-	})
 	envoybustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{})
 	_, js := streamCheckBus(t, server.AdminURL)
 	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
@@ -172,7 +194,7 @@ func (p *dispatchProcess) waited(t *testing.T, want lineWant) time.Duration {
 func TestASwitchToPrivateAnswersOnceEnvoysListHoldsTheProject(t *testing.T) {
 	t.Parallel()
 	restored := newRestoredStart(t)
-	restored.env = map[string]string{"DISPATCH_PRIVATE_SWITCH": "ONE"}
+	restored.env = switchOfOne
 	process, first := restored.start(t, restored.nats)
 	first.require(t, process, http.StatusOK)
 	answer := process.send(t, http.MethodPut, "/api/v2/projects/ONE/access", `{"visibility":"private"}`, asUser(privateStartAdmin))
@@ -195,6 +217,176 @@ func TestASwitchToPrivateAnswersOnceEnvoysListHoldsTheProject(t *testing.T) {
 	}
 }
 
+func (s *restoredStart) listSessionDatabases(t *testing.T) (asStore http.Header) {
+	t.Helper()
+	const subject = "system:serviceaccount:example:session-databases"
+	issuer := oidctest.New(t)
+	token := issuer.Mint(t, issuer.PublishKey(t, "store-key"), issuer.Claims(subject, issuerDownAudience))
+	s.env["DISPATCH_OIDC_ISSUER"], s.env["DISPATCH_OIDC_AUDIENCE"] = issuer.URL(), issuerDownAudience
+	s.env["DISPATCH_PRIVACY_STORES"] = privateprojects.SessionDatabases + "/" + subject + ",archive/system:serviceaccount:example:archive"
+	return http.Header{"Authorization": {"Bearer " + token}}
+}
+
+func (s *restoredStart) addSwitchable(t *testing.T, daemonSignedIn bool, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		if _, err := s.database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, owner) values ($1, $1, $2, $2)`, key, privateStartOwner); err != nil {
+			t.Fatalf("seed the project %s: %v", key, err)
+		}
+		s.env["DISPATCH_PRIVATE_SWITCH"] += "," + key
+		if !daemonSignedIn {
+			continue
+		}
+		if _, err := store.RecordSessionUse(t.Context(), s.database.Pool, store.SessionUse{
+			Session: contracts.LegionDaemonSessionPrefix + key, Projects: []string{key}, Broker: true,
+		}); err != nil {
+			t.Fatalf("seed the sign-in of the daemon of %s: %v", key, err)
+		}
+	}
+}
+
+type pressAnswer struct {
+	httpAnswer
+	took       time.Duration
+	Visibility string `json:"visibility"`
+	Behind     bool   `json:"session_database_unconfirmed"`
+}
+
+func (p *dispatchProcess) press(key, visibility string) <-chan pressAnswer {
+	answered := make(chan pressAnswer, 1)
+	go func() {
+		sent := time.Now()
+		answer, err := p.trySend(http.MethodPut, "/api/v2/projects/"+key+"/access", `{"visibility":"`+visibility+`"}`, asUser(privateStartOwner))
+		if err != nil {
+			answer.body = []byte(err.Error())
+		}
+		pressed := pressAnswer{httpAnswer: answer, took: time.Since(sent)}
+		_ = json.Unmarshal(answer.body, &pressed)
+		answered <- pressed
+	}()
+	return answered
+}
+
+func (p *dispatchProcess) pressAsThePage(t *testing.T, key string) pressAnswer {
+	t.Helper()
+	const pageAttempt = 15 * time.Second
+	sent := time.Now()
+	return testwait.UntilPolling(t, time.Second, "the answer to the page's switch of "+key, func() (pressAnswer, bool) {
+		ctx, cancel := context.WithTimeout(p.requestContext(), pageAttempt)
+		defer cancel()
+		answer, err := p.trySendWithin(ctx, http.MethodPut, "/api/v2/projects/"+key+"/access", `{"visibility":"private"}`, asKeyed(privateStartOwner, "switch-of-"+key))
+		if err != nil {
+			answer.body = []byte(err.Error())
+		}
+		return pressAnswer{httpAnswer: answer, took: time.Since(sent)}, err == nil && answer.code() != contracts.IdempotencyKeyInFlight
+	})
+}
+
+func (p *dispatchProcess) newestSwitch(t *testing.T, key string, asStore http.Header) (state string, revision int64) {
+	t.Helper()
+	answer := p.send(t, http.MethodGet, "/api/v2/projects/"+key+"/privacy-state", "", asStore)
+	var read struct {
+		State    string `json:"state"`
+		Revision int64  `json:"revision"`
+	}
+	if err := json.Unmarshal(answer.body, &read); err != nil || answer.status != http.StatusOK {
+		t.Fatalf("the store reads the privacy state of %s as %d %s, want 200", key, answer.status, answer.body)
+	}
+	return read.State, read.Revision
+}
+
+func (p *dispatchProcess) confirmNewestSwitch(t *testing.T, key string, asStore http.Header) {
+	t.Helper()
+	revision := testwait.Until(t, "the newest switch of "+key+" to say private", func() (int64, bool) {
+		state, revision := p.newestSwitch(t, key, asStore)
+		return revision, state == model.ProjectPrivate
+	})
+	path := "/api/v2/projects/" + key + "/privacy-state/acks/" + privateprojects.SessionDatabases
+	if answer := p.send(t, http.MethodPut, path, fmt.Sprintf(`{"revision":%d,"held":"held"}`, revision), asStore); answer.status != http.StatusOK {
+		t.Fatalf("the store's confirmation of %s at %d answers %d %s, want 200", key, revision, answer.status, answer.body)
+	}
+}
+
+func TestASwitchToPrivateWaitsForTheSessionDatabase(t *testing.T) {
+	t.Parallel()
+	const limit = 20 * time.Second
+	restored := newRestoredStart(t)
+	restored.env = maps.Clone(switchOfOne)
+	restored.addSwitchable(t, true, "PROMPT", "LATE", "UNDONE")
+	asStore := restored.listSessionDatabases(t)
+	process, first := restored.start(t, restored.nats)
+	first.require(t, process, http.StatusOK)
+	pressed := func(t *testing.T, what string, answered <-chan pressAnswer) pressAnswer {
+		t.Helper()
+		return testwait.Receive(t, "the answer to "+what, answered)
+	}
+	t.Run("it confirms during the wait", func(t *testing.T) {
+		t.Parallel()
+		answered := process.press("PROMPT", model.ProjectPrivate)
+		process.confirmNewestSwitch(t, "PROMPT", asStore)
+		if answer := pressed(t, "the switch", answered); answer.status != http.StatusOK || answer.Visibility != model.ProjectPrivate || answer.took >= limit {
+			t.Errorf("the switch answers %d %s after %s, want 200 private within %s", answer.status, answer.body, answer.took, limit)
+		}
+	})
+	t.Run("it confirms late", func(t *testing.T) {
+		t.Parallel()
+		answer := process.pressAsThePage(t, "LATE")
+		if answer.status != http.StatusConflict || answer.code() != "PRIVATE_STORE_BEHIND" || answer.took < limit || answer.took > limit+5*time.Second {
+			t.Errorf("the switch with no confirmation answers %d %s after %s, want 409 PRIVATE_STORE_BEHIND after %s", answer.status, answer.body, answer.took, limit)
+		}
+		process.requireReadsAsMissing(t, "LATE")
+		process.confirmNewestSwitch(t, "LATE", asStore)
+		if answer := pressed(t, "the switch sent again", process.press("LATE", model.ProjectPrivate)); answer.status != http.StatusOK || answer.took >= limit {
+			t.Errorf("the switch sent again after the confirmation answers %d %s after %s, want 200 at once", answer.status, answer.body, answer.took)
+		}
+	})
+	t.Run("a switch back to public", func(t *testing.T) {
+		t.Parallel()
+		answered := process.press("UNDONE", model.ProjectPrivate)
+		testwait.Eventually(t, "the newest switch of UNDONE to say private", func() bool {
+			state, _ := process.newestSwitch(t, "UNDONE", asStore)
+			return state == model.ProjectPrivate
+		})
+		if answer := pressed(t, "the switch to public", process.press("UNDONE", model.ProjectPublic)); answer.status != http.StatusOK || answer.took >= limit {
+			t.Errorf("the switch back to public answers %d %s after %s, want 200 at once", answer.status, answer.body, answer.took)
+		}
+		if answer := pressed(t, "the switch that waits", answered); answer.status != http.StatusOK || answer.Visibility != model.ProjectPublic || answer.took >= limit {
+			t.Errorf("the switch that waited answers %d %s after %s, want 200 public once the project is public", answer.status, answer.body, answer.took)
+		}
+	})
+	t.Run("the project's daemon never signed in", func(t *testing.T) {
+		t.Parallel()
+		if answer := pressed(t, "the switch", process.press("ONE", model.ProjectPrivate)); answer.status != http.StatusOK || answer.took >= limit {
+			t.Errorf("the switch answers %d %s after %s, want 200 with no wait for the store", answer.status, answer.body, answer.took)
+		}
+	})
+}
+
+func TestASwitchToPrivateWaitsForASessionDatabaseThatNobodyMayConfirm(t *testing.T) {
+	t.Parallel()
+	const limit = 20 * time.Second
+	restored := newRestoredStart(t)
+	restored.env = maps.Clone(switchOfOne)
+	restored.addSwitchable(t, true, "SILENT")
+	unlisted := restored.listSessionDatabases(t)
+	delete(restored.env, "DISPATCH_PRIVACY_STORES")
+	restored.env["DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY"] = privateprojects.SessionDatabases
+	process, first := restored.start(t, restored.nats)
+	first.require(t, process, http.StatusOK)
+	answer := process.pressAsThePage(t, "SILENT")
+	if answer.status != http.StatusConflict || answer.code() != "PRIVATE_STORE_BEHIND" || answer.took < limit || answer.took > limit+5*time.Second {
+		t.Errorf("the switch that nobody may confirm answers %d %s after %s, want 409 PRIVATE_STORE_BEHIND after %s", answer.status, answer.body, answer.took, limit)
+	}
+	process.requireReadsAsMissing(t, "SILENT")
+	path := "/api/v2/projects/SILENT/privacy-state"
+	if read := process.send(t, http.MethodGet, path, "", unlisted); read.status != http.StatusUnauthorized {
+		t.Errorf("the store's service account reads the privacy state with its account in no setting: %d %s, want 401", read.status, read.body)
+	}
+	if confirmed := process.send(t, http.MethodPut, path+"/acks/"+privateprojects.SessionDatabases, `{"revision":1,"held":"held"}`, unlisted); confirmed.status != http.StatusUnauthorized {
+		t.Errorf("the store's service account confirms with its account in no setting: %d %s, want 401", confirmed.status, confirmed.body)
+	}
+}
+
 func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
 	t.Parallel()
 	switchTo := func(t *testing.T, process *dispatchProcess) (httpAnswer, time.Duration) {
@@ -206,7 +398,7 @@ func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
 	t.Run("Dispatch runs without NATS", func(t *testing.T) {
 		t.Parallel()
 		restored := newRestoredStart(t)
-		restored.env = map[string]string{"DISPATCH_PRIVATE_SWITCH": "ONE"}
+		restored.env = switchOfOne
 		process, first := restored.start(t, "")
 		first.require(t, process, http.StatusOK)
 		if answer, _ := switchTo(t, process); answer.status != http.StatusOK {
@@ -214,17 +406,39 @@ func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
 		}
 		process.requireReadsAsMissing(t, "ONE")
 	})
+	t.Run("Dispatch is a static NATS user, which cannot write the list", func(t *testing.T) {
+		t.Parallel()
+		restored := newStaticUserStart(t)
+		maps.Copy(restored.env, switchOfOne)
+		process, first := restored.start(t, restored.nats)
+		first.require(t, process, http.StatusOK)
+		for _, body := range []string{`{"visibility":"private"}`, `{"visibility":"private","add_daemon_person":"` + privateStartMember + `"}`} {
+			answer := process.send(t, http.MethodPut, "/api/v2/projects/ONE/access", body, asUser(privateStartOwner))
+			if answer.status != http.StatusConflict || answer.code() != "PRIVATE_SWITCH_UNAVAILABLE" {
+				t.Errorf("%s answers %d %s, want 409 PRIVATE_SWITCH_UNAVAILABLE", body, answer.status, answer.body)
+			}
+		}
+		if read := process.send(t, http.MethodGet, "/api/v2/projects/ONE/access", "", asUser(privateStartMember)); read.status != http.StatusOK {
+			t.Errorf("after the refused switch a full member reads the project as %d %s, want 200", read.status, read.body)
+		}
+	})
 	t.Run("NATS is silent", func(t *testing.T) {
 		t.Parallel()
 		restored := newRestoredStart(t)
-		restored.env = map[string]string{"DISPATCH_PRIVATE_SWITCH": "ONE"}
+		restored.env = maps.Clone(switchOfOne)
+		restored.addSwitchable(t, true, "BOTH")
+		restored.listSessionDatabases(t)
 		proxy := testnats.StartProxy(t, restored.nats)
 		process, first := restored.start(t, proxy.URL())
 		first.require(t, process, http.StatusOK)
 		proxy.Freeze()
+		neither := process.press("BOTH", model.ProjectPrivate)
 		answer, took := switchTo(t, process)
-		if answer.status != http.StatusConflict || answer.code() != "PRIVATE_LIST_BEHIND" || took < 10*time.Second {
-			t.Errorf("the switch answers %d %s after %s, want 409 PRIVATE_LIST_BEHIND after 10s", answer.status, answer.body, took)
+		if answer.status != http.StatusConflict || answer.code() != "PRIVATE_LIST_BEHIND" || took < 10*time.Second || strings.Contains(string(answer.body), "session_database") {
+			t.Errorf("the switch answers %d %s after %s, want 409 PRIVATE_LIST_BEHIND after 10s, with no word of a session database", answer.status, answer.body, took)
+		}
+		if answer := testwait.Receive(t, "the answer to the switch that neither confirms", neither); answer.code() != "PRIVATE_LIST_BEHIND" || !answer.Behind || answer.took < 20*time.Second {
+			t.Errorf("the switch that the session database has not confirmed either answers %d %s after %s, want 409 PRIVATE_LIST_BEHIND with session_database_unconfirmed after 20s", answer.status, answer.body, answer.took)
 		}
 		process.requireReadsAsMissing(t, "ONE")
 		proxy.Restore()

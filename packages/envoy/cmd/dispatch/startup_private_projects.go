@@ -17,7 +17,7 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 	if state.natsClient == nil {
 		return func() {}
 	}
-	if state.boot.NATSCredential.StaticUser() {
+	if state.cannotListPrivateProjects() {
 		slog.Info("dispatch: the private-projects bucket is not written: Dispatch connects as a static NATS user, whose grant holds none of the bucket's calls")
 		return func() {}
 	}
@@ -38,11 +38,24 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 	return func() { closeNATSOnExit(clock.Real(), natsExitClient{"private-projects", bucket.Close}) }
 }
 
+func (state *startupState) cannotListPrivateProjects() bool {
+	return state.natsClient != nil && state.boot.NATSCredential.StaticUser()
+}
+
 func (state *startupState) awaitPrivateListed(ctx context.Context, project string) (visibility string, err error) {
 	if state.natsClient == nil {
 		return model.ProjectPrivate, nil
 	}
 	return state.privateProjects.AwaitListed(ctx, project)
+}
+
+func (state *startupState) awaitPrivateHeld() func(ctx context.Context, project string, until time.Time) (visibility string, err error) {
+	if !state.boot.SwitchWaitsForSessionDatabases {
+		return nil
+	}
+	return func(ctx context.Context, project string, until time.Time) (string, error) {
+		return privateprojects.AwaitHeld(ctx, state.database.Pool, project, until)
+	}
 }
 
 func (state *startupState) connectPrivateProjects() (*envoybus.PrivateProjects, error) {

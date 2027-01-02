@@ -72,17 +72,20 @@ var (
 	// account DISPATCH_ACCESS_ACCOUNTS names.
 	AccessAccountMissing   = Condition{"caller no access account"}
 	PrivacyStoreMissing    = Condition{"caller is not a listed privacy store or does not represent the named store"}
-	PrivacyRevisionNotOpen = Condition{"revision is not the project's open privacy preparation"}
+	PrivacyRevisionNotOpen = Condition{"revision is not the project's newest switch to private"}
 	// AccessPersonMissing is a read of a person's access answer that names no person.
 	AccessPersonMissing = Condition{"access answer names no person"}
 )
 
 var (
-	// PrivateSwitchOff is a switch of a project to private that DISPATCH_PRIVATE_SWITCH does not name.
-	PrivateSwitchOff = Condition{"project not named for a switch to private"}
+	// PrivateSwitchOff is a switch to private of a project that DISPATCH_PRIVATE_SWITCH does not name, or in a Dispatch
+	// that signs in to NATS as a static user.
+	PrivateSwitchOff = Condition{"project that this Dispatch does not let be made private"}
 	// PrivateListPending is a project made private that Envoy's list of private projects does not
 	// hold in time.
 	PrivateListPending = Condition{"private project not on Envoy's list in time"}
+	// PrivateStorePending is a project made private whose session database has not confirmed it in time.
+	PrivateStorePending = Condition{"private project not confirmed by its session database in time"}
 	// RestrictedMemberOff is a person made a restricted member, refused in every release before
 	// E6b's.
 	RestrictedMemberOff = Condition{"restricted member not available"}

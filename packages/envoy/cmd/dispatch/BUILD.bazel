@@ -1406,6 +1406,7 @@ go_test(
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/privateprojects",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/processor",
         "//packages/envoy/internal/dispatch/push",

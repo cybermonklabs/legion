@@ -13,9 +13,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPut, Pattern: "/projects/{key}/privacy-state/acks/{store}", Caller: routing.Caller{Kind: routing.CallerPrivacyStore}, Versions: routing.OnlyV2,
 		Internal: core.InternalAddress{Programs: []core.Program{core.PrivacyStore}, Pattern: "/projects/{key}/privacy/acks/{store}"},
 		Sight:    routing.SightPath, FullMembersOnly: true, PrivacyStoresReach: true,
-		Description: "Record a listed store's acknowledgement at the project's open privacy revision. " +
+		Description: "Record a listed store's acknowledgement of the project's newest switch to private, or of one that is being prepared. " +
 			"Send held when access is held, or none when the store holds no data for the project. " +
-			"A listed store can acknowledge only for itself. If the project has no open preparation at that revision, Dispatch returns 409 PRIVACY_REVISION_STALE and records nothing.",
+			"A listed store can acknowledge only for itself. If the revision is an older one, or a switch back to public, Dispatch returns 409 PRIVACY_REVISION_STALE and records nothing.",
 		Handler: (&Server{Server: s}).putProjectPrivacyAck,
 		Body:    routing.RequestBody{Kind: routing.BodyJSON, Type: projectPrivacyAckInput{}},
 		Shape:   core.RouteShape{Status: http.StatusOK, Response: projectPrivacyAck{}},

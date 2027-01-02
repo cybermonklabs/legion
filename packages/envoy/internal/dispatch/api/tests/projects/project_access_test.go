@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -344,6 +345,73 @@ func TestTheSwitchToPrivateAnswersOnceEnvoysListHoldsTheProject(t *testing.T) {
 	}
 }
 
+// A switch to private waits for Envoy's list and for the project's session database beside each other, and for the
+// second until 20 seconds after the request. The answer says which of the two is missing, or both, and the project is
+// private all the same. A wait that finds the project public ends the switch as that.
+func TestTheSwitchToPrivateWaitsForTheSessionDatabaseBesideEnvoy(t *testing.T) {
+	t.Parallel()
+	const private, public = model.ProjectPrivate, model.ProjectPublic
+	type ended struct {
+		visibility string
+		err        error
+	}
+	var listed, held ended
+	var until time.Time
+	meet := make(chan struct{})
+	beside := func(with *ended) (string, error) {
+		select {
+		case meet <- struct{}{}:
+		case <-meet:
+		case <-time.After(10 * time.Second):
+			t.Error("one of the two waits ran 10 s without the other")
+		}
+		return with.visibility, with.err
+	}
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET"},
+		AwaitPrivateListed: func(context.Context, string) (string, error) { return beside(&listed) },
+		AwaitPrivateHeld: func(_ context.Context, _ string, heldUntil time.Time) (string, error) {
+			until = heldUntil
+			return beside(&held)
+		}})
+	f.Project(t, "SECRET")
+	behind := errors.New("behind")
+	for _, test := range []struct {
+		what         string
+		listed, held ended
+		code         apicode.Code
+		visibility   string
+		unconfirmed  bool
+	}{
+		{"whose session database has not confirmed", ended{private, nil}, ended{private, behind}, apicode.PrivateStoreBehind, private, false},
+		{"that neither has confirmed", ended{private, behind}, ended{private, behind}, apicode.PrivateListBehind, private, true},
+		{"that Envoy has not confirmed", ended{private, behind}, ended{private, nil}, apicode.PrivateListBehind, private, false},
+		{"that both have confirmed", ended{private, nil}, ended{private, nil}, apicode.Code{}, private, false},
+		{"that the second wait finds public", ended{private, behind}, ended{public, nil}, apicode.Code{}, public, false},
+	} {
+		listed, held = test.listed, test.held
+		before := time.Now()
+		answer := f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access", map[string]any{"visibility": private}, apitest.AccessOwner)
+		status := http.StatusOK
+		if test.code != (apicode.Code{}) {
+			status = http.StatusConflict
+		}
+		apitest.WantAccess(t, "the switch of a project "+test.what, answer, status, test.code)
+		body := apitest.DecodeBody[struct {
+			Visibility  string
+			Unconfirmed bool `json:"session_database_unconfirmed"`
+		}](t, answer)
+		if body.Unconfirmed != test.unconfirmed || status == http.StatusOK && body.Visibility != test.visibility {
+			t.Errorf("the switch of a project %s answers %s, want %s and session_database_unconfirmed %t", test.what, answer.Body.String(), test.visibility, test.unconfirmed)
+		}
+		if record, _ := projectLeftBy(t, f, "SECRET"); record.Visibility != private {
+			t.Errorf("the switch of a project %s left it %s, want private", test.what, record.Visibility)
+		}
+		if earliest, latest := before.Add(20*time.Second), time.Now().Add(20*time.Second); until.Before(earliest) || until.After(latest) {
+			t.Errorf("the switch of a project %s waits for its session database until %s, want 20 s after the request, from %s to %s", test.what, until, earliest, latest)
+		}
+	}
+}
+
 // What others change while a switch to private waits for Envoy's list decides its answer: the record
 // as it is after the wait where the caller may still read the project, with the visibility the wait
 // ended on, and the record as the switch left it for a caller who no longer may.
@@ -421,50 +489,159 @@ func TestAnAccessListWriteSentAgainUndoesNoNewerOne(t *testing.T) {
 	listed("the remove sent again", true)
 }
 
-// For a project that DISPATCH_PRIVATE_SWITCH does not name, the route refuses the switch to the
-// owner's and an administrator's sign-in alike, and leaves the project's visibility, access record
-// and event log as they were. A switch to public of a project already
-// private (seeded at the store) stands.
-func TestTheSwitchToPrivateIsRefusedForAProjectTheSettingDoesNotName(t *testing.T) {
+func projectLeftBy(t *testing.T, f testserver.AccessFixture, key string) (record model.ProjectAccess, events int) {
+	t.Helper()
+	record, err := access.ReadProject(t.Context(), f.Database.Pool, key, access.VisibilityArgument(*model.ServerViewer))
+	if err != nil {
+		t.Fatalf("read %s's access record: %v", key, err)
+	}
+	if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from events`).Scan(&events); err != nil {
+		t.Fatalf("count the events: %v", err)
+	}
+	return record, events
+}
+
+// For a project that DISPATCH_PRIVATE_SWITCH does not name, and for every project where Dispatch cannot tell Envoy which
+// ones are private, the route refuses the switch to the owner's and an administrator's sign-in alike, and leaves the
+// project's visibility, access record and event log as they were. A switch to public of a project already private (seeded
+// at the store) stands.
+func TestTheSwitchToPrivateIsRefusedWhereDispatchDoesNotLetItThrough(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"NAMED"}})
+	for name, options := range map[string]testserver.TestServerOptions{
+		"the setting does not name the project": {PrivateSwitch: []string{"NAMED"}},
+		"Envoy cannot be told":                  {PrivateSwitch: []string{"SECRET"}, PrivateSwitchUnavailable: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			refusesTheSwitchToPrivate(t, options)
+		})
+	}
+}
+
+func refusesTheSwitchToPrivate(t *testing.T, options testserver.TestServerOptions) {
+	t.Helper()
+	f := testserver.NewAccessFixture(t, options)
 	f.Project(t, "SECRET")
-	record := func(key string) model.ProjectAccess {
-		t.Helper()
-		read, err := access.ReadProject(context.Background(), f.Database.Pool, key, access.VisibilityArgument(*model.ServerViewer))
-		if err != nil {
-			t.Fatalf("read %s's access record: %v", key, err)
-		}
-		return read
-	}
-	events := func() int {
-		t.Helper()
-		var count int
-		if err := f.Database.Pool.QueryRow(context.Background(), `select count(*) from events`).Scan(&count); err != nil {
-			t.Fatalf("count the events: %v", err)
-		}
-		return count
-	}
-	before, eventsBefore := record("SECRET"), events()
+	before, eventsBefore := projectLeftBy(t, f, "SECRET")
 	for _, login := range []string{apitest.AccessOwner, apitest.AccessAdmin} {
 		apitest.WantAccess(t, login+" switches SECRET private", f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access",
 			map[string]any{"visibility": model.ProjectPrivate}, login), http.StatusConflict, apicode.PrivateSwitchUnavailable)
 	}
 	apitest.WantAccess(t, "a switch to private beside a new owner", f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access",
 		map[string]any{"visibility": model.ProjectPrivate, "owner": apitest.AccessFull}, apitest.AccessOwner), http.StatusConflict, apicode.PrivateSwitchUnavailable)
-	if after := record("SECRET"); !reflect.DeepEqual(after, before) || after.Visibility != model.ProjectPublic {
+	after, eventsAfter := projectLeftBy(t, f, "SECRET")
+	if !reflect.DeepEqual(after, before) || after.Visibility != model.ProjectPublic {
 		t.Errorf("SECRET's access record after the refused switches = %+v, want it unchanged, public: %+v", after, before)
 	}
-	if after := events(); after != eventsBefore {
-		t.Errorf("the refused switches moved the event log from %d events to %d", eventsBefore, after)
+	if eventsAfter != eventsBefore {
+		t.Errorf("the refused switches moved the event log from %d events to %d", eventsBefore, eventsAfter)
 	}
 	f.Project(t, "CLOSED")
 	f.MakePrivate(t, "CLOSED")
 	apitest.WantAccess(t, "the owner switches CLOSED, already private, public", f.Send(t, http.MethodPut, "/api/v2/projects/CLOSED/access",
 		map[string]any{"visibility": model.ProjectPublic}, apitest.AccessOwner), http.StatusOK, apicode.Code{})
-	if after := record("CLOSED"); after.Visibility != model.ProjectPublic {
+	if after, _ := projectLeftBy(t, f, "CLOSED"); after.Visibility != model.ProjectPublic {
 		t.Errorf("CLOSED after its switch to public reads %+v, want public", after)
 	}
+}
+
+// The secrets broker gives a project's Legion daemon no new token once the person it signs in for does not see the
+// project. So a switch to private that would leave that person out names them and changes nothing, and with the owner's
+// consent it adds them in the same write.
+func TestTheSwitchToPrivateAddsThePersonOfTheDaemonWithConsentAlone(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET", "OWN", "GIVEN", "FREE"}})
+	const earlier, newest = "earlier@example.com", "newest@example.com"
+	signsInFor := func(project, login string) {
+		t.Helper()
+		if _, err := access.TieSession(t.Context(), f.Database.Pool, contracts.LegionDaemonSessionPrefix+project, login, access.ProofHeld); err != nil {
+			t.Fatalf("sign %s's daemon in for %s: %v", project, login, err)
+		}
+	}
+	type change map[string]any
+	put := func(project, login string, body change) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.Send(t, http.MethodPut, "/api/v2/projects/"+project+"/access", map[string]any(body), login)
+	}
+	changes := func(what, project, login string, body change, visibility string, people ...string) {
+		t.Helper()
+		answer := put(project, login, body)
+		apitest.WantAccess(t, what, answer, http.StatusOK, apicode.Code{})
+		if record := apitest.DecodeBody[model.ProjectAccess](t, answer); record.Visibility != visibility || !slices.Equal(record.People, people) {
+			t.Errorf("%s leaves it %s with %v on its list, want %s with %v", what, record.Visibility, record.People, visibility, people)
+		}
+	}
+	refuses := func(what, project, login string, body change, code apicode.Code) *httptest.ResponseRecorder {
+		t.Helper()
+		before, eventsBefore := projectLeftBy(t, f, project)
+		answer := put(project, login, body)
+		apitest.WantAccess(t, what, answer, code.Status(), code)
+		if after, eventsAfter := projectLeftBy(t, f, project); !reflect.DeepEqual(after, before) || eventsAfter != eventsBefore {
+			t.Errorf("%s left %+v and %d events, want what it found: %+v and %d", what, after, eventsAfter, before, eventsBefore)
+		}
+		return answer
+	}
+	names := func(what, project, login string, body change, person string) {
+		t.Helper()
+		refusal := apitest.DecodeBody[struct{ Error, Person string }](t, refuses(what, project, login, body, apicode.DaemonPersonNotListed))
+		if refusal.Person != person || !strings.Contains(refusal.Error, person) {
+			t.Errorf("%s names %q and says %q, want %s in both", what, refusal.Person, refusal.Error, person)
+		}
+	}
+	list := func(method, person string) {
+		t.Helper()
+		apitest.WantAccess(t, method+" "+person, f.Send(t, method, "/api/v2/projects/SECRET/access/persons/"+person, nil, apitest.AccessOwner), http.StatusOK, apicode.Code{})
+	}
+	private, public := change{"visibility": model.ProjectPrivate}, change{"visibility": model.ProjectPublic}
+	adding := func(person string) change {
+		return change{"visibility": model.ProjectPrivate, "add_daemon_person": person}
+	}
+
+	f.Project(t, "SECRET")
+	signsInFor("SECRET", earlier)
+	signsInFor("SECRET", newest)
+	for _, login := range []string{apitest.AccessOwner, apitest.AccessAdmin} {
+		names(login+"'s switch", "SECRET", login, private, newest)
+		names(login+"'s switch that adds the earlier person", "SECRET", login, adding(earlier), newest)
+	}
+	list(http.MethodPut, earlier)
+	names("the switch with the earlier person on the list", "SECRET", apitest.AccessOwner, private, newest)
+	refuses("the consent without a switch", "SECRET", apitest.AccessOwner, change{"add_daemon_person": newest}, apicode.ProjectAccessInput)
+	refuses("the consent beside a switch to public", "SECRET", apitest.AccessOwner, change{"visibility": model.ProjectPublic, "add_daemon_person": newest}, apicode.ProjectAccessInput)
+	refuses("the consent for no address", "SECRET", apitest.AccessOwner, adding("newest"), apicode.ProjectAccessInput)
+
+	if _, err := f.Database.Pool.Exec(t.Context(), `insert into project_access (project_key, principal_kind, principal, added_by)
+		select 'SECRET', 'person', 'filler-' || n || '@example.com', '{}'::jsonb from generate_series(2, $1::int) n`, access.MaxPrincipals); err != nil {
+		t.Fatalf("fill SECRET's list: %v", err)
+	}
+	refuses("the switch that adds the newest person to a full list", "SECRET", apitest.AccessOwner, adding(newest), apicode.AccessListFull)
+	if _, err := f.Database.Pool.Exec(t.Context(), `delete from project_access where project_key = 'SECRET' and principal like 'filler-%'`); err != nil {
+		t.Fatalf("make room on SECRET's list: %v", err)
+	}
+	changes("the switch that adds the newest person", "SECRET", apitest.AccessOwner, adding("Newest@Example.com"), model.ProjectPrivate, earlier, newest)
+	changes("the switch to public", "SECRET", apitest.AccessOwner, public, model.ProjectPublic, earlier, newest)
+	changes("the switch with the newest person on the list", "SECRET", apitest.AccessOwner, private, model.ProjectPrivate, earlier, newest)
+	list(http.MethodDelete, newest)
+	changes("the switch of a private project sent again", "SECRET", apitest.AccessOwner, adding(newest), model.ProjectPrivate, earlier)
+	changes("the switch to public without the newest person", "SECRET", apitest.AccessOwner, public, model.ProjectPublic, earlier)
+	changes("an administrator's switch that adds the newest person", "SECRET", apitest.AccessAdmin, adding(newest), model.ProjectPrivate, earlier, newest)
+
+	f.Project(t, "OWN")
+	signsInFor("OWN", apitest.AccessOwner)
+	given := change{"visibility": model.ProjectPrivate, "owner": apitest.AccessFull}
+	names("a switch that gives away the project of its daemon's person", "OWN", apitest.AccessOwner, given, apitest.AccessOwner)
+	changes("the switch of a project whose daemon signs in for its owner", "OWN", apitest.AccessOwner, adding(apitest.AccessOwner), model.ProjectPrivate)
+	changes("the switch to public of a project whose daemon signs in for its owner", "OWN", apitest.AccessOwner, public, model.ProjectPublic)
+	given["add_daemon_person"] = apitest.AccessOwner
+	changes("a switch that gives the project away and keeps its daemon's person", "OWN", apitest.AccessOwner, given, model.ProjectPrivate, apitest.AccessOwner)
+
+	f.Project(t, "GIVEN")
+	signsInFor("GIVEN", apitest.AccessFull)
+	changes("a switch that gives the project to its daemon's person", "GIVEN", apitest.AccessOwner,
+		change{"visibility": model.ProjectPrivate, "owner": apitest.AccessFull}, model.ProjectPrivate)
+
+	f.Project(t, "FREE")
+	changes("the switch of a project whose daemon never signed in, with somebody to add", "FREE", apitest.AccessOwner, adding(newest), model.ProjectPrivate)
 }
 
 func storedAccess(t *testing.T, f testserver.AccessFixture, key string) string {

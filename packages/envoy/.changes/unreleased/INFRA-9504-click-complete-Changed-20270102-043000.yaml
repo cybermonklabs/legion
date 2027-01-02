@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Dispatch: the switch that makes a project private does two more things. Where the project's Legion
+  daemon signs in for a person who is neither the owner nor on the list, the Access page asks once
+  whether to add them, and the same click adds them and makes the project private. Until
+  `add_daemon_person` names them, `PUT /api/v2/projects/{key}/access` answers
+  `409 DAEMON_PERSON_NOT_LISTED` with their address in `person`, and changes nothing. Where the new
+  setting `DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY` or `DISPATCH_PRIVACY_STORES` names the store
+  `session-databases` and the project's Legion daemon has signed in, the answer also waits up to 20
+  seconds for that store to confirm the switch. Without it the project is private and the answer is
+  `409 PRIVATE_STORE_BEHIND`. A store in `DISPATCH_PRIVACY_STORES` can confirm the
+  newest switch to private after it is made, and no longer only while it is prepared. A Dispatch that
+  connects to NATS as a static user starts while `DISPATCH_PRIVATE_SWITCH` names a project, and
+  refuses each switch to private with `409 PRIVATE_SWITCH_UNAVAILABLE`.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-9504

@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -11,7 +12,9 @@ type ProjectsDepsInput struct {
 	AccessAccounts           []core.ServiceSubject
 	PrivacyStores            core.PrivacyStores
 	PrivateSwitch            []string
+	PrivateSwitchUnavailable bool
 	AwaitPrivateListed       func(ctx context.Context, project string) (visibility string, err error)
+	AwaitPrivateHeld         func(ctx context.Context, project string, until time.Time) (visibility string, err error)
 	ProjectRepositoryReaders []core.ServiceSubject
 	SessionMoveConsumers     []core.ServiceSubject
 	SessionMoveLegacy        core.SessionMoveLegacy

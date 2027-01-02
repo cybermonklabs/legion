@@ -136,7 +136,7 @@
     }
   },
   "put": {
-    "description": "Change the project's visibility, its owner, or both, in one write, as its owner or an administrator (DISPATCH_ADMINS), each a full member. An administrator's agent credential writes only a project its own list names, whatever its visibility; any other caller who sees the project is 403 PROJECT_OWNER_REQUIRED. visibility public shows the project to every full member. visibility private hides it at once from everyone its list does not name, and answers once Envoy holds the project as private too, some seconds later. When Envoy's list of private projects does not hold it within 10 seconds, the project is private and the answer is 409 PRIVATE_LIST_BEHIND; the same request with a new Idempotency-Key waits again. visibility private is refused 409 PRIVATE_SWITCH_UNAVAILABLE, with nothing changed, unless DISPATCH_PRIVATE_SWITCH names the project. owner gives the project to a full member who has signed in (400 OWNER_NOT_ALLOWED otherwise). A body that names neither is 400 PROJECT_ACCESS_INPUT. Each change appends project.access_changed naming the caller. A value the project has already is no change and writes nothing, except that visibility public cancels a switch to private that is not cancelled yet. Answers the project's access as the write left it.",
+    "description": "Change the project's visibility, its owner, or both, in one write, as its owner or an administrator (DISPATCH_ADMINS), each a full member. An administrator's agent credential writes only a project its own list names, whatever its visibility; any other caller who sees the project is 403 PROJECT_OWNER_REQUIRED. visibility public shows the project to every full member. visibility private hides it at once from everyone its list does not name, and answers once Envoy holds the project as private too, some seconds later. When Envoy's list of private projects does not hold it within 10 seconds, the project is private and the answer is 409 PRIVATE_LIST_BEHIND; the same request with a new Idempotency-Key waits again. Where DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY or DISPATCH_PRIVACY_STORES names the store session-databases and the project's Legion daemon has signed in, the answer also waits until that store has acknowledged the project's newest switch to private. Without it 20 seconds after the request, the project is private and the answer is 409 PRIVATE_STORE_BEHIND, or PRIVATE_LIST_BEHIND with session_database_unconfirmed true where Envoy's list does not hold the project either. Two refusals of visibility private change nothing. 409 PRIVATE_SWITCH_UNAVAILABLE: DISPATCH_PRIVATE_SWITCH does not name the project, or this Dispatch signs in to NATS as a static user, which cannot tell Envoy which projects are private. 409 DAEMON_PERSON_NOT_LISTED, for a public project: its Legion daemon signs in for a person who is neither its owner nor on its list, so the daemon would stop. The body has their email as person. The same request with add_daemon_person naming them adds them to the list and makes the project private, or does neither. owner gives the project to a full member who has signed in (400 OWNER_NOT_ALLOWED otherwise). A body that names neither is 400 PROJECT_ACCESS_INPUT. Each change appends project.access_changed naming the caller. A value the project has already is no change and writes nothing, except that visibility public cancels a switch to private that is not cancelled yet. Answers the project's access as the write left it.",
     "operationId": "putApiV2ProjectsByKeyAccess",
     "parameters": [
       {
@@ -265,6 +265,32 @@
             }
           }
         }
+      },
+      "409": {
+        "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ProjectAccessRefusedBodyProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                }
+              ]
+            }
+          }
+        }
       }
     },
     "x-auth": "any",
@@ -273,6 +299,7 @@
       "approve"
     ],
     "x-refusal-codes": {
+      "ACCESS_LIST_FULL": 409,
       "ACTOR_SESSION_MISMATCH": 403,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
@@ -282,6 +309,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "DAEMON_PERSON_NOT_LISTED": 409,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
       "EPOCH_INPUT": 400,
@@ -305,6 +333,7 @@
       "OIDC_TOKEN_INVALID": 401,
       "OWNER_NOT_ALLOWED": 400,
       "PRIVATE_LIST_BEHIND": 409,
+      "PRIVATE_STORE_BEHIND": 409,
       "PRIVATE_SWITCH_UNAVAILABLE": 409,
       "PROJECT_ACCESS_INPUT": 400,
       "PROJECT_NOT_FOUND": 404,

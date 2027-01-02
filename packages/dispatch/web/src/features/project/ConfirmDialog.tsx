@@ -3,7 +3,12 @@ import { type ReactNode, useRef } from "react";
 
 import { armHeldClick } from "../../components/held-press";
 import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
+import {
+  AppDialog,
+  AppDialogActions,
+  type AppDialogProps,
+  AppDialogTitle,
+} from "../shell/AppDialog";
 
 export function ConfirmDialog({
   title,
@@ -13,6 +18,7 @@ export function ConfirmDialog({
   focusFirst = "confirm",
   onCancel,
   onConfirm,
+  pressOutside,
   problem,
 }: {
   title: string;
@@ -22,6 +28,7 @@ export function ConfirmDialog({
   focusFirst?: "cancel" | "confirm";
   onCancel: () => void;
   onConfirm: (control: HTMLButtonElement) => void;
+  pressOutside?: AppDialogProps["pressOutside"];
   problem?: string;
 }): ReactNode {
   const firstRef = useRef<HTMLButtonElement>(null);
@@ -33,6 +40,7 @@ export function ConfirmDialog({
       label={title}
       onClose={onCancel}
       placement="top"
+      pressOutside={pressOutside}
       width="lg"
     >
       <AppDialogTitle>{title}</AppDialogTitle>

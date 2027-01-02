@@ -192,6 +192,8 @@ func (startup *startupState) configureRuntime() {
 	}
 	built.GitHubConditional = gitHubConditional
 	built.AwaitPrivateListed = startup.awaitPrivateListed
+	built.AwaitPrivateHeld = startup.awaitPrivateHeld()
+	built.PrivateSwitchUnavailable = startup.cannotListPrivateProjects()
 	testHookModels(&built, boot.Writing, pacer, startup.exitBoot)
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
@@ -352,8 +354,6 @@ func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
 	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID}
 }
 
-// postsDeps is what the API needs to send comments and messages, and to take the replies to them. A process
-// without the worker role has no role sender, and still takes the replies to what the role service sent.
 func (state *startupState) postsDeps() conversations.PostsDepsInput {
 	return conversations.PostsDepsInput{
 		AgentPublisher: state.agentPublisher, SessionCopyForm: state.boot.SessionCopyForm,
