@@ -23,6 +23,7 @@ type dispatchRoleFront struct {
 }
 
 var roleFrontLabelRule = regexp.MustCompile(`^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$`)
+var dispatchGroupNameRule = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
 func newDispatchRoleFront(args *DispatchArgs, namespace string) (dispatchRoleFront, error) {
 	values := map[string]string{"roleFront": args.RoleFront, "roleGroup": args.RoleGroup, "rolePrincipalPrefix": args.RolePrincipalPrefix}
@@ -30,11 +31,17 @@ func newDispatchRoleFront(args *DispatchArgs, namespace string) (dispatchRoleFro
 	if err != nil {
 		var setting *rolefront.SettingError
 		if errors.As(err, &setting) {
-			return dispatchRoleFront{}, core.InputErrorf(setting.Setting, "%v", err)
+			return dispatchRoleFront{}, core.InputErrorf(setting.Setting, "%w", err)
 		}
 		return dispatchRoleFront{}, err
 	}
 	f := dispatchRoleFront{enforce: front.Enforced(), namespace: namespace}
+	if f.enforce {
+		local, _, _ := strings.Cut(front.Group("admin"), "@")
+		if !dispatchGroupNameRule.MatchString("workspace." + local) {
+			return dispatchRoleFront{}, core.InputErrorf("roleGroup", "roleGroup must give admin a group whose local part forms a Dispatch group name with the workspace. prefix. The full name must match %s", dispatchGroupNameRule)
+		}
+	}
 	for _, in := range []struct{ setting, value string }{
 		{"DISPATCH_ROLE_FRONT", args.RoleFront}, {"DISPATCH_ROLE_GROUP", args.RoleGroup}, {"DISPATCH_ROLE_PRINCIPAL_PREFIX", args.RolePrincipalPrefix},
 	} {
@@ -71,6 +78,44 @@ func newDispatchRoleFront(args *DispatchArgs, namespace string) (dispatchRoleFro
 			"the app's NetworkPolicy then admits only those pods to 8766, so no other caller can reach Dispatch and set x-theorem-roles itself")
 	}
 	return f, nil
+}
+
+func (f dispatchRoleFront) refuseOwnPods(s dispatchSettings, mergeWindow bool) error {
+	if !f.enforce || f.namespace != s.namespace {
+		return nil
+	}
+	deployments := append(dispatchAppPodNames(s), s.hostname+"-listener")
+	if s.frontDoor {
+		deployments = append(deployments, s.hostname+"-tailnet")
+	}
+	if mergeWindow {
+		deployments = append(deployments, dispatchMergeWindowName(s))
+	}
+	for _, name := range deployments {
+		if f.selects(dispatchDeploymentLabels(name)) {
+			return core.InputErrorf("roleFrontPods", "roleFrontPods selects this component's Deployment %q in namespace %q. Select only the role front's pods", name, s.namespace)
+		}
+	}
+	if s.migrateStep && f.selects(dispatchMigratePodLabels(s)) {
+		return core.InputErrorf("roleFrontPods", "roleFrontPods selects this component's Job %q in namespace %q. Select only the role front's pods", dispatchMigrateJobName(s), s.namespace)
+	}
+	return nil
+}
+
+func (f dispatchRoleFront) selects(labels map[string]string) bool {
+	for key, value := range f.pods {
+		if label, present := labels[key]; !present || label != value {
+			return false
+		}
+	}
+	return true
+}
+
+func (f dispatchRoleFront) ingress() networkingv1.NetworkPolicyIngressRuleArray {
+	if f.pods == nil {
+		return nil
+	}
+	return networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(8766, networkingv1.NetworkPolicyPeerArray{f.peer()})}
 }
 
 func (f dispatchRoleFront) peer() networkingv1.NetworkPolicyPeerArgs {

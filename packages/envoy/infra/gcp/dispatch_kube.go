@@ -536,7 +536,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 
 	deployment := func(name string, replicas, maxSurge int, autoscaled bool, pdbMinAvailable int, annotations pulumi.StringMap, pod corev1.PodSpecArgs, creator bool, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
-		selector := &metav1.LabelSelectorArgs{MatchLabels: pulumi.StringMap{"app": pulumi.String(name)}}
+		labels := pulumi.ToStringMap(dispatchDeploymentLabels(name))
+		selector := &metav1.LabelSelectorArgs{MatchLabels: labels}
 		pod.Affinity, pod.TopologySpreadConstraints = dispatchSpread(selector)
 		pod.PriorityClassName = priorityClassName
 		opts = append(opts, priorityClassWait...)
@@ -561,7 +562,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 				Strategy: deploymentStrategy(strategy),
 				Selector: selector,
 				Template: corev1.PodTemplateSpecArgs{
-					Metadata: &metav1.ObjectMetaArgs{Labels: pulumi.StringMap{"app": pulumi.String(name)}, Annotations: annotations},
+					Metadata: &metav1.ObjectMetaArgs{Labels: labels, Annotations: annotations},
 					Spec:     pod,
 				},
 			},
@@ -597,20 +598,14 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 
 	podPeer := func(app string) networkingv1.NetworkPolicyPeerArgs {
-		return labelPeer(map[string]string{"app": app})
+		return labelPeer(dispatchDeploymentLabels(app))
 	}
 	policy := func(name string, ingress networkingv1.NetworkPolicyIngressRuleArray) error {
-		_, err := networkPolicy(ctx, name, s.namespace, map[string]string{"app": name}, ingress, child...)
+		_, err := networkPolicy(ctx, name, s.namespace, dispatchDeploymentLabels(name), ingress, child...)
 		return err
 	}
 
-	appPodNames := []string{s.hostname}
-	if len(s.roles) > 0 {
-		appPodNames = make([]string, len(s.roles))
-		for i, entry := range s.roles {
-			appPodNames[i] = entry.name
-		}
-	}
+	appPodNames := dispatchAppPodNames(s)
 	appPeers := make(networkingv1.NetworkPolicyPeerArray, len(appPodNames), len(appPodNames)+1)
 	for i, app := range appPodNames {
 		appPeers[i] = podPeer(app)
@@ -1030,13 +1025,21 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	appGrantWait := pulumi.DependsOn(appGrants)
 	appOpts := []pulumi.ResourceOption{appGrantWait}
+	frontIngress := s.roleFront.ingress()
+	if s.roleFront.enforce {
+		appPolicy, err := networkPolicy(ctx, s.hostname, s.namespace, dispatchDeploymentLabels(s.hostname), frontIngress, child...)
+		if err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		appOpts = append(appOpts, pulumi.DependsOn([]pulumi.Resource{appPolicy}))
+	}
 	if s.migrateStep {
 		jobName := dispatchMigrateJobName(s)
 		migrate := containers[len(containers)-1]
 		migrate.Command = pulumi.StringArray{pulumi.String(dispatchCommand), pulumi.String("migrate")}
 		jobPod := appPod(migrate)
 		jobPod.RestartPolicy = pulumi.String("OnFailure")
-		jobLabels := map[string]string{"dispatch-migrate": s.hostname}
+		jobLabels := dispatchMigratePodLabels(s)
 		jobPodAnnotations := dispatchPodAnnotations(0, appSecrets)
 		jobPolicy, err := networkPolicy(ctx, jobName, s.namespace, jobLabels, nil, child...)
 		if err != nil {
@@ -1144,24 +1147,20 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return dispatchAccountUIDs{}, err
 	}
 
-	appIngress := networkingv1.NetworkPolicyIngressRuleArray{}
-	if len(args.AllowedNamespaces) > 0 {
-		appIngress = append(appIngress, ingressFrom(8766, namespacePeers(args.AllowedNamespaces)))
-	}
-	if len(args.LoadBalancerSourceRanges) > 0 {
-		appIngress = append(appIngress, ingressFrom(8766, ipBlockPeers(args.LoadBalancerSourceRanges)))
-	}
-	if s.frontDoor {
-		appIngress = append(appIngress, ingressFrom(8766, networkingv1.NetworkPolicyPeerArray{podPeer(tailnetName)}))
-	}
-	if s.roleFront.enforce {
-		appIngress = networkingv1.NetworkPolicyIngressRuleArray{}
-	}
-	if s.roleFront.pods != nil {
-		appIngress = append(appIngress, ingressFrom(8766, networkingv1.NetworkPolicyPeerArray{s.roleFront.peer()}))
-	}
-	if err := policy(s.hostname, appIngress); err != nil {
-		return dispatchAccountUIDs{}, err
+	if !s.roleFront.enforce {
+		appIngress := networkingv1.NetworkPolicyIngressRuleArray{}
+		if len(args.AllowedNamespaces) > 0 {
+			appIngress = append(appIngress, ingressFrom(8766, namespacePeers(args.AllowedNamespaces)))
+		}
+		if len(args.LoadBalancerSourceRanges) > 0 {
+			appIngress = append(appIngress, ingressFrom(8766, ipBlockPeers(args.LoadBalancerSourceRanges)))
+		}
+		if s.frontDoor {
+			appIngress = append(appIngress, ingressFrom(8766, networkingv1.NetworkPolicyPeerArray{podPeer(tailnetName)}))
+		}
+		if err := policy(s.hostname, append(appIngress, frontIngress...)); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
 	}
 	if err := policy(listenerName, networkingv1.NetworkPolicyIngressRuleArray{
 		ingressFrom(core.DefaultListenerPort, appPeers),
@@ -1169,6 +1168,25 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return dispatchAccountUIDs{}, err
 	}
 	return uids, nil
+}
+
+func dispatchAppPodNames(s dispatchSettings) []string {
+	if len(s.roles) == 0 {
+		return []string{s.hostname}
+	}
+	names := make([]string, len(s.roles))
+	for i, entry := range s.roles {
+		names[i] = entry.name
+	}
+	return names
+}
+
+func dispatchDeploymentLabels(name string) map[string]string {
+	return map[string]string{"app": name}
+}
+
+func dispatchMigratePodLabels(s dispatchSettings) map[string]string {
+	return map[string]string{"dispatch-migrate": s.hostname}
 }
 
 func dispatchMigrateJobName(s dispatchSettings) string {
