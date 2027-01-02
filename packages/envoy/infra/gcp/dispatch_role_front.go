@@ -81,7 +81,7 @@ func newDispatchRoleFront(args *DispatchArgs, namespace string) (dispatchRoleFro
 }
 
 func (f dispatchRoleFront) refuseOwnPods(s dispatchSettings, mergeWindow bool) error {
-	if !f.enforce || f.namespace != s.namespace {
+	if f.pods == nil || f.namespace != s.namespace {
 		return nil
 	}
 	deployments := append(dispatchAppPodNames(s), s.hostname+"-listener")

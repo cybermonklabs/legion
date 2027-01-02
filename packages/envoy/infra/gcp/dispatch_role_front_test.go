@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -63,10 +64,12 @@ func TestTheRoleFrontSettingsRenderOnTheAppAlone(t *testing.T) {
 	}
 }
 
-// TestUnderEnforceTheAppAdmitsOnlyTheRoleFront checks that the app's NetworkPolicy admits only the
-// front's pods on port 8766, in the configured namespace or Dispatch's own by default. The unset
-// and off controls keep the namespace rule and the tailnet or load balancer rule on each stack.
-func TestUnderEnforceTheAppAdmitsOnlyTheRoleFront(t *testing.T) {
+// TestRoleFrontPodsLeaveTheFrontTheAppsOnlyIngress checks that with roleFrontPods the app's
+// NetworkPolicy admits only the front's pods on port 8766, in the configured namespace or
+// Dispatch's own by default, with the front on enforce and with it off, so the ingress closes
+// before enforce and a rollback to off keeps it closed. The controls, unset and off without
+// roleFrontPods, keep the namespace rule and the tailnet or load balancer rule on each stack.
+func TestRoleFrontPodsLeaveTheFrontTheAppsOnlyIngress(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
@@ -85,20 +88,24 @@ func TestUnderEnforceTheAppAdmitsOnlyTheRoleFront(t *testing.T) {
 			require.NoError(t, err)
 			others := policyIngressRules(t, unset, "example-dispatch", 2)
 
-			enforce, err := runDispatch(t, dispatchRoleFrontArgs(base, "enforce"), true)
-			require.NoError(t, err)
-			require.Equal(t, "enforce", appEnv(t, enforce)["DISPATCH_ROLE_FRONT"])
-			require.Equal(t, []any{roleFrontRule("dispatch")}, policyIngressRules(t, enforce, "example-dispatch", 1))
+			for _, mode := range []string{"enforce", "off"} {
+				m, err := runDispatch(t, dispatchRoleFrontArgs(base, mode), true)
+				require.NoError(t, err)
+				require.Equal(t, mode, appEnv(t, m)["DISPATCH_ROLE_FRONT"])
+				require.Equal(t, []any{roleFrontRule("dispatch")}, policyIngressRules(t, m, "example-dispatch", 1), mode)
 
-			elsewhere := dispatchRoleFrontArgs(base, "enforce")
-			elsewhere.RoleFrontNamespace = "front"
-			m, err := runDispatch(t, elsewhere, true)
-			require.NoError(t, err)
-			require.Equal(t, []any{roleFrontRule("front")}, policyIngressRules(t, m, "example-dispatch", 1))
+				elsewhere := dispatchRoleFrontArgs(base, mode)
+				elsewhere.RoleFrontNamespace = "front"
+				m, err = runDispatch(t, elsewhere, true)
+				require.NoError(t, err)
+				require.Equal(t, []any{roleFrontRule("front")}, policyIngressRules(t, m, "example-dispatch", 1), mode)
+			}
 
-			off, err := runDispatch(t, dispatchRoleFrontArgs(base, "off"), true)
+			offWithoutPods := dispatchRoleFrontArgs(base, "off")
+			offWithoutPods.RoleFrontPods = nil
+			off, err := runDispatch(t, offWithoutPods, true)
 			require.NoError(t, err)
-			require.Equal(t, append(others, roleFrontRule("dispatch")), policyIngressRules(t, off, "example-dispatch", 3))
+			require.Equal(t, others, policyIngressRules(t, off, "example-dispatch", 2))
 		})
 	}
 }
@@ -156,33 +163,33 @@ func TestTheRoleFrontInputsAreCheckedAsDispatchChecksTheSettings(t *testing.T) {
 	require.NoError(t, err, "the stored admin group name is exactly 63 characters")
 }
 
-// TestTheRoleFrontProvidesSandboxIngressUnderEnforce checks a render with only roleFrontPods
-// supplying ingress. Both modes refuse when neither input supplies ingress.
-func TestTheRoleFrontProvidesSandboxIngressUnderEnforce(t *testing.T) {
+// TestTheRoleFrontProvidesSandboxIngress checks a sandbox render whose only ingress is roleFrontPods,
+// with the front on enforce and with it off. Both modes refuse when neither allowedNamespaces nor
+// roleFrontPods supplies ingress.
+func TestTheRoleFrontProvidesSandboxIngress(t *testing.T) {
 	t.Parallel()
-	args := dispatchRoleFrontArgs(dispatchSandboxArgs, " enforce ")
-	args.AllowedNamespaces = nil
-	m, err := runDispatch(t, args, true)
-	require.NoError(t, err)
-	require.Equal(t, []any{roleFrontRule("dispatch")}, policyIngressRules(t, m, args.Hostname, 1))
+	for _, mode := range []string{" enforce ", "off"} {
+		args := dispatchRoleFrontArgs(dispatchSandboxArgs, mode)
+		args.AllowedNamespaces = nil
+		m, err := runDispatch(t, args, true)
+		require.NoError(t, err)
+		require.Equal(t, []any{roleFrontRule("dispatch")}, policyIngressRules(t, m, args.Hostname, 1), mode)
+	}
 
-	args.RoleFrontPods = nil
-	_, err = gcp.ResolveDispatch(args)
+	args := dispatchRoleFrontArgs(dispatchSandboxArgs, "enforce")
+	args.AllowedNamespaces, args.RoleFrontPods = nil, nil
+	_, err := gcp.ResolveDispatch(args)
 	requireInputError(t, err, "roleFrontPods")
 
-	args.RoleFront, args.RoleFrontPods = "off", dispatchRoleFrontPods
-	_, err = gcp.ResolveDispatch(args)
-	requireInputError(t, err, "allowedNamespaces")
-
-	args.RoleFrontPods = nil
+	args.RoleFront = "off"
 	_, err = gcp.ResolveDispatch(args)
 	requireInputError(t, err, "allowedNamespaces")
 }
 
-// TestEnforcedRoleFrontRejectsSelectorsMatchingItsOwnPods checks that same-namespace selectors
-// matching a rendered workload are refused. Controls cover off mode, another namespace and a
-// selector with an extra label absent from the workload.
-func TestEnforcedRoleFrontRejectsSelectorsMatchingItsOwnPods(t *testing.T) {
+// TestRoleFrontPodsMatchingDispatchsOwnPodsAreRefused checks that same-namespace selectors matching
+// a rendered workload are refused, with the front on enforce and with it off. Controls cover
+// another namespace and a selector with an extra label absent from the workload.
+func TestRoleFrontPodsMatchingDispatchsOwnPodsAreRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, workload, namespace string
@@ -205,41 +212,48 @@ func TestEnforcedRoleFrontRejectsSelectorsMatchingItsOwnPods(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			args := dispatchRoleFrontArgs(row.base, "enforce")
-			args.RoleFrontPods, args.RoleFrontNamespace = row.labels, row.namespace
-			_, err := gcp.ResolveDispatch(args)
-			requireInputError(t, err, "roleFrontPods")
-			require.ErrorContains(t, err, row.workload)
+			for _, mode := range []string{"enforce", "off"} {
+				args := dispatchRoleFrontArgs(row.base, mode)
+				args.RoleFrontPods, args.RoleFrontNamespace = row.labels, row.namespace
+				_, err := gcp.ResolveDispatch(args)
+				requireInputError(t, err, "roleFrontPods")
+				require.ErrorContains(t, err, row.workload)
 
-			args.RoleFront = "off"
-			_, err = gcp.ResolveDispatch(args)
-			require.NoError(t, err)
-
-			args.RoleFront, args.RoleFrontNamespace = "enforce", "front"
-			_, err = gcp.ResolveDispatch(args)
-			require.NoError(t, err)
+				args.RoleFrontNamespace = "front"
+				_, err = gcp.ResolveDispatch(args)
+				require.NoError(t, err, mode)
+			}
 		})
 	}
-	control := dispatchRoleFrontArgs(dispatchArgs, "enforce")
-	control.RoleFrontPods = map[string]string{"app": "example-dispatch", "theorem.dev/front": "dispatch"}
-	_, err := gcp.ResolveDispatch(control)
-	require.NoError(t, err)
+	for _, mode := range []string{"enforce", "off"} {
+		control := dispatchRoleFrontArgs(dispatchArgs, mode)
+		control.RoleFrontPods = map[string]string{"app": "example-dispatch", "theorem.dev/front": "dispatch"}
+		_, err := gcp.ResolveDispatch(control)
+		require.NoError(t, err, mode)
+	}
 }
 
-// TestTheEnforcedAppDeploymentDependsOnItsNetworkPolicy checks the dependency on the app's
-// NetworkPolicy in the Pulumi registration. The off control and companion Deployments omit it.
-func TestTheEnforcedAppDeploymentDependsOnItsNetworkPolicy(t *testing.T) {
+// TestTheAppDeploymentWaitsForTheFrontsNetworkPolicy checks, in the Pulumi registration, that with
+// roleFrontPods the app Deployment depends on the app's NetworkPolicy, with the front on enforce and
+// with it off. The control without roleFrontPods and the companion Deployments omit the dependency.
+func TestTheAppDeploymentWaitsForTheFrontsNetworkPolicy(t *testing.T) {
 	t.Parallel()
 	for _, base := range []func() *gcp.DispatchArgs{dispatchArgs, dispatchRoleArgs} {
-		for _, mode := range []string{"enforce", "off"} {
-			args := dispatchRoleFrontArgs(base, mode)
-			t.Run(args.Hostname+"/"+mode, func(t *testing.T) {
+		for _, row := range []struct {
+			mode string
+			pods bool
+		}{{"enforce", true}, {"off", true}, {"off", false}} {
+			args := dispatchRoleFrontArgs(base, row.mode)
+			if !row.pods {
+				args.RoleFrontPods = nil
+			}
+			t.Run(fmt.Sprintf("%s/%s/pods=%t", args.Hostname, row.mode, row.pods), func(t *testing.T) {
 				m, err := runDispatchNamed(t, args.Hostname, args, true)
 				require.NoError(t, err)
 				policyURN := "urn:pulumi:s::p::" + dispatchType + "$kubernetes:networking.k8s.io/v1:NetworkPolicy::" + args.Hostname
 				app := m.Named(t, deploymentType, args.Hostname)
 				require.NotNil(t, app.RPC)
-				if mode == "enforce" {
+				if row.pods {
 					require.Contains(t, app.RPC.GetDependencies(), policyURN)
 				} else {
 					require.NotContains(t, app.RPC.GetDependencies(), policyURN)

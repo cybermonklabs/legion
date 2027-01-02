@@ -164,16 +164,24 @@ The full name must match `^[a-z0-9][a-z0-9._-]{0,62}$`.
 `roleFrontPods` selects the Envoy and Open Policy Agent front's pods on port 8766 by their labels.
 `roleFrontNamespace` defaults to the component's `namespace`.
 When supplied, it must be a DNS label and requires `roleFrontPods`.
-With the front off or unset, the app's NetworkPolicy adds these pods beside its other ingress
-rules, and a sandbox still requires `allowedNamespaces`.
+When `roleFrontPods` is supplied, the app's NetworkPolicy admits only those pods on port 8766,
+with `roleFront` off or unset as well as with `enforce`. The namespace, load balancer and tailnet
+rules leave the app's policy, and `roleFrontPods` supplies a sandbox's ingress on its own.
+The app Deployment then depends on the NetworkPolicy.
+The component rejects a selector that matches all of its specified labels on any workload this
+component renders in the selected namespace.
 
 With `roleFront: enforce`, Dispatch uses the service account roles from the front's `x-theorem-roles`
-header. The app's NetworkPolicy admits only the `roleFrontPods` selector, which is required and
-supplies the sandbox's ingress on its own. The component rejects a selector that matches all of
-its specified labels on any workload this component renders in the selected namespace.
-The app Deployment depends on the NetworkPolicy.
-Switch to `enforce` through `roleFront` once every entrance routes through the front.
-The deployment's Service must select the front's pods at that point.
+header, and `roleFrontPods` is required.
+Roll out in this order:
+
+1. Set `roleFrontPods` with `roleFront` off. This closes every direct path to the app: the front
+   carries all traffic, and Dispatch's own lists still decide.
+2. Check that calls through the front succeed and that a direct connection to the app fails.
+3. Set `roleFront: enforce`.
+
+A rollback to off keeps the ingress closed while `roleFrontPods` stays set.
+The deployment's Service must select the front's pods from step 1.
 `clusterOnly` rejects all five inputs. Dispatch on Amazon keeps the front off.
 
 Set `DISPATCH_OIDC_GOOGLE_AUDIENCE` in the deployment when Dispatch verifies Google ID tokens.

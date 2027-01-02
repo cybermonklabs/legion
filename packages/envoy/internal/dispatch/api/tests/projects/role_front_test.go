@@ -553,7 +553,7 @@ func TestOnlyAFreshAdministratorSignedInAsThemselvesCanChangeMembers(t *testing.
 	apitest.RequireRefused(t, r.asPerson(http.MethodPut, target, body, apitest.AccessOwner),
 		http.StatusForbidden, apicode.AdminRequired.Name())
 	minted := r.Send(t, http.MethodPost, "/api/v2/me/agent-tokens",
-		map[string]any{"name": "administrator's agent", "scopes": []string{model.ScopePerson}}, apitest.AccessFull)
+		map[string]any{"name": "administrator's agent", "scopes": []string{model.ScopePerson, model.ScopeApprove}}, apitest.AccessFull)
 	apitest.RequireTaken(t, "the administrator mints an agent token", minted, http.StatusCreated)
 	token := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token
 

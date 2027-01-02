@@ -1498,8 +1498,8 @@ func refuseDispatchSandbox(args *DispatchArgs, signInGroup []dispatchInput) erro
 	if err := refuseDispatchWithoutFrontDoor(args); err != nil {
 		return err
 	}
-	if len(args.AllowedNamespaces) == 0 && strings.TrimSpace(args.RoleFront) != "enforce" {
-		return core.InputErrorf("allowedNamespaces", "allowedNamespaces must name at least one namespace without the tailnet inputs or publicOrigin: with no entrance its rules are the app's only ingress, and a NetworkPolicy with no rule admits nobody, so nothing could reach Dispatch at all")
+	if len(args.AllowedNamespaces) == 0 && len(args.RoleFrontPods) == 0 {
+		return core.InputErrorf("allowedNamespaces", "allowedNamespaces or roleFrontPods must name an entrance without the tailnet inputs or publicOrigin: with no entrance its rules are the app's only ingress, and a NetworkPolicy with no rule admits nobody, so nothing could reach Dispatch at all")
 	}
 	return nil
 }
