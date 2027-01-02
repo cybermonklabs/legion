@@ -109,7 +109,7 @@ create function verification_issue_dependents(p_issue text) returns setof text l
     select distinct membership.to_id as issue
     from workflow_nodes named
     join workflow_tuples membership on membership.from_kind = named.kind and membership.from_id = named.id
-    where named.kind = 'plan' and membership.to_kind = 'issue' and membership.kind = 'part_of' and membership.asserted
+    where membership.to_kind = 'issue' and membership.kind = 'part_of' and membership.asserted
       and (named.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object('child_issue', p_issue)))
         or named.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
              'qualified_needs', jsonb_build_array(jsonb_build_object('issue', p_issue))))))
