@@ -1,4 +1,4 @@
-# job.sh <mode: real|bytes|old> <head> ; runs in a build pod whose working directory is a checkout of the head under test
+# job.sh <mode: real|bytes|old> <head> [<scratch main, for real>] ; runs in a build pod whose working directory is a checkout of the head under test
 set -uo pipefail
 mode=$1
 HEAD=${2:?the head under test}
@@ -45,10 +45,10 @@ left() { psql "$S" -XAtc "select count(*) from pg_database where datname like 'b
 
 case $mode in
 real)
-  MAIN=$($H rev-parse refs/heads/main)
-  tree=$($H merge-tree --write-tree $MAIN $HEAD) || { say "the head conflicts with main"; exit 92; }
-  T=$($H commit-tree $tree -p $MAIN -m "the head, as a squash merge onto main makes it")
-  say "GitHub main $MAIN; merged tree $tree; scratch main $T"
+  T=${3:?name the scratch main, a commit on a branch of GitHub}
+  $H fetch -q origin $T || exit 92
+  MAIN=$($H rev-parse $T^1)
+  say "GitHub main $MAIN; scratch main $T; it holds the command of the head: $($H diff --quiet $HEAD $T -- $B && echo yes || echo no)"
   d=$W/one; mkdir -p $d; mk $d $T ""; rows $d ran_all || exit 93
   cd $d/co; git switch -q --create "next-baseline-$(date -u +%Y%m%d%H%M%S)"
   say "the cut, by the command that the repository prints"
