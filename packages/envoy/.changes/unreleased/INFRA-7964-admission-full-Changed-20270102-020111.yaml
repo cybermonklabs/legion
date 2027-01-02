@@ -1,0 +1,5 @@
+kind: Changed
+body: "A merge-bot staging whose build Job the build service does not admit within `admit_limit` (default 60 minutes) now ends `stalled` at that first loss, with the infrastructure cooldown for each member, no member blamed and no second push, in place of two more tries that meet the same full queue. Its reason and each member's comment say that the build service is full, and the bot logs ERROR `dispatch: merge bot: the build service is full` (`mergebot.BuildServiceFullMessage`) for the merge bot's alert. Other runs with no result still run again at most twice."
+time: 2027-01-02T02:01:11Z
+custom:
+    Issue: INFRA-7964
