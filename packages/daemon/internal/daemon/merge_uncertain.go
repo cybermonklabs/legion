@@ -39,7 +39,7 @@ func (r *outbox) deliverMergeUncertain(ctx context.Context, row record.OutboxRow
 	case roleTopic:
 		return r.publishMergeUncertain(ctx, row, *first)
 	case mergeUncertainQuestionTopic:
-		return r.postMergeUncertainQuestion(ctx, row, *first)
+		return nil // E control c-routed-actions merge-person: the route to the person's Dispatch question is deleted.
 	default:
 		return fmt.Errorf("uncertain merge of %s has an invalid saved destination %q", row.Issue, first.Topic)
 	}
