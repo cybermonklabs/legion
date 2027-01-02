@@ -77,6 +77,11 @@ func TestTheComparisonFindsEachDifference(t *testing.T) {
 	newRelease := func(l *signinlog.Line) { l.Release = "legion@2" }
 	noLabels := func(l *signinlog.Line) { l.Link, l.List = "", "" }
 	unread := func(words string) change { return func(l *signinlog.Line) { l.Unread = words } }
+	noRights := func(l *signinlog.Line) { l.Unread, l.Rights, l.Labels = "labels", "", "" }
+	link := func(label string) change { return func(l *signinlog.Line) { l.Link = label } }
+	another := func(program string, after int64, label string) signinlog.Line {
+		return session(program, "UANOTHER", at+after, link(label), func(l *signinlog.Line) { l.Name = "session/ses_b" })
+	}
 	knownSince := func(before int64) signinlog.Line { return session(signinlog.Cipher, "UBEFORE", at-before) }
 	knownToJudge := func(before int64) signinlog.Line { return session(signinlog.Judge, "UBEFORE", at-before) }
 	listener := signinlog.Row{Name: "listener/a", User: "service"}
@@ -111,6 +116,10 @@ func TestTheComparisonFindsEachDifference(t *testing.T) {
 		"no labels, which are older":           {cipher: lines{knownSince(5*second + 1), cipher(session)}, judge: lines{knownToJudge(5*second + 1), judge(session, noLabels)}, want: []signinlog.Row{different(native, 1)}, fields: []string{"cipher envoy-login: link, list"}},
 		"another link than the old one":        {cipher: lines{knownSince(minute), cipher(session)}, judge: lines{knownToJudge(minute), judge(session, func(l *signinlog.Line) { l.Link = "envoy-path:2" })}, want: []signinlog.Row{different(native, 1)}, fields: []string{"cipher envoy-login: link"}},
 		"a list that Cipher has not":           {cipher: lines{knownSince(minute), cipher(session, func(l *signinlog.Line) { l.List = "" })}, judge: lines{knownToJudge(minute), judge(session)}, want: []signinlog.Row{different(native, 1)}, fields: []string{"cipher envoy-login: list"}},
+		"a link that Cipher never had":         {cipher: lines{cipher(session)}, judge: lines{judge(session, link("envoy-path:2"))}, want: []signinlog.Row{different(native, 0)}, fields: []string{"cipher envoy-login: link"}},
+		"the link of another session":          {cipher: lines{another(signinlog.Cipher, -minute, "envoy-path:2"), cipher(session)}, judge: lines{another(signinlog.Judge, -minute, "envoy-path:2"), judge(session, link("envoy-path:2"))}, want: []signinlog.Row{different(native, 1)}, fields: []string{"cipher envoy-login: link"}},
+		"the link of a later session":          {cipher: lines{knownSince(minute), cipher(session), another(signinlog.Cipher, 4*second, "envoy-path:2")}, judge: lines{knownToJudge(minute), judge(session, link("envoy-path:2")), another(signinlog.Judge, 4*second, "envoy-path:2")}, want: []signinlog.Row{different(native, 2)}, fields: []string{"cipher envoy-login: link"}},
+		"the session's link before a new one":  {cipher: lines{knownSince(minute), cipher(session, link("envoy-path:2"))}, judge: lines{knownToJudge(minute), judge(session)}, want: []signinlog.Row{same(native, 2)}},
 		"no labels, known before this stretch": {cipher: lines{knownSince(at - second), cipher(session)}, judge: lines{judge(session, noLabels)}, want: []signinlog.Row{different(native, 0)}, fields: []string{"cipher envoy-login: link, list"}},
 
 		"the judge is undecided":             {cipher: lines{cipher(service)}, judge: lines{judge(service, refused("budget", true))}, want: []signinlog.Row{undecided(listener)}, undecided: []signinlog.Undecided{{Program: "envoy-login", Label: "budget", Count: 1}}},
@@ -122,12 +131,14 @@ func TestTheComparisonFindsEachDifference(t *testing.T) {
 		"neither could read the ends":        {cipher: lines{cipher(service, unread("ends"))}, judge: lines{judge(service, unread("ends"))}, want: []signinlog.Row{same(listener, 1)}},
 		"neither could read the hold":        {cipher: lines{cipher(service, unread("hold"))}, judge: lines{judge(service, unread("hold"))}, want: []signinlog.Row{undecided(listener)}, undecided: []signinlog.Undecided{{Program: "cipher", Label: "let in, unread: hold", Count: 1}, {Program: "envoy-login", Label: "let in, unread: hold", Count: 1}}},
 		"neither could read ends and hold":   {cipher: lines{cipher(service, unread("ends hold"))}, judge: lines{judge(service, unread("ends hold"))}, want: []signinlog.Row{undecided(listener)}, undecided: []signinlog.Undecided{{Program: "cipher", Label: "let in, unread: ends hold", Count: 1}, {Program: "envoy-login", Label: "let in, unread: ends hold", Count: 1}}},
+		"neither could read the labels":      {cipher: lines{cipher(service, noRights)}, judge: lines{judge(service, noRights)}, want: []signinlog.Row{undecided(listener)}, undecided: []signinlog.Undecided{{Program: "cipher", Label: "let in, unread: labels", Count: 1}, {Program: "envoy-login", Label: "let in, unread: labels", Count: 1}}},
 		"only Cipher has a line":             {cipher: lines{cipher(service)}, want: []signinlog.Row{{Name: "listener/a", User: "service", NoJudge: 1}}},
 		"only the judge has a line":          {judge: lines{judge(service)}, want: []signinlog.Row{{Name: "listener/a", User: "service", NoCipher: 1}}},
 		"one connection at two sets of hubs": {cipher: lines{cipher(service, func(l *signinlog.Line) { l.Hub = "native" })}, judge: lines{judge(service)}, want: []signinlog.Row{{Name: "listener/a", User: "service", NoCipher: 1}, {Hub: "native", Name: "listener/a", User: "service", NoJudge: 1}}},
 
 		"Cipher decides twice alike":               {cipher: lines{cipher(service), cipher(service, func(l *signinlog.Line) { l.Level = 2 })}, judge: lines{judge(service)}, want: []signinlog.Row{same(listener, 1)}},
 		"Cipher decides twice, once undecided":     {cipher: lines{cipher(service, refused("budget", true)), cipher(service)}, judge: lines{judge(service)}, want: []signinlog.Row{same(listener, 1)}},
+		"Cipher refuses, then reads no ends":       {cipher: lines{cipher(service, refused("service_ended", false)), cipher(service, unread("ends"))}, judge: lines{judge(service, refused("service_ended", false))}, want: []signinlog.Row{undecided(listener)}, undecided: []signinlog.Undecided{{Program: "cipher", Label: "let in, unread: ends", Count: 1}}},
 		"Cipher decides twice and not alike":       {cipher: lines{cipher(service), cipher(service, func(l *signinlog.Line) { l.Rights = "r2" })}, judge: lines{judge(service)}, want: []signinlog.Row{different(listener, 0)}, fields: []string{"cipher cipher: rights"}},
 		"the judge decides twice and not alike":    {cipher: lines{cipher(service)}, judge: lines{judge(service), judge(service, func(l *signinlog.Line) { l.Rights = "r2" })}, want: []signinlog.Row{different(listener, 0)}, fields: []string{"envoy-login envoy-login: rights"}},
 		"only Cipher has lines, and not one alike": {cipher: lines{cipher(service), cipher(service, func(l *signinlog.Line) { l.Rights = "r2" })}, want: []signinlog.Row{{Name: "listener/a", User: "service", NoJudge: 1}}, fields: []string{"cipher cipher: rights"}},
@@ -188,6 +199,30 @@ func TestTwoFirstSignInsAtOnceAreNoDifference(t *testing.T) {
 	require.Empty(t, got.Differences)
 }
 
+func TestSessionsThatWereNeverComparedAreNamed(t *testing.T) {
+	t.Parallel()
+	var cipher, judge []signinlog.Line
+	for i := range int64(400) {
+		connection := fmt.Sprintf("U%d", i)
+		cipher = append(cipher, session(signinlog.Cipher, connection, minute+i*second))
+		judge = append(judge, session(signinlog.Judge, connection, minute+i*second))
+	}
+	for i := range int64(5) {
+		named := func(l *signinlog.Line) {
+			l.Name, l.Link = fmt.Sprintf("session/ses_%d", i), fmt.Sprintf("envoy-path:new-%d", i)
+		}
+		cipher = append(cipher, session(signinlog.Cipher, fmt.Sprintf("UNEW%d", i), 8*minute-i*second, named))
+		if i == 4 {
+			judge = append(judge, session(signinlog.Judge, "UNEW4", 8*minute-i*second, named, func(l *signinlog.Line) { l.Link = "" }))
+		}
+	}
+	got := compare(t, overTenMinutes(signinlog.Cipher, cipher...), overTenMinutes(signinlog.Judge, judge...))
+	text := got.Text()
+	require.Equal(t, signinlog.ExitSame, got.Code(), text)
+	require.Contains(t, text, "never compared with a yes of both: 4, the first session/ses_3, session/ses_2, session/ses_1\n")
+	require.Contains(t, text, "excused: 1 sign-ins ")
+}
+
 func TestEachExitCode(t *testing.T) {
 	t.Parallel()
 	both := func(count int, changes ...change) (cipher, judge []signinlog.Line) {
@@ -203,6 +238,12 @@ func TestEachExitCode(t *testing.T) {
 	_, unsure := both(100, refused("budget", true))
 	onLegacy := func(program string) signinlog.Line {
 		return session(program, "ULEGACY", 2*minute, func(l *signinlog.Line) { l.Path = "" })
+	}
+	calledNative := func(program string) signinlog.Line {
+		return session(program, "UCALLED", 2*minute, func(l *signinlog.Line) { l.Name, l.User, l.Path = "session/native", "", "" })
+	}
+	newLinkAt := func(program, link string) signinlog.Line {
+		return session(program, "UNEW", 2*minute, func(l *signinlog.Line) { l.Link = link })
 	}
 	named := signinlog.Who{Name: "listener/a", User: "service"}
 	withoutLine := func(count int64, at int64) []signinlog.WithoutLine {
@@ -227,6 +268,8 @@ func TestEachExitCode(t *testing.T) {
 		"a name was only undecided":     {cipher: cipher, judge: unsure, want: signinlog.ExitTooLittle, notCompared: []signinlog.Who{named}, holes: 100},
 		"another name never signed in":  {cipher: cipher, judge: judge, expected: []signinlog.Who{{Name: "catchup/b", User: "catchup-store"}}, want: signinlog.ExitTooLittle, notCompared: []signinlog.Who{{Name: "catchup/b", User: "catchup-store"}}},
 		"a path had no session":         {cipher: append(slices.Clone(cipher), onLegacy(signinlog.Cipher)), judge: append(slices.Clone(judge), onLegacy(signinlog.Judge)), expected: []signinlog.Who{signinlog.SessionOn("legacy"), signinlog.SessionOn("native")}, want: signinlog.ExitTooLittle, notCompared: []signinlog.Who{signinlog.SessionOn("native")}},
+		"a path's link was excused":     {cipher: append(slices.Clone(cipher), newLinkAt(signinlog.Cipher, "envoy-path:1")), judge: append(slices.Clone(judge), newLinkAt(signinlog.Judge, "")), want: signinlog.ExitTooLittle, notCompared: []signinlog.Who{signinlog.SessionOn("native")}},
+		"a session has a path's name":   {cipher: append(slices.Clone(cipher), calledNative(signinlog.Cipher)), judge: append(slices.Clone(judge), calledNative(signinlog.Judge)), expected: []signinlog.Who{signinlog.SessionOn("native")}, want: signinlog.ExitTooLittle, notCompared: []signinlog.Who{signinlog.SessionOn("native")}},
 		"one session is named":          {cipher: append(slices.Clone(cipher), onLegacy(signinlog.Cipher)), judge: append(slices.Clone(judge), onLegacy(signinlog.Judge)), expected: []signinlog.Who{{Name: "session/ses_a", User: "service"}}, want: signinlog.ExitSame},
 		"a difference, and too little":  {cipher: cipher, judge: otherRights, want: signinlog.ExitDifferent, holes: 99},
 		"an unread and a decided yes":   {cipher: cipher[:1], judge: []signinlog.Line{service(signinlog.Judge, "U0", minute, func(l *signinlog.Line) { l.Unread = "labels" })}, want: signinlog.ExitTooLittle, notCompared: []signinlog.Who{named}, holes: 1},
@@ -365,6 +408,13 @@ func TestBothFormsOfALogRead(t *testing.T) {
 		"a sign-in with no line": `{"message":"natscallout: decided a sign-in"}`,
 		"another form of a line": `[{"jsonPayload":{"message":"natscallout: decided a sign-in","sign_in":{"at_ms":"now"}}}]`,
 		"a count with no time":   `{"message":"natscallout: sign-ins without a line","program":"cipher","let_in":1,"refused":0}`,
+
+		"a count with no program":        `{"time":"2027-01-02T00:05:00Z","message":"natscallout: sign-ins without a line","let_in":1,"refused":0}`,
+		"a count under another name":     `{"time":"2027-01-02T00:05:00Z","message":"natscallout: sign-ins without a line","program":"cipher","letin":1,"refused":0}`,
+		"a count of null":                `{"time":"2027-01-02T00:05:00Z","message":"natscallout: sign-ins without a line","program":"cipher","let_in":1,"refused":null}`,
+		"a count below nothing":          `{"time":"2027-01-02T00:05:00Z","message":"natscallout: sign-ins without a line","program":"cipher","let_in":-1,"refused":0}`,
+		"a sign-in with no connection":   `{"message":"natscallout: decided a sign-in","sign_in":{"at_ms":1,"program":"cipher","answer":"yes"}}`,
+		"a sign-in that has no decision": `{"message":"natscallout: decided a sign-in","sign_in":{"at_ms":1,"program":"cipher","connection":"UONE"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
