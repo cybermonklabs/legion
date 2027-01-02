@@ -45,6 +45,14 @@ class RuleGraph:
             inventory.write_text(f'{first}\necho "the query changed this checker"\n{rest}', encoding="utf-8")
             with open(changed, "a", encoding="utf-8") as record:
                 record.write(f"{os.getcwd()}\n")
+        added = os.environ.get("QUERY_ADDS_CHECKERS")
+        if added and readme == "head":
+            for planted in ("bazel/json.py", "bazel/go/__init__.py", "bazel/__pycache__/json.cpython-311.pyc", "planted/__init__.py"):
+                Path(planted).parent.mkdir(exist_ok=True)
+                Path(planted).write_text("the query planted this module\n", encoding="utf-8")
+            Path("bazel/shlex").symlink_to("../planted")
+            with open(added, "a", encoding="utf-8") as record:
+                record.write(f"{os.getcwd()}\n")
         Path(path).write_text(f"rules of {os.getcwd()} with checker {checker}\n", encoding="utf-8")
         return cls()
 
@@ -74,6 +82,7 @@ printf '#!/usr/bin/env bash\n' > "$repo/bazel/change-base.sh"
 chmod +x "$repo/bazel/test-inventory.sh" "$repo/bazel/change-base.sh"
 printf 'base\n' > "$repo/bazel/checker.py"
 printf 'only the base has this checker file\n' > "$repo/bazel/only_base.py"
+printf '__pycache__/\n' > "$repo/.gitignore"
 printf 'base\n' > "$repo/README"
 git_fixture -C "$repo" add -A
 git_fixture -C "$repo" commit -q -m base
@@ -158,6 +167,8 @@ start_check head-checker-kept with_head_checker_kept
 start_check head head_checkout QUERY_CHANGES_CHECKER="$work/head.query"
 start_check mismatch with_base_checkers QUERY_NEEDS_MATCHING_CHECKER=1
 start_check changed-by-query with_base_checkers QUERY_CHANGES_CHECKER="$work/changed-by-query.query"
+start_check added-by-query with_base_checkers QUERY_ADDS_CHECKERS="$work/added-by-query.query"
+start_check head-added-by-query head_checkout QUERY_ADDS_CHECKERS="$work/head-added-by-query.query"
 start_check leaves with_base_checkers INVENTORY_LEAVES=left.txt
 start_check leaves-early with_base_checkers INVENTORY_LEAVES="$work/leaves-early/left.txt"
 wait
@@ -231,6 +242,16 @@ query_changed_head_tree() {
 
 changed_checker_ran() { has_match "$output" 'the query changed this checker'; }
 
+refused_added_checkers() {
+  check "$1 fails the check (exit $status)" "$(is "$status" 1)"
+  check "$1: the query added the files to the head tree" "$(query_changed_head_tree "$2")"
+  check "$1: the replay does not run" \
+    "$(is "$(has_match "$output" '^::group::Test inventory on the candidate tree using the base checker')" false)"
+  check "$1: the candidate tree is not checked" "$(is "$candidate_runs" 0)"
+  check "$1: the comparison is UNKNOWN and names each added file" \
+    "$(has_line "$output" '::error::The checker of the change base: the query of the candidate tree changed its checker files (it added bazel/__pycache__/json.cpython-311.pyc bazel/go/__init__.py bazel/json.py bazel/shlex/__init__.py); comparison UNKNOWN.')"
+}
+
 not_head="the checkout is not $head, with or without the checker files of $base"
 
 load base-checkers
@@ -283,6 +304,12 @@ check "a head tree whose query changes the base's checker files: the candidate t
   "$(is "$candidate_runs" 0)"
 check "a head tree whose query changes the base's checker files: the comparison is UNKNOWN" \
   "$(has_line "$output" '::error::The checker of the change base: the query of the candidate tree changed its checker files; comparison UNKNOWN.')"
+
+load added-by-query
+refused_added_checkers "a head tree whose query adds checker files to the base's" added-by-query
+
+load head-added-by-query
+refused_added_checkers "the head whose query adds checker files" head-added-by-query
 
 load leaves
 check "a candidate that changes during its run fails the check (exit $status)" "$(is "$status" 1)"

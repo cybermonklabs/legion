@@ -229,9 +229,10 @@ candidate_matches_head() {
 }
 
 holds_checker_files() {
-  local tree=$1 entry path parent file
-  local -A modes=() blobs=()
+  local tree=$1 entry path parent file quoted
+  local -A modes=() blobs=() replayed=()
   local -a files=() expected=()
+  added_checker_files=
   while IFS= read -r -d '' entry; do
     path=${entry#*$'\t'}
     entry=${entry%%$'\t'*}
@@ -239,6 +240,7 @@ holds_checker_files() {
     blobs[$path]=${entry##* }
   done < "$scratch/checker-entries"
   while IFS= read -r -d '' path; do
+    replayed[$path]=1
     parent=$tree/${path%/*}
     while [[ $parent != "$tree" ]]; do
       [[ ! -L $parent ]] || return 1
@@ -254,6 +256,14 @@ holds_checker_files() {
     files+=("$file")
     expected+=("${blobs[$path]}")
   done < "$scratch/checkers"
+  (cd "$tree" && find -L bazel ! -type d -print0) | checker_paths | LC_ALL=C sort -z > "$scratch/tree-checkers" || return 1
+  while IFS= read -r -d '' path; do
+    if [[ -z ${replayed[$path]:-} ]]; then
+      printf -v quoted ' %q' "$path"
+      added_checker_files+=$quoted
+    fi
+  done < "$scratch/tree-checkers"
+  [[ -z $added_checker_files ]] || return 1
   ((${#files[@]} == 0)) || [[ $(git hash-object --no-filters -- "${files[@]}") == "$(printf '%s\n' "${expected[@]}")" ]]
 }
 
@@ -354,11 +364,11 @@ SH
     unknown "could not capture the candidate and comparison rule graphs"
   fi
   printf 'test inventory: captured both rule graphs in %s s\n' "$((SECONDS - graph_started))"
-  if [[ $graph_rule == candidate_matches_head_tree ]]; then
-    holds_checker_files "$head_tree" || unknown 'the query of the candidate tree changed its checker files'
-  else
+  if [[ $graph_rule != candidate_matches_head_tree ]]; then
     replace_checkers "$head_tree"
   fi
+  holds_checker_files "$head_tree" ||
+    unknown "the query of the candidate tree changed its checker files${added_checker_files:+ (it added$added_checker_files)}"
   if [[ $checker != "$base" ]]; then
     replace_checkers "$base_tree"
   fi
