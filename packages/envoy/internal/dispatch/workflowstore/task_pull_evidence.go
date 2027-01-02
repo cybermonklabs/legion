@@ -169,14 +169,13 @@ var branchPullsQuery = `
 	join pull_request_heads h on h.issue_key = $1
 		and case when r.repository_id > 0 and coalesce(h.pull_repository_id, 0) > 0 then h.pull_repository_id = r.repository_id
 			else lower(h.repo) = r.repo end
-		and (r.number = 0 and h.head_ref = r.branch or r.number > 0 and h.number = r.number)` +
-	store.PullRequestRepositoryProofJoins + `
+		and (r.number = 0 and h.head_ref = r.branch or r.number > 0 and h.number = r.number)
 	where h.attribution_complete
 	  and (h.state in ('open', 'merged') and (h.head_sha = r.head or exists (
 		select from pull_request_former_heads former
 		where lower(former.repo) = lower(h.repo) and former.number = h.number and former.head_sha = r.head))
 	    or h.state = 'closed' and h.closed_at > r.reported_at and (h.head_sha = r.head or r.number = 0))
-	  and pull_request_head_in_repo(h.repo, h.number) and (` + store.PullRequestRepositoryProof + `) is not false
+	  and not ` + store.HeadFromFork + ` and (` + store.PullRequestRepositoryProof + `) is not false
 	order by r.attempt, h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C", h.number`
 
 // bindBranchPulls gives each producing task's report among attempts that names no pull request,
