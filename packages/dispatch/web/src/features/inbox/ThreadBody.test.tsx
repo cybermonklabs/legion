@@ -43,7 +43,10 @@ import type { AgentCommentRow } from "../../api/read-shapes";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { useKeymapScope } from "../../hooks/keymap";
 import { thePageLeftItThere } from "../../lib/readers-place";
+import { sendStatusMarks } from "../agent-view/send-status";
+import { deliveryAttempts } from "../agents/attempts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { deliveryHeadline } from "../conversation/delivery-headline";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { useReferenceQuery } from "../refs/reference-queries";
@@ -482,6 +485,119 @@ test("another session's answer does not confirm a message in this session's thre
   expect(await screen.findByTestId("agent-reply-accepted")).toHaveTextContent(
     "Accepted as a turn of the live conversation, not yet confirmed in it."
   );
+});
+
+const TAKEN_AT = "2026-10-12T01:00:01Z";
+
+const TAKEN_STORES = {
+  "no receipt": {},
+  pending: { write_receipt: "pending" },
+  unconfirmed: { write_receipt: "unconfirmed" },
+  written: { write_receipt: "written" },
+  not_written: { write_receipt: "not_written" },
+  "not_written, then an answer": { reply_id: "reply-1", write_receipt: "not_written" },
+  "not_written, then a failure": {
+    error: "The session refused the turn",
+    state: "failed",
+    write_receipt: "not_written",
+  },
+  "not_written, then a withdrawal": {
+    withdrawn_at: "2026-10-12T01:00:06Z",
+    write_receipt: "not_written",
+  },
+} as const satisfies Record<string, Partial<CommentDelivery>>;
+
+function takenRow(stored: keyof typeof TAKEN_STORES): AgentCommentRow {
+  const row = agentCommentRow({
+    message: message("message-1", "Have a look at the build", {
+      deliveries: [
+        {
+          ...messageDeliveryFields(),
+          accepted_as: "user_turn",
+          accepted_at: "2026-10-12T01:00:05Z",
+          attempt: 1,
+          created_at: TAKEN_AT,
+          delivery: "steer",
+          envelope_id: "envelope-1",
+          error: null,
+          message_id: "message-1",
+          reply_id: null,
+          session_id: "planner",
+          state: "sent",
+        },
+      ],
+    }),
+    replies: [],
+  } satisfies MessageRead);
+  const deliveries = (row.deliveries ?? []).map((tried) => ({
+    ...tried,
+    ...TAKEN_STORES[stored],
+  }));
+  return { ...row, deliveries };
+}
+
+const TAKEN_PLACES = {
+  "the Inbox conversation": async (row: AgentCommentRow) => {
+    listed([session]);
+    restores.push(spyOn(api, "listAgentComments").mockResolvedValue([row]));
+    renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+    const live = await screen.findByRole("link", { name: "Live view" });
+    return live.parentElement?.querySelector("span")?.textContent ?? "(no note)";
+  },
+  "a message card": async (row: AgentCommentRow) => {
+    const [attempt] = deliveryAttempts(row.deliveries ?? [], "planner");
+    return deliveryHeadline(undefined, attempt, "planner", false).parts.join("");
+  },
+  "the live view": async (row: AgentCommentRow) => {
+    const marks = sendStatusMarks(row, {
+      listed: true,
+      now: Date.parse(TAKEN_AT) + 5_000,
+      reportsSaved: false,
+      rowsSince: undefined,
+      sessionId: "planner",
+      state: undefined,
+      storedById: new Map(),
+      watched: true,
+    });
+    const note = marks.sendStatus ?? "(no note)";
+    return marks.sendAgainBody === undefined ? note : `${note} + Send again`;
+  },
+};
+
+const UNCONFIRMED_TURN = "Accepted as a turn of the live conversation, not yet confirmed in it.";
+const CONFIRMED_TURN = "Accepted as a turn of the live conversation.";
+const UNCONFIRMED_CARD = "Accepted by planner (Send), not yet confirmed in its conversation";
+const UNCONFIRMED_LIVE = "Accepted by this session (Send), not yet confirmed in its conversation";
+const NOT_WRITTEN = "The session reported that this message is not in its conversation.";
+const ANSWERED_ERROR = "The session answered: The session refused the turn";
+const WITHDRAWN = "A stop withdrew this message before it ran.";
+
+test.each([
+  ["no receipt", "the Inbox conversation", UNCONFIRMED_TURN],
+  ["no receipt", "a message card", UNCONFIRMED_CARD],
+  ["no receipt", "the live view", UNCONFIRMED_LIVE],
+  ["pending", "the Inbox conversation", UNCONFIRMED_TURN],
+  ["pending", "a message card", UNCONFIRMED_CARD],
+  ["pending", "the live view", UNCONFIRMED_LIVE],
+  ["unconfirmed", "the Inbox conversation", UNCONFIRMED_TURN],
+  ["unconfirmed", "a message card", UNCONFIRMED_CARD],
+  ["unconfirmed", "the live view", UNCONFIRMED_LIVE],
+  ["written", "the Inbox conversation", CONFIRMED_TURN],
+  ["written", "a message card", "Accepted by planner (Send)"],
+  ["written", "the live view", "(no note)"],
+  ["not_written", "the Inbox conversation", NOT_WRITTEN],
+  ["not_written", "a message card", NOT_WRITTEN],
+  ["not_written", "the live view", `${NOT_WRITTEN} + Send again`],
+  ["not_written, then an answer", "the Inbox conversation", CONFIRMED_TURN],
+  ["not_written, then an answer", "the live view", "(no note)"],
+  ["not_written, then a failure", "the Inbox conversation", ANSWERED_ERROR],
+  ["not_written, then a failure", "a message card", ANSWERED_ERROR],
+  ["not_written, then a failure", "the live view", ANSWERED_ERROR],
+  ["not_written, then a withdrawal", "the Inbox conversation", WITHDRAWN],
+  ["not_written, then a withdrawal", "a message card", WITHDRAWN],
+  ["not_written, then a withdrawal", "the live view", "(no note)"],
+] as const)("a taken direct post with %s says in %s: %s", async (stored, place, words) => {
+  expect(await TAKEN_PLACES[place](takenRow(stored))).toBe(words);
 });
 
 const KEPT_FOR_ROLE = { session_id: "", state: "queued" } as const;

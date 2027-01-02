@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The Inbox conversation and an agent's message cards read a taken direct post's write receipt by
+  the same rule as the live view. A post that the session reports `written` no longer says that it
+  is not yet confirmed in the conversation: the Inbox says "Accepted as a turn of the live
+  conversation.", and a card says "Accepted by" the session with its mode. A post that the session
+  reports `not_written` says that the message is not in the session's conversation. A post whose
+  receipt is `pending` or `unconfirmed`, or that has none, reads as before, and an answer, a failure
+  or a withdrawal still goes before the receipt.
+time: 2027-01-02T10:33:45Z
+custom:
+    Issue: INFRA-10057
