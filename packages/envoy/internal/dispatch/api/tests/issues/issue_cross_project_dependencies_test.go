@@ -18,8 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -201,8 +201,10 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer gate.Rollback(context.Background())
-				if err := issuekit.LockDeploymentIssueDependenciesForTest(context.Background(), gate); err != nil {
-					t.Fatal(err)
+				for _, link := range ring {
+					if err := core.LockIssueTreeForTest(context.Background(), gate, link.issue); err != nil {
+						t.Fatal(err)
+					}
 				}
 				responses := make(chan *httptest.ResponseRecorder, len(writes))
 				for _, link := range writes {
@@ -476,25 +478,27 @@ func TestAnAcceptanceFieldGoesOnlyWithAnAcceptanceStatus(t *testing.T) {
 func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-	core := apitest.CreateListedIssues(t, handler, "CORE", 2)
+	coreIssues := apitest.CreateListedIssues(t, handler, "CORE", 2)
 	gate, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := issuekit.LockDeploymentIssueDependenciesForTest(context.Background(), gate); err != nil {
-		t.Fatal(err)
+	for _, issue := range coreIssues {
+		if err := core.LockIssueTreeForTest(context.Background(), gate, issue); err != nil {
+			t.Fatal(err)
+		}
 	}
 	plain := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		plain <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+core[1], map[string]any{"status": "retro"}, "alice")
+		plain <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+coreIssues[1], map[string]any{"status": "retro"}, "alice")
 	}()
 	if response := apitest.AwaitResponse(t, plain); response.Code != http.StatusOK {
 		t.Fatalf("a status write with no field while the dependency lock is held: status=%d body=%s", response.Code, response.Body.String())
 	}
 	waiting := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		waiting <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+core[0], map[string]any{
+		waiting <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+coreIssues[0], map[string]any{
 			"status": "retro", "refuse_open_foreign_children": true,
 		}, "alice")
 	}()

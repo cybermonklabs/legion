@@ -185,12 +185,6 @@ const (
 	projectIssueDependenciesSQL = `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
 	`
-	deploymentIssueDependenciesSQL = `
-		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
-	`
-	deploymentIssueDependenciesShared = `
-		select pg_advisory_xact_lock_shared(hashtext('dispatch-issue-dependencies-deployment'), 0)
-	`
 	issueRankSQL  = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
 	issueRanksTry = `with recursive keys as (
 		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,
@@ -390,13 +384,6 @@ var (
 		Name: "project-issue-dependencies", Key: pair(hashName("dispatch-issue-dependencies"), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards: "Blocker and parent changes involving a project before an earlier build's writer reads its dependency edges. This build takes it nowhere: it locks issue trees (dependency-tree).", ChanceMeeting: chance32,
 		Statements: []Statement{{Exclusive, Transaction, projectIssueDependenciesSQL}},
-	}
-	DeploymentIssueDependencies = Row{
-		Name: "deployment-issue-dependencies", Key: pair(hashName("dispatch-issue-dependencies-deployment"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
-		Guards:            "The wait graph of issues (parents, blockers and the needs of plan tasks) between two builds, and against the five functions that keep out a process that does not read plan needs. Each write of the graph by this build holds it shared, beside the locks of the issue trees that it reads and changes (dependency-tree). An earlier build's write holds it exclusive, and so do qualified_need_reader_floor, qualified_need_track_legacy_instance, begin_qualified_need_activation, finish_qualified_need_activation and cancel_qualified_need_activation.",
-		Why:               "An earlier build's write follows paths through projects it does not name, and a read before locking cannot determine which; the five functions decide for every plan and every process of the deployment.",
-		Statements:        []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}, {Shared, Transaction, deploymentIssueDependenciesShared}},
-		StatementCaptures: []StatementCapture{{Shared, Transaction, "4a975a39f108"}},
 	}
 	DependencyTree = Row{
 		Name: "dependency-tree", Key: pair(literal(int64(DependencyTreeLockNamespace)), hashInput("")),
@@ -848,7 +835,7 @@ var (
 var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &SessionTie, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
-	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
+	&DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,
 	&ProjectCopies,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
@@ -863,11 +850,8 @@ var Rows = []*Row{
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
 var SQLFunctions = map[string][]*Row{
-	"begin_qualified_need_activation":       {&DeploymentIssueDependencies},
-	"cancel_qualified_need_activation":      {&DeploymentIssueDependencies},
 	"delivery_change_log":                   {&DeliveryChangeLog},
 	"delivery_changes_drain":                {&DeliveryChangeLog},
-	"finish_qualified_need_activation":      {&DeploymentIssueDependencies},
 	"going_copies_lock":                     {&CommandBarItem},
 	"meaning_vectors_embedding_clear_stmt":  {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_delete_stmt": {&MeaningVectorsOwner},
@@ -878,6 +862,4 @@ var SQLFunctions = map[string][]*Row{
 	"person_nodes_lock":                     {&PersonNodesSession, &PersonNodesPerson},
 	"priority_members_lock":                 {&PriorityMembers},
 	"priority_members_lock_shared":          {&PriorityMembers},
-	"qualified_need_reader_floor":           {&DeploymentIssueDependencies},
-	"qualified_need_track_legacy_instance":  {&DeploymentIssueDependencies},
 }

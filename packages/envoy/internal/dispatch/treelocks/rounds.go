@@ -2,7 +2,6 @@ package treelocks
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -19,64 +18,45 @@ const (
 	RoundLimit = 3
 
 	treeLimit = 1024
-
-	deploymentMode = advisorystore.Shared
 )
 
-// Write names the trees a write changes and reads, by an issue of each. NewRoots are issues that the
-// write leaves with no parent: each becomes the root of a tree of its own. TreesAlone is a write that
-// changes what a tree's readers read and no edge of the graph, so it takes no deployment lock. Walk
-// reads all that the write's checks will read. It runs once without locks and once in each round. The
-// locks of its last run stay, so only what that run read may decide the write. Again is for a write
-// that takes the issues it names from the graph and not from its request: it reads them once more, in
-// each round before the walk.
-type Write struct {
+// Named are the issues whose trees a write takes: exclusive where it changes the tree, and shared
+// where it only reads it. NewRoots are issues that the write leaves with no parent: each becomes the
+// root of a tree of its own.
+type Named struct {
 	Exclusive, Shared []string
 	NewRoots          []string
-	TreesAlone        bool
-	Again             func(ctx context.Context, tx pgx.Tx) (Write, error)
-	Walk              func(ctx context.Context, tx pgx.Tx, holder Holder) error
 }
+
+// Write is a write's trees. Walk reads all that the write's checks will read. It runs once without
+// locks and once in each round. The locks of its last run stay, so only what that run read may decide
+// the write. Again is for a write that takes the issues it names from the graph and not from its
+// request: it reads them once more, in each round before the walk.
+type Write struct {
+	Named
+	Again func(ctx context.Context, tx pgx.Tx) (Named, error)
+	Walk  func(ctx context.Context, tx pgx.Tx, holder Holder) error
+}
+
+// Cost is what the locks of a write took: the rounds that it ran, the one that ended it included, and
+// how many trees it needed at its last count. A write that failed before its first count cost nothing.
+type Cost struct{ Rounds, Trees int }
+
+// ErrTooManyTrees is a write that would lock more issue trees than one write may.
+var ErrTooManyTrees = fmt.Errorf("a dependency write reads more than %d issue trees", treeLimit)
 
 // ConflictError is a write that found the graph changed under it: in each of its rounds, or by an
 // issue that its last round looked for and did not find. Trees are the trees that it did not hold as
 // it must, each by its root or by the issue that it did not find, and for a last round over the limit
-// the trees that its two readings do not share. Needed is how many trees a next round would have taken.
+// the trees that its two readings do not share.
 type ConflictError struct {
 	Rounds int
 	Trees  []string
-	Needed int
 }
 
 func (e *ConflictError) Error() string {
 	return fmt.Sprintf("the issue trees of a dependency write changed in each of %d rounds of locks: %s", e.Rounds, strings.Join(e.Trees, ", "))
 }
-
-// TooManyError is a write that would lock more issue trees than one write may. Rounds is the round
-// that found so many.
-type TooManyError struct {
-	Rounds, Trees int
-
-	locks map[int32]treeLock
-}
-
-func (e *TooManyError) Error() string {
-	return fmt.Sprintf("a dependency write reads %d issue trees, more than %d", e.Trees, treeLimit)
-}
-
-// FailedError is a write that failed after a round had counted its trees: at the wait for one of them,
-// at a read under them, or in Again or Walk. Rounds is the round that failed, Trees is the last count,
-// and Err is the failure itself.
-type FailedError struct {
-	Rounds, Trees int
-	Err           error
-}
-
-func (e *FailedError) Error() string {
-	return fmt.Sprintf("round %d of the locks of %d issue trees: %v", e.Rounds, e.Trees, e.Err)
-}
-
-func (e *FailedError) Unwrap() error { return e.Err }
 
 type need struct {
 	mode    advisorystore.Mode
@@ -114,26 +94,26 @@ func shared(issues []string) needs {
 	return all
 }
 
-func (w Write) named(ctx context.Context) needs {
-	named := shared(w.Shared)
-	for _, issue := range w.Exclusive {
+func (n Named) needs(ctx context.Context) needs {
+	named := shared(n.Shared)
+	for _, issue := range n.Exclusive {
 		named.add(issue, need{mode: changedMode(ctx, issue)})
 	}
-	for _, issue := range w.NewRoots {
+	for _, issue := range n.NewRoots {
 		named.add(issue, need{mode: changedMode(ctx, issue), newRoot: true})
 	}
 	return named
 }
 
 func (w Write) readAgain(ctx context.Context, tx pgx.Tx) (needs, error) {
-	if w.Again != nil {
-		again, err := w.Again(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		w = again
+	if w.Again == nil {
+		return w.needs(ctx), nil
 	}
-	return w.named(ctx), nil
+	named, err := w.Again(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	return named.needs(ctx), nil
 }
 
 func (w Write) walk(ctx context.Context, tx pgx.Tx, holder Holder) error {
@@ -147,8 +127,9 @@ func changedMode(ctx context.Context, issue string) advisorystore.Mode {
 	return modeUnderFault(ctx, issue, advisorystore.Exclusive)
 }
 
-// Lock takes the deployment's dependency lock and then the trees of write, and answers them held
-// until the end of tx. An issue that the write names and that does not exist has no tree to take.
+// Lock takes the trees of write, and answers them held until the end of tx, with what they cost,
+// which a write that fails has too. An issue that the write names and that does not exist has no tree
+// to take.
 //
 // It takes the locks in rounds, each in a savepoint: it reads which trees the issues are in, waits
 // for those trees in the order of their lock ids, and reads the write's issues again under them. A
@@ -158,64 +139,71 @@ func changedMode(ctx context.Context, issue string) advisorystore.Mode {
 // waits for a tree while it holds a later one. The third miss is a ConflictError.
 //
 // The count of a round can mix two states of the graph, so a round over the limit reads all again
-// without the locks of trees. The same trees are a TooManyError, and other trees are a miss.
-func Lock(ctx context.Context, tx pgx.Tx, write Write) (*Trees, error) {
-	if !write.TreesAlone {
-		if err := store.LockDependencyGraph(ctx, tx, deploymentMode); err != nil {
-			return nil, err
-		}
-	}
-	wanted := write.named(ctx)
+// without the locks of trees. The same trees are ErrTooManyTrees, and other trees are a miss.
+func Lock(ctx context.Context, tx pgx.Tx, write Write) (*Trees, Cost, error) {
+	var cost Cost
+	wanted := write.needs(ctx)
 	if err := write.walk(ctx, tx, wanted); err != nil {
-		return nil, err
+		return nil, cost, err
 	}
-	counted, needed := false, 0
 	for round := 1; ; round++ {
-		trees, missed, err := runRound(ctx, tx, write, wanted)
-		if trees != nil {
-			counted, needed = true, trees.Count()
+		roots, err := wanted.roots(ctx, tx)
+		if err == nil || round > 1 {
+			cost.Rounds = round
 		}
-		if many, ok := errors.AsType[*TooManyError](err); ok {
-			many.Rounds, counted, needed = round, true, many.Trees
-			missed, err = write.countAgain(ctx, tx, many)
-			if err == nil && len(missed.roots) == 0 {
-				return nil, many
+		if err != nil {
+			return nil, cost, err
+		}
+		locks := locksOf(wanted, roots)
+		cost.Trees = len(locks)
+		var trees *Trees
+		var missed misses
+		if len(locks) > treeLimit {
+			if missed, err = write.countAgain(ctx, tx, locks); err == nil && len(missed.roots) == 0 {
+				err = ErrTooManyTrees
 			}
+		} else {
+			trees, missed, err = runRound(ctx, tx, write, wanted, roots, locks)
 		}
-		var next map[int32]treeLock
-		if err == nil && len(missed.roots) != 0 && round == RoundLimit {
-			next, _, err = locksOf(ctx, tx, missed.read)
+		if err != nil {
+			return nil, cost, err
 		}
-		switch {
-		case err != nil && counted:
-			return nil, &FailedError{Rounds: round, Trees: needed, Err: err}
-		case err != nil:
-			return nil, err
-		case len(missed.roots) == 0:
-			trees.tx, trees.Rounds = tx, round
-			return trees, nil
-		case round == RoundLimit:
-			return nil, &ConflictError{Rounds: round, Trees: missed.trees(), Needed: len(next)}
+		if len(missed.roots) == 0 {
+			trees.tx, trees.rounds = tx, round
+			return trees, cost, nil
 		}
 		wanted = missed.read
+		if round == RoundLimit {
+			if roots, err = wanted.roots(ctx, tx); err != nil {
+				return nil, cost, err
+			}
+			cost.Trees = len(locksOf(wanted, roots))
+			return nil, cost, &ConflictError{Rounds: round, Trees: missed.trees()}
+		}
 	}
 }
 
-func runRound(ctx context.Context, tx pgx.Tx, write Write, wanted needs) (*Trees, misses, error) {
+func runRound(
+	ctx context.Context, tx pgx.Tx, write Write, wanted needs, roots map[string]treeRoot, locks map[int32]treeLock,
+) (*Trees, misses, error) {
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
 		return nil, misses{}, err
 	}
-	missed := misses{read: needs{}, roots: map[string]struct{}{}}
-	trees, err := lockRound(ctx, savepoint, wanted)
-	if err == nil {
+	trees, missed := NoTrees(savepoint), misses{read: needs{}, roots: map[string]struct{}{}}
+	for issue := range wanted {
+		if _, exists := roots[issue]; !exists {
+			trees.absent[issue] = struct{}{}
+		}
+	}
+	if err = trees.take(ctx, locks); err == nil {
 		err = write.judge(ctx, savepoint, roundHolder{trees, missed})
 	}
 	if err != nil || len(missed.roots) != 0 {
 		if undone := savepoint.Rollback(ctx); err == nil {
 			err = undone
 		}
-		return trees, missed, err
+		return nil, missed, err
 	}
 	return trees, missed, savepoint.Commit(ctx)
 }
@@ -231,7 +219,7 @@ func (w Write) judge(ctx context.Context, tx pgx.Tx, holder roundHolder) error {
 	return w.walk(ctx, tx, holder)
 }
 
-func (w Write) countAgain(ctx context.Context, tx pgx.Tx, many *TooManyError) (misses, error) {
+func (w Write) countAgain(ctx context.Context, tx pgx.Tx, before map[int32]treeLock) (misses, error) {
 	wanted, err := w.readAgain(ctx, tx)
 	if err != nil {
 		return misses{}, err
@@ -239,13 +227,13 @@ func (w Write) countAgain(ctx context.Context, tx pgx.Tx, many *TooManyError) (m
 	if err := w.walk(ctx, tx, wanted); err != nil {
 		return misses{}, err
 	}
-	locks, _, err := locksOf(ctx, tx, wanted)
+	roots, err := wanted.roots(ctx, tx)
 	if err != nil {
 		return misses{}, err
 	}
-	changed := misses{read: wanted, roots: map[string]struct{}{}}
-	changed.unshared(locks, many.locks)
-	changed.unshared(many.locks, locks)
+	locks, changed := locksOf(wanted, roots), misses{read: wanted, roots: map[string]struct{}{}}
+	changed.unshared(locks, before)
+	changed.unshared(before, locks)
 	return changed, nil
 }
 
@@ -254,11 +242,11 @@ type treeLock struct {
 	mode advisorystore.Mode
 }
 
-func locksOf(ctx context.Context, tx pgx.Tx, wanted needs) (map[int32]treeLock, map[string]treeRoot, error) {
-	roots, err := readRoots(ctx, tx, slices.Collect(maps.Keys(wanted)))
-	if err != nil {
-		return nil, nil, err
-	}
+func (n needs) roots(ctx context.Context, tx pgx.Tx) (map[string]treeRoot, error) {
+	return readRoots(ctx, tx, slices.Collect(maps.Keys(n)))
+}
+
+func locksOf(wanted needs, roots map[string]treeRoot) map[int32]treeLock {
 	locks := map[int32]treeLock{}
 	add := func(id int32, root string, mode advisorystore.Mode) {
 		if locks[id].mode != advisorystore.Exclusive {
@@ -271,29 +259,16 @@ func locksOf(ctx context.Context, tx pgx.Tx, wanted needs) (map[int32]treeLock, 
 			add(at.ownID, issue, wanted[issue].mode)
 		}
 	}
-	return locks, roots, nil
+	return locks
 }
 
-func lockRound(ctx context.Context, tx pgx.Tx, wanted needs) (*Trees, error) {
-	locks, roots, err := locksOf(ctx, tx, wanted)
-	if err != nil {
-		return nil, err
-	}
-	if len(locks) > treeLimit {
-		return nil, &TooManyError{Trees: len(locks), locks: locks}
-	}
-	trees := NoTrees(tx)
-	for issue := range wanted {
-		if _, exists := roots[issue]; !exists {
-			trees.absent[issue] = struct{}{}
-		}
-	}
+func (t *Trees) take(ctx context.Context, locks map[int32]treeLock) error {
 	takes := make([]store.DependencyTree, 0, len(locks))
 	for _, id := range slices.Sorted(maps.Keys(locks)) {
 		takes = append(takes, store.DependencyTree{ID: id, Root: locks[id].root, Mode: locks[id].mode})
-		trees.held[id] = locks[id].mode
+		t.held[id] = locks[id].mode
 	}
-	return trees, store.LockDependencyTrees(ctx, tx, takes)
+	return store.LockDependencyTrees(ctx, t.tx, takes)
 }
 
 type misses struct {

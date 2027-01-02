@@ -585,7 +585,7 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 	t.Parallel()
 	refusing := func(code apicode.Code) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			core.WriteError(w, r.WithContext(apirefusal.WithRoutePolicy(r.Context(), nil)), code, "another write was first")
+			core.WriteError(w, r.WithContext(apirefusal.WithRoutePolicy(r.Context(), nil)), code, "the write did not land")
 		}
 	}
 	for name, failure := range map[string]struct {
@@ -594,11 +594,12 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 		status         int
 		code, waitsFor string
 	}{
-		"answers nothing":                        {func(http.ResponseWriter, *http.Request) {}, 0, http.StatusInternalServerError, "INTERNAL", ""},
-		"lost to another write":                  {refusing(apicode.WriteConflict), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
-		"lost to another write after one landed": {refusing(apicode.WriteConflict), 1, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
-		"lost to a change of the issue's checks": {refusing(apicode.IssueChecksChanged), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
-		"found the document service down":        {refusing(apicode.DocServiceUnavailable), 0, http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", ""},
+		"answers nothing":                                  {func(http.ResponseWriter, *http.Request) {}, 0, http.StatusInternalServerError, "INTERNAL", ""},
+		"lost to another write":                            {refusing(apicode.WriteConflict), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"lost to another write after one landed":           {refusing(apicode.WriteConflict), 1, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"lost to a change of the issue's checks":           {refusing(apicode.IssueChecksChanged), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"found the document service down":                  {refusing(apicode.DocServiceUnavailable), 0, http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", ""},
+		"found the document service down after one landed": {refusing(apicode.DocServiceUnavailable), 1, http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -647,6 +648,9 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 				for _, refusal := range []string{broken.Body.String(), repeated.Body.String()} {
 					if strings.Contains(refusal, "nothing was applied") || !strings.Contains(refusal, second) || strings.Contains(refusal, first) {
 						t.Errorf("the refusal has to name %s, which stays reversed, and not %s: %s", second, first, refusal)
+					}
+					if said := strings.Contains(refusal, "the write did not land"); said != (failure.code == "DOC_SERVICE_UNAVAILABLE") {
+						t.Errorf("the refusal gives the route's own sentence = %t: %s", said, refusal)
 					}
 				}
 			}

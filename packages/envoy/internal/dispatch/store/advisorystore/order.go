@@ -65,8 +65,8 @@ package advisorystore
 // (access.lockProvenSessions). An issue's create
 // and PATCH take the link lock of each GitHub issue they link, in the order of the links' keys,
 // after those and before their dependency, owner and rank locks (api.lockGitHubIssueLinks). A write
-// of the wait graph takes the deployment's dependency lock and then, before its owner and rank
-// locks, the locks of the issue trees that it reads and changes.
+// of the wait graph takes the locks of the issue trees that it reads and changes before its owner and
+// rank locks.
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
@@ -83,7 +83,6 @@ var Order = []string{
 	ProvenSessions.Name,
 	ExternalLink.Name,
 	ProjectIssueDependencies.Name,
-	DeploymentIssueDependencies.Name,
 	DependencyTree.Name,
 	PersonMarks.Name,
 	MachineLoginApprovals.Name,

@@ -17,14 +17,6 @@ type DependencyTree struct {
 	Mode advisorystore.Mode
 }
 
-// LockDependencyGraph takes the deployment's lock of the dependency graph in mode. It waits in
-// Postgres, and only tries while BeginInTurn opens the transaction.
-func LockDependencyGraph(ctx context.Context, tx pgx.Tx, mode advisorystore.Mode) error {
-	take := advisorystore.LockDeploymentIssueDependencies(mode)
-	lock := AdvisoryLock{Key: "hashtext($1), 0", Arg: "dispatch-issue-dependencies-deployment"}
-	return LockRegistered(ctx, tx, lock, take, mode)
-}
-
 // LockRegistered is LockAdvisory for a lock of the registry, which times and holds it as take.
 func LockRegistered(ctx context.Context, tx pgx.Tx, lock AdvisoryLock, take advisorystore.Take, mode advisorystore.Mode) error {
 	takes := []advisorystore.Take{take}
@@ -52,7 +44,7 @@ func lockTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, waits, tries []
 }
 
 // LockDependencyTrees takes the lock of each of trees, which stand in the order of their numbers. It
-// waits as LockDependencyGraph does. A write that waits for trees takes all that it knows by then in
+// waits in Postgres, and only tries while BeginInTurn opens the transaction. A write that waits for trees takes all that it knows by then in
 // the order of their numbers, so two writes that share trees never wait for each other.
 func LockDependencyTrees(ctx context.Context, tx pgx.Tx, trees []DependencyTree) error {
 	if len(trees) == 0 {

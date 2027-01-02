@@ -60,8 +60,8 @@ The keys carry the repository's name: after a rename, a rerun of an earlier run 
 An older recorder's insert of a program never recorded before is outside this exclusion.
 Deploy fan-out changes only its progress fields and can hold a deploy row while waiting for an issue owner without making the close wait for that row.
 
-`dependency-tree` comes right after `deployment-issue-dependencies`, and before the owner and rank locks.
-A write of the wait graph takes the deployment's lock once and keeps it to its commit, and takes the locks of its issue trees in rounds, each round in the ascending order of the keys.
+`dependency-tree` comes before the owner and rank locks.
+A write of the wait graph takes the locks of its issue trees in rounds, each round in the ascending order of the keys.
 A round that finds a tree it does not hold gives its tree locks back at its savepoint, so no write waits for a tree of a later round while it holds one of an earlier round.
 
 `issue-rank` comes before `document-room` and `spec-terms`.
@@ -95,7 +95,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `proven-sessions`
 - `external-link`
 - `project-issue-dependencies`
-- `deployment-issue-dependencies`
 - `dependency-tree`
 - `person-marks`
 - `machine-login-approvals`
@@ -206,7 +205,7 @@ A select that embeds a try of `backlink-counts-ask` for each of its rows (`TryBa
 Such a select holds only the keys of the rows it answers when it applies its try after its other conditions.
 The try is then the only condition of an outer select over a subquery that holds the other conditions, and a `limit` or an `offset 0` in the subquery keeps Postgres from pulling the subquery up or moving the try down into it.
 
-The locks of the dependency graph that a write takes in its turn (`store.LockDependencyGraph`, `store.LockDependencyTrees`), the deploy locks of a close (`delivery.LockCheckedDeploys`), and the `issue-rank` keys of a create and a board move (`boardrank.Lock`), go through statements of the store's queue, and the registry notes each grant (`Granted`).
+The locks of the dependency graph that a write takes in its turn (`store.LockDependencyTrees`), the deploy locks of a close (`delivery.LockCheckedDeploys`), and the `issue-rank` keys of a create and a board move (`boardrank.Lock`), go through statements of the store's queue, and the registry notes each grant (`Granted`).
 Its wait runs from the write's first ask for that lock to the grant, with the waits in memory.
 A write that gives its locks back to wait for another one takes them again later, and each grant counts.
 

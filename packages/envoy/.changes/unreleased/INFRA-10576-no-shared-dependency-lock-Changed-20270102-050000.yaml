@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Writes that change what issues wait for (parents, blockers, plan needs, creates, closes, reopens, priorities) no longer take the deployment's dependency lock, which each of them held shared until its commit. They lock the issue trees that they read and change, and nothing that all of them share. The metrics `envoy_dispatch_advisory_lock_wait_seconds` and `envoy_dispatch_advisory_lock_hold_seconds` have no series for `deployment-issue-dependencies` any more.
+
+  The database refuses the registration of each process below block schema 25, also while no plan needs work of another issue. Before, it refused one only once such a plan was stored.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10576
