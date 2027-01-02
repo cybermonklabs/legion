@@ -81,7 +81,7 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 	return GoingRequest{ID: run.ID, Author: run.Author, Project: project, Words: words, CreatedAt: run.At, EndsAt: run.EndsAt}, nil
 }
 
-var goingRequestHeld = `id = $1::uuid::text and not ` + graphstore.RunRowGoneSQL("$1::uuid")
+var goingRequestHeld = graphstore.RunFactsSQL("$1::uuid") + ` held where not ` + graphstore.RunRowGoneSQL("$1::uuid")
 
 // ReadGoingRequest reads question id for a caller whom GoingRunIsTheCallers then holds to the author. Once a project is
 // private, and always for a limited member, it leaves out a question of a project that the caller does not see, and one
@@ -96,11 +96,11 @@ func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.A
 	}
 	return scanGoingRequest(s.Deps.Store.Pool.QueryRow(ctx, `
 		with reading as materialized (select `+access.ResolveArgumentSQL("$2")+` as viewer)
-		select `+goingRequestColumns+` from going_request_facts, reading where `+goingRequestHeld+`
+		select `+goingRequestColumns+` from reading, `+goingRequestHeld+`
 			and (`+access.SeesEveryRowClause("reading.viewer")+` or (($3::text is null
 				or exists (select 1 from going_requests asked where asked.id = $1::uuid and asked.asked_by = $3))
-				and not `+access.ProjectKeyHiddenClause("going_request_facts.project", "reading.viewer")+`
-				and not (going_request_facts.project = '' and `+access.MissesListedProjectClause("reading.viewer")+`)))
+				and not `+access.ProjectKeyHiddenClause("held.project", "reading.viewer")+`
+				and not (held.project = '' and `+access.MissesListedProjectClause("reading.viewer")+`)))
 	`, id, credential, access.TokenMark(caller)))
 }
 
@@ -110,7 +110,7 @@ func (s *Server) ReadLiveGoingRun(ctx context.Context, id string) (model.Actor, 
 	var stored []byte
 	var live bool
 	if err := s.Deps.Store.Pool.QueryRow(ctx, `
-		select author, now() < ends_at from going_request_facts where `+goingRequestHeld+`
+		select author, now() < ends_at from `+goingRequestHeld+`
 	`, id).Scan(&stored, &live); err != nil {
 		return model.Actor{}, false, err
 	}
@@ -243,8 +243,7 @@ var goingRunStateOf = `
 	select coalesce(` + graphstore.RunEndingSQL("r.id") + `, 0),
 	       ` + goingRunPastGrace("coalesce($2::timestamptz, now())") + `,
 	       ` + graphstore.RunWithdrawnSQL("$1::uuid") + `
-	from going_request_facts r
-	where r.id = $1::uuid::text`
+	from ` + graphstore.RunFactsSQL("$1::uuid") + ` r`
 
 func (s *Server) ReadGoingStream(ctx context.Context, requestID string, after int) ([]core.GoingEvent, GoingRunState, error) {
 	return s.ReadGoingStreamAt(ctx, requestID, after, nil)
