@@ -24,7 +24,6 @@ require DISPATCH_URL
 readonly headers=(
   -H 'Content-Type: application/json'
   -H "X-Dispatch-User: $user"
-  -H 'X-Dispatch-Test-Call: 1'
 )
 
 project_status="$(

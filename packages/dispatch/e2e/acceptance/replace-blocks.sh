@@ -258,7 +258,7 @@ readonly base
 
 version_of() {
   local status
-  status="$(curl -sS -H @- -o "$work/body" -w '%{http_code}' -H 'X-Dispatch-Test-Call: 1' \
+  status="$(curl -sS -H @- -o "$work/body" -w '%{http_code}' \
     "$base/api/v1/issues/$issue_key/artifacts/spec/text" 2>"$work/curl" < <(bearer))" ||
     fail "$1" "$2" "curl failed: $(<"$work/curl")"
   [[ "$status" == 200 ]] || fail "$1" "$2" "HTTP $status: $(head -c 400 "$work/body")"

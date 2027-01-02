@@ -25,7 +25,7 @@ q() { jq -rn --arg v "$1" '$v|@uri'; }
 
 get() {
   local status
-  status="$(curl -sS -o "$2" -w '%{http_code}' -H 'X-Dispatch-Test-Call: 1' -H @- "$base$1" 2>"$work/curl" < <(bearer))" ||
+  status="$(curl -sS -o "$2" -w '%{http_code}' -H @- "$base$1" 2>"$work/curl" < <(bearer))" ||
     status="curl failed: $(<"$work/curl")"
   if [[ "$status" != 200 ]]; then
     printf 'GET %s: HTTP %s: %s\n' "$1" "$status" "$(head -c 600 "$2" 2>/dev/null)" >&2

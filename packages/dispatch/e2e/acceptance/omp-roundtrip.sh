@@ -125,7 +125,6 @@ await_steer() {
 human_get_issue() {
   curl --fail-with-body --silent --show-error \
     -H 'X-Dispatch-User: sjawhar' \
-    -H 'X-Dispatch-Test-Call: 1' \
     "$DISPATCH_URL/api/v1/issues/$ISSUE_KEY"
 }
 
@@ -182,7 +181,6 @@ else
     -X PATCH \
     -H 'Content-Type: application/json' \
     -H 'X-Dispatch-User: sjawhar' \
-    -H 'X-Dispatch-Test-Call: 1' \
     --data "{\"route\":\"role:$role\"}" \
     "$DISPATCH_URL/api/v2/issues/$ISSUE_KEY" >/dev/null
   prompt="Call envoy_role_set with role $role, then wait."
@@ -211,7 +209,6 @@ if [[ "$mode" == E4 ]]; then
     -X POST \
     -H 'Content-Type: application/json' \
     -H 'X-Dispatch-User: sjawhar' \
-    -H 'X-Dispatch-Test-Call: 1' \
     --data "{\"selected\":[\"$answer_option\"],\"expected_edited_at\":null}" \
     "$DISPATCH_URL/api/v1/asks/$ask_id/answer" >/dev/null
   await_steer 'ask.answered'
@@ -226,7 +223,6 @@ else
     -X POST \
     -H 'Content-Type: application/json' \
     -H 'X-Dispatch-User: sjawhar' \
-    -H 'X-Dispatch-Test-Call: 1' \
     --data "{\"body\":\"$message\"}" \
     "$DISPATCH_URL/api/v1/issues/$ISSUE_KEY/messages" >/dev/null
   await_steer "$message"
