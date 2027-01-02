@@ -9,7 +9,7 @@ go_library(
 
 go_test(
     name = "writeoutcome_test",
-    size = "medium",  # keep
+    size = "small",
     srcs = [
         "outcome_test.go",
         "rig_test.go",

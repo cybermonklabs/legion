@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
@@ -47,27 +48,31 @@ func TestContractReadsForbidigo(t *testing.T) {
 	if files == 0 {
 		t.Fatal("UNKNOWN: the packages hold no Go file, so the lint would read nothing")
 	}
-	cache := t.TempDir()
 	targets := make([]string, 0, len(dirs))
 	for _, dir := range dirs {
 		targets = append(targets, "./"+dir)
 	}
-	for _, tags := range []string{"", "testhooks"} {
-		for _, goos := range []string{"linux", "darwin"} {
-			args := []string{"run", "--config", config, "--enable-only", "forbidigo", "--allow-parallel-runners"}
-			if tags != "" {
-				args = append(args, "--build-tags", tags)
+	var runs sync.WaitGroup
+	for _, goos := range []string{"linux", "darwin"} {
+		cache := t.TempDir()
+		runs.Go(func() {
+			for _, tags := range []string{"", "testhooks"} {
+				args := []string{"run", "--config", config, "--enable-only", "forbidigo", "--allow-parallel-runners"}
+				if tags != "" {
+					args = append(args, "--build-tags", tags)
+				}
+				cmd := exec.Command(lint, append(args, targets...)...)
+				cmd.Dir = module
+				cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0", "GOLANGCI_LINT_CACHE="+cache)
+				out, err := cmd.CombinedOutput()
+				t.Logf("golangci-lint run --enable-only forbidigo, GOOS=%s, build tags %q: %v", goos, tags, err)
+				if err != nil {
+					t.Errorf("forbidigo, GOOS=%s, build tags %q, failed: %v\n%s", goos, tags, err, out)
+				}
 			}
-			cmd := exec.Command(lint, append(args, targets...)...)
-			cmd.Dir = module
-			cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0", "GOLANGCI_LINT_CACHE="+cache)
-			out, err := cmd.CombinedOutput()
-			t.Logf("golangci-lint run --enable-only forbidigo, GOOS=%s, build tags %q: %v", goos, tags, err)
-			if err != nil {
-				t.Errorf("forbidigo, GOOS=%s, build tags %q, failed: %v\n%s", goos, tags, err, out)
-			}
-		}
+		})
 	}
+	runs.Wait()
 }
 
 // TestTestFilesOfTheLinkedPackagesStayShort is c-requests part (5): no test file of a package that
