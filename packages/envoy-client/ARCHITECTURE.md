@@ -430,7 +430,7 @@ Each host supplies the session identity, working directory and shell environment
   Oh My Pi knows that notice by the id of the request, so there it shows only once.
   Open requests are asked for at a start, after each gap, and at a connection three days after the last answer, since the relay keeps the notice for 72 hours.
   The report to Dispatch waits for the listener's confirmation, and no message waits for the question, the unfollow or the report.
-  Every page of open requests is read before a report goes out, since each report moves the later rows up.
+  The client follows `next` to the last page of open requests, however few a page holds, and no report goes out before that.
 
 - Where only Dispatch's list brings a request that is older than 72 hours or has no time, the agent is told which of its topics the request ended, since no message says it any more (`carryOutListed` in `src/host/removals.ts`).
   In the first 72 hours the list says nothing to the agent, since the message itself still comes, so a message that is lost in a younger gap ends its topic without a word.

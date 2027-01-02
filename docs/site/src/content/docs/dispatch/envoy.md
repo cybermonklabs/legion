@@ -785,7 +785,7 @@ It is a request, not the end of the subscription:
   If that fails, the request stands.
   Where the listener is slow and the session follows the topic again at once, the change can arrive after that new follow and take it out of the record.
   The session's program puts it back with its next heartbeat, at most 90 seconds later; most messages on the topic in between do not reach the session.
-- The program reads its session's open requests with `GET /api/v2/agents/<session_id>/unsubscribe-requests`, ends what it follows, and reports each request with `PUT /api/v2/agents/<session_id>/unsubscribe-requests/<event_id>/report`.
+- The program reads its session's open requests with `GET /api/internal/agents/<session_id>/unsubscribe-requests`, ends what it follows, and reports each request with `PUT /api/internal/agents/<session_id>/unsubscribe-requests/<event_id>/report`.
   The report is a `subscription.removed` event with `reported: true` and the request's event in `request_event_id`.
   Dispatch sends it to no agent.
 

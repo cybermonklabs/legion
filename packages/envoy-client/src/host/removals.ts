@@ -152,7 +152,6 @@ const UNFOLLOW_WAIT_MAX_MS = 60_000;
 const DISPATCH_WAIT_MS = 60_000;
 const DISPATCH_WAIT_MAX_MS = 60 * 60_000;
 const ASK_AFTER_MS = 3 * 24 * 60 * 60_000;
-export const REMOVAL_PAGE = 200;
 
 export function savedRemovals({
   records,
@@ -1033,21 +1032,12 @@ export function createRemovals(
     try {
       const dispatch = await host.dispatch(CALL_MAX_MS);
       if (dispatch === undefined) return "later";
-      const requests: RemovalRequest[] = [];
-      for (;;) {
-        const page = await dispatch.unsubscribeRequests(host.sessionID, {
-          limit: REMOVAL_PAGE,
-          offset: requests.length,
-        });
-        requests.push(
-          ...page.map(({ event_id: eventId, topics, requested_at }) => ({
-            eventId,
-            topics,
-            askedAt: rfc3339MillisIfSet(requested_at),
-          }))
-        );
-        if (page.length < REMOVAL_PAGE) return requests;
-      }
+      const requests = await dispatch.unsubscribeRequests(host.sessionID);
+      return requests.map(({ event_id: eventId, topics, requested_at }) => ({
+        eventId,
+        topics,
+        askedAt: rfc3339MillisIfSet(requested_at),
+      }));
     } catch (error) {
       host.signal.throwIfAborted();
       if (isOtherSession(error)) {

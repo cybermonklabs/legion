@@ -128,7 +128,11 @@ import {
   WRITE_CONFLICT,
 } from "@legion/contracts";
 import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
-import type { MergeBotShadowV2 } from "@legion/contracts/dispatch-api-internal";
+import type {
+  ListOfUnsubscribeRequest,
+  MergeBotShadowV2,
+  WaitEnd,
+} from "@legion/contracts/dispatch-api-internal";
 import {
   type AcceptedCommentDelivery,
   type AgentStateRow,
@@ -189,7 +193,6 @@ import {
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
   type WorkflowWait,
-  type WorkflowWaitAcknowledgement,
   type WorkflowWaitRequest,
 } from "@legion/contracts/dispatch-api-v2";
 import { referenceTargetFits } from "@legion/contracts/dispatch-text-rules";
@@ -629,6 +632,14 @@ export function answeredByOlderBuild(error: unknown): boolean {
   return error instanceof DispatchNoRouteError || isNoRoute(error);
 }
 
+export function isRouteEnded(error: unknown): boolean {
+  return (
+    error instanceof DispatchServiceError &&
+    error.status === 410 &&
+    error.code === "API_ROUTE_ENDED"
+  );
+}
+
 export function queryKeyUnknown(error: unknown, key: string): boolean {
   return (
     error instanceof DispatchServiceError &&
@@ -923,13 +934,16 @@ interface LinksPagedByOffset {
   readonly total: number;
 }
 
-type HoldersPagedByNext = {
-  readonly items: readonly LinkHolder[] | null;
+interface PageByNext<Row> {
+  readonly items: readonly Row[] | null;
   readonly next: string | null;
-} & (
-  | { readonly to: GraphNode; readonly from: null }
-  | { readonly to: null; readonly from: GraphNode }
-);
+}
+
+type HoldersPagedByNext = PageByNext<LinkHolder> &
+  (
+    | { readonly to: GraphNode; readonly from: null }
+    | { readonly to: null; readonly from: GraphNode }
+  );
 
 export interface IssueMentionsQuery {
   readonly relation: "mentions_in" | "mentions_out";
@@ -3582,18 +3596,12 @@ export class DispatchClient {
     return { repo: pull.repository, number: pull.number, state: "merged", head: pull.head };
   }
 
-  async unsubscribeRequests(
-    sessionID: string,
-    page: { readonly limit: number; readonly offset: number }
-  ): Promise<readonly UnsubscribeRequest[]> {
-    const path = ["api", "v2", "agents", sessionID, "unsubscribe-requests"];
-    const { items } = await this.#json<{ readonly items: readonly UnsubscribeRequest[] | null }>(
-      "GET",
-      path,
-      undefined,
-      page
-    );
-    return items ?? [];
+  async unsubscribeRequests(sessionID: string): Promise<readonly UnsubscribeRequest[]> {
+    const path = ["api", "internal", "agents", sessionID, "unsubscribe-requests"];
+    const first = await this.#json<ListOfUnsubscribeRequest>("GET", path, undefined, {
+      limit: LIST_PAGE,
+    });
+    return this.#everyRowByNext<UnsubscribeRequest>(path, first);
   }
 
   async reportUnsubscribeRequest(sessionID: string, eventID: string): Promise<void> {
@@ -3623,14 +3631,15 @@ export class DispatchClient {
     id: string,
     input:
       | Required<Pick<WorkflowWaitRequest, "ask_id" | "ask_revision" | "deadline">>
-      | (WorkflowWaitAcknowledgement & { disposition: "received" }),
+      | (WaitEnd & { disposition: "received" }),
     signal?: AbortSignal
   ): Promise<WorkflowWait> {
-    const path =
+    const declared = ["api", "internal", "issues", issue, "waits", id];
+    const [method, path] =
       "disposition" in input
-        ? ["api", "v2", "issues", issue, "workflow", "waits", id, "acknowledgement"]
-        : ["api", "internal", "issues", issue, "waits", id];
-    const wait = await this.#write<WorkflowWait>("PUT", path, WRITE_ROWS.writePersonWait, input, {
+        ? (["POST", [...declared, "end"]] as const)
+        : (["PUT", declared] as const);
+    const wait = await this.#write<WorkflowWait>(method, path, WRITE_ROWS.writePersonWait, input, {
       signal,
     });
     if (
@@ -3676,7 +3685,7 @@ export class DispatchClient {
         { [IDEMPOTENCY_KEY_HEADER]: requestKey }
       );
     } catch (error) {
-      if (answeredByOlderBuild(error)) {
+      if (answeredByOlderBuild(error) || isRouteEnded(error)) {
         throw new Error(
           "Dispatch did not confirm its durable report capability. Send the same handoff_complete call again."
         );
@@ -3851,8 +3860,9 @@ export class DispatchClient {
     if ("node" in first) return this.#everyLinkByOffset(asked, first);
     const [end, direction] =
       first.to === null ? ([first.from, "out"] as const) : ([first.to, "in"] as const);
-    const links = (await this.#everyHolderByNext(first)).flatMap(({ node, links: held }) =>
-      (held ?? []).map((link): PlacedLink => ({ node, ...link, direction }))
+    const links = (await this.#everyRowByNext<LinkHolder>(LINKS_PATH, first)).flatMap(
+      ({ node, links: held }) =>
+        (held ?? []).map((link): PlacedLink => ({ node, ...link, direction }))
     );
     const newestFirst = (left: PlacedLink, right: PlacedLink) =>
       Date.parse(right.created_at) - Date.parse(left.created_at);
@@ -3878,15 +3888,15 @@ export class DispatchClient {
     return { node, links: placed.map(({ link }) => link) };
   }
 
-  async #everyHolderByNext(first: HoldersPagedByNext): Promise<LinkHolder[]> {
-    const holders = [...(first.items ?? [])];
+  async #everyRowByNext<Row>(path: readonly string[], first: PageByNext<Row>): Promise<Row[]> {
+    const rows = [...(first.items ?? [])];
     for (let { next } = first; next; ) {
       const query = Object.fromEntries(new URL(next, this.#baseUrl).searchParams);
-      const page = await this.#json<HoldersPagedByNext>("GET", LINKS_PATH, undefined, query);
-      holders.push(...(page.items ?? []));
+      const page = await this.#json<PageByNext<Row>>("GET", path, undefined, query);
+      rows.push(...(page.items ?? []));
       next = page.next;
     }
-    return holders;
+    return rows;
   }
 
   #writePayload<T>(method: string, url: string, answer: WriteAnswer, write: WriteCall): T {
