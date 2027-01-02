@@ -17,9 +17,9 @@ import {
 import type { InboxRoute } from "../../features/inbox/inbox-route";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "../../features/inbox/inbox-row";
 import type { InboxDismissRow } from "../../features/inbox/useInboxDismiss";
-import { type KeyBinding, type KeymapScope, useKeymap } from "../../features/shell/keymap";
-import { ViewportAnchor } from "../../features/shell/ViewportAnchor";
+import { type KeyBinding, type KeymapScope, useKeymap } from "../../hooks/keymap";
 import { landMarkedControl, type MarkedPlace, useLastMarkedPlace } from "../SelectionBar";
+import { ViewportAnchor } from "../ViewportAnchor";
 import { holdRows } from "./hold-rows";
 import { changeEndAfterKeep } from "./keep-start";
 import { ListPaneFrame } from "./ListPaneFrame";

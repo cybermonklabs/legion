@@ -12,14 +12,13 @@
  */
 
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
-
-import { putTheBoxAt } from "../../features/doc/readers-place";
 import {
   INBOX_PHONE_VIEWPORT_QUERY,
   INBOX_TIGHT_HEAD_QUERY,
   useMediaQuery,
-} from "../../features/shell/useDialog";
+} from "../../hooks/useDialog";
 import { useUserPreference } from "../../hooks/userPreference";
+import { putTheBoxAt } from "../../lib/readers-place";
 import { type SwipeSteps, useSwipeBetweenItems } from "./swipe-between-items";
 
 /** How wide the list column is to begin with: room for a row's title beside its marks. At the

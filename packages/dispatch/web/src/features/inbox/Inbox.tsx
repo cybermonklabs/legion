@@ -49,6 +49,8 @@ import { QueryError } from "../../components/QueryError";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import { focusListStop, SelectionBar, type SelectionOverflow } from "../../components/SelectionBar";
+import { DIALOG_SCOPE, type KeyBinding, type KeymapScope, takesText } from "../../hooks/keymap";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
 import {
   capSearchQuery,
@@ -56,6 +58,7 @@ import {
   useNavigationState,
   usePageAddress,
 } from "../../lib/page-address";
+import { focusIsLoose } from "../../lib/roving";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
@@ -81,9 +84,6 @@ import {
   type InboxShow,
   type InboxSort,
 } from "../refs/routes";
-import { DIALOG_SCOPE, type KeyBinding, type KeymapScope, takesText } from "../shell/keymap";
-import { focusIsLoose } from "../shell/roving";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { useNotedPresses } from "../writes/second-press";
