@@ -14,6 +14,7 @@ export interface TableColumn<Row> {
   readonly header: string;
   readonly size: number;
   readonly min: number;
+  readonly leaves?: number;
   readonly pinned?: boolean;
   readonly hidden?: boolean;
   readonly numeric?: boolean;
@@ -115,6 +116,9 @@ export function tableLayout<Row>(
     ),
     sizes: Object.fromEntries(columns.map((column) => [column.id, column.size])),
     minimums,
+    yields: Object.fromEntries(
+      columns.flatMap(({ id, leaves }) => (leaves === undefined ? [] : [[id, leaves]]))
+    ),
     pins: {
       wide: { columns: pinned, share: 0.6 },
       phone: { columns: pinned, share: 1, widths: {}, flexibleMin: minimums[flexible] ?? 0 },
