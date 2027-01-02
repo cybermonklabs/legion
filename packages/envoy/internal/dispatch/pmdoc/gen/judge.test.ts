@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type DocumentNode, judge, type Side, summarize, verdicts } from "./judge.ts";
 
 const text = (words: string, ...marks: string[]): DocumentNode => ({
@@ -348,5 +351,76 @@ describe("the summary", () => {
 
   test("fails where it judged no text", () => {
     expect(summarize([], { failOnFound: false }).failed).toBe(true);
+  });
+});
+
+describe("the command line", () => {
+  const right = { pm: read };
+  const wrong = { pm: other };
+
+  function run(
+    texts: Record<string, { head: { pm: DocumentNode }; base?: { pm: DocumentNode } }>,
+    ...args: string[]
+  ) {
+    const at = mkdtempSync(join(tmpdir(), "judge-"));
+    const write = (path: string, ids: string[], line: (id: string) => object) =>
+      writeFileSync(
+        join(at, path),
+        ids.map((id) => `${JSON.stringify({ id, ...line(id) })}\n`).join("")
+      );
+    const sideFiles = (path: string, ids: string[], reading: (id: string) => object) => {
+      mkdirSync(join(at, path));
+      write(`${path}/corpus.jsonl`, ids, () => ({ md: "a\n" }));
+      write(`${path}/editor.jsonl`, ids, (id) => ({ md: reading(id) }));
+      write(`${path}/shown.jsonl`, ids, (id) => ({ md_readonly: reading(id) }));
+      write(`${path}/back.jsonl`, ids, () => ({ render: right }));
+      write(`${path}/server.jsonl`, ids, () => ({
+        stored: read,
+        render: "a\n",
+        render_stored: read,
+      }));
+    };
+    try {
+      const ids = Object.keys(texts);
+      write("corpus.jsonl", ids, () => ({ md: "a\n" }));
+      sideFiles("head", ids, (id) => texts[id].head);
+      sideFiles("base", ids, () => right);
+      const again = ids.filter((id) => texts[id].base);
+      if (again.length > 0) sideFiles("base-read", again, (id) => texts[id].base ?? right);
+      const { exitCode, stdout } = Bun.spawnSync(
+        [process.execPath, join(import.meta.dir, "judge.ts"), ...args, at],
+        { stderr: "inherit" }
+      );
+      return { exitCode, out: stdout.toString() };
+    } finally {
+      rmSync(at, { recursive: true, force: true });
+    }
+  }
+
+  test("names the texts with a fault at the head, for the base's editor to read", () => {
+    const { exitCode, out } = run({ a: { head: right }, b: { head: wrong } }, "--faults");
+    expect(out).toBe('{"id":"b","md":"a\\n"}\n');
+    expect(exitCode).toBe(0);
+  });
+
+  test("holds a fault that the base's own editor shows too, and fails on a new one", () => {
+    const held = run({ a: { head: right }, b: { head: wrong, base: wrong } });
+    expect(held.out).toContain("HELD reading: 1 text");
+    expect(held.exitCode).toBe(0);
+    const both = run({ b: { head: wrong, base: wrong }, c: { head: wrong, base: right } });
+    expect(both.out).toContain("HELD reading: 1 text");
+    expect(both.out).toContain("NEW reading: 1 text");
+    expect(both.exitCode).toBe(1);
+  });
+
+  test("with a base fails on a fault that the base's editor did not read", () => {
+    expect(run({ b: { head: wrong } }).exitCode).toBe(1);
+  });
+
+  test("with no base fails on a fault only with --fail-on-main", () => {
+    const { exitCode, out } = run({ b: { head: wrong } }, "--no-base");
+    expect(out).toContain("FOUND reading: 1 text");
+    expect(exitCode).toBe(0);
+    expect(run({ b: { head: wrong } }, "--no-base", "--fail-on-main").exitCode).toBe(1);
   });
 });

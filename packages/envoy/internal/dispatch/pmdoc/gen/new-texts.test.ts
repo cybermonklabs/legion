@@ -1,0 +1,57 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { newTexts, seedOf } from "./new-texts.ts";
+
+const corpus = [
+  { id: "corpus:list", md: "- a\n- b\n\n1. c\n" },
+  { id: "corpus:quote", md: "> q *e*\n\n# h\n" },
+];
+
+describe("the new texts", () => {
+  const drawn = [...newTexts(7, 400, corpus)];
+
+  test("are the same for the same seed, and others for another", () => {
+    expect([...newTexts(7, 400, corpus)]).toEqual(drawn);
+    expect([...newTexts(8_000, 400, corpus)].map(({ md }) => md)).not.toEqual(
+      drawn.map(({ md }) => md)
+    );
+  });
+
+  test("have an id each, and hold changed texts of the corpus", () => {
+    expect(new Set(drawn.map(({ id }) => id)).size).toBe(400);
+    expect(drawn.filter(({ id }) => id.startsWith("corpus:"))).toHaveLength(160);
+  });
+
+  test("do not change a text that is too long for a quick run", () => {
+    const long = { id: "corpus:long", md: "word ".repeat(2_000) };
+    const ids = [...newTexts(7, 400, [...corpus, long])].map(({ id }) => id);
+    expect(ids.some((id) => id.startsWith("corpus:long"))).toBe(false);
+    expect([...newTexts(7, 10, [long])]).toHaveLength(10);
+  });
+});
+
+describe("the seed", () => {
+  test("depends on the content and the borders of the files, and on no path", () => {
+    const at = mkdtempSync(join(tmpdir(), "new-texts-"));
+    try {
+      const file = (name: string, content: string) => {
+        writeFileSync(join(at, name), content);
+        return join(at, name);
+      };
+      const [a, same, b, ab, rest] = [
+        file("a", "one"),
+        file("same", "one"),
+        file("b", "two"),
+        file("ab", "onet"),
+        file("rest", "wo"),
+      ];
+      expect(seedOf([a, b])).toBe(seedOf([same, b]));
+      expect(seedOf([a, b])).not.toBe(seedOf([b, a]));
+      expect(seedOf([a, b])).not.toBe(seedOf([ab, rest]));
+    } finally {
+      rmSync(at, { recursive: true, force: true });
+    }
+  });
+});

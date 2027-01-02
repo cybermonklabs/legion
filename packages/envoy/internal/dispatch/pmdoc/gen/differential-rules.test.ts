@@ -1,0 +1,94 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import {
+  chmodSync,
+  copyFileSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+function built(name: string): string {
+  const path = process.env[name];
+  if (!path) throw new Error(`${name} is unset: bazel test :differential_rules names the build`);
+  return join(process.env.TEST_SRCDIR ?? "/", path);
+}
+
+let scratch: string;
+let right: string;
+let wrong: string;
+let base: string;
+
+beforeAll(() => {
+  scratch = mkdtempSync(join(tmpdir(), "differential-rules-"));
+  right = built("PMDOC_RULES_EDITOR");
+  base = join(scratch, "base");
+  mkdirSync(base);
+  writeFileSync(join(base, "state"), "base\n");
+  copyFileSync(built("PMDOC_RULES_TEST"), join(base, "pmdoc.test"));
+  chmodSync(join(base, "pmdoc.test"), 0o755);
+  wrong = join(scratch, "wrong-editor");
+  cpSync(right, wrong, { recursive: true, dereference: true });
+  chmodSync(join(wrong, "gen"), 0o755);
+  rmSync(join(wrong, "gen", "editor.js"));
+  writeFileSync(
+    join(wrong, "gen", "editor.js"),
+    `import { readFileSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const { exitCode } = Bun.spawnSync([process.execPath, ${JSON.stringify(join(right, "gen", "editor.js"))}, ...args], { stderr: "inherit" });
+if (exitCode !== 0) process.exit(exitCode);
+const out = args.filter((arg) => !arg.startsWith("--"))[1];
+writeFileSync(out, readFileSync(out, "utf8").replaceAll(/"level":[2-6]/g, '"level":1'));
+`
+  );
+});
+
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+function compare(name: string, headEditor: string, ...args: string[]) {
+  const { exitCode, stdout } = Bun.spawnSync(
+    [
+      "bash",
+      join(import.meta.dir, "differential.sh"),
+      "--head-test",
+      join(base, "pmdoc.test"),
+      "--head-editor",
+      headEditor,
+      "--only-new-texts",
+      "--generated",
+      "60",
+      "--out",
+      join(scratch, name),
+      ...args,
+    ],
+    { stderr: "inherit" }
+  );
+  return { exitCode, out: stdout.toString() };
+}
+
+const against = (editor: string) => ["--base-build", base, "--base-editor", editor];
+const shortest = /reading: \d+ texts?, the shortest "(.*)" \(/;
+
+test("a fault that the base's editor does not have fails, and its shortest text is printed", () => {
+  const { exitCode, out } = compare("new", wrong, ...against(right));
+  expect(out).toMatch(/^NEW reading: /m);
+  expect(out.match(shortest)?.[1]).toMatch(/#|-|=/);
+  expect(exitCode).toBe(1);
+});
+
+test("a fault that the base has too passes, and its text is printed as held", () => {
+  const { exitCode, out } = compare("held", wrong, ...against(wrong));
+  expect(out).toMatch(/^HELD reading: /m);
+  expect(out).not.toMatch(/^(NEW|FOUND) /m);
+  expect(exitCode).toBe(0);
+});
+
+test("with no base a fault fails only where --fail-on-main asks for it", () => {
+  const passes = compare("main", wrong, "--no-base");
+  expect(passes.out).toMatch(/^FOUND reading: /m);
+  expect(passes.exitCode).toBe(0);
+  expect(compare("main-fails", wrong, "--no-base", "--fail-on-main").exitCode).toBe(1);
+});

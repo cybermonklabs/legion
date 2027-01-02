@@ -33,3 +33,28 @@ Two things differ from before:
 - **More:** the old comparison passed a text that the server writes wrong at the base and at the head. Now it fails.
 
 The judge also knows `NEW` and `HELD`, for a fault that the base lacks or has too, and its test covers them. No run reaches them yet: both sides are read with the head's editor, so a fault that a change of the editor makes would look old. The next pull request gives the base its own editor.
+
+**Proven by:**
+- `bash gen/differential.sh --base 6204760017589826d12a6093ddf14f083da8ae8e` at the parent commit 65a80ad7db of the merge: 449 texts, of which the server stores 442, no fault, no changed byte, exit 0. `main` changed no Go file of `pmdoc` and no source of the editor since that base.
+- Three planted faults, each in a run of `differential.sh` on the same 449 texts against the same base, and each ends with exit 1:
+  - The server's reader makes each heading level 1: 16 texts each under `reading`, `server's text`, `display` and `version`.
+  - The editor makes each heading level 1: 16 texts each under `reading`, `display` and `version`.
+  - The server's writer leaves out the backslash before a backtick, and panics at a `~` that starts a text: `panic in write` for 4 texts, `refused for the server's own text` for 1, `NEW refused` for 5.
+- `bun test judge.test.ts`: 43 tests pass. Each kind of fault has its own test, and so has each line of the table.
+- The two other programs that read `TestDifferentialDump` are `packages/proof-editor/scripts/parity-fuzz.ts` (`parse`, `write`) and `scripts/dispatch/display-read-census.ts` (`display`, `display_version`). The dump still writes these four fields for each text. `git grep -lE 'PMDOC_DIFF_|TestDifferentialDump'` at this head finds no other reader outside `pmdoc`.
+
+- On a build machine, `bazel test` at 360afcff7a, the first commit of this branch: `gen:differential` passes in 11.5 s, `gen:bun_test` in 0.6 s and `gen:typecheck` in 1.7 s.
+
+**Not proven:**
+- `pmdoc_test` and `gen:differential` at this head, on a build machine: under way, and the result goes here.
+- The comparison sees only what the fixed texts hold. None of them has a heading of level 4 to 6, so a first planted fault in those levels passed. The next pull request adds new texts.
+
+## Verification
+
+At efc50e79c9eafe78734c17cfdcd69ea2a39bec05:
+
+- `gofmt -l` and Biome on the changed files: no finding.
+
+No changelog fragment: these are test files, and no release ships them.
+
+Checks: `dispatch results --issue INFRA-10563` at efc50e79c9eafe78734c17cfdcd69ea2a39bec05. No check of the issue applies to this branch.
