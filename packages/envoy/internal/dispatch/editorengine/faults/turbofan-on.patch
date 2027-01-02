@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/editorengine/engine_v8.go
++++ b/packages/envoy/internal/dispatch/editorengine/engine_v8.go
+@@ -255,7 +255,6 @@
+ 	e.mu.Lock()
+ 	schema, version, cache := e.schema, e.version, e.cache
+ 	e.mu.Unlock()
+-	keepTheStopCheckOfEachLoop()
+ 	inst := &instance{iso: v8.NewIsolate(v8.WithResourceConstraints(0, e.config.HeapLimit))}
+ 	inst.ctx = v8.NewContext(inst.iso)
+ 	err := inst.load(e.code, cache)

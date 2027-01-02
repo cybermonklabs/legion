@@ -7,7 +7,7 @@ import { unified } from "unified";
 import { autolinkHandlers } from "./autolink-address.js";
 import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
-import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
+import { mintBlockId, type TypedBlockIdGenerator, withBlockIds } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
@@ -27,10 +27,11 @@ export interface HeadlessProofEditor {
 }
 
 export interface HeadlessProofOptions {
-  blockId?: BlockIdGenerator;
+  blockId?: TypedBlockIdGenerator;
   blockSchema?: BlockSchema;
   renderBlock?: HostBlockRenderer;
   readOnly?: boolean;
+  writing?: RemarkStringifyOptions;
 }
 
 let markOpens = 0;
@@ -118,11 +119,13 @@ export async function createHeadlessProof(
 
   const serializeProcessor = applySerializerRemarkPlugins(unified())
     .use(remarkStringify, {
+      ...options.writing,
       handlers: {
         proofMark: proofMarkHandler,
         dispatchMark: dispatchMarkHandler,
         ...hardBreakHandlers,
         ...autolinkHandlers,
+        ...options.writing?.handlers,
       },
       join: [nonInterruptingSublistJoin],
     } as RemarkStringifyOptions)

@@ -214,6 +214,34 @@ go_deps.module_override(
     patches = ["//patches:nats-server-stamp.patch"],
     path = "github.com/nats-io/nats-server/v2",
 )
+go_deps.gazelle_override(
+    build_file_generation = "off",
+    path = "github.com/tommie/v8go",
+)
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//patches:v8go.patch"],
+    path = "github.com/tommie/v8go",
+)
+go_deps.gazelle_override(
+    build_file_generation = "off",
+    path = "github.com/tommie/v8go/deps/linux_amd64",
+)
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//patches:v8go-deps-linux_amd64.patch"],
+    path = "github.com/tommie/v8go/deps/linux_amd64",
+)
+go_deps.gazelle_override(
+    build_file_generation = "off",
+    path = "github.com/tommie/v8go/deps/linux_arm64",
+)
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//patches:v8go-deps-linux_arm64.patch"],
+    path = "github.com/tommie/v8go/deps/linux_arm64",
+)
+
 # The upstream native parser tests need HuJSON; no workspace package imports it.
 go_deps.module(
     indirect = True,
@@ -301,6 +329,7 @@ use_repo(
     "com_github_synadia_io_orbit_go_jetstreamext",
     "com_github_testcontainers_testcontainers_go",
     "com_github_testcontainers_testcontainers_go_modules_nats",
+    "com_github_tommie_v8go",
     "com_github_wasilibs_go_pgquery",
     "com_github_yuin_goldmark",
     "com_github_zricethezav_gitleaks_v8",
