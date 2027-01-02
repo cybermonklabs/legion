@@ -470,6 +470,26 @@ func TestTheNearestReadSaysThatItFailed(t *testing.T) {
 	}
 }
 
+// TestTheNearestReadSaysThatItFailedWhileTheFillRuns holds the read of the nearest answered
+// questions to an error while the fill of meaning_vectors has not ended, because a question can
+// lack its copy then: the near-copy comparison is then recorded as not made, not made over part of
+// the questions. The control is the same read once the fill has ended, which finds the question.
+func TestTheNearestReadSaysThatItFailedWhileTheFillRuns(t *testing.T) {
+	t.Parallel()
+	w := newNearestWorld(t)
+	answered := w.seed(t, nearestRow{issue: w.other, windows: w.windows})
+	if found := w.nearest(t, w.sought); !slices.Contains(found, answered) {
+		t.Fatalf("control: once the fill has ended the read gives %v, want %s among them", found, answered)
+	}
+	apitest.SeedExec(t, w.database, "the fill not ended", `update public.meaning_vectors_fill set done = false`)
+	deps := w.deps
+	deps.Embedder = w.embedder
+	found, err := nearestTo(t.Context(), testserver.DirectServer(deps).Server, w.sought)
+	if err == nil || !strings.Contains(err.Error(), "the fill of meaning_vectors has not ended") {
+		t.Errorf("while the fill runs the read gives %v and the error %v, want the error that the fill has not ended", found, err)
+	}
+}
+
 func TestTheNearestReadsTakeTurns(t *testing.T) {
 	t.Parallel()
 	w := newNearestWorld(t)
