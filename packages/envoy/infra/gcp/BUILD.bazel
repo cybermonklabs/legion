@@ -81,6 +81,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchsettings/roles",
         "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
@@ -97,7 +98,6 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
-        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/searchbound",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/weborigin",
@@ -293,6 +293,8 @@ go_test(
         "jq",
     ],  # keep
     deps = [
+        "//packages/envoy/dispatchsettings/roles",
+        "//packages/envoy/dispatchsettings/roles/rolestest",
         "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/core",
@@ -315,8 +317,6 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
-        "//packages/envoy/internal/dispatch/roles",
-        "//packages/envoy/internal/dispatch/roles/rolestest",
         "//packages/envoy/internal/dispatch/searchbound",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/intake/receiver",

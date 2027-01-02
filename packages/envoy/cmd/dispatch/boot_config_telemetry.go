@@ -4,7 +4,7 @@ import (
 	"errors"
 	"strings"
 
-	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
+	dispatchroles "github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 

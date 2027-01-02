@@ -2,7 +2,7 @@
 // configuration (roles.Parse).
 package rolestest
 
-import "github.com/sjawhar/envoy/internal/dispatch/roles"
+import "github.com/sjawhar/envoy/dispatchsettings/roles"
 
 func Of(named ...roles.Role) roles.Set {
 	var set roles.Set
