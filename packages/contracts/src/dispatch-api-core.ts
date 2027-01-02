@@ -43,13 +43,21 @@ export type DispatchSetting =
       readonly fields: readonly string[];
       readonly requiredStringFields?: readonly string[];
       readonly unset: "null";
+    })
+  | (WritableSetting & {
+      readonly shape: "member";
+      readonly list?: never;
+      readonly field: string;
+      readonly member: string;
+      readonly unset: "null";
     });
 
 export function dispatchSettingWriteMethods(
   setting: DispatchSetting
 ): readonly ("PUT" | "PATCH" | "DELETE")[] {
   if (setting.shape === "readonly") return [];
-  if (setting.list === "projects" || setting.shape === "object") return ["PATCH"];
+  if (setting.list === "projects" || setting.shape === "object" || setting.shape === "member")
+    return ["PATCH"];
   if (setting.shape === "source" || setting.unset === "delete") return ["PUT", "DELETE"];
   return ["PUT"];
 }
@@ -57,12 +65,12 @@ export function dispatchSettingWriteMethods(
 export const DISPATCH_SETTINGS = {
   "legion-daemon": {
     scope: "project",
-    read: "/api/v2/projects/{key}/legion/daemon",
-    write: "/api/v2/projects/{key}/legion/daemon",
-    shape: "string",
-    field: "state_url",
-    unset: "delete",
-    noContentOnDelete: true,
+    read: "/api/v2/projects/{key}?include=daemon",
+    write: "/api/v2/projects/{key}",
+    shape: "member",
+    field: "daemon",
+    member: "state_url",
+    unset: "null",
   },
   "default-repository": {
     scope: "project",

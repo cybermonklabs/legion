@@ -16,6 +16,8 @@ test("config list reads each real path once concurrently and preserves order and
         ];
         return { status: 200, payload: { items, total: 1, limit: 200, offset: 0 } };
       }
+      if (path === "/api/v2/projects/CORE?include=daemon")
+        return { status: 200, payload: { key: "CORE", daemon: { state_url: "https://state" } } };
       if (path === "/api/v2/settings")
         return { status: 200, payload: { new_issue: { label: "intake", session: "" } } };
       return { status: 200, payload: path };
@@ -31,7 +33,7 @@ test("config list reads each real path once concurrently and preserves order and
   const rows = JSON.parse(result.text) as { setting: string; value?: unknown; error?: string }[];
   expect(started).toBe(5);
   expect(paths.sort()).toEqual([
-    "/api/v2/projects/CORE/legion/daemon",
+    "/api/v2/projects/CORE?include=daemon",
     "/api/v2/projects/CORE?include=sources",
     "/api/v2/projects?include=default_assignee&limit=200&offset=0",
     "/api/v2/projects?limit=200&offset=0",
@@ -49,9 +51,10 @@ test("config list reads each real path once concurrently and preserves order and
   ]);
   for (const setting of ["architecture-sources", "spec-sources"])
     expect(rows.find((row) => row.setting === setting)?.error, setting).toBe("probe refused");
-  expect(rows.find((row) => row.setting === "legion-daemon")?.value).toBe(
-    "/api/v2/projects/CORE/legion/daemon"
-  );
+  expect(rows.find((row) => row.setting === "legion-daemon")?.value).toEqual({
+    project: "CORE",
+    state_url: "https://state",
+  });
   expect(rows.find((row) => row.setting === "new-issue")?.value).toEqual({
     label: "intake",
     session: "",
