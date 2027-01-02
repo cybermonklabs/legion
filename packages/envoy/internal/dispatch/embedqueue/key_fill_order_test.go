@@ -23,7 +23,10 @@ func TestAKeyFillGivesWayToTheEmbedder(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	rows, _ := seedChangedDocument(t, database)
-	activateTestQueue(t, database)
+	for _, row := range rows {
+		embedRowAs(t, database.Pool, row.kind, row.id, foreignIdentity)
+		queueStoredWindow(t, database.Pool, row.kind, row.id)
+	}
 	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: &fakeEmbedder{}})
 	unkey := `update embeddings set ` + strings.Join(store.RowSecurityClasses.KeyColumns("embeddings"), ` = null, `) + ` = null`
 	withTableTriggersOff(t, database, "embeddings", func(q querier) { mustExec(t, q, unkey) })
@@ -91,7 +94,7 @@ func TestAKeyFillGivesWayToTheEmbedder(t *testing.T) {
 		t.Errorf("the fill beside the embedder's commit: %v", err)
 	}
 	var keyed int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where subject_project = 'ORDER' and embedding is not null`).Scan(&keyed); err != nil || keyed != 3 {
-		t.Errorf("%d windows have both their vector and their key (%v), want 3", keyed, err)
+	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where subject_project = 'ORDER' and model = $1`, deps.Embedder.Identity()).Scan(&keyed); err != nil || keyed != 3 {
+		t.Errorf("%d windows have both the embedder's vector and their key (%v), want 3", keyed, err)
 	}
 }

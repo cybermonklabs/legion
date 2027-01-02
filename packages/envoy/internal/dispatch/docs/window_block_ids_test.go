@@ -32,7 +32,7 @@ func TestTheWindowsCoverABlockOnceItsIDIsStored(t *testing.T) {
 				t.Fatal(err)
 			}
 			passWindows(t, service, document, "before the rebuild")
-			membershipExec(t, service.store, `update doc_updates set update = '\xff'::bytea where artifact_id = $1`, document)
+			windowExec(t, service.store, `update doc_updates set update = '\xff'::bytea where artifact_id = $1`, document)
 			if _, _, err := rebuildDocument(t, service, document, markdown); err != nil {
 				t.Fatal(err)
 			}
@@ -46,7 +46,7 @@ func TestTheWindowsCoverABlockOnceItsIDIsStored(t *testing.T) {
 		{"by the document's settlement", settleCurrentGeneration},
 		{"by the settlement of a retired document whose index holds no version", func(t *testing.T, service *Service, document string) {
 			t.Helper()
-			membershipExec(t, service.store, `update document_block_versions set version = null where artifact_id = $1`, document)
+			windowExec(t, service.store, `update document_block_versions set version = null where artifact_id = $1`, document)
 			retireCommitted(t, service.store, document)
 			settleCurrentGeneration(t, service, document)
 		}},
@@ -114,9 +114,9 @@ func TestABlockIDOfAFullDocumentReachesItsWindows(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			full := newLimitedDocument(t, testItemLimit, limitedText+limitedAsk, typed, 1)
-			membershipExec(t, full.database, `update artifact_versions set markdown = $2 where artifact_id = $1`, full.id,
+			windowExec(t, full.database, `update artifact_versions set markdown = $2 where artifact_id = $1`, full.id,
 				docMarkdown(loadDocument(t, NewPgVersioned(full.database), full.id).Doc))
-			membershipExec(t, full.database, `update document_block_versions set version = 1, windows_owed_at = now() where artifact_id = $1`, full.id)
+			windowExec(t, full.database, `update document_block_versions set version = 1, windows_owed_at = now() where artifact_id = $1`, full.id)
 			requireTyped := func(want bool, when string) {
 				t.Helper()
 				texts := strings.Join(slices.Collect(maps.Values(windowTextsOf(t, full.database, refs.DocumentWindowKind, full.id))), "\n")
@@ -218,6 +218,13 @@ func TestTypingDuringAPassDoesNotHoldBackTheWindowsOfTheLatestVersion(t *testing
 	}
 	if covered := coveredBlocks(t, database, document); len(covered) != 2 {
 		t.Errorf("the windows cover %q, want the two paragraphs of the latest version", covered)
+	}
+}
+
+func windowExec(t *testing.T, database *store.Store, sql string, args ...any) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), sql, args...); err != nil {
+		t.Fatal(err)
 	}
 }
 

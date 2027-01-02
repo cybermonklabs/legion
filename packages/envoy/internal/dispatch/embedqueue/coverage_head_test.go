@@ -3,7 +3,6 @@ package embedqueue
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -28,7 +26,7 @@ var headCoverageQuery string
 
 var headCoverageWorkers atomic.Int64
 
-func headCoverageWorker(t *testing.T, db *store.Store, wake <-chan struct{}) func() func() {
+func headCoverageWorker(t testing.TB, db *store.Store, wake <-chan struct{}) func() func() {
 	t.Helper()
 	callers, err := db.Pool.Leases()
 	if err != nil {
@@ -54,7 +52,7 @@ func headCoverageWorker(t *testing.T, db *store.Store, wake <-chan struct{}) fun
 	}
 }
 
-func waitForHeadCoverage(t *testing.T, db *store.Store) {
+func waitForHeadCoverage(t testing.TB, db *store.Store) {
 	t.Helper()
 	testwait.Eventually(t, "the head's coverage to activate and its own marks to drain", func() bool {
 		var ready bool
@@ -65,19 +63,6 @@ func waitForHeadCoverage(t *testing.T, db *store.Store) {
 		}
 		return ready
 	})
-}
-
-func openHeadCoverage(t *testing.T) *store.Store {
-	t.Helper()
-	db := storetest.Open(t)
-	mustExec(t, db.Pool, kepttriggers.DropSQL)
-	if _, err := Coverage(t.Context(), db, ""); !errors.Is(err, ErrCoverageNotFilled) {
-		t.Fatalf("before activation Coverage returned %v, want %v", err, ErrCoverageNotFilled)
-	}
-	stop := headCoverageWorker(t, db, nil)()
-	waitForHeadCoverage(t, db)
-	stop()
-	return db
 }
 
 func headWindowVector(t *testing.T, q querier, id, identity, text, pendingSince string) {
@@ -126,11 +111,10 @@ func requireHeadAnswer(t *testing.T, db *store.Store, stage string) {
 		want, source := coverageRowsOf(t, tx, headCoverageQuery, identity)
 		var report model.SearchCoverage
 		inSavepoint(t, tx, func(tx pgx.Tx) {
-			mustExec(t, tx, coverageSettings)
-			if err := planUpkeepCoverage(ctx, tx); err != nil {
+			if err := planCoverage(ctx, tx); err != nil {
 				t.Fatal(err)
 			}
-			report, err = queryCoverage(ctx, tx, upkeepCoverageReadStatement, identity, upkeep.OwnSources)
+			report, err = queryCoverage(ctx, tx, coverageReadStatement, identity)
 			if err != nil {
 				t.Fatalf("%s, %q: %v", stage, identity, err)
 			}
@@ -153,30 +137,6 @@ func requireHeadAnswer(t *testing.T, db *store.Store, stage string) {
 			failed: report.Total.Failed, oldest: report.Total.OldestLackingSeconds}
 		if reported.String() != total.String() || report.Total.Lacking != total.items-total.current-total.failed {
 			t.Errorf("%s, %q: report %s lacking=%d, source %s", stage, identity, reported, report.Total.Lacking, total)
-		}
-	}
-}
-
-func TestTheHeadOracleIsMainsWhereNoItemWaitsOrIsDead(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	seedIssue(t, db, "SYNC", "SYNC-1", "A settled issue")
-	seedSpec(t, db.Pool, "SYNC", "SYNC-1", "Its spec")
-	inTx := func(tx pgx.Tx) {
-		saveHeadIssueVector(t, tx, "SYNC-1", configuredIdentity)
-		headWindowVector(t, tx, "comparison#1", foreignIdentity, "A settled window", "2025-01-01")
-	}
-	withCoverageWrite(t, db, inTx)
-	tx, err := db.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
-	for _, identity := range []string{configuredIdentity, foreignIdentity, ""} {
-		got, _ := coverageRowsOf(t, tx, headCoverageQuery, identity)
-		want, _ := mainRouteRowsOf(t, tx, identity)
-		if !slices.Equal(got, want) {
-			t.Errorf("identity %q: head source %v, main source %v", identity, got, want)
 		}
 	}
 }
@@ -210,9 +170,20 @@ func requireHeadAge(t *testing.T, db *store.Store, from time.Time, identity stri
 	requireAgedFrom(t, "head coverage", counts(report).OldestLackingSeconds, from, before, time.Now())
 }
 
-// TestAnIssueWaitsFromItsEditWhileTheKeptTriggersStand: the issue is from 2025, so an age from its creation is wrong by
-// months. The kept triggers stamp the vector's row at each edit, so only the mark is moved back to tell the two apart.
-func TestAnIssueWaitsFromItsEditWhileTheKeptTriggersStand(t *testing.T) {
+// TestAnIssueWaitsFromItsEdit: the issue is from 2025, so an age from its creation is wrong by months. A mark moved back
+// tells the age of the mark from that of the vector's row, which each edit stamps.
+func TestANewDatabaseAnswersExactCoverageBeforeAWorkerRan(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	requireHeadAnswer(t, db, "before the first write")
+	seeded := seedEveryKind(t, db.Pool, "FRSH")
+	requireHeadAnswer(t, db, "after the first writes")
+	if report := readHeadCoverage(t, db, configuredIdentity); report.Total.Items != int64(seeded) || report.Total.Lacking != int64(seeded) {
+		t.Errorf("total %+v, want %d items that all lack a vector", report.Total, seeded)
+	}
+}
+
+func TestAnIssueWaitsFromItsEdit(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	issue := func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.Issue }
@@ -260,15 +231,12 @@ func TestTheOldestLackingSkipsAnItemAMarkNames(t *testing.T) {
 	for _, change := range []string{"embedded", "blank", "dead"} {
 		t.Run(change, func(t *testing.T) {
 			db := storetest.Open(t)
-			mustExec(t, db.Pool, kepttriggers.DropSQL)
 			seedIssue(t, db, "WAIT", "WAIT-1", "First issue")
 			seedIssue(t, db, "WAIT", "WAIT-2", "Second issue")
 			mustExec(t, db.Pool, `update issues set created_at = '2025-01-01' where key in ('WAIT-1','WAIT-2')`)
 			mustExec(t, db.Pool, `update search_upkeep_marks set written_at = case key when 'WAIT-1' then '2025-01-01'::timestamptz else '2025-02-01' end
 				where source = any($1) and key in ('WAIT-1','WAIT-2')`, upkeep.OwnSources)
-			stop := headCoverageWorker(t, db, nil)()
-			waitForHeadCoverage(t, db)
-			stop()
+			applyMarks(t, db)
 			issue := func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.Issue }
 			requireHeadAge(t, db, time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), configuredIdentity, issue)
 			switch change {
@@ -287,7 +255,6 @@ func TestTheOldestLackingSkipsAnItemAMarkNames(t *testing.T) {
 func TestStartingTheWorkerKeepsAnItemsWait(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
-	mustExec(t, db.Pool, kepttriggers.DropSQL)
 	start := headCoverageWorker(t, db, nil)
 	stop := start()
 	seedIssue(t, db, "WAIT", "WAIT-1", "The text before the edit")
@@ -315,12 +282,9 @@ func TestStartingTheWorkerKeepsAnItemsWait(t *testing.T) {
 func TestTheHeadRecountRepairsCountsAndWindowAges(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
-	mustExec(t, db.Pool, kepttriggers.DropSQL)
 	seedIssue(t, db, "REPR", "REPR-1", "A current issue")
 	withCoverageWrite(t, db, func(tx pgx.Tx) { saveHeadIssueVector(t, tx, "REPR-1", configuredIdentity) })
-	stop := headCoverageWorker(t, db, nil)()
-	waitForHeadCoverage(t, db)
-	stop()
+	applyMarks(t, db)
 	mustExec(t, db.Pool, `insert into embedding_queue (kind,id,text_snapshot,content_hash,pending_since)
 		values ('document_block','settled#1','text',`+contentHash("'text'")+`,'2025-01-01')`)
 	withTableTriggersOff(t, db, "embeddings", func(q querier) {
@@ -382,12 +346,9 @@ func TestAStalledUpkeepRecountIsEndedByTheServer(t *testing.T) {
 		t.Run(stage.name, func(t *testing.T) {
 			t.Parallel()
 			db := storetest.Open(t)
-			mustExec(t, db.Pool, kepttriggers.DropSQL)
 			seedIssue(t, db, "STALL", "STALL-1", "A current issue")
 			withCoverageWrite(t, db, func(tx pgx.Tx) { saveHeadIssueVector(t, tx, "STALL-1", configuredIdentity) })
-			stop := headCoverageWorker(t, db, nil)()
-			waitForHeadCoverage(t, db)
-			stop()
+			applyMarks(t, db)
 			withTableTriggersOff(t, db, "issues", func(q querier) {
 				mustExec(t, q, `update issues set title = 'An edit without marking' where key = 'STALL-1'`)
 			})
@@ -483,77 +444,61 @@ func (s *recountBeginStall) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, d
 	}
 }
 
+// TestTheAgeFillMatchesTheWindows: an activation fills the ages page by page, and one that stops between two pages goes on
+// from the first. The windows are written with their triggers off, as a restore writes them, so only the fill can give
+// them their ages.
 func TestTheAgeFillMatchesTheWindows(t *testing.T) {
 	t.Parallel()
-	for _, dropped := range []bool{false, true} {
-		name := "with kept triggers"
-		if dropped {
-			name = "without kept triggers"
+	ctx := t.Context()
+	db := storetest.Open(t)
+	withTableTriggersOff(t, db, "embeddings", func(q querier) {
+		mustExec(t, q, `insert into embeddings
+			(kind,id,text_snapshot,content_hash,embedded_hash,model,embedding,pending_since)
+			select 'document_block','corpus#'||lpad(g::text,4,'0'),'text','hash','hash',
+				case when g % 2 = 0 then 'model' end,$1::vector,'2025-02-03'
+			from generate_series(1,500) g`, embed.Literal(oneVector()))
+		headWindowVector(t, q, "zz#target", configuredIdentity, "a raw SQL vector", "2025-01-02")
+		headWindowVector(t, q, "blank#stored", configuredIdentity, " ", "2025-01-01")
+	})
+	mustExec(t, db.Pool, `select embedding_windows_enqueue('document_block','corpus','[{"suffix":"0001","text":"new text","covers":["b1"]}]');
+		select embedding_windows_enqueue('comment_block','dead','[{"suffix":"1","text":"dead text","covers":["b1"]}]');
+		update embedding_queue set dead=true where (kind,id)=('comment_block','dead#1')`)
+	clearActivation(t, db)
+	mustExec(t, db.Pool, `create function test_hold_last_age() returns trigger language plpgsql as $$
+		begin if new.id = 'zz#target' then perform pg_advisory_xact_lock(7301501); end if; return new; end $$;
+		create trigger test_hold_last_age before insert on search_upkeep_window_ages
+		for each row execute function test_hold_last_age()`)
+	conn, err := db.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	mustExec(t, conn, `select pg_advisory_lock(7301501)`)
+	unlock := sync.OnceFunc(func() { _, _ = conn.Exec(context.Background(), `select pg_advisory_unlock(7301501)`) })
+	defer unlock()
+	start := headCoverageWorker(t, db, nil)
+	stop := start()
+	testwait.Eventually(t, "the first age page to commit without the second page", func() bool {
+		var partial bool
+		err := db.Pool.QueryRow(ctx, `select ages_cursor is not null and ages_filled_at is null
+			from search_upkeep_state where id`).Scan(&partial)
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Run(name, func(t *testing.T) {
-			db := storetest.Open(t)
-			if dropped {
-				mustExec(t, db.Pool, kepttriggers.DropSQL)
-			}
-			seed := func(q querier) {
-				mustExec(t, q, `insert into embeddings
-					(kind,id,text_snapshot,content_hash,embedded_hash,model,embedding,pending_since)
-					select 'document_block','corpus#'||lpad(g::text,4,'0'),'text','hash','hash',
-						case when g % 2 = 0 then 'model' end,$1::vector,'2025-02-03'
-					from generate_series(1,500) g`, embed.Literal(oneVector()))
-				headWindowVector(t, q, "zz#target", configuredIdentity, "a raw SQL vector", "2025-01-02")
-				headWindowVector(t, q, "blank#stored", configuredIdentity, " ", "2025-01-01")
-			}
-			if dropped {
-				seed(db.Pool)
-			} else {
-				withTableTriggersOff(t, db, "embeddings", seed)
-			}
-			mustExec(t, db.Pool, `select embedding_windows_enqueue('document_block','corpus','[{"suffix":"0001","text":"new text","covers":["b1"]}]');
-				select embedding_windows_enqueue('comment_block','dead','[{"suffix":"1","text":"dead text","covers":["b1"]}]');
-				update embedding_queue set dead=true where (kind,id)=('comment_block','dead#1')`)
-			if !dropped {
-				mustExec(t, db.Pool, `update embeddings set dead=true where (kind,id)=('comment_block','dead#1')`)
-				mustExec(t, db.Pool, `create function test_hold_last_age() returns trigger language plpgsql as $$
-					begin if new.id = 'zz#target' then perform pg_advisory_xact_lock(7301501); end if; return new; end $$;
-					create trigger test_hold_last_age before insert on search_upkeep_window_ages
-					for each row execute function test_hold_last_age()`)
-				ctx := t.Context()
-				conn, err := db.Pool.Acquire(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer conn.Release()
-				mustExec(t, conn, `select pg_advisory_lock(7301501)`)
-				unlock := sync.OnceFunc(func() { _, _ = conn.Exec(context.Background(), `select pg_advisory_unlock(7301501)`) })
-				defer unlock()
-				start := headCoverageWorker(t, db, nil)
-				stop := start()
-				testwait.Eventually(t, "the first age page to commit without the second page", func() bool {
-					var partial bool
-					err := db.Pool.QueryRow(ctx, `select ages_cursor is not null and ages_filled_at is null
-						from search_upkeep_state where id`).Scan(&partial)
-					if err != nil {
-						t.Fatal(err)
-					}
-					return partial
-				})
-				stop()
-				unlock()
-				start()
-				waitForHeadCoverage(t, db)
-			}
-			var difference int
-			err := db.Pool.QueryRow(t.Context(), `with source as (
-				select kind,id,model,pending_since from embeddings e
-				where embedding is not null and embedded_hash = content_hash and text_snapshot ~ '[^[:space:]]'
-				and not exists (select from embedding_queue q where (q.kind,q.id) = (e.kind,e.id))
-			)
-			select count(*) from source s full join search_upkeep_window_ages a using (kind,id)
-			where (s.model,s.pending_since) is distinct from (a.model,a.written_at)`).Scan(&difference)
-			if err != nil || difference != 0 {
-				t.Fatalf("age table differs from the stored windows in %d rows: %v", difference, err)
-			}
-		})
+		return partial
+	})
+	stop()
+	unlock()
+	start()
+	waitForHeadCoverage(t, db)
+	var difference int
+	if err := db.Pool.QueryRow(ctx, `with source as (
+			select kind,id,model,pending_since from embeddings e
+			where embedding is not null and embedded_hash = content_hash and text_snapshot ~ '[^[:space:]]'
+			and not exists (select from embedding_queue q where (q.kind,q.id) = (e.kind,e.id))
+		)
+		select count(*) from source s full join search_upkeep_window_ages a using (kind,id)
+		where (s.model,s.pending_since) is distinct from (a.model,a.written_at)`).Scan(&difference); err != nil || difference != 0 {
+		t.Fatalf("age table differs from the stored windows in %d rows: %v", difference, err)
 	}
 }

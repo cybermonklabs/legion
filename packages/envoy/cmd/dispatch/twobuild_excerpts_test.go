@@ -61,7 +61,7 @@ func newExcerptSide(t *testing.T, name string, binary twoBuildExecutable, webDis
 
 func soloDatabase(t *testing.T, binary twoBuildExecutable) *store.Store {
 	t.Helper()
-	database := openBuiltByProcesses(t, soloMigrationTemplate(t, binary))
+	database := dispatchSlots.openBuilt(t, soloMigrationTemplate(t, binary))
 	ctx := context.Background()
 	var hasLegacyMark bool
 	if err := database.Pool.QueryRow(ctx, `select to_regclass('owner_lock_legacy_mark') is not null`).Scan(&hasLegacyMark); err != nil {
@@ -274,12 +274,6 @@ func decodeExcerptUpload(t *testing.T, issueKey, name string, answer httpAnswer)
 func editExcerptDoc(t *testing.T, p *dispatchProcess, artifactID string, ops []map[string]any, summary string) int {
 	t.Helper()
 	return postExcerptEdit(t, p, artifactID, map[string]any{"ops": ops, "summary": summary}, summary)
-}
-
-func deleteFromExcerptDoc(t *testing.T, p *dispatchProcess, artifactID string, ops []map[string]any, summary string) int {
-	t.Helper()
-	precondition := map[string]string{"document": p.documentToken(t, artifactID)}
-	return postExcerptEdit(t, p, artifactID, map[string]any{"ops": ops, "summary": summary, "precondition": precondition}, summary)
 }
 
 func postExcerptEdit(t *testing.T, p *dispatchProcess, artifactID string, body map[string]any, summary string) int {

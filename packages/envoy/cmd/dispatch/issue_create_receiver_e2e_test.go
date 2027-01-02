@@ -61,6 +61,9 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	}
 
 	databaseURL := storetest.Empty(t)
+	if base != "" {
+		databaseURL = emptyOfEarlierBuild(t, base)
+	}
 	conn, err := pgx.Connect(testwait.Context(t), databaseURL)
 	if err != nil {
 		t.Fatal("open receiver database for read-only evidence")

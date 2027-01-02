@@ -37,7 +37,7 @@ type blockNames struct {
 }
 
 // TestWindowTextChoosesTheTextAndTheBlocksOfADocumentsWindows gives each source that a document can
-// have to the one choice that the window pass and the membership repair share.
+// have to the choice that the window pass makes.
 func TestWindowTextChoosesTheTextAndTheBlocksOfADocumentsWindows(t *testing.T) {
 	t.Parallel()
 	const first, both = "First paragraph.\n", "First paragraph.\n\nSecond paragraph.\n"

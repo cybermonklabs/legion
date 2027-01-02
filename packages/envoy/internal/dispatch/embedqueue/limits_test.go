@@ -366,8 +366,8 @@ func bedrockClientFor(server *httptest.Server) *embed.BedrockClient {
 func embeddingStates(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select e.id, e.embedded_hash is not distinct from e.content_hash, coalesce(q.confirmed_failures,0), coalesce(q.dead,false)
-		from embeddings e left join embedding_queue q using(kind,id) where e.kind = 'issue'`)
+		select id, coalesce(e.embedded_hash = e.content_hash, false), coalesce(q.confirmed_failures,0), coalesce(q.dead,false)
+		from embeddings e full join embedding_queue q using(kind,id) where kind = 'issue'`)
 	if err != nil {
 		t.Fatalf("read rows: %v", err)
 	}
@@ -419,7 +419,7 @@ func TestBatchSizeAndTokenCeilingFollowTheEmbeddersLimits(t *testing.T) {
 		t.Errorf("tokens_available = %v, want at most the embedder's 15,000 ceiling", available)
 	}
 
-	deps, _ = takeTestQueue(t, legacyQueueDeps(t, deps))
+	deps, _ = takeTestQueue(t, withMarksApplied(t, deps))
 	runOnQueueClock(t, queueClock, nil, func() { _ = scan(ctx, deps) })
 	if sizes := callSizes(embedder.calls[2:]); len(sizes) != 2 || sizes[0] != 2 || sizes[1] != 1 {
 		t.Errorf("the short rows went in calls of sizes %v, want [2 1]: MaxBatchTexts is 2", sizes)

@@ -8,21 +8,18 @@ import (
 
 func TestASettledIssueWritesItsVectorRowOnlyWhereItDiffers(t *testing.T) {
 	for _, c := range []struct {
-		name                          string
-		triggersStand, drainedBetween bool
-		staleRow                      bool
-		wantWrites                    int
+		name                     string
+		drainedBetween, staleRow bool
+		wantWrites               int
 	}{
-		{name: "the kept triggers dropped, the row is current"},
-		{name: "the kept triggers dropped, the row names another text", staleRow: true, wantWrites: 1},
-		{name: "the kept triggers stand, one batch", triggersStand: true},
-		{name: "the kept triggers stand, two batches", triggersStand: true, drainedBetween: true},
+		{name: "one batch"},
+		{name: "two batches", drainedBetween: true},
+		{name: "the row names another text", staleRow: true, wantWrites: 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := openFixture(t, !c.triggersStand)
+			f := openFixture(t)
 			f.api(t)
 			w, _ := f.worker(t)
-			must(t, w.Activate(t.Context()))
 			issue := f.create(t, "Original title", "The spec.")
 			drain(t, w, f)
 			original := currentText(t, f, issue.Key)

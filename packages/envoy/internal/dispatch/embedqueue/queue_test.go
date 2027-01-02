@@ -123,13 +123,8 @@ func queuedRow(t *testing.T, database *store.Store, kind, id string) pendingRow 
 func pendingCount(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var count int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select case when (select activated_at is not null from search_upkeep_state where id)
-			then (select count(*) from embedding_queue)
-			else (select count(*) from embeddings where embedded_hash is distinct from content_hash)
-		end
-	`).Scan(&count); err != nil {
-		t.Fatalf("count pending embeddings: %v", err)
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from embedding_queue`).Scan(&count); err != nil {
+		t.Fatalf("count the queued items: %v", err)
 	}
 	return count
 }
@@ -230,12 +225,13 @@ func (r dueRow) requireNotTakenEarly(t *testing.T, database *store.Store) (taken
 	return true, pending
 }
 
-func TestProcessBatchEmbedsAPendingRowTheWriteTimeTriggerEnqueued(t *testing.T) {
+func TestProcessBatchEmbedsAnIssueThatTheUpkeepQueued(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "EMBQ", "EMBQ-1", "A title to embed")
+	applyMarks(t, database)
 	if got := pendingCount(t, database); got != 1 {
-		t.Fatalf("pending after insert = %d, want 1 (the trigger's own enqueue)", got)
+		t.Fatalf("pending once the issue's mark is applied = %d, want 1", got)
 	}
 
 	embedder := &fakeEmbedder{}
@@ -347,7 +343,7 @@ func TestProcessBatchRefusesToMarkStaleContentEmbedded(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssue(t, database, "STAL", "STAL-1", "Original title")
 	ctx := context.Background()
-	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: &fakeEmbedder{}}))
+	deps, _ := takeTestQueue(t, withMarksApplied(t, Deps{Store: database, Embedder: &fakeEmbedder{}}))
 	rows, _, err := scanPending(ctx, deps, nil, scanStart)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("scanPending = %v, %v, want one row", rows, err)
@@ -382,7 +378,7 @@ func TestRetryRowsMarksARowDeadAfterRepeatedPermanentFailuresAndStopsRetrying(t 
 	seedIssue(t, database, "DEAD", "DEAD-1", "A title")
 	ctx := context.Background()
 	embedder := &fakeEmbedder{}
-	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: embedder}))
+	deps, _ := takeTestQueue(t, withMarksApplied(t, Deps{Store: database, Embedder: embedder}))
 	row := queuedRow(t, database, "issue", "DEAD-1")
 	for row.attempts, row.confirmedFailures = 0, 0; row.confirmedFailures < retry.DeadLetterAttempts; row.attempts, row.confirmedFailures = row.attempts+1, row.confirmedFailures+1 {
 		retryRows(ctx, deps, []pendingRow{row}, true)
@@ -752,7 +748,7 @@ func TestChunkForBudgetSplitsAnOverCeilingBatchAndEmbedRowsCommitsEachGroupOnlyO
 	healthyTitle := strings.Repeat("h", 32000)
 	poisonTitle := "poisoned"
 	seedManyIssues(t, database, "CHNK", healthyCount, func(int) string { return healthyTitle })
-	seedIssue(t, database, "CHNK", "CHNK-26", poisonTitle)
+	seedIssue(t, database, "CHNK", "CHNK-99", poisonTitle)
 	embedder := &countingGroupEmbedder{poison: poisonTitle}
 	deps := Deps{Store: database, Embedder: embedder}
 
@@ -1002,7 +998,7 @@ func TestProcessBatchStillDeadLettersAGenuinelyPoisonedRowAmongHealthyOnes(t *te
 		},
 		canaryOK: func() bool { return true },
 	}
-	deps, hold := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: embedder}))
+	deps, hold := takeTestQueue(t, withMarksApplied(t, Deps{Store: database, Embedder: embedder}))
 	defer releaseTestQueue(t, hold)
 	mustExec(t, database.Pool,
 		`update embedding_queue set confirmed_failures = $1 where kind = 'issue' and id = 'POIS-4'`, retry.DeadLetterAttempts-1)
@@ -1226,7 +1222,7 @@ func runQueue(t *testing.T, deps Deps) (stop func()) {
 func runQueueUntil(t testing.TB, ctx context.Context, cancel context.CancelFunc, deps Deps) (stop func()) {
 	t.Helper()
 	if deps.Embedder != nil {
-		deps = legacyQueueDeps(t, deps)
+		deps = withMarksApplied(t, deps)
 		clearFixtureIssueMarks(t, deps.Store)
 		if deps.Leases == nil {
 			deps.Leases = storetest.RawLeases(t, deps.Store.Pool)
@@ -1675,7 +1671,7 @@ func TestScanPassReturnsWhenThePendingRowsFallDue(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	fake := newQueueClock(t, db)
-	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: db, Embedder: newPlaceEmbedder(configuredIdentity), Clock: fake}))
+	deps, _ := takeTestQueue(t, withMarksApplied(t, Deps{Store: db, Embedder: newPlaceEmbedder(configuredIdentity), Clock: fake}))
 	if next := scanPass(t.Context(), deps); !next.IsZero() {
 		t.Fatalf("empty queue: due %v, want none", next)
 	}
@@ -1698,7 +1694,7 @@ func TestAThrottledScanWaitsAtLeastRetryIntervalBeforeItsNextBatch(t *testing.T)
 	start := fake.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: embedder, Clock: fake}))
+	deps, _ := takeTestQueue(t, withMarksApplied(t, Deps{Store: database, Embedder: embedder, Clock: fake}))
 	scanned := make(chan struct{})
 	go func() {
 		defer close(scanned)

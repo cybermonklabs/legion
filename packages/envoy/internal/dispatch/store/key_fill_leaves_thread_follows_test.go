@@ -6,6 +6,8 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -160,6 +162,30 @@ func TestTheStepOfThreadFollowsIsDoneWhereverTheFillStood(t *testing.T) {
 			}
 		})
 	}
+}
+
+type heldKeyFill struct {
+	release func()
+	ended   chan error
+}
+
+func holdKeyFillOf(t *testing.T, store *Store, classes RowSecurityList, fills []keyFill) heldKeyFill {
+	t.Helper()
+	walks, released := make(chan struct{}), make(chan struct{})
+	held := heldKeyFill{sync.OnceFunc(func() { close(released) }), make(chan error, 1)}
+	var first sync.Once
+	filling := owedStoreAtBoundary(t, store, statementTracer(func(sql string) {
+		if strings.HasPrefix(strings.ToLower(sql), "begin") {
+			first.Do(func() {
+				close(walks)
+				<-released
+			})
+		}
+	}))
+	t.Cleanup(held.release)
+	go func() { held.ended <- filling.fillKeys(context.Background(), discardLog, classes, fills) }()
+	testwait.Receive(t, "the key fill of "+fills[0].table+" to reach its first batch", walks)
+	return held
 }
 
 // TestAnEarlierKeyFillAtThreadFollowsEndsWithItsStepDone runs the migration while a batch of the release before holds the

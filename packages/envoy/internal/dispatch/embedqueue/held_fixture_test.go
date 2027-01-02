@@ -13,17 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-const upkeepSwitch = 20261230232000
-
-func openBeforeUpkeepSwitch(t *testing.T) *store.Store {
+func clearActivation(t testing.TB, db *store.Store) {
 	t.Helper()
-	return storetest.OpenWithout(t, upkeepSwitch)
-}
-
-func activateTestQueue(t testing.TB, db *store.Store) {
-	t.Helper()
-	mustExec(t, db.Pool, `update search_upkeep_state set marking = true,
-		activated_at = coalesce(activated_at, now()), ages_filled_at = coalesce(ages_filled_at, now()) where id`)
+	mustExec(t, db.Pool, `update search_upkeep_state set activated_at = null, ages_filled_at = null where id`)
 }
 
 func takeTestQueue(t *testing.T, deps Deps) (Deps, *duty.Hold) {
@@ -54,15 +46,28 @@ func releaseTestQueue(t *testing.T, hold *duty.Hold) {
 	}
 }
 
-func enqueueLegacyFixtures(t testing.TB, db *store.Store) {
+func applyMarks(t testing.TB, db *store.Store) {
 	t.Helper()
-	storetest.QueuePendingEmbeddings(t, db)
+	var waiting bool
+	if err := db.Pool.QueryRow(t.Context(), `select exists (select from search_upkeep_marks where source = any($1))`, upkeep.OwnSources).Scan(&waiting); err != nil {
+		t.Fatalf("read whether marks wait for the search upkeep: %v", err)
+	}
+	if !waiting {
+		return
+	}
+	stop := headCoverageWorker(t, db, nil)()
+	waitForHeadCoverage(t, db)
+	stop()
 }
 
-func recountTestQueue(t *testing.T, db *store.Store) {
+func withMarksApplied(t testing.TB, deps Deps) Deps {
 	t.Helper()
-	activateTestQueue(t, db)
-	enqueueLegacyFixtures(t, db)
+	applyMarks(t, deps.Store)
+	return deps
+}
+
+func recountCoverage(t *testing.T, db *store.Store) {
+	t.Helper()
 	if active, err := (CountsDeps{Store: db}).recountUpkeep(t.Context()); err != nil || !active {
 		t.Fatalf("recount the search coverage: active=%t, %v", active, err)
 	}
@@ -79,23 +84,15 @@ func enqueueIssueFixture(t *testing.T, q querier, key string) {
 		where waiting.content_hash is distinct from excluded.content_hash`, key)
 }
 
-func legacyQueueDeps(t testing.TB, deps Deps) Deps {
-	t.Helper()
-	activateTestQueue(t, deps.Store)
-	enqueueLegacyFixtures(t, deps.Store)
-	return deps
-}
-
 func testBatch(t *testing.T, ctx context.Context, deps Deps) (int, int, bool, bool, error) {
 	t.Helper()
-	deps, hold := takeTestQueue(t, legacyQueueDeps(t, deps))
+	deps, hold := takeTestQueue(t, withMarksApplied(t, deps))
 	defer releaseTestQueue(t, hold)
 	return ProcessBatch(ctx, deps)
 }
 
 func testCover(t *testing.T, ctx context.Context, deps Deps) error {
 	t.Helper()
-	deps = legacyQueueDeps(t, deps)
 	clearFixtureIssueMarks(t, deps.Store)
 	deps, hold := takeTestQueue(t, deps)
 	defer releaseTestQueue(t, hold)

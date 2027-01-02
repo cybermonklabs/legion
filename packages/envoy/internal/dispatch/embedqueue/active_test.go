@@ -98,8 +98,7 @@ func TestOnlyTheActiveEmbedderIdentityDropsAndEmbeds(t *testing.T) {
 	after := snapshotRows(t, database)
 	for key, row := range before {
 		if after[key] != row {
-			t.Errorf("the inactive process changed %s: model %q -> %q, vector %t -> %t",
-				key, row.model, after[key].model, row.embedding != "", after[key].embedding != "")
+			t.Errorf("the inactive process changed %s from %s to %s", key, row, after[key])
 		}
 	}
 	if pendingCount(t, database) != 1 {
@@ -182,7 +181,6 @@ func TestAHolderWhoseIdentityIsNoLongerActiveLeavesTheHold(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	second := storetest.SecondProcess(t, database)
-	activateTestQueue(t, database)
 	first := liveProcess(t, database, configuredIdentity, 2*time.Minute)
 	liveProcess(t, database, foreignIdentity, time.Minute)
 	liveHolder := func(ctx context.Context) (uuid.UUID, error) {

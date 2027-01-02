@@ -29,11 +29,9 @@ func CreateChain(t *testing.T, handler http.Handler, project, parent string, len
 	return keys
 }
 
-func WithIssueFixtureTriggers(ctx context.Context, tx pgx.Tx, extraTriggers []string, beforeRestore, afterRestore func(exec func(string, ...any))) error {
-	triggers := append([]string{"issues_priority_members_insert", "issues_issue_resolved_insert"}, extraTriggers...)
+func WithIssueFixtureTriggers(ctx context.Context, tx pgx.Tx, beforeRestore, afterRestore func(exec func(string, ...any))) error {
 	alterTriggers := func(action string) string {
-		clause := action + " trigger "
-		return "alter table issues " + clause + strings.Join(triggers, ", "+clause)
+		return "alter table issues " + action + " trigger issues_priority_members_insert, " + action + " trigger issues_issue_resolved_insert"
 	}
 	var err error
 	exec := func(statement string, args ...any) {

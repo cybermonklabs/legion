@@ -599,7 +599,7 @@ func TestTheBaselineVacuumGivesWayToTheJobsBuild(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			store, _ := openStepTestStore(t)
 			run := store.migrationRun()
-			if _, err := store.prepareVersionTableWith(ctx, run, migrations); err != nil {
+			if _, err := store.prepareVersionTableWith(ctx, run, migrations, pgmigrate.Through(latestVersion)); err != nil {
 				t.Fatalf("prepare the version table: %v", err)
 			}
 			rewritten, _, err := store.executeBaselineWith(ctx, run, migrations, migrations[1])

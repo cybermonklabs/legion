@@ -17,8 +17,6 @@ var rowSecurityClosedLater = map[string]string{
 	"going_run_grants":            "a run of the command bar is recorded there",
 	"request_invocation_steps":    "a command claims the keys of its steps there",
 	"request_invocations":         "a command claims its id there",
-	"search_coverage_counts":      "the retirement of the older counts drops it, so no migration closes it",
-	"search_coverage_deltas":      "the retirement of the older counts drops it, so no migration closes it",
 	"search_items":                "the keyword search reads it",
 	"search_items_bm25_terms":     "the keyword search reads it",
 	"search_items_queue":          "the check for near copies reads there which items the search index still owes a read",

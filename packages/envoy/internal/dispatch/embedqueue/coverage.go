@@ -34,12 +34,6 @@ func contentHash(expr string) string {
 
 var windowCoverageKinds = []string{"document_block", "comment_block", "message_block", "ask_part"}
 
-var (
-	windowItems      = "kind ~ '^(" + strings.Join(windowCoverageKinds, "|") + ")$' and " + somethingToEmbed("text_snapshot")
-	windowEmbedded   = windowItems + " and embedding is not null and embedded_hash = content_hash"
-	windowUnembedded = windowItems + " and (embedding is null or embedded_hash is distinct from content_hash)"
-)
-
 var issueTextHash = contentHash(issueText)
 
 var foreignRows = func() string {
@@ -255,58 +249,40 @@ var notIndexedPositions = func() map[string]int {
 	return positions
 }()
 
-const coverageDeltaBound = 100000
+const waitingMarksBound = 100000
 
-// ErrCoverageNotFilled is the answer while the search upkeep has not activated and the older count triggers are gone.
+// ErrCoverageNotFilled is the answer while the search upkeep is not active.
 var ErrCoverageNotFilled = errors.New("the search coverage counts are not filled yet")
 
-// ErrCoverageFoldBehind is the answer while more than coverageDeltaBound rows of writes wait for the counts.
+// ErrCoverageFoldBehind is the answer while more than waitingMarksBound rows of writes wait for the counts.
 var ErrCoverageFoldBehind = fmt.Errorf(
-	"more than %s rows of writes are not folded into the search coverage counts yet", pgmigrate.Thousands(coverageDeltaBound))
+	"more than %s rows of writes are not folded into the search coverage counts yet", pgmigrate.Thousands(waitingMarksBound))
 
-var coverageReadStatement = makeCoverageRead(false)
-var upkeepCoverageReadStatement = makeCoverageRead(true)
-
-func makeCoverageRead(useUpkeep bool) string {
+var coverageReadStatement = func() string {
 	const current = "matched and $1::text <> '' and model = $1::text"
 	otherModels := func(kind, probe string) string {
 		return `(select min((` + probe + `)) from classes c
 			where c.kind = '` + kind + `' and c.matched and not c.dead and c.items > 0 and ($1::text = '' or c.model <> $1::text))`
 	}
 	oldest := make(map[string]string, len(coverageKinds))
-	if useUpkeep {
-		const issueWait = `select waited_since from search_upkeep_issues
-			where has_text and not dead and key not in (select key from marked_issues) and `
-		oldest[issueKind] = `least(
-			(` + issueWait + `not matched order by waited_since limit 1),
-			` + otherModels(issueKind, issueWait+`matched and model = c.model order by waited_since limit 1`) + `,
-			(select min(waited_since) from current_issues where has_text and not dead and not (` + current + `)))`
-		for _, kind := range windowCoverageKinds {
-			age := `select written_at from search_upkeep_window_ages where kind = '` + kind + `' and model `
-			oldest[kind] = `least(
-				(select pending_since from embedding_queue where kind = '` + kind + `' and not dead
-				 and ` + somethingToEmbed("text_snapshot") + ` order by pending_since limit 1),
-				(` + age + `is null order by written_at limit 1),
-				` + otherModels(kind, age+`= c.model order by written_at limit 1`) + `)`
-		}
-	} else {
-		oldest[issueKind] = `least(
-			(select waited_since from search_coverage_issues where not dead and has_text and not matched order by waited_since limit 1),
-			` + otherModels(issueKind, `select waited_since from search_coverage_issues where not dead and model = c.model and has_text and matched order by waited_since limit 1`) + `)`
-		for _, kind := range windowCoverageKinds {
-			window := "select pending_since from embeddings where kind = '" + kind + "' and not dead and "
-			oldest[kind] = `least(
-				(` + window + `(` + windowUnembedded + `) order by pending_since limit 1),
-				(` + window + `model is null and (` + windowEmbedded + `) order by pending_since limit 1),
-				` + otherModels(kind, window+`model = c.model and (`+windowEmbedded+`) order by pending_since limit 1`) + `)`
-		}
+	const issueWait = `select waited_since from search_upkeep_issues
+		where has_text and not dead and key not in (select key from marked_issues) and `
+	oldest[issueKind] = `least(
+		(` + issueWait + `not matched order by waited_since limit 1),
+		` + otherModels(issueKind, issueWait+`matched and model = c.model order by waited_since limit 1`) + `,
+		(select min(waited_since) from current_issues where has_text and not dead and not (` + current + `)))`
+	for _, kind := range windowCoverageKinds {
+		age := `select written_at from search_upkeep_window_ages where kind = '` + kind + `' and model `
+		oldest[kind] = `least(
+			(select pending_since from embedding_queue where kind = '` + kind + `' and not dead
+			 and ` + somethingToEmbed("text_snapshot") + ` order by pending_since limit 1),
+			(` + age + `is null order by written_at limit 1),
+			` + otherModels(kind, age+`= c.model order by written_at limit 1`) + `)`
 	}
 	arms := make([]string, 0, len(coverageKinds)+len(notIndexedKinds))
 	for _, kind := range coverageKinds {
-		waited := `floor(extract(epoch from now() - ` + oldest[kind] + `))::bigint`
-		if useUpkeep {
-			waited = `case when coalesce(sum(items) filter (where not dead and not (` + current + `)), 0) > 0 then ` + waited + ` end`
-		}
+		waited := `case when coalesce(sum(items) filter (where not dead and not (` + current + `)), 0) > 0
+			then floor(extract(epoch from now() - ` + oldest[kind] + `))::bigint end`
 		arms = append(arms, `select '`+kind+`'::text as kind, true as indexed, coalesce(sum(items), 0)::bigint as items,
 			       coalesce(sum(items) filter (where `+current+`), 0)::bigint as current,
 			       coalesce(sum(items) filter (where dead and not (`+current+`)), 0)::bigint as failed,
@@ -320,43 +296,29 @@ func makeCoverageRead(useUpkeep bool) string {
 		}
 		arms = append(arms, "select '"+kind.kind+"'::text, false, ("+items+")::bigint, 0::bigint, 0::bigint, null::bigint"+from)
 	}
-	queries := `
-		deltas as (
-			select kind, model, matched, dead, items from search_coverage_deltas limit ` + strconv.Itoa(coverageDeltaBound+1) + `
-		),
-		base_and_deltas as (
-			select kind, model, matched, dead, items from search_coverage_counts
-			union all select kind, model, matched, dead, items from deltas
-		)`
-	status := `(select count(*) from deltas)`
-	if useUpkeep {
-		queries = upkeepBoundedMarks + `,
+	return `with ` + boundedMarks + `,
 		` + markedIssues + `,
 		` + currentMarkedIssues + `,
 		` + markClasses + `,
-		base_and_deltas as (
-			select kind, model, matched, dead, items from search_upkeep_counts
-			union all select kind, model, matched, dead, items from mark_classes
-		)`
-		status = `(select n from mark_count)`
-	}
-	return `with ` + queries + `,
 		classes as materialized (
 			select kind, model, matched, dead, sum(items)::bigint as items
-			from base_and_deltas group by kind, model, matched, dead
+			from (
+				select kind, model, matched, dead, items from search_upkeep_counts
+				union all select kind, model, matched, dead, items from mark_classes
+			) counted group by kind, model, matched, dead
 		)
-		select ` + status + `, counted.*
+		select (select n from mark_count), counted.*
 		from (` + strings.Join(arms, "\n\t\tunion all ") + `) counted`
-}
+}()
 
-var upkeepBoundedMarks = `
+var boundedMarks = `
 	mark_sample as materialized (
 		select id, source, kind, key, items, title, version_id, written_at
 		from search_upkeep_marks where source = any($2::text[])
-		limit ` + strconv.Itoa(coverageDeltaBound+1) + `
+		limit ` + strconv.Itoa(waitingMarksBound+1) + `
 	), mark_count as materialized (select count(*) as n from mark_sample),
 	marks as materialized (
-		select * from mark_sample where (select n from mark_count) <= ` + strconv.Itoa(coverageDeltaBound) + `
+		select * from mark_sample where (select n from mark_count) <= ` + strconv.Itoa(waitingMarksBound) + `
 	)`
 
 const markedIssues = `marked_issues as materialized (
@@ -425,7 +387,7 @@ func coverageFailed(ctx context.Context, err error) error {
 	return fmt.Errorf("search coverage: %w", err)
 }
 
-const coverageSettings = `set local enable_seqscan = off; set local enable_sort = off; set local max_parallel_workers_per_gather = 0; set local jit = off; set local work_mem = '128MB'`
+const coverageSettings = `set local enable_seqscan = off; set local enable_sort = off; set local enable_bitmapscan = off; set local max_parallel_workers_per_gather = 0; set local jit = off; set local work_mem = '128MB'`
 
 func planCoverage(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, coverageSettings); err != nil {
@@ -434,21 +396,12 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func planUpkeepCoverage(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, `set local enable_bitmapscan = off`)
-	return err
-}
-
 // Coverage counts the searchable items of every project and how many hold a current vector of identity, in one snapshot.
 // With an empty identity no item counts as current. It reads as the tables' owner, so a route that calls it declares
 // store.OwnerReadsSearchCoverage.
 func Coverage(ctx context.Context, database *store.Store, identity string) (model.SearchCoverage, error) {
-	return readCoverage(ctx, database, identity, nil)
-}
-
-func readCoverage(ctx context.Context, database *store.Store, identity string, checkKept func(context.Context, pgx.Tx) error) (model.SearchCoverage, error) {
-	tx, err := database.Pool.BeginLocked(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
-		store.StatementTimeoutSetting(coverageStatementTimeout), store.OwnerReadsSearchCoverage, upkeep.HoldUpkeepSwitchSQL)
+	tx, err := database.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+		store.StatementTimeoutSetting(coverageStatementTimeout))
 	if err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
@@ -456,7 +409,7 @@ func readCoverage(ctx context.Context, database *store.Store, identity string, c
 	var report model.SearchCoverage
 	if err := store.AsOwner(ctx, tx, store.OwnerReadsSearchCoverage, func(tx pgx.Tx) error {
 		var err error
-		report, err = readCoverageAsOwner(ctx, tx, identity, checkKept)
+		report, err = readCoverageAsOwner(ctx, tx, identity)
 		return err
 	}); err != nil {
 		return model.SearchCoverage{}, err
@@ -464,36 +417,21 @@ func readCoverage(ctx context.Context, database *store.Store, identity string, c
 	return report, nil
 }
 
-func readCoverageAsOwner(ctx context.Context, tx pgx.Tx, identity string, checkKept func(context.Context, pgx.Tx) error) (model.SearchCoverage, error) {
+func readCoverageAsOwner(ctx context.Context, tx pgx.Tx, identity string) (model.SearchCoverage, error) {
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
 	if err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
-	if !gate.On && !gate.KeptTriggers {
+	if !gate.On {
 		return model.SearchCoverage{}, ErrCoverageNotFilled
 	}
 	if err := planCoverage(ctx, tx); err != nil {
 		return model.SearchCoverage{}, err
 	}
-	if gate.On {
-		if err := planUpkeepCoverage(ctx, tx); err != nil {
-			return model.SearchCoverage{}, coverageFailed(ctx, err)
-		}
-		return queryCoverage(ctx, tx, upkeepCoverageReadStatement, identity, upkeep.OwnSources)
-	}
-	if checkKept != nil {
-		if err := checkKept(ctx, tx); err != nil {
-			return model.SearchCoverage{}, err
-		}
-	}
-	return coverageRead(ctx, tx, identity)
-}
-
-func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.SearchCoverage, error) {
 	return queryCoverage(ctx, tx, coverageReadStatement, identity)
 }
 
-func queryCoverage(ctx context.Context, tx pgx.Tx, statement, identity string, extra ...any) (model.SearchCoverage, error) {
+func queryCoverage(ctx context.Context, tx pgx.Tx, statement, identity string) (model.SearchCoverage, error) {
 	var report model.SearchCoverage
 	if identity != "" {
 		place, name := embed.IdentityPlace(identity)
@@ -504,20 +442,17 @@ func queryCoverage(ctx context.Context, tx pgx.Tx, statement, identity string, e
 	for position, kind := range notIndexedKinds {
 		report.NotIndexed[position].Kind = kind.kind
 	}
-	args := make([]any, 1+len(extra))
-	args[0] = identity
-	copy(args[1:], extra)
-	rows, err := tx.Query(ctx, statement, args...)
+	rows, err := tx.Query(ctx, statement, identity, upkeep.OwnSources)
 	if err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
 	defer rows.Close()
-	var deltaRows int64
+	var waiting int64
 	for rows.Next() {
 		var kind string
 		var indexed bool
 		var counts model.SearchCoverageCounts
-		if err := rows.Scan(&deltaRows, &kind, &indexed, &counts.Items, &counts.Current, &counts.Failed, &counts.OldestLackingSeconds); err != nil {
+		if err := rows.Scan(&waiting, &kind, &indexed, &counts.Items, &counts.Current, &counts.Failed, &counts.OldestLackingSeconds); err != nil {
 			return model.SearchCoverage{}, coverageFailed(ctx, err)
 		}
 		if !indexed {
@@ -541,7 +476,7 @@ func queryCoverage(ctx context.Context, tx pgx.Tx, statement, identity string, e
 	if err := rows.Err(); err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
-	if deltaRows > coverageDeltaBound {
+	if waiting > waitingMarksBound {
 		return model.SearchCoverage{}, ErrCoverageFoldBehind
 	}
 	for _, counts := range kinds {

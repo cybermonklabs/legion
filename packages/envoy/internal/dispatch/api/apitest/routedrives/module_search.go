@@ -7,7 +7,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
 	"GET /api/v2/search-records": {Target: "/api/v2/search-records?real_callers=true&from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z",
 		Statement: apitest.StatementOf(`\bfrom\s+search_records\s+r\s+where\b`)},
-	"GET /api/v2/search-coverage": {Target: "/api/v2/search-coverage", Statement: apitest.StatementOf(`\bwith\s+deltas\s+as\b`),
+	"GET /api/v2/search-coverage": {Target: "/api/v2/search-coverage", Statement: apitest.StatementOf(`\bfrom\s+search_upkeep_counts\b`),
 		Volatile: []apitest.VolatileMember{
 			{Path: "kinds.*.oldest_lacking_seconds", Reason: "how long the oldest item lacking a vector has waited, counted to the moment of the read"},
 			{Path: "total.oldest_lacking_seconds", Reason: "the same wait, over every kind"},

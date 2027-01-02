@@ -60,7 +60,6 @@ type runner struct {
 	runnerHooks
 	holder        uuid.UUID
 	warnedOlder   bool
-	warnedOwed    bool
 	markBatchSize int
 	markAfter     int64
 	activity      string
@@ -103,11 +102,10 @@ func Run(ctx context.Context, cfg Config) {
 }
 
 func (r *runner) noteGate(g Gate) {
-	unexpected := g.older && !g.KeptTriggers
-	if unexpected && !r.warnedOlder {
-		r.Logger.Warn("dispatch upkeep: an older process registered without the kept triggers")
+	if g.older && !r.warnedOlder {
+		r.Logger.Warn("dispatch upkeep: a process of a build from before search upkeep runs; the queue and the counts are not kept for it")
 	}
-	r.warnedOlder = unexpected
+	r.warnedOlder = g.older
 }
 
 func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan time.Time) error {
@@ -142,14 +140,12 @@ func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan 
 					periodic = false
 					continue
 				}
-			case periodic && gate.canStart:
+			case periodic:
 				err = r.activate(ctx)
 				if err == nil {
 					periodic = false
 					continue
 				}
-			case periodic && (gate.KeptTriggers && gate.older || !gate.marking):
-				err = r.gateOff(ctx)
 			}
 		}
 		if err != nil {
@@ -158,12 +154,8 @@ func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan 
 		if errors.Is(err, duty.ErrHoldLost) {
 			return err
 		}
-		owed := errors.Is(err, store.ErrOlderUpkeepOwed)
-		if err != nil && ctx.Err() == nil && !errors.Is(err, errGateChanged) && !(owed && r.warnedOwed) {
+		if err != nil && ctx.Err() == nil && !errors.Is(err, errGateChanged) {
 			r.Logger.Warn("dispatch upkeep: work did not commit", "error", err)
-		}
-		if periodic {
-			r.warnedOwed = owed
 		}
 		periodic = false
 		select {
@@ -211,45 +203,6 @@ func (r *runner) write(ctx context.Context, work func(pgx.Tx) error) error {
 		return err
 	}
 	return tx.Commit(ctx)
-}
-
-func (r *runner) gateOff(ctx context.Context) error {
-	return r.write(ctx, func(tx pgx.Tx) error {
-		if err := lockState(ctx, tx); err != nil {
-			return err
-		}
-		g, err := ReadGateInTx(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if g.KeptTriggers && g.older {
-			if _, err := tx.Exec(ctx, `update search_upkeep_state set older_seen_at = clock_timestamp(),
-				marking = false, activated_at = null where id`); err != nil {
-				return err
-			}
-			g.marking = false
-		}
-		if g.marking {
-			return nil
-		}
-		rows, err := tx.Query(ctx, firstMarks, OwnSources, batchSize, 0)
-		if err != nil {
-			return err
-		}
-		ids := make([]int64, 0, batchSize)
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id, nil, nil); err != nil {
-				rows.Close()
-				return err
-			}
-			ids = append(ids, id)
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		return deleteMarks(ctx, tx, ids)
-	})
 }
 
 func lockState(ctx context.Context, tx pgx.Tx) error {
