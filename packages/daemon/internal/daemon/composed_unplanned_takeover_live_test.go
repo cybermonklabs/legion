@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -87,20 +88,17 @@ func composedTakeoverFromHolder(t *testing.T, name string, silent bool) {
 	if silent {
 		f.home.d.stop()
 		f.refuseHeldTake("stopped", incoming, source.Key, onSource)
+		rebindHeldPorts(t, &f.home.cfg)
+		f.home.boot()
 	} else {
 		f.refuseHeldTake("live", incoming, source.Key, onSource)
-		f.home.d.stop()
 	}
-	f.releasePlan("holder-releases", onSource, source.Key)
-	released := f.workflow("source-released", source.Key)
-	if released.Plan != nil || released.PlanTask == nil || released.PlanTask.Attempt != "" || !released.PlanTask.Ready {
-		t.Fatalf("the release left %s without one open plan task: %+v", source.Key, released)
-	}
+	released := f.releaseByHolderDaemon(onSource, source.Key)
 	grant := f.takeFor("adopt-released-plan", incoming, source.Key, composedPlanTask, composedSourceRepo, "planner", released.PlanTask.ReadinessRevision, http.StatusOK)
 	f.requireOutsidePlanGrant(source.Key, incoming, grant)
 	worker, receipt, planID := f.runAdoptedPlan(watch, incoming, holder, source.Key, grant)
 	if !silent {
-		f.replayAndRestart(source.Key, admitted, worker, receipt, grant, planID)
+		f.replayAndRestart(source.Key, admitted, incoming, worker, receipt, grant, planID)
 	}
 	f.sourceUnchanged(admitted)
 	composedCapture(t, name+"-identities.json", map[string]any{
@@ -117,13 +115,14 @@ func (f *composedOutside) runAdoptedPlan(watch *composedReconcileWatch, incoming
 	f.t.Helper()
 	mark := f.proxy.count()
 	reads := watch.readsOf(issue)
+	home := len(f.workerRuntimes[f.home].launchesFor(issue))
 	f.home.restart()
-	f.noDefaultWork("restart", watch, issue, incoming.run, mark, reads, true)
+	f.noDefaultWork("restart", watch, issue, incoming.run, mark, reads, home, true)
 	markdown := ":::plan_task{#original role=\"implementer\" merges=\"false\"}\nPerform the original work.\n:::\n\n" +
 		composedCheckMarkdown(issue, "original-check", "original")
 	reads = watch.readsOf(issue)
 	artifact := f.publishPlan("adopter-publishes", incoming, issue, markdown)
-	f.noDefaultWork("publication", watch, issue, incoming.run, mark, reads, false)
+	f.noDefaultWork("publication", watch, issue, incoming.run, mark, reads, home, false)
 	nonholder := former
 	nonholder.attempt = grant.Attempt
 	f.refuseSelection("former-holder-selects", nonholder, issue, artifact)
@@ -142,7 +141,7 @@ func (f *composedOutside) runAdoptedPlan(watch *composedReconcileWatch, incoming
 	receipt := f.report(w, report.Facts{Summary: "Finished the original work under the adopted plan", Commit: head, Body: `{}`})
 	f.completed("adopted-result", issue, w, receipt)
 	f.assertSingleWorkerReport(f.name+"-adopted-result", receipt)
-	f.noWorker(f.home, issue, "the home daemon started work on the adopted source")
+	f.noNewHomeWork(issue, home, "the adopted work ran")
 	return w, receipt, chosen.Plan.ID
 }
 
@@ -227,6 +226,51 @@ func (f *composedOutside) refuseHeldTake(state string, taker composedTeam, issue
 	if now := f.launchCounts(issue, holder.issue); !maps.Equal(now, work) {
 		f.t.Fatalf("the refused take from the %s holder changed the launches of %s or %s: %v, then %v", state, issue, holder.issue, work, now)
 	}
+}
+
+func (f *composedOutside) releaseByHolderDaemon(holder composedTeam, issue string) composedOutsideWorkflow {
+	f.t.Helper()
+	launched := f.launchesOfAttempt(holder.attempt)
+	if launched == 0 {
+		f.t.Fatalf("UNKNOWN: the daemon of team %s launched no work for its plan grant %s on %s", holder.issue, holder.attempt, issue)
+	}
+	mark := f.proxy.count()
+	holder.rig.setStatus(holder.issue, "icebox")
+	var released composedOutsideWorkflow
+	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the daemon of team "+holder.issue+" to release the plan task of "+issue, func() bool {
+		released = f.workflow("holder-released", issue)
+		return released.Plan == nil && released.PlanTask != nil && released.PlanTask.Attempt == "" && released.PlanTask.Ready
+	})
+	prefix := "/api/v2/issues/" + issue + "/tasks/" + composedPlanTask + "/release/"
+	steps := map[string]int{}
+	for _, record := range f.proxy.arrivedSince(mark) {
+		if record.Method == http.MethodPost && record.Status == http.StatusOK && strings.HasPrefix(record.Route, prefix) {
+			steps[strings.TrimPrefix(record.Route, prefix)]++
+		}
+	}
+	if steps["close"] == 0 || steps["open"] == 0 {
+		f.t.Fatalf("the plan task of %s opened without a release close and open by the holder's daemon: %v", issue, steps)
+	}
+	if now := f.launchesOfAttempt(holder.attempt); now != launched || !f.processesEnded(holder.issue, issue) {
+		f.t.Fatalf("the release of grant %s on %s left its work running or launched it again: %d launches, then %d", holder.attempt, issue, launched, now)
+	}
+	return released
+}
+
+func (f *composedOutside) processesEnded(team, issue string) bool {
+	ended := true
+	for _, r := range []*personHandoverRig{f.home, f.other} {
+		rt := f.workerRuntimes[r]
+		rt.mu.Lock()
+		for _, launch := range rt.launches {
+			if launch.teamIssue == team && launch.sourceIssue == issue {
+				p := rt.processes[composedProcessOf(launch.locator)]
+				ended = ended && p != nil && p.stopped
+			}
+		}
+		rt.mu.Unlock()
+	}
+	return ended
 }
 
 func (f *composedOutside) requireOutsidePlanGrant(issue string, team composedTeam, grant composedGrant) {
@@ -334,7 +378,14 @@ func (f *composedOutside) planWrites(issue string, mark int) []proxyRecord {
 	return writes
 }
 
-func (f *composedOutside) noDefaultWork(label string, watch *composedReconcileWatch, issue, holderRun string, mark int, reads int64, required bool) {
+func (f *composedOutside) noNewHomeWork(issue string, before int, when string) {
+	f.t.Helper()
+	if now := len(f.workerRuntimes[f.home].launchesFor(issue)); now != before {
+		f.t.Fatalf("the home daemon launched work for %s after %s: %d launches, then %d", issue, when, before, now)
+	}
+}
+
+func (f *composedOutside) noDefaultWork(label string, watch *composedReconcileWatch, issue, holderRun string, mark int, reads int64, home int, required bool) {
 	f.t.Helper()
 	bound := 10 * time.Second
 	if required {
@@ -353,7 +404,7 @@ func (f *composedOutside) noDefaultWork(label string, watch *composedReconcileWa
 	if view.Plan != nil || len(view.Tasks) != 0 || view.PlanTask == nil || view.PlanTask.TeamRun != holderRun {
 		f.t.Fatalf("after the %s %s gained a plan or tasks while team run %s held its plan task: %+v", label, issue, holderRun, view)
 	}
-	f.noWorker(f.home, issue, "after the "+label+" the home daemon started work for the unselected source")
+	f.noNewHomeWork(issue, home, "the "+label+" while team run "+holderRun+" held its plan task")
 }
 
 type composedStoredEvent struct {
@@ -364,10 +415,10 @@ type composedStoredEvent struct {
 	data        []byte
 }
 
-func (f *composedOutside) storedIssueEvents(stream jetstream.Stream, issue string) []composedStoredEvent {
+func (f *composedOutside) storedIssueEvents(stream jetstream.Stream, project, issue string) []composedStoredEvent {
 	f.t.Helper()
 	ctx := f.t.Context()
-	filter := "notifications.dispatch.issue." + f.home.cfg.Project + "." + issue + ".>"
+	filter := "notifications.dispatch.issue." + project + "." + issue + ".>"
 	info, err := stream.Info(ctx, jetstream.WithSubjectFilter(filter))
 	if err != nil {
 		f.t.Fatalf("read the stream for %s: %v", filter, err)
@@ -449,7 +500,7 @@ func (f *composedOutside) launchesOfAttempt(attempt string) int {
 	return count
 }
 
-func (f *composedOutside) replayAndRestart(issue string, admitted scratchIssue, w composedWorker, receipt report.Receipt, grant composedGrant, planID string) {
+func (f *composedOutside) replayAndRestart(issue string, admitted scratchIssue, team composedTeam, w composedWorker, receipt report.Receipt, grant composedGrant, planID string) {
 	f.t.Helper()
 	ctx := f.t.Context()
 	js, err := jetstream.New(testnats.Connect(f.t, f.board.natsURL))
@@ -465,27 +516,38 @@ func (f *composedOutside) replayAndRestart(issue string, admitted scratchIssue, 
 	if links.project != f.home.cfg.Project || !sameComposedParent(links.parent, admitted.Parent) {
 		f.t.Fatalf("UNKNOWN: %s is in %s under %v before the replay, want %s under %v", issue, links.project, links.parent, f.home.cfg.Project, admitted.Parent)
 	}
+	home := len(f.workerRuntimes[f.home].launchesFor(issue))
 	launched := f.launchesOfAttempt(w.start.Attempt)
 	if launched != 1 {
 		f.t.Fatalf("the original attempt %s has %d launches before the replay, want one", w.start.Attempt, launched)
 	}
-	events := f.storedIssueEvents(stream, issue)
+	teamLinks := f.issueLinks(team.issue)
+	events := slices.Concat(f.storedIssueEvents(stream, f.home.cfg.Project, issue), f.storedIssueEvents(stream, team.rig.cfg.Project, team.issue))
+	slices.SortFunc(events, func(a, b composedStoredEvent) int { return cmp.Compare(a.Stored, b.Stored) })
 	f.home.d.stop()
 	f.other.d.stop()
-	var last uint64
+	last := map[string]uint64{}
 	for i, event := range events {
 		ack, err := js.Publish(ctx, event.Subject, event.data)
 		if err != nil || ack.Duplicate || ack.Sequence <= event.Stored {
-			f.t.Fatalf("republish event %s of %s: %+v, %v", event.EventID, issue, ack, err)
+			f.t.Fatalf("republish event %s on %s: %+v, %v", event.EventID, event.Subject, ack, err)
 		}
-		events[i].Republished, last = ack.Sequence, ack.Sequence
+		events[i].Republished = ack.Sequence
+		for _, r := range []*personHandoverRig{f.home, f.other} {
+			if strings.HasPrefix(event.Subject, "notifications.dispatch.issue."+r.cfg.Project+".") {
+				last[r.cfg.Project] = ack.Sequence
+			}
+		}
+	}
+	if last[f.home.cfg.Project] == 0 || last[team.rig.cfg.Project] == 0 {
+		f.t.Fatalf("UNKNOWN: the replay of %s and %s republished %v", issue, team.issue, last)
 	}
 	composedCapture(f.t, f.name+"-replayed-events.json", events)
 	f.home.restart()
 	f.other.restart()
 	for _, r := range []*personHandoverRig{f.home, f.other} {
 		name := "legion-go-" + r.cfg.Project + "-dispatch"
-		own := r == f.home
+		own := last[r.cfg.Project]
 		testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the restarted consumer "+name+" to handle the replayed events", func() bool {
 			consumer, err := stream.Consumer(ctx, name)
 			if err != nil {
@@ -495,10 +557,7 @@ func (f *composedOutside) replayAndRestart(issue string, admitted scratchIssue, 
 			if err != nil {
 				return false
 			}
-			if own {
-				return info.AckFloor.Stream >= last
-			}
-			return info.NumPending == 0 && info.NumAckPending == 0
+			return info.AckFloor.Stream >= own
 		})
 	}
 	f.completed("result-after-replay", issue, w, receipt)
@@ -524,9 +583,12 @@ func (f *composedOutside) replayAndRestart(issue string, admitted scratchIssue, 
 	if now := f.launchesOfAttempt(w.start.Attempt); now != launched {
 		f.t.Fatalf("the replay and restart launched the original attempt %s again: %d launches, then %d", w.start.Attempt, launched, now)
 	}
-	f.noWorker(f.home, issue, "the replay started home work on the adopted source")
+	f.noNewHomeWork(issue, home, "the replay and restart")
 	if now := f.issueLinks(issue); now.project != links.project || now.status != links.status || !sameComposedParent(now.parent, links.parent) {
 		f.t.Fatalf("the replay and restart moved %s: %+v, then %+v", issue, links, now)
+	}
+	if now := f.issueLinks(team.issue); now.project != teamLinks.project || now.status != teamLinks.status || !sameComposedParent(now.parent, teamLinks.parent) {
+		f.t.Fatalf("the replay and restart moved team issue %s: %+v, then %+v", team.issue, teamLinks, now)
 	}
 }
 
