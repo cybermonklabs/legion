@@ -1215,9 +1215,8 @@ func (w *edgesFixtureWriter) shapedTie(document edgesDocument, blockID string, t
 // itemBlockRef writes a mention from block blockID of an item, and answers its source node id
 // and its time.
 func (w *edgesFixtureWriter) itemBlockRef(kind ItemKind, itemID, blockID string, to Target) (string, time.Time) {
-	tables := fixtureTables(kind)
 	node, at := string(kind)+"/"+itemID+"#"+blockID, w.at()
-	w.add(tables.refs, itemID, blockID, node, to.Kind, to.ID, "mentions", at)
+	w.add(oldLinkTable(kind), itemID, blockID, node, to.Kind, to.ID, "mentions", at)
 	return node, at
 }
 

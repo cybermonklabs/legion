@@ -223,7 +223,7 @@ func linksIntoIssue(issue string) string {
 			`select '`+string(item)+`', x.id::text from `+tables.items+` x where x.issue_key = `+issue,
 			`select '`+item.BlockKind()+`', b.node_id from `+tables.items+` x join `+tables.blocks+` b on b.`+tables.item+` = x.id
 			where x.issue_key = `+issue+` and `+itemBlockCurrent)
-		links = append(links, tables.refs)
+		links = append(links, oldLinkTable(item))
 	}
 	arms := make([]string, len(links))
 	for index, table := range links {

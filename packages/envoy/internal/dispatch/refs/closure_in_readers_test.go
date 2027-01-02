@@ -135,7 +135,7 @@ func TestTheReferencesReadListsALinkIntoAnOwnBlockToEachReaderWhoMayReadIt(t *te
 		}
 		id = item(kind, issue)
 		node = itemBlock(kind, id, "b1", 0, false)
-		if _, err := tx.Exec(ctx, `insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind)
+		if _, err := tx.Exec(ctx, `insert into `+oldLinkTable(kind)+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind)
 			values ($1::uuid, 'b1', $2, $3, $4, 'mentions')`, id, node, target.kind, target.node); err != nil {
 			t.Fatalf("link the %s %s to %s: %v", kind, id, target.name, err)
 		}

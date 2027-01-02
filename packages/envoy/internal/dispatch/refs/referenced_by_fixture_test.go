@@ -406,7 +406,7 @@ func (s *referencedBySeed) itemBlockLink(kind ItemKind, item, blockID string, po
 	tables, _ := kind.tables()
 	node := s.itemBlock(kind, item, blockID, &position, at)
 	execFixture(s.t, s.tx, "cite "+issue+" from "+node, `
-		insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at)
+		insert into `+oldLinkTable(kind)+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at)
 		values ($1::uuid, $2, $3, 'issue', $4, 'mentions', $5)`, item, blockID, node, issue, at)
 	return node
 }
