@@ -868,6 +868,10 @@ for (const [width, height] of [
       await expect(tokenRows(page)).toHaveCount(7);
       await expectWholeRows(page);
       await assertPageFits(page);
+      const over = await page
+        .getByTestId("tokens-table-scroll")
+        .evaluate((box) => box.scrollWidth - box.clientWidth);
+      expect(over, "how far the table runs out of its box").toBe(0);
       for (const name of SEVEN_NAMES) {
         const acts = tokenRow(page, name).getByRole("button");
         await expect(acts).toHaveCount(2);
@@ -883,6 +887,39 @@ for (const [width, height] of [
     }
   });
 }
+
+test("at 820, 1280 and 1440 px Edit and Revoke stand on the line of the name in a row of 37 px, in sight without a sideways scroll", async ({
+  page,
+}) => {
+  await mintAsAlice({ name: "laptop", scopes: ["read"] });
+  await mintAsAlice({ name: "every permission", scopes: [...WRITABLE_SCOPES] });
+  for (const width of [820, 1280, 1440]) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto("/settings");
+    const row = tokenRow(page, "laptop");
+    await expect(row).toBeVisible();
+    const places = await row.evaluate((line) => {
+      const box = line.closest('[data-testid="tokens-table-scroll"]');
+      if (box === null) throw new Error("the row stands in no table");
+      const name = line.querySelector("td span");
+      const middle = (part: Element | null | undefined) => {
+        const drawn = part?.getBoundingClientRect();
+        return drawn === undefined ? Number.NaN : drawn.top + drawn.height / 2;
+      };
+      const acts = [...line.querySelectorAll("button")];
+      return {
+        height: line.getBoundingClientRect().height,
+        offTheLine: acts.map((act) => Math.abs(middle(act) - middle(name)) > 1),
+        over: box.scrollWidth - box.clientWidth,
+      };
+    });
+    expect(places, `the row of a token at ${width} px`).toEqual({
+      height: 37,
+      offTheLine: [false, false],
+      over: 0,
+    });
+  }
+});
 
 const LIST_FRESH_MS = 30_000;
 
@@ -925,10 +962,7 @@ test("Revoke sends nothing before a person confirms it: Cancel keeps the token, 
   const confirm = asked.getByRole("button", { exact: true, name: "Revoke" });
   const red = await colourOf(page, "text-danger");
   expect(await confirm.evaluate((button) => getComputedStyle(button).color)).toBe(red);
-  const opener = tokenRow(page, kept.name).getByRole("button", {
-    includeHidden: true,
-    name: `Revoke ${kept.name}`,
-  });
+  const opener = page.locator(`button[aria-label="Revoke ${kept.name}"]`);
   expect(await opener.evaluate((button) => getComputedStyle(button).color)).not.toBe(red);
   await page.keyboard.press("Enter");
   await expect(asked).toHaveCount(0);
@@ -1026,7 +1060,9 @@ test("a list of tokens that cannot be read says so with Retry inside its table, 
   await page.goto("/settings");
   await expect(tokenList(page).getByRole("searchbox", { name: "Search tokens" })).toBeVisible();
   await expect(tokenList(page).getByRole("columnheader", { name: /^Permissions/ })).toBeVisible();
-  await expect(tokenList(page).getByText("Could not load tokens.")).toBeVisible();
+  await expect(
+    page.getByTestId("tokens-table-scroll").getByText("Could not load tokens.")
+  ).toBeVisible();
   await expect(tokenList(page).getByText("No agent tokens yet.")).toHaveCount(0);
   await expect(page.getByTestId("tokens-table-pager")).not.toContainText("of 0");
   await page.unroute(list);
@@ -1276,7 +1312,7 @@ async function holdExpiryChoices(
 
 for (const { hasTouch, height, width } of [
   { hasTouch: false, height: 900, width: 1440 },
-  { hasTouch: true, height: 844, width: 390 },
+  { hasTouch: true, height: 1180, width: 820 },
 ]) {
   test(`at ${width} px New token opens before its expiry choices have come, holds Create token until they come, and nothing moves as they do`, async ({
     browser,

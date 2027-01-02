@@ -69,7 +69,7 @@ function endOf({ now, person, token }: TokenLine, among: "cells" | "facts"): Rea
 
 function tokenTable(end: "Ended" | "Expires"): ListTableKind<TokenLine> {
   return listTable<TokenLine>({
-    acts: 136,
+    acts: 128,
     address: { prefix: "tokens", sorting: [{ desc: true, id: "used" }] },
     columns: [
       {
@@ -93,7 +93,7 @@ function tokenTable(end: "Ended" | "Expires"): ListTableKind<TokenLine> {
         ),
         header: "Name",
         id: "name",
-        min: 180,
+        min: 136,
         pinned: true,
         size: 254,
         text: ({ token }) => token.name,
@@ -109,7 +109,8 @@ function tokenTable(end: "Ended" | "Expires"): ListTableKind<TokenLine> {
         cell: (line) => <FactCell>{permissionsOf(line).join(", ")}</FactCell>,
         header: "Permissions",
         id: "permissions",
-        min: 140,
+        leaves: 180,
+        min: 136,
         size: 400,
         values: permissionsOf,
         wrap: true,
@@ -131,8 +132,8 @@ function tokenTable(end: "Ended" | "Expires"): ListTableKind<TokenLine> {
         cell: (line) => <FactCell>{endOf(line, "cells")}</FactCell>,
         header: end,
         id: "expires",
-        min: 108,
-        size: 112,
+        min: 100,
+        size: 104,
         wrap: true,
       },
     ],

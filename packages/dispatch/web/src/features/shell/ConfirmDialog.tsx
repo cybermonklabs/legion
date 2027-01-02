@@ -3,7 +3,7 @@ import { type ReactNode, useRef } from "react";
 
 import { armHeldClick } from "../../components/held-press";
 import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "./AppDialog";
 
 export function ConfirmDialog({
   title,
