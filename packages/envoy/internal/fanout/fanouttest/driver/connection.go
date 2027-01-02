@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 func (s *session) dial(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
@@ -22,8 +23,12 @@ func (s *session) dial(ctx context.Context, rights nativeclient.Rights, events n
 		s.hears(time.Now(), "connection lost", err.Error())
 		lost(err)
 	}
-	server := s.d.cfg.Servers[s.dials.Add(1)%uint64(len(s.d.cfg.Servers))]
+	servers := natsurl.Named(s.d.cfg.Servers)
+	server := servers[s.dials.Add(1)%uint64(len(servers))]
 	rights.NATS = append(slices.Clone(rights.NATS), nats.IgnoreDiscoveredServers())
+	if slices.ContainsFunc(servers, natsurl.AsksForTLS) {
+		rights.NATS = append(rights.NATS, nats.Secure())
+	}
 	conn, err := nativeclient.NATS(nativeclient.NATSConfig{Servers: []string{server}, Session: s.name, Name: "driver"})(ctx, rights, events)
 	if err != nil {
 		s.hears(time.Now(), "no connection", err.Error())

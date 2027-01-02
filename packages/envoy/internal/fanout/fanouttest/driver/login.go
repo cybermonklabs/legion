@@ -71,6 +71,9 @@ func (l *Login) registers(ctx context.Context, sessions []*session) error {
 	if l == nil || l.Registrar == "" {
 		return nil
 	}
+	if err := cipheraddr.New(l.Auth).RefuseProxiedLocalhost("-auth"); err != nil {
+		return err
+	}
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	var all sync.WaitGroup
@@ -138,19 +141,19 @@ type lastSaid struct {
 func (l *lastSaid) Enabled(context.Context, slog.Level) bool { return true }
 
 func (l *lastSaid) Handle(ctx context.Context, r slog.Record) error {
-	said := r.Message
 	r.Attrs(func(a slog.Attr) bool {
 		if a.Key == "error" {
-			said = a.Value.String()
+			l.says(a.Value.String())
 		}
 		return true
 	})
-	l.said.Store(&said)
 	if !l.Handler.Enabled(ctx, r.Level) {
 		return nil
 	}
 	return l.Handler.Handle(ctx, r)
 }
+
+func (l *lastSaid) says(reason string) { l.said.Store(&reason) }
 
 type signIn struct {
 	session string
@@ -185,6 +188,7 @@ func (s *session) signsIn(ctx context.Context) (*signIn, error) {
 		ended = client.Run(running, func(_ context.Context, token *cipherclient.Token) error {
 			rights, err := in.rights(token)
 			if err != nil {
+				log.says(err.Error())
 				s.hears(time.Now(), "no rights", err.Error())
 				return nil
 			}
@@ -196,7 +200,7 @@ func (s *session) signsIn(ctx context.Context) (*signIn, error) {
 			s.hears(time.Now(), "no login", ended.Error())
 		}
 	}()
-	for slow := time.After(s.d.slowly); ; {
+	for slow := s.d.slow(); ; {
 		select {
 		case <-hasRights:
 			return in, nil

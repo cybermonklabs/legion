@@ -109,25 +109,19 @@ func (s *session) plays(began time.Time) {
 
 func (s *session) comes() error {
 	s.turn.Lock()
-	defer s.turn.Unlock()
 	if s.isHere() || !s.isListed && !s.owesEnd {
+		s.turn.Unlock()
 		return nil
 	}
-	if err := s.starts(); err != nil {
+	if err := s.starts(); err != nil || !s.owesEnd {
+		s.turn.Unlock()
 		return err
 	}
-	if s.owesEnd {
-		s.d.work.Go(s.endsWhatItOwes)
-	}
-	return nil
-}
-
-func (s *session) endsWhatItOwes() {
-	s.turn.Lock()
-	defer s.turn.Unlock()
-	if s.owesEnd && s.isHere() {
+	s.d.work.Go(func() {
+		defer s.turn.Unlock()
 		s.ends()
-	}
+	})
+	return nil
 }
 
 func (s *session) ends() {
@@ -520,7 +514,7 @@ func (s *session) paged(page native.SessionMailPage, at time.Time) {
 			}
 		}
 	}
-	b.isRead = !page.More && page.MoreMailboxes == 0 && page.RetryAfterMs == 0
+	b.isRead = !page.More && page.MoreMailboxes == 0 && page.RetryAfterMs == 0 && len(page.GivenAgain) < native.SessionMailPageMaxGivenAgain
 	s.hasAll(at)
 	s.returnsIfDone()
 }

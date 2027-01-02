@@ -78,7 +78,7 @@ type Driver struct {
 	turn     sync.Mutex
 	isPlayed bool
 	stay     atomic.Pointer[stay]
-	slowly   time.Duration
+	slow     func() <-chan time.Time
 
 	isOver, isHere                 atomic.Bool
 	here, signedIn, returning, got atomic.Int64
@@ -94,10 +94,13 @@ func New(cfg Config) (*Driver, error) {
 	if len(cfg.LogServers) == 0 {
 		cfg.LogServers = cfg.Servers
 	}
+	if len(cfg.Servers) == 0 {
+		return nil, errors.New("driver: there is no server to sign in to")
+	}
 	if cfg.Share < 0 || cfg.Share >= cfg.Shares {
 		return nil, fmt.Errorf("driver: there is no share %d of %d", cfg.Share, cfg.Shares)
 	}
-	d := &Driver{cfg: cfg, slowly: slowSignIn}
+	d := &Driver{cfg: cfg, slow: func() <-chan time.Time { return time.After(slowSignIn) }}
 	d.ends = sync.OnceValue(d.closes)
 	if err := d.casts(); err != nil {
 		return nil, fmt.Errorf("driver: %w", err)

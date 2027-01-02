@@ -50,7 +50,7 @@ The test's servers keep their streams in `/dev/shm`, or on the disk where that h
 
 The driver can use any servers on which fan-out and the read service run already:
 
-- Use servers that no real agent uses. Too many sessions at once stop the read service for everybody there.
+- Use servers that no real agent uses. While many sessions sign in at once, the sign-in of everybody else there can take minutes too.
 - Begin each run on empty stores. The sessions have the same names in each run, and would get the mail of the one before.
 - [Fan-out](../../../../cmd/fanout/README.md) and [the read service](../../../../cmd/catchup/README.md) name the stores and settings that they need, and what makes each store.
 - `ENVOY_MAILBOXES` must have the `RePublish` of `topology.Declared`, by which the server sends each new copy on to its session at once. Without it a session hears of new mail only once every 90 seconds.
@@ -150,7 +150,7 @@ The answer has these numbers:
 | `returning` | Those that began to come back and do not have all their waiting mail with its receipt yet |
 | `got` | How often a session got a message |
 
-Where the answer also has `failed`, the driver could not write its record or read a clock, and its value says why. Do not trust the record then.
+Where the answer also has `failed`, the driver could not write its record or read a clock, or the auth service refused a session that `play` let come. Its value says why. Do not trust the record then.
 
 ### The order of a run
 
@@ -167,31 +167,26 @@ Let no more than 256 messages wait for one session, and no more than 100,000 in 
 
 A session that ends on the day has ended only once the read service has said that its list is gone.
 The session can ask for that only once it has signed in. So one that the day ends while it is gone ends after the next `come`, and one that is still signing in ends when it is through.
-Where a session leaves before that, or the service does not answer, `words.tsv` has `not ended` for it. It keeps its topics until the next `come`, and then tries again.
+Where a session leaves before that, or the service does not answer, `words.tsv` has `not ended` for it. It keeps its topics until the next `come`, and then tries again. A session that the day ends while it is gone, and for which no `come` follows, has no such word. Its list stays at the read service too.
 
 ### How fast sessions may come
 
-Let 21,700 new sessions come over 440 seconds, and let them come back over 200 seconds.
-Three servers, fan-out, the read service and one driver on a machine of 30 processors gave these results:
+They may come all at once.
+Three servers, fan-out, three replicas of the read service and one driver gave these results with 21,690 sessions, on one machine of 30 processors and without `-auth`:
 
-| Sessions | Come | Replicas of the read service | Result |
-| --- | --- | --- | --- |
-| 6,000 new | 40 a second | 1 | each signed in within a second |
-| 21,700 new | 49 a second | 3 | all signed in when the last had started |
-| 21,700 new | 98 a second | 3 | 3,484 signed in, then no more |
-| 6,000 new | 200 a second | 1 | 264 signed in after 50 seconds |
-| 21,700 back | over 200 seconds | 3 | each had its mail within 2 seconds in one run, and within 5 in another |
-| 21,700 back | at once | 3 | 1,516 had their mail after five minutes in one run, and 6 in another. In a third, 294 had it after ten minutes |
+| Sessions | Come | Result |
+| --- | --- | --- |
+| New | at once | all signed in after 2 minutes 10 seconds |
+| New | 200 a second | all signed in 22 seconds after the last had started |
+| New | 98 a second | all signed in 9 seconds after the last had started |
+| Back | at once | each had its waiting mail after 1 minute 30 seconds |
 
-The limit is one NATS server: the one that leads the stream `KV_envoy_session_records`.
-Where the read service finds no record of a session, it asks that server to confirm that there is none.
-A new session costs about 13 such questions and 3 more for each replica, and one that comes back costs 3.
-The server answered 2,000 to 3,000 questions a second, so more replicas do not help.
+Servers on machines of their own can need longer.
 
-Past the limit the read service refuses calls after nine seconds, the sessions ask again, and it does not recover while they do.
-In a first `come` you see it when `signed_in` stands still while `here` grows, and in a later one when `returning` only grows.
-Look into `words.tsv` and `library.jsonl` of the record first: a refused login or a missing store looks the same, and the reason stands there.
-Otherwise give `leave`, and come again over a longer time.
+A rush starts slowly. When all new sessions came at once, none was signed in after 10 seconds, and 2,007 after 30.
+The read service refuses a sign-in that finds no place within seven seconds, and the session asks again.
+
+If `signed_in` stands still for longer while `here` is higher, or `returning` does not fall, look into `words.tsv` and `library.jsonl` of the record. The reason stands there, such as a refused login or a missing store.
 
 ## Read its record
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,8 +18,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -224,16 +227,26 @@ func TestAReturnHasAllItsMailWhenTheLastMessageThatWaitedComes(t *testing.T) {
 
 func TestAReturnWaitsForTheMailThatIsGivenAgain(t *testing.T) {
 	p := returned(t)
-	again := native.SessionGivenCopy{GivenAt: 5, SessionMailCopy: native.SessionMailCopy{Session: p.name, Seq: 3, LogSeq: 3, MessageID: "again"}}
-	p.paged(native.SessionMailPage{MailboxID: "a", GivenAgain: []native.SessionGivenCopy{again}}, time.Now())
-	item := nativeclient.Item{Mail: &nativeclient.SessionItem{Message: &nativeclient.SessionMessage{Mail: again.SessionMailCopy, GivenAt: again.GivenAt}}}
-	if err := p.Give(t.Context(), item, func(nativeclient.Answer) uint64 { return 0 }); err != nil {
-		t.Fatal(err)
+	const all = native.SessionMailPageMaxGivenAgain + 1
+	for from := uint64(1); from <= all; from += native.SessionMailPageMaxGivenAgain {
+		page := native.SessionMailPage{MailboxID: "a"}
+		for seq := from; seq <= min(all, from+native.SessionMailPageMaxGivenAgain-1); seq++ {
+			page.GivenAgain = append(page.GivenAgain, native.SessionGivenCopy{GivenAt: 5, SessionMailCopy: native.SessionMailCopy{Session: p.name, Seq: seq, LogSeq: seq, MessageID: fmt.Sprint("again", seq)}})
+		}
+		p.paged(page, time.Now())
+		var given []native.SessionGivenID
+		for _, c := range page.GivenAgain {
+			item := nativeclient.Item{Mail: &nativeclient.SessionItem{Message: &nativeclient.SessionMessage{Mail: c.SessionMailCopy, GivenAt: c.GivenAt}}}
+			if err := p.Give(t.Context(), item, func(nativeclient.Answer) uint64 { return 0 }); err != nil {
+				t.Fatal(err)
+			}
+			given = append(given, native.SessionGivenID{GivenAt: c.GivenAt, Session: p.name, Seq: c.Seq})
+		}
+		if open := p.State().Returning; open != 1 {
+			t.Errorf("%d sessions are returning, and mail from number %d on that is given again has no receipt yet", open, from)
+		}
+		p.receipted(native.SessionPlaces{MailboxID: "a"}, given, time.Now())
 	}
-	if open := p.State().Returning; open != 1 {
-		t.Errorf("%d sessions are returning, and mail that is given again has no receipt yet", open)
-	}
-	p.receipted(native.SessionPlaces{MailboxID: "a"}, []native.SessionGivenID{{GivenAt: 5, Session: p.name, Seq: 3}}, time.Now())
 	if open := p.State().Returning; open != 0 {
 		t.Errorf("%d sessions are returning, and all mail has its receipt", open)
 	}
@@ -257,9 +270,21 @@ func TestASessionOwesItsEndUntilTheReadServiceHasEndedItsList(t *testing.T) {
 		t.Helper()
 		testwait.UntilPolling(t, time.Millisecond, "the session to go", func() (State, bool) { return p.State(), p.State().Here == 0 })
 	}
+	isTold := func(times int) {
+		t.Helper()
+		p.State()
+		said, err := os.ReadFile(filepath.Join(p.out, WordsFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if told := strings.Count(string(said), "\tnot ended\t"); told != times {
+			t.Errorf("the record says %d times that an end did not get through, want %d", told, times)
+		}
+	}
 	if err := errors.Join(p.Come(0), p.Leave()); err != nil || !isOwed() {
 		t.Fatalf("the session left before it had its list, and owes its end: %t (%v)", isOwed(), err)
 	}
+	isTold(1)
 	if err := p.Come(0); err != nil {
 		t.Fatal(err)
 	}
@@ -267,6 +292,7 @@ func TestASessionOwesItsEndUntilTheReadServiceHasEndedItsList(t *testing.T) {
 	if isGone(); !isOwed() {
 		t.Error("the read service has not answered the end, and the session owes none")
 	}
+	isTold(2)
 	if err := p.Come(0); err != nil {
 		t.Fatal(err)
 	}
@@ -274,13 +300,7 @@ func TestASessionOwesItsEndUntilTheReadServiceHasEndedItsList(t *testing.T) {
 	if isGone(); isOwed() || len(p.follows) != 0 {
 		t.Errorf("the read service has ended the list, and the session owes its end: %t, and follows %q", isOwed(), p.follows)
 	}
-	isTold := false
-	for _, row := range p.rows(WordsFile) {
-		isTold = isTold || row["word"] == "not ended"
-	}
-	if !isTold {
-		t.Error("the record does not say that an end did not get through")
-	}
+	isTold(2)
 }
 
 func TestATopicStaysWhereAFollowOfItWaits(t *testing.T) {
@@ -453,7 +473,7 @@ func TestALeaveAndAnEndCutOffASignInOfThePlay(t *testing.T) {
 
 func TestASignInThatWaitsIsPartOfTheReturn(t *testing.T) {
 	p := signsInAt(t, refuses, false, 1)
-	p.wasHere, p.slowly = true, time.Millisecond
+	p.wasHere, p.slow = true, func() <-chan time.Time { return time.After(time.Millisecond) }
 	began := time.Now()
 	came := make(chan error, 1)
 	go func() { came <- p.Come(0) }()
@@ -478,6 +498,86 @@ func TestASignInThatWaitsIsPartOfTheReturn(t *testing.T) {
 	rows := p.rows(ReturnsFile)
 	if len(rows) != 1 || rows[0]["all_ns"] != "" || rows[0]["asked_ns"] < fmt.Sprint(began.UnixNano()) || rows[0]["asked_ns"] > fmt.Sprint(waited.UnixNano()) {
 		t.Errorf("the returns are %v, want one from before its sign-in waited, without its mail", rows)
+	}
+}
+
+func TestASignInThatWaitsForRightsSaysWhatItLacks(t *testing.T) {
+	p := signsInAt(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"access_token":"a","token_type":"DPoP","expires_in":3600,"envoy_path_problem":"no such path"}`))
+	}, false, 1)
+	slow := make(chan time.Time, 1)
+	p.slow = func() <-chan time.Time { return slow }
+	came := make(chan error, 1)
+	go func() { came <- p.Come(0) }()
+	reasonOf := func(word string) (reason string) {
+		testwait.UntilPolling(t, time.Millisecond, "the word "+word, func() (string, bool) {
+			p.State()
+			said, err := os.ReadFile(filepath.Join(p.out, WordsFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, after, isSaid := strings.Cut(string(said), "\t"+word+"\t")
+			reason, _, _ = strings.Cut(after, "\n")
+			return string(said), isSaid
+		})
+		return reason
+	}
+	lacks := reasonOf("no rights")
+	slow <- time.Now()
+	if waits := reasonOf("no login yet"); waits != lacks || !strings.Contains(lacks, "no such path") {
+		t.Errorf("the sign-in says %q while it waits, and lacks its rights because of %q", waits, lacks)
+	}
+	if err := p.Leave(); err != nil {
+		t.Error(err)
+	}
+	if err := testwait.Receive(t, "the come to end", came); err == nil {
+		t.Error("the come does not say that not all came")
+	}
+}
+
+func TestNoSessionIsRegisteredThroughAProxyForThisMachine(t *testing.T) {
+	p := signsInAt(t, refuses, true, 1)
+	p.cfg.Login.Auth = strings.Replace(p.cfg.Login.Auth, "127.0.0.1", "LOCALHOST", 1)
+	if err := p.Register(t.Context()); !errors.Is(err, cipheraddr.ErrProxiedLocalhost) {
+		t.Errorf("the registration at %s ends with %v, want %v", p.cfg.Login.Auth, err, cipheraddr.ErrProxiedLocalhost)
+	}
+}
+
+func TestEachServerIsAskedForTLSWhereOneOfThemIs(t *testing.T) {
+	plain, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plain.Close()
+	go func() {
+		for {
+			conn, err := plain.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = conn.Write([]byte("INFO {}\r\n"))
+			_, _ = conn.Read(make([]byte, 1))
+			_ = conn.Close()
+		}
+	}()
+	servers := []string{"tls://127.0.0.1:1", plain.Addr().String()}
+	d, err := New(Config{Servers: servers, Sessions: 1, Out: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errs []error
+	for range servers {
+		conn, err := d.sessions[0].dial(t.Context(), nativeclient.Rights{Context: strings.Repeat("0", 64)}, nativeclient.Events{Push: func([]byte) {}, Lost: func(error) {}, Failed: func(error) {}})
+		if err == nil {
+			conn.Close()
+		}
+		errs = append(errs, err)
+	}
+	if !slices.ContainsFunc(errs, func(err error) bool { return errors.Is(err, nats.ErrSecureConnWanted) }) {
+		t.Errorf("the dials ended with %q, want %v from the server without TLS", errs, nats.ErrSecureConnWanted)
+	}
+	if err := d.End(); err != nil {
+		t.Error(err)
 	}
 }
 

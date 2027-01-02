@@ -26,6 +26,9 @@ func TestGoalOpenNeedsALabelledWorkingRootWhoseDesignOpened(t *testing.T) {
 		{name: "closed phase", opened: true, change: func(i *record.Issue) { i.Phase = phase.Done }},
 		{name: "label removed", opened: true, change: func(i *record.Issue) { i.HandedOver = false }},
 		{name: "design never opened"},
+		{name: "a next change waiting in todo for admission keeps its goal", opened: true, want: true, change: func(i *record.Issue) {
+			i.Status, i.Phase = "todo", phase.Admitted
+		}},
 		{name: "verifying without a slot", opened: true, want: true, change: func(i *record.Issue) {
 			i.Status, i.Phase = "testing", phase.Verifying
 		}},
@@ -43,6 +46,33 @@ func TestGoalOpenNeedsALabelledWorkingRootWhoseDesignOpened(t *testing.T) {
 	}
 }
 
+func TestAGoalOpensOnlyOnceAdmissionStartedTheRootsWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		status  string
+		at      phase.Phase
+		slotted bool
+		want    bool
+	}{
+		{name: "waiting in todo for its first slot", status: "todo", at: phase.Admitted},
+		{name: "a person's in_progress before admission starts it", status: "in_progress", at: phase.Admitted},
+		{name: "a slot carried into a new tree while it waits in todo", status: "todo", at: phase.Implementing, slotted: true},
+		{name: "waiting in todo on its children before its work starts", status: "todo", at: phase.AwaitingChildren},
+		{name: "first turn after admission", status: "in_progress", at: phase.Admitted, slotted: true, want: true},
+		{name: "working", status: "in_progress", at: phase.Implementing, slotted: true, want: true},
+		{name: "verifying without a slot", status: "testing", at: phase.Verifying, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Status: tc.status, Phase: tc.at, HandedOver: true}
+			if got := goalStarts(issue, tc.slotted); got != tc.want {
+				t.Fatalf("goal starts = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestTheGoalReadsTheRootsDesignOpening(t *testing.T) {
 	t.Parallel()
 	approved := 2
@@ -51,20 +81,32 @@ func TestTheGoalReadsTheRootsDesignOpening(t *testing.T) {
 	draft := record.DesignGate{Step: record.DesignStepSpec, LatestVersion: 3, ApprovedVersion: &approved, EverOpened: true}
 	waiting := record.DesignGate{Step: record.DesignStepSpec, LatestVersion: 1}
 	criteria := record.DesignGate{Step: record.DesignStepCriteria, LatestVersion: 1}
+	criteriaOpened := record.DesignGate{Step: record.DesignStepCriteria, LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true}
 	specOnly := []record.DesignStep{record.DesignStepSpec}
 	both := []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}
 	for _, tc := range []struct {
-		name  string
-		steps []record.DesignStep
-		gates map[record.DesignStep]record.DesignGate
-		want  bool
+		name        string
+		steps       []record.DesignStep
+		gates       map[record.DesignStep]record.DesignGate
+		resumedSpec string
+		want        bool
 	}{
 		{name: "approved spec", steps: specOnly, gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: opened}, want: true},
 		{name: "a later draft", steps: specOnly, gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: draft}, want: true},
 		{name: "first approval pending", steps: specOnly, gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: waiting}},
 		{name: "no spec registered", steps: specOnly},
+		{name: "backlog return before registration", steps: specOnly, resumedSpec: "approved-spec", want: true},
+		{name: "backlog return registers the same spec", steps: specOnly, resumedSpec: "approved-spec",
+			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: {ArtifactID: "approved-spec", LatestVersion: 2}}, want: true},
+		{name: "the new generation registers a different spec", steps: specOnly, resumedSpec: "approved-spec",
+			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: {ArtifactID: "new-spec", LatestVersion: 1}}},
+		{name: "the design gate is off after the return", resumedSpec: "approved-spec"},
 		{name: "verification still pending", steps: both,
-			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: opened, record.DesignStepCriteria: criteria}},
+			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: opened, record.DesignStepCriteria: criteria}, want: true},
+		{name: "a Verification document registered under a spec-only gate still waits", steps: specOnly,
+			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: opened, record.DesignStepCriteria: criteria}, want: true},
+		{name: "verification approved, spec pending", steps: both,
+			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: waiting, record.DesignStepCriteria: criteriaOpened}},
 		{name: "design gate off: a registration opens the row with no person's approval",
 			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: {Step: record.DesignStepSpec, LatestVersion: 1,
 				ApprovedVersion: &registered, EverOpened: true}}},
@@ -72,8 +114,8 @@ func TestTheGoalReadsTheRootsDesignOpening(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := &Engine{cfg: Config{Steps: tc.steps}}
-			if got := e.designOpened(tc.gates); got != tc.want {
-				t.Fatalf("design opened = %t, want %t", got, tc.want)
+			if got := e.goalSpecOpened(record.Issue{ResumedGoalSpec: tc.resumedSpec}, tc.gates); got != tc.want {
+				t.Fatalf("spec opened = %t, want %t", got, tc.want)
 			}
 		})
 	}
