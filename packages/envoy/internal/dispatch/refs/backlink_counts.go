@@ -619,7 +619,7 @@ var backlinkArms = map[string][]backlinkArm{
 		// kept for one release: asks-arms
 		{kind: "owned_by", from: `artifacts a join asks k on k.artifact_id = a.id`, alias: "k", toID: `a.ref_key`,
 			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, projectedIn: "asks"},
-		// comments_artifact_id, and the comment's owned_by in the store.
+		// comments_artifact_created, and the comment's owned_by in the store.
 		{kind: "owned_by", from: `artifacts a join comments c on c.artifact_id = a.id`, alias: "c", toID: `a.ref_key`,
 			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, projectedIn: "comments"},
 		// The document_blocks primary key (artifact_id, block_id). The row holds the block's

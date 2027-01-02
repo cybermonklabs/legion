@@ -34,9 +34,10 @@ import (
 )
 
 // levelFiles are the hub files of infra/core's goldens under keys of the test's own. unleveled names the
-// golden of a hub without a level.
+// golden of a hub without a level and without a judge, and judge picks the goldens with the judge's queue.
 type levelFiles struct {
 	unleveled string
+	judge     bool
 	keys      testnats.CalloutKeys
 	readySeed string
 	readyKey  string
@@ -54,6 +55,9 @@ func (f levelFiles) text(t *testing.T, level int, changed bool) string {
 	name := f.unleveled
 	if level != noLevel {
 		name = fmt.Sprint(level)
+	}
+	if f.judge {
+		name = strings.TrimSuffix(name, "-queued") + "-judge"
 	}
 	golden, err := os.ReadFile("../../../infra/core/testdata/authorization-login-level-" + name + ".golden")
 	require.NoError(t, err)
@@ -81,12 +85,18 @@ type levelHubs struct {
 	cluster     *testnats.Cluster
 	moves       atomic.Int64
 	signInsHeld sync.RWMutex
+	judged      []bool
+	judges      loginJudges
 }
 
 func startLevelHubs(t *testing.T, level int) *levelHubs {
 	t.Helper()
-	files := newLevelFiles(t)
-	h := &levelHubs{levelFiles: files}
+	return startLevelHubsWith(t, newLevelFiles(t), level)
+}
+
+func startLevelHubsWith(t *testing.T, files levelFiles, level int) *levelHubs {
+	t.Helper()
+	h := &levelHubs{levelFiles: files, judged: slices.Repeat([]bool{files.judge}, 3)}
 	h.cluster = testnats.StartClusterConfigWithSeed(t, 3, files.text(t, level, false), files.readySeed)
 	h.requireLevels(t, level, level, level)
 	return h
@@ -130,7 +140,7 @@ func (h *levelHubs) reload(t *testing.T, level int, changed bool, runs ...int) {
 		h.signInsHeld.Lock()
 		err := h.cluster.ReloadMember(t, index, h.text(t, level, changed))
 		h.signInsHeld.Unlock()
-		if runs[index] == level {
+		if runs[index] == level && h.judged[index] == h.judge {
 			require.NoError(t, err)
 		} else {
 			require.ErrorIs(t, err, natsserver.ErrConfigReloadNotSupported)
@@ -143,7 +153,9 @@ func (h *levelHubs) reload(t *testing.T, level int, changed bool, runs ...int) {
 
 func (h *levelHubs) restart(t *testing.T, index, level int) {
 	t.Helper()
+	h.judges.leave()
 	h.moves.Add(1)
+	h.judged[index] = h.judge
 	h.cluster.RestartMember(t, index, h.text(t, level, false))
 	h.cluster.AwaitReady(t)
 	h.cluster.AwaitInterest(t, authSubject)
@@ -411,23 +423,147 @@ func (o *olderService) awaitRefused(t *testing.T, what string) {
 	})
 }
 
+// loginJudges are programs beside the login service that hold its key: each listens in the queue of the
+// hub's switch and answers nothing. Together they count the questions about each client.
+type loginJudges struct {
+	mu     sync.Mutex
+	asked  map[string]int
+	conns  []*nats.Conn
+	counts int
+}
+
+func (j *loginJudges) listenAt(t *testing.T, url string, keys testnats.CalloutKeys) error {
+	t.Helper()
+	user, err := nkeys.FromSeed([]byte(keys.ServiceSeed))
+	require.NoError(t, err)
+	xkey, err := nkeys.FromSeed([]byte(keys.XKeySeed))
+	require.NoError(t, err)
+	conn, err := nats.Connect(url, nats.Nkey(keys.ServicePublic, user.Sign), nats.IgnoreDiscoveredServers(), nats.NoReconnect(), nats.Name("example-judge"))
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	_, err = conn.QueueSubscribe(authSubject, natslevel.JudgeQueue, func(msg *nats.Msg) {
+		opened, err := xkey.Open(msg.Data, msg.Header.Get(serverXKeyHeader))
+		if err != nil {
+			return
+		}
+		claims, err := jwt.DecodeAuthorizationRequestClaims(string(opened))
+		if err != nil {
+			return
+		}
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		if j.asked == nil {
+			j.asked = map[string]int{}
+		}
+		j.asked[claims.ConnectOptions.Username]++
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
+	if err := conn.LastError(); err != nil {
+		conn.Close()
+		return err
+	}
+	j.conns = append(j.conns, conn)
+	return nil
+}
+
+func (j *loginJudges) leave() {
+	for _, conn := range j.conns {
+		conn.Close()
+	}
+	j.conns = nil
+}
+
+func (j *loginJudges) questions(clients ...string) map[string]int {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	asked := map[string]int{}
+	for _, client := range clients {
+		if count := j.asked[client]; count > 0 {
+			asked[client] = count
+		}
+	}
+	return asked
+}
+
+func (j *loginJudges) requireEachClientOnce(t *testing.T, cluster *testnats.Cluster, when string) {
+	t.Helper()
+	j.counts++
+	signIn := func(server int, name string) {
+		client, err := nats.Connect(cluster.Servers[server].URL(), levelClient(name)...)
+		require.NoError(t, err, "%s: a sign-in at server %d", when, server)
+		client.Close()
+	}
+	want := map[string]int{}
+	for server := range cluster.Servers {
+		first := fmt.Sprintf("first-%d-%d", j.counts, server)
+		testwait.Until(t, fmt.Sprintf("%s: a judge to hear of a client at server %d", when, server), func() (int, bool) {
+			signIn(server, first)
+			count := j.questions(first)[first]
+			return count, count > 0
+		})
+		want[fmt.Sprintf("counted-%d-%d", j.counts, server)] = 1
+	}
+	for server := range cluster.Servers {
+		signIn(server, fmt.Sprintf("counted-%d-%d", j.counts, server))
+	}
+	names := slices.Collect(maps.Keys(want))
+	testwait.Until(t, when+": the judges to hear of each client", func() (map[string]int, bool) {
+		asked := j.questions(names...)
+		return asked, len(asked) == len(want)
+	})
+	for _, conn := range j.conns {
+		require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
+	}
+	require.Equal(t, want, j.questions(names...), "%s: the judges' questions about each client", when)
+}
+
+func (h *levelHubs) requireJudges(t *testing.T, when string) {
+	t.Helper()
+	for index, server := range h.cluster.Servers {
+		err := h.judges.listenAt(t, server.URL(), h.keys)
+		if h.judged[index] {
+			require.NoError(t, err, "%s: a judge at server %d", when, index)
+		} else {
+			require.ErrorIs(t, err, nats.ErrPermissionViolation, "%s: a judge at server %d, which runs without the switch", when, index)
+		}
+	}
+	if slices.Contains(h.judged, true) {
+		h.judges.requireEachClientOnce(t, h.cluster, when)
+	}
+}
+
 // TestLoginLevelHubChangesALevel moves a hub of three servers from one level to another as a deploy does:
 // the new file reaches every running server, and then one server after another restarts. Two login
 // services of this build and two older ones keep their connections through it, under steady sign-ins.
+// Where a move turns the judge's queue on or off, judges listen on the servers that have it.
 func TestLoginLevelHubChangesALevel(t *testing.T) {
 	t.Parallel()
 	type move struct {
-		name     string
-		from, to int
+		name              string
+		from, to          int
+		judgedBefore, now bool
 	}
-	moves := []move{{"the first level", noLevel, 0}, {"a first raise", noLevel, natslevel.Newest()}, {"a raise", 0, 1}, {"a lowering", 1, 0}}
+	moves := []move{
+		{name: "the first level", from: noLevel, to: 0}, {name: "a first raise", from: noLevel, to: natslevel.Newest()},
+		{name: "a raise", from: 0, to: 1}, {name: "a lowering", from: 1, to: 0},
+		{name: "judge with a raise", from: 1, to: 6, now: true}, {name: "judge with a first raise", from: noLevel, to: 6, now: true},
+		{name: "judge on a hub without a level", from: noLevel, to: noLevel, now: true}, {name: "judge taken away", from: 6, to: 6, judgedBefore: true},
+	}
 	for level := 2; level <= natslevel.Newest(); level++ {
-		moves = append(moves, move{fmt.Sprintf("level %d to %d", level-1, level), level - 1, level})
+		moves = append(moves, move{name: fmt.Sprintf("level %d to %d", level-1, level), from: level - 1, to: level})
 	}
 	for _, move := range moves {
 		t.Run(move.name, func(t *testing.T) {
 			t.Parallel()
-			h := startLevelHubs(t, move.from)
+			files := newLevelFiles(t)
+			files.judge = move.judgedBefore
+			h := startLevelHubsWith(t, files, move.from)
+			h.judge = move.now
+			judges := func(string) {}
+			if move.judgedBefore || move.now {
+				judges = func(when string) { h.requireJudges(t, when) }
+			}
 			current := make([]*Service, 2)
 			for index := range current {
 				current[index], _ = startLevelService(t, h.urls(index), h.keys)
@@ -451,23 +587,26 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 				})
 			}
 			levels := []int{move.from, move.from, move.from}
+			h.cluster.AwaitInterest(t, authSubject)
+			judges("before the new file")
 
 			h.underSignIns(t, "the new file reached every running server", func() { h.reload(t, move.to, false, levels...) })
 			for index := range levels {
 				h.underSignIns(t, fmt.Sprintf("server %d restarted", index), func() { h.restart(t, index, move.to) })
 				levels[index] = move.to
 				h.requireLevels(t, levels...)
+				judges(fmt.Sprintf("after server %d restarted", index))
 				if index == 0 {
 					h.underSignIns(t, "another change was reloaded in the middle", func() { h.reload(t, move.to, true, levels...) })
 				}
 			}
 			for _, service := range current {
-				requireLoginLevel(t, service, move.to)
+				requireLoginLevel(t, service, max(move.to, 0))
 			}
 
 			before := signed()
 			h.requireSignIns(t, "after the last restart")
-			if move.to == 0 {
+			if move.to <= 0 {
 				testwait.Until(t, "an older service to sign a client in at level 0", func() (int64, bool) {
 					h.requireSignIns(t, "at level 0")
 					return signed() - before, signed() > before
@@ -486,6 +625,70 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 			require.Equal(t, before, signed(), "older services signed clients in at level %d", move.to)
 		})
 	}
+}
+
+// TestLoginLevelHubAsksAJudgeToo has a judge beside the login service. It hears once of each client, wherever
+// the client signs in, and the service alone lets it in. Without the switch no judge can listen, except on a
+// hub whose login user may listen in any queue.
+func TestLoginLevelHubAsksAJudgeToo(t *testing.T) {
+	t.Parallel()
+	judgedFiles := func(t *testing.T) levelFiles {
+		files := newLevelFiles(t)
+		files.judge = true
+		return files
+	}
+	for _, level := range []int{natslevel.Newest(), noLevel} {
+		t.Run(fmt.Sprintf("level %d", level), func(t *testing.T) {
+			t.Parallel()
+			h := startLevelHubsWith(t, judgedFiles(t), level)
+			startLevelService(t, h.cluster.URLs(), h.keys)
+			h.cluster.AwaitInterest(t, authSubject)
+			require.NoError(t, h.judges.listenAt(t, h.cluster.Servers[0].URL(), h.keys))
+			h.judges.requireEachClientOnce(t, h.cluster, "with the switch")
+			h.judge = false
+			h.reload(t, level, false, level, level, level)
+			h.judges.requireEachClientOnce(t, h.cluster, "after each server refused the file without the switch")
+		})
+	}
+	for _, hub := range []struct {
+		name  string
+		level int
+		heard bool
+	}{{"8", 8, false}, {"none-queued", noLevel, false}, {"none", noLevel, true}} {
+		t.Run("without the switch/"+hub.name, func(t *testing.T) {
+			t.Parallel()
+			files := newLevelFiles(t)
+			if hub.level == noLevel {
+				files.unleveled = hub.name
+			}
+			server, url := testnats.StartConfig(t, "jetstream {}\n"+files.text(t, hub.level, false), []string{"-js"}, false, testnats.AwaitSeed(files.readySeed))
+			var judges loginJudges
+			if err := judges.listenAt(t, url, files.keys); hub.heard {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, nats.ErrPermissionViolation)
+			}
+			files.judge = true
+			require.ErrorIs(t, server.Reload(t, "jetstream {}\n"+files.text(t, hub.level, false)), natsserver.ErrConfigReloadNotSupported)
+		})
+	}
+	t.Run("the plain entry beside the judge's", func(t *testing.T) {
+		t.Parallel()
+		files := judgedFiles(t)
+		text := files.text(t, noLevel, false)
+		queued := `["` + authSubject + " " + natslevel.Queue(0) + `", `
+		require.Equal(t, 1, strings.Count(text, queued))
+		_, url := testnats.StartConfig(t, "jetstream {}\n"+strings.Replace(text, queued, `["`+authSubject+`", `, 1), []string{"-js"}, false, testnats.AwaitSeed(files.readySeed))
+		service, err := start(t.Context(), serviceSettings(t, url, files.keys), Deps{Metrics: NewMetrics(metrics.New())}, (&levelDecisions{}).decide)
+		require.NoError(t, err)
+		t.Cleanup(service.Close)
+		testwait.Until(t, "the hub to refuse the login service every queue", func() (LoginState, bool) {
+			state := service.LoginState()
+			return state, state == LoginState{Level: noLevel, Refused: true}
+		})
+		_, err = nats.Connect(url, levelClient("client")...)
+		require.Error(t, err, "a client got in although the login service holds no queue")
+	})
 }
 
 // TestLoginLevelHubTakesAFirstRaiseBack restarts one of three servers with the newest level, and then
