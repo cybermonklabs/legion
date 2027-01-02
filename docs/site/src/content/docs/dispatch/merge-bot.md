@@ -255,7 +255,8 @@ keeps its stagings: a passed staging waits and lands after the resume. A stop th
 read holds the landing too. Drain sends no merge call either way.
 `GET /api/v2/settings?include=merge_bot` shows the stop of each repository that the bot serves, and
 `dispatch merge-bot-stops` (`GET /api/internal/merge-bot/stops`) lists who stopped and resumed each
-repository, when and why, and the send records that the stops removed, newest first.
+repository, when and why, and the send records that the stops removed, newest first. Both refuse a
+restricted member with `403 RESTRICTED_MEMBER`, as the stop and the resume do.
 
 The stop blocks the bot's new sends only. While the branch ruleset requires `merge-bot` from the
 bot's App, a pull request merges outside the bot (other than through the ruleset's bypass) only
