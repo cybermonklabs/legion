@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `GET /api/v2/asks` lists the asks that were open at a past time, as `GET /api/v1/asks/open` does. It
+  takes `as_of`, an RFC 3339 time with an offset, and it answers a read-only token that carries a cut as
+  of that cut. The list is of one `project` or of one `author_session`, with `sort=created_at`. Its
+  counts, its pages and its `as_of` are of that time.
+
+  Every other form at a past time is `400 AS_OF_NOT_SERVED`: every other `sort`, the default among them,
+  a `state` other than `open`, `waiting_on`, `source`, `from`, `to`, more than one `project`, and a
+  request that names neither scope or both.
+time: 2026-12-31T14:10:00Z
+custom:
+  Issue: INFRA-10469
