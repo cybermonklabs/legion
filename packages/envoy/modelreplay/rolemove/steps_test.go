@@ -24,6 +24,8 @@ var steps = []string{
 	"settle: holder", "settle: record", "another record", "a cutoff that is gone",
 }
 
+var moverActions = []string{"moves", "moverStep", "copyMail", "readHolder", "stop"}
+
 // TestTheStepsFollowTheModel gives the state before each step of a mover to rolemove.Next, and compares the write that it
 // wants with what the model's mover did. Where the record or a cutoff is no longer the mover's own, the model's late
 // writes go on, and the function may neither stop the group nor open a side.
@@ -35,7 +37,7 @@ func TestTheStepsFollowTheModel(t *testing.T) {
 		for _, state := range trace.States[1:] {
 			is := decode(t, state)
 			r.where = fmt.Sprintf("%s, state %d (%s)", trace.Name, state.Index, is.Action)
-			if is.Action == "moves" || is.Action == "moverStep" {
+			if slices.Contains(moverActions, is.Action) {
 				r.mover(was, is)
 			}
 			was = is
@@ -53,40 +55,39 @@ func TestTheStepsFollowTheModel(t *testing.T) {
 // those that can do it counts.
 func (r *replay) mover(was, is step) {
 	if p, changed := newIn(was.Movers, is.Movers); changed {
-		what, wrote := p.wrote(was.Now, is.Now, nextOf(p, is.Movers))
+		next, _ := newIn(is.Movers, was.Movers)
+		what, wrote := p.wrote(was.Now, is.Now, next)
 		r.compare(was.Now, p, what, wrote)
 		return
 	}
-	for i, p := range was.Movers {
-		what, wrote := p.wrote(was.Now, is.Now, p)
+	var took *mover
+	for _, p := range was.Movers {
 		if p.At != "copy ahead" && p.At != "copy the rest" {
 			continue
 		}
-		if i == len(was.Movers)-1 || p.isOwn(was.Now) && slices.Equal(wrote, decided(was.Now, p, what)) {
-			r.compare(was.Now, p, what, wrote)
-			return
+		what, wrote := p.wrote(was.Now, is.Now, p)
+		if took == nil || p.isOwn(was.Now) {
+			took = &p
+		}
+		if p.isOwn(was.Now) && slices.Equal(wrote, decided(was.Now, p, what, wrote)) {
+			break
 		}
 	}
-}
-
-func nextOf(p mover, movers []mover) mover {
-	for _, q := range movers {
-		if (q.Number == p.Number || q.Number == p.Number+1) && q.Leaves == p.Leaves {
-			return q
-		}
+	if took != nil {
+		what, wrote := took.wrote(was.Now, is.Now, *took)
+		r.compare(was.Now, *took, what, wrote)
 	}
-	return mover{}
 }
 
 func (r *replay) compare(w world, p mover, what string, wrote []string) {
 	if what == "" {
 		return
 	}
-	switch says := decided(w, p, what); {
+	switch says := decided(w, p, what, wrote); {
 	case !p.hasCutoffs(w):
-		r.same("a cutoff that is gone", false, slices.ContainsFunc(says, isRecord))
+		r.same("a cutoff that is gone", false, slices.ContainsFunc(says, p.takesAStep))
 	case !p.isOwn(w):
-		r.same("another record", false, !strings.HasPrefix(p.At, "copy the rest") && slices.ContainsFunc(says, isRecord))
+		r.same("another record", false, !strings.HasPrefix(p.At, "copy the rest") && slices.ContainsFunc(says, p.takesAStep))
 	default:
 		if fmt.Sprint(wrote) != fmt.Sprint(says) && !r.wrong[what] {
 			d := rolemove.Next(p.state(w), w.input(p))
@@ -99,7 +100,10 @@ func (r *replay) compare(w world, p mover, what string, wrote []string) {
 	}
 }
 
-func isRecord(write string) bool { return strings.HasPrefix(write, "record") }
+// takesAStep says whether a write is a record that goes on with the move, and does not give a stop up.
+func (p mover) takesAStep(write string) bool {
+	return strings.HasPrefix(write, "record") && (p.repairs() || !strings.HasSuffix(write, " "+p.Leaves))
+}
 
 func (p mover) receiving() string {
 	if p.Leaves == listener {
@@ -133,10 +137,12 @@ func (p mover) wrote(was, is world, next mover) (string, []string) {
 				all = append(all, "delete "+storedID(e, i))
 			}
 		}
-		return all
+		return slices.Sorted(slices.Values(all))
 	}
 	switch {
 	case p.Carries.Who != "", p.At == "done":
+		return "", nil
+	case strings.Contains(p.At, "the mail") && was.MailCut[side].standing() == number:
 		return "", nil
 	case strings.Contains(p.At, "the mail"):
 		return p.At, []string{fmt.Sprintf("cutoff %d of the mail at %s", number, side)}
@@ -153,7 +159,7 @@ func (p mover) wrote(was, is world, next mover) (string, []string) {
 				old = append(old, "delete "+storedID(e, i))
 			}
 		}
-		return p.At, old
+		return p.At, slices.Sorted(slices.Values(old))
 	case p.At == "empty":
 		return p.At, gone(there)
 	case p.At == "empty here":
@@ -201,7 +207,8 @@ func (p mover) owns(w world, side string, number uint64) bool {
 		by = -by
 	}
 	values := w.RoleCut[side]
-	return len(values) > 0 && !slices.ContainsFunc(values, func(v value) bool { return v.Number != number || v.By != by })
+	_, _, keeps := stores(side)
+	return len(values) > 0 && (w.keepsOne() || len(values) == keeps) && !slices.ContainsFunc(values, func(v value) bool { return v.Number != number || v.By != by })
 }
 
 // hasCutoffs says whether the cutoffs that the mover has written still stand.
@@ -254,8 +261,9 @@ func revision(v value) uint64 {
 }
 
 // decided has the writes that the function wants in this state, as far as the model's step tells them apart: the first
-// one, each delete, and of what it copies ahead the one that the model has copied.
-func decided(w world, p mover, what string) []string {
+// one, each delete, and of what it copies ahead the one that the model has copied. Both sides are cut off after two
+// different records in any order, so there the write that the model has done counts if it is one of them.
+func decided(w world, p mover, what string, wrote []string) []string {
 	state, in := p.state(w), w.input(p)
 	if strings.HasPrefix(what, "copy ahead") && what != "copy ahead: record" {
 		state.BeganAt = clock
@@ -265,18 +273,18 @@ func decided(w world, p mover, what string) []string {
 	for _, a := range d.State.Plan {
 		all = append(all, inWords(a))
 	}
-	kind := ""
-	switch {
-	case len(all) == 0:
-		return nil
-	case strings.HasSuffix(what, ": holder"):
-		kind = "holder"
-	case strings.HasPrefix(all[0], "delete"):
-		kind = "delete"
-	default:
-		return all[:1]
+	only := func(kind string) []string {
+		return slices.Sorted(slices.Values(slices.DeleteFunc(all, func(write string) bool { return !strings.HasPrefix(write, kind) })))
 	}
-	return slices.DeleteFunc(all, func(write string) bool { return !strings.HasPrefix(write, kind) })
+	switch {
+	case strings.HasSuffix(what, ": holder"):
+		return only("holder")
+	case what == "look", strings.HasPrefix(what, "empty"), strings.HasSuffix(what, ": delete"):
+		return only("delete")
+	case strings.HasPrefix(what, "hold back") && slices.Contains(all, wrote[0]):
+		return wrote
+	}
+	return all[:min(1, len(all))]
 }
 
 func inWords(a rolemove.Action) string {
@@ -403,8 +411,16 @@ func (w world) read(side string) *rolemove.SideRead {
 		s.Cutoffs = append(s.Cutoffs, c)
 	}
 	c := rolemove.CutoffRead{Store: holders, Keeps: keeps}
-	for _, v := range w.RoleCut[side] {
-		c.Values = append(c.Values, rolemove.CutoffValue{Number: v.Number, Revision: revision(v), At: stored})
+	values := w.RoleCut[side]
+	if w.keepsOne() {
+		values = slices.Repeat(values, keeps)
+	}
+	for i, v := range values {
+		before := uint64(0)
+		if w.keepsOne() {
+			before = uint64(len(values) - 1 - i)
+		}
+		c.Values = append(c.Values, rolemove.CutoffValue{Number: v.Number, Revision: revision(v) - before, At: stored})
 	}
 	s.Cutoffs = append(s.Cutoffs, c)
 	position := rolemove.Position{Store: of, Sequence: w.MailCut[side].standing() * eachCutoff, At: stored}

@@ -110,4 +110,10 @@ module role_move_test {
   run sameEpochTest =
     begin({ ...APART, mail: [] }).then(beginAnew(SERVICE)).then(until("", OPENED))
       .expect(and { oneHolder, now.holder.get(SERVICE).who == NOBODY })
+
+  /// The loss that the design accepts: a send stands still over a whole move, and then the cutoff that would refuse it is
+  /// lost. Its message lies unread at the side that the group has left, until its age ends it there.
+  run acceptedLossTest =
+    begin({ ...PLAIN, loses: Set("mail and its sends") }).then(beginSend("m2", LISTENER)).then(beginMove).then(until("", OPENED))
+      .then(lose("mail and its sends", LISTENER)).then({ nondet a = acts.oneOf() writeSend(a, true) }).expect(not(noMessageIsLost))
 }

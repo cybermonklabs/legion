@@ -33,8 +33,8 @@ func (m *mover) start() Decision {
 	}
 	switch end, why := m.noStart(); end {
 	case "":
-	case EndBlocked:
-		return m.blocked(why)
+	case EndBlocked, EndUnanswered:
+		return m.holdsBack(end, why)
 	default:
 		return m.ends(end, why)
 	}
@@ -66,22 +66,17 @@ func (m *mover) start() Decision {
 	if d, waits := m.catchUp(notes); waits {
 		return d
 	}
-	started, goal := !g.StartedAt.IsZero(), roles.GroupSide(m.Goal)
-	switch {
-	case started && g.Goal == g.Side:
+	started := !g.StartedAt.IsZero()
+	if started && g.Goal == g.Side {
 		m.forget()
 		m.Step, m.Leaving, m.Number = StepClean, other(rolelease.Side(g.Side)), g.Number-2
 		return m.clean()
-	case started && m.FirstGone:
-		return m.abandon(EndDone, "")
-	case m.FirstGone:
-		return m.ends(EndDone, "")
 	}
 	m.Leaving = other(m.Goal)
 	switch {
 	case !wasRead:
 		return m.again(true, both...)
-	case g.Side != goal:
+	case g.Side != roles.GroupSide(m.Goal) && !m.FirstGone:
 		return m.begin(g)
 	case started:
 		return m.abandon(EndDone, m.leftBehind())
@@ -89,19 +84,20 @@ func (m *mover) start() Decision {
 	return m.ends(EndDone, m.leftBehind())
 }
 
-// leftBehind says what senders stored on the side that the goal is not, and that waits there unread. Two records that
-// contradicted each other can leave that, if the move that mended them has opened no side.
+// leftBehind says what senders stored on the side that does not serve, and that waits there unread. That happens after
+// two records that contradicted each other, or if the store went that alone said who serves, and no move has opened a
+// side since.
 func (m *mover) leftBehind() string {
-	count := 0
-	for _, e := range m.side(m.Leaving).Messages {
-		if e.Record.Move == 0 && e.End == nil && !outcomeEnds(e) && !(m.Leaving == rolelease.SideListener && m.Own.Place.Done(e.Sequence, e.At, e.StoredID)) {
+	side, count := other(rolelease.Side(m.Own.Side)), 0
+	for _, e := range m.side(side).Messages {
+		if e.Record.Move == 0 && e.End == nil && !outcomeEnds(e) && !(side == rolelease.SideListener && m.Own.Place.Done(e.Sequence, e.At, e.StoredID)) {
 			count++
 		}
 	}
 	if count == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%d messages wait unread on the side %s, which does not serve: a move there and back brings them over", count, m.Leaving)
+	return fmt.Sprintf("%d messages wait unread on the side %s, which does not serve: a move there brings the group to them", count, side)
 }
 
 // RequestOf asks a side for what belongs to the group by the records that count. What is done by the lower place of two
@@ -128,7 +124,7 @@ func (m *mover) noStart() (EndReason, string) {
 	case m.FirstGone && answers(notes[0]):
 		return EndBlocked, "the first store of the groups' records answers, so it is not gone"
 	case !m.FirstGone && !answers(notes[1]):
-		return EndBlocked, "the second store of the groups' records gives no answer"
+		return EndUnanswered, "the second store of the groups' records gives no answer"
 	case first.At.Before(m.in.Now.Add(-clockLimit)) || first.At.After(m.in.Now.Add(clockLimit)):
 		return EndBlocked, fmt.Sprintf("the clock here says %s, and that of the store %s", m.in.Now.UTC(), first.At.UTC())
 	case !known:
@@ -179,22 +175,21 @@ func noAnswer(side rolelease.Side, read SideRead) string {
 
 func sentences(all []string) string { return strings.Join(all, "; ") }
 
-// blocked ends before a move has begun, and takes the start time out of a record that still has one.
-func (m *mover) blocked(why string) Decision {
+// holdsBack ends before a move has begun, and takes the start time out of a record that still has one.
+func (m *mover) holdsBack(end EndReason, why string) Decision {
 	if g := m.Own; g.Number > 0 && !g.StartedAt.IsZero() && g.Side != roles.GroupMoving {
-		return m.abandon(EndBlocked, why)
+		return m.abandon(end, why)
 	}
-	return m.ends(EndBlocked, why)
+	return m.ends(end, why)
 }
 
 // begin writes step 1 over the record g.
 func (m *mover) begin(g roles.Group) Decision {
-	why := m.silent()
-	if len(why) == 0 {
-		why = m.unfit()
+	if why := m.silent(); len(why) > 0 {
+		return m.holdsBack(EndUnanswered, sentences(why))
 	}
-	if len(why) > 0 {
-		return m.blocked(sentences(why))
+	if why := m.unfit(); len(why) > 0 {
+		return m.holdsBack(EndBlocked, sentences(why))
 	}
 	if d, waits := m.checks(m.Leaving, m.receiving()); waits {
 		return d
@@ -305,7 +300,7 @@ func (m *mover) noteAnswered(w NoteWrite, r WriteResult) (verdict, Decision) {
 	switch {
 	case r.State == WriteDone:
 		m.Revisions[w.Store] = r.Revision
-		if w.Store == m.decides() {
+		if w.Store == m.decides() && m.Wants != nil {
 			m.stands(w.Record)
 		}
 		return planGoesOn, Decision{}

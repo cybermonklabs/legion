@@ -25,4 +25,4 @@ diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_
 +    else goes(p, "cut off the mail here", now, acts)
  
    /// The newest value of a cutoff is lost: one of the holders at any moment, one of the messages only while no move runs.
-   /// Where a store keeps more values, the one before shows again. What was under way then for a message is left out, and
+   /// Where a store keeps more values, the one before shows again. What was under way then for a message is left out, but

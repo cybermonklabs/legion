@@ -26,21 +26,23 @@ const (
 // stage is a world with the processes around a mover. They act by the rules of rolelease, go by any note that once named
 // their side, and write at any later moment. check holds the world to the properties of the model role-move.
 type stage struct {
-	t      *testing.T
-	w      *rolemovetest.World
-	now    time.Time
-	note   roles.Group
-	quiet  roles.Group
-	served map[rolelease.Side]roles.Group
-	moving time.Time
-	opens  int
-	lost   bool
-	told   string
-	heard  map[rolelease.Side]bool
-	mail   []*letter
-	acts   []*act
-	trail  []string
-	failed bool
+	t       *testing.T
+	w       *rolemovetest.World
+	now     time.Time
+	note    roles.Group
+	quiet   roles.Group
+	served  map[rolelease.Side]roles.Group
+	moving  time.Time
+	opens   int
+	stopped int
+	lost    bool
+	told    string
+	heard   map[rolelease.Side]bool
+	mail    []*letter
+	acts    []*act
+	trail   []string
+	failed  bool
+	steps   int
 }
 
 // letter is one message as its sender and its holder know it.
@@ -96,6 +98,7 @@ func (s *stage) observe() {
 	s.tell("the record: %d %s", g.Number, g.Side)
 	if g.Side == roles.GroupMoving {
 		s.moving = s.now
+		s.stopped++
 		return
 	}
 	side := rolelease.Side(g.Side)
@@ -425,6 +428,10 @@ func (s *stage) start(goal rolelease.Side) *runner {
 // ended.
 func (s *stage) step(r *runner) bool {
 	s.t.Helper()
+	if s.steps++; s.steps > 30_000 {
+		s.fail("the movers go on for ever")
+		s.t.FailNow()
+	}
 	if r.last.Until.After(s.now) {
 		s.now = r.last.Until
 	}

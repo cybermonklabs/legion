@@ -30,6 +30,7 @@ type step struct {
 }
 
 type world struct {
+	Setting     struct{ Loses []string }
 	Note, Quiet note
 	Last        byName[uint64]
 	Lost, Apart bool
@@ -147,6 +148,10 @@ func (w world) roleCutoff(side string) uint64 {
 	}
 	return values[len(values)-1].Number
 }
+
+// keepsOne says whether one value of a cutoff of the holders stands for all that the store keeps. The model writes each of
+// them only where one can be lost.
+func (w world) keepsOne() bool { return !slices.Contains(w.Setting.Loses, "roles") }
 
 func (w world) newest(side string) value {
 	values := w.RoleCut[side]

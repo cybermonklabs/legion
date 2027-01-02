@@ -157,28 +157,29 @@ func TestWhatCannotMoveStopsTheStart(t *testing.T) {
 	for name, c := range map[string]struct {
 		goal   rolelease.Side
 		change func(*reading)
+		end    rolemove.EndReason
 		says   []string
 	}{
-		"a store of the leaving side without a leader":      {rolelease.SideService, func(r *reading) { r.sides[0].State = rolemove.ReadUnknown }, []string{"listener"}},
-		"a store of the receiving side without a leader":    {rolelease.SideService, func(r *reading) { r.sides[1].State = rolemove.ReadUnknown }, []string{"service"}},
-		"the second store of the records without an answer": {rolelease.SideService, func(r *reading) { r.notes.Rest[1].State = rolemove.ReadUnknown }, nil},
-		"a holder without an epoch":                         {rolelease.SideService, func(r *reading) { r.sides[0].Holders = holder(0, start, "") }, []string{"ACME.builder"}},
-		"a holder without the time of its claim":            {rolelease.SideService, func(r *reading) { r.sides[0].Holders = holder(8, time.Time{}, "") }, []string{"ACME.builder"}},
+		"a store of the leaving side without a leader":      {rolelease.SideService, func(r *reading) { r.sides[0].State = rolemove.ReadUnknown }, rolemove.EndUnanswered, []string{"listener"}},
+		"a store of the receiving side without a leader":    {rolelease.SideService, func(r *reading) { r.sides[1].State = rolemove.ReadUnknown }, rolemove.EndUnanswered, []string{"service"}},
+		"the second store of the records without an answer": {rolelease.SideService, func(r *reading) { r.notes.Rest[1].State = rolemove.ReadUnknown }, rolemove.EndUnanswered, []string{"second store"}},
+		"a holder without an epoch":                         {rolelease.SideService, func(r *reading) { r.sides[0].Holders = holder(0, start, "") }, rolemove.EndBlocked, []string{"ACME.builder"}},
+		"a holder without the time of its claim":            {rolelease.SideService, func(r *reading) { r.sides[0].Holders = holder(8, time.Time{}, "") }, rolemove.EndBlocked, []string{"ACME.builder"}},
 		"a gap that cannot be read": {rolelease.SideService, func(r *reading) {
 			r.sides[0].Gaps = []rolemove.Gap{{Role: role, Stream: "the-log", First: 4, Last: 8, State: rolemove.ReadUnknown}}
-		}, []string{"ACME.builder", "the-log", "4", "8"}},
+		}, rolemove.EndBlocked, []string{"ACME.builder", "the-log", "4", "8"}},
 		"a native holder on the way back": {rolelease.SideListener, func(r *reading) {
 			for i := range r.notes.Rest {
 				r.notes.Rest[i].Answer.Group.Side = roles.GroupService
 			}
 			r.sides[1].Holders = holder(8, start, "ctx")
-		}, []string{"ACME.builder"}},
+		}, rolemove.EndBlocked, []string{"ACME.builder"}},
 	} {
 		s, r := toService()
 		s.Goal = c.goal
 		c.change(&r)
 		d := r.decides(s)
-		if d.End != rolemove.EndBlocked || len(d.Actions) > 0 {
+		if d.End != c.end || len(d.Actions) > 0 {
 			t.Errorf("%s: %+v", name, d)
 		}
 		for _, word := range c.says {

@@ -819,33 +819,35 @@ func TestEachGroupMovesAlone(t *testing.T) {
 	}
 }
 
+func (s *stage) status() rolemove.Status {
+	ctx, notes := s.t.Context(), s.w.Notes.Read(s.t.Context())
+	ask := rolemove.RequestOf(bus.RoleGroupRest, notes)
+	return rolemove.StatusOf(bus.RoleGroupRest, notes, [2]rolemove.SideRead{s.w.Listener.Read(ctx, ask), s.w.Service.Read(ctx, ask)})
+}
+
 func TestTheStatusOfAMove(t *testing.T) {
 	t.Parallel()
 	s := served(t, rolelease.SideListener, 2)
-	status := func() rolemove.Status {
-		ask := rolemove.ReadRequest{}
-		return rolemove.StatusOf(bus.RoleGroupRest, s.w.Notes.Read(t.Context()), [2]rolemove.SideRead{s.w.Listener.Read(t.Context(), ask), s.w.Service.Read(t.Context(), ask)})
-	}
-	if got := status(); got.Stores[0].Side != roles.GroupListener || got.Stores[1].Number != 1 || got.Goal != "" || got.Messages != 0 {
+	if got := s.status(); got.Stores[0].Side != roles.GroupListener || got.Stores[1].Number != 1 || got.Goal != "" || got.Messages != 0 || got.Difference != "" {
 		t.Errorf("before a move: %+v", got)
 	}
 	r := s.start(rolelease.SideService)
 	s.until(r, writes(rolemove.ActionCopy))
-	if got := status(); got.Goal != roles.GroupService || !got.StartedAt.Equal(r.State.Own.StartedAt) || got.Messages != 2 || got.Holders != 1 || got.Difference != "" {
+	if got := s.status(); got.Goal != roles.GroupService || !got.StartedAt.Equal(r.State.Own.StartedAt) || got.Messages != 2 || got.Holders != 1 || got.Difference != "" {
 		t.Errorf("before the first copy: %+v", got)
 	}
 	s.act(r)
-	if got := status(); got.Messages != 1 {
+	if got := s.status(); got.Messages != 1 {
 		t.Errorf("after the first copy: %+v", got)
 	}
 	s.w.Service.Silence(true)
 	s.w.Notes.Answer(1, rolemove.ReadUnknown)
-	if got := status(); got.Stores[1].Said != roles.GroupUnread || len(got.Unread) != 1 || !strings.Contains(got.Unread[0], "service") {
+	if got := s.status(); got.Stores[1].Said != roles.GroupUnread || len(got.Unread) != 1 || !strings.Contains(got.Unread[0], "service") {
 		t.Errorf("without answers: %+v", got)
 	}
 	s.w.Service.Silence(false)
 	s.w.Listener.Break(isID("m3"), true)
-	if got := status(); !strings.Contains(got.Difference, "lists 2") {
+	if got := s.status(); !strings.Contains(got.Difference, "lists 2") {
 		t.Errorf("with a message that cannot be read: %+v", got)
 	}
 }

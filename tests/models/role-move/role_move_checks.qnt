@@ -126,7 +126,8 @@ module role_move_replay {
   action step = any { all { M::step, asked' = NOTHING }, ask }
 }
 
-/// The traces for the steps of a mover. Movers step more often here than chance would let them, so that moves end.
+/// The traces for the steps of a mover. Movers step more often here than chance would let them, so that moves end, and
+/// more messages end between their copy and the stop.
 module role_move_replay_mover {
   import role_move(SETTINGS = Set(
     { name: "to the service", serves: "listener", holder: "a", client: "new", mail: ["m1"], messages: Set("m2"), sessions: Set("b"),
@@ -143,6 +144,15 @@ module role_move_replay_mover {
       acts: Set("claim", "end"), begins: 3, moves: 3, loses: Set() },
   )) as M from "./role_move"
   action moves: bool = { nondet p = M::movers.oneOf() M::moverStep(p) }
+  /// An end of a message that a mover has copied ahead, which leaves a void copy.
+  action ends: bool = all {
+    M::movers.exists(p => p.at == "copy ahead"),
+    any {
+      { nondet i = M::now.box.get("service").indices().oneOf() M::endAtService(i) },
+      { nondet i = M::now.box.get("listener").indices().oneOf() M::beginEnd(i) },
+      { nondet a = M::acts.oneOf() M::mark(a) },
+    },
+  }
   action init = M::init
-  action step = any { moves, moves, moves, M::step }
+  action step = any { moves, moves, moves, ends, M::step }
 }

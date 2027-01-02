@@ -450,7 +450,7 @@ module role_move {
   /// they name the writer of a value, since step 1 of another one can have the same.
   pure def signs(p: Mover): int =
     if (Set("hold back the roles there", "hold back the roles here", "settle").contains(p.at)) 0 - p.number else p.number
-  def highestNumber: int = SIDES.map(s => higher(standing(now.mailCut.get(s)), roleCutoff(s))).fold(now.note.number, higher)
+  def highestNumber: int = SIDES.map(s => higher(standing(now.mailCut.get(s)), roleCutoff(s))).fold(now.note.number, (x, y) => higher(x, y))
 
   /// Step 1. A start first ends step 9 of the move that opened the listener, if that has not been done.
   action beginMove: bool =
@@ -466,7 +466,7 @@ module role_move {
   /// A start after two different records under one number. Its first number stands above each other one. A store tells it
   /// which value it wrote, so a second start that chose the same number counts as one with another number here.
   action beginAnew(goal: str): bool =
-    val n = movers.map(p => p.number).fold(highestNumber, higher) + 1
+    val n = movers.map(p => p.number).fold(highestNumber, (x, y) => higher(x, y)) + 1
     all {
       now.moves < now.setting.moves, now.note.side == MOVING, now.note.leaves == NOBODY,
       become({ ...now, moves: now.moves + 1 }, acts,
@@ -646,8 +646,9 @@ module role_move {
     else open(p)
 
   /// The newest value of a cutoff is lost: one of the holders at any moment, one of the messages only while no move runs.
-  /// Where a store keeps more values, the one before shows again. What was under way then for a message is left out, and
-  /// from then on nobody goes by an old note. A mover that stands still can still go on.
+  /// Where a store keeps more values, the one before shows again. What was under way then for a message is left out, but
+  /// for the store "mail and its sends", which shows the loss that the design accepts. From then on nobody goes by an old
+  /// note. A mover that stands still can still go on.
   action lose(store: str, side: str): bool = all {
     not(now.lost), now.setting.loses.contains(store),
     if (store == "roles") all {
@@ -657,7 +658,7 @@ module role_move {
       now.note.side != MOVING, now.mailCut.get(side).stands,
       become({
         ...now, mailCut: now.mailCut.setBy(side, c => { ...c, stands: false }), lost: true, last: now.last.set(other(now.note.side), 0), quiet: now.note,
-      }, Set(), movers),
+      }, if (store == "mail") Set() else acts, movers),
     },
   }
 

@@ -16,7 +16,8 @@ type StoreStatus struct {
 
 // Status is what a person sees of a move. Messages and Holders are not on the receiving side yet, as far as both sides
 // were read: a side without an answer is named in Unread. Difference says in words why the sides cannot be taken for
-// equal, and is empty if nothing but those messages and holders is missing.
+// equal, and is empty if nothing but those messages and holders is missing. Where no move is under way, it says what waits
+// unread on the side that does not serve, so that a move has to be started again.
 type Status struct {
 	Stores     [2]StoreStatus
 	StartedAt  time.Time
@@ -45,10 +46,15 @@ func StatusOf(group string, notes NotesRead, sides [2]SideRead) Status {
 			s.Unread = append(s.Unread, string(side)+": "+sides[i].Cause)
 		}
 	}
-	if !ok || g.Goal == "" || len(s.Unread) > 0 {
+	if !ok || len(s.Unread) > 0 {
 		return s
 	}
-	m.Own, m.Leaving, m.Number = g, other(rolelease.Side(g.Goal)), g.Number
+	m.Own = g
+	if g.Goal == "" {
+		s.Difference = m.leftBehind()
+		return s
+	}
+	m.Leaving, m.Number = other(rolelease.Side(g.Goal)), g.Number
 	switch {
 	case g.Side == roles.GroupMoving:
 		m.Number--

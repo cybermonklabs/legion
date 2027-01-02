@@ -179,6 +179,13 @@ It compares the write that the function wants with what the model's mover did: t
   It knows no place and no cutoff, and gives out what the marks of the lanes leave open.
   The test holds step 9 to leaving nothing open.
 
+## What the design accepts
+
+A send can stand still over a whole move.
+If the cutoff that would refuse it is lost after step 10, its message lies unread at the side that the group has left, until its age ends it there.
+`acceptedLossTest` in `role_move_test.qnt` shows this order of steps, and that `noMessageIsLost` does not hold in it.
+No setting of the searches has it: there a loss of a message's cutoff leaves no send under way.
+
 ## What the model leaves out
 
 - **Step 10,** the second look ten minutes after the switch.
@@ -192,8 +199,8 @@ It compares the write that the function wants with what the model's mover did: t
 
 - **An edge listener,** which cannot write a lane, and the hand-off to a daemon.
 
-- **Epochs, refusals, and the condition of a claim on a revision.**
-  The model of the role service has the first two.
+- **Refusals, and the condition of a claim on a revision.**
+  The model of the role service has the first.
 
 - **How the two stores of the note catch up.**
   The mover counts a step once both of them have it.

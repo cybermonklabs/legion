@@ -65,6 +65,11 @@ The four share one module, which pins their dependency versions, and one image; 
   - `internal/rolestore` and `internal/rolemailbox/jsstore` are those stores on NATS.
     Of the engine's packages they alone import the NATS client.
 
+  - `internal/rolemove` holds the steps by which a group of roles moves between a listener and the service.
+    One function gets what was read and returns the next writes, or why the move ends, and a loop runs it.
+    It imports no NATS client and reads no clock: it declares an interface for a side and one for the groups' records.
+    `internal/rolemovetest` holds both as fakes, which also lose, delay or refuse a write, and `modelreplay/rolemove` holds the function to the model `role-move`.
+
   - `internal/roleservice/server` is the program: the endpoints, the two connections, and what it passes on to a listener.
     While `bus.HubGate` refuses the server of one of its connections, it is not ready, answers `unavailable` once it has started, and runs no pass.
 
