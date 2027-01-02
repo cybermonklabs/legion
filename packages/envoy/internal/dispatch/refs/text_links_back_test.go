@@ -153,12 +153,13 @@ func TestTheBuildBeforeReadsALinkThatHasNoPosition(t *testing.T) {
 	w.mustRun(t)
 	document := w.texts[1]
 	address := w.refKeys[document.ID] + "#b1"
+	w.save(t, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, '', '[{"kind":"user","id":"alice"}]')`, document.ID)
 	requireRead := func(after string, edges, facts []string) {
 		t.Helper()
 		if got := w.lines(t, `select concat_ws(' ', kind, to_id, coalesce(source_seq::text, '-')) from graph_edges where from_kind = 'block' and from_id = $1 and kind <> 'part_of' order by 1`, address); !slices.Equal(got, edges) {
 			t.Errorf("%s: the build before reads %q, want %q", after, got, edges)
 		}
-		if got := w.lines(t, `select concat_ws(' ', kind, to_id, source_event, asserted) from graph_tuples where from_kind = 'block' and from_id = $1 order by seq`, address); !slices.Equal(got, facts) {
+		if got := w.lines(t, `select concat_ws(' ', kind, to_id, source_event, asserted::text) from graph_tuples where from_kind = 'block' and from_id = $1 order by seq`, address); !slices.Equal(got, facts) {
 			t.Errorf("%s: the facts are %q, want %q", after, got, facts)
 		}
 	}
