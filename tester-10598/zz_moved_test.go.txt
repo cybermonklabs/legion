@@ -1,0 +1,76 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// The decision of INFRA-10598/comment/c172e380: a deleted file is not lost when main holds the same
+// text under another number and no given database records the deleted file.
+func TestZZMoved(t *testing.T) {
+	const (
+		mine, keeper       = "20261201000011_mine.up.sql", "20261201000011_keeper.up.sql"
+		moved, movedAgain  = "20261202000005_mine.up.sql", "20261202000006_mine.up.sql"
+		keeperMoved        = "20261202000005_keeper.up.sql"
+		mineText           = "create table mine (id integer primary key);\n"
+		keeperText         = "create table keeper (id integer primary key);\n"
+		otherText          = "create table mine (id integer primary key); \n"
+		insertOnce, marker = "insert into counted select count(*) + 1 from counted;\n", "20261201000009_counted.up.sql"
+	)
+	both := crafted{mine: mineText, keeper: keeperText}
+	for _, row := range []struct {
+		name  string
+		steps []crafted
+		ran   []crafted
+		want  string
+	}{
+		{"the keeper is recorded, mine moved", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}}, "proven"},
+		{"mine is recorded, mine moved", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{mine: mineText}}, "stops"},
+		{"mine is recorded, the keeper moved", []crafted{both, {mine: mineText, keeperMoved: keeperText}}, []crafted{{mine: mineText}}, "proven"},
+		{"neither is recorded, mine moved", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{}}, "proven"},
+		{"one in each database, mine moved", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}, {mine: mineText}}, "stops"},
+		{"mine alone first, recorded, then moved", []crafted{{mine: mineText}, both, {keeper: keeperText, moved: mineText}}, []crafted{{mine: mineText}}, "stops"},
+		{"mine alone first, the keeper recorded, mine moved", []crafted{{mine: mineText}, both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}}, "proven"},
+		{"no twin, recorded, moved", []crafted{{mine: mineText}, {moved: mineText}}, []crafted{{mine: mineText}}, "stops"},
+		{"no twin, not recorded, moved", []crafted{{mine: mineText}, {moved: mineText}}, []crafted{{}}, "proven"},
+		{"no twin, the second database records it", []crafted{{mine: mineText}, {moved: mineText}}, []crafted{{}, {mine: mineText}}, "stops"},
+		{"moved two times, the middle name recorded", []crafted{{mine: mineText}, {moved: mineText}, {movedAgain: mineText}}, []crafted{{moved: mineText}}, "stops"},
+		{"moved with one space more, alone before", []crafted{{mine: mineText}, {moved: otherText}}, []crafted{{}}, "stops"},
+		{"moved, then deleted there", []crafted{{mine: mineText}, {moved: mineText}, {}}, []crafted{{}}, "stops"},
+		{"the same text stood twice, both recorded, one deleted", []crafted{{marker: "create table counted (n bigint);\n", mine: insertOnce, moved: insertOnce}, {marker: "create table counted (n bigint);\n", moved: insertOnce}},
+			[]crafted{{marker: "create table counted (n bigint);\n", mine: insertOnce, moved: insertOnce}}, "stops"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			c := newCutCheckout(t, crafted{})
+			base := c.set
+			for _, step := range row.steps {
+				c.commit(base.with(step))
+			}
+			c.git("tag", "legion-envoy-v1.2.0")
+			c.setMain("HEAD")
+			args := []string{"--database-url", c.server}
+			for i, ran := range row.ran {
+				c.deploys(base.with(ran))
+				args = append(args, "--recorded", fmt.Sprintf("database%d=%s", i, c.recorded))
+			}
+			code, stdout, stderr := c.run(args...)
+			verdict := "stops"
+			if code == exitDone {
+				verdict = "proven"
+			}
+			mark := "as wanted"
+			if verdict != row.want {
+				mark = "NOT AS WANTED"
+			}
+			fmt.Printf("ZZ %-58s %s (exit %d) [%s]\n", row.name, verdict, code, mark)
+			if verdict == "stops" {
+				for i, line := range strings.Split(strings.TrimSpace(stderr+stdout), "\n") {
+					if i < 5 {
+						fmt.Printf("ZZ      > %.420s\n", line)
+					}
+				}
+			}
+		})
+	}
+}

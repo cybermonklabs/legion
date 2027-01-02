@@ -6,8 +6,7 @@ say() { echo "@@ $(date -u +%T) $*"; }
 db() { python3 -I -c "import sys
 from urllib.parse import urlsplit,urlunsplit
 p=urlsplit(sys.argv[1]); print(urlunsplit((p.scheme,p.netloc,'/'+sys.argv[2],p.query,'')))" "$S" "$1"; }
-git clone -q --bare https://github.com/cybermonklabs/legion.git $W/hub.git || exit 90
-for c in $MID $ALL $REL; do git -C $W/hub.git fetch -q origin $c || exit 91; done
+git init -q --bare $W/hub.git; for c in $MID $ALL $REL; do git -C $W/hub.git fetch -q --depth 1 https://github.com/cybermonklabs/legion.git $c || exit 91; git -C $W/hub.git update-ref refs/heads/k-$c $c; done; say "fetched the three commits"
 driver() { # name commit
   git clone -q --shared --no-checkout $W/hub.git $W/$1; git -C $W/$1 checkout -q $2 || return 1
   mkdir -p $W/$1/packages/envoy/internal/dispatch/store/cmd/zzdriver; cp $here/packages/envoy/internal/dispatch/store/cmd/baseline/release-driver.go.txt $W/$1/packages/envoy/internal/dispatch/store/cmd/zzdriver/main.go
@@ -19,7 +18,7 @@ comm -13 <(ls $W/mid/$M | sort) <(ls $W/all/$M | sort) | grep up.sql > $O/group-
 held() { psql "$(db $1)" -XAtc "select name from schema_migrations" | sort | comm -12 - <(sort $O/group-files) | wc -l; }
 fresh a; run rel a; say "a holds $(held a) of the group's files"; run all a; say "a holds $(held a)"
 fresh b; run all b; say "b holds $(held b)"
-fresh c; run mid c; say "c holds $(held c)"; cp /dev/null $O/x; fresh m; run mid m; run all c; say "c holds $(held c)"
+fresh c; run mid c; say "c holds $(held c)"; fresh m; run mid m; run all c; say "c holds $(held c)"
 while read -r f; do v=${f%%_*}; say "  $f: $(for d in a b c; do echo -n "$d=$(psql "$(db $d)" -XAtc "select case when count(*)=1 then 'ran' else 'NO' end from schema_migrations where version=$((10#$v)) and name='$f'") "; done)"; done < $O/group-files
 schema() { pg_dump "$(db $1)" --schema-only --restrict-key=x 2>$O/err-$1 > $O/$1.schema || { pg_dump "$(db $1)" --schema-only | grep -v '^.\(un\)\?restrict ' > $O/$1.schema; }; }
 rowsof() { mkdir -p $O/rows-$1; psql "$(db $1)" -XAtc "select format('%I.%I', schemaname, tablename) from pg_tables where schemaname not in ('pg_catalog','information_schema') order by 1" > $O/tables-$1
@@ -33,4 +32,4 @@ compare a b; compare c b
 say "control 1: a database without the group's files"; compare m b 6
 say "control 2: one comment and one row more"
 psql "$(db c)" -Xqc "comment on column comments.note is 'another'; insert into podview_metric_refreshes (metric, attempted_at, held_until) values ('tester-control', '-infinity', '-infinity')"; schema c; rowsof c; compare c b 10
-rm -f $O/x; say "done group"
+say "done group"
