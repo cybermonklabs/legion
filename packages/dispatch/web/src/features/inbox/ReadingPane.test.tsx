@@ -4209,6 +4209,100 @@ test("a decision whose document cannot be read says so in its card with Retry, w
   }
 });
 
+const HEAD_HELD = "[&_[data-ask-card-head]]:invisible";
+
+function phoneDecisionCard(): HTMLElement {
+  const card = screen
+    .getByTestId("inbox-pane")
+    .querySelector<HTMLElement>("article[data-ask-card]");
+  if (card === null) throw new Error("no decision card in the pane");
+  return card;
+}
+
+function headHeld(card: HTMLElement): boolean {
+  if (card.querySelector("[data-ask-card-head]") === null) throw new Error("the card has no head");
+  return card.className.split(/\s+/).includes(HEAD_HELD);
+}
+
+test("on a phone a decision whose document cannot be read shows its head over the reason", async () => {
+  getArtifact.mockRejectedValue(new Error("the document is unread"));
+  const { view } = renderPhonePane({
+    ask: decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] }),
+    createEditor: drawShipItUnderRollout,
+    seed: seedAllButArtifact,
+  });
+  try {
+    const failure = await screen.findByRole("alert");
+    const card = phoneDecisionCard();
+    expect(card).toContainElement(failure);
+    expect(headHeld(card)).toBe(false);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on a phone a decision whose block is gone from the document shows its head over the reason", async () => {
+  const { runtime, view } = renderPhonePane({
+    ask: shipDecision(),
+    createEditor: drawBlocks(`${ROLLOUT_LEAD}<p data-block-id="context">How it goes out.</p>`),
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    const pane = screen.getByTestId("inbox-pane");
+    await waitFor(() => expect(pane).toHaveTextContent("The question is no longer in spec.md."));
+    expect(headHeld(phoneDecisionCard())).toBe(false);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on a phone a decision whose document reads slowly holds its head only while the document's loading state stands in the card", async () => {
+  const read = Promise.withResolvers<ArtifactV2>();
+  getArtifact.mockReturnValue(read.promise);
+  const { runtime, view } = renderPhonePane({
+    ask: decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] }),
+    createEditor: drawShipItUnderRollout,
+    seed: seedAllButArtifact,
+  });
+  try {
+    const card = phoneDecisionCard();
+    const loading = () => card.querySelector("[data-inbox-document-loading] [role='status']");
+    await waitFor(() => expect(getArtifact).toHaveBeenCalled());
+    expect(headHeld(card)).toBe(true);
+    expect(loading()).toHaveAccessibleName("Opening the document");
+
+    await act(async () => read.resolve(documentRow(document())));
+    await drawnAt(runtime, "ship_it");
+    await waitFor(() => expect(loading()).toBeNull());
+    expect(headHeld(card)).toBe(false);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on a phone a decision whose document never draws its block shows its head over the reason once the wait ends", async () => {
+  jest.useFakeTimers();
+  const { runtime, view } = renderPhonePane({
+    ask: shipDecision(),
+    createEditor: drawShipItUnderRollout,
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    const card = phoneDecisionCard();
+    expect(headHeld(card)).toBe(true);
+    expect(card.querySelector("[data-inbox-document-loading]")).not.toBeNull();
+    await tick(HOSTED_BLOCK_WAIT_MS);
+    expect(await screen.findByText("Could not open spec.md.")).toBeDefined();
+    expect(headHeld(phoneDecisionCard())).toBe(false);
+  } finally {
+    realClock();
+    view.unmount();
+  }
+});
+
 test("a decision whose document's text cannot be read names the document and reads only the text again on Retry", async () => {
   const user = userEvent.setup();
   getArtifactText.mockRejectedValue(new Error("the text is unread"));
