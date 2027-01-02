@@ -42,6 +42,7 @@ func TestAnExactReadPreservesStoredBytesAndTime(t *testing.T) {
 	got, err := bus.ReadExactValue(t.Context(), bus.JetStreamAPI{Requests: answers}, "S", 7)
 	require.NoError(t, err)
 	require.Equal(t, header, got.Value.Header)
+	require.Equal(t, nats.Header{"Envoy-List-Write": {"0123456789abcdef0123456789abcdef"}}, got.Header)
 	require.Equal(t, body, got.Value.Data)
 	require.Equal(t, stored, got.Value.StoredAt)
 	require.Equal(t, uint64(7), got.Value.Seq)
@@ -107,6 +108,7 @@ func TestAStoredMessageWithABrokenHeaderComesWithAnErrorOfItsOwn(t *testing.T) {
 			require.Equal(t, row.subject, got.Value.Subject)
 			require.Equal(t, "body", string(got.Value.Data))
 			require.Equal(t, row.block, string(got.Value.Header))
+			require.Nil(t, got.Header)
 			require.Equal(t, stored.LastTime, got.Value.StoredAt)
 
 			record, err := bus.LastValue(ctx, api, stream, row.subject, "test")
