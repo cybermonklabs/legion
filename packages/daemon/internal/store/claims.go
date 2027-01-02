@@ -1064,13 +1064,17 @@ func (s *Store) LaunchProfile(ctx context.Context, token claim.Token, generation
 	return profile, nil
 }
 
-// ClaimProcessLaunchedAfter reports applied processes, not reserved generations.
-func (s *Store) ClaimProcessLaunchedAfter(ctx context.Context, token claim.Token, generation uint64) (bool, error) {
-	return ReadOnly(ctx, s.pool, "read whether a later claim process launched", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var launched bool
-		err := tx.QueryRow(ctx, `select exists(select from claim_launches where claim = $1 and generation > $2)`,
-			string(token), int64(generation)).Scan(&launched)
-		return launched, err
+// ClaimTookAnotherTaskAfter reports whether a process of the claim after generation was bound to a launch of another attempt.
+func (s *Store) ClaimTookAnotherTaskAfter(ctx context.Context, token claim.Token, generation uint64, attempt string) (bool, error) {
+	if generation > math.MaxInt64 {
+		return true, nil
+	}
+	return ReadOnly(ctx, s.pool, "read whether a later process of the claim took another task", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var took bool
+		err := tx.QueryRow(ctx, `select exists(select from task_agent_launches
+			where claim_token = $1 and process_generation > $2 and attempt::text <> $3)`,
+			string(token), int64(generation), attempt).Scan(&took)
+		return took, err
 	})
 }
 
