@@ -133,9 +133,11 @@ async function fakeService(answer) {
 }
 
 // Runs the check (`minutes` of the fast clock, default 2: each arm is asked once, as a round of calls takes about 3 and
-// the deadline ends none early; an arm asked again needs a longer run) against a fake service; resolves its exit status,
-// its JSON rows, its last line, its stdout and stderr, and the Authorization headers /v1/status saw. answer() also gets
-// the path of the heads file that the fake git's ls-remote reads (q.heads); env adds to the check's environment.
+// the deadline ends none early; an arm asked again needs more rounds, so those cases set SKIP_CLOCK, with which only the
+// harness's waits run fast and the rounds within the deadline do not depend on the machine's load) against a fake
+// service; resolves its exit status, its JSON rows, its last line, its stdout and stderr, and the Authorization headers
+// /v1/status saw. answer() also gets the path of the heads file that the fake git's ls-remote reads (q.heads); env adds
+// to the check's environment.
 async function check(answer, env = {}, minutes = 2) {
   const home = tmpdir("cgq-issue-pod-home.");
   const heads = path.join(home, "heads");
@@ -199,6 +201,8 @@ async function check(answer, env = {}, minutes = 2) {
 // The verdict row's entry for one arm ("own:<label>/<action>" or "none:<label>/<action>").
 const arm = (r, key) => r.verdict?.arms?.find((a) => a.arm === key);
 const show = (r) => `exit ${r.status}\n${r.stdout}\n${r.stderr}`;
+// For a case whose arm must be asked again: the harness's one-minute waits pass in a second, its calls at the real rate.
+const SKIP_CLOCK = { FAKE_CLOCK_SKIP: "1" };
 // The head of <owner>/<name> at ref in the heads file that the fake git's ls-remote reads, and that file with it changed.
 const headIn = (heads, repo, ref) =>
   fs
@@ -425,8 +429,8 @@ describe("issue-pod-check.sh, whole, against a loopback fake service", {
         );
         return answered(q.repo, q.ref, head);
       },
-      {},
-      8
+      SKIP_CLOCK,
+      3
     );
     assert.equal(
       r.status,
@@ -457,7 +461,7 @@ describe("issue-pod-check.sh, whole, against a loopback fake service", {
         moved = true;
         return answered(q.repo, q.ref, head);
       },
-      {},
+      SKIP_CLOCK,
       8
     );
     assert.equal(r.status, 0, show(r));
@@ -562,7 +566,9 @@ test("verdict.mjs: a pod credential that cannot read agent-infra, a credential i
     ],
     [
       "the no-credential arm sent an Authorization header of another scheme than Bearer",
-      good.map((r) => (r.identity === "none" ? { ...r, hasAuthorization: true, hasBearer: false } : r)),
+      good.map((r) =>
+        r.identity === "none" ? { ...r, hasAuthorization: true, hasBearer: false } : r
+      ),
     ],
     ["the harness exited 1", good.map((r) => (r.check === "end" ? { ...r, harnessExit: 1 } : r))],
     ["no arms row", good.filter((r) => r.check !== "arms")],
