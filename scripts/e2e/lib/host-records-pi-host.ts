@@ -68,6 +68,8 @@ export class PiHost extends Host {
   extensionsBefore: readonly string[] = [];
   /** Whether the next start runs Oh My Pi in a terminal, as a person does, and not behind its RPC. */
   inATerminal = false;
+  /** The conversation that the next start resumes, where it is not the one that the host began. */
+  opens: string | undefined;
   private readonly tools: readonly string[];
   private readonly skills: boolean;
   private locks = 0;
@@ -102,7 +104,7 @@ export class PiHost extends Host {
     const pin = this.image === undefined ? ompPin.split("-")[0] : undefined;
     record(join(this.dir, "launched-with.jsonl"), { at: Date.now(), resume, plugin, omp, ompPin });
     return {
-      session: this.id,
+      session: this.opens ?? this.id,
       run: this.run,
       root: this.root,
       plugin,

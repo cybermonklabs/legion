@@ -4,7 +4,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
 import { quietCardsOnNative } from "./host-records-native-quiet";
-import { clearsTwice, deletesOnNative, goesBackToTheLeft } from "./host-records-native-death";
+import { clearsTwice, deletesOnNative, goesBackToTheLeft, type WayBack } from "./host-records-native-death";
 import { losesMailboxes, neverSeesAProject } from "./host-records-native-loss";
 import { clearsInPlace, printsWithUnreadMail, wakesOnce } from "./host-records-native-wake";
 import { savedOnTheRelay } from "./host-records-native-saved";
@@ -143,9 +143,18 @@ function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Re
       },
       isNoted: () => undefined,
       registers: (session) => registersForThePodOf(rig.realServices!, host, session),
+      opensAnew: async (session) => {
+        if (session !== host.id && !paths.has(session)) throw new Refusal("No program ran in that conversation before");
+        host.opens = session;
+        now = session;
+        await host.start(true, undefined, false);
+        const opened = await conversation();
+        if (opened !== session) throw new Refusal(`The new program opened another conversation: ${opened}`);
+      },
     },
     resumeLeft: async () => {
       now = host.id;
+      host.opens = undefined;
       await host.start(true, undefined, false);
     },
     held: async () => (await host.state()).queued,
@@ -175,7 +184,7 @@ async function savesItsLog(session: NativeSession, run: (session: NativeSession)
   }
 }
 
-export const piGoesBackToTheLeft = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => goesBackToTheLeft(session, "in the same program"));
+export const piGoesBackToTheLeft = (how: WayBack) => (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => goesBackToTheLeft(session, how));
 export const piGapsOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => gapsOnNative(piNative(scenarios, dir), () => piNative(scenarios, join(dir, "another-new-session")));
 export const piEndsWithUnreadMail = (scenarios: PiScenarios, dir: string): Promise<void> => endsUnreadOnNative(piNative(scenarios, dir));
 export const piOriginOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => originOnNative(piNative(scenarios, dir));

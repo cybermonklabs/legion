@@ -108,7 +108,7 @@ function claudeNative(scenarios: Scenarios, dir: string, environment: Readonly<R
       const { ENVOY_NATIVE_NATS_URL: _named, ...kept } = host.environment;
       host.environment = isOnRelay ? ({ ...kept, ENVOY_NATIVE_NATS_URL: undefined } as unknown as Record<string, string>) : kept;
     },
-    stopInOrder: () => stopsInOrder(host, rig.claude),
+    stopInOrder: () => stopsInOrder(program, rig.claude),
     heldTurn: async (more = "") => {
       const busy = marker("holds-the-turn");
       model.hold(busy);
@@ -273,8 +273,9 @@ export const claudeLosesAProject = (scenarios: Scenarios, dir: string): Promise<
 export const claudeStopsOnNative = (movesBack: boolean, sendsAgain: boolean, isOnTheRelay = false, asideFirst = false) => (scenarios: Scenarios, dir: string): Promise<void> => stopsOnNative(claudeNative(scenarios, dir), { movesBack, sendsAgain, isOnTheRelay, asideFirst });
 export const claudeQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios: Scenarios, dir: string): Promise<void> => quietCardsOnNative(claudeNative(scenarios, dir), then);
 export const claudeDiesInTheClear = (how: "server" | "all") => (scenarios: Scenarios, dir: string): Promise<void> => diesInTheClear(claudeNative(scenarios, dir), how);
-export const claudeGoesBackToTheLeft = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in the same program");
-export const claudeGoesBackInNewPrograms = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in new programs");
+export const claudeGoesBackToTheLeft = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in one program");
+export const claudeGoesBackInNewPrograms = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in a new program for each");
+export const claudeGoesBackInANewProgram = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in a new program for the newer one");
 
 const SETTLES_MS = 10_000;
 
