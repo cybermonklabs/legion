@@ -9,8 +9,13 @@ import {
   pageQuietText,
 } from "../../theme/shell-classes";
 import { standsFailed } from "../refs/reference-target";
-import { noRunLine, plannedStepsName, taskNeedsLine } from "../steps/StepsTab";
-import { type PlannedStep, type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model";
+import { ClaimPlanOutline, noRunLine, plannedStepsName, taskNeedsLine } from "../steps/StepsTab";
+import {
+  type PlannedStep,
+  type StepTaskRows,
+  stepTaskRows,
+  stepVariant,
+} from "../steps/steps-model";
 import { DetailsErrorLine, retryRead } from "./details-error";
 import { StateWords } from "./history-entries";
 import { authorText, pageChrome } from "./page-structure";
@@ -30,13 +35,24 @@ export function HistoryTasks({
   const runsRetry = useRetryHandOff(() => heading.current);
   const handoffsRetry = useRetryHandOff(() => heading.current);
   const variant = runs.data === undefined ? null : stepVariant(runs.data);
-  const groups = useMemo(
-    () =>
-      (runs.data === undefined ? [] : stepTasks(runs.data)).filter(
-        (task) => task.rows.length === 0 || task.planned.length > 0 || taskNeedsLine(task) !== null
-      ),
-    [runs.data]
-  );
+  const { claimTasks, groups } = useMemo(() => {
+    const claimTasks: StepTaskRows[] = [];
+    const groups: StepTaskRows[] = [];
+    const conversations = new Set(runs.data?.conversation_sessions ?? []);
+    for (const read of runs.data?.tasks ?? []) {
+      const task = stepTaskRows(read, conversations);
+      if (read.claim_plan != null) {
+        claimTasks.push(task);
+      } else if (
+        task.rows.length === 0 ||
+        task.planned.length > 0 ||
+        taskNeedsLine(task) !== null
+      ) {
+        groups.push(task);
+      }
+    }
+    return { claimTasks, groups };
+  }, [runs.data]);
   const handoffMissing =
     handoffId !== undefined &&
     handoffs.data !== undefined &&
@@ -82,6 +98,7 @@ export function HistoryTasks({
           {variant}
         </p>
       )}
+      <ClaimPlanOutline tasks={claimTasks} />
       {groups.map((task) => (
         <TaskGroup key={task.task} task={task} />
       ))}
