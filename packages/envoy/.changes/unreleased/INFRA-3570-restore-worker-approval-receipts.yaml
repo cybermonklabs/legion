@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Dispatch reads the listener's original approval receipt before retrying a
+  send and before permitting catch-up after the retry window. An older listener
+  without the receipt route leaves the original delivery unresolved.
+time: 2027-01-02T14:17:55Z
+custom:
+  Issue: INFRA-3570

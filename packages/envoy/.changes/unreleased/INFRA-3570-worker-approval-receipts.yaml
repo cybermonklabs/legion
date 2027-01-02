@@ -1,11 +1,8 @@
 kind: Fixed
 body: >-
-  Dispatch serves a daemon-only route to send an approval notice to the exact
-  task launch and read its original listener receipt after that assignment ends.
-  A retry keeps the original recipient and notice key. After the retry window
-  ends, Dispatch reads the original listener receipt before it permits catch-up.
-  An expired receipt can require a warning in the catch-up. An older listener
-  without the receipt route leaves the original delivery unresolved.
+  Dispatch can recover the listener's receipt for an approval notice after
+  the task assignment ends, without sending another copy or redirecting the
+  notice to a replacement worker.
 time: 2027-01-02T04:21:59Z
 custom:
   Issue: INFRA-3570
