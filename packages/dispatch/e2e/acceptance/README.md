@@ -130,7 +130,7 @@ dispatch:local`): with it, `DISPATCH_MACHINES_URL` must be `http://127.0.0.1:<po
 origin is refused. Without it, an `http` origin is refused. Seed the fake Envoy with the fixture's
 sessions (`PUT /__fixture/sessions`), save the sign-ins from the dev sign-in route
 (`/auth/_dev/signin?login=alice`, then `bob` for the second viewer), and answer each message as the
-session would (`POST /api/v1/messages/{id}/reply`). The suspended cases need a Dispatch that lists
+session would (`POST /api/v1/comments/{id}/direct-replies`). The suspended cases need a Dispatch that lists
 suspended sessions and a fake Envoy that serves them.
 
 ## Acceptance drivers

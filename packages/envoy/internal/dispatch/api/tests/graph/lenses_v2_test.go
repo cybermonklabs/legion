@@ -32,7 +32,15 @@ import (
 type lensAdmissionRow struct {
 	name, on, owner, refusedUnder string
 
-	result bool
+	result   bool
+	standsOn string
+}
+
+func (row lensAdmissionRow) stands() string {
+	if row.standsOn != "" {
+		return row.standsOn
+	}
+	return row.on
 }
 
 func lensAdmissionRows(t *testing.T, rig testserver.ReasoningRig) []lensAdmissionRow {
@@ -72,17 +80,17 @@ func lensAdmissionRows(t *testing.T, rig testserver.ReasoningRig) []lensAdmissio
 	created("a result", recorded.Code, recorded.Body.String())
 	result := apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result
 	return []lensAdmissionRow{
-		{"a block of the issue's documents", rig.Paragraph, rig.Issue, other.Key, false},
-		{"an ask", "dispatch://" + rig.Issue + "/ask/" + ask.ID, rig.Issue, other.Key, false},
-		{"a comment", "dispatch://" + rig.Issue + "/comment/" + comment.ID, rig.Issue, other.Key, false},
-		{"a message", "dispatch://" + rig.Issue + "/message/" + message.ID, rig.Issue, other.Key, false},
-		{"a lens", lens.Address, rig.Issue, other.Key, false},
-		{"a finding", lens.Findings[0].Address, rig.Issue, other.Key, false},
-		{"a risk", risk.Address, rig.Issue, other.Key, false},
-		{"a constraint", constraint.Address, rig.Issue, other.Key, false},
-		{"a child issue", "dispatch://" + child.Key, child.Key, rig.Issue, false},
-		{"a result", refs.StoreRef(refs.ResultNodeKind, result.ID), result.CheckIssueKey, other.Key, true},
-		{"a node of another issue drawn here", "dispatch://" + other.Key + "/comment/" + otherComment.ID, other.Key, rig.Issue, false},
+		{"a block of the issue's documents", rig.Paragraph, rig.Issue, other.Key, false, ""},
+		{"an ask", "dispatch://" + rig.Issue + "/ask/" + ask.ID, rig.Issue, other.Key, false, ""},
+		{"a comment", "dispatch://" + rig.Issue + "/comment/" + comment.ID, rig.Issue, other.Key, false, ""},
+		{"a message", "dispatch://" + rig.Issue + "/message/" + message.ID, rig.Issue, other.Key, false, "dispatch://" + rig.Issue + "/comment/" + message.ID},
+		{"a lens", lens.Address, rig.Issue, other.Key, false, ""},
+		{"a finding", lens.Findings[0].Address, rig.Issue, other.Key, false, ""},
+		{"a risk", risk.Address, rig.Issue, other.Key, false, ""},
+		{"a constraint", constraint.Address, rig.Issue, other.Key, false, ""},
+		{"a child issue", "dispatch://" + child.Key, child.Key, rig.Issue, false, ""},
+		{"a result", refs.StoreRef(refs.ResultNodeKind, result.ID), result.CheckIssueKey, other.Key, true, ""},
+		{"a node of another issue drawn here", "dispatch://" + other.Key + "/comment/" + otherComment.ID, other.Key, rig.Issue, false, ""},
 	}
 }
 
@@ -101,16 +109,16 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 				t.Fatalf("invoke a lens on %s under %s: status=%d body=%s", row.on, row.owner, written.Code, written.Body.String())
 			}
 			lens := apitest.DecodeBody[issues.LensInvokedForTest](t, written)
-			if lens.On != row.on {
-				t.Errorf("the lens on %s answers it stands on %s", row.on, lens.On)
+			if lens.On != row.stands() {
+				t.Errorf("the lens on %s answers it stands on %s, want %s", row.on, lens.On, row.stands())
 			}
 			if row.result {
 				result = row
 				resultLens = lens
 			}
 			read := testserver.LensNamed(t, rig.Lenses(row.on, "alice").Lenses, lens.Address)
-			if read.On == nil || *read.On != row.on {
-				t.Errorf("the lens read of %s answers its lens standing on %v", row.on, read.On)
+			if read.On == nil || *read.On != row.stands() {
+				t.Errorf("the lens read of %s answers its lens standing on %v, want %s", row.on, read.On, row.stands())
 			}
 			kind, id, ok := graphkit.DecodeNodeAddressForTest(row.on)
 			if !ok {
@@ -196,10 +204,10 @@ func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 				t.Fatalf("POST on %s: status=%d body=%s", row.on, write.Code, write.Body.String())
 			}
 			lens := apitest.DecodeBody[issues.LensInvokedForTest](t, write)
-			if lens.Kind != "trade-off" || lens.On != row.on || lens.State != graphstore.StateLive || lens.Visibility != graphstore.VisibilityProject ||
+			if lens.Kind != "trade-off" || lens.On != row.stands() || lens.State != graphstore.StateLive || lens.Visibility != graphstore.VisibilityProject ||
 				lens.Verdict == nil || *lens.Verdict != verdict || lens.Author == nil || lens.Author.Kind != graphstore.KindPerson || lens.Author.ID != "alice" ||
 				len(lens.Findings) != 1 || lens.Findings[0].Text != finding {
-				t.Errorf("POST on %s answers %+v, want alice's live trade-off with its verdict and its finding", row.on, lens)
+				t.Errorf("POST on %s answers %+v, want alice's live trade-off on %s with its verdict and its finding", row.on, lens, row.stands())
 			}
 
 			v1Read := rig.LensesResponse(row.on, "alice")
