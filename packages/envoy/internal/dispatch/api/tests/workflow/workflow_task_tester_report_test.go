@@ -786,20 +786,23 @@ func TestTaskTesterReportEndsWhenItsPullClosesWithoutAMerge(t *testing.T) {
 func TestBoundTesterReceiptSettlesAfterSameHeadReopen(t *testing.T) {
 	t.Parallel()
 	t.Run("same_head", func(t *testing.T) {
-		testBoundTesterAfterOpen(t, apitest.TaskWorkflowHead, true, false)
+		testBoundTesterAfterOpen(t, apitest.TaskWorkflowHead, true, "")
 	})
 	t.Run("different_head", func(t *testing.T) {
-		testBoundTesterAfterOpen(t, apitest.LifecycleNextHead, true, false)
+		testBoundTesterAfterOpen(t, apitest.LifecycleNextHead, true, "")
 	})
 	t.Run("unknown_stale_reason", func(t *testing.T) {
-		testBoundTesterAfterOpen(t, apitest.TaskWorkflowHead, false, false)
+		testBoundTesterAfterOpen(t, apitest.TaskWorkflowHead, false, "")
 	})
 	t.Run("close_stored_before_the_upgrade", func(t *testing.T) {
-		testBoundTesterAfterOpen(t, apitest.TaskWorkflowHead, true, true)
+		testBoundTesterAfterOpen(t, apitest.TaskWorkflowHead, true, "closed_after_report")
+	})
+	t.Run("delayed_close_stored_before_the_upgrade", func(t *testing.T) {
+		testBoundTesterAfterOpen(t, apitest.TaskWorkflowHead, true, "closed_before_report")
 	})
 }
 
-func testBoundTesterAfterOpen(t *testing.T, reopenedHead string, closes, plainSerial bool) {
+func testBoundTesterAfterOpen(t *testing.T, reopenedHead string, closes bool, plainSerial string) {
 	t.Helper()
 	const repo, pull, head = apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead
 	repositoryID, pullID := apitest.TestPullIDs(repo, pull)
@@ -837,11 +840,16 @@ func testBoundTesterAfterOpen(t *testing.T, reopenedHead string, closes, plainSe
 		writePull(head, "closed", false)
 		publishTesterHeads(t, f)
 		storedSerial = -(pendingSerial + 1)
-		if plainSerial {
+		if plainSerial != "" {
 			requireTesterDecision(t, f, receipt.ID, "stale", storedSerial)
 			apitest.SeedExec(t, f.Database, "store the close as an older Dispatch writes it, with the plain check serial",
 				`update workflow_run_reports set check_serial = $2 where id = $1`, receipt.ID, pendingSerial)
 			storedSerial = pendingSerial
+		}
+		if plainSerial == "closed_before_report" {
+			apitest.SeedExec(t, f.Database, "GitHub closed the pull before Dispatch received the report and delivered the close later",
+				`update pull_request_heads set closed_at = (select received_at from workflow_run_reports where id = $3) - interval '1 minute'
+				where repo = $1 and number = $2`, repo, pull, receipt.ID)
 		}
 	} else {
 		apitest.SeedExec(t, f.Database, "store a legacy stale receipt with no recorded close",

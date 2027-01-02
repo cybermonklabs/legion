@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
 // TestTheImplementerCannotCarryAPassToItsOwnMergeOfMain is the rule that an implementer does not
@@ -91,6 +92,49 @@ func TestTheImplementerCannotCarryAPassToItsOwnMergeOfMain(t *testing.T) {
 			f.Call(t, http.MethodPost, "/result-carries", tester, carry), http.StatusCreated)
 		r.requireRangeResultCount(t, head, 1)
 	})
+}
+
+// TestTheImplementerCannotCarryThroughAnotherPullRequestAtBothHeads: a second pull request of the
+// same destination holds the same source and target heads and sorts first. The joiner's report
+// names the rig's pull request, and its commit is in the source, so its carry is still refused.
+func TestTheImplementerCannotCarryThroughAnotherPullRequestAtBothHeads(t *testing.T) {
+	t.Parallel()
+	r := newApprovalCommitRig(t)
+	f := r.f
+	r.readHead(t, r.forward, "main")
+	r.useRangeWorkerForResultWrites()
+	r.setRangeBase(t, r.base)
+	r.Settle(t)
+	r.prove(t, r.forward)
+	base := r.h.Origin.Commit(t, r.worktree, r.base, "Move main again", map[string]string{"main-again.txt": "main moved again\n"})
+	tree := r.git(t, "merge-tree", "--write-tree", r.forward, base)
+	head := r.git(t, "commit-tree", tree, "-p", r.forward, "-p", base, "-m", "Merge main again")
+	r.h.Origin.Push(t, r.worktree, base, head)
+	r.readHead(t, head, "main")
+	r.setRangeBase(t, base)
+	const other = apitest.SettlementPull - 1
+	r.h.Exec(`insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, now())`,
+		mergewindowtest.Repo, other, r.forward)
+	apitest.WriteHeadOnBase(t, f.Database, mergewindowtest.Repo, other, head, "open", f.Issue.Key, "main")
+	r.h.Exec(`update pull_request_heads set attribution_complete = true,
+		verified_head_repository = repo, verified_repository_head_sha = head_sha, verified_repository_event_at = event_at,
+		verified_repository_pull_repository_id = pull_repository_id, verified_repository_pull_request_id = pull_request_id,
+		base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
+		where repo = $1 and number = $2`, mergewindowtest.Repo, other, base)
+
+	carry := map[string]any{
+		"check": "proof", "commit": head, "carried_from": r.forward,
+		"reason": "The merge of main changed no file that proof exercises.",
+	}
+	joiner := sessionToken(t, f, "session-approval-joiner")
+	for _, route := range []string{"/result-carries/dry-run", "/result-carries"} {
+		apitest.RequireRefused(t, f.Call(t, http.MethodPost, route, joiner, carry), http.StatusConflict, "CARRY_BY_IMPLEMENTER")
+	}
+	r.requireRangeResultCount(t, head, 0)
+	tester := sessionToken(t, f, "session-approval-tester")
+	apitest.WantStatus(t, "the tester carries the pass to the shared head",
+		f.Call(t, http.MethodPost, "/result-carries", tester, carry), http.StatusCreated)
+	r.requireRangeResultCount(t, head, 1)
 }
 
 func TestPossibleAuthorCannotCarryFromAnotherSession(t *testing.T) {
