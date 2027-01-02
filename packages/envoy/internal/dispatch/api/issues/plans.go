@@ -264,6 +264,16 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		if holder.TeamIssue != "" && holder.TeamIssue != key {
 			owners = append(owners, store.IssueOwner(holder.TeamIssue))
 		}
+		var authority []string
+		if !holder.Recorded {
+			if authority, err = core.PlanAuthorityIssues(ctx, tx, key); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			for _, issue := range authority {
+				owners = append(owners, store.IssueOwner(issue))
+			}
+		}
 		for issue, waiter := range dependencies.Waiting {
 			owners = append(owners, store.IssueOwner(issue))
 			if waiter.NoticeIssue != issue {
@@ -288,6 +298,13 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			locked, err = core.ReadTaskPlanHolder(ctx, tx, key)
 			if err == nil && locked != holder {
 				err = core.ErrReportStale
+			}
+		}
+		if err == nil && !holder.Recorded {
+			var locked []string
+			locked, err = core.PlanAuthorityIssues(ctx, tx, key)
+			if err == nil && !slices.Equal(locked, authority) {
+				err = core.Errorf(apicode.RunReportConflict, "the issues above %s changed while its plan was written, and nothing was stored; send the write again", key)
 			}
 		}
 		if err == nil {
