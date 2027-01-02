@@ -5,7 +5,6 @@ package routes_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -606,10 +605,9 @@ func TestAKeyedWriteIsHeldToItsModulesHooks(t *testing.T) {
 	}
 }
 
-// TestAnOperationSelectsTheRequestsThatTakeNoKey by their body, which the server's decoder has read at an
-// address that was served before and of which only the bytes are there at a new one. A request that takes no
-// key runs the write each time it is sent. A step of an invocation takes its key where the rule says so, and
-// the binding's own hook judges its kept answer.
+// TestAnOperationSelectsTheRequestsThatTakeNoKey by their body, at an address that the server's decoder reads
+// and at one that Huma reads. A request that takes no key runs the write each time it is sent. A step of an
+// invocation takes its key where the rule says so, and the binding's own hook judges its kept answer.
 func TestAnOperationSelectsTheRequestsThatTakeNoKey(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOperationRig(t)
@@ -617,21 +615,10 @@ func TestAnOperationSelectsTheRequestsThatTakeNoKey(t *testing.T) {
 	for _, address := range []struct {
 		why    string
 		change func(*routing.Operation[testserver.PaintInput, testserver.PaintOutput])
-		colour func(*routing.Request) (string, error)
 	}{
-		{"served before", nil, func(request *routing.Request) (string, error) {
-			colour := request.Body.(testserver.Paint).Colour
-			if member := string(request.Members["colour"]); member != strconv.Quote(colour) {
-				return "", fmt.Errorf("the member colour is %s, and the body says %q", member, colour)
-			}
-			return colour, nil
-		}},
+		{"served before", nil},
 		{"new", func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
 			operation.Policy.Versions = routing.OnlyV2
-		}, func(request *routing.Request) (string, error) {
-			var paint testserver.Paint
-			err := routing.ReadJSON(request.Raw, &paint)
-			return paint.Colour, err
 		}},
 	} {
 		t.Run(address.why, func(t *testing.T) {
@@ -646,9 +633,9 @@ func TestAnOperationSelectsTheRequestsThatTakeNoKey(t *testing.T) {
 					return stored, nil
 				},
 				KeyedFor: func(_ context.Context, request *routing.Request) (routing.KeyedRule, bool) {
-					colour, err := address.colour(request)
-					if err != nil {
-						t.Errorf("the hook cannot read the request: %v", err)
+					colour := request.Body.(testserver.Paint).Colour
+					if member := string(request.Members["colour"]); member != strconv.Quote(colour) {
+						t.Errorf("the member colour is %s, and the body says %q", member, colour)
 					}
 					rule, selected := rules[colour]
 					return rule, selected

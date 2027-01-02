@@ -156,9 +156,8 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 //
 // KeyedFor selects the rule for a repeat by what one request asks. It runs for each request, with a key or
 // without, after AuthorizeRequestKey and before the key is looked up. Where selected is false, the other hooks are
-// the rule. At an address that the server's decoder reads (ReadByDecoder), the hook finds the body in request.Body
-// and request.Members. At one that Huma reads (ReadByHuma), only request.Raw is there, for ReadJSON. A body that it
-// cannot read there selects nothing, since Huma refuses the request next.
+// the rule. The hook finds the body in request.Body and its members in request.Members, whether the server's decoder
+// reads the address (ReadByDecoder) or Huma does (ReadByHuma).
 type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)

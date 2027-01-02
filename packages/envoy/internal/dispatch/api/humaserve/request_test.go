@@ -144,7 +144,8 @@ func admitted(actor model.Actor, human bool) *http.Request {
 
 // TestTheCallersAreTheOnesTheServerResolves asks for a caller in each form on a request whose caller
 // the gate admitted: a person at a browser, a token that acts for no one, a session that its
-// credential proves, and one whose broker token is bound to a project. Each answer, a refusal among them, is the one that core gives its own handlers.
+// credential proves, and one whose broker token is bound to a project. Each answer, a refusal among
+// them, is the one that core gives its own handlers.
 func TestTheCallersAreTheOnesTheServerResolves(t *testing.T) {
 	t.Parallel()
 	server := &core.Server{}
