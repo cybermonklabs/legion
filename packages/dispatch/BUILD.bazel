@@ -95,6 +95,7 @@ _INBOX_SEND_TESTS = [
 
 _PASTE_ROWS_TESTS = [
     "web/src/features/conversation-tree/paste-rows.test.ts",
+    "web/src/features/conversation-tree/tree-paste-keys.test.tsx",
     "web/src/features/conversation-tree/tree-paste-tabs.test.ts",
     "web/src/features/conversation-tree/tree-paste.test.tsx",
 ]
