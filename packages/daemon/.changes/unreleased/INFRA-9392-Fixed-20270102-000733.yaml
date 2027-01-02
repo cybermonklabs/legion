@@ -4,10 +4,10 @@ body: >-
   mise's `paranoid` setting on and `CI=true` or `MISE_YES=1` set, as in an agent's shell, mise
   `v2026.8.12` trusted the `mise.toml` of any project it ran a tool in through its shim and wrote a
   trust record for it, so the project's `[env]` and tools applied to every later call there. Mise
-  `v2026.10.11` refuses a project nobody trusted and writes no record. The image build now runs
-  mise as `node` through its shim with each of those settings, and fails unless mise runs its
-  pinned `node` outside any project, and refuses a project nobody trusted and writes no trust
-  record for it.
+  `v2026.10.11` refuses a project nobody trusted and writes no record. The image build now checks
+  this with each of those settings: mise's `node` shim must run a stand-in `node` that a scratch
+  configuration pins outside any project, and in a project nobody trusted it must exit 1, refuse
+  that project's `mise.toml`, run no tool and write no trust record.
 time: 2027-01-02T00:07:33Z
 custom:
     Issue: INFRA-9392

@@ -203,34 +203,48 @@ RUN set -eu; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     tar -xzf "$t/mise.tar.gz" -C "$t" --no-same-owner; \
     install -m 0755 "$t/mise/bin/mise" /usr/local/bin/mise; \
-    mise --version; \
+    MISE_DISABLE_UPDATE_WARNING=1 mise --version; \
     c="$t/check"; node_bin="$c/data/installs/node/22.0.0/bin"; \
     mkdir -p "$c/project" "$c/shims" "$c/home" "$c/config" "$node_bin"; \
     printf '[settings]\nparanoid = true\n[tools]\nnode = "22.0.0"\n' > "$c/config/config.toml"; \
-    printf '#!/bin/sh\necho stand-in-node\n' > "$node_bin/node"; chmod 0755 "$node_bin/node"; \
+    printf '#!/bin/sh\necho "stand-in-node PROJECT_ENV=${PROJECT_ENV:-unset}"\n' > "$node_bin/node"; \
+    chmod 0755 "$node_bin/node"; \
     printf '[env]\nPROJECT_ENV = "x"\n' > "$c/project/mise.toml"; \
     ln -s /usr/local/bin/mise "$c/shims/node"; \
-    shim_node() { \
-      (cd "$1" && env -i "HOME=$c/home" "PATH=$c/shims:/usr/bin:/bin" "$2" "MISE_STATE_DIR=$c/state" \
-        "MISE_DATA_DIR=$c/data" "MISE_CACHE_DIR=$c/cache" "MISE_CONFIG_DIR=$c/config" timeout 60 node --version); \
+    mise_in() { \
+      d="$1"; shift; \
+      (cd "$d" && env -i "HOME=$c/home" "PATH=$c/shims:/usr/bin:/bin" "MISE_STATE_DIR=$c/state" "MISE_DATA_DIR=$c/data" \
+        "MISE_CACHE_DIR=$c/cache" "MISE_CONFIG_DIR=$c/config" "$@"); \
     }; \
+    trust_records() { \
+      records="$(find "$c/state/trusted-configs" \( -type f -o -type l \) -print)" || { \
+        printf 'cannot read the trust records of mise %s under %s\n' "$MISE_VERSION" "$c/state/trusted-configs" >&2; exit 1; }; \
+    }; \
+    rm -rf "$c/state"; mkdir -p "$c/state/trusted-configs"; \
+    mise_in "$c/home" timeout -k 5 60 /usr/local/bin/mise trust "$c/project/mise.toml" > "$c/out" 2>&1 || { \
+      printf 'mise %s could not trust %s on request: %s\n' "$MISE_VERSION" "$c/project/mise.toml" "$(cat "$c/out")" >&2; exit 1; }; \
+    trust_records; \
+    if [ -z "$records" ]; then \
+      printf 'mise %s trusted %s on request and wrote no record under %s, where this check looks for one\n' \
+        "$MISE_VERSION" "$c/project/mise.toml" "$c/state/trusted-configs" >&2; exit 1; \
+    fi; \
     for caller in CI=true MISE_YES=1; do \
-      rm -rf "$c/state"; \
-      if ! said="$(shim_node "$c/home" "$caller" 2>&1)" || [ "$said" = "${said#*stand-in-node}" ]; then \
-        printf 'mise %s did not run its pinned node through its shim with %s outside any project: %s\n' \
-          "$MISE_VERSION" "$caller" "$said" >&2; exit 1; \
+      rm -rf "$c/state"; mkdir -p "$c/state/trusted-configs"; \
+      out="$(mise_in "$c/home" "$caller" timeout -k 5 60 node --version 2> "$c/err")" && rc=0 || rc=$?; \
+      if [ "$rc" -ne 0 ] || [ "$out" != "stand-in-node PROJECT_ENV=unset" ]; then \
+        printf 'mise %s, run as node through its shim with %s outside any project, exited %s and printed %s; it must run the stand-in node its configuration pins: %s\n' \
+          "$MISE_VERSION" "$caller" "$rc" "$out" "$(cat "$c/err")" >&2; exit 1; \
       fi; \
-      said="$(shim_node "$c/project" "$caller" 2>&1)" || true; \
-      records="$(find "$c/state/trusted-configs" \( -type f -o -type l \) 2>/dev/null | wc -l)"; \
-      if [ "$records" -ne 0 ]; then \
-        printf 'mise %s, run as node through its shim with %s in a project nobody trusted, wrote %s trust records for it\n' \
+      out="$(mise_in "$c/project" "$caller" timeout -k 5 60 node --version 2> "$c/err")" && rc=0 || rc=$?; \
+      trust_records; \
+      if [ -n "$records" ]; then \
+        printf 'mise %s, run as node through its shim with %s in a project nobody trusted, wrote trust records for it: %s\n' \
           "$MISE_VERSION" "$caller" "$records" >&2; exit 1; \
       fi; \
-      case "$said" in \
-        *"/project/mise.toml are not trusted"*) ;; \
-        *) printf 'mise %s, run as node through its shim with %s in a project nobody trusted, did not refuse the project: %s\n' \
-          "$MISE_VERSION" "$caller" "$said" >&2; exit 1 ;; \
-      esac; \
+      if [ "$rc" -ne 1 ] || [ -n "$out" ] || ! grep -qF "Config files in $c/project/mise.toml are not trusted" "$c/err"; then \
+        printf 'mise %s, run as node through its shim with %s in a project nobody trusted, exited %s and printed %s; it must exit 1 and refuse %s: %s\n' \
+          "$MISE_VERSION" "$caller" "$rc" "$out" "$c/project/mise.toml" "$(cat "$c/err")" >&2; exit 1; \
+      fi; \
     done; \
     rm -rf "$t"
 COPY .omp-pin /omp-pin
