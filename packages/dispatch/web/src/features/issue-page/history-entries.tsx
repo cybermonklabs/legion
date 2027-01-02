@@ -1,6 +1,6 @@
 import type { HandoffSummary } from "@legion/contracts";
 import { Button, PaletteScope } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { issueCommentsQuery } from "../../api/queries";
@@ -46,7 +46,7 @@ import type {
   HistoryTurn,
   NamedBlock,
 } from "./history-model";
-import { HistoryReplyBox } from "./history-reply-box";
+import { HistoryReplyBox, type HistoryReplyOpen, reopenedReply } from "./history-reply-box";
 import { useMarginDrawer } from "./margin-slot";
 import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
 import { authorText, pageChrome, pressLine } from "./page-structure";
@@ -280,7 +280,11 @@ function HistoryThread({
   issueKey: string;
   item: string | undefined;
 }): ReactNode {
-  const [replying, setReplying] = useState<string | null>(null);
+  const client = useQueryClient();
+  const { root } = entry;
+  const [replying, setReplying] = useState<HistoryReplyOpen | null>(() =>
+    reopenedReply(client, issueKey, root.id)
+  );
   const [landing, setLanding] = useState<string | undefined>(undefined);
   const thread = useRef<HTMLLIElement>(null);
   const tree = useTreeReply(issueKey);
@@ -288,7 +292,6 @@ function HistoryThread({
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const navigate = useNavigate();
   const { search } = useLocation();
-  const { root } = entry;
   const askId = useQuery({
     ...issueCommentsQuery(issueKey),
     enabled: false,
@@ -299,7 +302,7 @@ function HistoryThread({
     root.deleted !== null
       ? undefined
       : daemon || (askId === null && tree?.placeOf(root.id) === "history")
-        ? setReplying
+        ? (turn: string) => setReplying({ focus: true, turn })
         : undefined;
   useEffect(() => {
     const box = thread.current;
@@ -342,19 +345,20 @@ function HistoryThread({
       )}
       {replying === null ? null : (
         <HistoryReplyBox
+          focus={replying.focus}
           issueKey={issueKey}
           onClose={(byReader) => {
             setReplying(null);
             if (!byReader) return;
             thread.current
-              ?.querySelector<HTMLElement>(`[data-history-reply="${replying}"]`)
+              ?.querySelector<HTMLElement>(`[data-history-reply="${replying.turn}"]`)
               ?.focus();
           }}
           onSent={(reply) => {
             if (daemon) {
               const box = thread.current;
               if (box?.contains(document.activeElement) === true) {
-                box.querySelector<HTMLElement>(`[data-history-reply="${replying}"]`)?.focus();
+                box.querySelector<HTMLElement>(`[data-history-reply="${replying.turn}"]`)?.focus();
               }
               setReplying(null);
               setLanding(reply);
@@ -368,6 +372,7 @@ function HistoryThread({
             );
           }}
           root={root}
+          turn={replying.turn}
         />
       )}
     </li>
