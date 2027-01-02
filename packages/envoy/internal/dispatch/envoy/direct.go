@@ -28,7 +28,7 @@ const (
 )
 
 // ErrAbsenceUnknown reports a session that nothing says is live, while nothing can say that it ended either.
-// Session and SessionPlugin give it, and it is ErrUnavailable and ErrUnreachable too.
+// Session, SessionPlugin and Role give it, and it is ErrUnavailable and ErrUnreachable too.
 var ErrAbsenceUnknown = errors.New("nothing says that the session stopped: the read service, which writes the presence of native sessions, is away or not back for long enough")
 
 // SessionsClient is what a Direct needs of envoybus.DispatchSessions, whose comments say what each
@@ -52,8 +52,8 @@ type roleRoutes interface {
 }
 
 // Direct is the Directory that reads sessions, ends follows and sends to sessions over Envoy's public
-// interfaces: the presence records, the endpoints for Dispatch and the stream. Who holds a role, and what
-// goes to one, stay its Client's.
+// interfaces: the presence records, the endpoints for Dispatch and the stream. Where roles is set, it reads
+// who holds a role there too. Else who holds one is its Client's, as what goes to one always is.
 //
 // Its failures are the Client's for every caller. One with no answer is ErrUnreachable and
 // ErrUnavailable both, so that a delivery tries again, also where a missing right or an answer past the
@@ -64,6 +64,7 @@ type Direct struct {
 	roleRoutes
 	sessions        SessionsClient
 	publisher       PublisherClient
+	roles           *RoleReader
 	clock           clock.Clock
 	logger          *slog.Logger
 	nativeFollowers bool
@@ -81,8 +82,8 @@ func WithNativeFollowers(on bool) DirectOption {
 	return func(d *Direct) { d.nativeFollowers = on }
 }
 
-func NewDirect(client *Client, sessions SessionsClient, publisher PublisherClient, options ...DirectOption) *Direct {
-	d := &Direct{roleRoutes: client, sessions: sessions, publisher: publisher, clock: client.clock, logger: client.logger}
+func NewDirect(client *Client, sessions SessionsClient, publisher PublisherClient, roles *RoleReader, options ...DirectOption) *Direct {
+	d := &Direct{roleRoutes: client, sessions: sessions, publisher: publisher, roles: roles, clock: client.clock, logger: client.logger}
 	for _, option := range options {
 		option(d)
 	}
@@ -162,7 +163,7 @@ func (d *Direct) Sessions(ctx context.Context) (found []Session, absenceUnknown 
 	}
 	now, sessions := d.clock.Now(), make(map[string]Session, len(listed))
 	for _, row := range listed {
-		if found, _, present := presentSession(row, now); present {
+		if found, _, present := presentSession(row, nil, now); present {
 			sessions[row.SessionID] = found
 		}
 	}
@@ -200,7 +201,7 @@ func (d *Direct) addUnrecorded(ctx context.Context, sessions map[string]Session,
 			continue
 		}
 		reads.Go(func() (err error) {
-			found[index], _, err = d.running(readCtx, row.SessionID, absenceKnown)
+			found[index], _, err = d.running(readCtx, row.SessionID, nil, absenceKnown)
 			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrAbsenceUnknown) {
 				return nil
 			}
@@ -227,7 +228,7 @@ func (d *Direct) SessionsByID(ctx context.Context, ids []string) ([]Session, err
 	}
 	now, sessions := d.clock.Now(), make([]Session, 0, len(held))
 	for _, id := range slices.Sorted(maps.Keys(held)) {
-		if found, _, present := presentSession(held[id], now); present {
+		if found, _, present := presentSession(held[id], nil, now); present {
 			sessions = append(sessions, found)
 		}
 	}
@@ -235,12 +236,12 @@ func (d *Direct) SessionsByID(ctx context.Context, ids []string) ([]Session, err
 }
 
 func (d *Direct) Session(ctx context.Context, sessionID string) (Session, error) {
-	found, _, err := d.running(ctx, sessionID, d.absenceKnown(ctx))
+	found, _, err := d.running(ctx, sessionID, nil, d.absenceKnown(ctx))
 	return found, d.sessionFailure(sessionID, err)
 }
 
 func (d *Direct) SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error) {
-	_, record, err := d.running(ctx, sessionID, d.absenceKnown(ctx))
+	_, record, err := d.running(ctx, sessionID, nil, d.absenceKnown(ctx))
 	return record.Plugin, record.PluginVersion, d.sessionFailure(sessionID, err)
 }
 
@@ -256,15 +257,16 @@ func (d *Direct) sessionFailure(sessionID string, err error) error {
 
 // running asks the endpoint, which probes the session, about each one whose presence does not say that
 // it is live. Presence alone would say unresponsive of every session at work while no listener is there
-// to write it, and the claims of a session that is unresponsive for long are taken from it.
-func (d *Direct) running(ctx context.Context, sessionID string, absenceKnown bool) (Session, native.Presence, error) {
+// to write it, and the claims of a session that is unresponsive for long are taken from it. process is
+// that of presentSession.
+func (d *Direct) running(ctx context.Context, sessionID string, process *string, absenceKnown bool) (Session, native.Presence, error) {
 	ctx, cancel := d.clock.WithTimeout(ctx, CallWindow)
 	defer cancel()
 	held, err := d.sessions.Present(ctx, []string{sessionID})
 	if err != nil {
 		return Session{}, native.Presence{}, fmt.Errorf("the presence of session %s: %w", sessionID, err)
 	}
-	found, record, present := presentSession(held[sessionID], d.clock.Now())
+	found, record, present := presentSession(held[sessionID], process, d.clock.Now())
 	if present && found.State == StateLive {
 		return found, record, nil
 	}
@@ -288,15 +290,22 @@ func (d *Direct) running(ctx context.Context, sessionID string, absenceKnown boo
 }
 
 // presentSession is the session that held records, and not present where its newest record is past
-// the gone horizon. One that does not decode counts by its age, with no description.
-func presentSession(held presence.SessionPresence, now time.Time) (found Session, record native.Presence, present bool) {
+// the gone horizon. The record of process describes it, or the newest one where process is nil or has
+// none. One that does not decode counts by its age, with no description.
+func presentSession(held presence.SessionPresence, process *string, now time.Time) (found Session, record native.Presence, present bool) {
 	state := string(held.StateAt(now))
 	if state == StateGone {
 		return Session{}, native.Presence{}, false
 	}
 	newest := slices.MaxFunc(held.Entries, func(a, b presence.PresenceEntry) int { return a.StoredAt.Compare(b.StoredAt) })
-	if newest.Record != nil {
-		record = *newest.Record
+	described := newest
+	if process != nil {
+		if index := slices.IndexFunc(held.Entries, func(e presence.PresenceEntry) bool { return e.ClientInstanceID == *process }); index >= 0 {
+			described = held.Entries[index]
+		}
+	}
+	if described.Record != nil {
+		record = *described.Record
 	}
 	found = Session{
 		SessionID: held.SessionID, Title: record.Title, Dir: record.Dir,

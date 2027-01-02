@@ -46,8 +46,8 @@ func RequirePlayable(a fanouttest.Arrangement) error {
 	return nil
 }
 
-// playBeside reads the lists, the copies and the log's times one after another, also where one of them fails: the record
-// of a play of hours keeps what can still be read.
+// playBeside reads on where a read fails: the record of a play of hours keeps what can still be read. It reads the
+// copies again at its end, since a second one can come after all that are owed.
 func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 	a, r := cfg.Arrangement, &rec.Result
 	r.NotPlayed, r.StoresOnly, r.Arrangement = true, true, a
@@ -124,7 +124,12 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 	for _, at := range times {
 		r.Run.LogTimes = append(r.Run.LogTimes, at-loaded.Began.UnixNano())
 	}
-	err = errors.Join(append(unread, notRead("the log's times", timesErr))...)
+	if len(rec.Stored) > 0 {
+		before = rec.Stored[len(rec.Stored)-1].Seq
+	}
+	later, err := beside.CopiesPast(reading, before)
+	rec.Stored = append(rec.Stored, later...)
+	err = errors.Join(append(unread, notRead("the log's times", timesErr), notRead("the copies once more", err))...)
 	rec.Read, rec.LogRead = err == nil, timesErr == nil
 	return err
 }

@@ -34,7 +34,7 @@ func (k hangingSeenKV) Get(string) (natsgo.KeyValueEntry, error) {
 // GET /v1/interests/ reads each lapsed row's last heartbeat from the last-seen bucket
 // (interestRowFor). A bucket that stopped answering must cost the answer the route's own budget
 // and no more: the rows still list, without a last heartbeat for the ones it could not read.
-// Each read waits no longer than the request's own context (session.SessionRegistry.LastSeen,
+// Each read waits no longer than the request's own context (session.SessionRegistry.LastSeenEntry,
 // bus.BoundedOn); a read with no such bound would have the whole list wait out the JetStream
 // MaxWait once per lapsed row, well past this listener's HTTP write timeout.
 func TestTheInterestsListAnswersWithinItsBudgetWhileTheLastSeenBucketHangs(t *testing.T) {

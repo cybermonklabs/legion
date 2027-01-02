@@ -167,9 +167,10 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 		if _, duplicate := seen[trimmed]; duplicate {
 			continue
 		}
-		if _, err := model.ParseRoute("session:" + trimmed); err != nil {
-			return nil, core.Errorf(apicode.BroadcastInput,
-				"session_ids holds %q, which is no session id Dispatch sends to: letters, digits, '-' and '_' only", trimmed)
+		if _, err := core.WrittenRoute("session:"+trimmed, apicode.BroadcastInput, fmt.Sprintf(
+			"session_ids holds %q, which is no session id Dispatch sends to: letters, digits, '-' and '_' only", trimmed,
+		)); err != nil {
+			return nil, err
 		}
 		seen[trimmed] = struct{}{}
 		requested = append(requested, trimmed)

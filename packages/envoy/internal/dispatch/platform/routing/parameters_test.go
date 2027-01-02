@@ -10,12 +10,12 @@ import (
 )
 
 type listedPage struct {
-	Limit  int `query:"limit"`
+	Limit  int `query:"limit" doc:"The most paints on the page."`
 	Offset int `query:"offset"`
 }
 
 type paintsQuery struct {
-	State string `query:"state" enum:"open,closed" default:"open"`
+	State string `query:"state" enum:"open,closed" default:"open" doc:"The paints in this state."`
 	listedPage
 	Sort    QuerySort           `query:"sort" enum:"name,updated_at" default:"-updated_at"`
 	Labels  []string            `query:"labels,comma"`
@@ -37,7 +37,7 @@ func TestTheParametersStateWhatTheDecoderReads(t *testing.T) {
 	}
 	const session = `{"name":"session","in":"query","description":"the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)","schema":{"type":"string"}}`
 	list := ListBounds{Default: 20, Max: 100}
-	limited, err := json.Marshal(IncludedPageText(list, []string{"body"}) + RendersEachRowText([]string{"body"}) + ".")
+	limited, err := json.Marshal("The most paints on the page. " + IncludedPageText(list, []string{"body"}) + RendersEachRowText([]string{"body"}) + ".")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestTheParametersStateWhatTheDecoderReads(t *testing.T) {
 			`{"name":"id","in":"path","required":true,"schema":{"type":"string"}}`,
 		}},
 		{"a query of every kind in its struct's order", QueryParameters(compiled(paintsQuery{}), list), []string{
-			`{"name":"state","in":"query","schema":{"type":"string","enum":["open","closed"],"default":"open"}}`,
+			`{"name":"state","in":"query","description":"The paints in this state.","schema":{"type":"string","enum":["open","closed"],"default":"open"}}`,
 			`{"name":"limit","in":"query","description":` + string(limited) + `,"schema":{"type":"integer","minimum":1,"maximum":100,"default":20}}`,
 			`{"name":"offset","in":"query","schema":{"type":"integer","minimum":0,"default":0}}`,
 			`{"name":"sort","in":"query","schema":{"type":"string","enum":["name","-name","updated_at","-updated_at"],"default":"-updated_at"}}`,
@@ -64,7 +64,7 @@ func TestTheParametersStateWhatTheDecoderReads(t *testing.T) {
 			`{"name":"include","in":"query","schema":{"type":"array","items":{"type":"string","enum":["body","text"]}}}`,
 		}},
 		{"a list that answers whole", QueryParameters(compiled(listedPage{}), ListBounds{Whole: true}), []string{
-			`{"name":"limit","in":"query","schema":{"type":"integer","minimum":1}}`,
+			`{"name":"limit","in":"query","description":"The most paints on the page.","schema":{"type":"integer","minimum":1}}`,
 			`{"name":"offset","in":"query","schema":{"type":"integer","minimum":0,"default":0}}`,
 		}},
 		{"the session", []*huma.Param{SessionParameter()}, []string{session}},

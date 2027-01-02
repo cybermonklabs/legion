@@ -83,6 +83,7 @@ type AttestationWrite struct {
 }
 
 // PlanWrite selects the plan of an issue's run, without the member actor, which names its writer.
+// With TasksFromDocument, Dispatch reads the tasks from the document version, and Tasks is null.
 type PlanWrite struct {
 	Generation        *int64                 `json:"generation" required:"true"`
 	Source            *string                `json:"source" enum:"default,owner" required:"true"`
@@ -91,6 +92,7 @@ type PlanWrite struct {
 	PreviousVersion   *int                   `json:"previous_version,omitempty"`
 	PassesOverVersion *int                   `json:"passes_over_version,omitempty"`
 	Tasks             []PlanTaskInput        `json:"tasks" required:"true"`
+	TasksFromDocument bool                   `json:"tasks_from_document,omitempty"`
 	Archives          []TaskArchive          `json:"archives,omitempty"`
 	PlanGroup         string                 `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
 	Cancellations     []PlanTaskCancellation `json:"cancellations,omitempty"`

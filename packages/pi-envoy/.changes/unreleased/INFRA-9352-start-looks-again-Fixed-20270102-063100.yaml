@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Where one session runs in two processes on Envoy's native path, a start of one could end a topic that the agent
+  had just followed again in the other, or bring back one that it had just left there. The start now looks at the
+  session's records once more before it saves such a change.
+time: 2027-01-02T06:31:00Z
+custom:
+  Issue: INFRA-9352

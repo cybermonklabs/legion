@@ -43,6 +43,16 @@ func (s *processSlots) lineOf(name string) []*testSlots {
 	return line
 }
 
+func (s *processSlots) holding(name string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	holding := 0
+	for _, slots := range s.lineOf(name) {
+		holding += slots.reserved + slots.held
+	}
+	return holding
+}
+
 func cutLast(name string) (parent string, cut bool) {
 	at := strings.LastIndex(name, "/")
 	if at < 0 {
@@ -113,14 +123,7 @@ func (s *processSlots) releaseLater(t testing.TB, forget func(), n int) func() {
 func (s *processSlots) reserve(t testing.TB, n int) {
 	t.Helper()
 	name := t.Name()
-	s.mu.Lock()
-	line := s.lineOf(name)
-	holding := 0
-	for _, slots := range line {
-		holding += slots.reserved + slots.held
-	}
-	s.mu.Unlock()
-	if holding > 0 {
+	if holding := s.holding(name); holding > 0 {
 		t.Fatalf("%s reserves process slots while it, or a test above it, holds %d: reserve them before the "+
 			"first Dispatch start", name, holding)
 	}
@@ -134,8 +137,8 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 			"lowered testlimits.MaxProcessesAtOnce's %d to %d: testlimits.FewestProcesses must cover "+
 			"these %d", name, n, err, testlimits.MaxProcessesAtOnce, s.pool.size, n)
 	}
-	own := line[0]
 	s.mu.Lock()
+	own := s.slotsOf(name)
 	own.reserved += n
 	s.mu.Unlock()
 	t.Cleanup(func() {

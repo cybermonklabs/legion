@@ -159,7 +159,7 @@ func TestASessionReadsConfirmsAndRefusesItsMail(t *testing.T) {
 		`envoy_catchup_copies_total{what="refused"}`:           1,
 		"envoy_catchup_answers_refused_total":                  0,
 	} {
-		require.Equal(t, want, r.metric(t, series), series)
+		r.awaitMetric(t, series, want)
 	}
 	require.GreaterOrEqual(t, r.metric(t, `envoy_catchup_copies_total{what="read_later"}`), 2.0, "two pages read the first")
 	require.Equal(t, 1, auth.logins(natsgrant.KindCatchupAnswer))

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A role service chain request has a second kind, `replaced_by` (`ROLE_CHAIN_KINDS`): its answer
+  names every session that replaced the asked one, directly or through another, in the rows and pages
+  of a `chain` answer. The state in such a row is that of the later session.
+time: 2027-01-02T04:45:00Z
+custom:
+  Issue: INFRA-8537

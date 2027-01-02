@@ -95,7 +95,9 @@ On `/api/v2`, `Judge` also lists the whole queries that the `dispatch-judge` tok
 
 ## Deploy tokens
 
-For a deployment recorder, configure `BROKER_EXCHANGE_DEPLOY_WORKFLOWS` for the reusable recorder, not a direct job in the caller workflow.
+For a deployment recorder, configure `BROKER_EXCHANGE_DEPLOY_WORKFLOWS` for the reusable recorder that the caller workflow calls, or for a job of the caller workflow itself with the recorder `-` and the GitHub environments reserved for that job.
+A `-` recorder without environments is refused, because the environment is what tells that job from the workflow's other jobs.
+An entry can also list the GitHub events that may start the run, such as `schedule` and `workflow_dispatch`; a run started by another event gets no token.
 The [broker configuration reference](/legion/broker/reference/config/) gives the entry's required identity fields.
 Give the recorder a fixed session with no `=`, since no row can name one that holds it, and grant its verified caller service and that session the repository and program pairs it records through `DISPATCH_DEPLOY_RECORDER_ROWS` in the [Dispatch configuration reference](/legion/dispatch/reference/configuration/).
 For the permitted routes, read the `DeploysScope` declarations and the caller-introspection routes, which declare `CallerIntrospection`, under [`internal/dispatch/api`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api); the generated [HTTP API reference](/legion/dispatch/reference/api/) and [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) give their contracts.
@@ -148,3 +150,4 @@ Use PostgreSQL-compatible UUID handling in project resolvers: PostgreSQL also ac
 For an ask that the caller cannot see, or a comment's create on an issue that they cannot see, the request goes on with the row marked missing rather than answering `404` at the gate: a refusal that the route makes before it reads the row, and the answer that its `Idempotency-Key` keeps, must be the missing row's, or the difference would show that the row exists.
 A key that no issue has at that check is marked too, so a comment's create gets the answer for a missing issue even if the issue is created while the request runs.
 The gate admits every full member to a `sightUntilPrivate` route, so the route's own checks, or those of the layer that holds its documents or asks, must hold its rows.
+`GET /api/v2/me/answers` refuses restricted members, and lists and counts an answer or reply only while the caller's credential can read both its project and its ask; an answer item carries the id of its event as both `event_id` and `answer_event_id`.
