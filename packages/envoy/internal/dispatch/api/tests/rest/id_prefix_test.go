@@ -298,7 +298,6 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 			firstLines: [2]string{"Which way 1?", "Which way 2?"},
 			paths: []string{
 				"/api/v1/asks/a0000002",
-				"/api/v1/asks/a0000002/followers",
 				"/api/v2/asks/a0000002",
 				"/api/v2/asks/a0000002/rewrite",
 				"/api/v2/asks/a0000002/rewrites/stream",

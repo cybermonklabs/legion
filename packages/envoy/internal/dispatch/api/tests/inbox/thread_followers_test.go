@@ -602,8 +602,8 @@ func TestTheThreadFollowersReadRefusesAnAsksThreadAMissingCommentAndAProjectTheC
 	for _, version := range versions {
 		inAsk := apitest.DispatchRequestBearer(t, f.Handler, version+"/comments/"+askReply+"/followers")
 		if inAsk.Code != http.StatusConflict || apitest.ResponseCode(t, inAsk) != "ASK_THREAD" ||
-			!strings.Contains(inAsk.Body.String(), "/api/v1/asks/"+askID+"/followers") {
-			t.Fatalf("%s: the followers of an ask thread's comment: status=%d body=%s, want 409 ASK_THREAD naming the ask's followers route",
+			!strings.Contains(inAsk.Body.String(), "GET /api/v2/asks/"+askID+"?include=thread") {
+			t.Fatalf("%s: the followers of an ask thread's comment: status=%d body=%s, want 409 ASK_THREAD naming the read of the ask that lists them",
 				version, inAsk.Code, inAsk.Body.String())
 		}
 		absent := apitest.DispatchRequestBearer(t, f.Handler, version+"/comments/"+missing+"/followers")
