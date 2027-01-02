@@ -143,7 +143,7 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 		deferred[key] = true
 		return true
 	}
-	go func() {
+	func() {
 		defer func() {
 			mu.Lock()
 			defer mu.Unlock()
