@@ -84,6 +84,45 @@ func (c *answerCache) livePeak() int {
 	return c.peak
 }
 
+type tokenKeys struct {
+	capacity     int
+	mu           sync.Mutex
+	newer, older map[[sha256.Size]byte]string
+}
+
+func (k *tokenKeys) of(token [sha256.Size]byte) (string, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if key, ok := k.newer[token]; ok {
+		return key, true
+	}
+	key, ok := k.older[token]
+	if ok {
+		k.put(token, key)
+	}
+	return key, ok
+}
+
+func (k *tokenKeys) remember(token [sha256.Size]byte, key string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.put(token, key)
+}
+
+func (k *tokenKeys) put(token [sha256.Size]byte, key string) {
+	if k.newer == nil || len(k.newer) >= k.capacity {
+		k.older, k.newer = k.newer, map[[sha256.Size]byte]string{}
+	}
+	k.newer[token] = key
+}
+
+func (k *tokenKeys) forget(token [sha256.Size]byte) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.newer, token)
+	delete(k.older, token)
+}
+
 // RegisterGauges registers a broker-token verifier's two gauges on met, named for the binary that
 // holds it by prefix: <prefix>_broker_token_live_peak, the most distinct tokens whose broker
 // answers were live at once (Verifier.LivePeak), which no capacity caps, and

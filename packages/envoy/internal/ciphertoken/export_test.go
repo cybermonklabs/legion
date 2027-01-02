@@ -16,9 +16,11 @@ import (
 func SetElapsed(v *Verifier, elapsed func() time.Duration) { v.elapsed = elapsed }
 
 // SetCacheCapacity gives v an empty cache retaining at most capacity answers in place of
-// CacheCapacity, for a test that fills a cache it can count past, or one whose verifier keeps no
-// answer at all (capacity 0). Call it before v serves anything.
-func SetCacheCapacity(v *Verifier, capacity int) { v.cache = newAnswerCache(capacity) }
+// CacheCapacity, and as many tokens' keys in each of its halves, for a test that fills a cache it can
+// count past, or one whose verifier keeps no answer at all (capacity 0). Call it before v serves anything.
+func SetCacheCapacity(v *Verifier, capacity int) {
+	v.cache, v.keys.capacity = newAnswerCache(capacity), capacity
+}
 
 // RetainedAnswers is how many answers v's cache retains now, ended ones it has not dropped yet
 // included.
