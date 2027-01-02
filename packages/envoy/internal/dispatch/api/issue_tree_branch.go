@@ -40,7 +40,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	who, viewer, ok := s.ActingViewer(w, r)
+	who, _, ok := s.ActingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -62,7 +62,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	if err := s.RefuseMissingIssueOnPool(r.Context(), key); errors.Is(err, pgx.ErrNoRows) {
+	if err := core.RefuseMissingIssue(r.Context(), s.StoreOf(r.Context()).Pool, key); errors.Is(err, pgx.ErrNoRows) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "issue not found"))
 		return
 	} else if err != nil {
@@ -74,12 +74,18 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
+	r, viewer, err := apiissues.TreeReaderIn(r, tx, key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	ctx = r.Context()
 	source := issuetree.NewStoreSource(tx, key, who, viewer)
 	if asked.View == "plan" {
 		(&apiissues.Server{Server: s.Server}).WriteIssuePlan(w, r, key, source, asked, tx)

@@ -26,6 +26,21 @@ func TreeProjectScope(r *http.Request) string {
 	return string(access.VisibilityArgument(viewer))
 }
 
+// TreeReaderIn is r with the caller's projects as tx reads them, and that viewer. An issue's tree names issues of other
+// projects, and the gate read the caller's projects before the snapshot of the rows. Where the caller no longer reads the
+// project of the issue key, it is an issue that does not exist.
+func TreeReaderIn(r *http.Request, tx pgx.Tx, key string) (*http.Request, model.Viewer, error) {
+	ctx, viewer, err := core.SnapshotViewerOf(r.Context(), tx)
+	if err != nil {
+		return r, model.Viewer{}, err
+	}
+	project, _, err := core.IssueProject(ctx, tx, key)
+	if err == nil && (project == "" || !core.ProjectSeen(ctx)(project)) {
+		err = core.Errorf(apicode.IssueNotFound, "issue not found")
+	}
+	return r.WithContext(ctx), viewer, err
+}
+
 var treeIssueBranchCount = `with recursive ancestors as (
 	select i.key,i.parent_key from issues i where i.key=$1 and ` + issuetree.VisibleIssue("i", "$2", "$3") + `
 	union
@@ -75,9 +90,6 @@ func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 	if branch == "" {
 		branch = key
 	}
-	viewer, _ := core.ViewerFrom(ctx)
-	project := access.VisibilityArgument(viewer)
-	reader := refs.VisibilityArg(who)
 	after := ""
 	if c := asked.Cursor; c != nil {
 		if c.Issue != key || !c.MatchesBranch(branch) || c.SourceArtifact != "" {
@@ -85,11 +97,18 @@ func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		}
 		after = c.Source
 	}
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
 	defer tx.Rollback(ctx)
+	r, viewer, err := TreeReaderIn(r, tx, key)
+	if err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
+	ctx = r.Context()
+	project := access.VisibilityArgument(viewer)
+	reader := refs.VisibilityArg(who)
 	var admitted bool
 	var total int
 	if err := tx.QueryRow(ctx, treeIssueBranchCount, branch, reader, project, key, after).Scan(&admitted, &total); err != nil {
