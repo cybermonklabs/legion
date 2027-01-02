@@ -4,8 +4,10 @@ import { screen } from "@testing-library/react";
 
 import { realClock } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
-import { keptFiling, resetFiling } from "../going/page/filing-store";
-import { panelState, resetPanel } from "../going/panel/panel-store";
+import { issue as issueFixture } from "../margin/margin-fixture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { keptFiling, resetFiling } from "./page/filing-store";
+import { panelState, resetPanel } from "./panel/panel-store";
 import {
   type Bar,
   flush,
@@ -15,11 +17,9 @@ import {
   showPlan,
   startKeys,
   typeWords,
-} from "../going/plan-card/plan-bar-fixture";
-import { changePlan, planRow } from "../going/plan-card/plan-fixture";
-import { resetKeptRun } from "../going/plan-card/run-store";
-import { issue as issueFixture } from "../margin/margin-fixture";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+} from "./plan-card/plan-bar-fixture";
+import { changePlan, planRow } from "./plan-card/plan-fixture";
+import { resetKeptRun } from "./plan-card/run-store";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

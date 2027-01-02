@@ -1,11 +1,11 @@
 import type { GoingConversation } from "@legion/contracts/dispatch-api-v2";
 import { useQuery } from "@tanstack/react-query";
 
-import { keptOfConversation } from "../going/history/continue";
-import { conversationQuery, conversationsQuery } from "../going/history/conversations";
-import { askOpenRun } from "../going/open-ask";
-import { keepRun } from "../going/plan-card/run-store";
+import { keptOfConversation } from "./history/continue";
+import { conversationQuery, conversationsQuery } from "./history/conversations";
 import type { OfferRow } from "./offer";
+import { askOpenRun } from "./open-ask";
+import { keepRun } from "./plan-card/run-store";
 
 export const CONTINUE_OPTION_ID = "search-option-continue";
 

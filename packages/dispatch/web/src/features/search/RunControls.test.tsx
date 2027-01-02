@@ -2,9 +2,8 @@ import { expect, test } from "bun:test";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-
+import type { RunLevel } from "../going/run-states";
 import { type ApprovalMode, levelLine, modeNow, RunControls } from "./RunControls";
-import type { RunLevel } from "./run-states";
 
 function Host({
   children,

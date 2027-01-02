@@ -4,9 +4,9 @@ import { act, screen } from "@testing-library/react";
 import { realClock } from "../../../__tests__/fake-clock";
 import { api } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { recordRecent } from "../../search/recents";
-import { searchAnswer } from "../../search/search-fixture";
 import { panelState, resetPanel } from "../panel/panel-store";
+import { recordRecent } from "../recents";
+import { searchAnswer } from "../search-fixture";
 import {
   ASKED,
   ASKER,
