@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -5,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -54,7 +57,7 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		{"a limited member's personal token", []SessionUse{carol}, []bool{true}, "ALPHA personal carol {ALPHA}"},
 		{"a limited member's broker token", []SessionUse{broker(carol)}, []bool{true}, "ALPHA broker carol {ALPHA}"},
 		{"a limited member's token of two projects", []SessionUse{{Person: "carol", Projects: []string{"BETA", "ALPHA"}}}, []bool{true}, "- - carol {ALPHA,BETA}"},
-		{"a limited member's second token, with an incomplete history", []SessionUse{{Person: "carol"}, carol}, []bool{true, false}, "- - carol {ALPHA}"},
+		{"a limited member's second token", []SessionUse{{Person: "carol"}, carol}, []bool{true, true}, "ALPHA personal carol {ALPHA}"},
 		{"a full member's token", []SessionUse{dave}, []bool{false}, "- - dave {BETA}"},
 		{"a full member's broker token", []SessionUse{broker(dave)}, []bool{false}, "- - dave {BETA}"},
 		{"a limited member after a colleague", []SessionUse{dave, carol}, []bool{false, true}, "- - - {ALPHA,BETA}"},
@@ -85,15 +88,13 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		use := dave
 		use.Session = "a member who becomes limited"
 		for _, row := range []struct {
-			name, kind, history string
-			settled             bool
-			want                string
+			name, kind string
+			settled    bool
+			want       string
 		}{
-			{"a full member", "full", "", false, "- - dave {BETA}"},
-			{"a limited member with an incomplete history", "restricted", "", false, "- - dave {BETA}"},
-			{"a limited member with a complete history", "restricted", "-infinity", true, "BETA personal dave {BETA}"},
+			{"a full member", "full", false, "- - dave {BETA}"},
+			{"a limited member", "restricted", true, "BETA personal dave {BETA}"},
 		} {
-			setSessionHistory(t, database, row.history)
 			if _, err := database.Pool.Exec(ctx, `update people set member_kind = $1 where email = 'dave'`, row.kind); err != nil {
 				t.Fatalf("make dave a %s member: %v", row.kind, err)
 			}
@@ -122,12 +123,17 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		name          string
 		first, second SessionUse
 		want          string
+		listed        bool
 	}{
-		{"two people", carol, dave, "ALPHA personal - {ALPHA,BETA}"},
-		{"no person first", SessionUse{}, carol, "- - - {ALPHA}"},
-		{"no person second", carol, SessionUse{}, "ALPHA personal - {ALPHA}"},
+		{"two people", carol, dave, "ALPHA personal - {ALPHA,BETA}", false},
+		{"no person first", SessionUse{}, carol, "- - - {ALPHA}", false},
+		{"no person second", carol, SessionUse{}, "ALPHA personal - {ALPHA}", false},
+		{"no person first, of a listed session", SessionUse{}, carol, "- - - {ALPHA}", true},
 	} {
 		t.Run("concurrent first uses by "+row.name, func(t *testing.T) {
+			if row.listed {
+				changeRow(t, database, `insert into agent_sessions (id, seen_before) values ($1, true)`, row.name)
+			}
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			t.Cleanup(cancel)
 			first, err := database.Pool.Begin(ctx)
@@ -199,29 +205,24 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 	}
 }
 
-// TestALimitedMembersTokenPlacesNoSessionWhoseUseBeforeTheReleaseIsUnknown gives a session that names one person
-// to each kind of credential. Only a limited member's personal token rests on that person, so the history decides
-// its answer alone.
-func TestALimitedMembersTokenPlacesNoSessionWhoseUseBeforeTheReleaseIsUnknown(t *testing.T) {
+// TestALimitedMembersTokenPlacesNoSessionThatWasUsedBeforeItsRow gives a session that names one person to each kind of
+// credential. Only a limited member's personal token rests on that person, so an earlier use decides its answer alone.
+func TestALimitedMembersTokenPlacesNoSessionThatWasUsedBeforeItsRow(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "people", map[string]any{"email": "carol", "member_kind": "restricted"})
 	plant(t, database, "people", map[string]any{"email": "dave", "member_kind": "full"})
-	const firstUse = "2026-02-01T00:00:00Z"
 	for _, history := range []struct {
-		name, completeFrom string
-		seenBefore, proven bool
+		name       string
+		seenBefore bool
 	}{
-		{name: "no history is complete"},
-		{name: "the history starts after the first recorded use", completeFrom: "2026-03-01T00:00:00Z"},
-		{name: "a use came before the row", completeFrom: "2026-01-01T00:00:00Z", seenBefore: true},
-		{name: "the history holds every use", completeFrom: "2026-01-01T00:00:00Z", proven: true},
+		{name: "a use came before the row", seenBefore: true},
+		{name: "no use came before the row"},
 	} {
 		t.Run(history.name, func(t *testing.T) {
-			setSessionHistory(t, database, history.completeFrom)
 			limited := "- - carol {ALPHA}"
-			if history.proven {
+			if !history.seenBefore {
 				limited = "ALPHA personal carol {ALPHA}"
 			}
 			for _, credential := range []struct {
@@ -230,7 +231,7 @@ func TestALimitedMembersTokenPlacesNoSessionWhoseUseBeforeTheReleaseIsUnknown(t 
 				settled      bool
 				want         string
 			}{
-				{"a limited member's personal token", "carol", SessionUse{Person: "carol"}, history.proven, limited},
+				{"a limited member's personal token", "carol", SessionUse{Person: "carol"}, !history.seenBefore, limited},
 				{"a limited member's broker token", "carol", SessionUse{Person: "carol", Broker: true}, true, "ALPHA broker carol {ALPHA}"},
 				{"a full member's personal token", "dave", SessionUse{Person: "dave"}, false, "- - dave {ALPHA}"},
 				{"a full member's broker token", "dave", SessionUse{Person: "dave", Broker: true}, false, "- - dave {ALPHA}"},
@@ -239,8 +240,7 @@ func TestALimitedMembersTokenPlacesNoSessionWhoseUseBeforeTheReleaseIsUnknown(t 
 			} {
 				use := credential.use
 				use.Session, use.Projects = history.name+", "+credential.name, []string{"ALPHA"}
-				changeRow(t, database, `insert into agent_sessions (id, person, first_at, seen_before) values ($1, $2, $3::timestamptz, $4)`,
-					use.Session, credential.person, firstUse, history.seenBefore)
+				changeRow(t, database, `insert into agent_sessions (id, person, seen_before) values ($1, $2, $3)`, use.Session, credential.person, history.seenBefore)
 				settled, err := RecordSessionUse(t.Context(), database.Pool, use)
 				if err != nil || settled != credential.settled {
 					t.Errorf("%s: settled=%t (%v), want %t", credential.name, settled, err, credential.settled)
@@ -355,6 +355,70 @@ func TestAWaitForAFirstUseEndsBeforeItsTransactionAndKeepsTheConnection(t *testi
 				t.Fatalf("the next use once nothing names the session: %v", err)
 			}
 		})
+	}
+}
+
+func TestCanonicalSessionMutationAnnouncesOnlyAfterCommit(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := testwait.Context(t)
+	conn, err := database.Pool.Listener(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	const channel = "dispatch_session_access_changed"
+	if _, err := conn.Exec(ctx, "listen "+channel); err != nil {
+		t.Fatal(err)
+	}
+	next := func() string {
+		t.Helper()
+		bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		note, err := conn.WaitForNotification(bounded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return note.Payload
+	}
+	marker := func(q Queryer) {
+		t.Helper()
+		var sent bool
+		if err := q.QueryRow(ctx, `select true from pg_notify($1, 'marker')`, channel).Scan(&sent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	use := SessionUse{Session: "announced", Person: "carol"}
+	if _, err := RecordSessionUse(ctx, tx, use); err != nil {
+		t.Fatal(err)
+	}
+	marker(database.Pool)
+	if got := next(); got != "marker" {
+		t.Fatalf("uncommitted session change announced %q before the marker", got)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := next(); got != "" {
+		t.Fatalf("committed session change announced %q, want empty payload", got)
+	}
+	if _, err := RecordSessionUse(ctx, database.Pool, use); err != nil {
+		t.Fatal(err)
+	}
+	marker(database.Pool)
+	if got := next(); got != "marker" {
+		t.Fatalf("unchanged session use announced %q, want no change before marker", got)
+	}
+	if _, err := database.Pool.Exec(ctx, `update agent_sessions set person = null where id = 'announced'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := next(); got != "" {
+		t.Fatalf("old writer metadata change announced %q, want empty payload", got)
 	}
 }
 

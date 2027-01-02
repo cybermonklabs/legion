@@ -11,8 +11,8 @@ import (
 
 // ReadEventNames lists the agents that the events of a page name beside their authors, for the caller to ask about, reads which of
 // the check results, of the answered messages and of the cited items viewer may read, and counts the attempts of the runs that the
-// events tell of. Where a part of that cannot be read, it answers the rest and the failure.
-func (s *Server) ReadEventNames(ctx context.Context, viewer model.Viewer, events []model.Event) (sessions []string, names core.EventNames, err error) {
+// events tell of. Where a part of that cannot be read, it answers the rest and the failure. q is as in ReadablePosts.
+func (s *Server) ReadEventNames(ctx context.Context, q core.Queryer, viewer model.Viewer, events []model.Event) (sessions []string, names core.EventNames, err error) {
 	var failures []error
 	cuts := make([]core.EventCut, 0, len(events))
 	for index := range events {
@@ -22,7 +22,7 @@ func (s *Server) ReadEventNames(ctx context.Context, viewer model.Viewer, events
 			cuts = append(cuts, cut)
 		}
 	}
-	sessions, unnamed := core.SessionsBesideAuthors(cuts)
-	names, unread := s.ReadablePosts(ctx, viewer, cuts)
+	sessions, unnamed := core.SessionsNamedIn(cuts)
+	names, unread := s.ReadablePosts(ctx, q, viewer, cuts)
 	return sessions, names, errors.Join(append(failures, unnamed, unread)...)
 }

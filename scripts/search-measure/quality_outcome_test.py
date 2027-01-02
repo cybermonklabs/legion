@@ -1,10 +1,8 @@
 """Check production credential refusal and search pacing."""
 
-import io
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,10 +11,9 @@ from dispatch_read import SEARCH_USER_AGENT
 from quality_judge_test import SET_MODEL, publish_prompt
 from quality_run import MODES, RunRefused, read_saved_run, write_saved_run
 from quality_run_test import search_server, write_rows
-from quality_score_test import answer, request
+from quality_score_test import answer, request, run_main
 from quality_set import REFERENCE_SET_ISSUE
 from quality_set_test import ISSUE, ITEM, agent, context, data, header, person, sourced
-from score_set import main
 from stand_in_dispatch import V2Reads, file_path, file_row
 
 CUT = "2026-11-23T21:57:00+01:00"
@@ -36,11 +33,7 @@ class OutcomeTest(unittest.TestCase):
         self.client = V2Reads()
 
     def invoke(self, args, expected=0):
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            status = main(args)
-        self.assertEqual(status, expected, err.getvalue())
-        return out.getvalue(), err.getvalue()
+        return run_main(self, args, expected)
 
     def test_production_refuses_bad_gateway_settings_before_search_or_write(self):
         slug = "set-v1-jsonl-gz"

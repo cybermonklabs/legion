@@ -1,7 +1,6 @@
-import { useCallback } from "react";
-
+import { useCallback, useEffect } from "react";
+import { useUserPreference } from "../../hooks/userPreference";
 import { INBOX_FILTER_FIELDS } from "../refs/page-routes";
-import { useUserPreference } from "../shell/userPreference";
 import { buildInboxPath, type InboxRoute, parseInboxSearch } from "./inbox-route";
 
 export type InboxNarrowing = Pick<InboxRoute, "assignees" | "filters" | "group" | "sort">;
@@ -57,24 +56,49 @@ export function withRemembered(
   return { ...route, ...remembered };
 }
 
-function readNarrowing(stored: string | null): InboxNarrowing {
-  return stored === null ? {} : narrowingOf(parseInboxSearch(stored));
+interface StoredView {
+  readonly narrowing: InboxNarrowing;
+  readonly needsMigration: boolean;
 }
 
-function writeNarrowing(value: InboxNarrowing): string {
-  return buildInboxPath(value).slice(1);
+function readNarrowing(stored: string | null): StoredView {
+  const params = new URLSearchParams(stored ?? "");
+  const narrowing = narrowingOf(parseInboxSearch(params.toString()));
+  const filters = narrowing.filters;
+  const types = filters?.type;
+  if (params.get("v") === "1" || types?.includes("reply") !== true) {
+    return { narrowing, needsMigration: false };
+  }
+  return {
+    narrowing: {
+      ...narrowing,
+      filters: { ...filters, type: [...new Set([...types, "check-in"])] },
+    },
+    needsMigration: true,
+  };
+}
+
+function writeNarrowing(value: StoredView): string {
+  const params = new URLSearchParams(buildInboxPath(value.narrowing).slice(1));
+  params.set("v", "1");
+  return params.toString();
 }
 
 export function useRememberedView(): [InboxNarrowing, (changes: InboxNarrowing) => void] {
-  const [remembered, setRemembered] = useUserPreference(
+  const [{ narrowing: remembered, needsMigration }, setRemembered] = useUserPreference(
     "inbox.view",
     readNarrowing,
     writeNarrowing
   );
+  useEffect(() => {
+    if (needsMigration) setRemembered({ narrowing: remembered, needsMigration: false });
+  }, [needsMigration, remembered, setRemembered]);
   const remember = useCallback(
     (changes: InboxNarrowing) => {
       const narrowing = narrowingOf({ ...remembered, ...changes });
-      if (writeNarrowing(narrowing) !== writeNarrowing(remembered)) setRemembered(narrowing);
+      if (buildInboxPath(narrowing) !== buildInboxPath(remembered)) {
+        setRemembered({ narrowing, needsMigration: false });
+      }
     },
     [remembered, setRemembered]
   );

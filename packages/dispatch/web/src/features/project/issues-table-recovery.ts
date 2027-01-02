@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { actionWriteBegins, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
-import { useWrites } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
 import { readTableAction, type TableAction, writeTableAction } from "./issues-table-action-storage";
 
 export function stepsByWriteKey(writes: TableAction["writes"]): ReadonlyMap<string, string> {
@@ -15,7 +15,7 @@ export function useTableRecovery(project: string, report: (text: string) => void
   const alive = useRef(true);
   const reportRef = useRef(report);
   reportRef.current = report;
-  const owned = useRef(new Map<number, { issue: string; step?: string; action?: string }>());
+  const owned = useRef(new Map<number, { step: string; action: string }>());
   const failed = useRef(new Map<number, string>());
   const remember = useCallback(
     (next: TableAction | undefined) => {
@@ -40,7 +40,7 @@ export function useTableRecovery(project: string, report: (text: string) => void
             ? owned.current.get(row.id)?.step
             : undefined);
         if (!step) continue;
-        owned.current.set(row.id, { issue: row.label, step, action: record.id });
+        owned.current.set(row.id, { step, action: record.id });
         if (record.writes[step] !== row.key) {
           record = { ...record, writes: { ...record.writes, [step]: row.key } };
           remember(record);
@@ -57,10 +57,7 @@ export function useTableRecovery(project: string, report: (text: string) => void
         setAction(record);
       }
       if (event.kind === "refused") {
-        failed.current.set(
-          event.write.id,
-          owned.current.get(event.write.id)?.issue ?? event.write.label
-        );
+        failed.current.set(event.write.id, event.write.label);
       } else if (failed.current.delete(event.write.id)) {
         const ofAction =
           current.current !== undefined &&
@@ -103,12 +100,8 @@ export function useTableRecovery(project: string, report: (text: string) => void
     },
     record: (steps: Readonly<Record<string, string>>, id: string) => {
       const held = current.current;
-      if (held?.id === id && Object.keys(steps).length)
+      if (held !== undefined && active(id) && Object.keys(steps).length)
         remember({ ...held, writes: { ...held.writes, ...steps } });
-    },
-    watch: (key: string, issue: string) => {
-      const row = writes.rows().find((value) => value.key === key);
-      if (row) owned.current.set(row.id, { ...owned.current.get(row.id), issue });
     },
     settle: async (record: TableAction, press: WritePress) => {
       const steps = stepsByWriteKey(record.writes);

@@ -29,9 +29,11 @@ type messageCopy struct {
 }
 
 type message struct {
-	end    messageEnd
-	isHad  bool
-	copies []messageCopy
+	end          messageEnd
+	isHad        bool
+	isHandedOver bool
+	awaitsOwn    bool
+	copies       []messageCopy
 }
 
 const (
@@ -113,9 +115,11 @@ func (m *messages) hearsOf(id, store string, at spot, read uint64) {
 
 func (m *messages) isHad(id string) { m.known[id].isHad = true }
 
+func (m *messages) keepsNumber(id string) { m.hostHad = max(m.hostHad, m.atHostAs(m.known[id])) }
+
 func (m *messages) isRefusing(id string) {
+	m.keepsNumber(id)
 	k := m.known[id]
-	m.hostHad = max(m.hostHad, m.atHostAs(k))
 	k.isHad, k.end = false, endRefusing
 }
 
@@ -291,6 +295,20 @@ func (m *messages) isRefused(id string, seq uint64) {
 	}
 }
 
+func (m *messages) isFinished(id string) { m.known[id].end = endRefused }
+
+func (m *messages) settles(id string, seq uint64) {
+	for i, c := range m.known[id].copies {
+		if c.store != m.store || c.Seq != seq {
+			continue
+		}
+		m.known[id].copies[i].isPassed = true
+		if c.isShown && !c.isDoubted {
+			m.takesPlace(c.spot)
+		}
+	}
+}
+
 func (m *messages) isHandled(id string) {
 	k := m.known[id]
 	k.end = endHandled
@@ -304,24 +322,58 @@ func (m *messages) isHandled(id string) {
 	}
 }
 
-func (m *messages) forgets(answered uint64, isHeld func(string) bool) {
-	isSettled := func(c messageCopy) bool { return c.store == m.store && c.Seq <= answered }
+func (m *messages) forgets(settled map[*messages]uint64, isOwnRead bool, isHeld func(string) bool) {
+	isSettled := func(c messageCopy) bool {
+		for box, answered := range settled {
+			if box.store == c.store {
+				return c.Seq <= answered
+			}
+		}
+		return false
+	}
+	isOpen := func(c messageCopy) bool { return !isSettled(c) }
 	maps.DeleteFunc(m.known, func(id string, k *message) bool {
+		awaitsOwn := !isOwnRead && m.mayLieInTheOwn(k)
+		hasComeNowhere := len(k.copies) == 0 && !k.awaitsOwn
+		k.isHandedOver = k.isHandedOver && (awaitsOwn || hasComeNowhere || slices.ContainsFunc(k.copies, isOpen))
 		if id == withoutID {
 			k.copies = slices.DeleteFunc(k.copies, isSettled)
 			return len(k.copies) == 0
 		}
-		if k.end != endHandled && !m.isNew(id, isHeld) || slices.ContainsFunc(k.copies, func(c messageCopy) bool { return !isSettled(c) }) {
+		if slices.ContainsFunc(k.copies, isOpen) {
 			return false
 		}
-		for _, c := range k.copies {
-			if m.isPlace(k, c) {
-				m.takesPlace(c.spot)
-			}
+		k.awaitsOwn = awaitsOwn
+		if k.end != endHandled && !m.isNew(id, isHeld) && !(k.isHandedOver && awaitsOwn) {
+			return false
 		}
-		m.hostHad = max(m.hostHad, m.atHostAs(k))
-		return true
+		for box := range settled {
+			for _, c := range k.copies {
+				if box.isPlace(k, c) {
+					box.takesPlace(c.spot)
+				}
+			}
+			box.hostHad = max(box.hostHad, box.atHostAs(k))
+		}
+		if k.awaitsOwn {
+			k.copies = nil
+		}
+		return !k.awaitsOwn
 	})
-	settled, _ := slices.BinarySearchFunc(m.places, answered+1, bySeq)
-	m.places = slices.Delete(m.places, 0, max(0, settled-ownPlaces))
+	for box, answered := range settled {
+		below, _ := slices.BinarySearchFunc(box.places, answered+1, bySeq)
+		box.places = slices.Delete(box.places, 0, max(0, below-ownPlaces))
+	}
+}
+
+func (m *messages) mayLieInTheOwn(k *message) bool {
+	return k.end >= endRefused && (k.awaitsOwn || slices.ContainsFunc(k.copies, func(c messageCopy) bool { return c.store != m.store }))
+}
+
+func (m *messages) takesOver(ids []string) {
+	for _, id := range ids {
+		if m.known[id] == nil {
+			m.known[id] = &message{end: endRefused, isHandedOver: true}
+		}
+	}
 }

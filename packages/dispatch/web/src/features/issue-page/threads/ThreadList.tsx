@@ -1,3 +1,4 @@
+import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import {
   type InfiniteData,
   type UseInfiniteQueryResult,
@@ -15,18 +16,17 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { isNotOfferedYet } from "../../../api/client";
+import { issueCheckInQuery } from "../../../api/check-ins";
+import { type IssueCheckIn, isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import { backgroundRead, readContext, readingAs } from "../../../api/read-purpose";
-import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/unread-replies";
 import { threadEventsQuery } from "../../issue-threads/thread-events";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
-import { EVENT_FRESH } from "../../refs/reference-target";
+import { EVENT_FRESH } from "../../refs/reference-queries";
 import { agentRoleWord } from "../agent-role";
 import { controlOrRow, useFirstNewRow } from "../first-new-row";
 import { PageButton } from "../PageButton";
@@ -421,6 +421,15 @@ const EMPTY_LINES: Readonly<Record<ThreadChoice, string>> = {
   waiting: EMPTY_STATE_LINES.threads_waiting,
 };
 
+function recordCheckIn(
+  record: ThreadRecord,
+  checkIn: IssueCheckIn | null | undefined
+): "active" | "paused" | undefined {
+  if (checkIn === null || checkIn === undefined) return undefined;
+  const here = record.kind === "comment" && record.thread === checkIn.thread_id;
+  return here ? checkIn.state : undefined;
+}
+
 export function ThreadList({
   issue,
   lastOpened,
@@ -445,6 +454,7 @@ export function ThreadList({
     stays: () => newThread.current,
     stopOf: controlOrRow,
   });
+  const checkIn = useQuery({ ...issueCheckInQuery(issue.key), ...EVENT_FRESH }).data?.check_in;
   return (
     <div className="flex min-w-0 flex-col gap-3" data-thread-list="">
       <ThreadChoices choice={choice} onChoose={choose} />
@@ -472,6 +482,7 @@ export function ThreadList({
         <ol className="min-w-0" ref={list}>
           {view.rows.map((record) => (
             <ThreadRow
+              checkIn={recordCheckIn(record, checkIn)}
               href={buildIssuePath({ key: issue.key, kind: "threads", record: record.id })}
               issueKey={issue.key}
               key={record.id}

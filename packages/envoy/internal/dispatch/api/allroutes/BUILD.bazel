@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/asks",
+        "//packages/envoy/internal/dispatch/api/checkins",
         "//packages/envoy/internal/dispatch/api/checks",
         "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/delivery",
@@ -17,6 +18,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/graph",
         "//packages/envoy/internal/dispatch/api/inbox",
         "//packages/envoy/internal/dispatch/api/issues",
+        "//packages/envoy/internal/dispatch/api/issues/lists",
         "//packages/envoy/internal/dispatch/api/legion",
         "//packages/envoy/internal/dispatch/api/platform",
         "//packages/envoy/internal/dispatch/api/search",

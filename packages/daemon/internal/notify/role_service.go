@@ -69,7 +69,12 @@ func NewRoleService(project string, connection func() *nats.Conn) (*RoleServiceC
 	return c, nil
 }
 
-func (c *RoleServiceClient) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error) {
+func (c *RoleServiceClient) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (_ Published, err error) {
+	defer func() {
+		if errors.Is(err, ErrPublishRefused) {
+			err = roleServiceRefusal{err}
+		}
+	}()
 	request, err := c.request(topic, message, payload, dedupeKey)
 	if err != nil {
 		return Published{}, notSent(topic, http.StatusBadRequest, err)
@@ -92,6 +97,15 @@ func (c *RoleServiceClient) Publish(ctx context.Context, topic, message string, 
 		return Published{}, unsettled(topic, AnswerUnreadable, fmt.Errorf("its answer cannot be read: %w", err))
 	}
 	return sendOutcome(topic, decided)
+}
+
+type roleServiceRefusal struct{ error }
+
+func (e roleServiceRefusal) Unwrap() error { return e.error }
+
+// IsRoleServiceRefusal reports a definite refusal of a publication sent through the native client.
+func IsRoleServiceRefusal(err error) bool {
+	return errors.As(err, new(roleServiceRefusal))
 }
 
 // PublishKept is Publish: the service keeps a message by the state of the role's holder, and never by a wish of its sender.

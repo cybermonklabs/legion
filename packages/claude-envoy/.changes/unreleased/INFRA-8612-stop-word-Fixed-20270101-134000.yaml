@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Where a person presses Stop while their message is being written into the conversation, they now
+  read that it is not known whether the agent got it. Before, they could read that it did not run,
+  although the message stood in the conversation.
+time: 2027-01-01T13:40:00Z
+custom:
+  Issue: INFRA-8612

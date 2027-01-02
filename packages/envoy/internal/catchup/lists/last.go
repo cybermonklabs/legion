@@ -15,6 +15,7 @@ type dutyFacts struct {
 	uncopiedDone bool
 	first        *uint64
 	restored     bool
+	records      string
 }
 
 func (k *Keeper) dutyOf(ctx context.Context, c *call, r *reading) (*dutyFacts, error) {
@@ -22,11 +23,11 @@ func (k *Keeper) dutyOf(ctx context.Context, c *call, r *reading) (*dutyFacts, e
 		return r.duty, nil
 	}
 	var err error
-	r.duty, err = k.comparedFor(ctx, c.store, r.Session, r.Log.Name, r.CopyAt.StoreID)
+	r.duty, err = k.comparedFor(ctx, c.store, r.Session, r.Log, r.CopyAt.StoreID)
 	return r.duty, err
 }
 
-func (k *Keeper) comparedFor(ctx context.Context, store *stores.Store, session, log, records string) (*dutyFacts, error) {
+func (k *Keeper) comparedFor(ctx context.Context, store *stores.Store, session string, log stores.Identity, records string) (*dutyFacts, error) {
 	at, duty, err := store.ReadDuty(ctx, stores.DutyLists)
 	if err != nil {
 		return nil, k.failed(session, "the comparison of the lists was not read", err)
@@ -46,17 +47,24 @@ func (k *Keeper) comparedFor(ctx context.Context, store *stores.Store, session, 
 	if err != nil {
 		return nil, k.failed(session, "the comparison of the lists was not read", err)
 	}
-	now := stores.Compared{LogID: log, RecordsID: records}
+	now := stores.Compared{LogID: log.Name, RecordsID: records}
 	open := slices.Contains(duty.Open, session)
 	facts := &dutyFacts{
 		done:         done.SameStores(now) && !open,
 		uncopiedDone: uncopied.SameStores(now) && !open,
-		restored:     done == nil || done.LogID != log && done.RecordsID != records,
+		restored:     done == nil || mayHaveLost(log, done.LogID) && done.RecordsID != records,
+	}
+	if done != nil && !open {
+		facts.records = done.RecordsID
 	}
 	if first.SameStores(now) {
 		facts.first = &first.LogLast
 	}
 	return facts, nil
+}
+
+func mayHaveLost(log stores.Identity, name string) bool {
+	return name != log.Name && !log.LostNothingSince(name)
 }
 
 func (d *dutyFacts) withoutCopy() error {
@@ -70,7 +78,7 @@ func (d *dutyFacts) withoutCopy() error {
 // once the log and fan-out were asked for it, and until then the error is a *TryAgain. Whoever finds no copy asks here.
 // It looks for the copy once more after that, since the comparison can have written it after the caller looked.
 func (k *Keeper) WithoutCopy(ctx context.Context, store *stores.Store, at State, session string) error {
-	facts, err := k.comparedFor(ctx, store, session, at.Log.Name, at.RecordAt.StoreID)
+	facts, err := k.comparedFor(ctx, store, session, at.Log, at.RecordAt.StoreID)
 	if err != nil {
 		return err
 	}
@@ -103,8 +111,8 @@ func (k *Keeper) readLast(ctx context.Context, c *call, r *reading, above uint64
 	var number uint64
 	if r.finished != nil && r.finished.LogID == r.Log.Name {
 		number = r.finished.Number
-	} else if r.row.LogID == r.Log.Name {
-		number = r.row.LogSeq
+	} else {
+		number = r.rowNumber()
 	}
 	if !c.holder {
 		if !duty.done {
@@ -117,12 +125,13 @@ func (k *Keeper) readLast(ctx context.Context, c *call, r *reading, above uint64
 			return nil, nil
 		}
 	}
-	if err := k.AwaitGroup(ctx, c.store, number); err != nil {
+	reads := k.logReadsOf(c)
+	if err := k.awaitGroup(ctx, reads, c.store, number); err != nil {
 		return nil, err
 	}
 	select {
-	case k.last <- struct{}{}:
-		defer func() { <-k.last }()
+	case reads.last <- struct{}{}:
+		defer func() { <-reads.last }()
 	case <-ctx.Done():
 		return nil, &TryAgain{Why: "others ask for their last entry too", Err: ctx.Err(), Crowded: true}
 	}

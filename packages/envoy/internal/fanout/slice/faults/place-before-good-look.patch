@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/stood.go b/packages/envoy/internal/fanout/slice/stood.go
+--- a/packages/envoy/internal/fanout/slice/stood.go
++++ b/packages/envoy/internal/fanout/slice/stood.go
+@@ -317,7 +317,7 @@
+ 
+ func (l leave) given() bool {
+ 	return l.ages != nil && l.now.since(*l.ages) < time.Hour && l.now.since(l.looked) <= look.LookHolds &&
+-		!l.untold && (!l.old || l.led) && !l.onEnded
++		!l.untold && !l.onEnded
+ }
+ 
+ func (c *core) leave() leave {

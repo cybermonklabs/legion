@@ -19,8 +19,7 @@ Change it in the same pull request when one of those changes, never for a new fi
 Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which the root `ARCHITECTURE.md` lists.
 
-- `packages/daemon/`: the daemon, the `legion` CLI, the role prompts it embeds (`internal/prompts/roles/`) and the worker image (`docker/`);
-  `docs/kubernetes.md` says how it runs.
+- `packages/daemon/`: the daemon, the `legion` CLI, the role prompts it embeds (`internal/prompts/roles/`) and the worker image (`docker/`).
 
 - `packages/envoy/` (guide): the Envoy listener, Dispatch's server and the secrets broker, in Go;
   `cmd/dispatch/` has a guide, and so does `infra/`, the Pulumi components.
@@ -48,7 +47,7 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 - `tools/moves/`: `legion-carry`, which carries an open pull request across a structural move, and the move maps under `registry/`;
   `tools/moves/README.md` says how to make a move and how to carry a branch.
 
-- `.github/workflows/ci.yaml`: CI, which runs the Bazel tests a change reaches; its header says how it selects them.
+- `.github/workflows/ci.yaml`: CI, which runs on a pull request the tests that `.github/scripts/ci-required.py` selects; `CONTRIBUTING.md` says which those are.
 
 - Use the daemon Go build Job to run named Go tests and the guard scripts of `scripts/e2e` on the build cluster.
 
@@ -96,6 +95,6 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 
 - `skills/dispatch-writing-specs/references/anti-patterns.md`: the rules a spec, a requirement and a check follow, and the patterns to keep out of them.
 
-- `docs/site/src/content/docs/legion/concepts.md`: admission, the design gate, the merge and the production check.
+- `docs/site/src/content/docs/legion/concepts.md`: admission, the design gate, the merge and the close.
 
 - `STRATEGY.md`: what Legion and Dispatch are for.

@@ -50,11 +50,13 @@ import {
   issueCommand,
   issuesCommand,
   issueUpdateCommand,
+  issueUpdateDryRun,
   relatedCommand,
   searchCommand,
 } from "./issues";
 import { mergeBotShadowCommand } from "./merge-bot-shadow";
 import { mergeBotStagingCommand } from "./merge-bot-staging";
+import { milestoneCommand } from "./milestone";
 import { nextIssueCommand } from "./next-issue";
 import { plansCommand } from "./plans";
 import { prioritiesCommand } from "./priorities";
@@ -121,7 +123,7 @@ function readingOnSession(
 
 export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_issue: acting(issueCommand),
-  dispatch_issue_update: acting(issueUpdateCommand),
+  dispatch_issue_update: { ...acting(issueUpdateCommand), dryRun: issueUpdateDryRun },
   dispatch_issue_blocker_add: acting(issueBlockerAddCommand),
   dispatch_issue_blocker_remove: acting(issueBlockerRemoveCommand),
   dispatch_claim: acting(claimCommand),
@@ -170,6 +172,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_deploys: acting(deploysCommand),
   dispatch_merge_bot_shadow: onSession(mergeBotShadowCommand),
   dispatch_merge_bot_staging: acting(mergeBotStagingCommand),
+  dispatch_milestone: acting(milestoneCommand),
   dispatch_artifact: {
     ...acting(artifactCommand),
     dryRun: artifactDryRun,

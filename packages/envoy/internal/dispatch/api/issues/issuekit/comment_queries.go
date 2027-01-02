@@ -21,7 +21,7 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 			return
 		}
 		var err error
-		page, err = threadpage.Parse(r.URL.Query(), "in")
+		page, err = threadpage.Parse(r.URL.Query(), "in", "none")
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -33,7 +33,6 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 	var basis conversationkit.CommentListBasis
 	if !atCut {
 		var err error
-		generation := s.ListAnswerGeneration()
 		basis, err = conversationkit.Of(s.Server).ReadCommentListBasis(r.Context(), owner)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -43,7 +42,7 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 		if core.AnswerNotModified(w, r, etag) {
 			return
 		}
-		key = s.ListAnswerKeyFor(r, generation, commentListRoute, name, etag)
+		key = core.ListAnswerKeyFor(r, commentListRoute, name, etag, basis.Begun)
 		if s.ListAnswers.Answer(w, key) {
 			return
 		}
@@ -77,14 +76,9 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	encoded, err := core.EncodeListAnswer(reads)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	if atCut {
-		s.WritePastListAnswer(w, r, cut, encoded, trees)
+		s.WritePastListAnswer(w, r, cut, reads, trees)
 		return
 	}
-	s.WriteListAnswer(w, key, encoded, basis.Keeps())
+	s.WriteListAnswer(w, r, key, reads, basis.Keeps())
 }

@@ -57,7 +57,7 @@ func TestTheFiguresPriceBlocksAboveTheCalibrationAtTheReplaysCost(t *testing.T) 
 func figureInCI(r Record, factor float64) int64 {
 	blocks, took := float64(r.Set.Blocks), r.Set.Time.Seconds()*factor
 	cost := max(r.Replay.Time.Seconds()/float64(r.Replay.Blocks), r.Newest.Time.Seconds()/float64(r.Newest.Blocks)) * factor
-	return int64(math.Floor(min(blocks*20/took, blocks+(20-took)/cost)))
+	return int64(math.Floor(min(blocks*Limit/took, blocks+(Limit-took)/cost)))
 }
 
 func TestTheFigureOfEachMachineIsThatOfCI(t *testing.T) {
@@ -65,37 +65,37 @@ func TestTheFigureOfEachMachineIsThatOfCI(t *testing.T) {
 	if ciOverReference < 1 {
 		t.Fatalf("ci takes %g times as long as the machine of the reference; want 1 or more", ciOverReference)
 	}
-	const figureOfTheReference = 1_382_036
+	const figureOfTheReference = 2_096_188
 	for _, row := range []struct {
 		name            string
 		r               Record
 		overThisMachine float64
 		atRatioOne      int64
 		figure          int64
-		twelve          int64
+		mark            int64
 		ownSet          bool
 	}{
 		{"the reference", Record{
 			Set:    Migration{Files: 342, Time: 10_351_209_280, Blocks: 1_037_501},
 			Replay: Migration{Files: 1223, Time: 26_654_960_141, Blocks: 1_241_008},
 			Newest: Migration{Files: 300, Time: 8_612_781_696, Blocks: 307_542},
-		}, 1, figureOfTheReference, 1_225_815, 939_655, false},
+		}, 1, figureOfTheReference, 1_783_747, 1_337_401, false},
 		{"a machine with a load average of 84.94", Record{
 			Set:    Migration{Files: 342, Time: 10_098_898_513, Blocks: 1_037_606},
 			Replay: Migration{Files: 1223, Time: 24_507_977_278, Blocks: 1_238_559},
 			Newest: Migration{Files: 300, Time: 7_835_342_375, Blocks: 303_617},
-		}, 1.085457, 1_360_255, 1_204_072, 887_395, false},
+		}, 1.085457, 2_074_234, 1_761_869, 1_315_632, false},
 		{"a machine with a load average of 59.84", Record{
 			Set:    Migration{Files: 342, Time: 8_285_729_338, Blocks: 1_044_888},
 			Replay: Migration{Files: 1223, Time: 18_058_814_049, Blocks: 1_230_478},
 			Newest: Migration{Files: 300, Time: 5_511_627_947, Blocks: 315_570},
-		}, 1.463484, 1_352_937, 1_181_776, 807_834, false},
-		{"a machine of ubuntu-24.04, whose own figure is 2,158,845", Record{
+		}, 1.463484, 2_135_390, 1_793_067, 1_304_034, false},
+		{"a machine of ubuntu-24.04, whose own figure is 3,676,235", Record{
 			Set:    Migration{Files: 342, Time: 5_261_600_477, Blocks: 1_040_650},
 			Replay: Migration{Files: 1223, Time: 12_826_416_960, Blocks: 1_232_133},
 			Newest: Migration{Files: 300, Time: 4_107_802_105, Blocks: 311_657},
-		}, 2.063268, 1_376_885, 1_216_009, 898_674, false},
-		{"another set", measured(), 1.330665, 1_506_894, 1_305_753, 1_018_409, true},
+		}, 2.063268, 2_112_315, 1_790_565, 1_330_921, false},
+		{"another set", measured(), 1.330665, 2_426_396, 2_024_114, 1_449_425, true},
 	} {
 		over := row.r.LoadFactor() / ciOverReference
 		if math.Abs(over-row.overThisMachine) > 0.00001 {
@@ -103,20 +103,20 @@ func TestTheFigureOfEachMachineIsThatOfCI(t *testing.T) {
 		}
 		known := figureInCI(row.r, over)
 		if known != row.atRatioOne {
-			t.Errorf("%s: with a ratio of 1, the 20 s figure is %d blocks, want %d", row.name, known, row.atRatioOne)
+			t.Errorf("%s: with a ratio of 1, the figure at the limit is %d blocks, want %d", row.name, known, row.atRatioOne)
 		}
-		figure := row.r.Figure(20)
+		figure := row.r.Figure(Limit)
 		if figure != row.figure {
-			t.Errorf("%s: the 20 s figure is %d blocks, want %d", row.name, figure, row.figure)
+			t.Errorf("%s: the figure at the limit is %d blocks, want %d", row.name, figure, row.figure)
 		}
-		if twelve := row.r.Figure(12); twelve != row.twelve {
-			t.Errorf("%s: the 12 s figure is %d blocks, want %d", row.name, twelve, row.twelve)
+		if mark := row.r.Figure(Mark); mark != row.mark {
+			t.Errorf("%s: the figure at the mark is %d blocks, want %d", row.name, mark, row.mark)
 		}
 		if bound := row.r.Bound(); bound != figure-figure%1000 {
-			t.Errorf("%s: the bound is %d blocks, want the 20 s figure %d rounded down to a thousand", row.name, bound, figure)
+			t.Errorf("%s: the bound is %d blocks, want the figure at the limit, %d, rounded down to a thousand", row.name, bound, figure)
 		}
 		if away := math.Abs(float64(known)/figureOfTheReference - 1); !row.ownSet && away >= 0.03 {
-			t.Errorf("%s: with a ratio of 1, the 20 s figure is %d blocks, which is %.1f %% away from that of the reference; want less than 3 %%", row.name, known, 100*away)
+			t.Errorf("%s: with a ratio of 1, the figure at the limit is %d blocks, which is %.1f %% away from that of the reference; want less than 3 %%", row.name, known, 100*away)
 		}
 	}
 }
@@ -132,8 +132,8 @@ func TestAMachineSlowerThanCIKeepsItsOwnFigure(t *testing.T) {
 	if factor := slower.LoadFactor(); factor != 1 {
 		t.Errorf("LoadFactor() = %g, want 1", factor)
 	}
-	if figure, own := slower.Figure(20), figureInCI(slower, 1); figure != own {
-		t.Errorf("the 20 s figure is %d blocks, want its own, %d", figure, own)
+	if figure, own := slower.Figure(Limit), figureInCI(slower, 1); figure != own {
+		t.Errorf("the figure at the limit is %d blocks, want its own, %d", figure, own)
 	}
 }
 
@@ -152,7 +152,7 @@ func TestARecordThatLacksAMeasurementIsRefused(t *testing.T) {
 	t.Parallel()
 	text := string(measured().Text())
 	for _, row := range []struct{ name, text, names string }{
-		{"no JSON", "calibration: the 12 s figure", ""},
+		{"no JSON", "calibration: the set as built", ""},
 		{"no baseline", strings.Replace(text, "20261229092756_baseline.up.sql", "", 1), "baseline"},
 		{"a short commit", strings.Replace(text, strings.Repeat("a", 40), "aaaaaaa", 1), "commit"},
 		{"no job", strings.Replace(text, measured().Job, "", 1), "job"},

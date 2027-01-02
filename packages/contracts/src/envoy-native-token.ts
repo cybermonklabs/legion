@@ -51,16 +51,28 @@ export interface TokenAnswer {
   readonly member?: TokenMember;
 }
 
-export function readProjectKeys(r: RecordReader, max = Number.POSITIVE_INFINITY): string[] {
-  const projects = r.array("projects");
-  if (projects.length > max) r.fail(`projects holds more than ${max} keys`);
+export function readProjectKeys(
+  r: RecordReader,
+  name: string,
+  max = Number.POSITIVE_INFINITY
+): string[] {
+  return checkProjectKeys(r, name, r.array(name), max);
+}
+
+export function checkProjectKeys(
+  r: RecordReader,
+  name: string,
+  projects: readonly unknown[],
+  max: number
+): string[] {
+  if (projects.length > max) r.fail(`${name} holds more than ${max} keys`);
   const keys = projects.map((project) =>
     typeof project === "string" && PROJECT_KEY_PATTERN.test(project)
       ? project
-      : r.fail("projects holds no project key")
+      : r.fail(`${name} holds no project key`)
   );
   if (keys.some((key, i) => i > 0 && (keys[i - 1] as string) >= key)) {
-    r.fail("projects is not sorted and unique");
+    r.fail(`${name} is not sorted and unique`);
   }
   return keys;
 }
@@ -79,7 +91,7 @@ export function readTokenAnswer(r: RecordReader): TokenAnswer {
     ),
     read_only: r.boolean("read_only"),
     approve_only: r.boolean("approve_only"),
-    projects: readProjectKeys(r),
+    projects: readProjectKeys(r, "projects"),
     ...(r.has("owner") ? { owner: r.matching("owner", isContextOwner, "a session's owner") } : {}),
     binding_generation: r.integer("binding_generation"),
     on_behalf_of: r.matching("on_behalf_of", isOnBehalfOf, ON_BEHALF_OF_RULE),

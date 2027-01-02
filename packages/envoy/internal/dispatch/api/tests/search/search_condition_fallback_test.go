@@ -20,9 +20,9 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -98,7 +98,7 @@ func (d *firstReadAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 		}
 	}
 	ctx = d.StatementRecorder.TraceQueryStart(ctx, conn, data)
-	if limit, sets := statementTimeoutOf(data.SQL); sets && d.betweenReads(conn) {
+	if limit, sets, err := statementTimeoutOf(lastStatementOf(data.SQL)); sets && err == nil && d.betweenReads(conn) {
 		d.mu.Lock()
 		d.limits = append(d.limits, limit)
 		d.mu.Unlock()
@@ -117,7 +117,7 @@ func (d *firstReadAhead) limitsBetweenReads() []int64 {
 	return slices.Clone(d.limits)
 }
 
-var shareLookups = []string{searchkit.SearchBM25ProjectSharesForTest, core.SearchKeywordListRowsKeptForTest, core.SearchKeywordListRowsReachedForTest}
+var shareLookups = []string{searchkit.SearchBM25ProjectSharesForTest, searchkit.SearchKeywordListRowsKept, searchkit.SearchKeywordListRowsReached}
 
 type shareLookupAhead struct {
 	*storetest.StatementRecorder
@@ -133,7 +133,7 @@ type shareLookupAhead struct {
 func (d *shareLookupAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	limit, sets := statementTimeoutOf(data.SQL)
+	limit, sets, err := statementTimeoutOf(lastStatementOf(data.SQL))
 	switch {
 	case slices.Contains(shareLookups, data.SQL):
 		if d.search == conn {
@@ -142,7 +142,7 @@ func (d *shareLookupAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 		d.search, d.limit = conn, 0
 		d.ahead.Add(int64(d.by))
 	case d.search != conn:
-	case sets:
+	case sets && err == nil:
 		d.limit = limit
 	case strings.Contains(data.SQL, bm25ReadSQLStart):
 		d.after = append(d.after, d.limit)
@@ -157,14 +157,19 @@ func (d *shareLookupAhead) limitsAfterLookups() (limits []int64, reads int) {
 	return slices.Clone(d.after), d.reads
 }
 
-func statementTimeoutOf(sql string) (milliseconds int64, sets bool) {
-	const setting = "set local statement_timeout = "
-	at := strings.LastIndex(sql, setting)
-	if at < 0 {
-		return 0, false
+const statementTimeoutSet = "set local statement_timeout = "
+
+func statementTimeoutOf(statement string) (milliseconds int64, sets bool, err error) {
+	value, sets := strings.CutPrefix(strings.TrimSpace(statement), statementTimeoutSet)
+	if !sets {
+		return 0, false, nil
 	}
-	milliseconds, err := strconv.ParseInt(strings.TrimSpace(sql[at+len(setting):]), 10, 64)
-	return milliseconds, err == nil
+	milliseconds, err = strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+	return milliseconds, true, err
+}
+
+func lastStatementOf(sql string) string {
+	return sql[strings.LastIndex(sql, ";")+1:]
 }
 
 func anotherConnectionsTimeout(t *testing.T, w *fallbackWorld) func() {
@@ -396,7 +401,7 @@ func TestABroadenedReadPastItsBoundFailsTheSearch(t *testing.T) {
 	ctx := t.Context()
 	apitest.CreateSearchIssue(t, w.handler, "FALL", "Keeper ledger", strings.Repeat("The lighthouse keeper logs the tide at dawn. ", 4000))
 	apitest.DrainSearchItems(t, ctx, w.database)
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: fallbackParagraph(fallbackAbsentPhrase), Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: fallbackParagraph(fallbackAbsentPhrase), Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer})
 	for _, row := range []struct {
 		name      string
 		cut       bool
@@ -550,7 +555,7 @@ func TestABroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) {
 					}
 				}
 				if !row.finds {
-					if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"SEARCH_TIMEOUT"`) {
+					if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != apicode.SearchTimeout.V1Name() {
 						t.Fatalf("the search answered %d %s, want 503 SEARCH_TIMEOUT: three comments hold its words", response.Code, response.Body.String())
 					}
 					return

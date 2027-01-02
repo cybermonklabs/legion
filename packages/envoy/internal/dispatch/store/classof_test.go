@@ -6,8 +6,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlparse"
 )
+
+// ClassOf is what sql does to rows, read from its text alone. A text of several statements has the
+// class of the one that does the most, and a text that the reader cannot read is a Write.
+func ClassOf(sql string) Class {
+	return sqlclass.Inspect(sql, MigrationFunctionClass).SentClass()
+}
 
 type classRow struct {
 	sql  string
@@ -68,7 +75,7 @@ var statementClassesCorpus = []classRow{
 	{`select pg_catalog."lo_get"(12)`, Write},
 	{"select * from public.owner_lock('exclusive', 1, array['owner'], 2.0, 3.0)", Lock},
 	{lineOfOwners, Lock},
-	{fmt.Sprintf(lineOfAdvisories, "hashtextextended(listed.arg, 0)"), Lock},
+	{fmt.Sprintf(lineOfAdvisories, "wanted.key", "hashtextextended(listed.arg, 0)"), Lock},
 	{"select $1::text where pg_try_advisory_xact_lock(hashtext('turn'), 0)", Lock},
 	{"select * from t for update nowait", Lock},
 	{"select * from t for no key update", Lock},

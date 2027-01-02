@@ -4,6 +4,11 @@ go_library(
     name = "conversationnodes",
     srcs = [
         "move_post.go",
+        "operation_addresses.go",
+        "operation_fields.go",
+        "operation_links.go",
+        "operation_places.go",
+        "operation_refusals.go",
         "operations.go",
         "supersession.go",
     ],

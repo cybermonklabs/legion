@@ -19,18 +19,24 @@ import (
 
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type V2Decoder struct {
 	requestkit.V2DecoderKey `dispatch:"private"`
 	arms                    map[string]reflect.Type
-	query                   core.QuerySchema
+	query                   routing.QuerySchema
+	orders                  []keyset.Order
+	ownPage                 routing.OwnPage
 	tooLarge                *apicode.Refused
 }
 
@@ -38,15 +44,15 @@ var (
 	v2Decoders = map[requestkit.V2DecoderKey][]*V2Decoder{}
 )
 
-func cachedV2Decoder(key requestkit.V2DecoderKey, body core.RequestBodyForAPI) (*V2Decoder, error) {
+func cachedV2Decoder(key requestkit.V2DecoderKey, route core.ApiRoute) (*V2Decoder, error) {
 	requestkit.V2DecodersMu.Lock()
 	defer requestkit.V2DecodersMu.Unlock()
 	for _, decoder := range v2Decoders[key] {
-		if maps.Equal(decoder.arms, body.Arms) {
+		if maps.Equal(decoder.arms, route.Body.Arms) && decoder.pagesAs(route) {
 			return decoder, nil
 		}
 	}
-	decoder, err := buildV2Decoder(key, body)
+	decoder, err := buildV2Decoder(key, route)
 	if err != nil {
 		return nil, err
 	}
@@ -60,23 +66,29 @@ func NewV2Decoder(route core.ApiRoute) (*V2Decoder, error) {
 		BodyType: reflect.TypeOf(route.Body.Type), BodyKind: route.Body.Kind,
 		Optional: route.Body.Optional, TextChecked: route.Body.TextChecked,
 		List: route.List, BodyLimit: route.BodyLimitForAPI(),
-		NoSession: route.NoSession, Sensitive: route.Body.Sensitive,
-	}, route.Body)
+		NoSession: route.NoSession, Sensitive: route.Body.Sensitive, Case: route.Ref.Entry && requestkit.RouteWrites(route), SwitchReads: route.SwitchReads,
+	}, route)
 }
 
-func buildV2Decoder(key requestkit.V2DecoderKey, body core.RequestBodyForAPI) (*V2Decoder, error) {
+func buildV2Decoder(key requestkit.V2DecoderKey, route core.ApiRoute) (*V2Decoder, error) {
 	query, err := core.V2QuerySchemaFor(key.QueryType)
 	if err != nil {
 		return nil, fmt.Errorf("its Query: %w", err)
 	}
-	if _, pages := query.Field("limit"); pages && !key.List.Whole && key.List != (core.ListBoundsForAPI{}) &&
+	if _, pages := query.Field("limit"); pages && !key.List.Whole && key.List != (routing.ListBounds{}) &&
 		(key.List.Default < 1 || key.List.Max < key.List.Default) {
 		return nil, fmt.Errorf("its List bounds %+v: a list's default limit is 1 or more, and its largest limit no smaller", key.List)
 	}
-	if err := requestkit.CheckV2Body(body); err != nil {
+	if err := query.CheckOrders(route.Orders); err != nil {
+		return nil, fmt.Errorf("its Orders: %w", err)
+	}
+	if err := requestkit.CheckV2Body(route.Body); err != nil {
 		return nil, fmt.Errorf("its Body: %w", err)
 	}
-	return &V2Decoder{V2DecoderKey: key, arms: maps.Clone(body.Arms), query: query, tooLarge: core.BodyLimitRefusal(key.BodyLimit)}, nil
+	return &V2Decoder{
+		V2DecoderKey: key, arms: maps.Clone(route.Body.Arms), query: query,
+		orders: route.Orders, ownPage: route.OwnPage, tooLarge: core.BodyLimitRefusal(key.BodyLimit),
+	}, nil
 }
 
 func MustV2Decoder(route core.ApiRoute) *V2Decoder {
@@ -100,7 +112,12 @@ func (s *Server) ReadV2Query(decoder *V2Decoder, handler http.HandlerFunc) http.
 
 func (s *Server) ReadV2Body(decoder *V2Decoder, handler http.HandlerFunc) http.HandlerFunc {
 	switch decoder.BodyKind {
-	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
+	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
+	case routing.BodyNone:
+		if decoder.Case {
+			return s.refuseBodyForTheSwitch(decoder, handler)
+		}
+		return handler
 	default:
 		return handler
 	}
@@ -118,8 +135,35 @@ func (s *Server) ReadV2Body(decoder *V2Decoder, handler http.HandlerFunc) http.H
 	}
 }
 
+func (s *Server) refuseBodyForTheSwitch(decoder *V2Decoder, handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Body == nil || r.Body == http.NoBody {
+			handler(w, r)
+			return
+		}
+		lift := requestkit.Of(s.Server).ReadFor(w)
+		data, err := core.ReadBounded(r, decoder.BodyLimit)
+		lift()
+		if err == nil {
+			var names []string
+			if members, unread := core.BodyMembers(data); unread == nil {
+				for _, member := range members {
+					names = append(names, member.Name)
+				}
+			}
+			err = decoder.refuseNamesForTheSwitch(names)
+		}
+		if err != nil {
+			requestkit.Of(s.Server).WriteV2DecodeError(w, r, err)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(data))
+		handler(w, r)
+	}
+}
+
 func (s *Server) ReadV2Upload(decoder *V2Decoder, handler http.HandlerFunc) http.HandlerFunc {
-	if decoder.BodyKind != core.BodyUploadForAPI {
+	if decoder.BodyKind != routing.BodyUpload {
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -137,6 +181,7 @@ func (d *V2Decoder) ReadQuery(r *http.Request) (*http.Request, error) {
 	if err != nil {
 		return r, core.Errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)
 	}
+	d.noteListQuery(r, given)
 	for _, key := range slices.Sorted(maps.Keys(given)) {
 		if _, declared := d.query.Field(key); !declared && (key != "session" || d.NoSession) {
 			keys := d.query.Declared()
@@ -170,7 +215,28 @@ func (d *V2Decoder) ReadQuery(r *http.Request) (*http.Request, error) {
 		}
 		decoded.Query = value.Interface()
 	}
-	return requestkit.WithDecodedV2(r, decoded), nil
+	read := requestkit.WithDecodedV2(r, decoded)
+	page, err := d.openPage(read, decoded)
+	if err != nil {
+		return r, err
+	}
+	decoded.Page = page
+	return read, nil
+}
+
+func (d *V2Decoder) DecodeAgain(r *http.Request) (*http.Request, error) {
+	read, decoded := core.DecodedV2(r)
+	again, err := d.ReadQuery(r)
+	if err != nil || !decoded {
+		return again, err
+	}
+	if read.Delegated {
+		again = requestkit.MarkedDelegated(again)
+	}
+	if !read.BodyRead {
+		return again, nil
+	}
+	return d.ReadBody(again)
 }
 
 func (d *V2Decoder) ReadBody(r *http.Request) (*http.Request, error) {
@@ -179,11 +245,11 @@ func (d *V2Decoder) ReadBody(r *http.Request) (*http.Request, error) {
 		return r, nil
 	}
 	switch d.BodyKind {
-	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
+	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
 		if err := d.readJSON(r, decoded); err != nil {
 			return r, err
 		}
-	case core.BodyUploadForAPI:
+	case routing.BodyUpload:
 		if err := d.readUpload(r, decoded); err != nil {
 			return r, err
 		}
@@ -233,6 +299,13 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 	if err != nil {
 		return nil, err
 	}
+	if typ == reflect.TypeFor[apiissues.PatchIssueV2Input]() {
+		if json.Unmarshal(data, &decoded.Members) == nil {
+			if err := apiissues.RefuseIssuePartSiblings(decoded.Members); err != nil {
+				return nil, err
+			}
+		}
+	}
 	value := reflect.New(typ)
 	read, err := core.DecodeJSONValue(bytes.NewReader(data), value.Interface(), d.tooLarge)
 	if err == nil && !d.TextChecked {
@@ -248,8 +321,10 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 		}
 		return nil, err
 	}
-	if err := json.Unmarshal(data, &decoded.Members); err != nil {
-		return nil, core.InvalidJSONBody(err)
+	if decoded.Members == nil {
+		if err := json.Unmarshal(data, &decoded.Members); err != nil {
+			return nil, core.InvalidJSONBody(err)
+		}
 	}
 	decoded.Raw = data
 	decoded.Body = value.Elem().Interface()
@@ -257,14 +332,14 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 }
 
 func (d *V2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, error) {
-	if d.BodyKind != core.BodyStateUnionForAPI && d.BodyKind != core.BodyKindUnionForAPI {
+	if d.BodyKind != routing.BodyStateUnion && d.BodyKind != routing.BodyKindUnion {
 		return d.BodyType, nil
 	}
 	if !json.Valid(data) {
 		return nil, core.Errorf(apicode.InvalidJSON, "invalid JSON body")
 	}
 	arms := slices.Sorted(maps.Keys(d.arms))
-	if d.BodyKind == core.BodyStateUnionForAPI {
+	if d.BodyKind == routing.BodyStateUnion {
 		var head struct {
 			State *string `json:"state"`
 		}
@@ -273,7 +348,7 @@ func (d *V2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, erro
 		}
 		return d.arms[*head.State], nil
 	}
-	kind, named := path.PathValue("kind"), core.PatternNames(d.Pattern, "kind")
+	kind, named := path.PathValue("kind"), routing.PatternNames(d.Pattern, "kind")
 	if !named {
 		var head struct {
 			Kind *string `json:"kind"`
@@ -288,19 +363,79 @@ func (d *V2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, erro
 	return d.arms[kind], nil
 }
 
+var errMalformedUpload = core.Errorf(apicode.InvalidBody,
+	"invalid multipart body: the Content-Type names a boundary, each part starts with it and has its own headers, and the body ends with it")
+
+type uploadBody struct {
+	io.ReadCloser
+	failed error
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.failed = err
+	}
+	return n, err
+}
+
+// NamesDryRun reports whether name is dry_run in any spelling. At an address with cases, a request
+// that writes it where nothing reads it would write in place of the try that it asks for.
+func NamesDryRun(name string) bool {
+	return strings.EqualFold(strings.NewReplacer("_", "", "-", "").Replace(name), "dryrun")
+}
+
+// DryRunOutsideTheQuery refuses such a request.
+func DryRunOutsideTheQuery(name string) error {
+	return core.InputErrorf(name, apicode.InvalidBody, "dry_run is a parameter of the query, and nothing was written")
+}
+
+func (d *V2Decoder) refuseNamesForTheSwitch(names []string) error {
+	if !d.Case {
+		return nil
+	}
+	for _, name := range names {
+		if d.BodyType != nil && core.DeclaresMember(core.MembersDeclaredBy(d.BodyType), name) {
+			continue
+		}
+		if NamesDryRun(name) {
+			return DryRunOutsideTheQuery(name)
+		}
+		for _, read := range strings.Fields(d.SwitchReads) {
+			if field, place, _ := strings.Cut(read, "="); strings.EqualFold(field, name) {
+				return core.StandsInTheBody(field, place)
+			}
+		}
+	}
+	return nil
+}
+
 func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if contentType != "multipart/form-data" {
-		return d.readJSON(r, decoded)
+		if err := d.readJSON(r, decoded); err != nil {
+			return err
+		}
+		return d.refuseNamesForTheSwitch(slices.Sorted(maps.Keys(decoded.Members)))
 	}
 	limit := d.BodyLimit
-	r.Body = http.MaxBytesReader(core.MaxBytesDiscarder{}, r.Body, limit.Bytes)
+	upload := &uploadBody{ReadCloser: http.MaxBytesReader(core.MaxBytesDiscarder{}, r.Body, limit.Bytes)}
+	r.Body = upload
 	reader, err := r.MultipartReader()
 	if err != nil {
-		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
+		return errMalformedUpload
 	}
 	form, err := reader.ReadForm(1 << 20)
+	if err == nil {
+		defer func() {
+			if err := form.RemoveAll(); err != nil {
+				slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
+			}
+		}()
+		err = core.ReadPastForm(r.Body)
+	}
 	if err != nil {
+		err = errors.Join(err, upload.failed)
 		var tooLarge *http.MaxBytesError
 		var spool *fs.PathError
 		var unread core.BodyReadFailure
@@ -314,13 +449,8 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		case errors.As(err, &unread):
 			return core.UnreadableBody(r, err)
 		}
-		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
+		return errMalformedUpload
 	}
-	defer func() {
-		if err := form.RemoveAll(); err != nil {
-			slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
-		}
-	}()
 	body, err := requestkit.DecodeUploadForm(d.BodyType, form.Value)
 	if err != nil {
 		return err
@@ -328,7 +458,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	declared := core.MembersDeclaredBy(d.BodyType)
 	var ignored []string
 	for name := range form.Value {
-		if _, ok := declared[name]; !ok {
+		if _, ok := declared[name]; !ok && name != contracts.DispatchUploadSourceField {
 			ignored = append(ignored, name)
 		}
 	}
@@ -339,6 +469,9 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	}
 	if len(ignored) > 0 {
 		slices.Sort(ignored)
+		if err := d.refuseNamesForTheSwitch(ignored); err != nil {
+			return err
+		}
 		slog.DebugContext(r.Context(), "dispatch: upload fields the route does not declare were ignored", "route", r.Pattern, "fields", ignored)
 	}
 	decoded.Body = body
@@ -359,7 +492,10 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	if err != nil {
 		return fmt.Errorf("read an upload's spooled file: %w", err)
 	}
-	decoded.File = &core.UploadFile{Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content}
+	decoded.File = &routing.UploadFile{
+		Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content,
+		FilePicker: core.MarksFilePicker(form),
+	}
 	return nil
 }
 
@@ -368,7 +504,7 @@ func UndecodableRoutes(routes []core.ApiRoute) []string {
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		if (!route.Decoded() || route.Body.Sensitive ||
-			(route.Body.Kind != core.BodyJSONForAPI && route.Body.Kind != core.BodyStateUnionForAPI && route.Body.Kind != core.BodyKindUnionForAPI)) &&
+			(route.Body.Kind != routing.BodyJSON && route.Body.Kind != routing.BodyStateUnion && route.Body.Kind != routing.BodyKindUnion)) &&
 			access.AddressesSessions(route.Body) {
 			faults = append(faults, name+": its Body implements routing.SessionAddressing, which requires a non-sensitive JSON body decoded before the authority gate")
 		}

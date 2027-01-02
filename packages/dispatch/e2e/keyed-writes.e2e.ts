@@ -28,7 +28,7 @@ import {
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { openWithRefusedMoves, seedRefusedMoves } from "./foot-floats";
-import { expectStillOnBody, scrollOffsets } from "./frames";
+import { expectStillOnBody, paintedBox, scrollOffsets } from "./frames";
 import { askControls, inboxPane, selectRow } from "./inbox-pane";
 import {
   cutFirstAnswerBody,
@@ -46,6 +46,7 @@ import {
 } from "./keyed-writes";
 import { refuseIssuePatches, stopTrying } from "./pick-writes";
 import { httpsTarget, plainHttpSkipReason } from "./plain-http-origin";
+import { expectClearPresses } from "./press-areas";
 import { sql } from "./psql";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { openSignOut } from "./shell";
@@ -243,18 +244,18 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
 
     await page.clock.fastForward(IDEMPOTENCY_KEY_TTL_MS + 1_000);
     const spent = attempts.length;
-    await runClockUntil(
-      page,
-      expect(indicator).toContainText(
-        `Not confirmed: ${issue.key} set to todo — it may have been saved. ${expiredRetryNote("saved")}`
-      )
-    );
+    const expiredStatus = `Not confirmed: ${issue.key} set to todo — it may have been saved. ${expiredRetryNote("saved")}`;
+    await runClockUntil(page, expect(indicator).toContainText(expiredStatus));
 
     await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(indicator.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
     await expect(composer).toContainText(expiredRetryNote(SEND_KIND_WORDS.comment.made));
     await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(composer.getByRole("button", { name: "Discard draft" })).toBeVisible();
+    await indicator.getByText(expiredStatus, { exact: true }).click();
+    await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    expect(attempts).toHaveLength(spent);
     await page.clock.runFor(60_000);
     expect(attempts).toHaveLength(spent);
     expect((await getIssue(issue.key)).status).toBe(before);
@@ -544,6 +545,47 @@ for (const way of ["its Retry", "a reload"] as const) {
 
 const REVIEW_REASON = "Name the rollback step.";
 
+// SLOW(>=2s): an Inbox load with its card and its document, and a second load, after which the kept Approve is sent again and waits out its deadline.
+test("by touch, Discard of an unconfirmed Approve in the Inbox and the buttons under it each take a press of 44 px that meets no other", async ({
+  browser,
+}) => {
+  await createProject({ key: "KW", name: "Keyed writes" });
+  const issue = await createIssue({ project: "KW", spec: "The plan.\n", title: "A kept Approve" });
+  const spec = issue.primary_artifact_id;
+  const { ask } = withOpenedAsk(await requestApproval(spec, {}, agent));
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await alice.newPage();
+    await outage(page, `**/api/v1/asks/${ask.id}/answer`, "POST");
+    await page.clock.install();
+    await page.goto("/");
+    const card = await askControls(page, ask.id);
+    await expect(card.getByRole("combobox", { name: "Version 1" })).toBeVisible();
+    await card.getByRole("button", { exact: true, name: "Approve" }).click();
+    await expect(pendingWrites(page)).toBeVisible();
+    await page.reload();
+    await expect(card.getByRole("combobox", { name: "Version 1" })).toBeVisible();
+    await expect(pendingWrites(page)).toBeVisible();
+    await page.clock.fastForward(SEND_DEADLINE_MS);
+    await stopTrying(page, "Approval of spec.md").click();
+
+    const discard = card.getByRole("button", { exact: true, name: "Discard" });
+    const changes = card.getByRole("button", { exact: true, name: "Request changes" });
+    await expect(discard).toBeVisible();
+    const [above, under] = await Promise.all([paintedBox(discard), paintedBox(changes)]);
+    expect(
+      (under?.y ?? 0) - ((above?.y ?? 0) + (above?.height ?? 0)),
+      "the space from Discard down to Request changes"
+    ).toBeGreaterThanOrEqual(16);
+    await expectClearPresses(discard.or(changes), "under an unconfirmed Approve");
+  } finally {
+    await alice.close();
+  }
+});
+
 for (const { label, press, recorded, refusal, stopped } of [
   {
     label: "Approval of spec.md",
@@ -610,6 +652,8 @@ for (const { label, press, recorded, refusal, stopped } of [
         );
         if (way === "its Retry") {
           network.end();
+          await expect(card.getByRole("combobox", { name: "Version 2" })).toBeVisible();
+          await page.clock.fastForward(AFTER_A_NEW_VERSION_MS);
           await card.getByRole("button", { exact: true, name: "Retry" }).click();
         } else {
           await page.reload();
@@ -965,6 +1009,7 @@ test("a 20 MB upload repeated while its first request runs is answered 409 KEY_I
     await slowWrites("POST", path, 5_000);
     const page = await alice.newPage();
     const attempts = await recordUploadAttempts(page, path);
+    await page.route("**/api/v2/request-keys/*/received", (route) => route.abort());
     await page.clock.install();
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Artifacts" }).click();

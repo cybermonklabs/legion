@@ -55,67 +55,10 @@ func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error)
 	}
 	kinds, ids, _ := itemKeys(rows)
 	kept, err := upkeep.TakeItems(ctx, tx, kinds, ids)
-	if err != nil {
-		return nil, err
+	if err == nil && len(kept) == 0 {
+		err = errNoRowFree
 	}
-	if kept, err = keepFreeCoverageRows(ctx, tx, rows, kept); err != nil {
-		return nil, err
-	}
-	if len(kept) == 0 {
-		return nil, errNoRowFree
-	}
-	return kept, nil
-}
-
-const lockFreeCoverageRows = `select key from search_coverage_issues where key = any($1) order by key for update skip locked`
-
-const presentCoverageRows = `select key from search_coverage_issues where key = any($1)`
-
-func keepFreeCoverageRows(ctx context.Context, tx pgx.Tx, rows []pendingRow, kept []int) ([]int, error) {
-	var keys []string
-	for _, k := range kept {
-		if rows[k].kind == issueKind {
-			keys = append(keys, rows[k].id)
-		}
-	}
-	if len(keys) == 0 {
-		return kept, nil
-	}
-	stand, err := upkeep.KeptTriggers(ctx, tx)
-	if err != nil || !stand {
-		return kept, err
-	}
-	locked, err := coverageKeys(ctx, tx, lockFreeCoverageRows, keys)
-	if err != nil {
-		return nil, fmt.Errorf("try the coverage rows of the kept issues: %w", err)
-	}
-	present, err := coverageKeys(ctx, tx, presentCoverageRows, keys)
-	if err != nil {
-		return nil, fmt.Errorf("read the coverage rows of the kept issues: %w", err)
-	}
-	free := kept[:0]
-	for _, k := range kept {
-		if id := rows[k].id; rows[k].kind != issueKind || locked[id] || !present[id] {
-			free = append(free, k)
-		}
-	}
-	return free, nil
-}
-
-func coverageKeys(ctx context.Context, tx pgx.Tx, query string, keys []string) (map[string]bool, error) {
-	rows, err := tx.Query(ctx, query, keys)
-	if err != nil {
-		return nil, err
-	}
-	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, err
-	}
-	set := make(map[string]bool, len(found))
-	for _, key := range found {
-		set[key] = true
-	}
-	return set, nil
+	return kept, err
 }
 
 func takeItemOwners(ctx context.Context, q store.Queryer, rows []pendingRow) ([]int, error) {
@@ -289,22 +232,16 @@ func settleChunk(ctx context.Context, deps Deps, rows []pendingRow) (settled int
 
 const retryUpdate = `update embedding_queue q set attempt_count = q.attempt_count + 1, next_attempt_at = v.due`
 
-var retryInput = ` from unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[]) v(kind, id, content_hash, due)
-	where (q.kind, q.id) = (v.kind, v.id) and ` + currentQueueHash + ` and not q.dead`
+var retryInput = ` from unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[], $5::int[], $6::timestamptz[]) v(kind, id, content_hash, pending_since, attempts, due)
+	where (q.kind, q.id, q.pending_since, q.attempt_count) = (v.kind, v.id, v.pending_since, v.attempts) and ` + currentQueueHash + ` and not q.dead`
 
 const retryWritten = ` returning q.kind, q.id, q.content_hash, q.dead, q.attempt_count`
 
 var retryQueueRows = retryUpdate + retryInput + retryWritten
 
 var confirmQueueFailures = retryUpdate + `, confirmed_failures = q.confirmed_failures + 1,
-	dead = q.confirmed_failures + 1 >= $5, dead_model = case when q.confirmed_failures + 1 >= $5 then $6::text end` +
+	dead = q.confirmed_failures + 1 >= $7, dead_model = case when q.confirmed_failures + 1 >= $7 then $8::text end` +
 	retryInput + retryWritten
-
-var markKeptRowsDead = `update embeddings e set dead = true, dead_model = $4
-	from unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash)
-	join embedding_queue q using (kind, id)
-	where (e.kind,e.id,e.content_hash) = (q.kind,q.id,q.content_hash)
-	  and ` + currentQueueHash + ` and not q.dead and q.confirmed_failures + 1 >= $5`
 
 func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool) (map[pendingKey]int, bool) {
 	if ctx.Err() != nil {
@@ -321,32 +258,15 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		}
 		taken := keepOnly(rows, took)
 		kinds, ids, hashes := itemKeys(taken)
-		if permanent {
-			if err := lockVectorRows(ctx, tx, kinds, ids); err != nil {
-				return err
-			}
-		}
 		if err := lockQueuedRows(ctx, tx, kinds, ids, hashes); err != nil {
 			return err
 		}
 		identity := deps.Embedder.Identity()
-		if permanent {
-			kept, err := upkeep.KeptTriggers(ctx, tx)
-			if err != nil {
-				return err
-			}
-			if kept {
-				if _, err := tx.Exec(ctx, markKeptRowsDead,
-					kinds, ids, hashes, identity, retry.DeadLetterAttempts); err != nil {
-					return err
-				}
-			}
-		}
-		next := make([]time.Time, len(taken))
+		queued, next, attempts := make([]time.Time, len(taken)), make([]time.Time, len(taken)), make([]int, len(taken))
 		for i, row := range taken {
-			next[i] = deps.clock().Now().Add(retryDelay(row))
+			queued[i], next[i], attempts[i] = row.pendingSince, deps.clock().Now().Add(retryDelay(row)), row.attempts
 		}
-		query, args := retryQueueRows, []any{kinds, ids, hashes, next}
+		query, args := retryQueueRows, []any{kinds, ids, hashes, queued, attempts, next}
 		if permanent {
 			query, args = confirmQueueFailures, append(args, retry.DeadLetterAttempts, identity)
 		}

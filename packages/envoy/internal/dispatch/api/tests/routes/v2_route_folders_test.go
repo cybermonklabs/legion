@@ -28,23 +28,19 @@ import (
 type routeList struct{ dir, root string }
 
 var (
-	v1Left          = routeList{dir: "../../testdata/v1-routes", root: "/api/v1"}
-	v1Ended         = routeList{dir: "../../testdata/v1-ended", root: "/api/v1"}
-	v2Final         = routeList{dir: "../../../routes/v2/final", root: "/api/v2"}
-	v2Going         = routeList{dir: "../../../routes/v2/going", root: "/api/v2"}
-	v2Ended         = routeList{dir: "../../../routes/v2/ended", root: "/api/v2"}
-	v2AddressFaults = routeList{dir: "../../testdata/v2-address-faults", root: "/api/v2"}
+	v1Left  = routeList{dir: "../../testdata/v1-routes", root: "/api/v1"}
+	v1Ended = routeList{dir: "../../testdata/v1-ended", root: "/api/v1"}
+	v2Going = routeList{dir: "../../../routes/v2/going", root: "/api/v2"}
+	v2Ended = routeList{dir: "../../../routes/v2/ended", root: "/api/v2"}
 )
 
 var noEndedFile = map[string]string{
-	"DELETE /api/v2/agent-tokens/{id}":                      "its owner ends it without a 410, as agreed",
-	"GET /api/v2/agents/{session_id}/comments":              "agreed, and its file in routes/v2/going follows once it is served",
-	"GET /api/v2/merge-bot/target-reports":                  "agreed, and its file in routes/v2/going follows once it is served",
-	"POST /api/v1/comments/{id}/direct-replies":             "agreed, and its file in testdata/v1-routes follows once it is served",
-	"POST /api/v2/agents/{session_id}/comments":             "agreed, and its file in routes/v2/going follows once it is served",
-	"POST /api/v2/comments/{id}/direct-replies":             "agreed, and its file in routes/v2/going follows once it is served",
-	"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state": "agreed, and its file in routes/v2/going follows once it is served",
-	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state":  "agreed, and its file in routes/v2/going follows once it is served",
+	"DELETE /api/v2/agent-tokens/{id}":                     "its owner ends it without a 410, as agreed",
+	"GET /api/v2/agents/{session_id}/comments":             "agreed, and its file in routes/v2/going follows once it is served",
+	"POST /api/v1/comments/{id}/direct-replies":            "agreed, and its file in testdata/v1-routes follows once it is served",
+	"POST /api/v2/agents/{session_id}/comments":            "agreed, and its file in routes/v2/going follows once it is served",
+	"POST /api/v2/comments/{id}/direct-replies":            "agreed, and its file in routes/v2/going follows once it is served",
+	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state": "agreed, and its file in routes/v2/going follows once it is served",
 }
 
 const (
@@ -53,16 +49,14 @@ const (
 	commandDir     = "../../../../../cmd/dispatch"
 )
 
-// TestTheServedV2RoutesAreTheListedOnes holds the /api/v2 routes that a deployment serves to two
-// folders, with one file for each route, named as the files of testdata/v1-routes/ are:
-// routes/v2/final/ has the routes that the API is meant to have, served yet or not, and
-// routes/v2/going/ has every other one, each with what takes its place. going-allowed.txt names the
-// routes that may be there, beside each other one below /api/ that is not final. It is not edited
-// when one of them goes: its file moves from routes/v2/going/ to routes/v2/ended/, and a route that
-// has one there answers 410 and is not served again.
+// TestTheServedV2RoutesAreTheListedOnes holds the old routes of /api/v2 to routes/v2/going/, which has
+// one file for each, named as the files of testdata/v1-routes/ are, with what takes its place. Any other
+// route needs no file. going-allowed.txt names the routes that had one. It is not edited when one of
+// them goes: its file moves from routes/v2/going/ to routes/v2/ended/, and a route that has one there
+// answers 410 and is not served again.
 func TestTheServedV2RoutesAreTheListedOnes(t *testing.T) {
 	t.Parallel()
-	for _, fault := range routeListFaults(servedRoutes(t, "/api/v2"), listedRoutes(t, v2Final), goingRoutes(t), listedRoutes(t, v2Ended), goingAllowed(t), noEndedFile) {
+	for _, fault := range routeListFaults(servedRoutes(t, "/api/v2"), goingRoutes(t), listedRoutes(t, v2Ended), goingAllowed(t), noEndedFile) {
 		t.Error(fault)
 	}
 }
@@ -72,16 +66,7 @@ func TestTheServedV2RoutesAreTheListedOnes(t *testing.T) {
 func TestNoV1RouteIsNew(t *testing.T) {
 	t.Parallel()
 	for _, name := range newRoutes(servedRoutes(t, "/api/v1"), listedRoutes(t, v1Left), goingAllowed(t)) {
-		t.Errorf("%s is a new route of /api/v1, since routes/v2/going-allowed.txt does not name it: a new route needs the yes of the code owner, and belongs in routes/v2/final", name)
-	}
-}
-
-// TestNoRouteIsNewBesideTheVersions holds each address below /api/ that the server answers outside
-// /api/v1, /api/v2 and /api/internal, such as /api/csp-reports, to going-allowed.txt.
-func TestNoRouteIsNewBesideTheVersions(t *testing.T) {
-	t.Parallel()
-	for _, name := range newRoutes(servedRoutes(t, "/api"), nil, goingAllowed(t)) {
-		t.Errorf("%s is a new route outside /api/v1, /api/v2 and /api/internal, since routes/v2/going-allowed.txt does not name it: a new route needs the yes of the code owner, and belongs in routes/v2/final", name)
+		t.Errorf("%s is a new route of /api/v1, which is ending: give it an address under /api/v2", name)
 	}
 }
 
@@ -104,10 +89,11 @@ func TestEachNewV1RouteIsRefused(t *testing.T) {
 	}
 }
 
-// TestTheV2ListsRefuseEachFault gives the two lists made-up routes, each with one fault.
+// TestTheV2ListsRefuseEachFault gives the two lists made-up routes, each with one fault. A route that is in
+// neither has none.
 func TestTheV2ListsRefuseEachFault(t *testing.T) {
 	t.Parallel()
-	const final, unserved = "GET /api/v2/widgets", "GET /api/v2/paints"
+	const stays, unserved = "GET /api/v2/widgets", "GET /api/v2/paints"
 	const leaves, added = "GET /api/v2/widgets/{id}/paint", "GET /api/v2/widgets/{id}/shade"
 	for _, row := range []struct {
 		fault, want string
@@ -115,31 +101,31 @@ func TestTheV2ListsRefuseEachFault(t *testing.T) {
 		going       map[string]string
 		ended       []string
 	}{
-		{fault: "none", served: []string{final}},
-		{fault: "none, with a successor that is not served yet", served: []string{final, leaves}, going: map[string]string{leaves: unserved}},
-		{fault: "none, with a filter of the successor", served: []string{leaves}, going: map[string]string{leaves: final + "?paint={id}"}},
-		{fault: "none, with two successors", served: []string{leaves}, going: map[string]string{leaves: final + " and " + unserved}},
+		{fault: "none", served: []string{stays}},
+		{fault: "none, with a new route", served: []string{stays, added}},
+		{fault: "none, with a new route that goes again", served: []string{added}, going: map[string]string{added: stays}},
+		{fault: "none, with a successor that is not served yet", served: []string{stays, leaves}, going: map[string]string{leaves: unserved}},
+		{fault: "none, with a filter of the successor", served: []string{leaves}, going: map[string]string{leaves: stays + "?paint={id}"}},
+		{fault: "none, with two successors", served: []string{leaves}, going: map[string]string{leaves: stays + " and " + unserved}},
 		{fault: "none, with a successor for programs", served: []string{leaves}, going: map[string]string{leaves: "for programs: GET /api/internal/paints/{id}"}},
 		{fault: "none, with no successor", served: []string{leaves}, going: map[string]string{leaves: "none"}},
-		{fault: "none, with an ended route", served: []string{final}, ended: []string{leaves}},
-		{fault: "served and in no list", want: added + " is served and is not in routes/v2/final", served: []string{final, added}},
-		{fault: "going and not allowed there", want: added + " is in routes/v2/going and not in routes/v2/going-allowed.txt: a new route needs the yes of the code owner", served: []string{added}, going: map[string]string{added: final}},
-		{fault: "in both lists", want: final + " is in routes/v2/final and in routes/v2/going", served: []string{final}, going: map[string]string{final: "none"}},
-		{fault: "a successor that is not final", want: leaves + ` names "GET /api/v2/colours"`, served: []string{leaves}, going: map[string]string{leaves: final + " and GET /api/v2/colours"}},
+		{fault: "none, with an ended route", served: []string{stays}, ended: []string{leaves}},
+		{fault: "a successor outside /api/v2", want: leaves + ` names "GET /api/v1/colours"`, served: []string{leaves}, going: map[string]string{leaves: stays + " and GET /api/v1/colours"}},
 		{fault: "served and ended", want: leaves + " is served and has a file in " + v2Ended.folder(), served: []string{leaves}, going: map[string]string{leaves: "none"}, ended: []string{leaves}},
 		{fault: "no line", want: leaves + ` names ""`, served: []string{leaves}, going: map[string]string{leaves: ""}},
 		{fault: "no route for programs", want: leaves + ` names "for programs: later"`, served: []string{leaves}, going: map[string]string{leaves: "for programs: later"}},
 		{fault: "a route for programs outside /api/internal", want: leaves + ` names "for programs: GET /paints"`, served: []string{leaves}, going: map[string]string{leaves: "for programs: GET /paints"}},
 	} {
-		faults := routeListFaults(row.served, []string{final, unserved}, row.going, row.ended, []string{final, leaves}, map[string]string{leaves: "made up"})
+		faults := routeListFaults(row.served, row.going, row.ended, []string{leaves}, map[string]string{leaves: "made up"})
 		if row.want == "" && len(faults) > 0 || row.want != "" && (len(faults) != 1 || !strings.HasPrefix(faults[0], row.want)) {
 			t.Errorf("%s: the faults are %q, want one that starts with %q", row.fault, faults, row.want)
 		}
 	}
 }
 
-// TestARouteThatWentKeepsItsFile gives one allowed route of each version every state of its file,
-// since a route that went and left no file could come back with nobody asked.
+// TestARouteThatWentKeepsItsFile gives one allowed route of each version every state of its file, since
+// the callers of a route that went and left no file would get a bare 404. A route that stays after all
+// leaves the list with its file.
 func TestARouteThatWentKeepsItsFile(t *testing.T) {
 	t.Parallel()
 	for _, folders := range [][2]routeList{{v2Going, v2Ended}, {v1Left, v1Ended}} {
@@ -147,13 +133,14 @@ func TestARouteThatWentKeepsItsFile(t *testing.T) {
 		file := url.PathEscape(name)
 		moves := name + " went: its file moves from " + from + " to " + to + ", as it is: mkdir -p " + to + " && mv " + from + "/" + file + " " + to + "/. If you have deleted the file, bring it back from main first"
 		for _, row := range []struct {
-			fault, want              string
-			served, left, ended, not bool
+			fault, want                    string
+			served, left, ended, not, kept bool
 		}{
 			{fault: "none, as it is served", served: true, left: true},
 			{fault: "none, as it has ended", ended: true},
 			{fault: "none, as it needs no file", not: true},
 			{fault: "none, as it is served and needs no file", served: true, not: true},
+			{fault: "none, as it stays after all", served: true, kept: true},
 			{fault: "served and its file is gone", want: name + " is served and has no file in " + from + ": give it back the file " + from + "/" + file, served: true},
 			{fault: "gone and its file stayed", want: moves, left: true},
 			{fault: "gone and its file too", want: moves},
@@ -171,7 +158,7 @@ func TestARouteThatWentKeepsItsFile(t *testing.T) {
 			if row.not {
 				without[name] = "made up"
 			}
-			faults := movedFaults(folders[0], folders[1], only(row.served), only(row.left), only(row.ended), []string{name}, without)
+			faults := movedFaults(folders[0], folders[1], only(row.served), only(row.left), only(row.ended), only(!row.kept), without)
 			if row.want == "" && len(faults) > 0 || row.want != "" && (len(faults) != 1 || !strings.HasPrefix(faults[0], row.want)) {
 				t.Errorf("%s %s: the faults are %q, want one that starts with %q", folders[0].root, row.fault, faults, row.want)
 			}
@@ -199,26 +186,27 @@ func TestAWrongFileNameIsToldARightOne(t *testing.T) {
 		{file: "POST%20%2Fapi%2Fv1%2Fwidgets", want: "POST%20%2Fapi%2Fv2%2Fissues"},
 		{file: "notes.txt", want: "GET%20%2Fapi%2Fv2%2Fissues"},
 	} {
-		if _, example := v2Final.route(row.file); example != row.want {
+		if _, example := v2Going.route(row.file); example != row.want {
 			t.Errorf("the example for the file %s is %q, want %q", row.file, example, row.want)
 		}
 	}
 }
 
-// TestEachAddressBelongsToOneRoot gives addresses inside and outside /api/, where a name in braces
-// stands for any part, so it can be api.
+// TestEachAddressBelongsToOneRoot gives addresses inside and outside the versions. A name in braces
+// stands for any part, and /api/ for all below it, so each would be a new address of /api/v1.
 func TestEachAddressBelongsToOneRoot(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
 		"GET /api/v1":                   "/api/v1",
 		"/api/v2/widgets/{id}":          "/api/v2",
 		"POST /api/internal/widgets":    "/api/internal",
-		"GET /api/widgets":              "/api",
-		"GET /api/v10/widgets":          "/api",
-		"GET /api/{version}/widgets":    "/api",
-		"GET /{any}/widgets":            "/api",
+		"GET /api/widgets":              "",
+		"GET /api/v10/widgets":          "",
+		"GET /api/{version}/widgets":    "/api/v1",
+		"GET /{any}/widgets":            "/api/v1",
 		"GET api.example/api/v1/things": "/api/v1",
-		"/api/":                         "/api",
+		"/api/":                         "/api/v1",
+		"GET /api/{$}":                  "",
 		"/":                             "",
 		"GET /{$}":                      "",
 		"GET /ws/live":                  "",
@@ -263,30 +251,17 @@ func mount(mux routing.Mux, address string) {
 	}
 }
 
-func routeListFaults(served, final []string, going map[string]string, ended, allowed []string, without map[string]string) []string {
-	var faults []string
-	for _, name := range served {
-		if _, goes := going[name]; !goes && !slices.Contains(final, name) && !slices.Contains(allowed, name) {
-			faults = append(faults, fmt.Sprintf("%s is served and is not in routes/v2/final, which names every route that /api/v2 is meant to have. Give one of those a filter, a field or a parameter instead, or serve what only a program of this repository calls under /api/internal. A new file in routes/v2/final needs the yes of the code owner", name))
-		}
-	}
+func routeListFaults(served []string, going map[string]string, ended, allowed []string, without map[string]string) []string {
 	names := slices.Sorted(maps.Keys(going))
-	leaves := slices.DeleteFunc(slices.Clone(allowed), func(name string) bool { return slices.Contains(final, name) })
-	faults = append(faults, movedFaults(v2Going, v2Ended, served, names, ended, leaves, without)...)
+	faults := movedFaults(v2Going, v2Ended, served, names, ended, allowed, without)
 	for _, name := range names {
-		if slices.Contains(final, name) {
-			faults = append(faults, fmt.Sprintf("%s is in routes/v2/final and in routes/v2/going: delete one of its two files", name))
-		}
-		if !slices.Contains(allowed, name) {
-			faults = append(faults, fmt.Sprintf("%s is in routes/v2/going and not in routes/v2/going-allowed.txt: a new route needs the yes of the code owner, and has its file in routes/v2/final", name))
-		}
 		address, forPrograms := strings.CutPrefix(going[name], routes.ForPrograms)
 		if going[name] == routes.NoSuccessor || forPrograms && programsAddress.MatchString(address) {
 			continue
 		}
 		for successor := range strings.SplitSeq(going[name], routes.SuccessorJoin) {
-			if route, _, _ := strings.Cut(successor, "?"); !slices.Contains(final, route) {
-				faults = append(faults, fmt.Sprintf("%s names %q as what takes its place, which has no file in routes/v2/final: write one or more of those routes, each with the query that it needs, joined by \" and \", or none, or for programs: with a method and an address below /api/internal", name, successor))
+			if route, _, _ := strings.Cut(successor, "?"); !endedV2Route.MatchString(route) {
+				faults = append(faults, fmt.Sprintf("%s names %q as what takes its place, which is no route of /api/v2: write one or more of its routes, each with the query that it needs, joined by \" and \", or none, or for programs: with a method and an address below /api/internal", name, successor))
 			}
 		}
 	}
@@ -310,7 +285,11 @@ func movedFaults(from, to routeList, served, left, ended, allowed []string, with
 		case !serves && (stays || !needsNone && !slices.Contains(ended, name)):
 			faults = append(faults, fmt.Sprintf("%s went: its file moves from %[2]s to %[3]s, as it is: mkdir -p %[3]s && mv %[2]s/%[4]s %[3]s/. If you have deleted the file, bring it back from main first", name, from.folder(), to.folder(), file))
 		case serves && !stays && !needsNone:
-			faults = append(faults, fmt.Sprintf("%s is served and has no file in %[2]s: give it back the file %[2]s/%[3]s, as main has it. It is a name of routes/v2/going-allowed.txt, so nobody has to say yes to that", name, from.folder(), file))
+			fault := fmt.Sprintf("%s is served and has no file in %[2]s: give it back the file %[2]s/%[3]s, as main has it", name, from.folder(), file)
+			if from.root == "/api/v2" {
+				fault += ". If the route stays, take its line out of routes/v2/going-allowed.txt too"
+			}
+			faults = append(faults, fault)
 		}
 	}
 	return faults
@@ -393,16 +372,6 @@ func (list routeList) route(file string) (name, example string) {
 	return name, ""
 }
 
-func (list routeList) without(listed, present []string, state string) []string {
-	var faults []string
-	for _, name := range listed {
-		if !slices.Contains(present, name) {
-			faults = append(faults, fmt.Sprintf("%s is in %s and not %s: delete %[2]s/%[4]s", name, list.folder(), state, url.PathEscape(name)))
-		}
-	}
-	return faults
-}
-
 func (list routeList) folder() string { return path.Join(ownFolder, list.dir) }
 
 func servedRoutes(t *testing.T, root string) []string {
@@ -416,11 +385,12 @@ func apiRoot(name string) string {
 	_, address, _ := strings.Cut(name, "/")
 	first, rest, _ := strings.Cut(address, "/")
 	second, _, _ := strings.Cut(rest, "/")
+	wild := func(part string) bool { return strings.HasPrefix(part, "{") && part != "{$}" }
 	switch {
 	case first == "api" && slices.Contains([]string{"v1", "v2", "internal"}, second):
 		return "/api/" + second
-	case first == "api" || strings.HasPrefix(first, "{") && first != "{$}":
-		return "/api"
+	case first == "api" && (second == "" || wild(second)) || wild(first):
+		return "/api/v1"
 	}
 	return ""
 }

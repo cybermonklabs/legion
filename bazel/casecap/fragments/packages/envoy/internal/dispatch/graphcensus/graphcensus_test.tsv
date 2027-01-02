@@ -20,7 +20,7 @@
 ["TestAnOrphanedNodesLineNamesItsAddressWhole"]	300
 ["TestCensusCountsEveryNodeThatIsNotGone"]	300
 ["TestConcurrentWritesLeaveIssueResolvedEqualToTheWalk"]	300
-["TestDelegatedCommentOwnerCensusAndSizing"]	300
+["TestDelegatedCommentOwnerCensus"]	300
 ["TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode"]	300
 ["TestEveryBackfillBatchTakesTheStoreLockOrder"]	300
 ["TestIssueResolvedEqualsTheWalkAfterEveryWriteKind"]	300
@@ -29,9 +29,6 @@
 ["TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind"]	300
 ["TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore"]	300
 ["TestRowsWhoseNodeIsGoneInAnotherProjectOpenNoTransaction"]	300
-["TestSizingKeepsSizesAndProjectionsWithoutAMigrationGate"]	300
-["TestTheAskCopyCensusCountsCopiesBeforeTheWaitingTypeMigration"]	300
-["TestTheAskCopyCensusCountsTheStoresWaitingTypes"]	300
 ["TestTheBackfillAnalyzesTheColumnsItsWalksReadBy"]	300
 ["TestTheBackfillCausesACommentByTheEventThatStoredIt"]	300
 ["TestTheBackfillGivesEveryRoleTheCensusNamesItsNodeAndItsPage"]	300
@@ -86,18 +83,9 @@
 ["TestTheRoleCensusReadsEveryRoleTheLogEverAddressed"]	300
 ["TestTheScopeFillGivesAnExistingBlockNodeItsDocumentsProject"]	300
 ["TestTheScopeFillStatesTheProjectAsATupleNotOnlyTheColumn"]	300
-["TestTheSizingCountsEveryTupleTheWritersAppend"]	300
-["TestTheSizingPrintsNoDateWhereNothingIsOwed"]	300
-["TestTheSizingReadsADatabaseBeforeTheVersionForm"]	300
-["TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares"]	300
-["TestTheSizingReadsTheBacklogInEachStateOfTheMarkAndTheRetirements"]	300
-["TestTheSizingReportsTheOwedDocumentsAndTheAgeOfTheOldest"]	300
-["TestTheSizingRunsOnADatabaseWithNoStore"]	300
 ["TestTheStaleLensSweepTakesTheStoreLockOrder"]	300
 ["TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt"]	300
 ["TestTheStoreCensusReadsOneSnapshot"]	300
 ["TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot"]	300
 ["TestTheStoreCensusRefusesAKindThatCheckedNoRow"]	300
 ["TestTheStoreCensusReportsARowWhoseNodeIsGone"]	300
-["TestTwoSizingRunsOverAnUnchangedDatabaseAgree"]	300
-["TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy"]	300

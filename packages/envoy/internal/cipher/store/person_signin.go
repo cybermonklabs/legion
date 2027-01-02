@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-var ErrSignInRevoked = errors.New("store: the person has revoked this machine's sign-in")
+var ErrSignInRevoked = errors.New("store: the person's sign-in on this machine was revoked")
 
 var ErrSignInMachineChanged = errors.New("store: this sign-in was made on another machine")
 
@@ -47,6 +47,12 @@ type SignInState struct {
 	Ended   bool
 	Approve bool
 	Request *ApproveRequest
+}
+
+type SignInRevoked struct {
+	Thumbprint string
+	Ended      bool
+	Tokens     int
 }
 
 func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in SignInTrade) (SignInState, error) {
@@ -169,35 +175,36 @@ func SubjectSignInsTx(ctx context.Context, tx pgx.Tx, person string, account Iss
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (string, int, error) {
-	var found int
-	var thumbprint *string
+// RevokePersonSignInTx also names the key of a sign-in that an earlier call ended. Once the database is
+// restored from a backup, the log is the only list of the sign-ins revoked since, and the line of the
+// call that ended one can be lost.
+func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (SignInRevoked, error) {
+	var revoked SignInRevoked
 	err := tx.QueryRow(ctx, `with target as (
-			select id from person_signins where id = $1 and person = $2 for no key update
+			select id, thumbprint from person_signins where id = $1 and person = $2 for no key update
 		), revoked as (
 			update person_signins set revoked_at = clock_timestamp()
 			where id in (select id from target) and revoked_at is null
-			returning thumbprint
+			returning 1
 		)
-		select (select count(*) from target), (select thumbprint from revoked)`, id, person).Scan(&found, &thumbprint)
+		select thumbprint, exists (select from revoked) from target`, id, person).Scan(&revoked.Thumbprint, &revoked.Ended)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SignInRevoked{}, ErrNoSignIn
+	}
 	if err != nil {
-		return "", 0, err
+		return SignInRevoked{}, err
 	}
-	if found == 0 {
-		return "", 0, ErrNoSignIn
+	if !revoked.Ended {
+		return revoked, nil
 	}
-	if thumbprint == nil {
-		return "", 0, nil
+	if err := lockSignInEnds(ctx, tx, person, revoked.Thumbprint, nil); err != nil {
+		return SignInRevoked{}, err
 	}
-	if err := lockSignInEnds(ctx, tx, person, *thumbprint, nil); err != nil {
-		return "", 0, err
-	}
-	var ended int
 	if err := tx.QueryRow(ctx, `with tokens as (`+endSignInTokensSQL+` returning 1)
 		select (select count(*) from tokens) + (select count(*) from oauth_narrowed_access_tokens n
 			join launcher_credentials credential on credential.id = n.credential_id
-			where credential.key_thumbprint = $2 and `+oauthstore.NarrowedLive+`)`, person, *thumbprint).Scan(&ended); err != nil {
-		return "", 0, err
+			where credential.key_thumbprint = $2 and `+oauthstore.NarrowedLive+`)`, person, revoked.Thumbprint).Scan(&revoked.Tokens); err != nil {
+		return SignInRevoked{}, err
 	}
-	return *thumbprint, ended, nil
+	return revoked, nil
 }

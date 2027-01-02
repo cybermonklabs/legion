@@ -24,6 +24,7 @@ def web_test_shard(name, files, srcs, tags = [], size = "medium", bun_args = [])
         specs = files,
         stack = "none",
         roots = [
+            "web/scripts/contributions/preload.ts",
             "web/src/__tests__/register-dom.ts",
             "web/src/__tests__/setup.ts",
             "@legion/test-fixtures/row-deadline",

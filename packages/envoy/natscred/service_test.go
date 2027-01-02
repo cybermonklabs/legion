@@ -821,6 +821,7 @@ func TestTheConnectUserCheckTakesTheServiceUsers(t *testing.T) {
 		"audit-drill":             true,
 		"audit-drill-control":     true,
 		"audit-read":              false,
+		"wake-advisories":         false,
 		"audit-drill-":            false,
 		"hold-census":             true,
 		"connection-cut":          true,

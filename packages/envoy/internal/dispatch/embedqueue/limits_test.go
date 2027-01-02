@@ -257,14 +257,31 @@ func (h recordHook) Handle(ctx context.Context, record slog.Record) error {
 	return h.Handler.Handle(ctx, record)
 }
 
+func passRecords(records *logtest.Recorder, level slog.Level, message string) []slog.Record {
+	var matched []slog.Record
+	for _, record := range records.Records() {
+		if record.Level == level && record.Message == message {
+			matched = append(matched, record)
+		}
+	}
+	return matched
+}
+
+func attrsOf(record slog.Record) map[string]slog.Value {
+	attrs := map[string]slog.Value{}
+	record.Attrs(func(attr slog.Attr) bool {
+		attrs[attr.Key] = attr.Value
+		return true
+	})
+	return attrs
+}
+
 //nolint:paralleltest // it reads the throttled-group warning through the default logger (logtest.SetDefault).
 func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssue(t, database, "THWR", "THWR-1", "Title of THWR-1")
 	queueClock := newQueueClock(t, database)
-	storedBefore := 0
 	model := &oneTextEmbedder{call: func(string) ([][]float32, error) {
-		mustExec(t, database.Pool, `update embedding_queue set attempt_count = $1 where kind = 'issue' and id = 'THWR-1'`, storedBefore)
 		return nil, embedtest.FakeThrottleError{Code: "ThrottlingException"}
 	}}
 	deps := Deps{Store: database, Embedder: model, Clock: queueClock}
@@ -304,7 +321,7 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 
 	mustExec(t, database.Pool, `drop trigger refuse_retry on embedding_queue`)
 	forceEligible(t, database, "issue", "THWR-1")
-	storedBefore = 3
+	mustExec(t, database.Pool, `update embedding_queue set attempt_count = 3 where kind = 'issue' and id = 'THWR-1'`)
 	if _, _, blocked, throttled, err := testBatch(t, context.Background(), deps); err != nil || blocked || !throttled {
 		t.Fatalf("ProcessBatch with the retry write allowed = %v, %v, %v; want not blocked, throttled", blocked, throttled, err)
 	}
@@ -314,8 +331,8 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 	}
 	line, row := attrsOf(lines[len(lines)-1]), atWarning[len(atWarning)-1]
 	attempt, retryIn := line["attempt"].Int64(), line["retryIn"].Duration()
-	if attempt != 4 || retryIn != retry.Delay(1) {
-		t.Errorf("the WARN names attempt %d, retryIn %v; want the stored attempt 4 and %v", attempt, retryIn, retry.Delay(1))
+	if attempt != 4 || retryIn != retry.Delay(4) {
+		t.Errorf("the WARN names attempt %d, retryIn %v; want the stored attempt 4 and %v", attempt, retryIn, retry.Delay(4))
 	}
 	if row.attempts != int(attempt) {
 		t.Errorf("as the WARN naming attempt %d was written THWR-1 held attempt %d: the line came before its retry was written", attempt, row.attempts)

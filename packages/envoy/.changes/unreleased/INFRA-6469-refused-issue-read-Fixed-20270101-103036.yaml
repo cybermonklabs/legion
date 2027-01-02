@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An issue page leaves the issue as soon as Dispatch refuses its read after a loss of access, and no longer waits for retries behind other background reads.
+time: 2027-01-01T10:30:36Z
+custom:
+  Issue: INFRA-6469

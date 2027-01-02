@@ -18,7 +18,7 @@ import (
 func TestIntakeResendHelp(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"intake", "resend", "--help"}
-	if code := run(t.Context(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 0 {
+	if code := run(t.Context(), args, &stdout, &stderr, closed(t)); code != 0 {
 		t.Fatalf("resend --help exited %d, want 0", code)
 	}
 	if stdout.Len() != 0 || stderr.Len() == 0 {
@@ -32,7 +32,7 @@ func TestIntakeResendRequiresQueueSettings(t *testing.T) {
 	t.Setenv("ENVOY_INTAKE_QUEUE_OTHER", "")
 	var stdout, stderr bytes.Buffer
 	args := []string{"intake", "resend"}
-	code := run(t.Context(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t))
+	code := run(t.Context(), args, &stdout, &stderr, closed(t))
 	if code != 2 || !strings.Contains(stderr.String(), "ENVOY_INTAKE_FAILED is required") {
 		t.Fatalf("resend with missing settings returned %d and stderr %q", code, stderr.String())
 	}
@@ -220,7 +220,7 @@ func TestIntakeResendDistinguishesEmptyQueueFromReadFailure(t *testing.T) {
 			fixture := newResendInvocation(t)
 			fixture.queues[0].batch = []queue.Taken{}
 			fixture.queues[0].takeErr = tc.err
-			code := resendBatch(ctx, fixture.queues[0], nil, 1, &fixture.stdout, &fixture.stderr, nil)
+			code := resendBatch(ctx, fixture.queues[0], nil, 1, &fixture.stdout, &fixture.stderr)
 			if tc.want == "" {
 				if code != 0 || fixture.stdout.String() != "Resent 0 of 0 failed deliveries.\n" || fixture.stderr.Len() != 0 {
 					t.Fatalf("empty queue: exit %d, stdout %q, stderr %q", code, &fixture.stdout, &fixture.stderr)

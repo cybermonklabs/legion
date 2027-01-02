@@ -24,33 +24,52 @@ const migrationFiles = ":(glob)" + daemon + "/internal/store/migrations/*.up.sql
 
 func main() {
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
+	static := flag.Bool("static", false, "check without PostgreSQL, and leave to --replay each index check that only the replay can make")
 	apply := flag.String("apply-migrations", "", "apply candidate migrations to the isolated test template given by the replay")
 	records := flag.Bool("records", false, "check only that the candidate has the file of each accepted-migration record")
 	release := flag.Bool("release", false, "with --records: the candidate is a release of main, so a record whose file it lacks fails the check")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: migration-rollback-check [--replay] PREVIOUS_RELEASE CANDIDATE")
+		fmt.Fprintln(os.Stderr, "usage: migration-rollback-check [--replay | --static] PREVIOUS_RELEASE CANDIDATE")
 		fmt.Fprintln(os.Stderr, "       migration-rollback-check --records [--release] CANDIDATE")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if *apply != "" && flag.NArg() == 0 && !*replay && !*records && !*release {
+	if *apply != "" && flag.NArg() == 0 && !*replay && !*static && !*records && !*release {
 		exitOnError(applyReplayMigrations(context.Background(), os.Stdout, *apply))
 		return
 	}
 	if *records {
-		if flag.NArg() != 1 || *replay || *apply != "" {
+		if flag.NArg() != 1 || *replay || *static || *apply != "" {
 			flag.Usage()
 			os.Exit(2)
 		}
 		exitOnError(checkRecords(os.Stdout, flag.Arg(0), *release))
 		return
 	}
-	if flag.NArg() != 2 || *apply != "" || *release {
+	if flag.NArg() != 2 || *apply != "" || *release || *replay && *static {
 		flag.Usage()
 		os.Exit(2)
 	}
-	exitOnError(check(os.Stdout, flag.Arg(0), flag.Arg(1), *replay))
+	run := runStandalone
+	if *replay {
+		run = runWithReplay
+	} else if *static {
+		run = runStatic
+	}
+	exitOnError(check(os.Stdout, flag.Arg(0), flag.Arg(1), run))
 }
+
+// runKind says what a run does with a check that only the replay can make.
+type runKind int
+
+const (
+	// runStandalone refuses it: nothing else will make the check.
+	runStandalone runKind = iota
+	// runStatic lists it as left to the replay, which a separate run with the replay must pass.
+	runStatic
+	// runWithReplay makes it.
+	runWithReplay
+)
 
 func exitOnError(err error) {
 	if err != nil {
@@ -83,7 +102,7 @@ func commit(ref string) (string, error) {
 	return string(bytes.TrimSpace(output)), err
 }
 
-func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
+func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 	previous, err := commit(previousRef)
 	if err != nil {
 		return fmt.Errorf("resolve previous daemon release %q: %w", previousRef, err)
@@ -102,6 +121,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	var loaded []migration
 	var targets []columnChange
 	var indexes []indexCheck
+	var added []string
 	problems := []error{malformedRecords()}
 	var accepted strings.Builder
 	var lasting string
@@ -134,6 +154,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 			problems = append(problems, part.refuseStatements(&accepted, err))
 		}
 		loaded = append(loaded, part)
+		added = append(added, addedColumns(string(sql))...)
 		targets = append(targets, part.changes...)
 		for _, index := range part.indexes {
 			index.Migration = filename
@@ -145,24 +166,43 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	if len(targets) > 0 {
 		problems = append(problems, checkReferences(out, previous, loaded, targets))
 	}
-	if replay {
+	if run == runWithReplay {
 		if err := errors.Join(problems...); err != nil || len(loaded) == 0 {
 			return err
 		}
 		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
-		return replayMigrations(out, previous, release, candidate, len(loaded), indexes, proofs)
+		return replayMigrations(out, previous, release, candidate, len(loaded), indexes, added, proofs)
 	}
+	return finishWithoutReplay(out, problems, indexes, proofs, run)
+}
+
+// finishWithoutReplay ends a run without the replay. Each new index needs the replay to read the
+// previous release's catalog. A standalone run refuses it; a static run lists it as left to the
+// replay and refuses only what it found itself. Each record proof needs the replay too, and each run
+// without the replay refuses it.
+func finishWithoutReplay(out io.Writer, problems []error, indexes []indexCheck, proofs []recordProof, run runKind) error {
+	var needReplay []error
 	for _, index := range indexes {
+		reason := "requires PostgreSQL replay to prove column bounds in the previous release"
 		if index.Method != "btree" {
-			problems = append(problems, index.refusal("requires PostgreSQL replay to check the previous schema"))
-			continue
+			reason = "requires PostgreSQL replay to check the previous schema"
 		}
-		problems = append(problems, index.refusal("requires PostgreSQL replay to prove column bounds in the previous release"))
+		needReplay = append(needReplay, index.refusal(reason))
 	}
+	var unproved []error
 	for _, proof := range proofs {
-		problems = append(problems, fmt.Errorf("record %d requires PostgreSQL replay to prove that migration %s changes nothing in the schema of previous release %s", proof.Version, proof.path, proof.Previous))
+		unproved = append(unproved, fmt.Errorf("record %d requires PostgreSQL replay to prove that migration %s changes nothing in the schema of previous release %s", proof.Version, proof.path, proof.Previous))
 	}
-	return errors.Join(problems...)
+	if run != runStatic {
+		return errors.Join(slices.Concat(problems, needReplay, unproved)...)
+	}
+	if len(needReplay) > 0 {
+		fmt.Fprintf(out, "Left to the replay, which must pass: %d index checks\n", len(needReplay))
+		for _, need := range needReplay {
+			fmt.Fprintf(out, "needs the replay: %v\n", need)
+		}
+	}
+	return errors.Join(append(problems, unproved...)...)
 }
 
 // migrationOrder sorts migration paths by the number their file name starts with, the version in

@@ -90,5 +90,5 @@ func CollectionReady(ctx context.Context, watcher *kvwatch.Watcher, wait time.Du
 		)
 		return false, nil
 	}
-	return watcher.Following(), nil
+	return watcher.Following() && len(watcher.Unread()) == 0, nil
 }

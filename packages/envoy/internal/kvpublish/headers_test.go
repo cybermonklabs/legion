@@ -19,6 +19,7 @@ func TestAConditionalPublishKeepsTheWritersHeaders(t *testing.T) {
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: "HEADERS", Subjects: []string{"list.>"}, Replicas: 3})
 	require.NoError(t, err)
+	cluster.AwaitInterest(t, "list.ses_a")
 	header := map[string][]string{"Envoy-List-Write": {"0123456789abcdef0123456789abcdef"}, "Envoy-List-Before": {"0"}}
 	seq, err := kvpublish.UpdateHeaders(testnats.Context(t), conn, "HEADERS", "list.ses_a", []byte(" {\"topics\":[]}\n"), header, 0)
 	require.NoError(t, err)

@@ -8,50 +8,60 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-const stagingCooldownUntil = `(s.ended_at+case when s.cooldown_count<=1 then interval '30 minutes' when s.cooldown_count=2 then interval '1 hour' when s.cooldown_count=3 then interval '2 hours' else interval '4 hours' end)`
+const stagingInfrastructureVerdicts = `('stalled','cancelled_three_times')`
 const stagingCooldownMatch = ` from merge_bot_stagings s where s.repo=$1 and s.ended_at is not null
  and jsonb_path_query_array(s.members,'$[*].number')=to_jsonb($2::int[])
  and jsonb_path_query_array(s.members,'$[*].head')=to_jsonb($3::text[])`
-const stagingCooldownSelect = `select s.verdict,` + stagingCooldownUntil + `,` + stagingCooldownUntil + `>now()`
-const stagingCooldownOrder = ` order by s.ended_at desc,s.id desc limit 1`
-const stagingCooldownQuery = stagingCooldownSelect + stagingCooldownMatch + stagingCooldownOrder
-const stagingUnitCooldownQuery = stagingCooldownSelect + stagingCooldownMatch + ` and s.unit_count=1` + stagingCooldownOrder
+const stagingCooldownRunQuery = `select coalesce(min(e.n) filter (where e.verdict not in ` + stagingInfrastructureVerdicts + `)-1,count(*)) from (
+ select s.verdict,row_number() over (order by s.ended_at desc,s.id desc) n` + stagingCooldownMatch + `
+ order by s.ended_at desc,s.id desc limit 3) e`
 
-func readStagingCooldown(ctx context.Context, q stagingQuerier, repo string, members []mergebot.Member, unitOnly bool) (mergebot.StagingCooldown, error) {
+func stagingCooldownUntil(endedAt, level string) string {
+	return `(` + endedAt + `+case when ` + level + `<=1 then interval '30 minutes' when ` + level + `=2 then interval '1 hour' when ` + level + `=3 then interval '2 hours' else interval '4 hours' end)`
+}
+
+func memberCooldownLevel(repo, number, head, endedAt, id string) string {
+	return `(select coalesce(min(e.n) filter (where e.verdict not in ` + stagingInfrastructureVerdicts + ` or not e.same_head)-1,count(*)) from (
+ select x.verdict,x.members @> jsonb_build_array(jsonb_build_object('number',` + number + `,'head',` + head + `)) same_head,
+ row_number() over (order by x.ended_at desc,x.id desc) n from merge_bot_stagings x
+ where x.repo=` + repo + ` and x.ended_at is not null and (x.ended_at,x.id)<=(` + endedAt + `,` + id + `)
+ and x.members @> jsonb_build_array(jsonb_build_object('number',` + number + `))
+ order by x.ended_at desc,x.id desc limit 4) e)`
+}
+
+var stagingMemberCooldownsQuery = `select c.number,c.until,c.until>now() from (
+ select k.number,` + stagingCooldownUntil("l.ended_at", memberCooldownLevel("$1", "k.number", "k.head", "l.ended_at", "l.id")) + ` as until
+ from unnest($2::int[],$3::text[]) k(number,head)
+ cross join lateral (select s.ended_at,s.id,s.verdict from merge_bot_stagings s where s.repo=$1 and s.ended_at is not null
+  and s.members @> jsonb_build_array(jsonb_build_object('number',k.number,'head',k.head)) order by s.ended_at desc,s.id desc limit 1) l
+ where l.verdict in ` + stagingInfrastructureVerdicts + `) c`
+
+func (r holdReader) StagingMemberCooldowns(ctx context.Context, repo string, members []mergebot.Member) (map[int]mergebot.StagingCooldown, error) {
 	numbers, heads := stagingHeadKeys(members)
-	query := stagingCooldownQuery
-	if unitOnly {
-		query = stagingUnitCooldownQuery
-	}
-	rows, err := q.Query(ctx, query, repo, numbers, heads)
+	rows, err := r.q.Query(ctx, stagingMemberCooldownsQuery, repo, numbers, heads)
 	if err != nil {
-		return mergebot.StagingCooldown{}, err
+		return nil, err
 	}
 	defer rows.Close()
-	if !rows.Next() {
-		return mergebot.StagingCooldown{}, rows.Err()
+	cooldowns := make(map[int]mergebot.StagingCooldown, len(members))
+	for rows.Next() {
+		var number int
+		var cooldown mergebot.StagingCooldown
+		if err := rows.Scan(&number, &cooldown.Until, &cooldown.Active); err != nil {
+			return nil, err
+		}
+		cooldowns[number] = cooldown
 	}
-	var verdict mergebot.StagingVerdict
-	var cooldown mergebot.StagingCooldown
-	if err := rows.Scan(&verdict, &cooldown.Until, &cooldown.Active); err != nil {
-		return cooldown, err
-	}
-	if verdict != mergebot.StagingStalled && verdict != mergebot.StagingCancelledThrice {
-		return mergebot.StagingCooldown{}, nil
-	}
-	return cooldown, nil
+	return cooldowns, rows.Err()
 }
-func (r holdReader) StagingCooldown(ctx context.Context, repo string, members []mergebot.Member) (mergebot.StagingCooldown, error) {
-	return readStagingCooldown(ctx, r.q, repo, members, false)
-}
-func (r holdReader) StagingUnitCooldown(ctx context.Context, repo string, members []mergebot.Member) (mergebot.StagingCooldown, error) {
-	return readStagingCooldown(ctx, r.q, repo, members, true)
-}
-func (s *Store) StagingCooldown(ctx context.Context, repo string, members []mergebot.Member) (mergebot.StagingCooldown, error) {
-	return (holdReader{s.pool}).StagingCooldown(ctx, repo, members)
-}
-func (s *Store) StagingUnitCooldown(ctx context.Context, repo string, members []mergebot.Member) (mergebot.StagingCooldown, error) {
-	return (holdReader{s.pool}).StagingUnitCooldown(ctx, repo, members)
+
+// StagingMemberCooldowns reads each member's retry deadline at its head. It holds while the latest
+// staging that held the member at that head ended stalled or thrice cancelled. Its level is the row
+// of such endings of the member at that head, whatever else each of them held; any other ending of
+// the member, or a staging of it at another head, ends the row: 30 minutes for one, then 1 hour,
+// 2 hours and 4 hours.
+func (s *Store) StagingMemberCooldowns(ctx context.Context, repo string, members []mergebot.Member) (map[int]mergebot.StagingCooldown, error) {
+	return (holdReader{s.pool}).StagingMemberCooldowns(ctx, repo, members)
 }
 
 func nextStagingCooldownCount(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID) (int, error) {
@@ -59,21 +69,9 @@ func nextStagingCooldownCount(ctx context.Context, tx pgx.Tx, repo string, id uu
 	if err != nil {
 		return 0, err
 	}
-	rows, err := tx.Query(ctx, `select s.verdict,s.cooldown_count`+stagingCooldownMatch+stagingCooldownOrder, repo, numbers, heads)
-	if err != nil {
+	var run int
+	if err := tx.QueryRow(ctx, stagingCooldownRunQuery, repo, numbers, heads).Scan(&run); err != nil {
 		return 0, err
 	}
-	defer rows.Close()
-	if !rows.Next() {
-		return 1, rows.Err()
-	}
-	var verdict mergebot.StagingVerdict
-	var count int
-	if err := rows.Scan(&verdict, &count); err != nil {
-		return 0, err
-	}
-	if verdict == mergebot.StagingStalled || verdict == mergebot.StagingCancelledThrice {
-		return min(4, count+1), nil
-	}
-	return 1, nil
+	return min(4, run+1), nil
 }

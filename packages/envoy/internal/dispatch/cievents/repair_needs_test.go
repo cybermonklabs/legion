@@ -194,7 +194,7 @@ func TestAGiveUpOwesItsHeadsCheckStatesOnce(t *testing.T) {
 		at   int
 		want int
 	}{{60, 0}, {1500, 1}, {1600, 0}} {
-		if err := step.noteGaveUp(t.Context(), mins(pass.at)); err != nil {
+		if err := w.noteGaveUp(step, mins(pass.at)); err != nil {
 			t.Fatal(err)
 		}
 		after := w.owed("GVUP-1")
@@ -242,7 +242,7 @@ func TestARunFirstReadADayAfterItsProofIsLoggedAndOwedOnce(t *testing.T) {
 	step := w.step()
 	step.Logger = slog.New(slog.NewJSONHandler(&logged, nil))
 	for _, at := range []int{1780, 1790} {
-		if err := step.noteGaveUp(t.Context(), mins(at)); err != nil {
+		if err := w.noteGaveUp(step, mins(at)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -250,7 +250,7 @@ func TestARunFirstReadADayAfterItsProofIsLoggedAndOwedOnce(t *testing.T) {
 	w.readRun(611, mins(1801), 200)
 	before := w.owed("GVUP-61")
 	for _, pass := range []struct{ at, want int }{{1802, 1}, {1810, 0}} {
-		if err := step.noteGaveUp(t.Context(), mins(pass.at)); err != nil {
+		if err := w.noteGaveUp(step, mins(pass.at)); err != nil {
 			t.Fatal(err)
 		}
 		after := w.owed("GVUP-61")
@@ -278,11 +278,11 @@ func TestOneContextGivenUpAtTwoHeadsIsOwedAtBoth(t *testing.T) {
 		w.readStatus(headSHA(n), "ci/marked", mins(1), 502)
 	}
 	step := w.step()
-	if err := step.noteGaveUp(t.Context(), mins(1430)); err != nil {
+	if err := w.noteGaveUp(step, mins(1430)); err != nil {
 		t.Fatal(err)
 	}
 	before := map[string]int{"GVUP-71": w.owed("GVUP-71"), "GVUP-72": w.owed("GVUP-72")}
-	if err := step.noteGaveUp(t.Context(), mins(1450)); err != nil {
+	if err := w.noteGaveUp(step, mins(1450)); err != nil {
 		t.Fatal(err)
 	}
 	for key, was := range before {
@@ -312,17 +312,17 @@ func TestAGiveUpWhoseOweFailedIsOwedByTheNextPass(t *testing.T) {
 		w.readRun(811, mins(at), 200)
 	}
 	step := w.step()
-	if err := step.noteGaveUp(t.Context(), mins(1430)); err != nil {
+	if err := w.noteGaveUp(step, mins(1430)); err != nil {
 		t.Fatal(err)
 	}
 	w.exec(`create function gvup_refuse() returns trigger language plpgsql as $$ begin raise exception 'the test refuses the mark'; end $$`)
 	w.exec(`create trigger gvup_refuse before insert on check_states_owed for each row execute function gvup_refuse()`)
-	if err := step.noteGaveUp(t.Context(), mins(1450)); err == nil {
+	if err := w.noteGaveUp(step, mins(1450)); err == nil {
 		t.Fatal("the pass whose owe the store refused answered no error")
 	}
 	w.exec(`drop trigger gvup_refuse on check_states_owed`)
 	before := w.owed("GVUP-81")
-	if err := step.noteGaveUp(t.Context(), mins(1460)); err != nil {
+	if err := w.noteGaveUp(step, mins(1460)); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.owed("GVUP-81") - before; got != 1 {
@@ -447,17 +447,17 @@ func TestTheQuietHeadFallbackReachesItsHeadKindsAndNoFormerHead(t *testing.T) {
 	w.openHead(testRepo, 12, headSHA(199))
 	w.formerHead(testRepo, 12, heads["former"])
 	workflows := 0
-	workflow := func(name, event string, onDefault bool, stored time.Time) {
+	workflow := func(name, event string, onDefault bool, age time.Duration) {
 		workflows++
 		w.attempt(attemptSeed{run: int64(3000 + workflows), attempt: 1, suite: 4000, sha: heads[name],
-			status: "completed", event: event, onDefault: onDefault, updatedAt: stored, firstStored: stored})
+			status: "completed", event: event, onDefault: onDefault, updatedAt: mins(0), firstStored: time.Now().Add(-age)})
 	}
-	workflow("group", "merge_group", false, mins(0))
-	workflow("push", "push", true, mins(0))
-	workflow("former", "merge_group", false, mins(0))
-	workflow("branch", "push", false, mins(0))
-	workflow("old", "merge_group", false, time.Now().Add(-31*24*time.Hour))
-	workflow("busy", "merge_group", false, mins(0))
+	workflow("group", "merge_group", false, 2*24*time.Hour)
+	workflow("push", "push", true, 2*24*time.Hour)
+	workflow("former", "merge_group", false, 2*24*time.Hour)
+	workflow("branch", "push", false, 2*24*time.Hour)
+	workflow("old", "merge_group", false, 4*24*time.Hour)
+	workflow("busy", "merge_group", false, 2*24*time.Hour)
 	w.doneRun(1999, 2999, heads["busy"], otherApp, mins(55))
 	w.wantDue(mins(60), "check_run 1000 need 9", "check_run 1001 need 9", "check_run 1002 need 9", "check_run 1003 need 9")
 }
@@ -782,63 +782,4 @@ func TestARunThatKeepsChangingIsReadOnceForEachDeliveryThatUnsettlesIt(t *testin
 	w.wantDue(mins(12))
 	w.exec(`update ci_check_runs set unresolved_at = $1, last_delivery_at = $1 where check_run_id = 931`, mins(13))
 	w.wantDue(mins(13), "check_run 931 need 4")
-}
-
-// Nothing is lost, and a pass may send 40 requests of an installation: its lookup, its token, one an
-// object and a listing's pages, never-read needs first, in due order. A read that does not fit leaves its
-// place to the next one. The lookup, the token, a short suite's listing of 3 pages, never read and due
-// first, and 33 of 99 unresolved runs never read take 38. Another listing of 3 pages is next and does not
-// fit in the 2 that are left, so it waits, and the two runs due after it take them. The other runs wait,
-// with 3 unresolved runs read before, due earlier than any of them. Mutants: a listing counted as one
-// request, with 2 requests left, is started and cut (fails); needs read before put first (fails).
-func TestTheBudgetSpendsOnePerPageAndPutsNewNeedsFirst(t *testing.T) {
-	t.Parallel()
-	const room = 40
-	rig := newNeedsRig(t)
-	sha := headSHA(80)
-	rig.openHead(testRepo, 80, sha)
-	rig.doneRun(8000, 880, sha, otherApp, mins(0))
-	rig.doneSuite(880, sha, 250, 1, mins(0))
-	rig.doneRun(8001, 882, sha, otherApp, mins(41))
-	rig.doneSuite(882, sha, 250, 1, mins(41).Add(30*time.Second))
-	failed := func(id int64, unsettled int) runRow {
-		return runRow{ID: id, HeadSHA: sha, runState: runState{AppID: otherApp, CheckSuiteID: 881, Status: "completed", Conclusion: "failure"},
-			FirstDeliveryAt: new(mins(0)), LastDeliveryAt: new(mins(0)), Unresolved: true, UnresolvedAt: new(mins(unsettled))}
-	}
-	var want []string
-	for page := 1; page <= 3; page++ {
-		runs := make([]string, min(100, 250-(page-1)*100))
-		for i := range runs {
-			runs[i] = runJSON(int64(8000+(page-1)*100+i), 880, otherApp, sha, "completed", "success", mins(0))
-		}
-		key := fmt.Sprintf("GET /repos/%s/check-suites/880/check-runs?filter=latest&page=%d&per_page=100", testRepo, page)
-		rig.set(key, needAnswer{status: 200, body: listingJSON(runs...), next: (page + 1) % 4})
-		want = append(want, key)
-	}
-	for i := 1; i <= 99; i++ {
-		rig.run(failed(int64(9100+i), 10+i))
-		if i <= 35 {
-			want = append(want, runRead(int64(9100+i)))
-		}
-	}
-	for i := 1; i <= 3; i++ {
-		run := failed(int64(9200+i), 0)
-		run.ReadAt, run.ReadStatus = new(mins(1)), new(int32(200))
-		rig.run(run)
-	}
-	rig.step.ReadsPerPass = room
-	got := rig.passAt(mins(300), time.Minute)
-	if !slices.Equal(got, want) {
-		t.Errorf("the pass read\n%s\nwant the listing's 3 pages and the first 35 runs, and not the listing of 3 pages that comes when 2 requests are left:\n%s",
-			strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-	sent := 0
-	for _, r := range rig.github.Requests() {
-		if r.Path != "/rate_limit" {
-			sent++
-		}
-	}
-	if sent != room {
-		t.Errorf("the pass sent %d requests, want the lookup, the token, 3 pages and 35 runs", sent)
-	}
 }

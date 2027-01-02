@@ -1,5 +1,6 @@
+import type { Artifact, ArtifactReview, AskApproval, AskRead, InboxRow } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
-import { hashKey, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
@@ -12,21 +13,25 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { type ComparedRead, comparedTexts, isText } from "../../api/artifact-version";
-import { api, isReadRefusal } from "../../api/client";
+import {
+  type ComparedRead,
+  comparedTexts,
+  isText,
+  versionsNewestFirst,
+} from "../../api/artifact-version";
+import { errorWorthRetry, isReadRefusal } from "../../api/client";
 import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, ArtifactReview, AskApproval, AskRead, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { StripMeasure } from "../../components/strip-measure";
 import { pagePaneBg } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import type { ApprovalFootPress } from "../ask-body/AskBody";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
-import { liveTextQueryOptions } from "../doc/live-text";
+import { useDocumentQuoteReply } from "../doc/document-quote";
+import { liveTextQueryOptions, versionRead } from "../doc/live-text";
 import { ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
@@ -49,10 +54,10 @@ import { isDecisionAsk } from "./ask-decision";
 import { useBlockQuestionHeld } from "./block-question";
 import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
-import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
+import { askPagePath, type InboxListRow, rowApprovalGate, rowId } from "./list-row";
 import { DocumentLoading, DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { ApprovalLines, askPagePath, waitingRequestLead } from "./ReadingPaneHead";
+import { ApprovalLines, waitingRequestLead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
@@ -112,7 +117,7 @@ function ApprovalFoot({
   ask: InboxRow;
   onAnswered: AskAnswered;
 }): ReactNode {
-  const documents = useRequestDocuments(ask.approval, artifact !== undefined);
+  const documents = useRequestDocuments(ask, artifact !== undefined);
   return (
     <ApprovalRequestReview
       artifact={artifact}
@@ -142,7 +147,7 @@ function questionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
 }
 
 function CardBody(flow: PaneFlowProps): ReactNode {
-  return <PaneFrame head={null}>{questionCard(flow)}</PaneFrame>;
+  return <PaneFrame>{questionCard(flow)}</PaneFrame>;
 }
 
 const MARKED_CHANGES = `.${CHANGED_BLOCK_CLASS}, .${REMOVED_BLOCK_CLASS}`;
@@ -200,7 +205,12 @@ type MarkedAgainst = { by?: NonNullable<AskApproval["approved"]>["by"]; version:
 type ApprovedMark =
   | { readonly approved: MarkedAgainst | undefined; readonly read: "settled" }
   | { readonly read: "reading" }
-  | { readonly read: "failed"; readonly retry: () => void; readonly retrying: boolean };
+  | {
+      readonly error: unknown;
+      readonly read: "failed";
+      readonly retry: () => void;
+      readonly retrying: boolean;
+    };
 
 function markedWords(
   name: string,
@@ -253,6 +263,7 @@ function MarkingLine({
     return (
       <div className="mb-2" data-approval-marking="">
         <QueryError
+          error={mark.error}
           message={markedWords(name, version, mark, counted)}
           onRetry={mark.retry}
           retrying={mark.retrying}
@@ -333,23 +344,11 @@ function useApprovedMark(
   if (read !== undefined) return { approved: latestApproval(read), read: "settled" };
   if (!reviews.isError) return { read: "reading" };
   return {
+    error: reviews.error,
     read: "failed",
     retry: () => void reviews.refetch(),
     retrying: reviews.isFetching,
   };
-}
-
-function versionRead(artifactId: string, version: number | undefined, enabled: boolean) {
-  return queryOptions({
-    enabled: enabled && version !== undefined,
-    queryFn: () => {
-      if (version === undefined) {
-        throw new Error("A version read needs the version to read.");
-      }
-      return api.getArtifactVersion(artifactId, version);
-    },
-    queryKey: ["artifact", artifactId, "version", version],
-  });
 }
 
 function useNewestRow(listed: InboxRow): InboxRow {
@@ -402,7 +401,7 @@ function ApprovalBody({
   const user = useQuery(whoAmIQuery()).data;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: leadSettled });
   const artifact = artifactQuery.data;
-  const documents = useRequestDocuments(approval, artifact !== undefined);
+  const documents = useRequestDocuments(ask, artifact !== undefined);
   const opensOn = askedHere === undefined ? documentToOpen(documents, artifactId) : undefined;
   if (opensOn !== undefined) setAsked({ artifactId: opensOn, askId: ask.id });
   const pickedId = askedHere?.artifactId ?? artifactId;
@@ -426,6 +425,10 @@ function ApprovalBody({
     (pickedVersionQuery.isSuccess && !isText(pickedVersionQuery.data));
   const pickFailed =
     documentUnread || versionUnread || (picked !== undefined && latestVersion === undefined);
+  const pickUnread = [
+    ...(documentUnread || latestVersion === undefined ? [pickedQuery] : []),
+    ...(versionUnread ? [pickedVersionQuery] : []),
+  ];
   const pickReady =
     settled &&
     picked !== undefined &&
@@ -481,6 +484,8 @@ function ApprovalBody({
     enabled: readsAsks,
   });
   const liveTextQuery = useQuery({ ...liveTextQueryOptions(shownId), enabled: readsAsks });
+  const [quoteRefusal, setQuoteRefusal] = useState<string>();
+  const quoteReply = useDocumentQuoteReply(shownArtifact, false, shownVersion, setQuoteRefusal);
   const servedAsk = (blockId: string): ServedAsk | undefined =>
     servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, shownId, blockId);
   const opened = isText(versionQuery.data) ? ask.id : undefined;
@@ -542,7 +547,7 @@ function ApprovalBody({
   const head = columnHead({ ask, viewer });
 
   return (
-    <PaneFrame content={content} head={null} scroller={scroller}>
+    <PaneFrame content={content} scroller={scroller}>
       <AskCard
         approvalAwaits={requestAwaitsDecision(documents)}
         approvalFoot={
@@ -607,15 +612,9 @@ function ApprovalBody({
               )}
               {pickFailed ? (
                 <QueryError
+                  error={errorWorthRetry(pickUnread.map((read) => read.error))}
                   message={documentUnread ? `Could not open ${pickedName}.` : DOCUMENT_READ_FAILED}
-                  onRetry={() =>
-                    Promise.all([
-                      documentUnread || latestVersion === undefined
-                        ? pickedQuery.refetch()
-                        : undefined,
-                      versionUnread ? pickedVersionQuery.refetch() : undefined,
-                    ])
-                  }
+                  onRetry={() => Promise.all(pickUnread.map((read) => read.refetch()))}
                   retrying={pickedQuery.isFetching || pickedVersionQuery.isFetching}
                 />
               ) : null}
@@ -635,6 +634,7 @@ function ApprovalBody({
                     onNextChange={offersNextChange ? nextChange : undefined}
                     version={shown.version}
                   />
+                  {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
                   <VersionView
                     artifactId={shown.artifact.id}
                     asks={[]}
@@ -650,6 +650,7 @@ function ApprovalBody({
                     keepsDrawnOnRefusal
                     key={`${shown.artifact.id}:${shown.version}`}
                     keyScope="inbox"
+                    onQuoteReply={quoteReply}
                     owner={
                       shown.artifact.issue_key === null
                         ? { project: shown.artifact.project, slug: shown.artifact.slug }

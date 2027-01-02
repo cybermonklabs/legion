@@ -1,27 +1,26 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { type ReactNode, useState } from "react";
+import { useNavigate } from "react-router-dom";
 
-import { ApiError, api, isArtifactDeleted } from "../../api/client";
+import { ApiError, api, isArtifactDeleted, subscribersIn } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import { dangerText } from "../../theme/shell-classes";
+import { usePageAddress } from "../../lib/page-address";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
-import { ArtifactBlobView, ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
 import { DeletedDocumentRoute } from "../artifacts/DeletedDocument";
+import { useComparison } from "../artifacts/VersionComparison";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { unsubscribeFailure } from "../issue/unsubscribe-words";
 import { subscribedDocument, useUnsubscribe } from "../issue/useUnsubscribe";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
-import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
-import { ReferencedBy } from "../refs/ReferencedBy";
+import { buildProjectPath, documentRouteOf, type ProjectDocumentRoute } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { buildDispatchReference, documentRoute as documentReferenceRoute } from "../refs/routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
+import { FileContent, FilePage } from "./FilePage";
 import { useProjectArtifact } from "./useProjectArtifact";
 
 function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): ReactNode {
@@ -31,7 +30,7 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
   });
   const unsubscribe = useUnsubscribe(
     subscribedDocument(artifact.id, artifact.name),
-    subscribers.data
+    subscribersIn(subscribers.data)
   );
 
   return (
@@ -39,7 +38,7 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
       <SubscribedAgents
         onUnsubscribe={unsubscribe.mutate}
         ownerLabel={`${artifact.project}/${artifact.slug}`}
-        subscribers={subscribers.isError ? [] : (subscribers.data ?? [])}
+        subscribers={subscribers.isError ? [] : subscribersIn(subscribers.data)}
         unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
       />
       {subscribers.isError ? (
@@ -61,47 +60,35 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
   );
 }
 
-export function DocumentPage(): ReactNode {
-  const location = useLocation();
+function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): ReactNode {
+  const { search } = usePageAddress();
   const navigate = useNavigate();
-  const route = parseProjectPath(location.pathname, location.search);
-  const documentRoute = route?.kind === "document" ? route : undefined;
-  const [showDiff, setShowDiff] = useState(false);
   const [toolbar, setToolbar] = useState<DocumentToolbar | undefined>(undefined);
-  const handleToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
-    setToolbar(next);
-    if (next === undefined) {
-      setShowDiff(false);
-    }
-  }, []);
-  const artifact = useProjectArtifact(documentRoute);
-  usePageReadsPending(documentRoute !== undefined && artifact.isPending);
-  useSelectionBarKeys("document");
-  const query = new URLSearchParams(location.search);
-  const highlightTerm = firstHighlightTerm(query.get("q") ?? "");
-  const project = documentRoute?.project;
+  const artifact = useProjectArtifact(route);
+  usePageReadsPending(artifact.isPending);
+  const highlightTerm = firstHighlightTerm(new URLSearchParams(search).get("q") ?? "");
+  const { item, project, slug, version } = route;
+  const shownToolbar = artifact.data?.kind === "doc" ? toolbar : undefined;
+  const comparison = useComparison(artifact.data, version, shownToolbar?.versions);
   useDocumentTitle(
-    artifact.data === undefined || project === undefined
+    artifact.data === undefined
       ? "Document · Dispatch"
       : `${artifact.data.name} · ${project} · Dispatch`
   );
 
-  if (documentRoute === undefined) {
-    return null;
-  }
   if (artifact.isPending || artifact.isError) {
     const missing = (
       <ArtifactNotFound
         label="Document not found"
-        linkText={`Back to ${documentRoute.project} documents`}
-        to={buildProjectPath({ kind: "documents", project: documentRoute.project })}
+        linkText={`Back to ${project} documents`}
+        to={buildProjectPath({ kind: "documents", project })}
       >
-        <KeptEditsNotFound owner={{ project: documentRoute.project }} slug={documentRoute.slug} />
+        <KeptEditsNotFound owner={{ project }} slug={slug} />
       </ArtifactNotFound>
     );
     if (isArtifactDeleted(artifact.error)) {
       return (
-        <DeletedDocumentRoute owner={{ project: documentRoute.project }} slug={documentRoute.slug}>
+        <DeletedDocumentRoute owner={{ project }} slug={slug}>
           {missing}
         </DeletedDocumentRoute>
       );
@@ -115,61 +102,46 @@ export function DocumentPage(): ReactNode {
       />
     );
   }
-  if (artifact.data === undefined) {
-    return <p className={dangerText}>Could not load this document.</p>;
-  }
 
-  const owner = {
-    artifactId: artifact.data.id,
-    kind: "document" as const,
-    project: documentRoute.project,
-    slug: documentRoute.slug,
-  };
-  const version = documentRoute.version;
-  const item = documentRoute.item;
-  const selectVersion = (nextVersion: number | null) => {
-    setShowDiff(false);
-    navigate(
-      buildProjectPath({
-        kind: "document",
-        project: documentRoute.project,
-        slug: documentRoute.slug,
-        ...(nextVersion === null ? {} : { version: nextVersion }),
-      })
-    );
-  };
-
+  const file = { artifact: artifact.data, comparison, version };
   return (
-    <section className="space-y-6">
-      <ArtifactHeader
-        artifact={artifact.data}
-        highlight={false}
-        isClosed={false}
-        onShowDiffChange={setShowDiff}
-        showDiff={showDiff}
-        showVersionPicker
-        toolbar={artifact.data.kind === "doc" ? toolbar : undefined}
-        version={version}
-      >
-        <DocumentSubscribers artifact={artifact.data} key={artifact.data.id} />
+    <FilePage {...file} toolbar={shownToolbar}>
+      <DocumentSubscribers artifact={artifact.data} key={artifact.data.id} />
+      <FileContent {...file}>
         {artifact.data.kind === "doc" ? (
           <ArtifactDocument
             artifact={artifact.data}
             askId={item?.kind === "ask" ? item.id : undefined}
+            closeComparison={comparison.pair === undefined ? undefined : comparison.toggle}
             commentId={item?.kind === "comment" ? item.id : undefined}
+            factsInHeader
             highlightTerm={highlightTerm}
             isClosed={false}
-            onToolbarChange={handleToolbarChange}
-            onVersionChange={selectVersion}
-            owner={owner}
-            showDiff={showDiff}
+            onToolbarChange={setToolbar}
+            onVersionChange={(next) =>
+              navigate(
+                buildProjectPath({
+                  kind: "document",
+                  project,
+                  slug,
+                  ...(next === null ? {} : { version: next }),
+                })
+              )
+            }
+            owner={{ artifactId: artifact.data.id, kind: "document", project, slug }}
+            paragraphsActive={comparison.pair === undefined}
+            showDiff={false}
             version={version}
           />
-        ) : (
-          <ArtifactBlobView artifact={artifact.data} version={version} />
-        )}
-      </ArtifactHeader>
-      <ReferencedBy reference={buildDispatchReference(documentReferenceRoute(artifact.data))} />
-    </section>
+        ) : undefined}
+      </FileContent>
+    </FilePage>
   );
+}
+
+export function DocumentPage(): ReactNode {
+  const { pathname, search } = usePageAddress();
+  useSelectionBarKeys("document");
+  const route = documentRouteOf(pathname, search);
+  return route === undefined ? null : <ProjectDocument route={route} />;
 }

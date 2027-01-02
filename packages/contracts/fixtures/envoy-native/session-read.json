@@ -1,0 +1,1310 @@
+{
+  "description": "A CI event's reference, and the call read: its form for one stored message (src/envoy-native-session-read.ts and native's session_read.go), its form for a page of a topic, and the request of either form (src/envoy-native-session-read-page.ts and native's session_read_page.go). A row is a text that both decoders read as decoded and both encoders write back as it is, or as encoded where the row has one. A read_only row is one that a later release may send: both decoders read it, and both encoders refuse to write it. A refused row is a text that both decoders refuse, and both refusals end in reason; an empty reason says that the two texts differ. A refused row of one_answers has the request_id that both refusals give, where they give one. A row of ci_references has the subject of the message beside its body, and nothing writes it back. Its decoded is null for a message that is no reference, and it is refused where the message is a reference that cannot be read. A message with the kind unreadable in a row of page_answers stands for one that both decoders name and cannot read, and faults has the ends of their reasons, in the same order.",
+  "ci_references": [
+    {
+      "name": "a status, which has its check's name",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build / linux\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "decoded": {
+        "repository": "acme/widgets",
+        "head_sha": "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+        "kind": "status",
+        "action": "failure",
+        "context": "build / linux"
+      }
+    },
+    {
+      "name": "a check run, which has GitHub's id",
+      "subject": "notifications.github.acme.widgets.ci.check_run.completed",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.check_run.completed\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"check_run\\\",\\\"object_id\\\":1000001,\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "decoded": {
+        "repository": "acme/widgets",
+        "head_sha": "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+        "kind": "check_run",
+        "action": "completed",
+        "object_id": 1000001
+      }
+    },
+    {
+      "name": "a workflow run, which has its attempt too",
+      "subject": "notifications.github.acme.widgets.ci.workflow_run.completed",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.workflow_run.completed\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"workflow_run\\\",\\\"object_id\\\":1000006,\\\"attempt\\\":2,\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "decoded": {
+        "repository": "acme/widgets",
+        "head_sha": "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+        "kind": "workflow_run",
+        "action": "completed",
+        "object_id": 1000006,
+        "attempt": 2
+      }
+    },
+    {
+      "name": "a merge group, which has none of them",
+      "subject": "notifications.github.acme.widgets.ci.merge_group.checks_requested",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.merge_group.checks_requested\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"merge_group\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "decoded": {
+        "repository": "acme/widgets",
+        "head_sha": "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+        "kind": "merge_group",
+        "action": "checks_requested"
+      }
+    },
+    {
+      "name": "a renamed repository's, on the subject of its former name",
+      "subject": "notifications.github.acme.old-widgets.ci.merge_group.destroyed",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.old-widgets.ci.merge_group.destroyed\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"merge_group\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "decoded": {
+        "repository": "acme/widgets",
+        "head_sha": "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+        "kind": "merge_group",
+        "action": "destroyed"
+      }
+    },
+    {
+      "name": "a kind and fields of a later release",
+      "subject": "notifications.github.acme.widgets.ci.deployment.created",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.deployment.created\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"deployment\\\",\\\"place\\\":{\\\"region\\\":\\\"x\\\"},\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\",\"later\":true}",
+      "decoded": {
+        "repository": "acme/widgets",
+        "head_sha": "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+        "kind": "deployment",
+        "action": "created"
+      }
+    },
+    {
+      "name": "the event itself",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"github\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"state\\\":\\\"failure\\\"}\",\"trace_id\":\"t\"}",
+      "decoded": null
+    },
+    {
+      "name": "a receipt, which is on another subject",
+      "subject": "notifications.github.acme.widgets.ci.receipt",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.receipt\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "decoded": null
+    },
+    {
+      "name": "Envoy's word on a subject of another kind",
+      "subject": "notifications.github.acme.widgets.push.main",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.push.main\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "decoded": null
+    },
+    {
+      "name": "an envelope of a newer format",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\",\"format\":2}",
+      "decoded": null
+    },
+    {
+      "name": "a body that is no envelope",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "CI failed",
+      "decoded": null
+    },
+    {
+      "name": "on another subject than its topic",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.success\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference: topic is not its subject"
+    },
+    {
+      "name": "without a payload",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference: payload is not a string"
+    },
+    {
+      "name": "with a payload that is no JSON",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"CI failed\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": ""
+    },
+    {
+      "name": "with a payload that is no JSON object",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"[]\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": ""
+    },
+    {
+      "name": "with a payload that holds a lone surrogate",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"\\ud800\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": ""
+    },
+    {
+      "name": "without a repository",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference repository: not a JSON object"
+    },
+    {
+      "name": "of a repository without its owner",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"widgets\\\"},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference repository: full_name is not an owner and a name"
+    },
+    {
+      "name": "of a part of a repository",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets/docs\\\"},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference repository: full_name is not an owner and a name"
+    },
+    {
+      "name": "without a commit",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference: head_sha is not a whole commit id"
+    },
+    {
+      "name": "of a short commit",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference: head_sha is not a whole commit id"
+    },
+    {
+      "name": "without a kind",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference: kind is not one lowercase word of at most 64 bytes"
+    },
+    {
+      "name": "with an empty name of a check",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference: context is not the name of a check"
+    },
+    {
+      "name": "with the id 0",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11,\\\"object_id\\\":0}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference: object_id is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "with an attempt that is a text",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11,\\\"attempt\\\":\\\"1\\\"}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference: attempt is not a whole number from 1 to 9007199254740991"
+    }
+  ],
+  "one_requests": [
+    {
+      "name": "a message on the session's own list",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":90177}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "log_id": "lENVOY_LOG.0a1b",
+        "log_seq": 90177
+      }
+    },
+    {
+      "name": "a message that a copy names",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":90177,\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"session\":\"ses_a\",\"seq\":48213}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "log_id": "lENVOY_LOG.0a1b",
+        "log_seq": 90177,
+        "copy": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "session": "ses_a",
+          "seq": 48213
+        }
+      }
+    },
+    {
+      "name": "fields of a later release",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":90177,\"later\":1},\"later\":true}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":90177}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "log_id": "lENVOY_LOG.0a1b",
+        "log_seq": 90177
+      }
+    },
+    {
+      "name": "a mailbox alone",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":90177,\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\"}}",
+      "refused": true,
+      "reason": "session read request one: session is not a session id of the native path"
+    },
+    {
+      "name": "a copy without its mailbox",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":90177,\"session\":\"ses_a\",\"seq\":48213}}",
+      "refused": true,
+      "reason": "session read request one: mailbox_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "a copy without its number",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":90177,\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"session\":\"ses_a\"}}",
+      "refused": true,
+      "reason": "session read request one: seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "no message",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}",
+      "refused": true,
+      "reason": "session read request one: not a JSON object"
+    },
+    {
+      "name": "the number 0",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":0}}",
+      "refused": true,
+      "reason": "session read request one: log_seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "no id",
+      "body": "{\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":90177}}",
+      "refused": true,
+      "reason": "session read request: request_id is not 32 lowercase hexadecimal characters"
+    }
+  ],
+  "one_answers": [
+    {
+      "name": "the message",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e1\\\"}\"}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "message",
+          "message": {
+            "log_seq": 90177,
+            "kind": "message",
+            "message_id": "7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e",
+            "first_at": 1798387190000,
+            "publication_digest": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f",
+            "publisher": "github",
+            "mention_dedupe_keys": {
+              "ada": "k1"
+            },
+            "origin_subject": "notifications.github.acme.widgets.ci.status.failure",
+            "origin_project": "",
+            "body": "{\"event_id\":\"e1\"}"
+          }
+        }
+      }
+    },
+    {
+      "name": "a message that is too large for an answer",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"too_large\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "too_large"
+        }
+      }
+    },
+    {
+      "name": "a message that has ended",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"ended\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "ended"
+        }
+      }
+    },
+    {
+      "name": "a message that is not the session's",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"not_for_you\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "not_for_you"
+        }
+      }
+    },
+    {
+      "name": "a status of a later release",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"moved_2\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "moved_2"
+        }
+      },
+      "read_only": true
+    },
+    {
+      "name": "fields of a later release",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e1\\\"}\",\"later\":1},\"later\":true}}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e1\\\"}\"}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "message",
+          "message": {
+            "log_seq": 90177,
+            "kind": "message",
+            "message_id": "7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e",
+            "first_at": 1798387190000,
+            "publication_digest": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f",
+            "publisher": "github",
+            "mention_dedupe_keys": {
+              "ada": "k1"
+            },
+            "origin_subject": "notifications.github.acme.widgets.ci.status.failure",
+            "origin_project": "",
+            "body": "{\"event_id\":\"e1\"}"
+          }
+        }
+      }
+    },
+    {
+      "name": "the mailbox of now is another one",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"other_mailbox\",\"mailbox_id\":\"mENVOY_MAILBOXES.0c2d\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "other_mailbox",
+          "mailbox_id": "mENVOY_MAILBOXES.0c2d"
+        }
+      }
+    },
+    {
+      "name": "the service cannot read it now",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":2000}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "unavailable",
+          "retry_after_ms": 2000
+        }
+      }
+    },
+    {
+      "name": "no status",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{}}",
+      "refused": true,
+      "reason": "session read answer result: status is not one lowercase word of at most 64 bytes",
+      "request_id": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "a message without the message",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\"}}",
+      "refused": true,
+      "reason": "session read answer result message: not a JSON object",
+      "request_id": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "a message without its number",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":0,\"kind\":\"message\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e1\\\"}\"}}}",
+      "refused": true,
+      "reason": "session read answer result message: log_seq is not a whole number from 1 to 9007199254740991",
+      "request_id": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "a message of another kind",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":90177,\"kind\":\"project_removed\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e1\\\"}\"}}}",
+      "refused": true,
+      "reason": "",
+      "request_id": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "the marker of a message that is too large",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":90177,\"kind\":\"too_large\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e1\\\"}\"}}}",
+      "refused": true,
+      "reason": "",
+      "request_id": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "a message without its body",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\"}}}",
+      "refused": true,
+      "reason": "session read answer result message: body is not a string",
+      "request_id": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "an answer that names no request",
+      "body": "{\"result\":{\"status\":\"ended\"}}",
+      "refused": true,
+      "reason": "session read answer: request_id is not 32 lowercase hexadecimal characters"
+    }
+  ],
+  "read_requests": [
+    {
+      "name": "a page behind a place",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":\"notifications.dispatch.acme.issue.>\",\"after\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"log_seq\":90100},\"limit\":50}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "topic": "notifications.dispatch.acme.issue.>",
+        "after": {
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "log_seq": 90100
+        },
+        "limit": 50
+      }
+    },
+    {
+      "name": "a page that begins at a time",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":\"notifications.dispatch.acme.issue.>\",\"since\":1798387190000,\"limit\":100}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "topic": "notifications.dispatch.acme.issue.>",
+        "since": 1798387190000,
+        "limit": 100
+      }
+    },
+    {
+      "name": "a page that begins at the oldest message",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":\"notifications.dispatch.acme.issue.>\",\"limit\":1}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "topic": "notifications.dispatch.acme.issue.>",
+        "limit": 1
+      }
+    },
+    {
+      "name": "a page behind the beginning of the log",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":\"notifications.dispatch.acme.issue.>\",\"after\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"log_seq\":0},\"limit\":50}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "topic": "notifications.dispatch.acme.issue.>",
+        "after": {
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "log_seq": 0
+        },
+        "limit": 50
+      }
+    },
+    {
+      "name": "a page without a limit, which has 50",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":\"notifications.dispatch.acme.issue.>\",\"after\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"log_seq\":90100}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "topic": "notifications.dispatch.acme.issue.>",
+        "after": {
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "log_seq": 90100
+        },
+        "limit": 50
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":\"notifications.dispatch.acme.issue.>\",\"after\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"log_seq\":90100},\"limit\":50}"
+    },
+    {
+      "name": "a topic that the service refuses",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":\"\",\"limit\":50}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "topic": "",
+        "limit": 50
+      }
+    },
+    {
+      "name": "the message that a copy names",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"log_seq\":90177,\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"session\":\"ses_a\",\"seq\":48213}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "log_id": "lNOTIFICATIONS.0a1b",
+        "log_seq": 90177,
+        "copy": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "session": "ses_a",
+          "seq": 48213
+        }
+      }
+    },
+    {
+      "name": "fields that a later release adds",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":\"notifications.dispatch.acme.issue.>\",\"after\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"log_seq\":90100,\"later\":1},\"limit\":50,\"order\":\"newest\"}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "topic": "notifications.dispatch.acme.issue.>",
+        "after": {
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "log_seq": 90100
+        },
+        "limit": 50
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":\"notifications.dispatch.acme.issue.>\",\"after\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"log_seq\":90100},\"limit\":50}"
+    },
+    {
+      "name": "neither a topic nor a message",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"limit\":50}",
+      "refused": true,
+      "reason": "a read of no form"
+    },
+    {
+      "name": "a topic beside a message",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"log_seq\":90177},\"topic\":\"notifications.dispatch.acme.issue.>\"}",
+      "refused": true,
+      "reason": "a read of more than one form"
+    },
+    {
+      "name": "a time beside a place",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":\"notifications.dispatch.acme.issue.>\",\"after\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"log_seq\":90100},\"since\":1798387190000,\"limit\":50}",
+      "refused": true,
+      "reason": "since beside after"
+    },
+    {
+      "name": "a limit of 0",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":\"notifications.dispatch.acme.issue.>\",\"limit\":0}",
+      "refused": true,
+      "reason": "limit is not a whole number from 1 to 100"
+    },
+    {
+      "name": "a limit of 101",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":\"notifications.dispatch.acme.issue.>\",\"limit\":101}",
+      "refused": true,
+      "reason": "limit is not a whole number from 1 to 100"
+    },
+    {
+      "name": "a topic that is no text",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":7,\"limit\":50}",
+      "refused": true,
+      "reason": "topic is not a string"
+    },
+    {
+      "name": "a place without its log",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":\"notifications.dispatch.acme.issue.>\",\"after\":{\"log_seq\":90100},\"limit\":50}",
+      "refused": true,
+      "reason": "log_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "a place without its number",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":\"notifications.dispatch.acme.issue.>\",\"after\":{\"log_id\":\"lNOTIFICATIONS.0a1b\"},\"limit\":50}",
+      "refused": true,
+      "reason": "log_seq is not a whole number from 0 to 9007199254740991"
+    },
+    {
+      "name": "a place of null",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":\"notifications.dispatch.acme.issue.>\",\"after\":null,\"limit\":50}",
+      "refused": true,
+      "reason": "not a JSON object"
+    },
+    {
+      "name": "a time of 0",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topic\":\"notifications.dispatch.acme.issue.>\",\"since\":0,\"limit\":50}",
+      "refused": true,
+      "reason": "since is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a request without its id",
+      "body": "{\"topic\":\"notifications.dispatch.acme.issue.>\",\"limit\":50}",
+      "refused": true,
+      "reason": "request_id is not 32 lowercase hexadecimal characters"
+    }
+  ],
+  "page_answers": [
+    {
+      "name": "a page with a message, a private one and one that was too large",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":true,\"messages\":[{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention.1\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"},{\"log_seq\":90178,\"kind\":\"message\",\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated\",\"origin_project\":\"PRIV\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"},{\"log_seq\":90179,\"kind\":\"too_large\",\"message_id\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\",\"body\":\"{\\\"source\\\":\\\"envoy\\\",\\\"payload\\\":\\\"This message was too large.\\\"}\"}]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": true,
+          "messages": [
+            {
+              "log_seq": 90177,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "kind": "message",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {
+                "ses_a": "mention.1"
+              },
+              "origin_subject": "notifications.dispatch.acme.issue.ACME-1.updated",
+              "origin_project": "ACME",
+              "body": "{\"source\":\"dispatch\",\"payload\":\"a \\\"quoted\\\" text é\"}"
+            },
+            {
+              "log_seq": 90178,
+              "message_id": "8888888888888888888888888888888888888888888888888888888888888888",
+              "kind": "message",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {},
+              "origin_subject": "private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated",
+              "origin_project": "PRIV",
+              "body": "{\"source\":\"dispatch\",\"payload\":\"a \\\"quoted\\\" text é\"}"
+            },
+            {
+              "log_seq": 90179,
+              "message_id": "9999999999999999999999999999999999999999999999999999999999999999",
+              "kind": "too_large",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {},
+              "origin_subject": "notifications.dispatch.acme.issue.ACME-1.updated",
+              "origin_project": "ACME",
+              "body": "{\"source\":\"envoy\",\"payload\":\"This message was too large.\"}"
+            }
+          ],
+          "unreadable": [],
+          "leaves_out": []
+        }
+      }
+    },
+    {
+      "name": "a page with nothing for the caller",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":true,\"messages\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": true,
+          "messages": [],
+          "unreadable": [],
+          "leaves_out": []
+        }
+      }
+    },
+    {
+      "name": "the last page",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": false,
+          "messages": [],
+          "unreadable": [],
+          "leaves_out": []
+        }
+      }
+    },
+    {
+      "name": "a log without a message",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":0,\"more\":false,\"messages\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 0,
+          "more": false,
+          "messages": [],
+          "unreadable": [],
+          "leaves_out": []
+        }
+      }
+    },
+    {
+      "name": "a page behind messages that expired",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"expired\":{\"from\":90101,\"to\":90139},\"messages\":[{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention.1\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": false,
+          "expired": {
+            "from": 90101,
+            "to": 90139
+          },
+          "messages": [
+            {
+              "log_seq": 90177,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "kind": "message",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {
+                "ses_a": "mention.1"
+              },
+              "origin_subject": "notifications.dispatch.acme.issue.ACME-1.updated",
+              "origin_project": "ACME",
+              "body": "{\"source\":\"dispatch\",\"payload\":\"a \\\"quoted\\\" text é\"}"
+            }
+          ],
+          "unreadable": [],
+          "leaves_out": []
+        }
+      }
+    },
+    {
+      "name": "a page on which all that was left expired",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90139,\"more\":false,\"expired\":{\"from\":90101,\"to\":90139},\"messages\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90139,
+          "more": false,
+          "expired": {
+            "from": 90101,
+            "to": 90139
+          },
+          "messages": [],
+          "unreadable": [],
+          "leaves_out": []
+        }
+      }
+    },
+    {
+      "name": "a page with damaged and deleted messages",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":true,\"unreadable\":[{\"from\":90140,\"to\":90140},{\"from\":90145,\"to\":90190}],\"messages\":[{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention.1\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": true,
+          "unreadable": [
+            {
+              "from": 90140,
+              "to": 90140
+            },
+            {
+              "from": 90145,
+              "to": 90190
+            }
+          ],
+          "messages": [
+            {
+              "log_seq": 90177,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "kind": "message",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {
+                "ses_a": "mention.1"
+              },
+              "origin_subject": "notifications.dispatch.acme.issue.ACME-1.updated",
+              "origin_project": "ACME",
+              "body": "{\"source\":\"dispatch\",\"payload\":\"a \\\"quoted\\\" text é\"}"
+            }
+          ],
+          "leaves_out": []
+        }
+      }
+    },
+    {
+      "name": "an empty list of damaged messages, which is not written",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"unreadable\":[],\"messages\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": false,
+          "messages": [],
+          "unreadable": [],
+          "leaves_out": []
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[]}}"
+    },
+    {
+      "name": "a page of a topic that leaves something out",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"leaves_out\":[\"ci_events\",\"direct_mail\"],\"messages\":[{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention.1\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": false,
+          "leaves_out": ["ci_events", "direct_mail"],
+          "messages": [
+            {
+              "log_seq": 90177,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "kind": "message",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {
+                "ses_a": "mention.1"
+              },
+              "origin_subject": "notifications.dispatch.acme.issue.ACME-1.updated",
+              "origin_project": "ACME",
+              "body": "{\"source\":\"dispatch\",\"payload\":\"a \\\"quoted\\\" text é\"}"
+            }
+          ],
+          "unreadable": []
+        }
+      }
+    },
+    {
+      "name": "a gap that a later release adds",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"leaves_out\":[\"ci_events\",\"later_word\"],\"messages\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": false,
+          "leaves_out": ["ci_events", "later_word"],
+          "messages": [],
+          "unreadable": []
+        }
+      }
+    },
+    {
+      "name": "a topic that leaves nothing out, which is not written",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"leaves_out\":[],\"messages\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": false,
+          "messages": [],
+          "unreadable": [],
+          "leaves_out": []
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[]}}"
+    },
+    {
+      "name": "a topic that is not read",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"refused\",\"reason\":\"private_lane\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "refused",
+          "reason": "private_lane"
+        }
+      }
+    },
+    {
+      "name": "a topic that is not read, with another one in its place",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"refused\",\"reason\":\"raw_ci\",\"instead\":\"notifications.github.acme.api.pr.7.ci\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "refused",
+          "reason": "raw_ci",
+          "instead": "notifications.github.acme.api.pr.7.ci"
+        }
+      }
+    },
+    {
+      "name": "a reason that a later release adds",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"refused\",\"reason\":\"later-reason\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "refused",
+          "reason": "later-reason"
+        }
+      }
+    },
+    {
+      "name": "a place in another log",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"other_log\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "other_log"
+        }
+      }
+    },
+    {
+      "name": "fields that a later release adds",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention.1\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\",\"later\":1}],\"later\":{}},\"later\":1}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": false,
+          "messages": [
+            {
+              "log_seq": 90177,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "kind": "message",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {
+                "ses_a": "mention.1"
+              },
+              "origin_subject": "notifications.dispatch.acme.issue.ACME-1.updated",
+              "origin_project": "ACME",
+              "body": "{\"source\":\"dispatch\",\"payload\":\"a \\\"quoted\\\" text é\"}"
+            }
+          ],
+          "unreadable": [],
+          "leaves_out": []
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention.1\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}"
+    },
+    {
+      "name": "a message of a kind that a later release adds",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":90177,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention.1\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"},{\"log_seq\":90178,\"kind\":\"message\",\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated\",\"origin_project\":\"PRIV\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": false,
+          "messages": [
+            {
+              "log_seq": 90177,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "kind": "newer_format",
+              "word": "digest-2"
+            },
+            {
+              "log_seq": 90178,
+              "message_id": "8888888888888888888888888888888888888888888888888888888888888888",
+              "kind": "message",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {},
+              "origin_subject": "private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated",
+              "origin_project": "PRIV",
+              "body": "{\"source\":\"dispatch\",\"payload\":\"a \\\"quoted\\\" text é\"}"
+            }
+          ],
+          "unreadable": [],
+          "leaves_out": []
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":90177,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90178,\"kind\":\"message\",\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated\",\"origin_project\":\"PRIV\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}"
+    },
+    {
+      "name": "a kind that only a mailbox has",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":90177,\"kind\":\"project_removed\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention.1\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"},{\"log_seq\":90178,\"kind\":\"message\",\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated\",\"origin_project\":\"PRIV\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": false,
+          "messages": [
+            {
+              "log_seq": 90177,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "kind": "newer_format",
+              "word": "project_removed"
+            },
+            {
+              "log_seq": 90178,
+              "message_id": "8888888888888888888888888888888888888888888888888888888888888888",
+              "kind": "message",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {},
+              "origin_subject": "private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated",
+              "origin_project": "PRIV",
+              "body": "{\"source\":\"dispatch\",\"payload\":\"a \\\"quoted\\\" text é\"}"
+            }
+          ],
+          "unreadable": [],
+          "leaves_out": []
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":90177,\"kind\":\"project_removed\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90178,\"kind\":\"message\",\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated\",\"origin_project\":\"PRIV\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}"
+    },
+    {
+      "name": "a message whose time is 0",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"first_at\":0,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention.1\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"},{\"log_seq\":90178,\"kind\":\"message\",\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated\",\"origin_project\":\"PRIV\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": false,
+          "messages": [
+            {
+              "log_seq": 90177,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "kind": "unreadable",
+              "word": "message"
+            },
+            {
+              "log_seq": 90178,
+              "message_id": "8888888888888888888888888888888888888888888888888888888888888888",
+              "kind": "message",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {},
+              "origin_subject": "private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated",
+              "origin_project": "PRIV",
+              "body": "{\"source\":\"dispatch\",\"payload\":\"a \\\"quoted\\\" text é\"}"
+            }
+          ],
+          "unreadable": [],
+          "leaves_out": []
+        }
+      },
+      "faults": ["first_at is not a whole number from 1 to 9007199254740991"],
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90178,\"kind\":\"message\",\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated\",\"origin_project\":\"PRIV\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}"
+    },
+    {
+      "name": "a message without a body",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention.1\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\"},{\"log_seq\":90178,\"kind\":\"message\",\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated\",\"origin_project\":\"PRIV\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": false,
+          "messages": [
+            {
+              "log_seq": 90177,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "kind": "unreadable",
+              "word": "message"
+            },
+            {
+              "log_seq": 90178,
+              "message_id": "8888888888888888888888888888888888888888888888888888888888888888",
+              "kind": "message",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {},
+              "origin_subject": "private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated",
+              "origin_project": "PRIV",
+              "body": "{\"source\":\"dispatch\",\"payload\":\"a \\\"quoted\\\" text é\"}"
+            }
+          ],
+          "unreadable": [],
+          "leaves_out": []
+        }
+      },
+      "faults": ["body is not a string"],
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90178,\"kind\":\"message\",\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated\",\"origin_project\":\"PRIV\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}"
+    },
+    {
+      "name": "a message whose kind is no word",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":90177,\"kind\":\"NEW\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention.1\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"},{\"log_seq\":90178,\"kind\":\"message\",\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated\",\"origin_project\":\"PRIV\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": false,
+          "messages": [
+            {
+              "log_seq": 90177,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "kind": "unreadable"
+            },
+            {
+              "log_seq": 90178,
+              "message_id": "8888888888888888888888888888888888888888888888888888888888888888",
+              "kind": "message",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {},
+              "origin_subject": "private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated",
+              "origin_project": "PRIV",
+              "body": "{\"source\":\"dispatch\",\"payload\":\"a \\\"quoted\\\" text é\"}"
+            }
+          ],
+          "unreadable": [],
+          "leaves_out": []
+        }
+      },
+      "faults": ["kind is not one lowercase word of at most 64 bytes"],
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":90177,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90178,\"kind\":\"message\",\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"private.PRIV.notifications.dispatch.acme.issue.PRIV-7.updated\",\"origin_project\":\"PRIV\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}"
+    },
+    {
+      "name": "try again",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":3000}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "unavailable",
+          "retry_after_ms": 3000
+        }
+      }
+    },
+    {
+      "name": "a wrong request",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "bad_request"
+        }
+      }
+    },
+    {
+      "name": "try again without a wait",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\"}}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a result beside a refusal",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\"},\"result\":{\"status\":\"page\"}}",
+      "refused": true,
+      "reason": "an answer of more than one form"
+    },
+    {
+      "name": "neither a result nor a refusal",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}",
+      "refused": true,
+      "reason": "an answer of no form"
+    },
+    {
+      "name": "a status that a later release adds",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"moved\"}}",
+      "refused": true,
+      "reason": ""
+    },
+    {
+      "name": "an answer to a read of one message",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"ended\"}}",
+      "refused": true,
+      "reason": ""
+    },
+    {
+      "name": "a message behind the end of the page",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90176,\"more\":false,\"messages\":[{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention.1\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}",
+      "refused": true,
+      "reason": "message 0 lies behind the end of the page"
+    },
+    {
+      "name": "the same message twice",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention.1\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"},{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention.1\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}",
+      "refused": true,
+      "reason": "message 1 does not follow the message before it"
+    },
+    {
+      "name": "101 messages",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90300,\"more\":false,\"messages\":[{\"log_seq\":90100,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90101,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90102,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90103,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90104,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90105,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90106,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90107,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90108,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90109,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90110,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90111,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90112,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90113,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90114,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90115,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90116,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90117,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90118,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90119,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90120,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90121,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90122,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90123,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90124,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90125,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90126,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90127,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90128,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90129,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90130,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90131,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90132,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90133,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90134,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90135,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90136,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90137,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90138,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90139,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90140,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90141,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90142,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90143,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90144,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90145,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90146,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90147,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90148,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90149,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90150,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90151,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90152,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90153,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90154,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90155,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90156,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90157,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90158,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90159,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90160,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90161,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90162,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90163,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90164,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90165,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90166,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90167,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90168,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90169,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90170,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90171,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90172,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90173,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90174,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90175,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90176,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90177,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90178,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90179,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90180,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90181,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90182,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90183,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90184,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90185,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90186,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90187,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90188,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90189,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90190,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90191,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90192,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90193,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90194,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90195,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90196,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90197,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90198,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90199,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},{\"log_seq\":90200,\"kind\":\"digest-2\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"}]}}",
+      "refused": true,
+      "reason": "101 messages, more than 100"
+    },
+    {
+      "name": "a message with the number 0",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":0,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention.1\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}",
+      "refused": true,
+      "reason": "log_seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a message without its id",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":90177,\"kind\":\"message\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention.1\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1.updated\",\"origin_project\":\"ACME\",\"body\":\"{\\\"source\\\":\\\"dispatch\\\",\\\"payload\\\":\\\"a \\\\\\\"quoted\\\\\\\" text é\\\"}\"}]}}",
+      "refused": true,
+      "reason": "message_id is not 64 lowercase hexadecimal characters"
+    },
+    {
+      "name": "a message as a text",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[\"message\"]}}",
+      "refused": true,
+      "reason": "not a JSON object"
+    },
+    {
+      "name": "damaged numbers that end before they begin",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"unreadable\":[{\"from\":90141,\"to\":90140}],\"messages\":[]}}",
+      "refused": true,
+      "reason": "to is not a whole number from 90141 to 90190"
+    },
+    {
+      "name": "damaged numbers behind the end of the page",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"unreadable\":[{\"from\":90140,\"to\":90191}],\"messages\":[]}}",
+      "refused": true,
+      "reason": "to is not a whole number from 90140 to 90190"
+    },
+    {
+      "name": "damaged numbers that are named twice",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"unreadable\":[{\"from\":90140,\"to\":90145},{\"from\":90145,\"to\":90150}],\"messages\":[]}}",
+      "refused": true,
+      "reason": "from is not a whole number from 90146 to 90190"
+    },
+    {
+      "name": "damaged numbers from 0",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"unreadable\":[{\"from\":0,\"to\":5}],\"messages\":[]}}",
+      "refused": true,
+      "reason": "from is not a whole number from 1 to 90190"
+    },
+    {
+      "name": "expired numbers behind the end of the page",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"expired\":{\"from\":90101,\"to\":90191},\"messages\":[]}}",
+      "refused": true,
+      "reason": "to is not a whole number from 90101 to 90190"
+    },
+    {
+      "name": "expired numbers without an end",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"expired\":{\"from\":90101},\"messages\":[]}}",
+      "refused": true,
+      "reason": "to is not a whole number from 90101 to 90190"
+    },
+    {
+      "name": "a gap that is no word",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"leaves_out\":[\"ci_events\",\"CI\"],\"messages\":[]}}",
+      "refused": true,
+      "reason": "leaves_out 1 is not one lowercase word of at most 64 bytes"
+    },
+    {
+      "name": "a gap as a text",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"leaves_out\":\"ci_events\",\"messages\":[]}}",
+      "refused": true,
+      "reason": "leaves_out is not a list"
+    },
+    {
+      "name": "a page without its log",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"reached\":90190,\"more\":false,\"messages\":[]}}",
+      "refused": true,
+      "reason": "log_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "a page that does not say how far it has looked",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"more\":false,\"messages\":[]}}",
+      "refused": true,
+      "reason": "reached is not a whole number from 0 to 9007199254740991"
+    },
+    {
+      "name": "a page that does not say whether there is more",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"messages\":[]}}",
+      "refused": true,
+      "reason": "more is not true or false"
+    },
+    {
+      "name": "a page without its messages",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false}}",
+      "refused": true,
+      "reason": "messages is not a list"
+    },
+    {
+      "name": "a topic that is not read, without a reason",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"refused\"}}",
+      "refused": true,
+      "reason": "reason is not one lowercase word of at most 64 bytes"
+    },
+    {
+      "name": "an empty topic in the place of another",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"refused\",\"reason\":\"raw_ci\",\"instead\":\"\"}}",
+      "refused": true,
+      "reason": "instead is empty"
+    }
+  ]
+}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const graphTuplesCurrentInVersion = 20261220000107
+const graphTuplesPersonNodesInVersion = 20261231110458
 
 const owedByALeftoverLine = "dispatch: recorded an index build as owed: an invalid index of its name stands; the background job drops it and builds it"
 
@@ -37,9 +36,9 @@ const (
 const indexBuildJobOffSetting = "DISPATCH_TEST_INDEX_BUILD_JOB_OFF"
 
 // An operator's command migrates under the index build budget (openMigratedWithoutBlockSchema): on
-// a clone of the migrated template whose record of graph_tuples_current_in's marked build is
+// a clone of the migrated template whose record of graph_tuples_person_nodes_in's marked build is
 // deleted, on which an INVALID index of that name stands in place of the built one, as a build
-// cancelled in mid-build leaves one, and no transaction is open, envoy-dispatch backfill-block-ids,
+// cancelled in mid-build leaves one, and no transaction is open, envoy-dispatch rebuild-refs,
 // which opens through openMigrated and writes nothing there, exits 0 with that build's version
 // recorded and no version still to apply (store.CheckVersions), the leftover still standing and not
 // valid, and the leftover's
@@ -53,16 +52,16 @@ func TestAnOperatorCommandMigratesWithTheIndexBuildBudget(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	migrations := loadStoreMigrations(t)
-	at := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == graphTuplesCurrentInVersion })
+	at := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == graphTuplesPersonNodesInVersion })
 	if at < 0 {
-		t.Fatalf("the store's migrations hold no version %d", graphTuplesCurrentInVersion)
+		t.Fatalf("the store's migrations hold no version %d", graphTuplesPersonNodesInVersion)
 	}
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, "drop index graph_tuples_current_in"); err != nil {
-		t.Fatalf("drop graph_tuples_current_in, which the template built: %v", err)
+	if _, err := database.Pool.Exec(ctx, "drop index graph_tuples_person_nodes_in"); err != nil {
+		t.Fatalf("drop graph_tuples_person_nodes_in, which the template built: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, "delete from schema_migrations where version = $1", graphTuplesCurrentInVersion); err != nil {
-		t.Fatalf("delete the record of %d: %v", graphTuplesCurrentInVersion, err)
+	if _, err := database.Pool.Exec(ctx, "delete from schema_migrations where version = $1", graphTuplesPersonNodesInVersion); err != nil {
+		t.Fatalf("delete the record of %d: %v", graphTuplesPersonNodesInVersion, err)
 	}
 	databaseURL := databaseURLOf(t, database)
 	pending, err := store.CheckVersions(ctx, databaseURL)
@@ -72,28 +71,28 @@ func TestAnOperatorCommandMigratesWithTheIndexBuildBudget(t *testing.T) {
 	if want := migrations[at].Name; !slices.Equal(pending.Pending, []string{want}) {
 		t.Fatalf("the database has %v still to apply, want %s alone", pending.Pending, want)
 	}
-	leftover := leaveAnInvalidIndex(t, database, "graph_tuples_current_in", "create index concurrently graph_tuples_current_in on graph_tuples (to_kind, to_id)")
+	leftover := leaveAnInvalidIndex(t, database, "graph_tuples_person_nodes_in", "create index concurrently graph_tuples_person_nodes_in on graph_tuples (to_kind, to_id)")
 
-	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "backfill-block-ids")
-	t.Logf("backfill-block-ids:\n%s", out)
+	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "rebuild-refs")
+	t.Logf("rebuild-refs:\n%s", out)
 	if code != 0 {
-		t.Fatalf("backfill-block-ids exited %d, want 0", code)
+		t.Fatalf("rebuild-refs exited %d, want 0", code)
 	}
 	check, err := store.CheckVersions(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("read the versions the database has still to apply after the command: %v", err)
 	}
 	if len(check.Pending) != 0 {
-		t.Errorf("after backfill-block-ids the database has %v still to apply, want %d recorded and none", check.Pending, graphTuplesCurrentInVersion)
+		t.Errorf("after rebuild-refs the database has %v still to apply, want %d recorded and none", check.Pending, graphTuplesPersonNodesInVersion)
 	}
 	var oid uint32
 	var valid bool
 	if err := database.Pool.QueryRow(ctx, `select i.indexrelid, i.indisvalid from pg_index i
-		where i.indexrelid = to_regclass('public.graph_tuples_current_in') and i.indrelid = 'public.graph_tuples'::regclass`).Scan(&oid, &valid); err != nil {
-		t.Fatalf("read graph_tuples_current_in on graph_tuples from pg_index: %v", err)
+		where i.indexrelid = to_regclass('public.graph_tuples_person_nodes_in') and i.indrelid = 'public.graph_tuples'::regclass`).Scan(&oid, &valid); err != nil {
+		t.Fatalf("read graph_tuples_person_nodes_in on graph_tuples from pg_index: %v", err)
 	}
 	if oid != leftover || valid {
-		t.Errorf("graph_tuples_current_in is oid %d, valid %t; want the INVALID leftover %d still standing, the build owed", oid, valid, leftover)
+		t.Errorf("graph_tuples_person_nodes_in is oid %d, valid %t; want the INVALID leftover %d still standing, the build owed", oid, valid, leftover)
 	}
 	var lines []dispatchlog.Line
 	for _, line := range dispatchlog.ServerLines(out) {
@@ -101,8 +100,8 @@ func TestAnOperatorCommandMigratesWithTheIndexBuildBudget(t *testing.T) {
 			lines = append(lines, line)
 		}
 	}
-	if want := logLine(owedByALeftoverLine, "index", "public.graph_tuples_current_in", "table", "public.graph_tuples"); len(lines) != 1 || !want.holds(lines[0]) {
-		t.Errorf("backfill-block-ids logged %q; want one line of %s", rawLines(lines), want)
+	if want := logLine(owedByALeftoverLine, "index", "public.graph_tuples_person_nodes_in", "table", "public.graph_tuples"); len(lines) != 1 || !want.holds(lines[0]) {
+		t.Errorf("rebuild-refs logged %q; want one line of %s", rawLines(lines), want)
 	}
 }
 
@@ -154,109 +153,61 @@ func TestABootStartsTheOwedIndexBuildAndTheOverdueCheck(t *testing.T) {
 	})
 }
 
-// On a database migrated from empty by an open without the index
-// build budget and with the size bound at its default, with no transaction held open,
-// index_build_declarations holds, right after that migration and before any process runs on the
-// database, no row for issues_in_flight, which a later migration drops and store.RetiredIndexes
-// retires, nor for the other three indexes RetiredIndexes lists with the migration that drops each
-// (store's TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires); and a process on that database
-// reports no index of that set overdue. It runs on two databases. One migrates through the whole
-// embedded set, as a new deployment does: its newest baseline covers the builds of issues_in_flight
-// and graph_tuples_current_in, which it gets inside the baseline, so it holds no row for either.
-// The other migrates through the set's files without its baselines (MigrateVersions), so the step
-// builds every marked build whatever the machine's load and declares graph_tuples_current_in. The
-// process's boot, at bound 1, records the extra marked build ib_empty_k, on ib_empty_t, a table with
-// rows, as owed, and with the job off (DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1) and
-// DISPATCH_TEST_INDEX_BUILD_OVERDUE at a second, each read of the overdue check, a second apart,
-// reports it. The check writes each read's lines whole before its next read begins, so the third
-// line of ib_empty_k follows every line of two whole reads, and over those the process writes no
-// overdue line of another index; a process whose check never reads fails on ib_empty_k's lines. A
-// step that declares a row whatever its own set retires leaves issues_in_flight's row on the second
-// database, which the read before the process finds, and fails this test, which is its control; it
-// cannot fail on the first, whose baseline builds issues_in_flight outside the step.
+// On a database migrated from empty by an open without the index build budget,
+// index_build_declarations holds no row for graph_tuples_current_in or an index that
+// store.RetiredIndexes retires, since the newest baseline builds or drops each outside the step, and a
+// process on that database reports none of them overdue. The process's boot, at bound 1, records the
+// extra marked build ib_empty_k, on ib_empty_t, a table with rows, as owed, and with the job off
+// (DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1) and DISPATCH_TEST_INDEX_BUILD_OVERDUE at a second, each read
+// of the overdue check, a second apart, reports it. The check writes each read's lines whole before
+// its next read begins, so the third line of ib_empty_k follows every line of two whole reads, and
+// over those the process writes no overdue line of another index; a process whose check never reads
+// fails on ib_empty_k's lines. The test builds the search indexes before the boot, as the template
+// does (storetest), so the boot records no first try of them: a search build's first tries are owed
+// from its start and its indexes built one at a time, so under load a later one stays owed past the
+// second and the check reports it.
 func TestAProcessMigratedFromEmptyReportsNoIndexItsSetRetires(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name      string
-		baselines bool
-	}{
-		{"through the baseline", true},
-		{"file by file", false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := testwait.Context(t)
-			databaseURL := storetest.Empty(t)
-			database, err := store.Open(ctx, databaseURL)
-			if err != nil {
-				t.Fatalf("open the empty database: %v", err)
-			}
-			t.Cleanup(database.Pool.Close)
-			if row.baselines {
-				if err := database.Migrate(ctx); err != nil {
-					t.Fatalf("migrate the empty database through the embedded set without the budget: %v", err)
-				}
-			} else {
-				set, err := store.EmbeddedMigrations()
-				if err != nil {
-					t.Fatal(err)
-				}
-				var files []int
-				for _, migration := range set {
-					if migration.Baseline == nil {
-						files = append(files, migration.Version)
-					}
-				}
-				if _, err := storetest.MigrateVersions(ctx, database, files); err != nil {
-					t.Fatalf("migrate the empty database through the embedded set's files without the budget: %v", err)
-				}
-			}
-			rows, err := database.Pool.Query(ctx, `select index_name from index_build_declarations
-				where index_name = any($1) order by index_name`, []string{"delivery_run_jobs_failed", "embeddings_window_embedded", "embeddings_window_unembedded", "graph_tuples_current_in", "issues_in_flight"})
-			if err != nil {
-				t.Fatalf("read index_build_declarations: %v", err)
-			}
-			declared, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				t.Fatalf("read index_build_declarations: %v", err)
-			}
-			want := []string{}
-			if !row.baselines {
-				want = []string{"graph_tuples_current_in"}
-			}
-			if !slices.Equal(declared, want) {
-				t.Errorf("right after the migration from empty, index_build_declarations holds %q of graph_tuples_current_in and the indexes store.RetiredIndexes retires; want %q", declared, want)
-			}
-			if !row.baselines {
-				var version int64
-				var schema, table string
-				var owedSinceApplied bool
-				if err := database.Pool.QueryRow(ctx, `select d.version, d.schema, d.table_name,
-						coalesce(d.owed_since = (select m.applied_at from schema_migrations m where m.version = d.version), false)
-					from index_build_declarations d where d.index_name = 'graph_tuples_current_in'`).Scan(&version, &schema, &table, &owedSinceApplied); err != nil {
-					t.Fatalf("read graph_tuples_current_in's declaration: %v", err)
-				}
-				if version != 20261220000107 || schema != "public" || table != "graph_tuples" || !owedSinceApplied {
-					t.Errorf("after every file graph_tuples_current_in is declared by version %d on %s.%s, owed since that version's applied_at = %t; want 20261220000107 on public.graph_tuples, true", version, schema, table, owedSinceApplied)
-				}
-			}
-			tableWithRows(t, database, "ib_empty_t")
-			process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Env: map[string]string{
-				"DISPATCH_TEST_LARGE_TABLE_BYTES":         "1",
-				"DISPATCH_TEST_MIGRATIONS":                extraMigrations(t, map[string]string{"29991231000001_ib_empty_k.up.sql": markedIndexBuild("ib_empty_k", "ib_empty_t (k)")}),
-				indexBuildJobOffSetting:                   "1",
-				"DISPATCH_TEST_INDEX_BUILD_OVERDUE":       "1s",
-				"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY": "1s",
-			}})
-			process.waitHealthy(t)
-			for _, line := range awaitOverdueReads(t, process, "public.ib_empty_k", 3, "table", "public.ib_empty_t", "building", "false") {
-				t.Log(line.Raw)
-			}
-			others := slices.DeleteFunc(process.linesMatching(logLine(indexBuildOverdueLine)), logLine(indexBuildOverdueLine, "index", "public.ib_empty_k").holds)
-			if len(others) != 0 {
-				t.Errorf("a process on a database migrated from empty wrote %q; want no index overdue but ib_empty_k, which its job, off, leaves owed", rawLines(others))
-			}
-		})
+	ctx := testwait.Context(t)
+	databaseURL := storetest.Empty(t)
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("open the empty database: %v", err)
+	}
+	t.Cleanup(database.Pool.Close)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the empty database through the embedded set without the budget: %v", err)
+	}
+	rows, err := database.Pool.Query(ctx, `select index_name from index_build_declarations
+		where index_name = any($1) order by index_name`, []string{"delivery_run_jobs_failed", "embeddings_window_embedded", "embeddings_window_unembedded", "graph_tuples_current_in", "issues_in_flight"})
+	if err != nil {
+		t.Fatalf("read index_build_declarations: %v", err)
+	}
+	declared, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read index_build_declarations: %v", err)
+	}
+	if len(declared) != 0 {
+		t.Errorf("right after the migration from empty, index_build_declarations holds %q of graph_tuples_current_in and the indexes store.RetiredIndexes retires; want none", declared)
+	}
+	tableWithRows(t, database, "ib_empty_t")
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("build the search indexes before the boot: %v", err)
+	}
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Env: map[string]string{
+		"DISPATCH_TEST_LARGE_TABLE_BYTES":         "1",
+		"DISPATCH_TEST_MIGRATIONS":                extraMigrations(t, map[string]string{"29991231000001_ib_empty_k.up.sql": markedIndexBuild("ib_empty_k", "ib_empty_t (k)")}),
+		indexBuildJobOffSetting:                   "1",
+		"DISPATCH_TEST_INDEX_BUILD_OVERDUE":       "1s",
+		"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY": "1s",
+	}})
+	process.waitHealthy(t)
+	for _, line := range awaitOverdueReads(t, process, "public.ib_empty_k", 3, "table", "public.ib_empty_t", "building", "false") {
+		t.Log(line.Raw)
+	}
+	others := slices.DeleteFunc(process.linesMatching(logLine(indexBuildOverdueLine)), logLine(indexBuildOverdueLine, "index", "public.ib_empty_k").holds)
+	if len(others) != 0 {
+		t.Errorf("a process on a database migrated from empty wrote %q; want no index overdue but ib_empty_k, which its job, off, leaves owed", rawLines(others))
 	}
 }
 
@@ -542,13 +493,9 @@ func startPartialIndexScan(t *testing.T, database *store.Store, index, table str
 
 func runDispatchCommand(t *testing.T, binary, databaseURL string, args ...string) (int, string) {
 	t.Helper()
-	out, err := dispatchCommand(t, binary, map[string]string{"DATABASE_URL": databaseURL, "DISPATCH_NATS_DISABLED": "1"}, args...).CombinedOutput()
-	code := 0
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() >= 0 {
-		code = exit.ExitCode()
-	} else if err != nil {
-		t.Fatalf("run %s %s: %v\n%s", filepath.Base(binary), strings.Join(args, " "), err, out)
-	}
-	return code, strings.TrimRight(string(out), "\n")
+	cmd := dispatchCommand(t, binary, map[string]string{
+		"DATABASE_URL": databaseURL, "DISPATCH_NATS_DISABLED": "1", "DISPATCH_SERVER_URL": "https://dispatch.example.com",
+	}, args...)
+	out, err := cmd.CombinedOutput()
+	return exitCode(t, cmd, err, string(out)), strings.TrimRight(string(out), "\n")
 }

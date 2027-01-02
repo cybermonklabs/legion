@@ -6,8 +6,7 @@ import (
 
 var (
 	// BlockIndexOwed's Retry-After is the wait for the pass and for one run of it, not an indexing deadline.
-	// Retry a keyed refusal as a new request under a new key; the old key replays its refusal.
-	BlockIndexOwed = both("BLOCK_INDEX_OWED", http.StatusConflict, "The document's newest version is not indexed yet, so a block of it cannot be named now and nothing was written. Retry after the seconds Retry-After gives, as a new request: the same Idempotency-Key gets this answer again.")
+	BlockIndexOwed = both("BLOCK_INDEX_OWED", http.StatusConflict, "The document's newest version is not indexed yet, so a block of it cannot be named now and nothing was written. Retry after the seconds Retry-After gives. Where the route's Idempotency-Key keeps a 4xx, retry as a new request, since the same key gets this answer again; where it keeps none, as on the graph writes, the same key runs the request again.")
 )
 
 var (
@@ -40,8 +39,8 @@ var (
 	AskHoldsState        = both("ASK_HOLDS_STATE", http.StatusConflict, "The node is the block of a question in a document, and the ask holds the question's state; the error names the ask, or says that no ask holds the question yet, and nothing is written.")
 	ConstraintInput      = both("CONSTRAINT_INPUT", http.StatusBadRequest, "A constraint is neither a standard with its reference nor a measurement with its value and where it was taken; the error names the fields.")
 	FindingInput         = both("FINDING_INPUT", http.StatusBadRequest, "A finding holds no text.")
-	LensInput            = both("LENS_INPUT", http.StatusBadRequest, "A lens names no node it is invoked on, or a finding of it holds no text.")
-	LensKindRequired     = both("LENS_KIND_REQUIRED", http.StatusBadRequest, "A lens names no kind; it carries exactly one, the id of a lens_kind node.")
+	LensInput            = v2Only("LENS_INPUT", http.StatusBadRequest, "A lens names no node it is invoked on, or a finding of it holds no text.")
+	LensKindRequired     = v2Only("LENS_KIND_REQUIRED", http.StatusBadRequest, "A lens names no kind; it carries exactly one, the id of a lens_kind node.")
 	NodeGone             = both("NODE_GONE", http.StatusConflict, "The node is gone, and no write writes on it.")
 	NodeNotProposed      = both("NODE_NOT_PROPOSED", http.StatusConflict, "The node is not proposed, and only a proposed node is settled; the error names the state it holds.")
 	NodeStateNotWritable = both("NODE_STATE_NOT_WRITABLE", http.StatusConflict, "The node does not take the state asked for, such as gone on a block of a document, or any state on a block of a comment or on a recorded result; the error names the node, its state and the state asked for.")

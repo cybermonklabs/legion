@@ -420,11 +420,17 @@ const ASK_RESPONDS_TO_RULE =
   "responds_to places the ask beside an earlier ask or comment of its issue's conversation tree: name no project, artifact or anchor with it.";
 const COMMENT_RESPONDS_TO_RULE =
   "responds_to places the comment beside an earlier ask or comment of its issue's conversation tree: name no project, artifact, quote, occurrence, reply_to or reply_to_ask with it.";
+const ASK_REFUSAL_RULE =
+  "Give refusal (--refusal) only with force (--force): it names the refusal that you read before you ask again.";
 const AFTER_RULE =
   "after goes with under: it names the node right above the new place among the nodes right under under's node, or the under address itself for the first place.";
 
 function afterHasUnder(input: Readonly<Record<string, unknown>>): boolean {
   return input["after"] === undefined || input["under"] !== undefined;
+}
+
+function refusalHasForce(input: Readonly<Record<string, unknown>>): boolean {
+  return input["refusal"] === undefined || input["force"] === true;
 }
 
 function standsUnderAlone(
@@ -451,10 +457,11 @@ function askProblem(value: unknown): string | undefined {
       ASK_RESPONDS_TO_RULE,
     ],
     [afterHasUnder(value as Readonly<Record<string, unknown>>), AFTER_RULE],
+    [refusalHasForce(value as Readonly<Record<string, unknown>>), ASK_REFUSAL_RULE],
   ]);
 }
 
-const ASK_RULE = `${askOwner.message} ${ASK_UNDER_RULE} ${ASK_RESPONDS_TO_RULE} ${AFTER_RULE}`;
+const ASK_RULE = `${askOwner.message} ${ASK_UNDER_RULE} ${ASK_RESPONDS_TO_RULE} ${AFTER_RULE} ${ASK_REFUSAL_RULE}`;
 
 const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => askProblem(value) === undefined,
@@ -1282,6 +1289,8 @@ export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not
 
 export const SEARCH_KIND_DEPTH = 100;
 
+export const SEARCH_RANKED_WORDS_MAX = 150;
+
 export const SEARCH_TOTAL_CAP = 1000;
 
 export const PROJECT_KEY_RULE =
@@ -1391,8 +1400,7 @@ const BLOCK_INDEX_OWED_RULE =
   "Dispatch first checks document access and whether the command permits references from that issue or project. " +
   "If the newest version still needs indexing, a block reference without @vN can return BLOCK_INDEX_OWED, naming the document and version. " +
   "A visible decision or reading resolves if its state is not gone. Every other block ID returns BLOCK_INDEX_OWED, including hidden and unknown IDs. " +
-  "Wait for Retry-After and start a new call. Unsaved edits can keep the index behind. " +
-  "A write retried under the same Idempotency-Key returns the same refusal";
+  "Wait for Retry-After and start a new call. Unsaved edits can keep the index behind";
 
 export const POINTER_KINDS = [
   "has_kind",
@@ -1563,9 +1571,7 @@ function configProblem(value: unknown): string | undefined {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
       return "Expected a JSON object.";
     const fields: readonly string[] = entry.fields;
-    const strays = Object.keys(parsed).filter(
-      (key) => !fields.includes(key) && !entry.readOnlyFields.includes(key)
-    );
+    const strays = Object.keys(parsed).filter((key) => !fields.includes(key));
     if (strays.length > 0)
       return `${strays.map((key) => JSON.stringify(key)).join(", ")} ${strays.length === 1 ? "is no field" : "are no fields"} of ${name}, which takes ${fields.join(", ")}.`;
     if (

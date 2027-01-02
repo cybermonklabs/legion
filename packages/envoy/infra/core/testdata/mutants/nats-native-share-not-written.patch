@@ -1,0 +1,15 @@
+# nats-native-share-not-written: the file does not say that an import tells who asks.
+# package: ./infra/core/
+# must fail: TestTheNativeLayoutRendersItsGolden
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -134,9 +134,6 @@
+ 		}
+ 		for _, i := range account.ServiceImports {
+ 			imported := Object{{"service", Object{{"account", i.From}, {"subject", i.Subject}}}}
+-			if i.Share {
+-				imported = append(imported, Field{"share", true})
+-			}
+ 			imports = append(imports, imported)
+ 		}
+ 		for _, i := range account.StreamImports {

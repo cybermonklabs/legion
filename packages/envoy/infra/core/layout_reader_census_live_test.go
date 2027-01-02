@@ -14,7 +14,7 @@ import (
 )
 
 // The census reads each of the ten reader accounts on each of three servers started from the
-// containment render with the fixture context-source rows, and finds no $JS.API.> import from $SYS
+// containment render, and finds no $JS.API.> import from $SYS
 // in any, while JETSTREAM, which holds JetStream, lists that import: the server adds it to each
 // account that holds JetStream or imports no $JS.API.INFO. A census waits out each request, so the
 // read at start and the read after a reload are two tests.
@@ -43,9 +43,7 @@ func TestNoReaderAccountImportsTheSystemAPIRouteAfterAReload(t *testing.T) {
 func readerLayout(t *testing.T) (*rigHub, natslayout.Layout) {
 	t.Helper()
 	h := newRigHub(t, natslayout.StepContainment)
-	in, fixture := productionInputs(t, nil), contextInputs()
-	in.ContextSourceServices, in.ContextSourceStreams = fixture.ContextSourceServices, fixture.ContextSourceStreams
-	return h, h.layout(t, &in)
+	return h, h.layout(t, nil)
 }
 
 var readerAccounts = []string{"READER_JETSTREAM", "READER_MAILBOXES", "READER_LEGACY", "READER_ROLECLAIMS", "READER_CISTATE",

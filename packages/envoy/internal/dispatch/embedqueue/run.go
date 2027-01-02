@@ -35,12 +35,15 @@ func (d Deps) releaseBound() time.Duration {
 // and the hold's renewal.
 func LeaseCallers() []string { return []string{"embedding queue", "embedding queue hold renewal"} }
 
+// Run works off the due items of embedding_queue while it holds the queue.
 func Run(ctx context.Context, deps Deps) {
 	if deps.Embedder == nil {
 		return
 	}
 	for ctx.Err() == nil {
-		err := deps.checkActive(ctx, deps.Leases)
+		ask, asked := deps.clock().WithTimeout(ctx, holdTTL)
+		err := deps.checkActive(ask, deps.Leases)
+		asked()
 		if err == nil {
 			deps.Holder = uuid.New()
 			var hold *duty.Hold
