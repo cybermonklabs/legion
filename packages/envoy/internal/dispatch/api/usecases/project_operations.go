@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchops/projects"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
@@ -37,37 +39,51 @@ func (h projectHandlers) projectOf(ctx context.Context, path routing.PathValues)
 
 func (h projectHandlers) read(ctx context.Context, in *projects.ReadInput) (*projects.Answer, error) {
 	s := h.server()
-	pool := s.StoreOf(ctx).Pool
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return nil, err
 	}
+	caller, _, err := in.Callers().Admitted()
+	if err != nil {
+		return nil, err
+	}
+	namesPeople := core.RouteScopeRefusal(caller.(model.Actor).Credential, core.V2PersonScope) == nil
+	var answer projects.Project
+	// A write of a source changes its two parts in one transaction, and two statements read them. One snapshot keeps a
+	// read between the two from showing one part new and the other old.
+	err = s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		answer, err = readProject(ctx, s, tx, in, viewer.Restricted, namesPeople)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &projects.Answer{Body: answer}, nil
+}
+
+func readProject(ctx context.Context, s *core.Server, q core.Queryer, in *projects.ReadInput, limited, namesPeople bool) (projects.Project, error) {
 	answer := projects.Project{Key: in.Key}
-	if viewer.Restricted {
-		if _, err := s.LoadProject(ctx, pool, in.Key); err != nil {
-			return nil, err
+	if limited {
+		if _, err := s.LoadProject(ctx, q, in.Key); err != nil {
+			return answer, err
 		}
 		answer.LeftOut = []string{"name", "open_asks", "gated_steps", "default_repository", "proven_sessions", "created_at", "default_assignee"}
 	} else {
-		facts, assignee, err := apiaccess.ReadProject(ctx, pool, in.Key)
+		facts, assignee, err := apiaccess.ReadProject(ctx, q, in.Key)
 		if err != nil {
-			return nil, err
+			return answer, err
 		}
 		answer.Facts = &facts
-		caller, _, err := in.Callers().Admitted()
-		if err != nil {
-			return nil, err
-		}
-		if core.RouteScopeRefusal(caller.(model.Actor).Credential, core.V2PersonScope) == nil {
+		if namesPeople {
 			answer.DefaultAssignee = &assignee
 		} else {
 			answer.LeftOut = []string{"default_assignee"}
 		}
 	}
 	if slices.Contains(in.Include, "sources") {
-		held, err := checks.ProjectSources(ctx, pool, in.Key)
+		held, err := checks.ProjectSources(ctx, q, in.Key)
 		if err != nil {
-			return nil, err
+			return answer, err
 		}
 		sources := make([]projects.Source, 0, len(held))
 		for _, source := range held {
@@ -76,24 +92,24 @@ func (h projectHandlers) read(ctx context.Context, in *projects.ReadInput) (*pro
 		answer.Sources = &sources
 	}
 	if slices.Contains(in.Include, "labels") {
-		labels, err := apiissues.ProjectLabels(ctx, pool, in.Key)
+		labels, err := apiissues.ProjectLabels(ctx, q, in.Key)
 		if err != nil {
-			return nil, err
+			return answer, err
 		}
 		answer.Labels = &labels
 	}
 	if slices.Contains(in.Include, "daemon") {
 		answer.DaemonPart = &projects.DaemonPart{}
-		switch daemon, err := legion.GetSettings(ctx, pool, in.Key); {
+		switch daemon, err := legion.GetSettings(ctx, q, in.Key); {
 		case err == nil:
 			answer.Daemon = &projects.Daemon{
 				StateURL: daemon.StateURL, CreatedBy: core.VisibleActor(ctx, in.Key, daemon.CreatedBy), UpdatedAt: daemon.UpdatedAt,
 			}
 		case !errors.Is(err, legion.ErrNoSettings):
-			return nil, err
+			return answer, err
 		}
 	}
-	return &projects.Answer{Body: answer}, nil
+	return answer, nil
 }
 
 func (h projectHandlers) setSource(ctx context.Context, in *projects.SetSourceInput) (*projects.SourceAnswer, error) {
