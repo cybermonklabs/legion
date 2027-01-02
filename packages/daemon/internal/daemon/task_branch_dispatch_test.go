@@ -1,7 +1,7 @@
 package daemon
 
 import (
-	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -15,13 +15,16 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/taskbranch"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // TestScriptedAgentsOnDispatchResolveTheBranchesOfTheirTaskIds runs one issue K on a real scratch
@@ -31,14 +34,16 @@ import (
 // identity of its task and the branch the brief names, pushes to that branch and opens a pull
 // request on it. The first run starts a before b and the second b before a: the daemon reaches
 // Dispatch through the test, which answers the daemon's take of the second task as unavailable
-// until the brief of the first has named its branch, and the test requires the processes to have
-// started in that order. The third run starts a; while a runs with its pull request open, the
-// owner registers a later version of the plan that adds c, the test reads that version back from
-// Dispatch, c starts from it, and then a's process ends and a starts again. Before each run the
-// test writes down the branch that the id of each task gives, legion/<K>.<id>, and it requires
-// each agent to resolve, push and open its pull request on that branch, the confirmed placement of
-// each launch to name no branch, the names to be the same in both orders, and a's branch and pull
-// request to stay as they were across the later version and a's next start.
+// until the first task's agent holds its brief and the daemon holds that agent's started process,
+// and the test requires the successful process start of the first task to come before any start
+// of the second. The third run starts a; while a runs with its pull request open, the owner
+// registers a later version of the plan that adds c, the test reads that version back from
+// Dispatch, c starts from it while a's launch, session and pull request stay live, and then a's
+// process ends and a starts again. Before each run the test writes down the branch that the id of
+// each task gives, legion/<K>.<id>, and it requires each agent to resolve, push and open its pull
+// request on that branch, the confirmed placement of each launch to name no branch, the names to
+// be the same in both orders, and a's branch, its pushed commit and its pull request to stay as
+// they were across the later version until a's next start.
 func TestScriptedAgentsOnDispatchResolveTheBranchesOfTheirTaskIds(t *testing.T) {
 	if os.Getenv("LEGION_TEST_TASK_BRANCH_DISPATCH") == "" {
 		t.Skip("runs in //packages/daemon/internal/daemon:task_branch_dispatch_test")
@@ -53,17 +58,21 @@ func TestScriptedAgentsOnDispatchResolveTheBranchesOfTheirTaskIds(t *testing.T) 
 			s := newTaskBranchScene(t, project, issue)
 			s.register("a", "b")
 			want := s.writeDown("a", "b")
-			s.startInOrder(order[0], order[1])
+			s.holdTake(order[1])
 			s.approve()
 			got := map[string]string{}
 			works := map[string]taskBranchWork{}
-			for _, id := range order {
+			tasks := map[string]attestationTask{}
+			for i, id := range order {
 				task := s.take(id)
+				if i == 0 {
+					s.letTakes()
+				}
 				work := s.work(task, id)
 				s.requireOnBranch(id, task, work, want[id])
-				got[id], works[id] = work.branch, work
+				got[id], works[id], tasks[id] = work.branch, work, task
 			}
-			s.requireStartOrder(order)
+			s.requireStartOrder(order, tasks)
 			s.requirePulls(works)
 			byOrder[name] = got
 		})
@@ -79,7 +88,7 @@ func TestScriptedAgentsOnDispatchResolveTheBranchesOfTheirTaskIds(t *testing.T) 
 		aTask := s.take("a")
 		a := s.work(aTask, "a")
 		s.requireOnBranch("a", aTask, a, want["a"])
-		s.requireRunningWithPull("a", aTask, a)
+		s.requireRunningWithPull("a", aTask, a, "before the later version")
 		refs, pulls := s.originBranches(), s.r.repo.PullRequests()
 
 		updateTypedPlan(s.r, artifact, 2, taskBranchPlan("a", "b", "c"), http.StatusOK)
@@ -92,12 +101,16 @@ func TestScriptedAgentsOnDispatchResolveTheBranchesOfTheirTaskIds(t *testing.T) 
 		}
 		s.keys["c"] = typedPlanSlot(t, later, "c").Key
 		cTask := s.take("c")
+		s.requireRunningWithPull("a", aTask, a, "after c started")
 		if attempt := attestationAttempt(t, readTypedPlan(t, s.client, issue), cTask.start.Run); attempt.PlanVersion != 2 {
 			t.Errorf("c started from version %d of the plan, want the owner's version 2", attempt.PlanVersion)
 		}
 		c := s.work(cTask, "c")
 		s.requireOnBranch("c", cTask, c, want["c"])
-		s.requireKept(refs, pulls, "after c started")
+		if refs[a.branch] != a.pushed {
+			t.Fatalf("before the later version, the branch %s of task a is at %q, want %s, its agent's push", a.branch, refs[a.branch], a.pushed)
+		}
+		s.requireKept(refs, pulls, "after c worked")
 
 		again := s.restart(aTask, "a", a.pull)
 		work := s.work(again, "a")
@@ -106,7 +119,9 @@ func TestScriptedAgentsOnDispatchResolveTheBranchesOfTheirTaskIds(t *testing.T) 
 				work.branch, work.pull, a.branch, a.pull)
 		}
 		s.requireOnBranch("a", again, work, want["a"])
-		s.requireKept(refs, pulls, "after a started again")
+		kept := maps.Clone(refs)
+		kept[a.branch], kept[c.branch] = work.pushed, c.pushed
+		s.requireKept(kept, pulls, "after a started again")
 		s.requirePulls(map[string]taskBranchWork{"a": work, "c": c})
 	})
 }
@@ -136,7 +151,7 @@ func newTaskBranchScene(t *testing.T, project, issue string) *taskBranchScene {
 	if r.key != issue {
 		t.Fatalf("the run's issue is %s, want %s, the issue K of every run", r.key, issue)
 	}
-	takes := newTaskTakeGate(t, r, board.base)
+	takes := newTaskTakeGate(t, board.base)
 	board.acceptProofsAt(takes.url)
 	r.cfg.DispatchURL = takes.url
 	r.cfg.DispatchTokenBroker = true
@@ -148,13 +163,12 @@ func newTaskBranchScene(t *testing.T, project, issue string) *taskBranchScene {
 }
 
 type taskTakeGate struct {
-	r             *tasksRig
-	url           string
-	mu            sync.Mutex
-	first, second string
+	url  string
+	mu   sync.Mutex
+	held string
 }
 
-func newTaskTakeGate(t *testing.T, r *tasksRig, dispatchURL string) *taskTakeGate {
+func newTaskTakeGate(t *testing.T, dispatchURL string) *taskTakeGate {
 	t.Helper()
 	target, err := url.Parse(dispatchURL)
 	if err != nil {
@@ -162,15 +176,15 @@ func newTaskTakeGate(t *testing.T, r *tasksRig, dispatchURL string) *taskTakeGat
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.FlushInterval = -1
-	g := &taskTakeGate{r: r}
+	g := &taskTakeGate{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		g.mu.Lock()
-		first, second := g.first, g.second
+		held := g.held
 		g.mu.Unlock()
-		if second != "" && strings.HasSuffix(req.URL.Path, "/tasks/"+second+"/take") && !g.started(req.Context(), first) {
+		if held != "" && strings.HasSuffix(req.URL.Path, "/tasks/"+held+"/take") {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"error":"the test holds this take until the first task has started"}`))
+			_, _ = w.Write([]byte(`{"error":"the test holds this take until the first task's agent has its brief"}`))
 			return
 		}
 		proxy.ServeHTTP(w, req)
@@ -180,17 +194,16 @@ func newTaskTakeGate(t *testing.T, r *tasksRig, dispatchURL string) *taskTakeGat
 	return g
 }
 
-func (g *taskTakeGate) started(ctx context.Context, key string) bool {
-	launches, err := g.r.st.TaskLaunchBranches(ctx, g.r.key)
-	return err == nil && slices.ContainsFunc(launches, func(l taskbranch.Launch) bool {
-		return l.TaskKey == key && l.Branch != nil && *l.Branch != ""
-	})
-}
-
-func (s *taskBranchScene) startInOrder(first, second string) {
+func (s *taskBranchScene) holdTake(id string) {
 	s.takes.mu.Lock()
 	defer s.takes.mu.Unlock()
-	s.takes.first, s.takes.second = s.keys[first], s.keys[second]
+	s.takes.held = s.keys[id]
+}
+
+func (s *taskBranchScene) letTakes() {
+	s.takes.mu.Lock()
+	defer s.takes.mu.Unlock()
+	s.takes.held = ""
 }
 
 func seededTaskBranchRig(t *testing.T, proof liveProof, board *scratchDispatch, project string) *ownerStepsRig {
@@ -292,7 +305,7 @@ func (s *taskBranchScene) approve() {
 func (s *taskBranchScene) take(id string) attestationTask {
 	t := s.t
 	t.Helper()
-	task := takeAttestationTask(s.r, s.client, id, claim.RoleImplementer, "", 0)
+	task := s.brief(id, 0)
 	if attempt := attestationAttempt(t, readTypedPlan(t, s.client, s.r.key), task.start.Run); attempt.TaskKey != s.keys[id] || attempt.Definition.ID != id {
 		t.Fatalf("the brief of task %s binds the attempt of task %s with the key %s, want the key %s that Dispatch selected for %s",
 			id, attempt.Definition.ID, attempt.TaskKey, s.keys[id], id)
@@ -306,21 +319,96 @@ func (s *taskBranchScene) take(id string) attestationTask {
 	return task
 }
 
-func (s *taskBranchScene) requireStartOrder(order []string) {
-	s.t.Helper()
-	var started []string
-	for _, call := range s.r.rt.Calls() {
-		if call.Method != "Spawn" && call.Method != "Resume" {
-			continue
-		}
-		for _, id := range order {
-			if call.Spec.Claim == s.tokens[id] && !slices.Contains(started, id) {
-				started = append(started, id)
+func (s *taskBranchScene) brief(id string, pulls ...int) attestationTask {
+	t, r := s.t, s.r
+	t.Helper()
+	role := taskRuntimeRole(string(claim.RoleImplementer))
+	var task attestationTask
+	var received shimwire.Prompt
+	testwait.WithinPolling(t, testwait.Bounded(t, stepRecordsWait, testwait.Margin()), testwait.Poll, "the brief of task "+id, func() bool {
+		r.attach(role)
+		for _, c := range r.claims {
+			if c.issue != r.key || c.role != role {
+				continue
+			}
+			select {
+			case p := <-c.prompts:
+				text, body, ok := strings.Cut(p.Message, "\n\nTask report identity: ")
+				if !ok || !strings.HasPrefix(text, "Work on task ") {
+					if before, begun := c.begunAt(p); begun {
+						c.awaitTurn(p, before)
+					} else {
+						c.startTurn(p)
+					}
+					c.endTurn()
+					continue
+				}
+				body, _, _ = strings.Cut(body, "\n")
+				var identity reportTaskIdentity
+				if err := json.Unmarshal([]byte(body), &identity); err != nil || identity.Run == "" || identity.Launch == 0 || identity.BindingID != p.DeliveryID {
+					t.Fatalf("the brief %+v lacks its launch identity (%v)", p, err)
+				}
+				view := readTypedPlan(t, s.client, r.key)
+				attempt := attestationAttempt(t, view, identity.Run)
+				if attempt.Definition.ID != id {
+					c.prompts <- p
+					continue
+				}
+				slot := typedPlanSlot(t, view, id)
+				if !attempt.Current || slot.Attempt != identity.Run || attempt.Definition.Role != string(claim.RoleImplementer) {
+					t.Fatalf("the brief of task %s names another selected attempt: %+v, slot %+v", id, attempt, slot)
+				}
+				i := slices.IndexFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool { return l.Number == identity.Launch })
+				if i < 0 {
+					t.Fatalf("the brief of task %s names launch %d, which Dispatch does not hold: %+v", id, identity.Launch, attempt)
+				}
+				launch := attempt.Launches[i]
+				if launch.Retired || launch.BindingID != "" || launch.Session != c.session || launch.ReportWriteRoute != report.DurableWriteRoute ||
+					launch.Placement == nil || !strings.EqualFold(launch.Placement.Repository, liveRepo) || !slices.Contains(pulls, launch.Placement.PullRequest) {
+					t.Fatalf("the brief of task %s lacks its confirmed durable launch on %s with a pull request in %v: %+v, placement %+v", id, liveRepo, pulls, launch, launch.Placement)
+				}
+				requireAttestationDispatchBinding(r, identity, c.session)
+				saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, slot.Key, identity.Run)
+				if err != nil || !found || saved.Launch != identity.Launch || saved.BindingID != identity.BindingID ||
+					saved.Claim != c.token || saved.Session != c.session || saved.ProcessLocator == nil || saved.ProcessGeneration == 0 {
+					t.Fatalf("the brief of task %s lacks its saved process: %+v (%v)", id, saved, err)
+				}
+				task = attestationTask{worker: c, start: identity, saved: saved, placement: *launch.Placement, message: p.Message}
+				received = p
+				return true
+			default:
 			}
 		}
+		return false
+	})
+	if before, begun := task.worker.begunAt(received); begun {
+		task.worker.awaitTurn(received, before)
+	} else {
+		task.worker.startTurn(received)
 	}
-	if !slices.Equal(started, order) {
-		s.t.Fatalf("the daemon started the processes of the tasks in the order %v, want %v", started, order)
+	return task
+}
+
+func (s *taskBranchScene) requireStartOrder(order []string, tasks map[string]attestationTask) {
+	t := s.t
+	t.Helper()
+	calls := s.r.rt.Calls()
+	start := func(id string, generation bool) int {
+		task := tasks[id]
+		return slices.IndexFunc(calls, func(call fake.Call) bool {
+			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == task.worker.token &&
+				(!generation || call.Spec.Generation == task.saved.ProcessGeneration)
+		})
+	}
+	for _, id := range order {
+		if start(id, true) < 0 {
+			t.Fatalf("the runtime saw no start of the process of task %s at generation %d, the generation its launch holds", id, tasks[id].saved.ProcessGeneration)
+		}
+	}
+	first, second := order[0], order[1]
+	if started, tried := start(first, true), start(second, false); tried < started {
+		t.Fatalf("the daemon asked for the process of task %s (call %d) before the process of task %s started (call %d), want %s to start first",
+			second, tried, first, started, first)
 	}
 }
 
@@ -331,7 +419,7 @@ func (s *taskBranchScene) restart(task attestationTask, id string, pull int) att
 	r.ended[c.token] = true
 	r.rt.ScriptProbeOf(c.token, fake.ProbeResult{Kind: runtime.Gone})
 	c.closeConn()
-	again := takeAttestationTask(r, s.client, id, claim.RoleImplementer, "", 0, pull)
+	again := s.brief(id, 0, pull)
 	if again.start.Run != task.start.Run || again.start.Launch <= task.start.Launch {
 		t.Fatalf("after its process ended, task %s started attempt %s launch %d, want attempt %s past launch %d",
 			id, again.start.Run, again.start.Launch, task.start.Run, task.start.Launch)
@@ -426,22 +514,27 @@ func (s *taskBranchScene) requireOnBranch(id string, task attestationTask, work 
 	if err != nil {
 		t.Fatalf("read the branches the briefs of %s named: %v", r.key, err)
 	}
+	seen := false
 	for _, launch := range recorded {
-		if launch.TaskKey != s.keys[id] {
+		if launch.TaskKey != s.keys[id] || launch.Attempt != task.start.Run {
 			continue
 		}
+		seen = true
 		if launch.Branch == nil {
 			t.Errorf("the daemon records no launch branch for task %s, want %s", id, want)
 		} else if *launch.Branch != want {
 			t.Errorf("the daemon records launch branch %s for task %s, want %s", *launch.Branch, id, want)
 		}
 	}
+	if !seen {
+		t.Errorf("the daemon records no launch of attempt %s of task %s, want one on %s", task.start.Run, id, want)
+	}
 }
 
-func (s *taskBranchScene) requireRunningWithPull(id string, task attestationTask, work taskBranchWork) {
-	t := s.t
+func (s *taskBranchScene) requireRunningWithPull(id string, task attestationTask, work taskBranchWork, when string) {
+	t, r := s.t, s.r
 	t.Helper()
-	view := readTypedPlan(t, s.client, s.r.key)
+	view := readTypedPlan(t, s.client, r.key)
 	attempt := attestationAttempt(t, view, task.start.Run)
 	running := false
 	for _, launch := range attempt.Launches {
@@ -450,10 +543,23 @@ func (s *taskBranchScene) requireRunningWithPull(id string, task attestationTask
 		}
 	}
 	if slot := typedPlanSlot(t, view, id); !running || slot.Attempt != task.start.Run || attempt.Report != nil {
-		t.Fatalf("before the later version, launch %d of attempt %s is not running without a report: %+v, slot %+v", task.start.Launch, task.start.Run, attempt, slot)
+		t.Fatalf("%s, Dispatch does not hold launch %d of attempt %s of task %s running in session %s without a report: %+v, slot %+v",
+			when, task.start.Launch, task.start.Run, id, task.saved.Session, attempt, slot)
 	}
-	if s.r.openPullOf(work.branch) != work.pull {
-		t.Fatalf("before the later version, the open pull request on %s is #%d, want #%d", work.branch, s.r.openPullOf(work.branch), work.pull)
+	saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, s.keys[id], task.start.Run)
+	if err != nil || !found || saved.Launch != task.start.Launch || saved.Session != task.saved.Session ||
+		saved.ProcessGeneration != task.saved.ProcessGeneration || saved.EndedAt != nil {
+		t.Fatalf("%s, the daemon holds launch %+v of task %s (%v), want launch %d in session %s at process generation %d, not ended",
+			when, saved, id, err, task.start.Launch, task.saved.Session, task.saved.ProcessGeneration)
+	}
+	var head, state string
+	for _, pull := range r.repo.PullRequests() {
+		if pull.Number == work.pull {
+			head, state = pull.Head, pull.State
+		}
+	}
+	if head != work.branch || state != "open" {
+		t.Fatalf("%s, the pull request #%d of task %s is %q on %q, want open on %s", when, work.pull, id, state, head, work.branch)
 	}
 }
 
@@ -475,8 +581,8 @@ func (s *taskBranchScene) requireKept(refs map[string]string, pulls []githubtest
 	t.Helper()
 	now := s.originBranches()
 	for name, commit := range refs {
-		if name != "main" && now[name] == "" {
-			t.Errorf("%s the repository no longer holds the branch %s, which was at %s", when, name, commit)
+		if name != "main" && now[name] != commit {
+			t.Errorf("%s the branch %s is at %q, want %s", when, name, now[name], commit)
 		}
 	}
 	after := s.r.repo.PullRequests()
