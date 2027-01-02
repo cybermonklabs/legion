@@ -1,5 +1,5 @@
 Fault: the project resume starts backlogged work: it lifts the stop and the linger of each stopped issue, and the admission keeps the slot of an issue in Backlog
-Expect: the resume launched the backlogged issue's worker [0-9]+ times, want none|the backlogged issue's worker is .* after the resume, want it queued
+Expect: the resume launched the backlogged issue's worker [0-9]+ times, want none|the backlogged issue's worker is .* after the resume, want it queued|the resume readmitted the backlogged issue
 diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
 index fcaab0fa84ef..17ac4c3c9f4a 100644
 --- a/packages/daemon/internal/admit/admit.go

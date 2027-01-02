@@ -1,5 +1,5 @@
 Fault: the idle pass ends the agents of an issue still in the workflow once they are quiet past a 45-minute idle timer (idle shutdown restored)
-Expect: idle passes over the quiet agents of LEGION-[0-9]+, an issue in the workflow, queued .*; want nothing
+Expect: idle passes over the quiet agents of [A-Z0-9]+-[0-9]+, an issue in the workflow, queued .*; want nothing
 diff --git a/packages/daemon/internal/workflow/idle.go b/packages/daemon/internal/workflow/idle.go
 index 70f39e14b5b..536b5206409 100644
 --- a/packages/daemon/internal/workflow/idle.go
