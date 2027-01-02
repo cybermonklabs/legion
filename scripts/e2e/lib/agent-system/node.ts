@@ -29,7 +29,7 @@ export type NodeSettings = {
   directory: string;
   /** The port and certificate at which the API server reads the logs of containers. */
   logs: { port: number; cert: string; key: string };
-  /** Files and directories that stand over those of the image: path to source. */
+  /** Files and directories that stand over those of the image: path to source. A path to "" is not there. */
   over: Record<string, string>;
   env: Record<string, string>;
   /** Names of programs outside the cluster, which run on this machine too. */
@@ -118,8 +118,8 @@ class Container {
     const { volumes, settings, directory } = this.pod;
     const over = Object.entries(settings.over).map(([path, source]) => ({
       path,
-      source,
-      how: "ro",
+      source: source || "-",
+      how: source ? "ro" : "gone",
     }));
     const own = (this.spec.volumeMounts ?? []).map((mount: Kube) => {
       const root = volumes.paths.get(mount.name);
