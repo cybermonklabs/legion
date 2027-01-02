@@ -151,7 +151,7 @@ func (a *itemHeadAnswer) sameClaims(b *itemHeadAnswer) bool {
 		l.check.facts.HeadRef == r.check.facts.HeadRef && l.body.Version == r.body.Version &&
 		slices.Equal(l.body.Keys, r.body.Keys) && slices.Equal(l.body.Cites, r.body.Cites) &&
 		slices.Equal(l.body.Trailers, r.body.Trailers) &&
-		l.commitsRead == r.commitsRead &&
+		l.commitsRead == r.commitsRead && l.whole == r.whole &&
 		slices.Equal(l.inputs.CommitKeys, r.inputs.CommitKeys) &&
 		slices.Equal(l.inputs.CommitTrailerKeys, r.inputs.CommitTrailerKeys)
 }
@@ -255,7 +255,7 @@ func itemAnswerRelations() string {
         case when (not laid.found or (` + guard + `)) and not step.stamp and excluded.attribution_complete
             then laid.followed || jsonb_build_array(excluded.issue_key) else laid.followed end,
         case when (not laid.found or (` + guard + `)) and not step.stamp and (step.evidence->>'commits_read')::boolean
-            then laid.read_keys || array(select jsonb_array_elements_text((step.evidence->'inputs'->'CommitKeys') || (step.evidence->'inputs'->'CommitTrailerKeys')))
+            then case when (step.evidence->>'whole')::boolean then '{}'::text[] else laid.read_keys end || array(select jsonb_array_elements_text((step.evidence->'inputs'->'CommitKeys') || (step.evidence->'inputs'->'CommitTrailerKeys')))
             else laid.read_keys end
     from item_laid laid
     join item_answer_steps step on step.place = laid.next_place
