@@ -234,8 +234,7 @@ func (s *taskStart) readWorker() {
 	c, launch, f := s.c, s.launch, &s.facts
 	f.Worker = taskgraph.StartWorker{State: startWorkerState(c.State), Process: startProcess(c), Session: c.Session,
 		OwnsLaunch:   taskSessionOwnsLaunch(c, launch, s.attempt.TeamRun),
-		HoldsSession: s.session != "" && c.HoldsSession(s.session), InPodRound: c.InOpenPodRound(),
-		SessionKept: c.State == supervise.StateQueued && c.Locator == nil && c.ProcessEndedAt().IsZero() && !c.UnfinishedLaunch()}
+		HoldsSession: s.session != "" && c.HoldsSession(s.session), InPodRound: c.InOpenPodRound()}
 	f.Launch = taskgraph.StartLaunch{Number: launch.Launch, Outside: isOutsideTaskLaunch(launch), Ended: launch.EndedAt != nil,
 		Session: launch.Session, Generation: launch.ProcessGeneration, Process: launch.ProcessLocator != nil,
 		Prepared:      launch.PreparedPod != nil,
@@ -736,13 +735,20 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 		return true, err
 	}
 	if step.Do == taskgraph.ReplaceSession || step.Do == taskgraph.RestartProcess {
+		if free, err := s.stillFree(ctx); !free || err != nil {
+			return true, err
+		}
 		if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
 			return true, err
 		}
 		if step.Do == taskgraph.RestartProcess {
 			err = m.StopReadyTaskProcess(ctx, s.c)
 		} else {
-			err = m.EndIncompatibleTaskSession(ctx, s.c, s.kind, s.role, step.Reason)
+			expected := s.c
+			if !step.Adopt {
+				expected.Pending = nil
+			}
+			err = m.EndIncompatibleTaskSession(ctx, expected, s.kind, s.role, step.Reason)
 		}
 		if err != nil {
 			return true, err
@@ -782,8 +788,12 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 		}
 	}
 	if !step.Notice {
+		role := s.role
+		if step.Do == taskgraph.ResumeSession {
+			role = ""
+		}
 		return s.started(ctx, spec,
-			m.StartTaskProcess(withTaskLaunch(ctx, spec), s.launch.BindingID, nativeInPod, s.kind, prepare))
+			m.StartTaskProcessInRole(withTaskLaunch(ctx, spec), role, s.launch.BindingID, nativeInPod, s.kind, prepare))
 	}
 	if notice := s.c.Pending.ID; s.launch.RecoveryNotice != notice {
 		if err := w.bootStore.MarkTaskRecoveryNotice(ctx, s.launch, notice); err != nil {
@@ -805,6 +815,20 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 	}
 	return s.started(ctx, spec,
 		m.StartTaskProcessWithRecoveryNotice(withTaskLaunch(ctx, spec), s.launch.BindingID, nativeInPod, s.kind, s.recoverNotice, s.confirmAgain, prepare))
+}
+
+func (s *taskStart) stillFree(ctx context.Context) (bool, error) {
+	decided, err := s.w.outbox.inboxDecided(ctx, s.c.Token)
+	if err != nil {
+		return false, err
+	}
+	state := s.m.View().Claim.State
+	if !decided {
+		s.w.deferTaskLaunch(s.launch, s.snapshot.Revision, "its worker has to be replaced and still has events to decide",
+			fmt.Errorf("%s is %s, and it has not decided the events in its inbox within %s", s.c.Token, state, inboxBound))
+		return false, nil
+	}
+	return state != supervise.StateWorking, nil
 }
 
 // launchSpec is what the start of the process is built from, with the placement that Dispatch confirmed.

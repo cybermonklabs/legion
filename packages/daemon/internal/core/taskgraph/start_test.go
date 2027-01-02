@@ -9,7 +9,7 @@ func TestNextStartNamesOneStep(t *testing.T) {
 	t.Parallel()
 	free := StartWorker{State: WorkerFree, Process: ProcessRuns, Session: "kept"}
 	ended := StartWorker{State: WorkerQueued, Process: ProcessEnded, Session: "kept"}
-	kept := StartWorker{State: WorkerQueued, Session: "kept", SessionKept: true}
+	kept := StartWorker{State: WorkerQueued, Session: "kept"}
 	held := StartWorker{State: WorkerQueued, Session: "kept", HoldsSession: true}
 	left := func(set func(*StartFacts)) func(*StartFacts) {
 		return func(f *StartFacts) {
@@ -61,6 +61,10 @@ func TestNextStartNamesOneStep(t *testing.T) {
 		{"a pull request without a commit is refused", func(f *StartFacts) { f.RevisionMissing, f.ImportedPull = true, No }, StartStep{Do: RefuseRevision}},
 		{"a session is checked against the role before it is kept", func(f *StartFacts) { f.Worker = ended }, StartStep{Do: ReadSessionFit}},
 		{"a session that an end kept is checked against the role too", func(f *StartFacts) { f.Worker = kept }, StartStep{Do: ReadSessionFit}},
+		{"the recovery notice for a session of another role goes before that session", func(f *StartFacts) {
+			f.Worker, f.Fit, f.Confirmed = ended, SessionFit{Read: true, Mismatch: "another role"}, true
+			f.Message, f.Launch.Number, f.Predecessor = MessageRelaunch, 2, PredecessorMatches
+		}, StartStep{Do: DropMessage}},
 		{"a kept session of another role is replaced", func(f *StartFacts) {
 			f.Worker, f.Fit, f.Confirmed = kept, SessionFit{Read: true, Mismatch: "another role"}, true
 		}, StartStep{Do: ReplaceSession, Reason: "another role"}},

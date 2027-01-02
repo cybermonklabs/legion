@@ -1643,25 +1643,9 @@ func (s *supervision) openPodUpdate(ctx context.Context, issue string, group []s
 func (s *supervision) endPodUpdates(issue string, group []supervise.Claim, round string) {
 	s.forgetLaunchRound(issue, round)
 	s.keepEndedRound(issue, round)
-	s.postRoundEnd(issue, group, round)
-}
-
-func (s *supervision) postRoundEnd(issue string, group []supervise.Claim, round string) {
-	posted := map[claim.Token]bool{}
-	end := func(token claim.Token) {
-		if !posted[token] {
-			posted[token] = true
-			s.supervisor.post(token, supervise.PodUpdateEnded{Claim: token, Round: round})
-		}
-	}
-	for _, c := range group {
-		if memberOf(c, round) {
-			end(c.Token)
-		}
-	}
 	for _, m := range s.supervisor.supervised() {
-		if c := m.View().Claim; c.Issue == issue && !supervise.IsGone(c.State) {
-			end(c.Token)
+		if c := m.View().Claim; c.Issue == issue && (memberOf(c, round) || !supervise.IsGone(c.State)) {
+			s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round})
 		}
 	}
 }

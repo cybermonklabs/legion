@@ -454,6 +454,38 @@ func testNativeRecoveryAfterResumeFallback(t *testing.T, restart bool) {
 	}
 }
 
+// TestARecoveryNoticeForASessionOfAnotherRoleGoesBeforeTheTaskStarts: the worker of the dead recovery process ran the
+// task in a session of another role. The notice tells that session what its process lost, so it goes with it.
+func TestARecoveryNoticeForASessionOfAnotherRoleGoesBeforeTheTaskStarts(t *testing.T) {
+	t.Parallel()
+	f := newSecondDeathRepair(t)
+	task := &f.snapshot.Attempts[0].Definition
+	task.Agent, task.Role = task.Role, string(claim.RolePlanner)
+	spawns, resumes := f.spawns(), f.resumes()
+	for range 3 {
+		f.reconcile("start the third launch in the role of its task")
+	}
+	started := f.rig.rt.CallsOf("Spawn")[spawns:]
+	if len(started) != 1 || f.resumes() != resumes || started[0].Spec.Role != claim.RolePlanner {
+		t.Fatalf("three passes made %d spawns (%+v) and %d resumes, want one process in a new session as role %s",
+			len(started), started, f.resumes()-resumes, claim.RolePlanner)
+	}
+	conn := fake.NewConn()
+	f.rig.conns.Register(f.second.Claim, conn)
+	f.rig.sayReady(f.second.Claim, f.m)
+	f.m.Wait()
+	c := f.persisted()
+	for _, prompt := range conn.Prompts() {
+		if prompt.DeliveryID == f.notice || strings.Contains(prompt.Message, supervise.RelaunchSentence(f.dead.EndedWork)) {
+			t.Fatalf("the new session was sent the recovery notice of the session before it: %+v", prompt)
+		}
+	}
+	if c.Role != claim.RolePlanner || c.Abandoned.Session != f.dead.Session || c.Pending != nil && c.Pending.Relaunch() {
+		t.Fatalf("the worker runs as role %s, abandoned session %q and holds %+v; want role %s, session %q abandoned and no recovery notice",
+			c.Role, c.Abandoned.Session, c.Pending, claim.RolePlanner, f.dead.Session)
+	}
+}
+
 type recoveryProcessLookup struct {
 	*fake.Runtime
 	calls      int
