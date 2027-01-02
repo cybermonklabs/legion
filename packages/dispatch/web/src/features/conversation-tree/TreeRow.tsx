@@ -26,12 +26,14 @@ import { closedOf, isProposalKind, isRemoved, type TreeRow as Row, type RowKind 
 import { ChosenLabels } from "./ChosenLabels";
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace } from "./conversation-wire";
+import { rowLineKey } from "./kept-lines";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import { TreeDecided } from "./TreeDecided";
 import { TreeMentionFailures } from "./TreeMentionFailures";
 import { ACT_BOX, closedKind, TreeRowLabel } from "./TreeRowLabel";
+import { useLineNow } from "./tree-line-now";
 import { kindsUnder } from "./tree-lines";
 import { NodeActor } from "./tree-names";
 import { type PointMark, pointLook } from "./tree-point";
@@ -292,6 +294,7 @@ function Editor({
   readonly issueKey: string;
 }): ReactNode {
   const box = useRef<MentionFieldHandle>(null);
+  const body = useLineNow(rowLineKey(id))?.text ?? draft;
   useLayoutEffect(() => {
     const element = box.current?.textarea();
     if (element == null) return;
@@ -301,7 +304,7 @@ function Editor({
   return (
     <span className="block text-page-ink forced-colors:outline-1 forced-colors:outline-solid">
       <MentionField
-        body={draft}
+        body={body}
         fieldRef={box}
         issueKey={issueKey}
         label={TREE_WORDS.editLabel}
