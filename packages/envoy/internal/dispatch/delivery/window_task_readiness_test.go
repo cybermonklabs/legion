@@ -288,7 +288,7 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer sweep.Rollback(ctx)
-			moved, err := recordWindowTaskBase(ctx, sweep, repository, "main", "new-tip", time.Now())
+			moved, err := RecordTaskBaseTip(ctx, sweep, repository, "main", "new-tip", time.Now())
 			if err != nil || !moved {
 				t.Fatalf("record the uncommitted tip: moved=%t, %v", moved, err)
 			}
@@ -346,7 +346,7 @@ func TestARecordedTipMovesOnlyWhenItsCommitChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		moved, err := recordWindowTaskBase(ctx, tx, "acme/tips", "main", sha, at)
+		moved, err := RecordTaskBaseTip(ctx, tx, "acme/tips", "main", sha, at)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -407,7 +407,7 @@ func TestASweepWaitsForTheSweepThatReadTheTipBeforeIt(t *testing.T) {
 			}
 			if test.held {
 				tx := begin()
-				if _, err := recordWindowTaskBase(ctx, tx, "acme/tips", "main", "one", windowTestStart); err != nil {
+				if _, err := RecordTaskBaseTip(ctx, tx, "acme/tips", "main", "one", windowTestStart); err != nil {
 					t.Fatal(err)
 				}
 				if err := tx.Commit(ctx); err != nil {
@@ -415,7 +415,7 @@ func TestASweepWaitsForTheSweepThatReadTheTipBeforeIt(t *testing.T) {
 				}
 			}
 			first, second := begin(), begin()
-			if moved, err := recordWindowTaskBase(ctx, first, "acme/tips", "main", "one", windowTestStart.Add(test.first)); err != nil || moved != test.moved {
+			if moved, err := RecordTaskBaseTip(ctx, first, "acme/tips", "main", "one", windowTestStart.Add(test.first)); err != nil || moved != test.moved {
 				t.Fatalf("the first sweep: moved=%t, %v, want moved=%t", moved, err, test.moved)
 			}
 			type answer struct {
@@ -424,7 +424,7 @@ func TestASweepWaitsForTheSweepThatReadTheTipBeforeIt(t *testing.T) {
 			}
 			answered := make(chan answer, 1)
 			go func() {
-				moved, err := recordWindowTaskBase(ctx, second, "acme/tips", "main", "two", windowTestStart.Add(time.Minute))
+				moved, err := RecordTaskBaseTip(ctx, second, "acme/tips", "main", "two", windowTestStart.Add(time.Minute))
 				answered <- answer{moved, err}
 			}()
 			testwait.UntilBeforeAnswer(t, "the second sweep to queue behind the first", "the second sweep", answered, func() (int, bool) {
@@ -621,7 +621,7 @@ func seedTaskReadinessPulls(t *testing.T, pulls []taskReadinessPushPull) (*Windo
 			values ($1, $2, $3, $4)`, taskReadinessPushRepo, pull.number, taskReadinessPushIssue, "default/"+pull.task); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := recordWindowTaskBase(ctx, tx, taskReadinessPushRepo, pull.baseRef, pull.baseTip, windowTestStart); err != nil {
+		if _, err := RecordTaskBaseTip(ctx, tx, taskReadinessPushRepo, pull.baseRef, pull.baseTip, windowTestStart); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness)

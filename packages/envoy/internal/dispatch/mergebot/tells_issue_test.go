@@ -2,10 +2,13 @@ package mergebot_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -201,6 +205,38 @@ func requireStagedIssueDeparture(t *testing.T, r *stagingRig, staging uuid.UUID,
 	requireDepartureComment(t, r, staging, number, stagedHead, issue)
 }
 
+type pullRequestNotices struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+func (p *pullRequestNotices) RepositoryPullRequestsToken(context.Context, string, string) (string, time.Time, error) {
+	return "token", time.Time{}, nil
+}
+
+func (p *pullRequestNotices) AppIdentity(context.Context) (int64, string, error) {
+	return 41, "dispatch-test", nil
+}
+
+func (p *pullRequestNotices) ListIssueCommentsSince(context.Context, string, string, string, int, time.Time) ([]githubapp.IssueComment, error) {
+	return nil, nil
+}
+
+func (p *pullRequestNotices) CreateIssueComment(_ context.Context, _, owner, repo string, number int, body string) (githubapp.IssueComment, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sent = append(p.sent, fmt.Sprintf("%s/%s#%d: %s", owner, repo, number, body))
+	return githubapp.IssueComment{ID: int64(len(p.sent)), CreatedAt: time.Now()}, nil
+}
+
+func (p *pullRequestNotices) comments() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.sent)
+}
+
+// A landing member with no issue is told on its pull request, with the reason it left (R8; plan
+// t-landing-wait (7)), and a member with an issue is told there alone.
 func TestMergeBotTellsTheStagedIssueWhenALandingHeadMoves(t *testing.T) {
 	const moved = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	for _, tc := range []struct {
@@ -214,6 +250,8 @@ func TestMergeBotTellsTheStagedIssueWhenALandingHeadMoves(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := stagedClaimRig(t, tc.number, tc.issue)
+			pulls := &pullRequestNotices{}
+			r.b.Teller = r.b.Teller.(*delivery.MergeBotTeller).OnPullRequests(pulls)
 			_, g := startLandingRig(t, r)
 			staging := r.first(t)
 			relinkAt(t, r, tc.number, moved)
@@ -222,7 +260,60 @@ func TestMergeBotTellsTheStagedIssueWhenALandingHeadMoves(t *testing.T) {
 				g.mergeOutside(tc.number)
 			}
 			requireStagedIssueDeparture(t, r, staging.ID, tc.number, tc.issue, tc.fact)
+			want := 0
+			if tc.issue == "" {
+				want = 1
+			}
+			sent := slices.DeleteFunc(pulls.comments(), func(c string) bool { return !strings.HasPrefix(c, fmt.Sprintf("%s#%d: ", stagingRepo, tc.number)) })
+			listed := strings.ReplaceAll(tc.fact, ", ", "\n")
+			if len(sent) != want || want == 1 && (!strings.Contains(sent[0], "\nReason: it was not ready when the merge bot read it again.\n") || !strings.Contains(sent[0], listed)) {
+				t.Fatalf("comments on #%d = %q; want %d, with the reason it left", tc.number, sent, want)
+			}
 		})
+	}
+}
+
+type slowPullRequests struct {
+	pullRequestNotices
+	lists atomic.Int32
+}
+
+func (p *slowPullRequests) ListIssueCommentsSince(ctx context.Context, _, _, _ string, _ int, _ time.Time) ([]githubapp.IssueComment, error) {
+	p.lists.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The notice work of a stage step shares one time budget, so a slow GitHub delays no landing: the
+// notices that do not fit wait for the next step, and the landing step runs in the same stage step.
+// The test's budget is far shorter than the limit of one read of GitHub, so the one budget of both
+// finishStagings calls of the step ends in the read of the first notice: GitHub is asked for that
+// notice alone, and all of the notices stay owed.
+func TestMergeBotStageStepFitsItsNoticesInOneBudget(t *testing.T) {
+	t.Parallel()
+	const budget, owed = 500 * time.Millisecond, 8
+	r, g := newLandingRig(t)
+	mergebot.NoticeBudgetForTest(r.b, budget)
+	startIssueTeller(t, r)
+	slow := &slowPullRequests{}
+	r.b.Teller = r.b.Teller.(*delivery.MergeBotTeller).OnPullRequests(slow)
+	for n := range owed {
+		if _, err := r.p.Exec(t.Context(), `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,named_pull_requests)
+			values($1,$2,$3,$4,'',$5,0,'','{}')`, stagingRepo, r.group.ID, 100+n, fmt.Sprintf("%040d", 100+n), mergebot.LeftFromFork); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	r.step(t)
+	took := time.Since(start)
+	if len(g.merges()) == 0 || len(g.posts()) == 0 {
+		t.Fatalf("the step merged %v and posted %v; want the landing step to run; logs=%s", g.merges(), g.posts(), r.logs.String())
+	}
+	if lists := slow.lists.Load(); took > budget+30*time.Second || lists != 1 {
+		t.Fatalf("the step took %s and asked GitHub for %d of the %d notices; want the notices cut at the budget, %s, in the first of them", took, lists, owed, budget)
+	}
+	if left, err := r.s.UntoldLeft(t.Context(), stagingRepo, 100); err != nil || len(left) != owed {
+		t.Fatalf("owed after the step: %d notices (%v); want all %d to wait for the next step", len(left), err, owed)
 	}
 }
 
@@ -398,7 +489,7 @@ func TestMergeBotTellsTheIssueTheReasonTheRunAndTheTest(t *testing.T) {
 	if len(bodies) != 1 {
 		t.Fatalf("comments = %q; want exactly one; logs %s", bodies, r.logs.String())
 	}
-	for _, text := range []string{"#2 at bbbbbbbbbbbb left merge bot staging " + r.first(t).ID.String() + " on acme/widgets.", "Reason: the failed test reads a file that this pull request changes.", "Run: https://github.com/acme/widgets/actions/runs/100", "Failed test:\n```\n//pkg:x_test\n```", "The merge bot is in stage mode: GitHub's merge queue still lands pull requests, and this staging tested the bot."} {
+	for _, text := range []string{"#2 at bbbbbbbbbbbb left merge bot staging " + r.first(t).ID.String() + " on acme/widgets.", "Reason: the failed test reads a file that this pull request changes.", "Run: https://github.com/acme/widgets/actions/runs/100", "Failed test:\n```\n//pkg:x_test\n```", "The merge bot is in stage mode: it merges nothing, and this staging tested the bot."} {
 		if !strings.Contains(bodies[0], text) {
 			t.Errorf("comment does not contain %q:\n%s", text, bodies[0])
 		}

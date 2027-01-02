@@ -371,9 +371,13 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 			if row.merged && len(g.merges()) == 1 {
 				r.landSteps(t, g, 1)
 			}
-			merged := len(g.merges()) == len(r.group.Members)
-			if merged != row.merged || !row.merged && (g.check("head-2") == "success" || r.first(t).Verdict != mergebot.StagingNotReady) {
-				t.Fatalf("merges=%v staging=%+v; want the group merged %t", g.merges(), r.first(t), row.merged)
+			want := []string{"merge #1 head-1"}
+			if row.merged {
+				want = append(want, "merge #2 head-2")
+			}
+			_, left := departures(t, r, r.first(t).ID)[2]
+			if !slices.Equal(g.merges(), want) || left == row.merged || !landed(t, r) || !row.merged && g.check("head-2") == "success" {
+				t.Fatalf("merges=%v staging=%+v; want %v, and #2 out %t", g.merges(), r.first(t), want, !row.merged)
 			}
 		})
 	}
@@ -606,9 +610,9 @@ func testMergeBotLandingCIRead(t *testing.T, eventCI, fail bool) {
 	if merges := landing.merges(); len(merges) != 0 || landing.check(ciGateHead) == "success" {
 		t.Fatalf("the bot authorized a merge after the CI read became unavailable at %s: merges=%v check=%q", ciGateHead, merges, landing.check(ciGateHead))
 	}
-	if evidence.failures.Load() == 0 || !strings.Contains(landingFailure(t, r), mergebot.LeftOutFactIssueResults) {
-		t.Fatalf("the final gate did not block on the failed CI read: failed reads=%d landing failure=%q logs=%s",
-			evidence.failures.Load(), landingFailure(t, r), r.logs.String())
+	if left := departures(t, r, r.first(t).ID); evidence.failures.Load() == 0 || len(left) != 0 || landed(t, r) || landingFailure(t, r) != "" {
+		t.Fatalf("the landing does not wait for the failed CI read: failed reads=%d departures=%+v failure=%q logs=%s",
+			evidence.failures.Load(), left, landingFailure(t, r), r.logs.String())
 	}
 }
 
@@ -648,10 +652,9 @@ func TestMergeBotRereadsCIForTheNextLandingUnit(t *testing.T) {
 				t.Fatalf("after the first successful squash made #2's CI unreadable: writes=%v merged=%v #2 check=%q failed reads=%d; want only #1 merged",
 					got, g.applied, g.check(ciGateHead), evidence.failures.Load())
 			}
-			left := departures(t, r, staging.ID)
-			if evidence.failures.Load() == 0 || len(left) != 1 || left[2].reason != mergebot.LeftNotReady {
-				t.Fatalf("after #2's CI read became unavailable: failed reads=%d departures=%+v logs=%s",
-					evidence.failures.Load(), left, r.logs.String())
+			if left := departures(t, r, staging.ID); evidence.failures.Load() == 0 || len(left) != 0 || landed(t, r) || landingFailure(t, r) != "" {
+				t.Fatalf("the landing does not wait for #2's CI read: failed reads=%d departures=%+v failure=%q logs=%s",
+					evidence.failures.Load(), left, landingFailure(t, r), r.logs.String())
 			}
 		})
 	}

@@ -15,7 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const mergeBotUnseenRefusal = "The words of this refusal can name a pull request that you do not see."
+const (
+	mergeBotUnseenRefusal = "The words of this refusal can name a pull request that you do not see."
+	mergeBotUnseenReason  = "This reason can name a pull request that you do not see."
+)
 
 type mergeBotSight struct {
 	viewer        model.Viewer
@@ -107,11 +110,33 @@ func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
 		for i := range staging.Cancels {
 			staging.Cancels[i].Work = ""
 		}
+		// A push's lost work and the jobs of its timeout name the same works as the staging's
+		// cancels: each keeps its place, its run and its time, with no name.
 		for i := range staging.Pushes {
-			blankMergeBotBuildRun(staging.Pushes[i].Build)
+			push := &staging.Pushes[i]
+			for j := range push.TimedOut {
+				push.TimedOut[j] = ""
+			}
+			if push.Cancel != nil {
+				for j := range push.Cancel.Works {
+					push.Cancel.Works[j].Work = ""
+				}
+			}
+			blankMergeBotBuildRun(push.Build)
 		}
 		for i := range staging.MainRuns {
 			blankMergeBotBuildRun(&staging.MainRuns[i].Build)
+		}
+	}
+	if batchHidden || s.missesProject {
+		if staging.LandingFailure != "" {
+			staging.LandingFailure = mergeBotUnseenReason
+		}
+		if staging.DiscardReason != "" {
+			staging.DiscardReason = mergeBotUnseenReason
+		}
+		if staging.LandingWait != nil {
+			staging.LandingWait.Reason = mergeBotUnseenReason
 		}
 	}
 	for i := range staging.Left {

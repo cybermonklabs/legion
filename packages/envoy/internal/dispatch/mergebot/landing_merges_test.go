@@ -81,7 +81,7 @@ func TestMergeBotCountsAnAutoMergeAfterADefiniteDirectRefusal(t *testing.T) {
 				}
 				return
 			}
-			r.landSteps(t, g, 2)
+			r.landSteps(t, g, 3)
 			rows, err = r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
 			if err != nil || len(rows) != 4 || rows[1].Action != mergebot.MergeFoundDone ||
 				rows[1].ConfirmedAt.IsZero() || rows[1].Layers[0].Commit != g.pulls[2].mergeCommit ||
@@ -94,7 +94,7 @@ func TestMergeBotCountsAnAutoMergeAfterADefiniteDirectRefusal(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn(t *testing.T) {
-	t.Run("merged onto another parent", func(t *testing.T) {
+	t.Run("a squash on another parent without the unit's trailers", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.lose[1] = true
 		r.step(t)
@@ -245,12 +245,110 @@ func TestMergeBotKeepsUnresolvedDirectAttemptAcrossJournalRows(t *testing.T) {
 			g.commits[sha] = squash
 		}
 	}
+	r.later(mergebot.MergeCallWait)
+	r.step(t)
 	r.step(t)
 	rows, err = r.s.Merges(t.Context(), stagingRepo, id)
 	if err != nil || len(rows) != 2 || !rows[1].ConfirmedAt.IsZero() || rows[1].RefusedKind != mergebot.RefusedMergedOutside ||
 		!strings.Contains(landingFailure(t, r), noTrailers) || !slices.Equal(g.merges(), []string{"merge #1 head-1", "merge #1 head-1"}) {
 		t.Fatalf("refusing the later request erased the earlier unanswered attempt: rows=%+v err=%v failure=%q calls=%v", rows, err, landingFailure(t, r), g.calls)
 	}
+}
+
+// TestMergeBotSendsNoSecondMergeCallWhileTheFirstMayStillLand proves that the landing sends no new
+// merge call of a head while its earlier direct call, which got no answer, may still land: until the
+// call's budget of 30 seconds, GitHub's 10 seconds to apply a write and the clock allowance have
+// passed since the success post. It proves that the landing finds a first merge that lands before
+// that cutoff, and that it sends the merge again once the first call can no longer land and the
+// landing's wait after a call with no answer (MergeCallWait from the call's intent) has passed.
+func TestMergeBotSendsNoSecondMergeCallWhileTheFirstMayStillLand(t *testing.T) {
+	unanswered := func(t *testing.T) (*stagingRig, *landingGitHub, mergebot.MergeAction, time.Time) {
+		t.Helper()
+		r, g := newLandingRig(t)
+		g.fail[1] = true
+		r.step(t)
+		rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+		if err != nil || len(rows) != 1 || rows[0].PostedAt.IsZero() || !rows[0].Layers[0].DirectPending {
+			t.Fatalf("setup: the journal does not hold one unanswered direct call: rows=%+v err=%v", rows, err)
+		}
+		return r, g, rows[0], rows[0].PostedAt.Add(30*time.Second + 10*time.Second + mergewindow.GitHubClockSkew)
+	}
+	t.Run("the first call lands late", func(t *testing.T) {
+		r, g, _, _ := unanswered(t)
+		r.step(t)
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) ||
+			!strings.Contains(r.logs.String(), "dispatch: merge bot: waiting until a merge call with no answer can no longer land") {
+			t.Fatalf("the landing sent a second merge call of #1 while the first, with no answer, may still land: merges=%v logs=%s", got, r.logs.String())
+		}
+		g.applyLostSquash(1, g.messages[0])
+		r.landSteps(t, g, 3)
+		if got := g.merges(); !landed(t, r) || callsOf(got, "merge #1 head-1") != 1 {
+			t.Fatalf("the late first merge did not land the group on its own: merges=%v failure=%q journal=\n%s",
+				got, landingFailure(t, r), strings.Join(journal(t, r), "\n"))
+		}
+	})
+	t.Run("the first call lands just before the cutoff", func(t *testing.T) {
+		r, g, _, cutoff := unanswered(t)
+		var read, merged atomic.Bool
+		g.onPullRead = func(number int) {
+			if number == 1 {
+				read.Store(true)
+			}
+		}
+		r.b.Now = func() time.Time {
+			if !read.Load() {
+				return cutoff.Add(-time.Millisecond)
+			}
+			if merged.CompareAndSwap(false, true) {
+				g.applyLostSquash(1, g.messages[0])
+			}
+			return cutoff
+		}
+		r.landSteps(t, g, 5)
+		if got := g.merges(); !landed(t, r) || callsOf(got, "merge #1 head-1") != 1 {
+			t.Fatalf("a first merge that landed before the cutoff, after the landing read #1, did not land the group on its own: merges=%v failure=%q journal=\n%s",
+				got, landingFailure(t, r), strings.Join(journal(t, r), "\n"))
+		}
+	})
+	t.Run("the first call can no longer land", func(t *testing.T) {
+		r, g, first, cutoff := unanswered(t)
+		now := cutoff.Add(-time.Millisecond)
+		r.b.Now = func() time.Time { return now }
+		setLandingDBClock(r, func() time.Duration { return time.Until(now) })
+		r.step(t)
+		if got := callsOf(g.merges(), "merge #1 head-1"); got != 1 {
+			t.Fatalf("a millisecond before the cutoff the landing sent %d merge calls of #1, want the first alone", got)
+		}
+		now = cutoff
+		r.step(t)
+		if got := callsOf(g.merges(), "merge #1 head-1"); got != 1 {
+			t.Fatalf("at the cutoff, before MergeCallWait passed since the first call's intent, the landing sent %d merge calls of #1, want the first alone", got)
+		}
+		now = first.IntendedAt.Add(mergebot.MergeCallWait + time.Second)
+		if now.Before(cutoff) {
+			now = cutoff
+		}
+		r.landSteps(t, g, 4)
+		if got := g.merges(); !landed(t, r) || callsOf(got, "merge #1 head-1") != 2 {
+			logs := r.logs.String()
+			t.Fatalf("the landing did not send its merge again once the first call could no longer land and MergeCallWait passed: merges=%v failure=%q wait=%+v journal=\n%s\nlogs=\n%s",
+				got, landingFailure(t, r), r.first(t).LandingWait, strings.Join(journal(t, r), "\n"), logs[max(0, len(logs)-6000):])
+		}
+	})
+	t.Run("the row of the first call still stands at the success post", func(t *testing.T) {
+		r, g, first, _ := unanswered(t)
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_merges set action='success_posted',failure_posted_at=null where id=$1`, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		r.step(t)
+		if got := callsOf(g.merges(), "merge #1 head-1"); got != 1 {
+			t.Fatalf("the landing sent %d merge calls of #1 while the first, whose row stands at the success post with no answer, may still land", got)
+		}
+	})
+}
+
+func callsOf(calls []string, call string) int {
+	return len(slices.DeleteFunc(slices.Clone(calls), func(c string) bool { return c != call }))
 }
 
 func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing.T) {
@@ -306,7 +404,7 @@ func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing
 	}
 }
 
-func TestMergeBotLandsDirectStoppingWhenItsOwnMergeLandsOnAnotherCommit(t *testing.T) {
+func TestMergeBotLandsDirectCountingItsOwnMergeOnAnotherCommit(t *testing.T) {
 	r, g := newLandingRig(t)
 	moved := false
 	g.onPost = func(post githubapp.CheckRunPost) {
@@ -319,14 +417,18 @@ func TestMergeBotLandsDirectStoppingWhenItsOwnMergeLandsOnAnotherCommit(t *testi
 		}
 	}
 	r.step(t)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
-		t.Fatalf("after its merge of #1 landed on a commit it did not read, the bot merged %v", got)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || landingFailure(t, r) != "" {
+		t.Fatalf("before the window judged the main under #1's merge, the bot merged %v with failure %q; want #1 alone and a wait", got, landingFailure(t, r))
 	}
-	if failure := landingFailure(t, r); !strings.Contains(failure, "#1") {
-		t.Fatalf("the landing's failure = %q, want one naming #1's merge", failure)
+	if lines := logLines(r.logs.String(), "main moved under a squash", "number=1"); len(lines) != 1 {
+		t.Fatalf("log lines on the move under #1's merge = %q, want one\n%s", lines, r.logs.String())
 	}
-	if got, want := journal(t, r), []string{"success_posted confirmed=true #1@head-1=squash-2-of-1"}; !slices.Equal(got, want) {
-		t.Fatalf("journal =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	r.landSteps(t, g, 3)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) || landingFailure(t, r) != "" {
+		t.Fatalf("after its merge of #1 landed on a commit it did not read, the bot merged %v; staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
+	}
+	if got := journal(t, r); len(got) != 4 || got[0] != "success_posted confirmed=true #1@head-1=squash-2-of-1" {
+		t.Fatalf("journal =\n%s\nwant #1's merge on the moved main confirmed first", strings.Join(got, "\n"))
 	}
 }
 
@@ -334,11 +436,13 @@ func TestMergeBotLandsDirectNoStackOfAnUnprovenRepository(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	r.b.Stacks = nil
 	r.landSteps(t, g, 2)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || slices.Contains(g.posts(), "post #2 head-2 success") {
-		t.Fatalf("in a repository whose stack route is not proven the bot merged %v and posted %v", got, g.posts())
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #4 head-4"}) || slices.Contains(g.posts(), "post #2 head-2 success") ||
+		slices.Contains(g.posts(), "post #3 head-3 success") || !landed(t, r) {
+		t.Fatalf("in a repository whose stack route is not proven the bot merged %v and posted %v; staging=%+v", got, g.posts(), r.first(t))
 	}
-	if failure := landingFailure(t, r); !strings.Contains(failure, string(mergebot.LeftOutStackNotProven)) {
-		t.Fatalf("the landing's failure = %q, want one naming %s", failure, mergebot.LeftOutStackNotProven)
+	left := departures(t, r, r.first(t).ID)
+	if left[2].reason != mergebot.LeftNotReady || !strings.Contains(left[2].test, string(mergebot.LeftOutStackNotProven)) || left[3].reason != mergebot.LeftLayerBelow {
+		t.Fatalf("departures = %+v; want the stack's lowest layer gone naming %s, and the layer above it with it", left, mergebot.LeftOutStackNotProven)
 	}
 }
 

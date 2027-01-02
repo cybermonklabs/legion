@@ -154,6 +154,72 @@ func TestStagingReadyAtConclusionRefusesAnUnreadDefaultBranch(t *testing.T) {
 	}
 }
 
+func TestGitHubRunConclusionKeepsAPassingStagingWhenMainMoves(t *testing.T) {
+	t.Parallel()
+	for _, review := range []string{"APPROVED", "REVIEW_REQUIRED"} {
+		t.Run(review, func(t *testing.T) {
+			r := newStagingRig(t)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			staged := r.first(t)
+			if staged.Verdict != "" || len(staged.Pushes) != 1 || staged.Pushes[0].Run != 100 {
+				t.Fatalf("expected the original GitHub test to be running: %+v", staged)
+			}
+
+			r.readMain(t, "moved-main")
+			s := &r.readiness.Snapshot
+			p := s.PullRequests[1]
+			o := p.GitHubReadiness
+			o.Conflict, o.Review = mergewindow.MergeableConflicting, review
+			if review != "APPROVED" {
+				e := &r.readiness.Evaluation
+				e.Admissions = slices.DeleteFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == p.Number })
+				e.Heads = []mergewindow.HeadVerdict{{Head: p.Head, PullRequests: []mergewindow.PullRequestVerdict{{Number: p.Number, Kind: mergewindow.Free}}}}
+			}
+			r.g.jobs[100] = greenStagingJobs()
+			r.step(t)
+
+			want := mergebot.StagingPassed
+			if review == "REVIEW_REQUIRED" {
+				want = mergebot.StagingNotReady
+			}
+			if got := r.first(t); got.ID != staged.ID || got.Verdict != want || len(got.Pushes) != 1 || got.Pushes[0].Run != 100 {
+				t.Fatalf("after main moved, GitHub run 100 ended %q, want %q on its original staging; %s", got.Verdict, want, r.logs.String())
+			}
+			if review == "REVIEW_REQUIRED" {
+				if got := departures(t, r, staged.ID)[p.Number].test; got != "not_approved" {
+					t.Fatalf("departure = %q, want not_approved", got)
+				}
+			}
+		})
+	}
+}
+
+func TestGitHubRunStartsLandingWithALaterConflictResultUnread(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	g := wireLandingGitHub(r)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	mergebot.SweptForTest(r.b, stagingRepo)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	staged := r.first(t)
+	runs, statuses := passedStagingCommit()
+	g.stagingChecks = map[string][]mergewindow.CheckRun{staged.SHA: runs}
+	g.stagingStatuses = map[string][]mergewindow.CommitStatus{staged.SHA: statuses}
+	w := waitingLandingOn(t, r, g)
+	w.noConflictResult(2)
+	r.g.jobs[100] = greenStagingJobs()
+
+	w.step(t)
+	w.step(t)
+	w.requireMerges(t, "at the conclusion of the run while #2 has no conflict result", "merge #1 head-1")
+	if got := w.first(t); got.ID != w.staging || got.Verdict != mergebot.StagingPassed || len(got.Pushes) != 1 || got.Pushes[0].Run != 100 {
+		t.Fatalf("the first merge did not use the original GitHub run: %+v", got)
+	}
+}
+
 func TestStagingMovedHeadAtConclusionKeepsItsExistingVerdict(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
