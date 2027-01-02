@@ -598,6 +598,11 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
 		s.confirmed, err = confirmTaskLaunch(ctx, s.client, s.launch.TaskLaunch, s.binding)
 	}
 	if err != nil {
+		for _, m := range s.w.outbox.supervisor.supervised() {
+			if c := m.View().Claim; c.Issue == s.issue && c.State == supervise.StateWorking {
+				_ = m.Handle(ctx, supervise.RequestEnd{Claim: c.Token, Reason: "Dispatch cannot be reached", CutsTurn: true})
+			}
+		}
 		return true, s.w.launchRefused(ctx, s.client, s.issue, s.snapshot.Revision, s.slot, s.launch, err)
 	}
 	if err := s.checkConfirmed(ctx); err != nil {
