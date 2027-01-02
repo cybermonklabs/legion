@@ -275,9 +275,6 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 	return step, set, nil
 }
 
-// nodeWrite is one write of one node of the store: its type, its id and the issue it is part of,
-// the attributes it states, whether it names the node's whole identity and so may make it, who
-// writes it when, and whether it may touch only a node its own writer made.
 type nodeWrite struct {
 	node      graphstore.NodeType
 	id, issue string
@@ -285,9 +282,7 @@ type nodeWrite struct {
 	makes     bool
 	actor     model.Actor
 	at        time.Time
-	// ownOnly refuses the write, errOtherMaker, where the node holds a maker that is not actor
-	// (model.Actor.SameAs: a person who acted through another session is the same person).
-	ownOnly bool
+	ownOnly   bool
 	// check judges the write against the attributes the node holds before it ({} for the node
 	// this write makes); a refusal is answered as it is. Nil takes every write.
 	check func(held map[string]json.RawMessage) error
@@ -800,8 +795,6 @@ func heldString(held map[string]json.RawMessage, name string) (string, error) {
 	return text, nil
 }
 
-// stepFrom reads one node row's attributes as the step they hold, and madeBy, the row's made_by,
-// as the actor that made it.
 func stepFrom(id string, attributes, madeBy []byte, madeAt time.Time) (Step, error) {
 	var maker model.Actor
 	if err := json.Unmarshal(madeBy, &maker); err != nil {
@@ -810,10 +803,9 @@ func stepFrom(id string, attributes, madeBy []byte, madeAt time.Time) (Step, err
 	return stepMadeBy(id, attributes, maker, madeAt)
 }
 
-// stepMadeBy reads one node row's attributes as the step they hold, which maker made. A rating of 0
-// is a run that holds none, since a write sets a rating and its reason together or neither, an
-// experiment of "" is a run that holds none, since a write sets an experiment and its variant
-// together or neither, and a repo of "" is a run that holds no pull request, for the same reason.
+// A rating of 0 is a run that holds none, since a write sets a rating and its reason together or neither,
+// an experiment of "" is a run that holds none, since a write sets an experiment and its variant together
+// or neither, and a repo of "" is a run that holds no pull request, for the same reason.
 func stepMadeBy(id string, attributes []byte, maker model.Actor, madeAt time.Time) (Step, error) {
 	var held graphstore.StepAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {

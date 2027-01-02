@@ -617,13 +617,13 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["regionalNetwork"].Plain)
 	require.False(t, dispatch.InputProperties["regionalNetwork"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "regionalNetwork")
-	for _, input := range []string{"callerOwnsNetworkAdmissionAndSeedIam", "natsSeedGrantsByUid", "ownReplyInbox", "sharedAgentToken"} {
+	for _, input := range []string{"callerOwnsNetworkAdmissionAndSeedIam", "natsSeedGrantsByUid", "ownReplyInbox", "dispatchEndpoints", "sharedAgentToken"} {
 		require.Equal(t, "boolean", dispatch.InputProperties[input].Type, input)
 		require.True(t, dispatch.InputProperties[input].Plain, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
-	for _, input := range []string{"existingNetwork", "databaseName", "databaseUser", "roleDelivery"} {
+	for _, input := range []string{"existingNetwork", "databaseName", "databaseUser", "roleDelivery", "sessionDelivery"} {
 		require.Equal(t, "string", dispatch.InputProperties[input].Type, input)
 		require.True(t, dispatch.InputProperties[input].Plain, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)

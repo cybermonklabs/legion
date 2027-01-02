@@ -15,11 +15,11 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Before deploying this version, deploy `legion-envoy-v103.0.0` or a later release to every serving Dispatch process, check each process's commit through `/healthz`, and wait until its copy of the priorities and the work records is proved ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
+Before deploying this version, deploy `legion-envoy-v106.0.0` or a later release to every serving Dispatch process, check each process's commit through `/healthz`, and wait until its copy of the priorities and the work records is proved ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 The migrations of this version refuse a database whose priorities and work records have no proved copy.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `legion-envoy-v103.0.0` (`675c7b75e01d`), the deployment's rollback floor; fix forward instead.
+Do not roll Dispatch back past `legion-envoy-v106.0.0` (`0ac561cff8aa`), the deployment's rollback floor; fix forward instead.
 A build before `legion-envoy-v102.0.0` reads or writes columns of `events` that this version has removed ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the deployment's dependency lock and its issue tree's lock as well as its owner lock: without the first a writer of an earlier build, and without the second one of its own build, can change the dependency graph while the priority write decides.

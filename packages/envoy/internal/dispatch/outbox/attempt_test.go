@@ -396,7 +396,7 @@ func TestARowOfABatchsAnswerNeedsTheHold(t *testing.T) {
 				outcome:        outcome{id: event.ID, state: published, reached: []string{subject}},
 			}
 			if tc.batched {
-				sent.outcome.batched = sent.outcome.reached
+				sent.outcome.whileHeld = sent.outcome.reached
 			}
 			sent.outcome.recipients = deps.lookupPathRecipients(sent)
 			var before string
@@ -448,7 +448,7 @@ func TestASingleRoleAcknowledgementAdmitsNoBatchedSessionRecipient(t *testing.T)
 			{subject: roleTopic, role: "reviewer", reason: model.RecipientReasonRoute},
 			{subject: subject, reason: model.RecipientReasonFollower},
 		},
-		outcome: outcome{id: event.ID, state: published, reached: []string{roleTopic, subject}, batched: []string{subject}},
+		outcome: outcome{id: event.ID, state: published, reached: []string{roleTopic, subject}, whileHeld: []string{subject}},
 	}
 	sent.outcome.recipients = deps.lookupPathRecipients(sent)
 	reached := deliveredGraph([]*batchEvent{sent}, nil, time.Now())

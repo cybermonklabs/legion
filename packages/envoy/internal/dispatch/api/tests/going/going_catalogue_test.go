@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
@@ -339,6 +340,11 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 		}
 		if refusal := core.CheckGoingArgumentsForTest(action.Request, example); refusal != "" {
 			t.Errorf("the served arguments of %s refuse its served example %s: %s", action.Action, action.Example, refusal)
+		}
+		for _, renamed := range blockwire.RenamedEdges {
+			if slices.Contains(action.Relations, renamed.Old) {
+				t.Errorf("%s is served as a writer of the link %s, which the graph holds as %s", action.Action, renamed.Old, renamed.New)
+			}
 		}
 	}
 	performed := 0

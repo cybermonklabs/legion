@@ -144,7 +144,7 @@ func deliveredGraph(events []*batchEvent, statedReceipts map[int64]struct{}, at 
 			if !delivers {
 				continue
 			}
-			if tuple := deliveredTo(kind, id, toKind, toID, at, cause); slices.Contains(event.outcome.batched, subject) {
+			if tuple := deliveredTo(kind, id, toKind, toID, at, cause); slices.Contains(event.outcome.whileHeld, subject) {
 				write.batched = append(write.batched, tuple)
 			} else {
 				write.tuples = append(write.tuples, tuple)

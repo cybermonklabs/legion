@@ -88,3 +88,5 @@
 20270102002800_comment_act_tables.up.sql
 20270102040756_search_write_tables_closed.up.sql
 20270102070050_milestone_facts_of_graph_tuples.up.sql
+20270102070350_graph_nodes_issue_project.up.sql
+20270102071100_graph_nodes_issue_project_gone.up.sql

@@ -26,9 +26,10 @@ do $$ declare differ bigint; unsaved bigint; begin
   select count(*) filter (where (o.supertag, o.visibility, o.state, o.attributes, o.made_at, o.made_by, o.source_event) is distinct from
     (g.supertag, g.visibility, g.state, g.attributes, g.made_at, g.made_by, g.source_event)),
     count(*) filter (where o.plan_cancellation_answers <> '{}' and exists (
-      select from jsonb_object_keys(o.plan_cancellation_answers) answered(version)
+      select from jsonb_each(o.plan_cancellation_answers) saved(version, write)
       where not exists (select from public.workflow_plan_cancellation_answers a
-        where a.plan_kind = o.kind and a.plan_id = o.id and a.plan_version::text = answered.version)))
+        where a.plan_kind = o.kind and a.plan_id = o.id and a.plan_version::text = saved.version
+          and a.request_body = saved.write->'body' and a.answer = saved.write->'record')))
   into differ, unsaved
   from public.workflow_nodes o full join (select * from public.graph_nodes where kind in ('step', 'plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')) g on g.kind = o.kind and g.id = o.id;
   if differ <> 0 then
@@ -36,11 +37,11 @@ do $$ declare differ bigint; unsaved bigint; begin
   end if;
   if unsaved <> 0 then
     raise exception '% plans hold an answer in workflow_nodes.plan_cancellation_answers that workflow_plan_cancellation_answers does not hold', unsaved
-      using hint = 'Insert each answer into workflow_plan_cancellation_answers, with its plan, version, request and events, and run the migrations again.';
+      using hint = 'Store each answer in workflow_plan_cancellation_answers as the column holds it, with its plan, version, request and events, and run the migrations again.';
   end if;
 end $$;
 
--- legion-envoy-v103.0.0 reads and writes workflow_nodes, and the view of this name keeps both.
+-- legion-envoy-v106.0.0 reads and writes workflow_nodes, and the view of this name keeps both.
 -- squawk-ignore ban-drop-table
 drop table public.workflow_nodes;
 create view workflow_nodes with (security_invoker = true) as
@@ -148,6 +149,6 @@ AS $function$
   from public.graph_nodes where kind = 'step' and id = p_id
 $function$;
 
--- legion-envoy-v103.0.0 names these functions in the triggers of the dropped table alone.
+-- legion-envoy-v106.0.0 names these functions in the triggers of the dropped table alone.
 -- squawk-ignore ban-drop-function
 drop function public.workflow_sync_step_node(), public.merge_window_workflow_rows();

@@ -1,3 +1,15 @@
+// Package prioritystore is the one place in the tree that writes priorities: what each one holds,
+// its place in the order, and which issues advance it. A priority is a node of the graph of kind
+// KindPriority, and each of its fields is an attribute, stated by one value tuple. A write goes
+// through graphstore.ChangeNode.
+//
+// The order is that of the ranks, compared byte by byte (collate "C"). RankAt makes a rank between
+// two neighbors and holds the lock of the order to the end of its transaction, so two moves at one
+// time do not take the same place.
+//
+// An issue advances a priority through an `advances` relation, and the newest of an issue and a
+// priority counts: Retract writes one that is not asserted and deletes none. A removed priority keeps
+// its node in StateGone, so no other priority takes its id and SetState can bring it back.
 package prioritystore
 
 import (
