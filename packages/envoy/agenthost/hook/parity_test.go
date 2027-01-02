@@ -28,11 +28,95 @@ import (
 const childMarker = "__agent-host-hook__"
 
 func TestMain(m *testing.M) {
+	if spec, ok := os.LookupEnv(wrapperVariable); ok {
+		os.Exit(runWrapper(spec))
+	}
 	if len(os.Args) > 1 && os.Args[1] == childMarker {
 		self, _ := os.Executable()
 		os.Exit(Execute(context.Background(), &Process{Self: []string{self, childMarker}}, os.Args[2:]))
 	}
 	os.Exit(m.Run())
+}
+
+const wrapperVariable = "HOOK_PARITY_WRAPPER"
+
+type wrapperSpec struct {
+	Setup     string   `json:"setup"`
+	Argv      []string `json:"argv"`
+	ParentOut string   `json:"parentOut"`
+}
+
+// runWrapper is the test binary run under the name of a host (a link named codex or claude), so
+// that a hook's parent has that name and those arguments: it notes its pid and start, runs the
+// scenario's setup with ${PPID} and ${PARENT_START} filled in, then runs the hook and gives its
+// exit code.
+func runWrapper(raw string) int {
+	var spec wrapperSpec
+	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
+		fmt.Fprintln(os.Stderr, "parity wrapper:", err)
+		return 97
+	}
+	pid := strconv.Itoa(os.Getpid())
+	start := procStart(os.Getpid())
+	if err := os.WriteFile(spec.ParentOut, []byte(pid+" "+start), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, "parity wrapper:", err)
+		return 97
+	}
+	env := []string{}
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, wrapperVariable+"=") {
+			env = append(env, entry)
+		}
+	}
+	if spec.Setup != "" {
+		setup := strings.NewReplacer("${PPID}", pid, "${PARENT_START}", start).Replace(spec.Setup)
+		cmd := exec.Command("/bin/sh", "-c", setup)
+		cmd.Env = env
+		cmd.Stdout = os.Stderr
+		cmd.Stderr = os.Stderr
+		if err := cmd.Run(); err != nil {
+			fmt.Fprintln(os.Stderr, "parity wrapper setup:", err)
+			return 97
+		}
+	}
+	cmd := exec.Command(spec.Argv[0], spec.Argv[1:]...)
+	cmd.Env = env
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &exitErr):
+		return exitErr.ExitCode()
+	default:
+		fmt.Fprintln(os.Stderr, "parity wrapper:", err)
+		return 97
+	}
+}
+
+// procStart is field 22 of /proc/<pid>/stat, the process's start in clock ticks after boot.
+func procStart(pid int) string {
+	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return ""
+	}
+	text := string(raw)
+	fields := strings.Fields(text[strings.LastIndexByte(text, ')')+1:])
+	if len(fields) < 20 {
+		return ""
+	}
+	return fields[19]
+}
+
+// parentSpec runs the hook under a parent named Name (a link to the test binary) with Args, after
+// Setup, a shell script run by that parent with ${PPID} and ${PARENT_START} filled in.
+type parentSpec struct {
+	Name  string   `json:"name"`
+	Args  []string `json:"args,omitempty"`
+	Setup string   `json:"setup,omitempty"`
 }
 
 type scenarioFile struct {
@@ -54,6 +138,8 @@ type scenarioFile struct {
 	Normalize      []rule            `json:"normalize,omitempty"`
 	MaxElapsedMs   int               `json:"maxElapsedMs,omitempty"`
 	Timing         bool              `json:"timing,omitempty"`
+	Parent         *parentSpec       `json:"parent,omitempty"`
+	StderrCrash    bool              `json:"stderrCrash,omitempty"`
 	Note           string            `json:"note,omitempty"`
 	Recorded       *outcome          `json:"recorded,omitempty"`
 }
@@ -65,6 +151,7 @@ type fileSpec struct {
 	Mode    string          `json:"mode,omitempty"`
 	Dir     bool            `json:"dir,omitempty"`
 	Symlink string          `json:"symlink,omitempty"`
+	Mtime   string          `json:"mtime,omitempty"`
 }
 
 type exchange struct {
@@ -203,14 +290,43 @@ type sandbox struct {
 	self     string
 	dispatch *fakeDispatch
 	marker   string
+	anchor   time.Time
+	ppid     string
+	pstart   string
+	dynamic  map[string]string
 }
 
+var dynamicPattern = regexp.MustCompile(`\$\{(TIME|MS):([+-]?)(\d+)(ms|s|m|h|d)\}`)
+
 func (s *sandbox) expand(value string) string {
+	value = dynamicPattern.ReplaceAllStringFunc(value, func(token string) string {
+		parts := dynamicPattern.FindStringSubmatch(token)
+		amount, _ := strconv.Atoi(parts[3])
+		unit := map[string]time.Duration{"ms": time.Millisecond, "s": time.Second, "m": time.Minute, "h": time.Hour, "d": 24 * time.Hour}[parts[4]]
+		offset := time.Duration(amount) * unit
+		if parts[2] == "-" {
+			offset = -offset
+		}
+		at := s.anchor.Add(offset)
+		var text string
+		if parts[1] == "TIME" {
+			text = at.UTC().Format("2006-01-02T15:04:05.000Z")
+		} else {
+			text = strconv.FormatInt(at.UnixMilli(), 10)
+		}
+		if s.dynamic == nil {
+			s.dynamic = map[string]string{}
+		}
+		s.dynamic[text] = token
+		return text
+	})
 	return strings.NewReplacer(
 		"${ROOT}", s.root,
 		"${REPO}", s.repo,
 		"${DISPATCH_URL}", s.dispatch.server.URL,
 		"${DISPATCH_HOST}", strings.TrimPrefix(s.dispatch.server.URL, "http://"),
+		"${PPID}", s.ppid,
+		"${PARENT_START}", s.pstart,
 	).Replace(value)
 }
 
@@ -254,6 +370,15 @@ func (s *sandbox) write(t testing.TB, files []fileSpec) {
 				t.Fatal(err)
 			}
 			if err := os.Chmod(path, parseMode(file.Mode, 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if file.Mtime != "" {
+			at, err := time.Parse("2006-01-02T15:04:05.000Z", s.expand(file.Mtime))
+			if err != nil {
+				t.Fatalf("mtime of %s: %v", file.Path, err)
+			}
+			if err := os.Chtimes(path, at, at); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -335,7 +460,7 @@ type normaliser struct{ pairs []rule }
 func (n normaliser) text(value string) string {
 	for _, pair := range n.pairs {
 		if strings.HasPrefix(pair.Pattern, "re:") {
-			value = regexp.MustCompile(strings.TrimPrefix(pair.Pattern, "re:")).ReplaceAllString(value, pair.Replace)
+			value = regexp.MustCompile(strings.TrimPrefix(pair.Pattern, "re:")).ReplaceAllString(value, strings.ReplaceAll(pair.Replace, "${", "$${"))
 			continue
 		}
 		if pair.Pattern != "" {
@@ -420,9 +545,24 @@ func (s *sandbox) run(t testing.TB, sc *scenarioFile, record bool) runResult {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	env := s.environment(sc, record)
+	if sc.Parent != nil {
+		link := filepath.Join(s.root, "tmp", "parent", sc.Parent.Name)
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(s.self, link); err != nil {
+			t.Fatal(err)
+		}
+		kept := strings.NewReplacer("${PPID}", "\x00PPID\x00", "${PARENT_START}", "\x00PARENT_START\x00").Replace(sc.Parent.Setup)
+		setup := strings.NewReplacer("\x00PPID\x00", "${PPID}", "\x00PARENT_START\x00", "${PARENT_START}").Replace(s.expand(kept))
+		spec, _ := json.Marshal(wrapperSpec{Setup: setup, Argv: argv, ParentOut: filepath.Join(s.root, "tmp", "parent.pid")})
+		env = append(env, wrapperVariable+"="+string(spec))
+		argv = append([]string{link}, expandAll(s, sc.Parent.Args)...)
+	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = filepath.Join(s.root, filepath.FromSlash(orDefault(sc.Cwd, "work")))
-	cmd.Env = s.environment(sc, record)
+	cmd.Env = env
 	cmd.Stdin = strings.NewReader(s.expand(sc.Stdin))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -534,8 +674,25 @@ func (s *sandbox) normaliser(sc *scenarioFile, pid int) normaliser {
 	for _, custom := range sc.Normalize {
 		pairs = append(pairs, rule{Pattern: s.expand(custom.Pattern), Replace: custom.Replace})
 	}
+	values := make([]string, 0, len(s.dynamic))
+	for value := range s.dynamic {
+		values = append(values, value)
+	}
+	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
+	for _, value := range values {
+		pairs = append(pairs, rule{Pattern: value, Replace: s.dynamic[value]})
+	}
+	ppid, pstart := s.ppid, s.pstart
+	if sc.Parent != nil {
+		if raw, err := os.ReadFile(filepath.Join(s.root, "tmp", "parent.pid")); err == nil {
+			ppid, pstart, _ = strings.Cut(string(raw), " ")
+		}
+	}
+	if pstart != "" {
+		pairs = append(pairs, rule{Pattern: "re:\\b" + pstart + "\\b", Replace: "${PARENT_START}"})
+	}
 	pairs = append(pairs,
-		rule{Pattern: fmt.Sprintf("re:\\b%d\\b", os.Getpid()), Replace: "${PPID}"},
+		rule{Pattern: "re:\\b" + ppid + "\\b", Replace: "${PPID}"},
 		rule{Pattern: fmt.Sprintf("re:\\b%d\\b", pid), Replace: "${PID}"},
 	)
 	return normaliser{pairs: pairs}
@@ -590,6 +747,9 @@ func runScenarioWith(t *testing.T, sc *scenarioFile, record bool, onRoot func(ro
 		self:     self,
 		dispatch: startDispatch(t, sc.Dispatch, append([]string{"Authorization"}, sc.RequestHeaders...)),
 		marker:   fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano()),
+		anchor:   time.Now(),
+		ppid:     strconv.Itoa(os.Getpid()),
+		pstart:   procStart(os.Getpid()),
 	}
 	if record {
 		box.repo = testcheckout.RepositoryRoot(t)
@@ -608,8 +768,23 @@ func runScenarioWith(t *testing.T, sc *scenarioFile, record bool, onRoot func(ro
 	if !record && sc.MaxElapsedMs > 0 && result.elapsed > time.Duration(sc.MaxElapsedMs)*time.Millisecond {
 		t.Errorf("%s: the hook took %s, past its bound of %d ms", sc.Name, result.elapsed, sc.MaxElapsedMs)
 	}
-	got := outcome{Stdout: result.stdout, Stderr: result.stderr, Exit: result.exit, Files: changed(before, after), Requests: box.dispatch.seen()}
+	stderr := result.stderr
+	if sc.StderrCrash {
+		stderr = crashLine(stderr)
+	}
+	got := outcome{Stdout: result.stdout, Stderr: stderr, Exit: result.exit, Files: changed(before, after), Requests: box.dispatch.seen()}
 	return box.normaliser(sc, result.pid).outcome(got, sc.Ignore)
+}
+
+var crashPattern = regexp.MustCompile(`(?m)^(?:[A-Z][A-Za-z]*Error|error): .*$`)
+
+// crashLine reduces a crash's stderr to its "<Name>: <message>" line, the part a Go hook can match
+// of Bun's report of an uncaught error with its source excerpt and stack.
+func crashLine(stderr string) string {
+	if found := crashPattern.FindAllString(stderr, -1); len(found) > 0 {
+		return found[len(found)-1] + "\n"
+	}
+	return stderr
 }
 
 func TestHookParity(t *testing.T) {

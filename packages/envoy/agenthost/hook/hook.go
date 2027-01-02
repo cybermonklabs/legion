@@ -13,6 +13,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/sjawhar/envoy/agenthost/hookkit"
 	"github.com/spf13/cobra"
 )
 
@@ -83,7 +84,7 @@ type Run struct {
 	Host    Host
 	Args    []string
 	Started time.Time
-	Held    Held
+	Held    hookkit.Held
 	stdin   []byte
 }
 

@@ -1,4 +1,7 @@
-package hook
+// Package hookkit holds what the agent-host hooks share to write the bytes the Bun hooks wrote:
+// JavaScript's JSON, URI and number texts, Node's file system failure texts, the state file
+// writes and the withholding of held secrets.
+package hookkit
 
 import (
 	"bytes"
@@ -23,15 +26,6 @@ func Configured(value string) (string, bool) {
 		return "", false
 	}
 	return value, true
-}
-
-// ConfiguredEnv is the variable name when it is set to more than white space.
-func (p *Process) ConfiguredEnv(name string) (string, bool) {
-	value, ok := p.Lookup(name)
-	if !ok {
-		return "", false
-	}
-	return Configured(value)
 }
 
 const uriUnreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()"

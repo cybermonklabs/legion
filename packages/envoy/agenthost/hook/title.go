@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+
+	"github.com/sjawhar/envoy/agenthost/hookkit"
 )
 
 func init() {
@@ -18,7 +20,7 @@ func init() {
 
 func runTitle(_ context.Context, run *Run) int {
 	if err := recordTitleFromStdin(run); err != nil {
-		run.Warnf("could not record the session title — %s", MessageFor(err))
+		run.Warnf("could not record the session title — %s", hookkit.MessageFor(err))
 	}
 	return 0
 }
@@ -28,24 +30,24 @@ func recordTitleFromStdin(run *Run) error {
 	if err != nil {
 		return err
 	}
-	value, err := ParseJSON(raw)
+	value, err := hookkit.ParseJSON(raw)
 	if err != nil {
 		return err
 	}
 	object, ok := value.(map[string]json.RawMessage)
 	if !ok {
-		return errors.New("expected a JSON object, received " + JSONStringify(raw))
+		return errors.New("expected a JSON object, received " + hookkit.JSONStringify(raw))
 	}
-	session, ok := JSONString(object["session_id"])
+	session, ok := hookkit.JSONString(object["session_id"])
 	if !ok || session == "" {
-		return errors.New("session_id must be a non-empty string, received " + JSONStringify(object["session_id"]))
+		return errors.New("session_id must be a non-empty string, received " + hookkit.JSONStringify(object["session_id"]))
 	}
 	title, present := object["session_title"]
 	var chosen *string
 	if present {
-		text, ok := JSONString(title)
+		text, ok := hookkit.JSONString(title)
 		if !ok {
-			return errors.New("session_title must be a string, received " + JSONStringify(title))
+			return errors.New("session_title must be a string, received " + hookkit.JSONStringify(title))
 		}
 		chosen = &text
 	}
@@ -54,7 +56,7 @@ func recordTitleFromStdin(run *Run) error {
 
 // SessionTitleFile is the file that holds a Claude Code session's chosen title.
 func SessionTitleFile(stateDirectory, session string) string {
-	return filepath.Join(stateDirectory, "titles", EncodeURIComponent(session)+".txt")
+	return filepath.Join(stateDirectory, "titles", hookkit.EncodeURIComponent(session)+".txt")
 }
 
 // RecordChosenTitle writes title as the session's chosen title under CLAUDE_PLUGIN_DATA, or removes
@@ -66,9 +68,9 @@ func RecordChosenTitle(p *Process, session string, title *string) error {
 	}
 	file := SessionTitleFile(pluginData, session)
 	if title != nil {
-		if chosen, ok := Configured(*title); ok {
-			return WriteAtomicStateFile(file, []byte(chosen+"\n"))
+		if chosen, ok := hookkit.Configured(*title); ok {
+			return hookkit.WriteAtomicStateFile(file, []byte(chosen+"\n"))
 		}
 	}
-	return RemoveForce(file)
+	return hookkit.RemoveForce(file)
 }
