@@ -157,11 +157,11 @@ func (s *Store) Aside() (*pgxpool.Pool, error) { return s.besidePool(operatorEnd
 func (s *Store) ForBeats() (*pgxpool.Pool, error) { return s.besidePool(beats) }
 
 // ForEndedRights has the connection over which a look reads what ended and forgets what it handed on.
-func (s *Store) ForEndedRights() (*pgxpool.Pool, error) { return s.besidePool(endedRights) }
+func (s *Store) ForEndedRights() (*pgxpool.Pool, error) { return s.Pool, nil }
 
 // ForLosses has the connection over which a loss of access is stored. A loss holds it while it waits for the trades
 // that share its locks, so nothing else may wait for this one.
-func (s *Store) ForLosses() (*pgxpool.Pool, error) { return s.besidePool(losses) }
+func (s *Store) ForLosses() (*pgxpool.Pool, error) { return s.Pool, nil }
 
 // ForShortReads has the connections of oauthstore.WithShortReads. Nothing waits long for a lock on them, since every
 // sign-in at the hub needs one.
