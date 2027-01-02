@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -281,6 +282,9 @@ func TestDispatchReads(t *testing.T) {
 	t.Run("TestTheBoardReadWithoutTheViewersFilterFindsTheHiddenProjectsNumbers", func(t *testing.T) {
 		dispatchHiddenBoardWithoutFilter(t, reader)
 	})
+	t.Run("TestAStagesMinutesCountAnInstantThatItsVisitsShareOnce", func(t *testing.T) {
+		dispatchStageMinutes(t, store, reader)
+	})
 }
 
 // Each issue's figures, as Dispatch's board reads them, are its stored segments by kind and name
@@ -528,6 +532,231 @@ func dispatchHiddenBoardWithoutFilter(t *testing.T, reader *telemetry.Reader) {
 	telemetry.DropViewerFilter(t)
 	if found := hiddenProjectNumbers(t, reader); len(found) != 4 {
 		t.Errorf("control: without the viewer's filter, a viewer who sees DR alone reads DH's board numbers in %q, want a row in each of the 4 reads, so the check cannot fail", found)
+	}
+}
+
+func dispatchStageMinutes(t *testing.T, store *telemetrytest.Store, reader *telemetry.Reader) {
+	const missing, open = -1, -2
+	type span = [2]float64
+	type visit struct {
+		kind     string
+		number   int
+		from, to float64
+		returned bool
+	}
+	numbered := func(kind string, spans ...span) []visit {
+		visits := make([]visit, len(spans))
+		for i, each := range spans {
+			visits[i] = visit{kind: kind, number: i + 1, from: each[0], to: each[1]}
+		}
+		return visits
+	}
+	type minutes struct{ all, repeat float64 }
+	cases := []struct {
+		issue, stage string
+		visits       []visit
+		want, added  map[string]minutes
+	}{
+		{"DR-3", "implementer", numbered("bug", span{0, 10}, span{5, 15}, span{7, 8}, span{15, 25}, span{26, open}), map[string]minutes{"bug": {25, 15}}, map[string]minutes{"bug": {31, 21}}},
+		{"DR-4", "implementer", numbered("bug", span{0, 6}, span{0, 6}, span{0, 6}), map[string]minutes{"bug": {6, 0}}, map[string]minutes{"bug": {18, 12}}},
+		{"DR-5", "implementer", numbered("bug", span{10, 15}, span{0, 5}, span{5, 10}), map[string]minutes{"bug": {15, 10}}, map[string]minutes{"bug": {15, 10}}},
+		{"DR-6", "implementer", numbered("bug", span{0, 1}, span{1, 2}, span{20, 22}), map[string]minutes{"bug": {4, 3}}, map[string]minutes{"bug": {4, 3}}},
+		{"DR-7", "implementer", numbered("bug", span{3, open}), map[string]minutes{"bug": {0, 0}}, map[string]minutes{"bug": {0, 0}}},
+		{"DR-8", "implementer", numbered("chore", span{0, 10}, span{5, 15}), map[string]minutes{"chore": {15, 5}}, map[string]minutes{"chore": {20, 10}}},
+		{"DR-8", "tester", numbered("chore", span{5, 12}, span{8, 20}), map[string]minutes{"chore": {15, 8}}, map[string]minutes{"chore": {19, 12}}},
+		{"DR-9", "implementer", numbered("bug", span{0, 10}, span{5, 15}), map[string]minutes{"bug": {15, 5}}, map[string]minutes{"bug": {20, 10}}},
+		{"DR-10", "implementer", numbered("bug", span{missing, 8}, span{10, 20}, span{12, 25}), map[string]minutes{"bug": {15, 15}}, map[string]minutes{"bug": {23, 23}}},
+		{"DR-11", "implementer", numbered("bug", span{0, 20.4 / 60}, span{10.25 / 60, 40.8 / 60}, span{40.801 / 60, 59.999 / 60}),
+			map[string]minutes{"bug": {59.998 / 60, 39.598 / 60}}, map[string]minutes{"bug": {70.148 / 60, 49.748 / 60}}},
+		{"DH-2", "implementer", numbered("bug", span{0, 30}, span{10, 40}), map[string]minutes{"bug": {40, 10}}, map[string]minutes{"bug": {60, 30}}},
+		{"DR-12", "implementer", []visit{{"bug", 1, 0, 10, false}, {"feature", 2, 15, 25, false}},
+			map[string]minutes{"bug": {10, 0}, "feature": {10, 10}}, map[string]minutes{"bug": {10, 0}, "feature": {10, 10}}},
+		{"DR-13", "implementer", []visit{{"bug", 1, 0, 10, false}, {"chore", 2, 5, 15, true}, {"chore", 3, 12, 20, false}, {"chore", 4, 25, open, false}},
+			map[string]minutes{"bug": {10, 0}, "chore": {15, 15}}, map[string]minutes{"bug": {10, 0}, "chore": {18, 18}}},
+	}
+	const layout = "2006-01-02 15:04:05.000"
+	stamp := func(minutes float64) any {
+		if minutes < 0 {
+			return nil
+		}
+		return fixtureTime(t, "12-17 08:00").Add(time.Duration(math.Round(minutes*60000)) * time.Millisecond).Format(layout)
+	}
+	type stageKey struct{ project, issue, kind, stage string }
+	type stageRow struct {
+		visits, open, sendBacks, repeats uint64
+		ms, repeatMs                     int64
+		openSince                        string
+	}
+	milliseconds := func(minutes float64) int64 { return int64(math.Round(minutes * 60000)) }
+	visits, issues := map[string][]map[string]any{}, map[string][]string{}
+	want, added := map[stageKey]stageRow{}, map[stageKey]stageRow{}
+	for _, c := range cases {
+		project, _, _ := strings.Cut(c.issue, "-")
+		if visits[c.issue] == nil {
+			issues[project] = append(issues[project], c.issue)
+		}
+		counts := map[string]stageRow{}
+		for _, v := range c.visits {
+			element := map[string]any{"issue_type": v.kind, "stage": c.stage, "visit": v.number, "started_at": stamp(v.from), "ended_at": stamp(v.to)}
+			row := counts[v.kind]
+			row.visits++
+			if v.number > 1 {
+				row.repeats++
+			}
+			if v.returned {
+				element["return_row"] = "Return 1: B6"
+				row.sendBacks++
+			}
+			if v.to == open {
+				element["open"] = 1
+				row.open++
+				if since := stamp(v.from).(string); row.openSince == "" || since < row.openSince {
+					row.openSince = since
+				}
+			} else if v.from != missing {
+				element["minutes"] = v.to - v.from
+			}
+			counts[v.kind] = row
+			visits[c.issue] = append(visits[c.issue], element)
+		}
+		if len(counts) != len(c.want) || len(counts) != len(c.added) {
+			t.Fatalf("%s %s has visits of %d issue types, and minutes for %d and %d", c.issue, c.stage, len(counts), len(c.want), len(c.added))
+		}
+		for kind, row := range counts {
+			key := stageKey{project, c.issue, kind, c.stage}
+			row.ms, row.repeatMs = milliseconds(c.want[kind].all), milliseconds(c.want[kind].repeat)
+			want[key] = row
+			row.ms, row.repeatMs = milliseconds(c.added[kind].all), milliseconds(c.added[kind].repeat)
+			added[key] = row
+		}
+	}
+	var stored strings.Builder
+	for issue, list := range visits {
+		project, _, _ := strings.Cut(issue, "-")
+		row := map[string]any{"project": project, "issue_key": issue, "visits": list, "computed_at": at("12-17 09:00")}
+		if issue == "DR-8" {
+			row["segments"] = []map[string]any{segment(t, "chore", 1, "stage", "implementer", "12-17 08:00", "12-17 08:05", false),
+				segment(t, "chore", 2, "stage", "tester", "12-17 08:05", "12-17 08:20", false)}
+		}
+		line, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored.Write(append(line, '\n'))
+	}
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.issue_timeline_rows (project, issue_key, visits, segments, computed_at) FORMAT JSONEachRow\n"+stored.String()); err != nil {
+		t.Fatal(err)
+	}
+
+	exact := func(minutes float64) string { return strconv.FormatFloat(math.Round(minutes*1e5)/1e5, 'f', -1, 64) }
+	figures := func(project, viewer string) (map[stageKey]stageRow, int) {
+		t.Helper()
+		stages, err := reader.IssueStages(t.Context(), telemetry.Scope{Project: project, Visible: []string{viewer}}, issues[project])
+		if err != nil {
+			t.Fatal(err)
+		}
+		served, err := json.Marshal(stages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows []struct {
+			Project       string     `json:"project"`
+			IssueKey      string     `json:"issue_key"`
+			IssueType     string     `json:"issue_type"`
+			Stage         string     `json:"stage"`
+			Visits        uint64     `json:"visits"`
+			OpenVisits    uint64     `json:"open_visits"`
+			Minutes       float64    `json:"minutes"`
+			SendBacks     uint64     `json:"send_backs"`
+			RepeatVisits  uint64     `json:"repeat_visits"`
+			RepeatMinutes float64    `json:"repeat_minutes"`
+			OpenSince     *time.Time `json:"open_since"`
+		}
+		if err := json.Unmarshal(served, &rows); err != nil {
+			t.Fatal(err)
+		}
+		got := map[stageKey]stageRow{}
+		for _, row := range rows {
+			key := stageKey{row.Project, row.IssueKey, row.IssueType, row.Stage}
+			if _, twice := got[key]; twice {
+				t.Errorf("the read gives the row of %v twice", key)
+			}
+			whole := func(minutes float64) int64 {
+				if math.Abs(minutes*60000-math.Round(minutes*60000)) > 1e-6 {
+					t.Errorf("%v: %v minutes are not a whole number of milliseconds", key, minutes)
+				}
+				return milliseconds(minutes)
+			}
+			since := ""
+			if row.OpenSince != nil {
+				since = row.OpenSince.UTC().Format(layout)
+			}
+			got[key] = stageRow{row.Visits, row.OpenVisits, row.SendBacks, row.RepeatVisits, whole(row.Minutes), whole(row.RepeatMinutes), since}
+		}
+		return got, len(rows)
+	}
+	requireFigures := func(what string, want map[stageKey]stageRow) {
+		t.Helper()
+		got, count := figures(readsProject, readsProject)
+		hidden, hiddenCount := figures(hiddenProject, hiddenProject)
+		maps.Copy(got, hidden)
+		if !maps.Equal(got, want) {
+			t.Errorf("%s gives\n%v\nwant\n%v", what, got, want)
+		}
+		if count+hiddenCount != len(want) {
+			t.Errorf("%s gives %d rows, want %d", what, count+hiddenCount, len(want))
+		}
+	}
+	requireShares := func(what string) {
+		t.Helper()
+		scope := telemetry.Scope{Project: readsProject, Visible: []string{readsProject}}
+		stats, err := reader.StageStats(t.Context(), scope, readsSince, readsUntil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		summaries, err := reader.TypeSummaries(t.Context(), scope, readsSince, readsUntil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, row := range stats {
+			if row.IssueType == "chore" {
+				got = append(got, row.Segment+" "+exact(*row.Share))
+			}
+		}
+		for _, row := range summaries {
+			if row.IssueType == "chore" {
+				got = append(got, "largest "+*row.LargestSegment+" "+exact(*row.LargestShare))
+			}
+		}
+		if want := []string{"implementer 0.25", "tester 0.75", "largest stage tester 0.75"}; !slices.Equal(got, want) {
+			t.Errorf("%s, DR-8's type has the shares %q, want %q", what, got, want)
+		}
+	}
+
+	requireFigures("events.issue_stage_figures", want)
+	requireShares("with the union")
+	if got, count := figures(hiddenProject, readsProject); count != 0 {
+		t.Errorf("a viewer who sees DR alone reads DH's stage minutes: %v", got)
+	}
+	const public = "SELECT issue_key, minutes, repeat_minutes FROM events.issue_stage_figures_public WHERE issue_key IN ('DR-3', 'DH-2')"
+	if got := store.Query(t, telemetrytest.Reader, public); got != "DR-3\t25\t15" {
+		t.Errorf("legion_reader reads %q of DR-3 and the private DH-2, want DR-3's 25 and 15 minutes alone", got)
+	}
+
+	const view = "CREATE OR REPLACE VIEW events.issue_stage_figures\n"
+	for _, made := range []struct {
+		file, what string
+		want       map[stageKey]stageRow
+	}{
+		{"20261222150030_dispatch_reads.up.sql", "control: the view that adds up the visits' lengths", added},
+		{"20270102070000_stage_figures_union.up.sql", "the view made again", want},
+	} {
+		if err := store.Client(telemetrytest.Schema).Exec(t.Context(), migrationStatement(t, made.file, view)); err != nil {
+			t.Fatalf("%s: %v", made.what, err)
+		}
+		requireFigures(made.what, made.want)
+		requireShares(made.what)
 	}
 }
 
