@@ -769,6 +769,37 @@ func TestTheVerificationDecisionCountsNoReviewThatNamesAnotherPullRequest(t *tes
 	}
 }
 
+// TestTheVerificationDecisionCountsANeededTasksReviewOfItsOwnPullRequest decides #70 under a plan
+// whose join, #70's own task, needs base, a task whose own pull request is #71: base reports #71, and
+// base-review, which attests base, reports #71 too. An attestation of a task that the pull request's
+// own task needs counts where it names that task's own pull request (spec R25 (2)); review, which
+// attests join, still has no such exception.
+func TestTheVerificationDecisionCountsANeededTasksReviewOfItsOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	join := apitest.JoinedTask()
+	join["needs"] = []string{"base"}
+	base := map[string]any{"id": "base", "role": "implementer", "merges": false}
+	baseReview := map[string]any{"id": "base-review", "role": "reviewer", "attests": []string{"base"}, "merges": false}
+	r := newTaskVerificationRig(t, ownerTaskPlan(t, base, baseReview, join, reviewTask("review"), acceptTask()))
+	made := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "base"))
+	implementer := r.Worker(t, "session-base")
+	r.reports71(t, made, r.ConfirmAt(t, made, implementer, taskVerificationHead), implementer, "")
+	attempt := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "base-review"))
+	reviewer := r.Worker(t, "session-base-review")
+	reviewed := r.reports71(t, attempt, r.ConfirmAt(t, attempt, reviewer, taskVerificationHead), reviewer, "{}")
+	r.join(t)
+	r.review(t, "review")
+	r.accept(t)
+	r.gateDecidesFrom(t, "with base-review reporting base's #71", reviewed.ID)
+	gated, decided := r.gated(t), r.decided(t)
+	if !gatePasses(gated) || !decided.Pass || !slices.ContainsFunc(countedKinds(decided, "attestation"), func(record verificationCounted) bool {
+		return record.ID == reviewed.ID
+	}) {
+		t.Fatalf("with base-review reporting #71, base's own pull request: the gate answers %+v and the decision %+v; want both passing, with base-review's report %s counted as an attestation",
+			gated, decided, reviewed.ID)
+	}
+}
+
 // TestTheVerificationDecisionCountsNoReviewLaunchedOnAnotherPullRequestThatNamesThisOne decides #70,
 // whose review reports #70 from a launch that is then placed on #71, open at the same head: the run
 // names #71, so it decides nothing for #70 (spec R25), though its report names #70.
