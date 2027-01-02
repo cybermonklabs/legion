@@ -41,8 +41,6 @@ func consumeOwn(consumer jetstream.Consumer, js jetstream.JetStream, spec Consum
 			default:
 			}
 		}
-		// arch: receives id=dispatch-daemon-issue-events at="Legion daemon"
-		// arch: receives id=listener-daemon-wake at="Legion daemon"
 		return consumer.Consume(func(message jetstream.Msg) {
 			inHand.Lock()
 			defer inHand.Unlock()

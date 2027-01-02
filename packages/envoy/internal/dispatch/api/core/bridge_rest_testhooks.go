@@ -16,6 +16,8 @@ var EventPageForTest = EventPage
 
 var GitHubCommitRefForTest = gitHubCommitRef
 
+type GoingRouteMutationForTest = GoingRouteMutation
+
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
 var LockDirectPostForTest = LockDirectPost

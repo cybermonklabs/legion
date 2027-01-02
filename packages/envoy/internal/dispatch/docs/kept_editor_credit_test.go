@@ -93,19 +93,13 @@ func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSwee
 func (f keptEditorSweep) settleOwed(t *testing.T, what string) int64 {
 	t.Helper()
 	lastEvent := latestEventID(t, f.service.store)
-	f.settlesAfter(20 * time.Millisecond)
+	f.service.settle = 20 * time.Millisecond
 	if err := f.service.resumeOwedSettlements(context.Background(), 0); err != nil {
 		t.Fatalf("resume %s: %v", what, err)
 	}
 	waitForNoPendingSettlement(t, f.service, f.artifactID, what)
-	f.settlesAfter(stagedAhead)
+	f.service.settle = stagedAhead
 	return lastEvent
-}
-
-func (f keptEditorSweep) settlesAfter(settle time.Duration) {
-	state := f.service.lockState(f.artifactID)
-	defer f.service.unlockState(f.artifactID, state)
-	f.service.settle = settle
 }
 
 func (f keptEditorSweep) reopen(t *testing.T) {

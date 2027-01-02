@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 type TourStep struct {
@@ -307,7 +306,7 @@ func loadTourContractAt(path string) (*TourContract, error) {
 }
 
 func tourContractAt(path string, document []byte) (*TourContract, error) {
-	location, err := filepath.Abs(testcheckout.FromRoot(path))
+	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(path)))
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +411,6 @@ func (contract *TourContract) CompileAt(path ...string) (*jsonschema.Schema, err
 func AwaitRelayAndOutboxIdle(t *testing.T, database *store.Store) {
 	t.Helper()
 	EnsureRelayBeside(t, database)
-	apitest.WakeTheRelay(t, database)
 	testwait.Until(t, "every delivery intent of the tour settled and every event the outbox can publish now published (the pending intents, the unpublished events)", func() (string, bool) {
 		RelayBesideOnce(t, database)
 		var intents, events int

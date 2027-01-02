@@ -463,8 +463,7 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 		return err
 	}
 	askID := post.AskID
-	askEvent := strings.HasPrefix(event.Type, "ask.")
-	if askEvent {
+	if strings.HasPrefix(event.Type, "ask.") {
 		askID = post.ID
 	}
 	if askID == "" {
@@ -488,7 +487,7 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 	}
 	var visible bool
 	if err := pool.QueryRow(ctx, inboxRecipientVisibleQuery,
-		"", askID, access.VisibilityArgument(viewer), *person, askEvent).Scan(&visible); err != nil {
+		"", askID, access.VisibilityArgument(viewer), *person).Scan(&visible); err != nil {
 		return err
 	}
 	if visible {

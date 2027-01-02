@@ -34,7 +34,6 @@ type MarkV2 struct {
 	ReadAt        *string   `json:"read_at,omitempty"`
 	Dismissed     *bool     `json:"dismissed,omitempty"`
 	DismissedAt   *string   `json:"dismissed_at,omitempty"`
-	Muted         *bool     `json:"muted,omitempty"`
 	Version       *int64    `json:"version,omitempty"`
 	SnoozedUntil  *string   `json:"snoozed_until,omitempty"`
 }
@@ -63,9 +62,7 @@ func defaultMark(kind, id string) MarkV2 {
 		return IssueMark(id, model.UserIssueState{})
 	case "agent":
 		return agentMark(id, UserAgentState{})
-	case "thread":
-		return MarkV2{Kind: kind, ID: id, Dismissed: new(false), Muted: new(false)}
-	case "message":
+	case "thread", "message":
 		return MarkV2{Kind: kind, ID: id, Dismissed: new(false)}
 	}
 	return MarkV2{Kind: kind, ID: id}
@@ -93,7 +90,7 @@ var pagedMarksOf = map[string]pagedMarks{
 		},
 	},
 	"thread": {
-		id: "thread_id", idType: "uuid", columns: "read_through, dismissed_at, version, muted",
+		id: "thread_id", idType: "uuid", columns: "read_through, dismissed_at, version",
 		from: `from user_threads where login = $1 and ` + store.ProjectThreadPartSQL("user_threads"),
 		seen: func(viewer string) string { return access.ProjectClause("project_key", viewer) },
 	},
@@ -235,12 +232,11 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 		var readThrough time.Time
 		var dismissedAt *time.Time
 		var version int64
-		var muted bool
-		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &version, &muted); err != nil {
+		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &version); err != nil {
 			return MarkV2{}, err
 		}
 		mark.ReadThrough, mark.Dismissed, mark.DismissedAt = new(apiform.Timestamp(readThrough)), new(dismissedAt != nil), apiform.TimestampPtr(dismissedAt)
-		mark.Version, mark.Muted = &version, &muted
+		mark.Version = &version
 	case "message":
 		var dismissedAt time.Time
 		if err := row.Scan(&mark.ID, &dismissedAt); err != nil {

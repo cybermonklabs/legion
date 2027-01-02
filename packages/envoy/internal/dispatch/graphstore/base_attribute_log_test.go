@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const authorOnlyTestKind = "invented_author_only"
+const authorOnlyTestKind = "graphstore_author_only_test"
 
 func init() { AdmitAuthorOnly(authorOnlyTestKind) }
 

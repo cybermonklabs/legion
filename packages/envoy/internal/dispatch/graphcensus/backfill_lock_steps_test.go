@@ -271,7 +271,7 @@ func TestTheBlockBatchTakesEveryOwnerRowBeforeAnyFenceRow(t *testing.T) {
 	ownerHold := func(issue string) *lockstep.Hold {
 		return lockstep.HoldOwner(t, database, &lockstep.Hold{
 			Name: "issue " + issue + "'s owner lock", Step: lockstep.StepOwner, Taken: true, Kind: "issue", ID: issue,
-			Statement: "with wanted as materialized (select listed.key, listed.mode from ",
+			Statement: lockstep.OwnerLockStatement,
 			Unlocked:  []string{"document_block_versions", "document_blocks", "graph_nodes", "graph_tuples"},
 		}, store.IssueOwner(issue))
 	}

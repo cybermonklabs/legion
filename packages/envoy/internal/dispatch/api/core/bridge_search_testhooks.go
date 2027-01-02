@@ -108,9 +108,7 @@ func MeaningItemSeenProjectsForTest(v *MeaningItemSeen) []string { return v.Proj
 
 func MeaningItemSeenRoleForTest(v *MeaningItemSeen) MeaningRole { return v.Role }
 
-// MeaningItemSeenShareForTest returns the share that the item would get now. Another connection that
-// joins the queue or takes an item changes it.
-func MeaningItemSeenShareForTest(v *MeaningItemSeen) time.Duration { return v.Share() }
+func MeaningItemSeenShareForTest(v *MeaningItemSeen) time.Duration { return v.Share }
 
 type MeaningConnStateFieldsForTest struct {
 	Role MeaningRole

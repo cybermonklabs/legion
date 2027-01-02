@@ -61,7 +61,7 @@ func (c *Context) Lists(left, right Answer, leftList, rightList List) ([]Differe
 		differ("body /items (the whole list)", orWhole(leftList.Broken), orWhole(rightList.Broken))
 	}
 	into.named["body /items"] = true
-	c.writing(bodyPrefix, left.Body, right.Body, into.named, differ)
+	writing(bodyPrefix, left.Body, right.Body, into.named, differ)
 
 	mine, theirs := decodeItems(leftList.Items), decodeItems(rightList.Items)
 	if l, r := orderOf(mine), orderOf(theirs); l != r {
@@ -81,7 +81,7 @@ func (c *Context) Lists(left, right Answer, leftList, rightList List) ([]Differe
 		other := others[name][0]
 		others[name] = others[name][1:]
 		c.values(of, pointer, item, theirs[other])
-		c.writing(bodyPrefix+pointer, leftList.Items[k], rightList.Items[other], into.named, differ)
+		writing(bodyPrefix+pointer, leftList.Items[k], rightList.Items[other], into.named, differ)
 	}
 	for _, name := range slices.Sorted(maps.Keys(others)) {
 		for _, k := range others[name] {

@@ -18,7 +18,6 @@ const (
 	healthPortSetting       = "ENVOY_FANOUT_HEALTH_PORT"
 	instructionsFromSetting = "ENVOY_FANOUT_INSTRUCTIONS_FROM"
 	quietCopiesSetting      = "ENVOY_FANOUT_QUIET_COPIES"
-	sourceCheckSetting      = "ENVOY_FANOUT_SOURCE_CHECK"
 
 	defaultHealthPort  = 8080
 	defaultQuietCopies = 1
@@ -33,7 +32,6 @@ func Settings() []serviceboot.Setting {
 		{Name: healthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port from 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
 		{Name: instructionsFromSetting, Type: "time", Default: "none", RuleText: "one RFC 3339 time", Description: "from when on the log's instructions and controls for agents are copied; without it none is"},
 		{Name: quietCopiesSetting, Type: "count", Default: strconv.Itoa(defaultQuietCopies), RuleText: "whole number from 1 on", Description: "how many copies may be open at once for sessions that had none for a while"},
-		{Name: sourceCheckSetting, Type: "boolean", Default: "false", RuleText: "true or false", Description: "gives nobody a message whose stated source may not stand on its subject"},
 	}
 }
 
@@ -45,7 +43,6 @@ type Values struct {
 	HealthPort          uint16
 	InstructionsFrom    time.Time
 	QuietCopies         int
-	SourceCheck         bool
 }
 
 // ReadSettings takes the settings from environ, the process environment as os.Environ writes it. An
@@ -89,13 +86,6 @@ func ReadSettings(environ []string) (Values, error) {
 			return Values{}, fmt.Errorf("invalid %s %q: want a whole number from 1 on", quietCopiesSetting, quiet)
 		}
 		values.QuietCopies = int(count)
-	}
-	switch check := set[sourceCheckSetting]; check {
-	case "", "false":
-	case "true":
-		values.SourceCheck = true
-	default:
-		return Values{}, fmt.Errorf("invalid %s %q: want true, false, or unset", sourceCheckSetting, check)
 	}
 	return values, nil
 }

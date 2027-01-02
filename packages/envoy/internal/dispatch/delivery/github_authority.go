@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -22,7 +21,7 @@ var errGrantNotMarked = errors.New("the architecture sources a GitHub grant reac
 
 var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
 
-func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwire.Envelope) error {
+func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwire.Envelope, repo string) error {
 	event, ok, err := githubauthorityevents.Decode(*envelope)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errMalformedPayload, err)
@@ -45,30 +44,17 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwi
 		return nil
 	}
 	change := github.AuthorityChange{RepositoryIDs: event.RepositoryIDs, EveryRepository: event.EveryRepository}
-	var observation *github.RepositoryObservation
 	switch event.Kind {
 	case githubauthorityevents.KindRepository:
-		if event.Repository != "" {
-			change.Repositories = append(change.Repositories, strings.ToLower(event.Repository))
-		}
-		if event.PreviousRepository != "" && !strings.EqualFold(event.Repository, event.PreviousRepository) {
-			change.Repositories = append(change.Repositories, strings.ToLower(event.PreviousRepository))
-		}
-		if (event.Action == "renamed" || event.Action == "transferred") &&
-			event.Repository != "" && event.PreviousRepository != "" && envelope.IssuedAt > 0 {
-			observation = &github.RepositoryObservation{
-				Source: github.RepositoryObservationDelivery, SourceKey: event.Delivery,
-				RepositoryID: event.RepositoryIDs[0], Repository: event.Repository,
-				PreviousRepository: event.PreviousRepository, Action: event.Action,
-				ObservedAt: time.UnixMilli(envelope.IssuedAt),
-			}
+		if repo != "" {
+			change.Repositories = []string{strings.ToLower(repo)}
 		}
 	case githubauthorityevents.KindAuthorization:
 		if event.Action == "revoked" {
 			change.GitHubUserID = event.GitHubUserID
 		}
 	}
-	applied, ended, err := in.endGitHubAuthority(ctx, change, observation)
+	applied, ended, err := in.endGitHubAuthority(ctx, change)
 	if err != nil {
 		return fmt.Errorf("end the authority that a GitHub event ends (%s %s): %w", event.Kind, event.Action, err)
 	}
@@ -104,24 +90,16 @@ func (in *Intake) markGrant(ctx context.Context, event githubauthorityevents.Eve
 	return tx.Commit(ctx)
 }
 
-func (in *Intake) endGitHubAuthority(ctx context.Context, change github.AuthorityChange, observation *github.RepositoryObservation) (bool, github.AuthorityEnded, error) {
+func (in *Intake) endGitHubAuthority(ctx context.Context, change github.AuthorityChange) (bool, github.AuthorityEnded, error) {
 	var ended github.AuthorityEnded
 	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
 	if err != nil {
 		return false, ended, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if observation != nil {
-		if _, err := github.RecordRepositoryObservation(ctx, tx, *observation); err != nil {
-			return false, ended, err
-		}
-	}
 	claimed, err := claimEffect(ctx, tx, effectGitHubAuthority)
-	if err != nil {
+	if err != nil || !claimed {
 		return false, ended, err
-	}
-	if !claimed {
-		return false, ended, tx.Commit(ctx)
 	}
 	if ended, err = github.EndAuthority(ctx, tx, change); err != nil {
 		return false, ended, err

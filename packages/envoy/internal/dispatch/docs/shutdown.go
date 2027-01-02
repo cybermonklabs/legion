@@ -42,20 +42,36 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	}
 	s.compactions.shutDown()
 	defer s.compactions.awaitStopped(ctx)
-	drainCtx, cancelDrain := s.shutdownDrain.WithTimeout(drainClock, ctx, ShutdownDrainBudget)
-	defer cancelDrain()
-	context.AfterFunc(drainCtx, s.endSettling)
-	var loaded []string
-	s.rooms.Range(func(key, _ any) bool {
-		room := key.(string)
-		s.shutdownRooms.Store(room, struct{}{})
-		loaded = append(loaded, room)
+	type loadedRoom struct {
+		name       string
+		state      *roomState
+		generation uint64
+		connected  bool
+		armed      bool
+	}
+	var loaded []loadedRoom
+	s.rooms.Range(func(key, value any) bool {
+		name := key.(string)
+		state := value.(*roomState)
+		s.shutdownRooms.Store(name, struct{}{})
+		state.mu.Lock()
+		state.retained++
+		loaded = append(loaded, loadedRoom{
+			name: name, state: state, generation: state.roomGeneration, connected: len(state.connected) > 0,
+			armed: s.isSettleTimerArmed(state.settle) && !s.settleLines.waits(name),
+		})
+		state.mu.Unlock()
 		return true
 	})
-	due := s.roomsDueToSettle()
 	s.leave()
 	s.stopAllSettleTimers()
-	rooms := s.serviceSeams.roomsSettledAtStop(loaded)
+	drainCtx, cancelDrain := s.shutdownDrain.WithTimeout(drainClock, ctx, ShutdownDrainBudget)
+	defer cancelDrain()
+	rooms := make([]string, 0, len(loaded))
+	for _, room := range loaded {
+		rooms = append(rooms, room.name)
+	}
+	rooms = s.serviceSeams.roomsSettledAtStop(rooms)
 	owed := make(map[string]bool, len(rooms))
 	var (
 		mu       sync.Mutex
@@ -64,42 +80,35 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	)
 	for _, room := range loaded {
 		workers.Go(func() {
-			state := s.lockState(room)
-			state.retained++
-			generation, connected := state.roomGeneration, len(state.connected) > 0
-			mayLoad := s.stopSettleTimer(state.settle) || due[room]
-			state.mu.Unlock()
 			defer func() {
-				state.mu.Lock()
-				state.retained--
-				s.unlockState(room, state)
+				room.state.mu.Lock()
+				room.state.retained--
+				s.unlockState(room.name, room.state)
 			}()
-			err := s.waitForDurableAppends(drainCtx, room)
-			s.schemaAdmissions.closeForStop(room)
-			if err != nil {
-				s.log().Warn("dispatch: stop document settlement before durable append drain", "room", room, "error", err)
+			if err := s.waitForDurableAppends(drainCtx, room.name); err != nil {
+				s.log().Warn("dispatch: stop document settlement before durable append drain", "room", room.name, "error", err)
 				mu.Lock()
 				drainErr = err
 				mu.Unlock()
 			} else {
 				s.serviceSeams.settlementAtStop(func() {
-					owes, err := settlementPending(drainCtx, s.store.Pool, room)
+					owes, err := settlementPending(drainCtx, s.store.Pool, room.name)
 					if err != nil {
-						s.log().Warn("dispatch: read whether the document owes a settlement before shutdown", "room", room, "error", err)
+						s.log().Warn("dispatch: read whether the document owes a settlement before shutdown", "room", room.name, "error", err)
 						owes = true
 					} else {
 						mu.Lock()
-						owed[room] = owes
+						owed[room.name] = owes
 						mu.Unlock()
 					}
 					if owes {
-						s.settleAtStop(drainCtx, room, generation, mayLoad)
+						s.followUpSettlement(room.name, s.settleRoomWithin(drainCtx, room.name, room.generation, room.armed))
 					}
 				})()
 			}
-			if connected {
-				if err := s.srv.closeRoom(ctx, room, true); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
-					s.log().Warn("dispatch: close document peers before shutdown", "room", room, "error", err)
+			if room.connected {
+				if err := s.srv.closeRoom(ctx, room.name, true); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
+					s.log().Warn("dispatch: close document peers before shutdown", "room", room.name, "error", err)
 				}
 			}
 		})

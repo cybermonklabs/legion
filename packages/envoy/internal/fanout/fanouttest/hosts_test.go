@@ -1,7 +1,6 @@
 package fanouttest
 
 import (
-	"cmp"
 	"fmt"
 	"math"
 	"os"
@@ -14,16 +13,15 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
+// hosted has each session signed in from an hour before the load on, and each message at its host took after the
+// log stored it.
 func (m *measuredRun) hosted(took time.Duration) *Hosts {
 	m.besideServices()
 	m.window.Standing = []ReplayList{{Session: "a", Kind: ListKind}, {Session: "b", Kind: ListKind}}
 	h := &Hosts{signIns: map[string][]signIn{}, got: map[string][]hosted{}, returns: map[string][]int64{}}
 	for _, c := range m.stored {
 		h.got[c.Session] = append(h.got[c.Session], hosted{c.LogSeq, c.LogTime + took.Nanoseconds()})
-		h.signIns[c.Session] = []signIn{{m.loaded.Began.Add(-time.Hour).UnixNano(), FixtureContext(c.Session)}}
-	}
-	for _, got := range h.got {
-		slices.SortFunc(got, func(x, y hosted) int { return cmp.Compare(x.seq, y.seq) })
+		h.signIns[c.Session] = []signIn{{m.loaded.Began.Add(-time.Hour).UnixNano(), c.Context}}
 	}
 	m.terms.Hosts = h
 	return h
@@ -282,7 +280,7 @@ func TestBesideServicesTheTimeBeforeTheWindowCountsButForTheTwoSeconds(t *testin
 			c.spoil(m)
 			var want []string
 			if beside {
-				if m.hosted(100 * time.Millisecond); c.want != "" {
+				if m.besideServices(); c.want != "" {
 					want = []string{c.want}
 				}
 			}

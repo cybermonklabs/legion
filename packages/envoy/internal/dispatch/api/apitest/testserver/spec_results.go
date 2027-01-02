@@ -5,7 +5,6 @@ package testserver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -67,44 +65,30 @@ func (r *SpecResultsRig) Token(change func(*ciphertoken.Introspection)) string {
 	return token
 }
 
-// SpecCheckResultsPath is the address at which a CI job writes a result of project's spec checks and a person reads them.
-func SpecCheckResultsPath(project string) string {
-	return "/api/v2/projects/" + project + "/spec-check-results"
-}
-
 func (r *SpecResultsRig) Post(t *testing.T, project, token string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return r.Serve(r.Caller.Presenting(t, http.MethodPost, SpecCheckResultsPath(project), token, body))
+	return r.Serve(r.Caller.Presenting(t, http.MethodPost, "/api/v1/projects/"+project+"/results", token, body))
 }
 
-// ReadResponse is the answer that holds every result at commit, or those of check alone when it is given.
-func (r *SpecResultsRig) ReadResponse(t *testing.T, commit, check string) *httptest.ResponseRecorder {
+func (r *SpecResultsRig) getResults(t *testing.T, project, commit, check string) (string, *httptest.ResponseRecorder) {
 	t.Helper()
-	path := SpecCheckResultsPath(apitest.SpecResultsProject) + "?limit=200&commit=" + commit
+	path := "/api/v1/projects/" + project + "/results?commit=" + commit
 	if check != "" {
 		path += "&check=" + check
 	}
-	return r.wholePage(t, path)
-}
-
-func (r *SpecResultsRig) wholePage(t *testing.T, path string) *httptest.ResponseRecorder {
-	t.Helper()
 	response := r.AsPerson(t, http.MethodGet, path, nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
 	}
-	members := apitest.DecodeBody[map[string]json.RawMessage](t, response)
-	var items []json.RawMessage
-	var total int
-	if err := errors.Join(json.Unmarshal(members["items"], &items), json.Unmarshal(members["total"], &total)); err != nil || items == nil || total != len(items) {
-		t.Fatalf("GET %s: the page holds %d of %d items in %s, want all: %v", path, len(items), total, response.Body.String(), err)
-	}
-	return response
+	return path, response
 }
 
 func (r *SpecResultsRig) Read(t *testing.T, commit, check string) []model.SpecCheckResult {
 	t.Helper()
-	return apitest.DecodeBody[core.PageForTest[model.SpecCheckResult]](t, r.ReadResponse(t, commit, check)).Items
+	_, response := r.getResults(t, apitest.SpecResultsProject, commit, check)
+	return apitest.DecodeBody[struct {
+		Results []model.SpecCheckResult `json:"results"`
+	}](t, response).Results
 }
 
 func (r *SpecResultsRig) Stored(t *testing.T) int {
@@ -139,9 +123,19 @@ func (r *SpecResultsRig) WorkflowsAsked() []string {
 	return slices.Clone(r.Github.WorkflowsAsked)
 }
 
-// ReadRunReads is every read that Dispatch recorded of project's CI-results runs at commit.
-func (r *SpecResultsRig) ReadRunReads(t *testing.T, project, commit string) []apitest.WireRunRead {
+func (r *SpecResultsRig) ReadWhole(t *testing.T, project, commit, check string) (map[string]json.RawMessage, []model.SpecCheckResult, []apitest.WireRunRead) {
 	t.Helper()
-	path := "/api/v2/projects/" + project + "/spec-check-run-reads?limit=200&commit=" + commit
-	return apitest.DecodeBody[core.PageForTest[apitest.WireRunRead]](t, r.wholePage(t, path)).Items
+	path, response := r.getResults(t, project, commit, check)
+	members := apitest.DecodeBody[map[string]json.RawMessage](t, response)
+	var results []model.SpecCheckResult
+	var reads []apitest.WireRunRead
+	for _, member := range []struct {
+		raw  json.RawMessage
+		into any
+	}{{members["results"], &results}, {members["run_reads"], &reads}} {
+		if err := json.Unmarshal(member.raw, member.into); err != nil {
+			t.Fatalf("GET %s: decode %s: %v", path, member.raw, err)
+		}
+	}
+	return members, results, reads
 }

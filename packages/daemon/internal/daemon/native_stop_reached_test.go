@@ -190,9 +190,7 @@ func requireMissingStopWarning(t *testing.T, r *busRig) {
 	if drops := r.lines(intake.DispatchEventNotStoredLine, map[string]any{"event_id": intake.DispatchEventID(missing.ID)}); len(drops) != 1 {
 		t.Fatalf("the missing stop produced %d drop warnings: %v; want one after the retry", len(drops), drops)
 	}
-	if line := r.assertOneNotStoredWarning(subject, missing.ID); line["project"] != "" {
-		t.Fatalf("the missing stop's warning says project %v, want the empty project of an issue event: %v", line["project"], line)
-	}
+	r.assertOneNotStoredWarning(subject, missing.ID)
 	retryEvent := float64(missing.ID)
 	dropEvent := intake.DispatchEventID(missing.ID)
 	var warnings []map[string]any

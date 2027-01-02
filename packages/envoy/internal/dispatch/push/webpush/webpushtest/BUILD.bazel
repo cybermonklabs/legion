@@ -7,8 +7,5 @@ go_library(
         "service.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
 )

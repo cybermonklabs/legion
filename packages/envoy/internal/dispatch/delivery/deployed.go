@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -99,9 +98,6 @@ func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.B
 			if err := duty.CheckFence(ctx, tx); err != nil {
 				return err
 			}
-			if err := lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number); err != nil {
-				return err
-			}
 			return store.LockOwner(ctx, tx, store.IssueOwner(pr.IssueKey))
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) error {
@@ -130,20 +126,17 @@ func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.B
 			if err != nil {
 				return err
 			}
-			var marked int64
-			batch := &store.LockBatch{}
-			queuePullRequestRowLocks(batch, PullRequestKey{Repo: pr.Repo, Number: pr.Number})
-			batch.Queue(`
+			if err := lockPullRequestRows(ctx, tx, pr.Repo, pr.Number); err != nil {
+				return fmt.Errorf("lock the pull request: %w", err)
+			}
+			tag, err := tx.Exec(ctx, `
 				update delivery_pull_requests pr set deployed_event_at = now()
 				where lower(pr.repo) = lower($1) and pr.number = $2 and pr.issue_key = $3 and pr.deploy_id = $4 and not `+deployedEventRecorded+`
-			`, pr.Repo, pr.Number, pr.IssueKey, deploy).Exec(func(tag pgconn.CommandTag) error {
-				marked = tag.RowsAffected()
-				return nil
-			})
-			if err := store.SendBatch(ctx, tx, batch); err != nil {
-				return fmt.Errorf("lock and mark the pull request: %w", err)
+			`, pr.Repo, pr.Number, pr.IssueKey, deploy)
+			if err != nil {
+				return fmt.Errorf("mark the pull request: %w", err)
 			}
-			if marked == 0 {
+			if tag.RowsAffected() == 0 {
 				return tx.Rollback(ctx)
 			}
 			recorded = true

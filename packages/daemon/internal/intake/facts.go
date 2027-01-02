@@ -1179,9 +1179,7 @@ type ClaimReady struct {
 	Claim  claim.Token
 	Launch uint64
 
-	Paced        bool
-	CatchUpClaim claim.Token
-	CatchUpInput string
+	Paced bool
 
 	Relaunch string
 }

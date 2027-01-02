@@ -1721,7 +1721,7 @@ func TestOfTheListenersReadinessTheIntakeTakesARulesetsAlone(t *testing.T) {
 			if tc.wanted {
 				wantKey = "readiness acme/widgets"
 			}
-			if key, _, wanted := intakeKey(&natsgo.Msg{Subject: topic, Data: raw}, []string{"acme/widgets"}); wanted != tc.wanted || key != wantKey {
+			if key, _, wanted := intakeKey(&natsgo.Msg{Subject: topic, Data: raw}, []string{"acme/widgets"}, nil); wanted != tc.wanted || key != wantKey {
 				t.Fatalf("the intake's key = %q, wanted=%t; want %q, %t", key, wanted, wantKey, tc.wanted)
 			}
 		})

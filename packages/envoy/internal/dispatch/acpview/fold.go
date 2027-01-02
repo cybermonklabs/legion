@@ -80,8 +80,6 @@ type logID struct {
 	start int64
 }
 
-func (log logID) loaded(came int64) bool { return came < log.start }
-
 type row struct {
 	id         string
 	first      int64
@@ -95,7 +93,7 @@ type row struct {
 	user       bool
 	event      string
 	said       string
-	sent       sending
+	message    string
 	deliveryID string
 	author     *shownAuthor
 	state      *sendState
@@ -159,9 +157,6 @@ type subagent struct {
 	agent     string
 	state     string
 	activity  string
-	call      string
-	tools     *int64
-	reported  bool
 	startedAt int64
 	endedAt   int64
 	own       bool
@@ -169,7 +164,7 @@ type subagent struct {
 
 func newFold(log logID, session string, from int64, whole bool) *fold {
 	f := &fold{
-		log: log, session: session, from: from, whole: whole, began: from, came: log.start,
+		log: log, session: session, from: from, whole: whole, began: from, came: 1,
 		replies: map[string]*row{}, events: map[string]*row{}, sent: map[string]*row{}, calls: map[string]*call{}, state: map[string]stateFrame{}, names: map[string]string{},
 	}
 	f.turn(0, "")
@@ -192,7 +187,7 @@ func (f *fold) add(l line) {
 	u := l.update
 	switch u.Kind {
 	case "user_message_chunk":
-		f.userMessage(l, f.log.loaded(min(l.came, before)))
+		f.userMessage(l, l.savedAfter(before))
 	case "agent_message_chunk":
 		f.replyChunk(l, textPart)
 	case "agent_thought_chunk":
@@ -208,8 +203,6 @@ func (f *fold) add(l line) {
 		f.event(l, "", "notice", cmp.Or(heading, "Notice:"), strings.TrimSpace(u.Title+"\n"+u.Description))
 	case "_message_state":
 		f.messageState(l)
-	case legionacp.UpdateShellStarted, legionacp.UpdateShellEnded:
-		f.shell(l)
 	case legionacp.UpdateTurnStarted:
 		f.closeReply(l)
 		f.turn(l.number, u.Turn)
@@ -316,7 +309,7 @@ func (f *fold) userMessage(l line, saved bool) {
 		return
 	}
 	r := f.writing
-	if r == nil || u.MessageID == "" || r.sent != u.sending() {
+	if r == nil || u.MessageID == "" || r.message != u.MessageID {
 		if saved {
 			f.endPart(l.number - 1)
 		}
@@ -325,7 +318,7 @@ func (f *fold) userMessage(l line, saved bool) {
 			id = cmp.Or(id, u.MessageID)
 		}
 		r = f.sentRow(l, id)
-		r.sent = u.sending()
+		r.message = u.MessageID
 		f.writing = r
 	}
 	r.touch(l)
@@ -380,24 +373,6 @@ func (f *fold) messageState(l line) {
 		r.state = &sendState{l.at, name, capText(cmp.Or(reason, u.Reason), contracts.AgentStreamStopReasonChars)}
 	}
 	r.touch(l)
-}
-
-func (f *fold) dropSent(id string) {
-	sent := f.sent[id]
-	delete(f.sent, id)
-	f.rows = slices.DeleteFunc(f.rows, func(r *row) bool { return r == sent })
-}
-
-func (f *fold) shell(l line) {
-	u := l.update
-	f.dropSent(u.MessageID)
-	text := "!" + u.Command
-	if u.Kind == legionacp.UpdateShellEnded {
-		text = u.Report(text)
-	}
-	r := f.sentRow(l, u.MessageID)
-	r.id = "u:" + u.MessageID
-	r.add(textPart, "", text)
 }
 
 func (f *fold) event(l line, key, kind, heading, body string) *row {
@@ -516,7 +491,7 @@ func (f *fold) toolCall(l line, begins bool) {
 	u := l.update
 	c := f.calls[u.ToolCallID]
 	if c == nil {
-		c = &call{id: u.ToolCallID, first: l.number, cut: !begins && !f.log.loaded(l.came)}
+		c = &call{id: u.ToolCallID, first: l.number, cut: !begins && l.came != 0}
 		f.calls[u.ToolCallID] = c
 	}
 	c.shown, c.said = l.number, l.number
@@ -751,7 +726,6 @@ func (f *fold) subagentUpdate(l line) {
 	kid := f.addKid(u.SessionID, l.at)
 	kid.own = true
 	kid.name(u.Title, u.Description)
-	kid.call, kid.tools = cmp.Or(u.Meta.Omp.ToolCallID, kid.call), cmp.Or(u.Meta.Omp.ToolCount, kid.tools)
 	var state struct {
 		State      string `json:"state"`
 		StopReason string `json:"stopReason"`
@@ -778,24 +752,14 @@ func (s *subagent) set(state string, at int64) {
 	s.state = cmp.Or(state, "failed")
 	s.endedAt = 0
 	if s.ended() {
-		s.endedAt, s.activity = at, ""
-	}
-}
-
-func (s *subagent) progress(call string, task taskProgress) {
-	if s.title == "" {
-		s.title = capText(strings.Join(strings.Fields(task.Assignment), " "), contracts.AgentStreamWorkTextChars)
-	}
-	s.call, s.tools, s.reported = call, cmp.Or(task.ToolCount, s.tools), true
-	if !s.ended() {
-		s.activity = task.activity()
+		s.endedAt = at
 	}
 }
 
 func (s *subagent) ended() bool { return s.state != "pending" && s.state != "running" }
 
 func (f *fold) childLine(l line) {
-	if kid := f.kid(l.session); kid != nil && !kid.reported && l.update.Kind == "tool_call" {
+	if kid := f.kid(l.session); kid != nil && l.update.Kind == "tool_call" {
 		kid.activity = capText(l.update.Title, contracts.AgentStreamWorkTextChars)
 		f.subagents(l.number)
 	}
@@ -803,21 +767,16 @@ func (f *fold) childLine(l line) {
 
 func (f *fold) taskProgress(l line, output toolOutput) {
 	changed := false
-	for i, task := range slices.Concat(output.Details.Progress, output.Details.Jobs) {
+	for _, task := range slices.Concat(output.Details.Progress, output.Details.Jobs) {
 		kid := f.kid(task.ID)
-		if task.ID == "" || kid == nil && task.Agent == "" {
+		if task.ID == "" || kid == nil && task.Agent == "" || kid != nil && kid.own {
 			continue
 		}
 		kid = f.addKid(task.ID, l.at)
-		if !kid.own {
-			kid.name(task.Description, task.Agent)
-			state := map[string]string{"pending": "pending", "queued": "pending", "running": "running", "completed": "completed", "failed": "failed"}[task.Status]
-			if state = cmp.Or(state, "incomplete"); state != kid.state {
-				kid.set(state, l.at)
-			}
-		}
-		if i < len(output.Details.Progress) {
-			kid.progress(l.update.ToolCallID, task)
+		kid.name(task.Description, task.Agent)
+		state := map[string]string{"pending": "pending", "queued": "pending", "running": "running", "completed": "completed", "failed": "failed"}[task.Status]
+		if state = cmp.Or(state, "incomplete"); state != kid.state {
+			kid.set(state, l.at)
 		}
 		changed = true
 	}
@@ -840,7 +799,7 @@ func (f *fold) subagents(number int64) {
 	for _, kid := range kept {
 		shown := subagentRow{
 			ID: kid.id, Title: cmp.Or(kid.title, capText(kid.id, contracts.AgentStreamWorkTextChars)), State: kid.state,
-			Agent: kid.agent, Activity: kid.activity, ToolCount: kid.tools, ToolCallID: kid.call,
+			Agent: kid.agent, Activity: kid.activity,
 			StartedAt: kid.startedAt, EndedAt: kid.endedAt,
 		}
 		if kid.own {

@@ -6,10 +6,7 @@ go_library(
     name = "distinct",
     srcs = ["distinct.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/distinct",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
 )
 
 # If this test fails because it is brittle, delete it.

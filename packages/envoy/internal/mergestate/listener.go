@@ -122,39 +122,25 @@ func (l *Listener) Observe(ctx context.Context, event string, body map[string]an
 }
 
 func (l *Listener) headPushed(p PullRequest, base string) error {
-	// arch: sends id=listener-dispatch-merge-state in="Envoy listener" to="Dispatch server" via="NATS (JetStream key-value)" crosses="Pull request status checks to run and their results" direction="two-way" when="ENVOY_WEBHOOKS includes github"
 	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
-		r.oweAt(base, l.now())
+		r.Owe(base)
 		r.InterestUntil = l.leaseEnd(p)
 		r.PullRequest = p
 		r.ClosedAt, r.Merged = 0, false
 		return nil
 	})
-	return errors.Join(err, l.wakeTopic(p))
+	return err
 }
 
 func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
 	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
-		r.oweAt(base, l.now())
+		r.Owe(base)
 		r.PullRequest = p
 		r.Merged = r.Merged || merged
 		if r.ClosedAt == 0 {
 			r.ClosedAt = ms(l.now())
 		}
 		r.InterestUntil = l.leaseEnd(p)
-		return nil
-	})
-	return errors.Join(err, l.wakeTopic(p))
-}
-
-func (l *Listener) wakeTopic(p PullRequest) error {
-	p.TopicOnly = true
-	_, _, err := update(l.Bucket, p, false, func(r *Record) error {
-		before, stamped := r.NextReadAt, r.WokenAt
-		r.wake(l.now())
-		if r.NextReadAt == before && r.WokenAt == stamped {
-			return ErrUnchanged
-		}
 		return nil
 	})
 	return err
@@ -183,7 +169,7 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo string, branches 
 			}
 		}
 	}
-	return l.oweEach(pulls, true)
+	return l.oweEach(pulls)
 }
 
 func (l *Listener) RefreshSubscribed(ctx context.Context) error {
@@ -197,18 +183,14 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 			pulls = append(pulls, r.PullRequest)
 		}
 	}
-	return l.oweEach(pulls, false)
+	return l.oweEach(pulls)
 }
 
-func (l *Listener) oweEach(pulls []PullRequest, basePushed bool) error {
+func (l *Listener) oweEach(pulls []PullRequest) error {
 	return onEachKey(pulls, func(p PullRequest) error {
 		var marked Record
 		owe := func(r *Record) error {
-			if basePushed {
-				r.owePushedBase(l.now())
-			} else {
-				r.oweAt("", l.now())
-			}
+			r.Owe("")
 			r.InterestUntil = l.leaseEnd(p)
 			marked = *r
 			return nil
@@ -412,7 +394,6 @@ func (l *Listener) scanOne(p PullRequest) error {
 			if !slices.Contains(r.Observed, session) {
 				fresh = true
 				r.Observed = append(r.Observed, session)
-				r.wake(l.now())
 			}
 		}
 		r.InterestUntil = ms(l.now().Add(3 * ScanInterval))
@@ -420,9 +401,9 @@ func (l *Listener) scanOne(p PullRequest) error {
 			if p.TopicOnly && r.OwedSeq == 0 {
 				r.Incarnation = id.New()
 			}
-			r.oweAt("", l.now())
+			r.Owe("")
 			r.Resolved = false
-			if p.TopicOnly && !r.parked() {
+			if p.TopicOnly {
 				r.NextReadAt = 0
 			}
 		}

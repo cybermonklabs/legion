@@ -13,15 +13,15 @@ import (
 
 func sourceReadable(kindExpr, idExpr string, byRefKey bool, viewer func() string) string {
 	var sql strings.Builder
-	sql.WriteString(`(select (case source_end.kind`)
+	sql.WriteString(`(case ` + kindExpr)
 	for _, kind := range VisibilityKinds() {
 		if rule := nodeRegistry[kind].access; rule != nil {
 			sql.WriteString(`
-			when '` + kind + `' then ` + rule(`source_end.id`, byRefKey, viewer))
+			when '` + kind + `' then ` + rule(idExpr, byRefKey, viewer))
 		}
 	}
 	sql.WriteString(`
-			else false end) from (select ` + kindExpr + ` as kind, ` + idExpr + ` as id offset 0) source_end)`)
+			else false end)`)
 	return sql.String()
 }
 
@@ -80,11 +80,11 @@ func issueSourceReadable(id string, _ bool, viewer func() string) string {
 }
 
 func artifactSourceReadable(id string, byRefKey bool, viewer func() string) string {
-	column, value := `id`, store.CastableUUID(id)
+	named := `source_document.id = ` + store.CastableUUID(id)
 	if byRefKey {
-		column, value = `ref_key`, id
+		named = `source_document.ref_key = ` + id
 	}
-	return `exists (select 1 from ` + store.RowByKey(`artifacts`, `source_document`, column, value) + ` where true` + documentAccess("source_document", viewer) + ` offset 0)`
+	return `exists (select 1 from artifacts source_document where ` + named + documentAccess("source_document", viewer) + ` offset 0)`
 }
 
 func blockSourceReadable(id string, _ bool, viewer func() string) string {
@@ -92,8 +92,10 @@ func blockSourceReadable(id string, _ bool, viewer func() string) string {
 }
 
 func componentSourceReadable(id string, _ bool, viewer func() string) string {
-	return `exists (select 1 from ` + componentByAddress(`components`, `source_component`, id) + `
-			where ` + access.ProjectClause("source_component.project_key", viewer()) + ` offset 0)`
+	return `exists (select 1 from components source_component
+			where source_component.project_key = split_part(` + id + `, '/', 1)
+			and source_component.project_key || '/' || source_component.id = ` + id + `
+			and ` + access.ProjectClause("source_component.project_key", viewer()) + ` offset 0)`
 }
 
 func personSourceReadable(id string, _ bool, viewer func() string) string {
@@ -120,14 +122,14 @@ func pageSubject(id, prefix string) string {
 }
 
 func resultSourceReadable(id string, _ bool, viewer func() string) string {
-	return `exists (select 1 from ` + store.RowByKey(`check_results`, `source_result`, `id`, store.CastableUUID(id)) +
-		` where ` + access.ResultClause("source_result", viewer()) + ` offset 0)`
+	return `exists (select 1 from check_results source_result where source_result.id = ` + store.CastableUUID(id) +
+		` and ` + access.ResultClause("source_result", viewer()) + ` offset 0)`
 }
 
 func itemSourceReadable(kind ItemKind) sourceAccessRule {
 	tables, _ := kind.tables()
 	return func(id string, _ bool, viewer func() string) string {
-		return `exists (select 1 from ` + store.RowByKey(tables.items, `source_item`, `id`, store.CastableUUID(id)) + ` where true` +
+		return `exists (select 1 from ` + tables.items + ` source_item where source_item.id = ` + store.CastableUUID(id) +
 			itemAccess(kind, "source_item", viewer) + ` offset 0)`
 	}
 }
@@ -135,9 +137,9 @@ func itemSourceReadable(kind ItemKind) sourceAccessRule {
 func itemBlockSourceReadable(kind ItemKind) sourceAccessRule {
 	tables, _ := kind.tables()
 	return func(id string, _ bool, viewer func() string) string {
-		return `exists (select 1 from ` + store.RowByKey(tables.blocks, `source_block`, `node_id`, id) + `
+		return `exists (select 1 from ` + tables.blocks + ` source_block
 			join ` + tables.items + ` source_item on source_item.id = source_block.` + tables.item + `
-			where true` + itemAccess(kind, "source_item", viewer) + ` offset 0)`
+			where source_block.node_id = ` + id + itemAccess(kind, "source_item", viewer) + ` offset 0)`
 	}
 }
 

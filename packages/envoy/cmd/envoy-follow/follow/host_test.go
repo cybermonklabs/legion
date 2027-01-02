@@ -1,7 +1,6 @@
 package follow
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,7 +10,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
@@ -19,7 +17,6 @@ import (
 
 type library struct {
 	*rig
-	word    func(maxAge time.Duration) (isNewer, isFresh bool)
 	host    *host
 	changes []nativeclient.TopicChange
 	renewed int
@@ -34,29 +31,12 @@ func (l *library) Change(changes ...nativeclient.TopicChange) {
 
 func (l *library) SetRights(nativeclient.Rights) { l.renewed++ }
 
-func (l *library) NewerCopy(_ context.Context, maxAge time.Duration) (isNewer, isFresh bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.word(maxAge)
-}
-
-func (l *library) says(isNewer, isFresh bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.word = func(time.Duration) (bool, bool) { return isNewer, isFresh }
-}
-
 func newLibrary(t *testing.T, topics ...string) *library {
-	l := &library{answers: map[string][]string{}}
-	fails := func(err error) { l.failed = err }
-	newer := newNewerCopy(clock.Real(), func(line string) { l.h.say(line) }, fails, l.NewerCopy)
-	l.rig = newRigThatAsks(t, newer.letsPost)
-	l.says(false, true)
+	l := &library{rig: newRig(t), answers: map[string][]string{}}
 	l.host = &host{
-		program: "program_a_b_c", out: l.h, list: newTopicList(topics), say: l.h.say, fails: fails,
-		session: func() sessionOf { return l }, newer: newer, clock: clock.Real(), isDue: make(chan struct{}, 1),
+		program: "program_a_b_c", out: l.h, list: newTopicList(topics), say: l.h.say, fails: func(err error) { l.failed = err },
+		session: func() sessionOf { return l },
 	}
-	go l.host.watches(l.ctx)
 	return l
 }
 
@@ -120,37 +100,6 @@ func TestHost_AMessageIsHandledOnlyAfterTheProgramsWord(t *testing.T) {
 	})
 }
 
-func TestHost_AChangeOfTheListWaitsForNoTimer(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		l := newLibrary(t, pushes, team)
-		synctest.Wait()
-		var ids []string
-		l.host.WholeList(t.Context(), func(changes []nativeclient.TopicChange, _ bool, _ error) { _, ids = saysOf(changes) })
-		synctest.Wait()
-		if len(ids) != 2 {
-			t.Errorf("the library gets %q for the whole list at once, want 2 changes", ids)
-		}
-		l.host.Save(t.Context(), nativeclient.SessionNews{List: listOf(pushes, team, dropped), Answered: ids}, func(error) {})
-		synctest.Wait()
-		wantsChanges(t, "at once", l.changes, "end "+dropped)
-	})
-}
-
-func TestHost_AMessageForTheRecordAloneDoesNotReachTheProgram(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		l := newLibrary(t, pushes)
-		message := messageOf("ACME", "e-1")
-		message.RecordOnly = true
-		l.gives("it", message)
-		time.Sleep(time.Minute)
-		synctest.Wait()
-		l.wantsAnswers("it", "never")
-		if got := l.bodies(); len(got) != 0 {
-			t.Errorf("the program gets %q", got)
-		}
-	})
-}
-
 func TestHost_AGapOfAListIsStoredOnlyAfterTheProgramsWord(t *testing.T) {
 	gap := &nativeclient.SessionGap{Gap: native.SessionMailPageGap{GapID: "g-1"}}
 	for name, run := range map[string]struct {
@@ -196,22 +145,13 @@ func TestHost_MailThatCanBeMissingIsAGapOfItsOwn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLibrary(t, pushes)
 		at := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
-		mayTake, taken := 0, []string(nil)
-		l.answer = func(w http.ResponseWriter, _ *http.Request, n int) {
+		isUp := false
+		l.answer = func(w http.ResponseWriter, _ *http.Request, _ int) {
 			l.mu.Lock()
 			defer l.mu.Unlock()
-			if len(taken) == mayTake {
+			if !isUp {
 				w.WriteHeader(http.StatusServiceUnavailable)
-				return
 			}
-			taken = append(taken, l.got[n-1].body)
-		}
-		takes := func(n int) {
-			l.mu.Lock()
-			mayTake = n
-			l.mu.Unlock()
-			time.Sleep(time.Minute)
-			synctest.Wait()
 		}
 		var stored []error
 		saves := func(missing ...nativeclient.MissingMail) {
@@ -227,13 +167,14 @@ func TestHost_MailThatCanBeMissingIsAGapOfItsOwn(t *testing.T) {
 			t.Errorf("before the program takes the gaps the library hears %v", stored[1:])
 		}
 		refused := l.bodies()
-		if takes(1); len(stored) != 1 {
-			t.Errorf("after the program took one of three gaps the library hears %v", stored[1:])
-		}
-		if takes(3); len(stored) != 2 || stored[1] != nil {
+		l.mu.Lock()
+		isUp = true
+		l.mu.Unlock()
+		time.Sleep(time.Minute)
+		if synctest.Wait(); len(stored) != 2 || stored[1] != nil {
 			t.Errorf("after the program took the gaps the library hears %v", stored[1:])
 		}
-		got := taken
+		got := l.bodies()[len(refused):]
 		if len(got) != 3 || len(refused) < 2 || got[0] != refused[0] || refused[0] != refused[1] {
 			t.Fatalf("the program refuses %q and takes %q, want three gaps, the first as it came before", refused, got)
 		}
@@ -263,7 +204,6 @@ func TestHost_SaysWhatCountsOnceAndEndsWhereNothingIsLeft(t *testing.T) {
 			})
 		}
 		saves(nativeclient.SessionNews{List: listOf(pushes, dropped)})
-		synctest.Wait()
 		if l.said("following as") != 0 {
 			t.Error("the command reports before Envoy has answered its changes")
 		}
@@ -285,7 +225,6 @@ func TestHost_SaysARefusalWhileAnotherTopicWaits(t *testing.T) {
 		l := newLibrary(t, pushes, agents)
 		saves := func(n nativeclient.SessionNews) { l.host.Save(t.Context(), n, func(error) {}) }
 		saves(nativeclient.SessionNews{List: listOf()})
-		synctest.Wait()
 		ids := wantsChanges(t, "at the start", l.changes, "follow "+pushes, "follow "+agents)
 		saves(nativeclient.SessionNews{Answered: ids[1:], Refused: []nativeclient.TopicRefusal{{Topic: agents, Reason: native.SessionTopicReasonPrivateLane}}})
 		if l.said("not followed: "+agents+": this is mail to single agents") != 1 || l.said("following as") != 0 {
@@ -338,13 +277,6 @@ func TestHost_AProjectThatBecomesPrivateTakesItsMessagesBack(t *testing.T) {
 		close(release)
 		synctest.Wait()
 		l.wantsAnswers("first", "handled")
-		l.putOffs = 0
-		l.gives("from before", messageOf("OPS", "from before"))
-		l.putOffs = 0
-		l.gives("given again", again(messageOf("OPS", "given again")))
-		synctest.Wait()
-		l.wantsAnswers("from before", "not now")
-		l.wantsAnswers("given again", "handled")
 		if got := strings.Join(l.bodies(), ""); strings.Contains(got, "secret") || l.renewed != 1 {
 			t.Errorf("the program got %s, and the rights were given again %d times", got, l.renewed)
 		}

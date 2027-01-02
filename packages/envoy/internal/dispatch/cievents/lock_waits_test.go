@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -33,27 +32,6 @@ func TestTheCheckRunLockWaitsPastTheRolesDefault(t *testing.T) {
 		return lockStatusRows(ctx, tx, []string{run.repo}, []string{run.sha}, []string{"ci/wait"})
 	}
 	receiptObject := func(ctx context.Context, tx pgx.Tx) error { return lockReceiptObject(ctx, tx, "ci-loss:1:wait") }
-	heldHead := func(table string, number int) func(context.Context, pgx.Tx) error {
-		return func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `select 1 from `+table+` where repo = $1 and number = $2 for update`, run.repo, number)
-			return err
-		}
-	}
-	headRows := func(sha string) func(context.Context, pgx.Tx) error {
-		return func(ctx context.Context, tx pgx.Tx) error {
-			var named ciRows
-			named.add(contracts.GithubStatusKind, 0, run.repo, sha)
-			return lockHeadRows(ctx, tx, named)
-		}
-	}
-	if _, err := database.Pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, state) values ($1, 93, $2, 'open')`,
-		run.repo, headSHA(93)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `insert into pull_request_item_heads (repo, number, head_sha) values ($1, 94, $2)`,
-		run.repo, headSHA(94)); err != nil {
-		t.Fatal(err)
-	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a batch's check runs (lockCheckRunRows)", Hold: rows, Wait: rows},
 		{Name: "a batch's workflow jobs (lockWorkflowJobRows)", Hold: jobRows, Wait: jobRows},
@@ -62,7 +40,5 @@ func TestTheCheckRunLockWaitsPastTheRolesDefault(t *testing.T) {
 		{Name: "a batch's status contexts (lockStatusRows)", Hold: statusRows, Wait: statusRows},
 		{Name: "the lane's controls (lockLaneControls)", Hold: lockLaneControls, Wait: lockLaneControls},
 		{Name: "a receipt object's claim (lockReceiptObject)", Hold: receiptObject, Wait: receiptObject},
-		{Name: "a batch's pull request heads (lockHeadRows)", Hold: heldHead("pull_request_heads", 93), Wait: headRows(headSHA(93))},
-		{Name: "a batch's retained heads (lockHeadRows)", Hold: heldHead("pull_request_item_heads", 94), Wait: headRows(headSHA(94))},
 	})
 }

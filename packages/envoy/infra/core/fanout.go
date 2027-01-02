@@ -34,7 +34,6 @@ type FanoutConfig struct {
 	CPU, Memory      *string
 	InstructionsFrom *string
 	QuietCopies      *int
-	SourceCheck      bool
 }
 
 // FanoutWorkload is fan-out as a setup runs it. The values of a safe rollout and stop stand here and
@@ -60,7 +59,6 @@ type FanoutWorkload struct {
 
 	instructionsFrom string
 	quietCopies      int
-	sourceCheck      bool
 }
 
 // Workload checks the config and fills in its defaults.
@@ -69,7 +67,7 @@ func (c FanoutConfig) Workload() (FanoutWorkload, error) {
 		Name: c.Name + FanoutSuffix, Image: c.Image,
 		Replicas: fanoutReplicas, CPU: FanoutCPU, Memory: FanoutMemory,
 		HealthPort: fanoutHealthPort, GraceSeconds: fanoutGraceSeconds, SettleSeconds: fanoutSettleSeconds,
-		MaxUnavailable: 0, MaxSurge: 1, sourceCheck: c.SourceCheck,
+		MaxUnavailable: 0, MaxSurge: 1,
 	}
 	if c.Replicas != nil {
 		if *c.Replicas < 1 || *c.Replicas > native.FanoutSlices {
@@ -125,14 +123,10 @@ func (w FanoutWorkload) Env(natsURLs, nativeURLs []string, tokenFile string) ([]
 	if w.quietCopies > 0 {
 		env = append(env, "ENVOY_FANOUT_QUIET_COPIES="+strconv.Itoa(w.quietCopies))
 	}
-	if w.sourceCheck {
-		env = append(env, "ENVOY_FANOUT_SOURCE_CHECK=true")
-	}
 	return env, nil
 }
 
-// CheckTokenURLs checks the hub's addresses of a service that signs in with its own token alone, and refuses an
-// address that holds a credential.
+// CheckTokenURLs refuses the hub's addresses of a service that signs in with its own token alone.
 func CheckTokenURLs(input string, urls []string) error {
 	for i, server := range urls {
 		at := fmt.Sprintf("%s[%d]", input, i)

@@ -17,10 +17,7 @@ go_library(
         "undo.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/goingplan",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/contracts",

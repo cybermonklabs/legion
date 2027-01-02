@@ -3,39 +3,19 @@ package docs
 import (
 	"cmp"
 	"context"
-	"errors"
-	"fmt"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const (
-	settleIssueWait   = 5 * time.Second
-	settlementsAtOnce = 4
-	settlePlaceTry    = time.Second
-	settlePlaceTryMax = 5 * time.Second
-)
-
-var (
-	errNoFreePlace           = errors.New("each of the places of settlements is taken")
-	errStoppedBeforeItsPlace = errors.New("the process stops before the settlement got its place")
-)
+const settleIssueWait = 5 * time.Second
 
 type settleLines struct {
 	mu      sync.Mutex
 	lines   map[string]*settleLine
 	waiting map[string]int
 	reading chan struct{}
-	places  chan struct{}
-}
-
-func newSettleLines() settleLines {
-	return settleLines{
-		lines: make(map[string]*settleLine), waiting: make(map[string]int),
-		reading: make(chan struct{}, 1), places: make(chan struct{}, settlementsAtOnce),
-	}
 }
 
 type settleLine struct {
@@ -64,59 +44,6 @@ func (l *settleLines) take(ctx context.Context, owner string) (leave func(), err
 		return nil, err
 	}
 	return func() { <-line.turn; quit() }, nil
-}
-
-type settlementPlace struct {
-	service *Service
-	taken   bool
-}
-
-func (p *settlementPlace) takeFree() bool {
-	if !p.taken {
-		select {
-		case p.service.settleLines.places <- struct{}{}:
-			p.taken = true
-		default:
-		}
-	}
-	return p.taken
-}
-
-func (p *settlementPlace) give() {
-	if p.taken {
-		p.taken = false
-		<-p.service.settleLines.places
-	}
-}
-
-func (p *settlementPlace) await(ctx context.Context, wait *settlementWait) error {
-	if p.taken {
-		return nil
-	}
-	waiting, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	if !settlesAtStop(ctx) {
-		defer context.AfterFunc(p.service.serving, func() { cancel(errStoppedBeforeItsPlace) })()
-	}
-	if wait.over() {
-		return store.ErrStepWaited
-	}
-	waiting, waited := p.service.limitWait(waiting, wait)
-	defer waited()
-	if err := takeTurn(waiting, p.service.settleLines.places); err != nil {
-		return fmt.Errorf("wait for one of the %d places of settlements: %w", settlementsAtOnce, context.Cause(waiting))
-	}
-	p.taken = true
-	return nil
-}
-
-type settlesAtStopKey struct{}
-
-func settlesAtStop(ctx context.Context) bool { return ctx.Value(settlesAtStopKey{}) != nil }
-
-func (s *Service) settleAtStop(ctx context.Context, room string, generation uint64, mayLoad bool) {
-	ctx = context.WithValue(ctx, settlesAtStopKey{}, true)
-	s.followUpSettlement(room, s.settleRoomWithin(ctx, room, generation, mayLoad))
 }
 
 func takeTurn(ctx context.Context, turn chan<- struct{}) error {

@@ -66,9 +66,8 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 			}
 			writes = append(writes, name+": "+write.clause)
 		}
-		statements := unresolvedDynamicSQL(migrationsReadByHand[name], suspect.sql, report)
-		for i, unresolved := range statements {
-			if changesRolesOfARequest(name, suspect.sql, statements, i) {
+		for _, unresolved := range unresolvedDynamicSQL(migrationsReadByHand[name], suspect.sql, report) {
+			if name == openRoleFile && openRoleRuns(suspect.sql, unresolved) {
 				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: rights and policies of dispatch_open (%s)", name, unresolved))
 				continue
 			}

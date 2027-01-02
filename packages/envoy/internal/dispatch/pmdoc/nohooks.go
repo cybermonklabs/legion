@@ -40,8 +40,6 @@ func countDisplayNode() {}
 
 func beforeInlineReadBack(string, inlineReader) {}
 
-func writesEachCharacter() bool { return false }
-
 type readingHooks struct{}
 
 func (*readingHooks) searchesWhole() bool { return false }

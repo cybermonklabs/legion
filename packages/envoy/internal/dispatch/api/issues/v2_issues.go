@@ -281,7 +281,7 @@ type issueStepTasksV2Query struct {
 }
 
 func (s *Server) createIssueV2(w http.ResponseWriter, r *http.Request) {
-	issuekit.Of(s.Server).AnswerIssueCreate(w, r, core.V2Body[issuekit.CreateIssueInput](r))
+	issuekit.Of(s.Server).CreateIssueFrom(w, r, core.V2Body[issuekit.CreateIssueInput](r), nil)
 }
 
 func (s *Server) patchIssueV2(statusChange, fields core.RecoveryRoute) (http.HandlerFunc, func(*http.Request) (core.KeyedRoute, bool)) {
@@ -624,11 +624,7 @@ func (s *Server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	body, err := s.readDocumentTasks(r.Context(), r.PathValue("key"), core.V2Body[core.PlanRecordInput](r))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
+	body := core.V2Body[core.PlanRecordInput](r)
 	s.putIssuePlanFrom(w, r, body, func(stored workflowstore.Plan) bool {
 		if stored.Document != nil && stored.TaskForm() && slices.ContainsFunc(stored.Tasks, func(task workflowstore.PlanTask) bool {
 			return task.Text == ""

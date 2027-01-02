@@ -28,5 +28,3 @@ require (
 )
 
 replace github.com/sjawhar/envoy => ../..
-
-replace github.com/sjawhar/envoy/internal/dispatch => ../../../../dispatch/internal

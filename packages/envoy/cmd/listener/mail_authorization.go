@@ -53,16 +53,6 @@ func (d *listenerDeps) registrationEnded(entry session.SessionEntry) bool {
 	return d.clk().Now().Sub(time.UnixMilli(entry.UpdatedAt)) >= d.sessions.TTL()
 }
 
-func (d *listenerDeps) copiedEntryRefuses(r *http.Request, sessionID string, private bool) bool {
-	entry, err := d.sessions.Get(sessionID)
-	if err != nil {
-		return false
-	}
-	rule := d.registrationRule(r, session.Admission{})
-	rule.recorded = true
-	return rule.check(entry) != nil || private && !rule.bound && entry.BrokerToken
-}
-
 func (rule *entryRule) check(entry session.SessionEntry) error {
 	if rule == nil || rule.ended != nil && rule.ended(entry) {
 		return nil
@@ -266,25 +256,20 @@ func unboundRegistrationAuthority(ctx context.Context, r *http.Request, sessions
 	return nil
 }
 
-func unboundRecordAuthority(r *http.Request, hold *edgeTopicHold, admission session.Admission) error {
-	if _, bound := brokerCaller(r); bound || hold == nil {
-		return nil
-	}
-	refused, err := hold.private.refusesAny(admission.Received())
-	if refused {
-		return errRegistrationContinuity
-	}
-	return err
-}
-
 var errPrivateScopeLoss = errors.New("the claim or registration would remove a stored private project while the known-session store is unavailable")
 
 func entryAdmittedWithoutKnownSessions(hold *privateHold, entry session.SessionEntry) error {
-	refused, err := hold.asIssued().refusesAny(entry.Projects)
-	if refused {
-		return errPrivateScopeLoss
+	hold = hold.asIssued()
+	for _, project := range entry.Projects {
+		refused, err := hold.refuses(project)
+		if err != nil {
+			return err
+		}
+		if refused {
+			return errPrivateScopeLoss
+		}
 	}
-	return err
+	return nil
 }
 
 func sessionMutationHidden(ctx context.Context, r *http.Request, private *privateProjects, sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, *entryRule, error) {

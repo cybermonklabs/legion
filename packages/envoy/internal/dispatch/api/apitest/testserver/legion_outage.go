@@ -30,14 +30,7 @@ func NewOutageRig(t *testing.T) *outageRig {
 	}
 	caller := NewBrokerCaller(t)
 	rig.Broker.Says("daemon", LiveDaemonToken(caller.Jkt))
-	outage := NewOutageRigOn(rig, caller)
-	outage.Embedder = embedder
-	return outage
-}
-
-// NewOutageRigOn sends the outages of BrokerTestProject to rig as caller, whose daemon token rig's broker already names.
-func NewOutageRigOn(rig *BrokerTokenRig, caller *BrokerCaller) *outageRig {
-	return &outageRig{BrokerTokenRig: rig, caller: caller, path: "/api/v2/projects/" + apitest.BrokerTestProject + "/legion-outages"}
+	return &outageRig{BrokerTokenRig: rig, caller: caller, path: "/api/v2/projects/" + apitest.BrokerTestProject + "/legion-outages", Embedder: embedder}
 }
 
 func (r *outageRig) Send(t *testing.T, key string, body map[string]any) *httptest.ResponseRecorder {

@@ -169,11 +169,8 @@ type TopicRefusal struct {
 	Instead string
 }
 
-// ChangedElsewhere is the Reason of a TopicNotice whose change shows only in a list that this session did not make.
-const ChangedElsewhere = "changed_elsewhere"
-
-// TopicNotice is a topic that changed without the host. Reason is the service's word, ChangedElsewhere, or in TakenOn
-// "move".
+// TopicNotice is a topic that changed without the host. Reason is the service's word, "changed_elsewhere" where the
+// change shows only in a list that this session did not make, or in TakenOn "move".
 type TopicNotice struct {
 	Topic  string
 	Reason string

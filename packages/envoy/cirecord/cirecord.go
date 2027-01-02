@@ -12,7 +12,6 @@ import (
 	nats "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -45,11 +44,6 @@ type (
 	VerifyStop      = cistore.VerifyStop
 	VerifyPlace     = cistore.VerifyPlace
 	Reader          = cistore.Reader
-	ClientReader    = cistore.ClientReader
-	ReaderOption    = cistore.ReaderOption
-	ReadCount       = cistore.ReadCount
-	RecordRevisions = cistore.RecordRevisions
-	VerifyWatch     = cistore.VerifyWatch
 	Writer          = cistore.Writer
 	WriterOption    = cistore.WriterOption
 )
@@ -65,12 +59,9 @@ const (
 	RetirementRefused  = cistore.RetirementRefused
 	RetirementStopped  = cistore.RetirementStopped
 	RetirementAnswered = cistore.RetirementAnswered
-	RetirementEnded    = cistore.RetirementEnded
 )
 
 const DecisionNew = cistore.DecisionNew
-
-var ErrRecordOverflowed = cistore.ErrRecordOverflowed
 
 // RecordWait bounds the write of one Record or RecordSuite of the listener's store.
 const RecordWait = cistore.RecordWait
@@ -89,58 +80,26 @@ func SummaryOf(s State) Summary {
 	return cistore.SummaryOf(s)
 }
 
-func OpenReader(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, opts ...ReaderOption) (*Reader, error) {
+func OpenReader(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, opts ...cistore.ReaderOption) (*Reader, error) {
 	return cistore.OpenReader(ctx, conn, js, opts...)
 }
 
-func WithReaderClock(c clock.Clock) ReaderOption {
+func WithReaderClock(c clock.Clock) cistore.ReaderOption {
 	return cistore.WithReaderClock(c)
 }
 
-func WithSettlerLookup() ReaderOption {
+func WithSettlerLookup() cistore.ReaderOption {
 	return cistore.WithSettlerLookup()
 }
 
-func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *VerifyWatch, opts ...WriterOption) (*Writer, error) {
+func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *cistore.VerifyWatch, opts ...cistore.WriterOption) (*Writer, error) {
 	return cistore.OpenWriter(conn, js, logger, requests, opts...)
 }
 
-func WithWriterClock(c clock.Clock) WriterOption {
+func WithWriterClock(c clock.Clock) cistore.WriterOption {
 	return cistore.WithWriterClock(c)
 }
 
-func NewVerifyWatch(logger *logging.Logger, options ...kvwatch.Option) *VerifyWatch {
+func NewVerifyWatch(logger *logging.Logger, options ...kvwatch.Option) *cistore.VerifyWatch {
 	return cistore.NewVerifyWatch(logger, options...)
-}
-
-func NewClientReader(client *bus.Client, opts ...ReaderOption) *ClientReader {
-	return cistore.NewClientReader(client, opts...)
-}
-
-func NewRecordRevisions(client *bus.Client, c clock.Clock) *RecordRevisions {
-	return cistore.NewRecordRevisions(client, c)
-}
-
-func WithReadCount(ctx context.Context) (context.Context, *ReadCount) {
-	return cistore.WithReadCount(ctx)
-}
-
-func WithWriterMergeApps(window, bot string) WriterOption {
-	return cistore.WithWriterMergeApps(window, bot)
-}
-
-func DecodeState(entry kvwatch.Entry) (State, bool, error) {
-	return cistore.DecodeState(entry)
-}
-
-func MergeStates(states ...State) State {
-	return cistore.MergeStates(states...)
-}
-
-func SettlementReady(st State) bool {
-	return cistore.SettlementReady(st)
-}
-
-func IsStreamChanged(err error) bool {
-	return cistore.IsStreamChanged(err)
 }

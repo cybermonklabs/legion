@@ -48,7 +48,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 	s.WriteAttemptsRetried.Declare(route)
 	s.WriteConflicts.Declare(route)
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := docs.WithOneSettlementWait(r.Context())
+		ctx := r.Context()
 		client := requestClientOf(ctx)
 		until := s.Clock().Now().Add((&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		var keyed *core.KeyedAttempts

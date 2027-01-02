@@ -7,7 +7,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -41,8 +40,6 @@ func Connect(ctx context.Context, databaseURL, applicationName string) (*pgx.Con
 		return nil, err
 	}
 	config.RuntimeParams["application_name"] = applicationName
-	advisorystore.TraceConn(config)
-	advisorystore.RefreshLiftedPrepares(config)
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)

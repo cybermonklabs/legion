@@ -222,9 +222,9 @@ func (c *Context) sameSegment(left, right Segment) bool {
 	case pageKind:
 		return c.samePage(left.Text, right.Text)
 	case idKind:
-		return left.SameForm(right) && c.match(left.Text, right.Text) && (left == right || c.take(aGeneratedID))
+		return formOf(left.Text) == formOf(right.Text) && c.match(left.Text, right.Text) && (left == right || c.take(aGeneratedID))
 	}
-	return left == right || c.withHeadsPathValue(left.Text) == right.Text && c.take(aPathValue)
+	return left == right
 }
 
 func (c *Context) sameBytes(left, right []byte) bool {
@@ -237,7 +237,7 @@ func (c *Context) sameBytes(left, right []byte) bool {
 		return false
 	}
 	alike := true
-	c.writing("", left, right, nil, func(string, string, string) { alike = false })
+	writing("", left, right, nil, func(string, string, string) { alike = false })
 	return alike
 }
 
@@ -246,13 +246,7 @@ func formOf(id string) string {
 		return prefix
 	}
 	if strings.Contains(id, "-") {
-		switch id {
-		case strings.ToLower(id):
-			return "UUID"
-		case strings.ToUpper(id):
-			return "UUID in upper case"
-		}
-		return "UUID in mixed case"
+		return "UUID"
 	}
 	return strconv.Itoa(len(id)) + " hex digits"
 }

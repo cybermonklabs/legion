@@ -97,33 +97,23 @@ func TestALongTurnIsReadFromItsStart(t *testing.T) {
 
 func TestALoadedConversationIsReadFromItsNewestMessages(t *testing.T) {
 	t.Parallel()
-	wrote := func(l *launcher) {
-		l.say(programSession, turnStarted("t1"), person("now", "Go on."), said("now", "I go on."), turnEnded("t1", "end_turn"))
-	}
-	for name, tc := range map[string]struct {
-		live  func(l *launcher)
-		times bool
-	}{
-		"and nobody wrote since":                       {func(*launcher) {}, false},
-		"and a turn ran since":                         {wrote, false},
-		"and a turn runs":                              {func(l *launcher) { l.say(programSession, turnStarted("t1"), said("now", "I go on.")) }, false},
-		"each line has its time":                       {func(*launcher) {}, true},
-		"each line has its time, and a turn ran since": {wrote, true},
+	for name, live := range map[string]func(l *launcher){
+		"and nobody wrote since": func(*launcher) {},
+		"and a turn ran since": func(l *launcher) {
+			l.say(programSession, turnStarted("t1"), person("now", "Go on."), said("now", "I go on."), turnEnded("t1", "end_turn"))
+		},
+		"and a turn runs": func(l *launcher) { l.say(programSession, turnStarted("t1"), said("now", "I go on.")) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := startLauncher(t)
 			l.partBytes = 1500
-			load := l.load
-			if tc.times {
-				load = l.loadTimed
-			}
 			for i := range 50 {
 				message, call := fmt.Sprint("m", i), fmt.Sprint("c", i)
-				load(text("user_message_chunk", fmt.Sprint("u", i), fmt.Sprintf("Question %d, ", i)), text("user_message_chunk", fmt.Sprint("u", i), "please."),
+				l.load(text("user_message_chunk", fmt.Sprint("u", i), fmt.Sprintf("Question %d, ", i)), text("user_message_chunk", fmt.Sprint("u", i), "please."),
 					said(message, "I look."), asked(call), fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed","rawOutput":"ok"}`, call),
 					said(message+"b", fmt.Sprintf("Answer %d.", i)))
 			}
-			tc.live(l)
+			live(l)
 			source := newSource(t, l, agentstream.NewMemory())
 			source.rows = 8
 			replay := watch(t, source).replay()
@@ -536,7 +526,7 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 			most, mostBytes := 0, 0
 			add := func(update string) {
 				number++
-				l, ok := readLine(json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":%s,"_meta":{"dev.theorem.legion/line":%d,"dev.theorem.legion/at":%d}}`, programSession, update, number, logStart)))
+				l, ok := readLine(json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":%s,"_meta":{"dev.theorem.legion/line":%d,"dev.theorem.legion/at":1}}`, programSession, update, number)))
 				if !ok {
 					t.Fatalf("a line that does not read: %s", update)
 				}
@@ -672,7 +662,7 @@ func TestCallsThatPrintAgainAfterTheViewForgotThemStayWithinTheirLimit(t *testin
 	number := 0
 	add := func(update string) {
 		number++
-		l, ok := readLine(json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":%s,"_meta":{"dev.theorem.legion/line":%d,"dev.theorem.legion/at":%d}}`, programSession, update, number, logStart)))
+		l, ok := readLine(json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":%s,"_meta":{"dev.theorem.legion/line":%d,"dev.theorem.legion/at":1}}`, programSession, update, number)))
 		if !ok {
 			t.Fatalf("a line that does not read: %s", update)
 		}
@@ -705,7 +695,7 @@ func TestForgottenCallsThatPrintAgainBringNoOthersBack(t *testing.T) {
 	number := 0
 	add := func(update string) {
 		number++
-		l, ok := readLine(json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":%s,"_meta":{"dev.theorem.legion/line":%d,"dev.theorem.legion/at":%d}}`, programSession, update, number, logStart)))
+		l, ok := readLine(json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":%s,"_meta":{"dev.theorem.legion/line":%d,"dev.theorem.legion/at":1}}`, programSession, update, number)))
 		if !ok {
 			t.Fatalf("a line that does not read: %s", update)
 		}
@@ -774,7 +764,7 @@ func TestARowThatIsStillWrittenStaysInTheView(t *testing.T) {
 	var number int64
 	add := func(update string) string {
 		number++
-		l, ok := readLine(json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":%s,"_meta":{"dev.theorem.legion/line":%d,"dev.theorem.legion/at":%d}}`, programSession, update, number, logStart)))
+		l, ok := readLine(json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":%s,"_meta":{"dev.theorem.legion/line":%d,"dev.theorem.legion/at":1}}`, programSession, update, number)))
 		if !ok {
 			t.Fatalf("a line that does not read: %s", update)
 		}

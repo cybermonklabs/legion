@@ -410,7 +410,6 @@ type Deps struct {
 	Log                     *slog.Logger
 	Limits                  Limits
 	Timeouts                Timeouts
-	LockedOut               func(token claim.Token, generation uint64) (locked bool, endedAgo time.Duration, ended bool)
 	WorkerEvent             func(context.Context, workerevent.Event) error
 	WorkerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
 	WorkerPrompt            func(context.Context, workerevent.Event, Delivery, string) error
@@ -639,7 +638,6 @@ type Machine struct {
 	carryPending          bool
 	turnOutcomeFailed     bool
 	turnOutcomeDecided    func()
-	capacityRefusals      []capacityReport
 	sendAsked             func()
 	askFirst              bool
 	restoredTurn          bool
@@ -818,7 +816,6 @@ func (m *Machine) build(c Claim, event string) {
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
 	m.wake, m.pluginRelaunch, m.taskStartLet, m.pacedRetro = nil, nil, nil, false
-	m.capacityRefusals = nil
 	if !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
@@ -1409,7 +1406,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 		next.ProcessEnded, next.WorkingRepository = EndedProcess{}, nil
 		next.SessionLost = m.lostCause
 		if role != "" && next.Role != role {
-			next.takeRole(role)
+			next.Role, next.AnsweredModel = role, ""
 		}
 		spec, err := m.deps.Specs.SpawnSpec(githubrate.WithCaller(starting, LaunchCaller), next)
 		if err != nil {
@@ -1441,7 +1438,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	}
 	if role != "" && m.claim.Role != role {
 		if m.claim.Session == "" {
-			m.claim.takeRole(role)
+			m.claim.Role, m.claim.AnsweredModel = role, ""
 		} else {
 			epoch, err := m.mayForget(starting, replaceTaskSession)
 			if err != nil {
@@ -1477,7 +1474,11 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 		m.claim.LaunchProfile = profile.profile
 		m.claim.SessionRun.Backend, m.claim.SessionRun.Role = profile.backend, m.claim.Role
 		m.armBoot()
-		return m.recordStart(starting, profile)
+		if err := m.persist(starting); err != nil {
+			return err
+		}
+		profile.recorded.Store(true)
+		return nil
 	}
 	preparationRefused := errors.Is(err, errTaskPreparation) ||
 		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrLaunchOfLeftTree)
@@ -2445,11 +2446,6 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			m.dropStale("StreamHello", "process", fmt.Sprint(ev.Generation), "none")
 			return false, nil
 		}
-	case StreamClosed:
-		if ev.Generation != 0 && ev.Generation != m.claim.Generation {
-			m.dropStale("StreamClosed", "generation", fmt.Sprint(ev.Generation), fmt.Sprint(m.claim.Generation))
-			return false, nil
-		}
 	case StreamAnswered:
 		if ev.Generation < m.sessionFrom || ev.Generation > m.claim.Generation {
 			m.dropStale("StreamAnswered", "generation", fmt.Sprint(ev.Generation),
@@ -3003,7 +2999,15 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
 				"resumed", way != wayNone, "resumedBy", string(way))
 			m.podStarted(hold, loc)
-			return m.recordStart(starting, profile)
+			recorded := false
+			if m.deps.LaunchStarted != nil {
+				recorded = m.deps.LaunchStarted(m.current())
+			}
+			err := m.persist(starting)
+			if recorded || err == nil {
+				profile.recorded.Store(true)
+			}
+			return err
 		}
 		m.podStartFailed(hold)
 		if starting.Err() != nil {
@@ -3371,9 +3375,8 @@ func (m *Machine) wantPodRound() {
 	}
 }
 
-func (m *Machine) rowWritten(state ClaimState, outcomes []TurnOutcome) {
+func (m *Machine) rowWritten(state ClaimState) {
 	m.rowState = state
-	m.capacityStored(outcomes)
 	m.confirmPodRegistration()
 	if m.podRoundWakeOwed {
 		m.podRoundWakeOwed = false
@@ -3668,17 +3671,6 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, pre
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
 	}
 	return spec, nil
-}
-
-// recordStart keeps when this process started. Only a container that started after that time proves that an earlier
-// process of the claim has ended.
-func (m *Machine) recordStart(ctx context.Context, profile *launchProfileAt) error {
-	recorded := m.deps.LaunchStarted != nil && m.deps.LaunchStarted(m.current())
-	err := m.persist(ctx)
-	if recorded || err == nil {
-		profile.recorded.Store(true)
-	}
-	return err
 }
 
 type launchProfileAt struct {
@@ -4124,13 +4116,6 @@ func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 	m.admitted.Store(nil)
 }
 
-func (c *Claim) takeRole(role claim.Role) {
-	if c.Role != role {
-		c.SessionRun.RoleType, c.SessionRun.ServesAs = "", ""
-	}
-	c.Role, c.AnsweredModel = role, ""
-}
-
 func forgetStored(c *Claim, abandoned AbandonedSession) {
 	if abandoned.Session != "" {
 		c.Abandoned = abandoned
@@ -4496,15 +4481,11 @@ func (m *Machine) armBoot() {
 }
 
 func (m *Machine) armRegistration() {
-	m.arm(TimerRegistration, m.registrationWindow(), "")
-}
-
-func (m *Machine) registrationWindow() time.Duration {
 	grace := time.Duration(0)
 	if m.claim.State == StateLaunching {
 		grace = m.deps.Runtime.ProvisionBound()
 	}
-	return runtime.RegistrationDeadline(m.deps.Timeouts.Boot, m.deps.Timeouts.RegistrationIntervals, grace)
+	m.arm(TimerRegistration, runtime.RegistrationDeadline(m.deps.Timeouts.Boot, m.deps.Timeouts.RegistrationIntervals, grace), "")
 }
 
 func (m *Machine) arm(kind TimerKind, after time.Duration, deliveryID string) {
@@ -4664,7 +4645,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	}
 	if err == nil {
 		m.confirmWork(c.WorkAdvance)
-		m.rowWritten(c.State, c.TurnOutcomes)
+		m.rowWritten(c.State)
 	}
 	m.publishAnswered(err)
 	if err == nil {
@@ -4731,7 +4712,7 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 		return err
 	}
 	m.confirmWork(c.WorkAdvance)
-	m.rowWritten(c.State, c.TurnOutcomes)
+	m.rowWritten(c.State)
 	return nil
 }
 
@@ -4894,7 +4875,7 @@ func (m *Machine) stored() Claim {
 		forgetStored(&c, leaving.abandoned)
 		c.ClearedAtEpoch = leaving.epoch
 		if task := leaving.task; task != nil {
-			c.takeRole(task.role)
+			c.Role, c.AnsweredModel = task.role, ""
 		}
 	}
 	if m.deps.WakePace.Pacer != nil {

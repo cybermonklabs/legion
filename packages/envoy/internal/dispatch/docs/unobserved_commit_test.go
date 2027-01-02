@@ -214,7 +214,7 @@ func TestAStrandedUpdateOfAnInstanceThatLoggedAnUnobservedCommitIsNotStored(t *t
 		{"the document's record now", service.room(artifactID)},
 	} {
 		record.state.mu.Lock()
-		pending, appends, inflight := record.state.pendingUpdates.Load(), record.state.durableAppends.Load(), len(record.state.inflight)
+		pending, appends, inflight := record.state.pendingUpdates, record.state.durableAppends.Load(), len(record.state.inflight)
 		record.state.mu.Unlock()
 		if pending != 0 || appends != 0 || inflight != 0 {
 			t.Errorf("%s counts %d pending updates, %d durable appends and %d in-flight credits, want none", record.name, pending, appends, inflight)

@@ -49,7 +49,7 @@ func (state *roomState) idleForRebuildLocked(own *liveWrite) bool {
 
 func (state *roomState) idleButForSavesLocked(own *liveWrite) bool {
 	return (state.liveWriter == nil || state.liveWriter == own) && state.retained == 0 && state.failed == nil &&
-		len(state.connected) == 0 && state.admitting == 0 && state.pendingUpdates.Load() == 0 &&
+		len(state.connected) == 0 && state.admitting == 0 && state.pendingUpdates == 0 &&
 		state.durableAppends.Load() == 0 && len(state.inflight) == 0 && !state.appendingParked && state.retiring == nil
 }
 

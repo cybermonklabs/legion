@@ -15,7 +15,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -386,78 +385,48 @@ func requestCoreClient(t *testing.T) (*Client, *nats.Conn) {
 	return client, responder
 }
 
-//nolint:paralleltest // it counts the bytes the process allocated per question (runtime.ReadMemStats around them), which a test beside it would be counted into.
-func TestAQuestionAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T) {
+//nolint:paralleltest // it counts the bytes the process allocated per request (runtime.ReadMemStats around them), which a test beside it would be counted into.
+func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T) {
 	client, responder := requestCoreClient(t)
-	asked, forwarded := DeliverSubject("ses_allocation"), "test.allocation.forward"
-	for subject, answer := range map[string]string{asked: "", forwarded: `{"stream":"test_allocation","seq":1}`} {
-		if _, err := responder.Subscribe(subject, func(msg *nats.Msg) { _ = msg.Respond([]byte(answer)) }); err != nil {
-			t.Fatalf("subscribe %s: %v", subject, err)
-		}
+	subject := DeliverSubject("ses_allocation")
+	if _, err := responder.Subscribe(subject, func(msg *nats.Msg) { _ = msg.Respond(nil) }); err != nil {
+		t.Fatalf("subscribe: %v", err)
 	}
 	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the subscriptions: %v", err)
+		t.Fatalf("flush the subscription: %v", err)
 	}
-	const questions = 64
-	perQuestion := func(t *testing.T, ask func(ctx context.Context) error) uint64 {
+	const requests = 64
+	perRequest := func(request func(ctx context.Context) error) uint64 {
 		t.Helper()
 		ctx := testwait.Context(t)
-		if err := ask(ctx); err != nil {
-			t.Fatalf("warm-up question: %v", err)
+		if err := request(ctx); err != nil {
+			t.Fatalf("warm-up request: %v", err)
 		}
 		var before, after runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)
-		for range questions {
-			if err := ask(ctx); err != nil {
-				t.Fatalf("question: %v", err)
+		for range requests {
+			if err := request(ctx); err != nil {
+				t.Fatalf("request: %v", err)
 			}
 		}
 		runtime.ReadMemStats(&after)
-		return (after.TotalAlloc - before.TotalAlloc) / questions
+		return (after.TotalAlloc - before.TotalAlloc) / requests
 	}
-	if size := perQuestion(t, func(context.Context) error {
-		replies, err := responder.SubscribeSync(nats.NewInbox())
-		if err != nil {
-			return err
-		}
-		return replies.Unsubscribe()
-	}); size < 512<<10 {
-		t.Fatalf("a subscription with nats.go's default channel allocated %d bytes, under its 512 KiB channel, so this measurement cannot see the channel", size)
+	probe := perRequest(func(ctx context.Context) error {
+		_, err := client.RequestCore(ctx, subject, SessionReplySubject(nats.NewInbox(), "ses_allocation"), probeHeader)
+		return err
+	})
+	confirmed := perRequest(func(ctx context.Context) error {
+		_, err := client.requestConfirmed(ctx, subject, nil)
+		return err
+	})
+	t.Logf("bytes allocated per request: RequestCore %d, requestConfirmed %d", probe, confirmed)
+	if confirmed < 512<<10 {
+		t.Fatalf("requestConfirmed allocated %d bytes per request, under its 512 KiB channel, so this measurement cannot see the channel", confirmed)
 	}
-	for name, ask := range map[string]func(ctx context.Context) error{
-		"a core request": func(ctx context.Context) error {
-			_, err := client.RequestCore(ctx, asked, SessionReplySubject(nats.NewInbox(), "ses_allocation"), probeHeader)
-			return err
-		},
-		"a confirmed request": func(ctx context.Context) error {
-			_, err := client.requestConfirmed(ctx, asked, nil)
-			return err
-		},
-		"a read of the records of moves": func(ctx context.Context) error {
-			_, err := TransferReads(client).Requests.RequestWithContext(ctx, asked, nil)
-			return err
-		},
-		"a stored forward": func(ctx context.Context) error {
-			item := contracts.Envelope{
-				EventID: "evt_allocation", Source: "agent", SourceEventID: "src_allocation", Topic: forwarded, DedupeKey: "publish.allocation",
-				IssuedAt: contracts.NowMillis(), PayloadSummary: "a stored forward", TraceID: "trace_allocation",
-			}
-			forward, err := client.StartRequestStoredWithin(ctx, forwarded, item, "allocation", Keep{})
-			if err != nil {
-				return err
-			}
-			_, err = forward.Wait()
-			return err
-		},
-	} {
-		t.Run(name, func(t *testing.T) { //nolint:paralleltest // its parent counts the bytes of the whole process.
-			size := perQuestion(t, ask)
-			t.Logf("bytes allocated per question: %d", size)
-			if size > 64<<10 {
-				t.Errorf("%s allocated %d bytes, want at most 64 KiB", name, size)
-			}
-		})
+	if probe > 64<<10 {
+		t.Fatalf("RequestCore allocated %d bytes per request, want at most 64 KiB", probe)
 	}
 }
 

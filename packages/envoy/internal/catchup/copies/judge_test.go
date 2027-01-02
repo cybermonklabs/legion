@@ -414,10 +414,10 @@ func TestDirectMailGoesOutWhileTheListCannotBeRead(t *testing.T) {
 	}
 }
 
-func TestOnlyAFullMembersSessionThatDirectMailNamesSeesMoreOfItsSenderThanTheID(t *testing.T) {
+func TestOnlyTheSessionThatDirectMailNamesSeesMoreOfItsSenderThanTheID(t *testing.T) {
 	t.Parallel()
 	const ofOwn, ofReplaced = "subagent~c2VzX2M~child", "subagent~c2VzX2E~child"
-	sender := map[string]any{"session_id": "ses_x", "title": "a title", "directory": "/work/priv", "machine": "host-7", "roles": []string{"legion-priv-priv-7-implementer"}}
+	sender := map[string]any{"session_id": "ses_x", "title": "a title", "roles": []string{"legion-priv-priv-7-implementer"}}
 	for name, c := range map[string]struct {
 		mailbox, subject string
 		byID             bool
@@ -438,17 +438,12 @@ func TestOnlyAFullMembersSessionThatDirectMailNamesSeesMoreOfItsSenderThanTheID(
 				"topic": c.subject, "source": "agent", "payload": "a text", "sender": sender,
 			})))
 			entry.Session = c.mailbox
-			full, byID := Judged{"copy", inFull(entry)}, Judged{"copy", inFull(entry)}
-			byID.Copy.Body = strings.Replace(byID.Copy.Body, encoded(t, sender), `{"session_id":"ses_x"}`, 1)
-			require.NotEqual(t, full, byID)
+			want := inFull(entry)
 			if c.byID {
-				full = byID
+				want.Body = strings.Replace(want.Body, encoded(t, sender), `{"session_id":"ses_x"}`, 1)
+				require.NotEqual(t, entry.Body.Body, want.Body)
 			}
-			require.Equal(t, full, Judge(ofFullMember(viewer("ACME")), entry))
-			if c.subject == teamLane {
-				byID = Judged{Disposition: "hidden"}
-			}
-			require.Equal(t, byID, Judge(viewer("ACME"), entry))
+			require.Equal(t, Judged{"copy", want}, Judge(ofFullMember(viewer("ACME")), entry))
 		})
 	}
 }

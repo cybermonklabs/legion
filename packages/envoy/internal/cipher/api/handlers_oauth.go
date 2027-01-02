@@ -167,9 +167,6 @@ func (s *server) oauthToken(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	// arch: receives id=agent-broker-identity at="Secrets broker"
-	// arch: receives id=agent-broker-helper at="Secrets broker"
-	// arch: receives id=daemon-broker at="Secrets broker"
 	if !readOAuthForm(w, r) {
 		return
 	}

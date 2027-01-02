@@ -1441,12 +1441,12 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 		m.recorded(ctx, err)
 		return err
 	}
-	m.retirementLanded(ctx, retired.State, retired.TurnOutcomes)
+	m.retirementLanded(ctx, retired.State)
 	return nil
 }
 
-func (m *Machine) retirementLanded(ctx context.Context, state ClaimState, outcomes []TurnOutcome) {
-	m.rowWritten(state, outcomes)
+func (m *Machine) retirementLanded(ctx context.Context, state ClaimState) {
+	m.rowWritten(state)
 	if m.owedWrite != nil {
 		m.owedWrite.retire = ""
 	}

@@ -285,13 +285,12 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		if advances, noAdvances, anyAdvances, err := ParseAdvancesFilter(filters.Advances); err == nil {
 			accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
 		}
-		s.answerLaterIssueListV2(w, r, filters, owner)
+		s.answerLaterIssueListV2(w, r, viewer, filters, owner)
 		return
 	}
 	include := apiissues.IssueListIncludesOf(filters.Include)
 	var refKeys []string
-	cut, atCut := asof.CutFrom(r.Context())
-	if ref != nil && !include.InSnapshot() && (filters.Continuation || filters.ChangedAfter != nil || filters.RouteStatus != "" || atCut) {
+	if ref != nil && !include.InSnapshot() {
 		named, err := apiissues.Of(s.Server).IssueRefKeys(r.Context(), *ref)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -423,7 +422,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		keySet = checkIns
 	}
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
-	if !include.InSnapshot() && ref == nil && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
+	if !include.InSnapshot() && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
 		routing.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery, nil))
 		return
 	}
@@ -439,7 +438,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			viewerArg,
 		}
 	}
-	if atCut {
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
 		s.answerIssueListV2AtCut(w, r, cut, order, shared(), keySet, filters.PageQuery, window)
 		return
 	}
@@ -492,6 +491,10 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	stored := plainPage && (namesAdvances || namesPriority)
 	drops := stored && namesPriority && apiissues.Of(s.Server).PrioritySideDrops(r.Context(), priorities, unsetPriority)
+	if !include.InSnapshot() && len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
+		projects = slices.Clone(viewer.Sees)
+		common[0] = projects
+	}
 	walkCounted := index && (q != "" || filters.Roots)
 	counted := plainPage && parent == "" && (walkCounted || !index && q == "") && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
 	plain := v2PlainRead{

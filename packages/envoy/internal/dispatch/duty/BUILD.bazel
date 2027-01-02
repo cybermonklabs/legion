@@ -27,10 +27,7 @@ go_library(
         "work.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/duty",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/retry",
@@ -75,6 +72,9 @@ go_test(
         anchored(ALONE),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/duty/duty_test.tsv",
+    data = [
+        "//docs/site:src/content/docs/dispatch/server/ci-repair.md",  # keep
+    ],
     embed = [":duty"],
     services = ["postgres_dispatch"],
     shards = 1,  # keep

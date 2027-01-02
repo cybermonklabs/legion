@@ -36,9 +36,14 @@ func (r *WindowReconcile) WithClock(c clock.Clock) *WindowReconcile {
 	return r
 }
 
-// RecordEnvelope is RecordWindowEnvelope for the repositories of r.
+// ReadAt is ctx for a window read made now, by the clock of r.
+func (r *WindowReconcile) ReadAt(ctx context.Context) context.Context {
+	return withWindowReadAt(ctx, r.clock.Now())
+}
+
+// RecordEnvelope is RecordWindowEnvelope for the repositories of r, read now by its clock.
 func (r *WindowReconcile) RecordEnvelope(ctx context.Context, payload string) (bool, error) {
-	return RecordWindowEnvelope(ctx, r.pool, r.repos, payload)
+	return RecordWindowEnvelope(r.ReadAt(ctx), r.pool, r.repos, payload)
 }
 
 // CaughtUp gives r a feed whose events are all applied (CaughtUpWindowEventFeed).
@@ -71,8 +76,9 @@ func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, 
 	return readWindow(ctx, q, windowPullRequests, repo, false)
 }
 
-// RecordWindowEnvelope records ordinary facts and invalidates observations in one transaction. A
-// repository outside repos records nothing. It does not record a delivery or its journal entry.
+// RecordWindowEnvelope records ordinary facts and invalidates observations in one transaction, read
+// at the time ctx carries (windowObservedAt). A repository outside repos records nothing. It does
+// not record a delivery or its journal entry.
 func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string, payload string) (bool, error) {
 	if len(repos) == 0 {
 		return false, nil
@@ -89,7 +95,7 @@ func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string,
 	var wrote bool
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		var err error
-		wrote, err = recordWindowEventFacts(ctx, tx, windowSource{repo: repo, p: p, fields: fields})
+		wrote, err = recordWindowEventFacts(withWindowReadAt(ctx, windowObservedAt(ctx)), tx, windowSource{repo: repo, p: p, fields: fields})
 		return err
 	})
 	return wrote, err

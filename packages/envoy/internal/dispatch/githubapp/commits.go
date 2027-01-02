@@ -97,13 +97,10 @@ var ErrCompareNotFound = githubreads.OfKind(githubreads.NotFound, errors.New("Gi
 // GitHub's compare endpoint returns "identical" for the head and "behind" for an ancestor.
 // "ahead" and "diverged" both mean the branch does not contain sha.
 //
-// This request asks for page 2 with one commit per page and keeps only status.
+// This request asks for page 2 with one commit per page and decodes only status.
 // [GitHub's compare documentation] says the list of changed files appears only on page 1: up
 // to 300 files with their patches, which can put page 1 over the client's 1 MiB limit, while
-// every page carries status. Every page also carries each commit object the answer names whole,
-// with its signed text, which holds the commit's whole message, so one long message can put page
-// 2 past that limit too: the read keeps the status as the answer arrives and holds none of the
-// rest (readComparison).
+// every page carries status.
 //
 // GitHub's 422 whose errors name the Comparison `not_available` ("Sorry, this diff is taking too
 // long to generate", internal/githubtest/testdata/compare-not-available.json) means the branch
@@ -152,12 +149,13 @@ func (c *Client) branchComparison(ctx context.Context, token, owner, repo, branc
 	if c == nil {
 		return "", ErrNoAppKey
 	}
-	read, err := c.readComparison(ctx, token, owner, repo, branch, sha)
+	path := RepoPath(owner, repo) +
+		"/compare/" + url.PathEscape(branch) + "..." + url.PathEscape(sha) + "?per_page=1&page=2"
+	body, status, header, err := c.Read(ctx, token, path)
 	if err != nil {
 		return "", err
 	}
-	body, status := read.body, read.status
-	if err := checkRepositoryResponseAt(status, read.header, body, owner+"/"+repo, c.base+read.path, c.limitNow()); err != nil {
+	if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, c.base+path, c.limitNow()); err != nil {
 		if status == http.StatusNotFound && strings.HasPrefix(responseMessage(body), "No common ancestor between ") {
 			return "diverged", nil
 		}
@@ -170,10 +168,12 @@ func (c *Client) branchComparison(ctx context.Context, token, owner, repo, branc
 		}
 		return "", err
 	}
-	if read.decodeErr != nil {
-		return "", read.decodeErr
+	var comparison struct {
+		Status string `json:"status"`
 	}
-	comparison := read.answer
+	if err := json.Unmarshal(body, &comparison); err != nil {
+		return "", fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
+	}
 	switch comparison.Status {
 	case "behind", "identical", "ahead", "diverged":
 	default:
@@ -181,7 +181,7 @@ func (c *Client) branchComparison(ctx context.Context, token, owner, repo, branc
 	}
 	holds := comparison.Status == "behind" || comparison.Status == "identical"
 	if requireMergeBase {
-		if _, err := comparisonMergeBase(comparison, owner, repo, branch, sha, true); err != nil {
+		if _, err := comparisonMergeBase(body, owner, repo, branch, sha, true); err != nil {
 			return "", err
 		}
 	}
@@ -196,9 +196,8 @@ func (c *Client) branchComparison(ctx context.Context, token, owner, repo, branc
 
 // MergeBase is the merge base of base and head in owner/repo, as GitHub's three-dot compare of
 // base...head names it (merge_base_commit), read from the compare's second page of one commit so
-// that the answer carries as few commits and files as GitHub sends, and of that answer only the
-// status and the merge base (readComparison). It answers an error where the compare fails, and
-// where GitHub names no whole commit as the merge base.
+// that the answer carries as few commits and files as GitHub sends. It answers an error where the
+// compare fails, and where GitHub names no whole commit as the merge base.
 func (c *Client) MergeBase(ctx context.Context, token, owner, repo, base, head string) (string, error) {
 	return c.mergeBase(ctx, token, owner, repo, base, head, false)
 }
@@ -207,27 +206,28 @@ func (c *Client) mergeBase(ctx context.Context, token, owner, repo, base, head s
 	if c == nil {
 		return "", ErrNoAppKey
 	}
-	read, err := c.readComparison(ctx, token, owner, repo, base, head)
+	path := RepoPath(owner, repo) + "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head) + "?per_page=1&page=2"
+	body, _, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
 	if err != nil {
 		return "", err
 	}
-	if err := checkRepositoryResponseAt(read.status, read.header, read.body, owner+"/"+repo, c.base+read.path, c.limitNow()); err != nil {
-		return "", err
-	}
-	if read.decodeErr != nil {
-		return "", read.decodeErr
-	}
-	return comparisonMergeBase(read.answer, owner, repo, base, head, exact)
+	return comparisonMergeBase(body, owner, repo, base, head, exact)
 }
 
-func comparisonMergeBase(comparison comparisonAnswer, owner, repo, base, head string, exact bool) (string, error) {
-	if comparison.mergeBaseErr != nil {
-		return "", comparison.mergeBaseErr
+func comparisonMergeBase(body []byte, owner, repo, base, head string, exact bool) (string, error) {
+	var comparison struct {
+		Status    string `json:"status"`
+		MergeBase *struct {
+			SHA string `json:"sha"`
+		} `json:"merge_base_commit"`
 	}
-	if !comparison.MergeBase || !commitid.Valid(comparison.MergeBaseSHA) {
+	if err := json.Unmarshal(body, &comparison); err != nil {
+		return "", fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, base, head, ShownErr(err))
+	}
+	if comparison.MergeBase == nil || !commitid.Valid(comparison.MergeBase.SHA) {
 		return "", fmt.Errorf("the comparison of %s/%s %s...%s names no whole merge base commit", owner, repo, base, head)
 	}
-	sha := comparison.MergeBaseSHA
+	sha := comparison.MergeBase.SHA
 	if exact {
 		valid := false
 		switch comparison.Status {

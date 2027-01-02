@@ -184,8 +184,8 @@ func TestAPostThroughAnAgentsTokenIsNeverATurn(t *testing.T) {
 }
 
 // TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession: a direct conversation reaches its
-// session alone. A follow of its thread is refused (409 NOT_AN_ISSUE_MESSAGE), and a follow
-// link written beside the route for T does not make a person's reply in the conversation reach T: the
+// session alone. A follow of its thread is refused (409 NOT_AN_ISSUE_MESSAGE), and a follow row
+// written beside the route for T does not make a person's reply in the conversation reach T: the
 // reply is sent to S, and the outbox publishes nothing of it on T's subject. A reply in the
 // conversation keeps the thread's head in reply_to and the post it answers in answers.
 func TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession(t *testing.T) {
@@ -195,8 +195,10 @@ func TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession(t *testing.T
 	apitest.RequireDirectRefusal(t, "a follow of the direct thread", apitest.BearerRequest(t, rig.Handler, http.MethodPut,
 		"/api/v1/comments/"+root+"/followers/"+apitest.StrangerSession, map[string]any{"actor": apitest.SessionActorOf(apitest.StrangerSession)}), http.StatusConflict, "NOT_AN_ISSUE_MESSAGE", "")
 	if _, err := rig.Database.Pool.Exec(context.Background(),
-		`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			values ('comment', $1, 'followed_by', 'session', $2, now(), '{"kind":"user","id":"alice"}', 0)`, root, apitest.StrangerSession); err != nil {
+		`with link as (
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('comment', $1, 'followed_by', 'session', $2, now(), '{"kind":"user","id":"alice"}', 0))
+		insert into comment_thread_follows (comment_id, session_id, follows, since) values ($1::uuid, $2, true, now())`, root, apitest.StrangerSession); err != nil {
 		t.Fatalf("write T's follow of the direct thread: %v", err)
 	}
 	text := apitest.DirectText("A person's reply in the direct conversation")

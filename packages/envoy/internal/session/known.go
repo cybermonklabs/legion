@@ -805,7 +805,9 @@ func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID st
 			return knownWrite{}, false
 		}
 		if held.origin == claimed {
-			held.record.takeRescopedBack(replaced)
+			held.record.Scope, held.record.Title, held.record.Capabilities = replaced.Scope, replaced.Title, replaced.Capabilities
+			held.record.Topics = replaced.Topics
+			held.record.takeStartsBack(replaced, replaced.Topics)
 		}
 		return entryScopeWrite(entry, found)
 	}, sent)

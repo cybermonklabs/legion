@@ -8,5 +8,4 @@ type server struct {
 	openAPIInternal ServedOpenAPI
 	mux             RouteMux
 	operations      map[string]core.ApiRoute
-	declared        []MountedRoute
 }

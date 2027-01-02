@@ -41,7 +41,7 @@ func probeRelaySubject(ctx context.Context, c clock.Clock, client *bus.Client, r
 	switch {
 	case err == nil:
 		return relayAnswered, nil
-	case errors.Is(err, nats.ErrNoResponders), errors.Is(err, bus.ErrTooLarge):
+	case errors.Is(err, nats.ErrNoResponders):
 		return relayNoResponders, nil
 	case errors.Is(err, bus.ErrNoReply) && ctx.Err() == nil:
 		return relaySilent, nil
