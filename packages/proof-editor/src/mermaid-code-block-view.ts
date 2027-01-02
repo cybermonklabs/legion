@@ -1,3 +1,4 @@
+import { createButton } from "@legion/design/dom";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
@@ -15,6 +16,10 @@ const PIXELS = /^\s*(\d+(?:\.\d+)?)(?:px)?\s*$/;
 
 type FrameState = "drawing" | "drawn" | "refused" | "unavailable";
 
+const OPEN_LABEL = "Show whole diagram";
+
+const CLOSE_LABEL = "Show less";
+
 function naturalWidth(svg: SVGSVGElement): number | null {
   const width = PIXELS.exec(svg.getAttribute("width") ?? "")?.[1];
   const fromBox = (svg.getAttribute("viewBox") ?? "").trim().split(/[\s,]+/)[2];
@@ -26,6 +31,23 @@ const MERMAID_LANGUAGE = "mermaid";
 
 const mermaidCodeBlockKey = new PluginKey("mermaid-code-block");
 
+const PREVIEW_EVENTS: ReadonlySet<string> = new Set([
+  "beforeinput",
+  "copy",
+  "cut",
+  "keydown",
+  "keypress",
+  "paste",
+]);
+
+function syncDiagramTabStop(preview: HTMLElement, canTab: boolean): void {
+  if (canTab) {
+    if (preview.tabIndex !== 0) preview.tabIndex = 0;
+  } else {
+    preview.removeAttribute("tabindex");
+  }
+}
+
 class MermaidCodeBlockView implements NodeView {
   readonly dom: HTMLDivElement;
   readonly contentDOM: HTMLElement;
@@ -33,6 +55,7 @@ class MermaidCodeBlockView implements NodeView {
   private readonly frame: HTMLDivElement;
   private readonly preview: HTMLDivElement;
   private readonly status: HTMLDivElement;
+  private readonly opener: HTMLButtonElement;
   private readonly sourceDetails: HTMLDetailsElement;
   private readonly sourceSummary: HTMLElement;
   private readonly pre: HTMLPreElement;
@@ -43,10 +66,11 @@ class MermaidCodeBlockView implements NodeView {
   private readonly sizes: ResizeObserver | undefined;
   private observedSvg: Element | null = null;
   private destroyed = false;
+  private opened = false;
 
   constructor(
     node: ProseMirrorNode,
-    view: EditorView,
+    private readonly view: EditorView,
     private readonly drawMermaid: MermaidDrawer | undefined,
     private readonly scrollerLabels: ScrollerLabels | undefined
   ) {
@@ -68,7 +92,13 @@ class MermaidCodeBlockView implements NodeView {
     this.status.className = "proof-mermaid-status";
     this.status.hidden = true;
     this.status.setAttribute("contenteditable", "false");
-    this.frame.append(this.preview, this.status);
+
+    this.opener = createButton(document, { label: OPEN_LABEL, look: "secondary" });
+    this.opener.classList.add("proof-mermaid-open");
+    this.opener.hidden = true;
+    this.opener.setAttribute("aria-expanded", "false");
+    this.opener.addEventListener("click", () => this.setOpened(!this.opened));
+    this.frame.append(this.opener, this.preview, this.status);
 
     this.sourceDetails = document.createElement("details");
     this.sourceDetails.className = "proof-mermaid-source";
@@ -88,18 +118,13 @@ class MermaidCodeBlockView implements NodeView {
     this.sourceDetails.append(this.sourceSummary);
     this.dom.append(this.pre);
 
-    if (
-      (this.scrollerLabels?.diagram !== undefined && this.scrollerLabels.diagram !== "") ||
-      (this.scrollerLabels?.code !== undefined && this.scrollerLabels.code !== "")
-    ) {
-      const ResizeObs = resizeObserverOf(view);
-      if (ResizeObs !== undefined) {
-        this.sizes = new ResizeObs(() => this.syncScrollerNames());
-        this.sizes.observe(this.dom);
-        this.sizes.observe(this.preview);
-        this.sizes.observe(this.pre);
-        this.sizes.observe(this.contentDOM);
-      }
+    const ResizeObs = resizeObserverOf(view);
+    if (ResizeObs !== undefined) {
+      this.sizes = new ResizeObs(() => this.syncSizes());
+      this.sizes.observe(this.dom);
+      this.sizes.observe(this.preview);
+      this.sizes.observe(this.pre);
+      this.sizes.observe(this.contentDOM);
     }
 
     this.update(node);
@@ -137,13 +162,18 @@ class MermaidCodeBlockView implements NodeView {
       }, EDIT_REDRAW_DELAY_MS);
     }
     queueMicrotask(() => {
-      if (!this.destroyed) this.syncScrollerNames();
+      if (!this.destroyed) this.syncSizes();
     });
     return true;
   }
 
   stopEvent(event: Event): boolean {
-    return event.target instanceof Node && this.sourceSummary.contains(event.target);
+    if (event.target === this.preview && PREVIEW_EVENTS.has(event.type)) return true;
+    const target = event.target as Node | null;
+    return (
+      typeof target?.nodeType === "number" &&
+      (this.sourceSummary.contains(target) || this.opener.contains(target))
+    );
   }
 
   ignoreMutation(mutation: ViewMutationRecord): boolean {
@@ -161,6 +191,7 @@ class MermaidCodeBlockView implements NodeView {
   private showMermaidLayout(): void {
     this.dom.classList.add("proof-mermaid-block");
     this.frame.dataset.state = "drawing" satisfies FrameState;
+    this.setOpened(false);
     this.sourceDetails.append(this.pre);
     this.dom.replaceChildren(this.frame, this.sourceDetails);
   }
@@ -170,20 +201,42 @@ class MermaidCodeBlockView implements NodeView {
     this.dom.classList.remove("proof-mermaid-block");
     this.unobserveSvg();
     this.clearPreview();
+    this.setOpened(false);
     this.dom.replaceChildren(this.pre);
   }
 
   private clearPreview(): void {
+    if (this.opened && !this.frame.style.height) {
+      this.frame.style.height = `${this.frame.offsetHeight}px`;
+    }
     this.preview.shadowRoot?.replaceChildren();
     this.preview.hidden = true;
     this.status.hidden = true;
     this.status.textContent = "";
   }
 
+  private setOpened(opened: boolean): void {
+    this.opened = opened;
+    if (!opened) this.frame.style.removeProperty("height");
+    this.frame.toggleAttribute("data-open", opened);
+    this.opener.setAttribute("aria-expanded", String(opened));
+    this.opener.textContent = opened ? CLOSE_LABEL : OPEN_LABEL;
+    this.syncOpener();
+  }
+
   private requestDrawing(): void {
     this.cancelPendingRequest();
     if (this.drawMermaid === undefined) return;
-    this.cancelRequest = this.drawMermaid(this.currentSource, (drawing) => this.show(drawing));
+    const source = this.currentSource;
+    this.cancelRequest = this.drawMermaid(source, (drawing) => {
+      if (
+        !this.destroyed &&
+        this.currentLanguage === MERMAID_LANGUAGE &&
+        this.currentSource === source
+      ) {
+        this.show(drawing);
+      }
+    });
   }
 
   private cancelPendingRequest(): void {
@@ -203,6 +256,7 @@ class MermaidCodeBlockView implements NodeView {
     let state: FrameState;
     if ("svg" in drawing) {
       showMermaidSvg(this.preview, drawing.svg, EDITOR_SHEET);
+      this.frame.style.removeProperty("height");
       this.preview.hidden = false;
       this.status.hidden = true;
       this.status.textContent = "";
@@ -217,8 +271,7 @@ class MermaidCodeBlockView implements NodeView {
         }
       }
     } else if ("error" in drawing) {
-      this.preview.shadowRoot?.replaceChildren();
-      this.preview.hidden = true;
+      this.clearPreview();
       this.status.textContent = drawing.error;
       this.status.hidden = false;
       state = "refused";
@@ -227,7 +280,8 @@ class MermaidCodeBlockView implements NodeView {
       state = "unavailable";
     }
     this.frame.dataset.state = state;
-    if (this.observedSvg === null) this.syncScrollerNames();
+    if (this.observedSvg === null) this.syncSizes();
+    else this.syncOpener();
   }
 
   private unobserveSvg(): void {
@@ -237,17 +291,28 @@ class MermaidCodeBlockView implements NodeView {
     }
   }
 
-  private syncScrollerNames(): void {
-    this.syncScrollBoxName(this.preview, this.scrollerLabels?.diagram, !this.preview.hidden);
-    this.syncScrollBoxName(this.pre, this.scrollerLabels?.code, true);
+  private syncSizes(): void {
+    const diagramScrolls = !this.preview.hidden && overflows(this.preview);
+    this.syncScrollBoxName(this.preview, this.scrollerLabels?.diagram, diagramScrolls);
+    syncDiagramTabStop(this.preview, diagramScrolls && !this.view.editable);
+    const codeLabel = this.scrollerLabels?.code;
+    this.syncScrollBoxName(this.pre, codeLabel, Boolean(codeLabel) && overflows(this.pre));
+    this.syncOpener();
+  }
+
+  private syncOpener(): void {
+    const tall =
+      this.opened ||
+      (!this.preview.hidden && this.preview.scrollHeight > this.frame.clientHeight + 1);
+    if (this.opener.hidden === tall) this.opener.hidden = !tall;
   }
 
   private syncScrollBoxName(
     element: HTMLElement,
     label: string | undefined,
-    active: boolean
+    scrolls: boolean
   ): void {
-    if (label !== undefined && label !== "" && active && overflows(element)) {
+    if (label && scrolls) {
       if (element.getAttribute("aria-label") !== label) element.setAttribute("aria-label", label);
       if (element.getAttribute("role") !== "region") element.setAttribute("role", "region");
     } else {
@@ -270,6 +335,22 @@ export function mermaidCodeBlockPlugin(
             code_block: (node, view) =>
               new MermaidCodeBlockView(node, view, drawMermaid, scrollerLabels),
           },
+        },
+        view(editor) {
+          let editable = editor.editable;
+          return {
+            update(view) {
+              if (editable === view.editable) return;
+              editable = view.editable;
+              for (const preview of view.dom.querySelectorAll<HTMLElement>(
+                ".proof-mermaid-preview"
+              )) {
+                if (preview.closest(".ProseMirror") === view.dom) {
+                  syncDiagramTabStop(preview, !editable && !preview.hidden && overflows(preview));
+                }
+              }
+            },
+          };
         },
       })
   );

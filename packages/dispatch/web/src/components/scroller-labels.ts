@@ -1,7 +1,7 @@
 export const SCROLLER_LABELS = Object.freeze({
   code: "Code, scrolls sideways",
   content: "Content, scrolls sideways",
-  diagram: "Diagram, scrolls sideways",
+  diagram: "Diagram, scrolls",
   table: "Table, scrolls sideways",
 } as const);
 

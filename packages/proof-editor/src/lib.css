@@ -232,6 +232,10 @@
   position: relative;
   height: 384px;
 }
+.proof-mermaid-frame:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+}
 .proof-mermaid-frame[data-state="drawing"]::after,
 .proof-mermaid-frame[data-state="unavailable"]::after {
   position: absolute;
@@ -252,10 +256,18 @@
 .proof-mermaid-frame[data-state="unavailable"]::after {
   content: "The diagram cannot be drawn here. Its source is below.";
 }
+.proof-mermaid-frame[data-open] {
+  height: auto;
+}
+.proof-mermaid-open {
+  align-self: flex-start;
+  margin: calc(var(--spacing) * 2) calc(var(--spacing) * 2) 0;
+}
 .proof-mermaid-preview,
 .proof-mermaid-status {
   box-sizing: border-box;
-  height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
 }
 .proof-mermaid-preview {
