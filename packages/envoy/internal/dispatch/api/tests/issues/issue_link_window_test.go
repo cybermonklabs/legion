@@ -191,7 +191,7 @@ func TestALinkSavedAsTheRoleOfARequestOwesTheMergeWindowItsRead(t *testing.T) {
 	requests := testserver.RoutesOnRequests(t, database, served, "PATCH /api/v1/issues/{key}", "PATCH /api/v2/issues/{key}")
 	for number, version := range map[int]string{401: "/api/v1", 402: "/api/v2"} {
 		links := []map[string]string{{"url": fmt.Sprintf("https://github.com/%s/pull/%d", mergewindowtest.Repo, number)}}
-		answer := apitest.DispatchRequest(t, requests, http.MethodPatch, version+"/issues/"+issue.Key, map[string]any{"external_links": links}, "alice")
+		answer := apitest.DispatchRequest(t, requests, http.MethodPatch, version+"/issues/"+issue, map[string]any{"external_links": links}, "alice")
 		apitest.RequireTaken(t, "link a pull request through "+version, answer, http.StatusOK)
 		var due int
 		if err := database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_link_reads where repo = lower($1) and number = $2 and due_at <= clock_timestamp()`,
