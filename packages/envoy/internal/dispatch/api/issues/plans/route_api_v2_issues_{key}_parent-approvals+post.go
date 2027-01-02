@@ -37,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch explains that problem unless the other document needs a person's approval. " +
 			"If a person must approve one of the versions you give, Dispatch records no new approval for either document. " +
 			"Dispatch reports the document, its version, and why it needs a person's approval. " +
-			"A person must decide if Dispatch cannot tell whether an edited check is still as strong. " +
+			"If anything but the run of a check changed and Dispatch cannot tell whether the check is still as strong, a person must decide. " +
 			"If a person requests changes, Dispatch blocks parent approval until a person approves the document. " +
 			"A parent approval leaves any open request for a person's approval unchanged. " +
 			"Use dispatch request-approval on the child issue to ask the person to approve that version. " +

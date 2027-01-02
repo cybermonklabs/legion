@@ -17,7 +17,7 @@ import type {
   PostHistoryRead,
 } from "@legion/contracts";
 import {
-  actorActText,
+  answererText,
   encodeBlockId,
   failedSendText,
   POST_HISTORY_PAGE_LIMIT,
@@ -75,7 +75,7 @@ export function askSummary(
     ...(answer === null
       ? ["- none"]
       : [
-          `- By: ${actorActText(answer.user, answer.act)}`,
+          `- By: ${answererText(answer.user, answer.act)}`,
           `- Selected: ${(answer.selected ?? []).length === 0 ? "none" : (answer.selected ?? []).join(", ")}`,
           ...(answer.text === null ? [] : [`- Text: ${answer.text}`]),
           ...(answer.id === undefined ? [] : [`- Reference: ${partRef(answer.id)}`]),
@@ -87,7 +87,7 @@ export function askSummary(
           "Earlier answers:",
           ...earlierAnswers.map(
             (earlier) =>
-              `- ${earlier.at} · ${actorActText(earlier.user, earlier.act)} · ${askAnswerText(earlier)}`
+              `- ${earlier.at} · ${answererText(earlier.user, earlier.act)} · ${askAnswerText(earlier)}`
           ),
         ]),
     ...(ask.resolution === undefined

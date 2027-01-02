@@ -375,6 +375,7 @@ command with --force --refusal ${id.slice(0, 8)}`
       "acting through session session-9",
     ],
     ["a token alone", { token_name: "laptop" }, "acting through token laptop"],
+    ["Dispatch", { agent: "dispatch", scopes: ["approve"] }, "carried over by Dispatch"],
   ])("says that %s recorded an answer for the person", async (_who, act, words) => {
     const answered_by = { user: "dana@example.com", act };
     const { text } = await asking({ compare: repeat({ ...MATCH, answered_by }) });

@@ -88,7 +88,8 @@ const ScopeRead = "read"
 // SessionProven distinguishes a session the credential proved, including a delegation's daemon,
 // from one the request named. Older records carry no mark.
 //
-// Agent and Run identify a command-bar run that acted with the person's credential.
+// Agent names a program that acted: the command bar with the person's credential, whose run is Run,
+// or Dispatch itself.
 type ActorAct struct {
 	Session       string   `json:"session,omitempty"`
 	SessionProven bool     `json:"session_proven,omitempty"`

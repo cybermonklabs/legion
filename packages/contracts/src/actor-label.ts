@@ -2,6 +2,7 @@ import type { Actor, ActorAct, WrittenActorAct } from "./dispatch-api";
 import { serviceSubjectLabel } from "./dispatch-api-constants";
 
 const COMMAND_BAR_AGENT = "command-bar";
+const DISPATCH_AGENT = "dispatch";
 
 export function actorActText(person: string, act: ActorAct | WrittenActorAct | undefined): string {
   if (act === undefined) {
@@ -19,6 +20,14 @@ export function actorActText(person: string, act: ActorAct | WrittenActorAct | u
     return `${person}, acting through token ${act.token_name}`;
   }
   return person;
+}
+
+export function carriedByDispatch(act: ActorAct | WrittenActorAct | undefined): boolean {
+  return act?.agent === DISPATCH_AGENT;
+}
+
+export function answererText(person: string, act: ActorAct | WrittenActorAct | undefined): string {
+  return carriedByDispatch(act) ? `${person}, carried over by Dispatch` : actorActText(person, act);
 }
 
 export function isLegionDaemonSession(id: string): boolean {

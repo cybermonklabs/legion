@@ -7,7 +7,10 @@ body: |-
   issue with no parent, a person approves it. Dispatch still carries an approval over answers, added
   marks, restored text and moved prose. The record of a carried approval now names Dispatch as the one
   that acted (`"act": {"agent": "dispatch"}`), where it named the session or token of the earlier
-  approval, and the page says so, such as `alice approved v3, carried over to v4 by Dispatch`.
+  approval, and the page says so, such as `alice approved v3, carried over to v4 by Dispatch`. The
+  Inbox and the card of an approval request say `Your approval, carried over by Dispatch` in place of
+  `You approved`. An answer to a question no longer carries an approval over an edited check or
+  requirement inside that question.
   Approvals recorded before stay as they are.
 time: 2027-01-02T13:00:00Z
 custom:

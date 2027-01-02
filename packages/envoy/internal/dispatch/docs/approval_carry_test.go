@@ -317,6 +317,11 @@ func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.
 	waveReworded := `:::ask{#wave urgency="med" multiple="false"}` + "\nHow many regions go first?\n\n- One: One region.\n- Two: Two regions.\n:::\n"
 	waveResolved := `:::ask{#wave urgency="med" multiple="false" state="resolved"}` + "\n" + waveBody
 	waveOpenInStep := `:::ask{#wave urgency="med" multiple="false" state="open"}` + "\n" + waveBody
+	waveHolding := func(attributes, run string) string {
+		return "::::ask{#wave urgency=\"med\" multiple=\"false\"" + attributes + "}\nHow many regions take the first wave?\n\n- One: One region.\n\n" +
+			"  :::check{#c-wave surface=\"cli\" run=\"" + run + "\" when=\"before_merge\"}\n  The wave keeps its regions.\n  :::\n- Two: Two regions.\n::::\n"
+	}
+	const answeredByAlice = ` state="answered" answered_by="alice" answered_at="2026-10-03T10:00:00Z"`
 	approvers := map[string]bool{"wave": true}
 	quoted := func(markdown string) string {
 		lines := strings.Split(strings.TrimSuffix(markdown, "\n"), "\n")
@@ -354,6 +359,8 @@ func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.
 		{"the approver's answer to a block alone in a callout, held open under other words", prose + own + "\n" + called(waveReworded), prose + own + "\n" + called(waveAnswered), approvers, answers},
 		{"the approver's answer to the document's one block, held open under other words", waveReworded, waveAnswered, approvers, answers},
 		{"the approver's answer to a block added since, the attributes dropped from another", prose + ownDecided + ownBody, prose + ownBare + ownBody + "\n" + waveAnswered, approvers, answerCase.change + ", and " + attributes},
+		{"the approver's answer to a block whose option holds a check with another run", prose + waveHolding("", "Allow 10 ms."), prose + waveHolding(answeredByAlice, "Allow 20 ms."), approvers, ""},
+		{"the approver's answer to a block whose option holds the approved check", prose + waveHolding("", "Allow 10 ms."), prose + waveHolding(answeredByAlice, "Allow 10 ms."), approvers, attributes},
 		{"a block added since that someone else answered", prose + own, prose + own + "\n" + waveAnswered, nil, ""},
 		{"a block added since and left open", prose + own, prose + own + "\n" + waveOpen, nil, ""},
 		{"the approver's answer to a block added since beside an edit outside the blocks", prose + own, strings.Replace(prose, "a flag", "a switch", 1) + own + "\n" + waveAnswered, approvers, ""},

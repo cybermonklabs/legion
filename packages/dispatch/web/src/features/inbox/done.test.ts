@@ -17,6 +17,7 @@ import {
   answeredAsk,
   dismissedAskThread,
   replyEntry,
+  SHIP_ANSWER,
   throughToken,
 } from "./done-fixture";
 import { type InboxListRow, rowId, rowPriority } from "./list-row";
@@ -237,6 +238,17 @@ test.each([
     "Approved",
   ],
   [
+    "an approval that Dispatch carried over",
+    [
+      answerAt("ask-1", "2026-10-08T03:00:00Z", {
+        answer: { ...SHIP_ANSWER, act: { agent: "dispatch" }, selected: ["Approve"] },
+        ask_kind: "approval",
+      }),
+    ],
+    undefined,
+    "Approval carried over",
+  ],
+  [
     "a request of changes",
     [
       answerAt("ask-1", "2026-10-08T03:00:00Z", {
@@ -331,6 +343,14 @@ test("Answered by names the newest answer's maker, and keeps no dismissed thread
     replyEntry({ ask_id: "ask-replied" }),
     answerEntry({ ask_id: "ask-replied", through_token: throughToken(["approve"]) }),
   ]);
+  const carried = answeredAsk([
+    answerEntry({
+      answer: { ...SHIP_ANSWER, act: { agent: "dispatch" } },
+      ask_id: "ask-carried",
+      ask_kind: "approval",
+    }),
+  ]);
+  expect(answeredBy(carried)).toBeUndefined();
   expect(answeredBy(approveToken)).toBe("agent");
   expect(answeredBy(plainToken)).toBe("you");
   expect(answeredBy(browser)).toBe("you");
@@ -344,12 +364,14 @@ test("Answered by names the newest answer's maker, and keeps no dismissed thread
     { answered: plainToken, kind: "answered" },
     { answered: browser, kind: "answered" },
     { answered: replyOnly, kind: "answered" },
+    { answered: carried, kind: "answered" },
     { kind: "thread", thread: dismissedComment("c1", "2026-10-08T03:00:00Z") },
   ];
   const kept = (chosen: Parameters<typeof inAnsweredByFilter>[1]) =>
     rows.filter((row) => inAnsweredByFilter(row, chosen)).map((row) => rowId(row));
-  expect(kept(undefined)).toEqual(["ask-agent", "ask-token", "ask-you", "ask-reply", "reply:c1"]);
-  expect(kept([])).toEqual(["ask-agent", "ask-token", "ask-you", "ask-reply", "reply:c1"]);
+  const all = ["ask-agent", "ask-token", "ask-you", "ask-reply", "ask-carried", "reply:c1"];
+  expect(kept(undefined)).toEqual(all);
+  expect(kept([])).toEqual(all);
   expect(kept(["agent"])).toEqual(["ask-agent"]);
   expect(kept(["you"])).toEqual(["ask-token", "ask-you"]);
   expect(kept(["agent", "you"])).toEqual(["ask-agent", "ask-token", "ask-you"]);

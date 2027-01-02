@@ -1,3 +1,4 @@
+import { carriedByDispatch } from "@legion/contracts/actor-label";
 import type { Actor, IssueTreeNode, IssueTreeRead } from "@legion/contracts/dispatch-api-v2";
 import { actorText } from "../actor-text";
 import { type DispatchClient, DispatchServiceError } from "../dispatch-http";
@@ -37,7 +38,7 @@ function writer(actor: Actor | undefined): string {
   if (actor === undefined) return "an unknown writer";
   const act = actor.kind === "user" ? actor.act : undefined;
   if (act?.session) return inline(`session ${act.session}`);
-  if (act?.agent === "dispatch") return inline(`Dispatch, for person ${actor.id}`);
+  if (carriedByDispatch(act)) return inline(`Dispatch, for person ${actor.id}`);
   if (actor.kind === "user" && !act?.agent) return inline(`person ${actor.id}`);
   return inline(actorText(actor));
 }

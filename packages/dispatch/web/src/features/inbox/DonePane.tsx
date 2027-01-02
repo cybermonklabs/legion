@@ -1,4 +1,5 @@
 import type { AskRead, MyAnswerRow, OpenAskOwner } from "@legion/contracts";
+import { carriedByDispatch } from "@legion/contracts/actor-label";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
@@ -216,6 +217,7 @@ function AnswerBy({ entry }: { entry: MyAnswerRow }): ReactNode {
     );
   }
   if (entry.ask_kind !== "approval") return WORDS.answered;
+  if (carriedByDispatch(entry.answer?.act)) return WORDS.carried;
   return (entry.answer?.selected ?? []).includes(REQUEST_CHANGES) ? WORDS.changes : WORDS.approved;
 }
 

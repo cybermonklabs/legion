@@ -5,7 +5,7 @@
    In each request for approval again, name each check whose words changed, and say whether it now accepts a result that the approved version refused.
    Moving a check to a smaller place where its fault is still caught does not weaken it.
    Never reset a limit, such as a timeout, a cap or a deadline, from the reading that failed it.
-   An edit of a check's `run` alone needs a new approval too: on a child, the parent's architect gives it with `dispatch parent-approve`, and on a root, a person does.
+   An edit of a check's `run` alone needs a new approval too: on a child, the parent's architect gives it with `dispatch parent-approve`, and on a root, request approval again as step 3 says.
    If the new `run` weakens the check, such as by a looser limit or a dropped statement of what must hold, get the person's decision through the root issue before you publish it: record that decision on the issue and link it from the change.
    Where Dispatch cannot tell whether a child's edited check stays as strong, a person decides, unless `dispatch parent-approve --help` gives that decision to the parent architect.
    Treat a person's request to change the deliverable as a proposed requirement change.

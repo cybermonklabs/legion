@@ -1,5 +1,5 @@
 import type { DisplayTree } from "@legion/contracts";
-import { actorActText } from "@legion/contracts/actor-label";
+import { answererText } from "@legion/contracts/actor-label";
 import type { SearchAsk } from "@legion/contracts/dispatch-api-v2";
 import { Badge } from "@legion/design/ui";
 import { Fragment, type ReactNode, useLayoutEffect, useMemo, useState } from "react";
@@ -87,7 +87,7 @@ export function AskHitStatus({
           <span
             className={`min-w-0 [overflow-wrap:anywhere] ${ask.state === "resolved" ? "basis-full" : ""}`}
           >
-            {actorActText(answer.user, answer.act)} · <Timestamp at={answer.at} /> ·{" "}
+            {answererText(answer.user, answer.act)} · <Timestamp at={answer.at} /> ·{" "}
             {(answer.selected ?? []).length === 0 ? (
               "No option chosen"
             ) : (

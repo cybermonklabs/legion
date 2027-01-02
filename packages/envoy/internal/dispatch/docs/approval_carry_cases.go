@@ -25,7 +25,7 @@ var answerCase = carryCase{
 			return tree, false
 		}
 		return withoutBlocksFilled(tree, func(node *pmdoc.Node) bool {
-			return pmdoc.TypeWaitsOnPerson(node.Type) && input.approverAnswered[node.ID()]
+			return pmdoc.TypeWaitsOnPerson(node.Type) && input.approverAnswered[node.ID()] && !holdsBlockOf(node, "check", "requirement")
 		})
 	},
 }
@@ -152,13 +152,8 @@ func untypedBlockMarkdown(node *pmdoc.Node) (string, bool) {
 	return markdown, err == nil
 }
 
-// CheckKeepsApprovedAssertion accepts an unchanged check or one that only adds a mark it lacked.
-func CheckKeepsApprovedAssertion(approved, proposed *pmdoc.Node) bool {
-	shown, _ := withoutNewCheckMarks(proposed, checkMarksOf(approved))
-	return approved.Equal(shown)
-}
-
-// CheckKeepsAllButItsRun accepts what CheckKeepsApprovedAssertion accepts, and a changed run.
+// CheckKeepsAllButItsRun accepts a check that changes its run, gains a mark it lacked, or both, and
+// changes nothing else.
 func CheckKeepsAllButItsRun(approved, proposed *pmdoc.Node) bool {
 	shown := *proposed
 	shown.Attrs.Block = maps.Clone(proposed.Attrs.Block)
@@ -168,7 +163,8 @@ func CheckKeepsAllButItsRun(approved, proposed *pmdoc.Node) bool {
 	} else {
 		view.ClearRun()
 	}
-	return CheckKeepsApprovedAssertion(approved, &shown)
+	unmarked, _ := withoutNewCheckMarks(&shown, checkMarksOf(approved))
+	return approved.Equal(unmarked)
 }
 
 func withoutNewCheckMarks(node *pmdoc.Node, earlier checkMarks) (*pmdoc.Node, bool) {

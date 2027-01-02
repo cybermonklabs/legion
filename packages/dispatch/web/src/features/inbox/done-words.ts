@@ -9,6 +9,7 @@ export const DONE_WORDS = {
   handled: {
     answered: "Answered",
     approved: "Approved",
+    carried: "Approval carried over",
     changed: "Answer changed",
     changes: "Changes requested",
     dismissed: "Dismissed",
@@ -40,6 +41,7 @@ export const DONE_WORDS = {
     label: "Your answers and replies",
     answered: "You answered",
     approved: "You approved",
+    carried: "Your approval, carried over by Dispatch",
     changes: "You requested changes",
     replied: "You replied",
     current: "current",

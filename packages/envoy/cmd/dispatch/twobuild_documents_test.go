@@ -1090,7 +1090,7 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 			return readWith(err.Error(), reader.process.Output), false
 		}
 		return readWith(fmt.Sprintf("%+v", reviews), reader.process.Output), len(reviews) > 1 && reviews[0].State == "approved" && reviews[0].Version > approval.Version &&
-			reviews[0].Actor.Kind == "user" && reviews[0].Actor.ID == dispatchTestLogin
+			reviews[0].Actor.Kind == "user" && reviews[0].Actor.ID == dispatchTestLogin && reviews[0].Actor.Proven
 	})
 	t.Logf("the %s carried the approval of version %d to version %d", reader.name, approval.Version, reviews[0].Version)
 	return artifactID, approval.Version, reviews[0].Version

@@ -455,9 +455,11 @@ func TestTheParentArchitectApprovesAVersionThatChangesOnlyRuns(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		byPerson bool
+		carries  bool
 	}{
-		{"over the parent's own approval", false},
-		{"over a person's approval", true},
+		{"over the parent's own approval", false, false},
+		{"over a person's approval", true, false},
+		{"over the parent's own approval, with the check named as the parent's", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -500,8 +502,11 @@ func TestTheParentArchitectApprovesAVersionThatChangesOnlyRuns(t *testing.T) {
 			}
 			f.RequireNoAsk(t, child.Key)
 
-			apitest.RequireTaken(t, "the parent's architect approves the changed run", f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken,
-				map[string]any{"verification_version": 2}), http.StatusCreated)
+			changedRun := map[string]any{"verification_version": 2}
+			if row.carries {
+				changedRun["carries"] = map[string]string{"read-check": f.ParentCheckRef()}
+			}
+			apitest.RequireTaken(t, "the parent's architect approves the changed run", f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, changedRun), http.StatusCreated)
 			reviews := apitest.ListReviews(t, handler, id)
 			if len(reviews) != 2 || reviews[0].Version != 2 || reviews[0].Kind != "parent_owner" || reviews[0].CarriesVersion != nil ||
 				reviews[0].Actor.Kind != "session" || reviews[0].Actor.ID != apitest.BrokerTestSession || reviews[0].Actor.ActingSession() != apitest.BrokerTestSession {

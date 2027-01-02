@@ -421,7 +421,8 @@ than the approval.
 When the architect adds an ask block to a document you approved, that version leaves the document
 `changed since`. Your own answer to that block, given in the browser or under a credential with the
 approve scope, carries your approval again when it is the whole change since the version you
-approved. If text that a person was editing in the browser is settled into the same version as an
+approved. An ask block that holds a check or a requirement is different: your answer carries no
+approval over an edit inside that block. If text that a person was editing in the browser is settled into the same version as an
 answer, the approval does not carry, and the request goes back to its agent.
 
 When Legion's design gate is on, Legion waits for this approval before it builds what a root

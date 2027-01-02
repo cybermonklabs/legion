@@ -174,6 +174,7 @@ export const ASK_RECORD_WORDS = Object.freeze({
   answered_by: "Answered by",
   approved: "approved",
   asked: "Asked",
+  carried_over: "carried over by Dispatch",
   change_answer: "Change answer",
   changed: "Changed",
   chose: "chose",
@@ -191,6 +192,7 @@ export const ASK_RECORD_WORDS = Object.freeze({
   reworded_by: "Reworded by",
   option_selected: "Selected",
   you: "You",
+  your: "Your",
 } as const);
 
 export const ASK_SHARED_WORDS = Object.freeze({

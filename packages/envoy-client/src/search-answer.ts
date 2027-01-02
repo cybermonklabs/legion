@@ -1,7 +1,7 @@
 import {
   type AskAnswer,
   type AskResolution,
-  actorActText,
+  answererText,
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
@@ -59,7 +59,7 @@ function answerLines(lead: string, answer: AskAnswer): string[] {
   const selected = chosen.length === 0 ? "none" : chosen.join(", ");
   const text = answer.text === null || answer.text === "" ? "none" : indentedText(answer.text);
   return [
-    `  ${lead} by ${actorActText(answer.user, answer.act)} at ${answer.at} · options chosen: ${selected}`,
+    `  ${lead} by ${answererText(answer.user, answer.act)} at ${answer.at} · options chosen: ${selected}`,
     `  Answer text: ${text}`,
   ];
 }
