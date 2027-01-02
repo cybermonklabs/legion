@@ -92,11 +92,23 @@ type bucketTaskContainer struct {
 	}
 }
 
+func bucketCreateGrant(t *testing.T) (publish, subscribe []string) {
+	t.Helper()
+	legacy, subscribe := buckets.Grant()
+	for _, subject := range legacy {
+		if !strings.Contains(subject, "RESTORE") {
+			publish = append(publish, subject)
+		}
+	}
+	require.Less(t, len(publish), len(legacy), "the bucket task's grant holds no RESTORE and no restore-chunk upload")
+	return publish, subscribe
+}
+
 func TestWebhookListenerConstructWaitsForBucketTask(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-infra", Dir: filepath.Join("..", "cmd", "envoy-infra")})
 	token := "example-header.example-payload.example_signature-0"
-	publish, subscribe := buckets.Grant()
+	publish, subscribe := bucketCreateGrant(t)
 	hub := testnats.StartGranted(t, testnats.GrantedUser{User: natscred.ServiceUser, Password: token,
 		Grant: testnats.Grant{Publish: testnats.GrantRules{Allow: publish}, Subscribe: testnats.GrantRules{Allow: subscribe}}})
 	m := constructListenerWithBucketTask(t, hub.URL(), "nats://unused.example:4222")
