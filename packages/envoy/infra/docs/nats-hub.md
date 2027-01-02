@@ -606,6 +606,14 @@ The broker does not start with a second entry of either kind, or with two entrie
 `fanout-answer` gets `natsgrant.FanoutAnswer()`, which hears `envoy.fanout.ask`, answers under `_INBOX_envoy._dispatch.fanout` and reaches no store.
 Each of the two logins ends at the latest ten minutes after the hub's request (`natsgrant.MailLoginLife`).
 
+On AWS, the account of fan-out is the role of its ECS tasks, and so is the account of the read service.
+Give fan-out a role of its own and the read service another one, each a role that ECS alone can take on and that no other task uses.
+An entry for a role that both used would give each of them the rights of the other.
+The two entries of one service, such as `fanout` and `fanout-answer`, name the same role.
+The broker sees only the role's name, so it cannot check this.
+The role of an EC2 instance does not do, since every program on the machine has it.
+Neither does a role that a person or a CI job can assume.
+
 The provisioning Job that runs `envoy-infra topology apply` is admitted the same way, by its
 service identity: the broker's entry `topology/-/*=system:serviceaccount:<namespace>:<name>`
 answers its projected token as `topology/<account>` with `natsgrant.Topology()`, and the commands
@@ -870,12 +878,12 @@ On a hub with a `loginLevel` or an account layout, the entry `envoy-file` change
 
 ### The cut of a connection
 
-The hub closes a connection when its login ends, 10 to 15 minutes after it began.
+The hub closes a connection when its login ends, at most 10 to 15 minutes after it began, and sooner where its token ends sooner.
 A login of the operator or of the broker's own `connection-cut` entry lasts one minute at most where the broker could not read whether its pod or account has ended.
 To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account (`natsgrant.ConnectionCut`).
 A connection on servers [where the broker does not look](#two-sets-of-servers) stays until its login ends.
 A right ends when a session's mail path changes or gets a new link, when a person loses access to a project, and when a token, a machine login, a person's sign-in or an agent's binding is revoked.
-The operator also ends a pod or a Google service account's tokens with `POST /v1/nats/ends`, at the hub and on every route of the broker.
+The operator also ends a pod, or the tokens of a Google service account or an AWS role, with `POST /v1/nats/ends`, at the hub and on every route of the broker.
 The broker's guide says how to send that, what stays stored, and what to alert on: "The cut of a connection whose right has ended" in `docs/site/src/content/docs/broker/operate.md`.
 It needs two settings of the broker, and the broker refuses to start with one of them alone:
 
@@ -1163,8 +1171,8 @@ that is not offered to every session, or with session ids named and no offer.
 
 **The requests.** The operator's entry of `BROKER_NATS_SERVICES` may send them, and so may the entry
 of the tool that moves sessions, `session-move/-/*=<account>`, except where the table says otherwise.
-Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` or
-`BROKER_NATS_GOOGLE_AUDIENCE`.
+Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE`,
+`BROKER_NATS_GOOGLE_AUDIENCE` or `BROKER_NATS_AWS_AUDIENCE`.
 
 | Request | What it does |
 | --- | --- |
