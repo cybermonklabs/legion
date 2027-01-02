@@ -29,6 +29,7 @@ type meInboxAnswer struct {
 		Ask          json.RawMessage `json:"ask"`
 		Thread       json.RawMessage `json:"thread"`
 		PriorityRank json.RawMessage `json:"priority_rank"`
+		Labels       *[]string       `json:"labels"`
 	} `json:"items"`
 	Counts inbox.MeInboxCountsForTest `json:"counts"`
 	Total  *int                       `json:"total"`
@@ -240,6 +241,74 @@ func TestMeInboxCarriesTheApprovalGate(t *testing.T) {
 	counts, _ := getMeInbox(t, handler, "?shape=counts", false)
 	if len(counts.Items) != 0 || !reflect.DeepEqual(counts.Counts, answer.Counts) || counts.Total != nil {
 		t.Fatalf("shape=counts: %d items, counts %+v, total %v; want none, %+v and no total", len(counts.Items), counts.Counts, counts.Total, answer.Counts)
+	}
+}
+
+// TestMeInboxEntriesNameTheirIssuesLabels: each entry names the labels of its own issue, the asks and
+// the threads of one issue alike, under state inbox and unread; an issue with no label, and a
+// conversation with an agent, which has no issue, name an empty list.
+func TestMeInboxEntriesNameTheirIssuesLabels(t *testing.T) {
+	t.Parallel()
+	handler := seedMeInbox(t)
+	issueOf := func(item []byte) (key, title string) {
+		var owner struct {
+			Issue *struct {
+				Key   string `json:"key"`
+				Title string `json:"title"`
+			} `json:"issue"`
+		}
+		if len(item) == 0 {
+			return "", ""
+		}
+		if err := json.Unmarshal(item, &owner); err != nil {
+			t.Fatal(err)
+		}
+		if owner.Issue == nil {
+			return "", ""
+		}
+		return owner.Issue.Key, owner.Issue.Title
+	}
+	keys := map[string]string{}
+	before, _ := getMeInbox(t, handler, "", false)
+	for _, item := range before.Items {
+		for _, part := range []json.RawMessage{item.Ask, item.Thread} {
+			if key, title := issueOf(part); key != "" {
+				keys[title] = key
+			}
+		}
+	}
+	carried := map[string][]string{"Asks": {"Frontend", "ops"}, "Threads": {"Backend"}}
+	for title, labels := range carried {
+		if keys[title] == "" {
+			t.Fatalf("no entry names issue %q: %v", title, keys)
+		}
+		if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[title], map[string]any{"labels": labels}, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("label %s: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+	}
+	for _, state := range []string{"inbox", "unread"} {
+		answer, _ := getMeInbox(t, handler, "?state="+state, false)
+		seen := map[string]int{}
+		for _, item := range answer.Items {
+			part := item.Ask
+			if item.Kind == "thread" {
+				part = item.Thread
+			}
+			_, title := issueOf(part)
+			want := carried[title]
+			if want == nil {
+				want = []string{}
+			}
+			if item.Labels == nil || !slices.Equal(*item.Labels, want) {
+				t.Fatalf("state %s: a %s entry of issue %q names labels %v, want %v: %s", state, item.Kind, title, item.Labels, want, part)
+			}
+			seen[item.Kind+" "+title]++
+		}
+		for _, entry := range []string{"ask Asks", "ask Gated", "thread Threads", "thread "} {
+			if seen[entry] == 0 {
+				t.Fatalf("state %s: no %q entry among %v; the check above covers none", state, entry, seen)
+			}
+		}
 	}
 }
 

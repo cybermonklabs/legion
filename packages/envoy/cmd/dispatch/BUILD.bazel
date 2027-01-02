@@ -183,6 +183,7 @@ go_library(
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchsettings",
         "//packages/envoy/envoybus",
         "//packages/envoy/eventline",
         "//packages/envoy/fileerr",
@@ -1291,6 +1292,7 @@ go_test(
         "//packages/envoy/contractshape",
         "//packages/envoy/dispatchlog",
         "//packages/envoy/dispatchlog/dispatchlogtest",
+        "//packages/envoy/dispatchsettings/settingstest",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
@@ -1387,7 +1389,6 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
-        "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
@@ -2172,7 +2173,7 @@ _CURRENT_DECLARE = {
 
 # keep
 dispatch_build_test(
-    name = "dispatch_previous_publisher_unset_recipients_test",
+    name = "dispatch_previous_publisher_recipients_off_test",
     size = "small",
     timeout = "short",
     builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
@@ -2188,7 +2189,7 @@ dispatch_build_test(
         "release-comparison",
         "x86_64",
     ],
-    test = "TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitUnset",
+    test = "TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitOff",
 )
 
 # keep

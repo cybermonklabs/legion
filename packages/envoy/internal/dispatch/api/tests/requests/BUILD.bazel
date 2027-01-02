@@ -8,7 +8,7 @@ go_test(
     size = "medium",  # keep
     # keep
     srcs = [],
-    args = skipped_tests(),  # keep
+    args = skipped_tests() + ["-test.parallel=4"],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/requests/requests_test.tsv",  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(

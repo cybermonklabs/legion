@@ -125,6 +125,7 @@ import {
 import {
   ALL_GROUP_KEY,
   DIMENSION_LABELS,
+  fieldNarrows,
   group,
   type InboxFilters,
   type InboxGroup,
@@ -148,9 +149,11 @@ import {
   ThreadCardRow,
 } from "./InboxRows";
 import {
+  appliedFilters,
   type InboxAgentNarrowing,
   inboxFilterCount,
   inboxFilterFields,
+  labelsKnown,
 } from "./inbox-filter-fields";
 import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE } from "./inbox-row";
@@ -595,8 +598,8 @@ function InboxBody({
   const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
   const sort = filter.sort ?? "newest";
   const groupBy = filter.group ?? "priority";
-  const filters: InboxFilters = filter.filters ?? {};
-  const checkInsChosen = (filters.type ?? []).includes("check-in");
+  const chosenFilters: InboxFilters = filter.filters ?? {};
+  const checkInsChosen = (chosenFilters.type ?? []).includes("check-in");
   const [threadOrder, setThreadOrder] = useThreadOrder();
   const { folded, openFoldedBand, toggleFold } = useFoldedGroups(groupBy);
   // How many pages of rows each band is drawing; a band starts on its first.
@@ -935,11 +938,13 @@ function InboxBody({
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
   const threads = useInboxThreadRows({ asksOnly, checkIns: checkInsChosen, keptAt, listRef, show });
   const donePress = useReadPress(threads.showingMore, () => threads.showMore?.());
+  /** Every row this list could hold before its five fields narrow it: what the bar counts. */
+  const candidates = [...askRows, ...threads.rows];
+  const labels = labelsKnown(candidates, done);
+  const filters = appliedFilters(chosenFilters, labels);
   // A list that can hold a thread waits for its read before selecting a row or saying it is empty.
   const threadRowsPending =
     threads.rowsRead.reading && (done || canListThreadRows(filters, selection, viewer ?? ""));
-  /** Every row this list could hold before its five fields narrow it: what the bar counts. */
-  const candidates = [...askRows, ...threads.rows];
   /** Whether the row with this id is still in the reader's Inbox, whatever this list's filters,
    *  section or agent narrow it to: the Inbox read itself, and the thread side of it. */
   const inInbox = (id: string): boolean =>
@@ -964,11 +969,13 @@ function InboxBody({
   const byId = new Map(shown.map((row) => [rowId(row), row]));
   // What a press that names the list's own narrowing rather than ids carries: the read mark of
   // the list read the reader is looking at, and undefined where no such press may be made at
-  // all - the server knows the list's filter fields and nothing of the text typed in the search
-  // box or of Done's Answered by, so a press that sent the narrowing under either would act on
-  // rows they hid. **Mark all read** reads this one name.
+  // all - the server knows the list's filter fields but Labels, and nothing of the text typed in
+  // the search box or of Done's Answered by, so a press that sent the narrowing under any of them
+  // would act on rows they hid. **Mark all read** reads this one name.
   const narrowingMark =
-    words.length === 0 && answeredByChosen.length === 0 ? threads.asOf : undefined;
+    words.length === 0 && answeredByChosen.length === 0 && !fieldNarrows(filters.label)
+      ? threads.asOf
+      : undefined;
   // Done's Select all can name the same scope through the by-type route, including an ask's
   // thread. Neither route carries Assignee: a selection naming another person still sends
   // the drawn ids, so it cannot restore threads the list hides.
@@ -1987,7 +1994,7 @@ function InboxBody({
       return Object.keys(next).length === 0 ? undefined : next;
     };
     changeView(
-      { ...filter, filters: filtersFor(filters) },
+      { ...filter, filters: filtersFor(chosenFilters) },
       { filters: filtersFor(rememberedView.filters) }
     );
   };
@@ -2011,6 +2018,7 @@ function InboxBody({
       counted: !threads.rowsRead.failed && !threads.rowsRead.reading && !inbox.isPlaceholderData,
       done,
       filters,
+      labels,
       rowsRead: threads.rowsRead,
       selection,
       viewer,

@@ -201,6 +201,7 @@
   { "step": "native", "kind": "fanout-answer", "user": "fanout-answer", "account": "CLIENTS" },
   { "step": "native", "kind": "topology", "user": "service", "account": "TOPOLOGY" },
   { "step": "native", "kind": "stepdown", "user": "stepdown", "account": "STEPDOWN" },
+  { "step": "native", "kind": "session-move", "user": "service", "account": "MOVETOOL" },
   { "step": "native", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
   { "step": "native", "kind": "static", "user": "", "account": "$G" }
 ]

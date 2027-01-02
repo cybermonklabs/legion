@@ -81,9 +81,7 @@ const ANSWERS_ROUTES = [
 ];
 
 const NO_HISTORY_ROUTES = [
-  "/api/v1/references",
   "/api/v2/references",
-  "/api/v1/issues/{key}/references",
   "/api/v2/issues/{key}/reference-summary",
   "/api/v1/issues/{key}/coverage",
   "/api/v2/agents/states",
@@ -671,19 +669,14 @@ function answerFor(
       return openAsks(when);
     case "GET /api/v2/me/inbox":
       return inbox(when);
-    case "GET /api/v1/references":
+    case "GET /api/v2/references":
       return {
         body: {
           node: { kind: "issue", id: query.get("to") ?? query.get("from") ?? "" },
-          edges: [],
+          items: [],
+          total: 0,
         },
       };
-    case "GET /api/v2/references":
-      return {
-        body: { node: { kind: "issue", id: query.get("to") ?? "" }, items: [], total: 0 },
-      };
-    case "GET /api/v1/issues/{key}/references":
-      return { body: { members: [], truncated: false } };
     case "GET /api/v2/issues/{key}/reference-summary": {
       const none = { deliberate: [], mentions: { items: [], total: 0, limit: 50, offset: 0 } };
       return { body: { links: none, linked_from: none } };

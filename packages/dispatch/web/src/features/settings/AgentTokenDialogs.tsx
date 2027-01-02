@@ -241,7 +241,7 @@ export function NewTokenDialog({
             error={projectError ? "Could not load projects." : null}
             label={limited ? "Projects for new token" : "Projects for private access"}
             onChange={setProjects}
-            onOpenChange={setChoosingProjects}
+            onOpenChange={(next) => setChoosingProjects(next && !minting)}
             open={choosingProjects}
             options={projectKeys ?? []}
             searchLabel="Search projects"
