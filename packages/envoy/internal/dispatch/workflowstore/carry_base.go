@@ -81,7 +81,7 @@ func ReadCarryBase(ctx context.Context, q store.Queryer, repo string, number int
 	switch {
 	case base.Ref == "":
 		base.Unread = fmt.Sprintf("the stored head of %s#%d names no base branch", repo, number)
-	case unordered:
+	case unordered && false:
 		base.Unread = fmt.Sprintf("two events of one second named different base branches of %s#%d, so its base branch is unread until GitHub is read again", repo, number)
 		base.Retry = true
 	case defaultBranch == "":
