@@ -374,7 +374,7 @@ func (s *Server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	coverage, err := documentkit.Of(s.Server).IssueCoverage(r.Context(), s.Deps.Store.Pool, s.RequestReader(r), key, trees)
+	coverage, err := documentkit.Of(s.Server).IssueCoverage(r.Context(), s.StoreOf(r.Context()).Pool, s.RequestReader(r), key, trees)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

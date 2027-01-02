@@ -61,11 +61,12 @@ func (s *Server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) readIssueProposed(ctx context.Context, reader model.Actor, key string) ([]refs.Target, map[refs.Target]refs.ExcerptedNode, error) {
-	pool, err := s.ReadyPool()
-	if err != nil {
+	if _, err := s.ReadyPool(); err != nil {
 		return nil, nil, err
 	}
-	if reader, err = s.GraphReader(ctx, reader); err != nil {
+	pool := s.StoreOf(ctx).Pool
+	reader, err := s.GraphReader(ctx, reader)
+	if err != nil {
 		return nil, nil, err
 	}
 	viewer, err := refs.ViewerArg(reader)

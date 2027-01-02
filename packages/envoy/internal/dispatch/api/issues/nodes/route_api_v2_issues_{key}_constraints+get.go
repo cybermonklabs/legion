@@ -12,8 +12,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/constraints", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+		Sight: routing.SightPath, OnRequestPool: true,
+		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 		Description: "The constraints under the issue that the caller may see, in the order they were written: each with " +
 			"its address dispatch://constraint/<uuid>, id, standard, reference, measurement, value and taken_where (null " +
 			"where it holds none), author (the person or session that wrote it, null where the write named only a " +

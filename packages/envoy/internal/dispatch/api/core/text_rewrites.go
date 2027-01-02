@@ -4,12 +4,17 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *Server) AskReads() *asks.Reads {
-	return asks.NewReads(s.Deps.Store.Pool, asks.Settings{
+func (s *Server) AskReads() *asks.Reads { return s.askReadsOn(s.Deps.Store) }
+
+// AskReadsOf is AskReads on the store that the request's statements use (StoreOf).
+func (s *Server) AskReadsOf(ctx context.Context) *asks.Reads { return s.askReadsOn(s.StoreOf(ctx)) }
+
+func (s *Server) askReadsOn(held *store.Store) *asks.Reads {
+	return asks.NewReads(held.Pool, asks.Settings{
 		RewriteBound: AskRewriteBound(), QuestionWait: SideQuestionWait, Now: s.Clock().Now,
 		Unread: s.logUnreadEdit, Kept: keptSentences, QueueNamed: queueNamesSeen,
 	})

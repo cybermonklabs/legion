@@ -7,13 +7,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
-		Read:  core.ReadNoHistoryNoted(core.DocsCompactionNote),
+		Sight: core.SightPathForAPI, OnRequestPool: true, OwnerRules: []ownerrule.Rule{store.OwnerReadsAskOpenings, store.OwnerCountsAskMentions},
+		Read: core.ReadNoHistoryNoted(core.DocsCompactionNote),
 		Description: "The issue's decisions, read from the store: " +
 			"each live `decision` block node of any of its documents and each answered ask the issue " +
 			"asked, in the order of entries (below), with its block, ref and text, its text_sha256 (a decision's " +

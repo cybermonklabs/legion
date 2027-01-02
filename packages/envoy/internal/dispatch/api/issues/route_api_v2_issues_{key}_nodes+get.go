@@ -12,7 +12,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/nodes", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, OnRequestPool: true,
 		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory, WriteNote: "For a caller that sent " +
 			"Dispatch-Trees: 1, the document of each listed node's excerpt that is cut from a document's block and calls a footnote is " +
 			"read through the document service, for the definitions the excerpt's tree reads its calls with. " + core.DocsCompactionNote},
