@@ -1775,6 +1775,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (isCommentLikeEvent(event)) {
     targets.push({ queryKey: ["comments", key] }, conversationTree(key));
+    const thread = payloadString(event, "reply_to");
+    if (thread !== undefined) {
+      targets.push({
+        exact: true,
+        queryKey: issueCheckInQuery(key).queryKey,
+        when: (data) => field(field(data, "check_in"), "thread_id") === thread,
+      });
+    }
     const askId = payloadString(event, "ask_id");
     if (askId !== undefined) {
       targets.push({ queryKey: ["asks", key] }, inboxRowOfAsk(askId), ASK_COUNTS);

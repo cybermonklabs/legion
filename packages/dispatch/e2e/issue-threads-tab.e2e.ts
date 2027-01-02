@@ -67,7 +67,7 @@ import {
   sessionActor,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { expectView } from "./issue-views";
+import { expectView, threadsAt } from "./issue-views";
 import { sql } from "./psql";
 import { refPicker } from "./ref-picker";
 import { sqlLiteral } from "./seed";
@@ -173,10 +173,6 @@ function row(page: Page, threadId: string, seeded?: { readonly ask: string }): L
 
 function pane(page: Page): Locator {
   return page.locator("#issue-threads-panel [data-testid='inbox-pane']");
-}
-
-function threadsAt(key: string, record?: string): string {
-  return `${buildIssuePath({ key, kind: "threads", record })}?threads=1`;
 }
 
 async function expectAt(page: Page, path: string): Promise<void> {

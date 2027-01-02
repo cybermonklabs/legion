@@ -16,7 +16,8 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
-import { ApiError, api } from "../../api/client";
+import { issueCheckInQuery } from "../../api/check-ins";
+import { ApiError, api, type IssueCheckIn } from "../../api/client";
 import { keepItemRefusals } from "../../api/item-refusals";
 import {
   askThreadQuery,
@@ -143,7 +144,7 @@ function absent(): ApiError {
   return new ApiError(404, { error: "not found" });
 }
 
-function seededClient(asks: readonly ListedAsk[]): QueryClient {
+function seededClient(asks: readonly ListedAsk[], checkIn: IssueCheckIn | null): QueryClient {
   const client = new QueryClient({
     defaultOptions: {
       queries: {
@@ -181,6 +182,7 @@ function seededClient(asks: readonly ListedAsk[]): QueryClient {
     title: ISSUE.title,
   } as unknown as IssueDetails);
   client.setQueryData(["subscribers", ISSUE.key], []);
+  client.setQueryData(issueCheckInQuery(ISSUE.key).queryKey, { check_in: checkIn });
   for (const thread of THREADS) {
     client.setQueryData(commentQuery(thread.comment.id).queryKey, commentRead(thread.comment.id));
   }
@@ -232,9 +234,11 @@ function IssueThreads(): ReactNode {
 
 function drawThreadsTab({
   asks = [],
+  checkIn = null,
   width = WIDE,
 }: {
   readonly asks?: readonly ListedAsk[];
+  readonly checkIn?: IssueCheckIn | null;
   readonly width?: number;
 } = {}) {
   viewport.happyDOM.setViewport({ width });
@@ -245,7 +249,7 @@ function drawThreadsTab({
     },
   });
   const withdrawn = new Map<string, Promise<CommentRead>>();
-  const client = seededClient(asks);
+  const client = seededClient(asks, checkIn);
   const cached = (): CommentThreadPage => {
     const listed = client.getQueryData(issueCommentThreadsQuery(ISSUE.key).queryKey)?.pages[0];
     if (listed === undefined) throw absent();
@@ -410,6 +414,30 @@ test("the Threads tab draws its list and pane with the shared ListPane", async (
     "the list and pane frame's region, around both the list and the pane"
   ).toBeDefined();
   expect(frame?.getAttribute("aria-label")).toBeTruthy();
+});
+
+test("the row of the thread that holds the issue's check-in draws the Inbox's check-in mark, and no other row does", async () => {
+  drawThreadsTab({
+    checkIn: {
+      id: "check-in-1",
+      interval_hours: 2,
+      mark: { kind: "paused", since: null },
+      next_due_at: null,
+      now: "2026-11-26T12:00:00Z",
+      owner: "alice",
+      prompt: "Report here.",
+      session_id: "session-1",
+      session_title: "Release bot",
+      state: "paused",
+      thread_id: "c-4",
+    },
+  });
+  const held = await rowDrawn("reply:c-4");
+  await waitFor(() =>
+    expect(held.querySelector("[data-check-in-mark]")?.textContent).toBe("Paused")
+  );
+  expect(row("reply:c-5")?.querySelector("[data-check-in-mark]")).toBeNull();
+  expect(row("reply:c-3")?.querySelector("[data-check-in-mark]")).toBeNull();
 });
 
 test("with a question open beside the list and the focus on the page body, a digit picks its option and writes no priority", async () => {
