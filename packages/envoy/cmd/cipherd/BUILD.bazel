@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_te
 
 # gazelle:build_tags cipher_test_time_unit
 # gazelle:build_tags multiprocess
+# gazelle:build_tags testhooks
 # gazelle:exclude loss_notes_live_test.go
 
 go_library(
