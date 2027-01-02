@@ -963,14 +963,16 @@ func TestAnActorsRoleReplacesItsLiveGenerationOnlyAfterStoppingIt(t *testing.T) 
 // actor token controls role streams: each refused hello gets no launcher_hello_ack, its connection
 // closes, and it adds no launcher session or link. A role hello is admitted only in the activation
 // of its actor's open link, only when the actor's owner record holds that activation, the one Agent
-// Substrate answered the resume with, and only once that link's launcher is adopted: by the
-// daemon's adoption on that connection, or by the adoption the launcher names in its actor hello,
-// as after a daemon restart. A record that holds no activation while the link serves has the resume
-// sent again for it, and the hello is judged by the activation that answer names: admitted in act-2,
-// refused when it names none, and refused on a link of none. The controls are a resolver that
-// compares no activation and waits for no adoption, which admits the hello of the earlier
-// activation; a resolver that reads no record's activation, which admits the hello the record
-// refuses; and a resolver that sends no resume again, which refuses the hello the answer admits.
+// Substrate answered the resume with, and only once that link's launcher has answered the daemon's
+// adoption on that connection: the adoption the launcher names in its actor hello, as after a daemon
+// restart, is no proof of one, so a role on a link whose launcher answers no adoption is refused. A
+// record that holds no activation while the link serves has the resume sent again for it, and the
+// hello is judged by the activation that answer names: admitted in act-2, refused when it names
+// none, and refused on a link of none. The controls are a resolver that compares no activation and
+// waits for no adoption, which admits the hello of the earlier activation; a resolver that reads no
+// record's activation, which admits the hello the record refuses; a resolver that sends no resume
+// again, which refuses the hello the answer admits; and a resolver that takes the adoption a hello
+// names, which admits the role on the link that answered no adoption.
 func TestTheDaemonListenerAdmitsARoleOnlyInItsActorsAdoptedActivation(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -1044,7 +1046,7 @@ func TestTheDaemonListenerAdmitsARoleOnlyInItsActorsAdoptedActivation(t *testing
 		{"A's actor hello before any adoption", actorHello("act-2", ""), "", nil},
 		{"A's role on an actor link its launcher has not adopted", role(token(a, audience), a, "act-2"), refuseUnadopted, nil},
 		{"A's actor hello that names its adoption, as after a daemon restart", actorHello("act-2", testIssue), "", nil},
-		{"A's role on the link that names its adoption", role(token(a, audience), a, "act-2"), "", nil},
+		{"A's role on the link that names its adoption and answered no adoption on its connection", role(token(a, audience), a, "act-2"), refuseUnadopted, nil},
 		{"A's actor hello that names no activation", actorHello("", testIssue), "", nil},
 		{"A's role naming no activation on a link of none, while A's owner record holds none", role(token(a, audience), a, ""), refuseRecorded, recordHolds("")},
 		{"A's role naming no activation on a link of none, while A's owner record holds act-2", role(token(a, audience), a, ""), refuseRecorded, recordHolds("act-2")},
@@ -1064,6 +1066,45 @@ func TestTheDaemonListenerAdmitsARoleOnlyInItsActorsAdoptedActivation(t *testing
 		case tc.want != "" && !strings.Contains(logs.String(), "rejected hello ("+tc.want+")"):
 			t.Fatalf("%s: the listener's log does not name the refusal %q:\n%s", tc.name, tc.want, logs)
 		}
+	}
+}
+
+// The review's round-2 finding 2: a role hello is admitted only once its actor's launcher has
+// answered an adoption on its live connection, in the recorded activation. A fresh actor link whose
+// launcher names the issue's adoption in its hello, as after a lost connection, gets the adoption
+// sent again, with the issue's workspace and each role its launcher serves; until the launcher
+// answers it, the role's hello is refused, and once it answers, the role is admitted. Control: a
+// resolver that takes the adoption the hello names as proof, which admits the first role hello.
+func TestARoleIsAdmittedOnlyOnceItsLauncherAnsweredAnAdoptionOnItsLiveConnection(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	g.activation = "act-2"
+	g.r.adoptionWait = 300 * time.Millisecond
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	g.rolesConnected(owner.UID)
+	token := g.issuer.mint(t, g.issuer.actorClaims(owner.Atespace, owner.Name, owner.UID, g.actors.LauncherAudience()))
+	actorConn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: owner.Name, PodUID: owner.UID, LauncherID: "pid1-reconnected", Actor: true,
+		ActivationUID: "act-2", AdoptedIssue: testIssue, AdoptedRoles: []string{string(claim.RoleTester)}})
+	if refusal != "" {
+		t.Fatalf("the reconnected actor link that names its adoption was refused: %s", refusal)
+	}
+	reviewer := shimwire.LauncherHello{Token: token, Sandbox: owner.Name, PodUID: owner.UID, Role: string(claim.RoleReviewer),
+		LauncherID: "reviewer-reconnected", ActivationUID: "act-2"}
+	if _, refusal := g.hello(reviewer); refusal != refuseUnadopted {
+		t.Fatalf("the reviewer's hello on a link whose launcher answered no adoption = refusal %q, want %q: the adoption a hello names is no proof of one", refusal, refuseUnadopted)
+	}
+	adopted := g.answerAdoptions(actorConn)
+	frame := testwait.Receive(t, "the adoption sent again on the reconnected link", adopted)
+	first := g.adoptionsOf(owner.UID)[0]
+	if _, tester := frame.Roles[string(claim.RoleTester)]; frame.Issue != testIssue || frame.Workspace != first.Workspace || !tester {
+		t.Fatalf("the adoption sent again = issue %q, workspace %q, roles %v; want %s, the workspace of the first adoption %q, and the tester the launcher serves among its roles",
+			frame.Issue, frame.Workspace, slices.Sorted(maps.Keys(frame.Roles)), testIssue, first.Workspace)
+	}
+	if _, refusal := g.hello(reviewer); refusal != "" {
+		t.Fatalf("the reviewer's hello once the launcher answered the adoption on its connection = refusal %q, want it admitted", refusal)
 	}
 }
 
@@ -1244,9 +1285,14 @@ func TestAnEnrolledActorAgentIsReachedAgainAfterADaemonRestart(t *testing.T) {
 	}
 	resolve := restarted.LauncherResolver()
 	token := g.issuer.mint(t, g.issuer.actorClaims(owner.Atespace, owner.Name, owner.UID, g.actors.LauncherAudience()))
-	if _, refusal := g.helloTo(resolve, shimwire.LauncherHello{Token: token, Sandbox: owner.Name, PodUID: owner.UID, LauncherID: "pid1-again",
-		Actor: true, ActivationUID: "act-1", AdoptedIssue: testIssue}); refusal != "" {
+	actorConn, refusal := g.helloTo(resolve, shimwire.LauncherHello{Token: token, Sandbox: owner.Name, PodUID: owner.UID, LauncherID: "pid1-again",
+		Actor: true, ActivationUID: "act-1", AdoptedIssue: testIssue})
+	if refusal != "" {
 		t.Fatalf("the restarted daemon refused the actor link that names its adoption: %s", refusal)
+	}
+	// The restarted daemon adopted nothing into the actor: it sends the adoption again, from the issue's repository.
+	if frame := testwait.Receive(t, "the restarted daemon's adoption on the reconnected link", g.answerAdoptions(actorConn)); frame.Repo != "sjawhar/legion-smoke" || frame.DefaultBranch != "main" {
+		t.Fatalf("the restarted daemon's adoption names %s at %s, want the issue's repository sjawhar/legion-smoke at main", frame.Repo, frame.DefaultBranch)
 	}
 	conn, refusal := g.helloTo(resolve, shimwire.LauncherHello{Token: token, Sandbox: owner.Name, PodUID: owner.UID, Role: string(claim.RoleTester),
 		LauncherID: "tester-again", ActivationUID: "act-1", AgentPrograms: []string{shimwire.AgentProgramClaudeCode}, SendsReports: true})
@@ -1336,10 +1382,13 @@ func TestARunningRolesGitHubFilesAreRefreshedAfterADaemonRestart(t *testing.T) {
 	owner := g.owner(testIssue)
 	resolve := restarted.LauncherResolver()
 	token := g.issuer.mint(t, g.issuer.actorClaims(owner.Atespace, owner.Name, owner.UID, g.actors.LauncherAudience()))
-	if _, refusal := g.helloTo(resolve, shimwire.LauncherHello{Token: token, Sandbox: owner.Name, PodUID: owner.UID, LauncherID: "pid1-again",
-		Actor: true, ActivationUID: "act-1", AdoptedIssue: testIssue}); refusal != "" {
+	actorConn, refusal := g.helloTo(resolve, shimwire.LauncherHello{Token: token, Sandbox: owner.Name, PodUID: owner.UID, LauncherID: "pid1-again",
+		Actor: true, ActivationUID: "act-1", AdoptedIssue: testIssue, AdoptedRoles: []string{string(claim.RoleTester), string(claim.RoleReviewer),
+			string(claim.RoleArchitect), string(claim.RoleImplementer)}})
+	if refusal != "" {
 		t.Fatalf("the restarted daemon refused the actor link that names its adoption: %s", refusal)
 	}
+	testwait.Receive(t, "the restarted daemon's adoption on the reconnected link", g.answerAdoptions(actorConn))
 	sent := map[claim.Role]chan map[string]string{}
 	for _, spec := range []runtime.SpawnSpec{tester, reviewer, architect, implementer} {
 		conn, refusal := g.helloTo(resolve, shimwire.LauncherHello{Token: token, Sandbox: owner.Name, PodUID: owner.UID, Role: string(spec.Role),

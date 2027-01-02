@@ -94,6 +94,10 @@ type Options struct {
 	RoleApps          appauth.RoleApps
 	Log               *slog.Logger
 	Now               func() time.Time
+	// IssueRepository reads an issue's repository and its default branch, as the daemon's launches read them. The
+	// runtime reads it to send an issue actor's adoption again on the reconnected link of a launcher that this
+	// runtime adopted nothing into, as after the daemon's restart (readopt).
+	IssueRepository func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
 }
 
 // StoredProcess is what the daemon's store holds of a claim's current process: its locator, its role
@@ -141,6 +145,7 @@ type Runtime struct {
 	heldSlots      func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error)
 	taskBranches   func(ctx context.Context, issue string) ([]string, error)
 	claimProcess   func(ctx context.Context, token claim.Token) (StoredProcess, bool, error)
+	issueRepo      func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
 	roleApps       appauth.RoleApps
 	adoptionWait   time.Duration
 	log            *slog.Logger
@@ -157,6 +162,7 @@ type Runtime struct {
 	mu       sync.Mutex
 	watch    map[claim.Token]runtime.Locator
 	repos    map[string]ghrepo.Repository
+	places   map[string]runtime.SpawnSpec // by key, the place of the last adoption into an issue's actor (adoptedPlace), which readopt sends again
 	sessions map[claim.Token]launchedSession
 	gitHub   map[gitHubSlot]slotGitHub
 	orphans  map[claim.Token]time.Time // when ReconcileOrphans first saw each unknown claim's generation run
@@ -204,11 +210,11 @@ func New(opts Options) (*Runtime, error) {
 		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
 		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, tokens: opts.Tokens, leakCheck: opts.LeakCheck, github: opts.GitHub,
 		renames: opts.RepositoryRenames, planAgents: opts.PlanAgents, heldSlots: opts.HeldSlots, roleApps: opts.RoleApps, taskBranches: opts.TaskBranches,
-		rescue: opts.Rescue, log: opts.Log, now: opts.Now, claimProcess: opts.ClaimProcess,
+		rescue: opts.Rescue, log: opts.Log, now: opts.Now, claimProcess: opts.ClaimProcess, issueRepo: opts.IssueRepository,
 		links: launcherconn.NewLinks(), adoptionWait: adoptionWait,
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
 		gitHub:  map[gitHubSlot]slotGitHub{},
-		orphans: map[claim.Token]time.Time{}, known: map[string]Owner{},
+		orphans: map[claim.Token]time.Time{}, known: map[string]Owner{}, places: map[string]runtime.SpawnSpec{},
 	}
 	if len(r.issueRoles) == 0 {
 		r.issueRoles = slices.Clone(claim.Roles)

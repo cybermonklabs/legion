@@ -503,9 +503,23 @@ func (r *Runtime) adopt(ctx context.Context, link *launcherconn.Link, owner Owne
 	if owner.Kind == OwnerIssue {
 		r.mu.Lock()
 		r.repos[owner.Key] = spec.Repository
+		r.places[owner.Key] = adoptedPlace(spec)
 		r.mu.Unlock()
 	}
 	return nil
+}
+
+// adoptedPlace is what an issue actor's adoption reads of spec: the issue, its repository and default branch, the git
+// origin's base URL and the origin's CA bundle.
+func adoptedPlace(spec runtime.SpawnSpec) runtime.SpawnSpec {
+	place := runtime.SpawnSpec{Issue: spec.Issue, Repository: spec.Repository, DefaultBranch: spec.DefaultBranch}
+	if base := spec.Env[workspace.GitBaseURLVariable]; base != "" {
+		place.Env = map[string]string{workspace.GitBaseURLVariable: base}
+	}
+	if ca := spec.Secrets[workspace.GitOriginCASecret]; ca != "" {
+		place.Secrets = map[string]string{workspace.GitOriginCASecret: ca}
+	}
+	return place
 }
 
 func (r *Runtime) nameSession(loc runtime.Locator, spec runtime.SpawnSpec, fresh string) {

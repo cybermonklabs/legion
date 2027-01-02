@@ -2,12 +2,14 @@ package actors
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 )
@@ -35,15 +37,16 @@ const (
 // LauncherResolver authenticates each launcher hello by its actor token, verified for the launcher
 // audience: the token proves the actor (its atespace, name and UID), never a role. The hello must
 // name that actor, and the actor must be one this daemon owns, by its live owner record. An actor
-// hello takes the actor link; a role hello is admitted only for a slot that the daemon adopts into
-// an actor of the record's kind, only in the activation of the actor's open link, only when that
-// is the activation the owner record holds (Owner.Activation: the UID Agent Substrate answered
-// the daemon's last resume with, which the daemon writes before it waits for the link), and only
-// once that link's launcher is adopted for the record's key: by the daemon's adoption on that
-// connection, or by the first adoption the launcher names in its hello. A record that holds no
-// activation while the link serves has the resume sent again for it (activationFor), and the hello
-// is judged by the record that answer leaves: one that still holds none admits no role. Its claim
-// is the record's: the issue's role, or the project's controller.
+// hello takes the actor link; one whose launcher says it is adopted for the record's key, as after
+// the daemon's restart, has the adoption sent again on its link (readopt). A role hello is admitted
+// only for a slot that the daemon adopts into an actor of the record's kind, only in the activation
+// of the actor's open link, only when that is the activation the owner record holds
+// (Owner.Activation: the UID Agent Substrate answered the daemon's last resume with, which the
+// daemon writes before it waits for the link), and only once that link's launcher has answered an
+// adoption OK on that connection: the adoption its launcher names in its hello is no proof of one.
+// A record that holds no activation while the link serves has the resume sent again for it
+// (activationFor), and the hello is judged by the record that answer leaves: one that still holds
+// none admits no role. Its claim is the record's: the issue's role, or the project's controller.
 func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 	return func(hello shimwire.LauncherHello) (stream.LauncherHandler, shimwire.LauncherHelloAck, string) {
 		ctx, cancel := context.WithTimeout(context.Background(), helloBound)
@@ -74,7 +77,11 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 				return nil, shimwire.LauncherHelloAck{}, refuseOtherIssue
 			}
 			r.keep(owner)
-			return r.links.Accept(owner.UID, hello, true), ack, ""
+			link := r.links.Accept(owner.UID, hello, true)
+			if hello.AdoptedIssue == owner.Key {
+				go r.readopt(link, owner)
+			}
+			return link, ack, ""
 		}
 		slot := claim.Agent(hello.Role)
 		var served []string
@@ -114,7 +121,7 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 			r.log.Info("actor runtime: a role hello is refused: it is not of the activation its actor's owner record holds",
 				"actor", actor.Name, "role", hello.Role, "activation", hello.ActivationUID, "recordedActivation", recorded.Activation)
 			return nil, shimwire.LauncherHelloAck{}, refuseRecorded
-		case link.AdoptedIssue != owner.Key && !r.awaitAdopted(ctx, link):
+		case !r.awaitAdopted(ctx, link):
 			return nil, shimwire.LauncherHelloAck{}, refuseUnadopted
 		}
 		return r.launchers.Accept(token, issue, owner.CreatedAt, hello), ack, ""
@@ -125,6 +132,83 @@ func (r *Runtime) awaitAdopted(ctx context.Context, link *launcherconn.Link) boo
 	waiting, cancel := context.WithTimeout(ctx, r.adoptionWait)
 	defer cancel()
 	return link.AwaitAdopted(waiting)
+}
+
+// adoptedOn says whether the launcher has answered an adoption OK on link's connection already.
+func adoptedOn(link *launcherconn.Link) bool {
+	now, cancel := context.WithCancel(context.Background())
+	cancel()
+	return link.AwaitAdopted(now)
+}
+
+// readopt sends the owner's adoption again on the new link of a launcher that says it is adopted for the owner's
+// key, as after the daemon's restart or a connection that ended: no role's hello is admitted until the launcher has
+// answered an adoption on its live connection. The adoption is built as a spawn builds it (adoption), with each slot
+// the launcher serves, from the place this runtime last adopted the actor into, or, when it adopted nothing into it,
+// from the issue's repository and default branch (Options.IssueRepository); a controller's adoption names no place.
+// The launcher, whose workspace is provisioned, writes the adoption's files and runs no provision again. Nothing is
+// sent once an adoption on the link was answered, as a spawn's, or to a record that is intended deleted.
+func (r *Runtime) readopt(link *launcherconn.Link, owner Owner) {
+	ctx, cancel := context.WithTimeout(context.Background(), launchBound)
+	defer cancel()
+	if served, err := r.links.Await(ctx, owner.UID, owner.UID); err != nil || served != link || adoptedOn(link) {
+		return
+	}
+	warn := func(msg string, err error) {
+		r.log.Warn("actor runtime: "+msg+"; the roles' hellos on the link wait for a spawn's adoption", "key", owner.Key, "actor", owner.Name, "uid", owner.UID, "error", err)
+	}
+	current, ok, err := r.owners.ByUID(ctx, owner.UID)
+	switch {
+	case err != nil:
+		warn("the adoption of a reconnected launcher cannot read its owner record", err)
+		return
+	case !ok || current.Deleting() || current.Key != owner.Key:
+		return
+	}
+	place, err := r.placeOf(ctx, current)
+	if err != nil {
+		warn("the adoption of a reconnected launcher has no place", err)
+		return
+	}
+	frame, err := r.adoption(ctx, current, place, withServed(r.slots(current.Kind), link.Roles()))
+	if err != nil {
+		warn("the adoption of a reconnected launcher cannot be built", err)
+		return
+	}
+	if adoptedOn(link) {
+		return
+	}
+	result, err := link.Adopt(ctx, frame)
+	switch {
+	case err != nil:
+		warn("the adoption sent again to a reconnected launcher got no answer", err)
+	case !result.OK:
+		warn("the reconnected launcher refused the adoption sent again", errors.New(result.Error))
+	default:
+		r.log.Info("actor runtime: a reconnected launcher answered the adoption sent again", "key", owner.Key, "actor", owner.Name, "uid", owner.UID)
+	}
+}
+
+// placeOf is the place an adoption into the owner's actor names: the last this runtime adopted it into, or the issue's
+// repository and default branch. A controller's adoption names none.
+func (r *Runtime) placeOf(ctx context.Context, owner Owner) (runtime.SpawnSpec, error) {
+	if owner.Kind == OwnerController {
+		return runtime.SpawnSpec{}, nil
+	}
+	r.mu.Lock()
+	place, ok := r.places[owner.Key]
+	r.mu.Unlock()
+	if ok {
+		return place, nil
+	}
+	if r.issueRepo == nil {
+		return runtime.SpawnSpec{}, fmt.Errorf("this runtime adopted nothing into the actor of %s and reads no issue's repository", owner.Key)
+	}
+	repo, branch, err := r.issueRepo(ctx, owner.Key)
+	if err != nil {
+		return runtime.SpawnSpec{}, fmt.Errorf("read the repository of %s: %w", owner.Key, err)
+	}
+	return runtime.SpawnSpec{Issue: owner.Key, Repository: repo, DefaultBranch: branch}, nil
 }
 
 // roleClaim is the claim of the slot in the owner's actor, and its issue: a slot the daemon adopts

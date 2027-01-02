@@ -372,6 +372,10 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		// No agent of the rig waits for its own job, so an operator's suspend is not held.
 		OwnJobWaits: func(string) bool { return false },
 		Log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+		// Each issue of the rig is in the repository its specs name (spec).
+		IssueRepository: func(context.Context, string) (ghrepo.Repository, string, error) {
+			return ghrepo.MustParse("sjawhar/legion-smoke"), "main", nil
+		},
 	}
 	for _, opt := range opts {
 		opt(&options)
@@ -472,6 +476,31 @@ func (g *rig) launch(actor substrate.Actor) {
 			}
 		}
 	}()
+}
+
+// answerAdoptions plays the PID 1 of a reconnected actor link: it answers each adoption on conn OK
+// and sends it on the returned channel.
+func (g *rig) answerAdoptions(conn net.Conn) <-chan shimwire.LauncherAdopt {
+	adopted := make(chan shimwire.LauncherAdopt, 8)
+	go func() {
+		writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
+		for {
+			line, err := reader.ReadLine()
+			if err != nil {
+				return
+			}
+			if frame, err := shimwire.Decode(line); err == nil {
+				if adopt, ok := frame.(shimwire.LauncherAdopt); ok {
+					_ = writer.WriteFrame(shimwire.LauncherAdoptResult{ID: adopt.ID, Issue: adopt.Issue, OK: true})
+					select {
+					case adopted <- adopt:
+					default:
+					}
+				}
+			}
+		}
+	}()
+	return adopted
 }
 
 // rolesConnected waits until each role of the actor's first adoption since its launch has said

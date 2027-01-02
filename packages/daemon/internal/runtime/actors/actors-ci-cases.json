@@ -52,7 +52,8 @@
     "TestCleanupClosesARecordWithNoRequestIDAndSendsNoCreate",
     "TestARefusedResumeThatTheNextDaemonFinishesKeepsTheSuspendAndItsTimer",
     "TestTheReplayAtStartFinishesADeleteWhoseReplyWasLost",
-    "TestAnOperatorsResumeReportsRunningOnlyFromALinkOfTheRecordedActivation"
+    "TestAnOperatorsResumeReportsRunningOnlyFromALinkOfTheRecordedActivation",
+    "TestARoleIsAdmittedOnlyOnceItsLauncherAnsweredAnAdoptionOnItsLiveConnection"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",

@@ -197,6 +197,8 @@ type actorFactory struct {
 	launchReads *appauth.LaunchReads
 	github      actors.GitHubCredentials
 	roleApps    appauth.RoleApps
+	// issueRepository reads an issue's repository and default branch, as the daemon's launches do (plan.repository).
+	issueRepository func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
 }
 
 type actorGitHub struct {
@@ -226,7 +228,7 @@ func (g actorGitHub) OutsideTaskBundle(ctx context.Context, lease appauth.Outsid
 }
 
 func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ string, apps appauth.Source, roleApps appauth.RoleApps,
-	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+	issueRepository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 	_ func() bool) (runtime.Runtime, error) {
 	client, conn, err := substrate.DialControl(substrate.Control{Origin: f.reads.block.APIAddress, TokenFile: f.reads.block.APITokenFile})
 	if err != nil {
@@ -236,7 +238,7 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 		<-ctx.Done()
 		_ = conn.Close()
 	}()
-	f.roleApps = roleApps
+	f.roleApps, f.issueRepository = roleApps, issueRepository
 	if apps != nil {
 		f.tokens = newImplementTokens(apps, f.serving)
 		f.leakCheck = leakCheckSource(apps, f.githubAPI, f.cfg.LeakCheck)
@@ -302,7 +304,8 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		ClaimProcess: func(ctx context.Context, token claim.Token) (actors.StoredProcess, bool, error) {
 			return storedProcess(st.ReadClaim(ctx, token))
 		},
-		RoleApps: f.roleApps,
+		RoleApps:        f.roleApps,
+		IssueRepository: f.issueRepository,
 	}
 	if f.agentRuns != nil {
 		opts.AgentRuns = f.agentRuns

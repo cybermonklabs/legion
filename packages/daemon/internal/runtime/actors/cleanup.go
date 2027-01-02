@@ -141,6 +141,7 @@ func (r *Runtime) finishDelete(ctx context.Context, owner Owner, resend bool) er
 	}
 	r.mu.Lock()
 	delete(r.repos, owner.Key)
+	delete(r.places, owner.Key)
 	delete(r.known, owner.Key)
 	r.mu.Unlock()
 	r.log.Info("actor runtime: deleted an actor and its volume", "key", owner.Key, "actor", owner.Name, "uid", owner.UID, "reason", owner.DeleteReason)
