@@ -84,10 +84,10 @@ func TestEachNewV1RouteIsRefused(t *testing.T) {
 	}
 }
 
-// TestNoServedRouteAnswersForAnEndedV1Route holds for /api/v1 what TestEachEndedV2RouteNamesAServedSuccessor
-// holds for /api/v2. Where a served route matches the address of a deleted one, as GET /widgets/{id} does
-// for GET /widgets/known, the served route answers it. An ended route whose code still stands answers its
-// own address with a 410.
+// TestNoServedRouteAnswersForAnEndedV1Route refuses a deleted route whose address a served one matches, as
+// GET /widgets/{id} matches GET /widgets/known, since the served route would answer it. An ended route
+// whose code still stands answers its own address with a 410, and /api/v1 goes as a whole. Routes of
+// /api/v2 stay, so TestEachEndedV2RouteNamesAServedSuccessor refuses such an address there at once.
 func TestNoServedRouteAnswersForAnEndedV1Route(t *testing.T) {
 	t.Parallel()
 	stands := endedNames(apptest.New(t, apptest.WithoutTestHooks()))
