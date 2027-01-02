@@ -1572,3 +1572,13 @@ func (h *harness) wantRound(want string) Claim {
 	}
 	return c
 }
+
+func (h *harness) lastStartCall() fake.Call {
+	calls := h.rt.Calls()
+	for i := len(calls) - 1; i >= 0; i-- {
+		if calls[i].Method == "Spawn" || calls[i].Method == "Resume" {
+			return calls[i]
+		}
+	}
+	return fake.Call{}
+}

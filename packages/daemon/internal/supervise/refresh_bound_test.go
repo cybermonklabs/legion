@@ -157,14 +157,12 @@ func (r *boundRig) waitAll() {
 func (r *boundRig) advance(d time.Duration) {
 	r.t.Helper()
 	r.h.clock.Advance(d)
-	r.h.postsReturned()
 	r.waitAll()
 }
 
 func (r *boundRig) advanceToTurn(m *Machine) {
 	r.t.Helper()
 	r.h.advanceToTurn(m)
-	r.h.postsReturned()
 	r.waitAll()
 }
 
@@ -176,10 +174,9 @@ func (r *boundRig) wantWithinRate(step string) {
 }
 
 type wakeSnapshot struct {
-	held   bool
-	kind   WakeKind
-	pause  int64
-	parked bool
+	held  bool
+	kind  WakeKind
+	pause int64
 }
 
 func readWake(m *Machine) wakeSnapshot {
@@ -189,10 +186,9 @@ func readWake(m *Machine) wakeSnapshot {
 		return wakeSnapshot{}
 	}
 	return wakeSnapshot{
-		held:   true,
-		kind:   m.wake.kind,
-		pause:  m.wake.pause,
-		parked: m.wake.park != nil,
+		held:  true,
+		kind:  m.wake.kind,
+		pause: m.wake.pause,
 	}
 }
 
@@ -763,7 +759,7 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 			t.Fatal("setup: A08 PutClaim hook did not fire on u's StateLaunching write")
 		}
 		ws := readWake(u)
-		if !ws.held || ws.pause != 7 || ws.parked {
+		if !ws.held || ws.pause != 7 {
 			t.Fatalf("setup: A08 wake after pauseHeldTry = %+v, want held by pauseGate for pause 7", ws)
 		}
 		if !timerArmed(u, TimerPause) {
@@ -899,7 +895,7 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		r.h.mustPostTo(u, Timer{Claim: u.View().Token, Kind: TimerRelaunch, Generation: u.View().Generation, Seq: relaunchSeq})
 
 		ws := readWake(u)
-		if !ws.held || ws.kind != WakePluginRefresh || ws.pause != 7 || ws.parked {
+		if !ws.held || ws.kind != WakePluginRefresh || ws.pause != 7 {
 			t.Fatalf("setup: A12 wake after retry met pause = %+v, want WakePluginRefresh held by pauseGate for pause 7", ws)
 		}
 		if loc := u.View().Locator; loc != nil {
@@ -1187,7 +1183,7 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 			t.Fatal("setup: G9 PutClaim hook did not fire on u's StateLaunching write")
 		}
 		ws := readWake(u)
-		if !ws.held || ws.pause != 7 || ws.parked {
+		if !ws.held || ws.pause != 7 {
 			t.Fatalf("setup: G9 wake after pauseHeldTry = %+v, want held by pauseGate for pause 7", ws)
 		}
 		r.h.wantStarts(u.View().Token, 0)

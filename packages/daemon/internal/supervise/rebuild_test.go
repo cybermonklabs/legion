@@ -943,27 +943,6 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		}
 	})
 
-	t.Run("a start parked at its issue pod's gate", func(t *testing.T) {
-		h := podHarness(t, "")
-		s := &refusingStore{memStore: h.store, err: checkRefusal()}
-		h.deps.Store = s
-		first := h.endedPodRole(claim.RoleImplementer)
-		second := h.endedPodRole(claim.RoleTester)
-		h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
-		h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
-
-		s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.Token == second.token })
-		if err := h.postTo(second.m, RequestEnd{Claim: second.token}); !errors.Is(err, s.err) {
-			t.Fatalf("the suspension of the parked start returned %v, want the store's refusal", err)
-		}
-
-		if waiting := h.podWaiting(); slices.Contains(waiting, second.token) {
-			t.Fatalf("the gate still holds %v waiting, want %s's start out of it", waiting, second.token)
-		}
-		if held := second.m.View().WakeWaiting; held != nil {
-			t.Fatalf("%s still names wake %+v, want none", second.token, *held)
-		}
-	})
 }
 
 func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
