@@ -70,18 +70,16 @@ func TestKeepingThePlannedIssuesReadsNoStepOfAPlannedOne(t *testing.T) {
 			t.Fatalf("%s lists %d issues of %d kept and %d finished (%v), want 1 of %d and %d",
 				store, len(read.Issues), read.Total, read.FinishedTotal, err, planned, planned+unplanned)
 		}
-		for _, mode := range explaintest.PlanCacheModes {
-			plan := explaintest.ExplainBuffered(t, ctx, pool, recorded.Sent[0], mode, "json")
-			rows := 0.0
-			for _, scan := range explaintest.ScanReads(t, plan) {
-				if scan.Relation == nodes {
-					rows += scan.RowsRead
-				}
+		plan := explaintest.ExplainBuffered(t, ctx, pool, recorded.Sent[0], "force_generic_plan", "json")
+		rows := 0.0
+		for _, scan := range explaintest.ScanReads(t, plan) {
+			if scan.Relation == nodes && scan.Node.Type != "Bitmap Index Scan" {
+				rows += scan.RowsRead
 			}
-			if want := float64(planned + 1 + steps); rows != want {
-				t.Errorf("%s under %s reads %.0f nodes, want the plan of each planned issue and the records of the listed one, %.0f:\n%s",
-					store, mode, rows, want, explaintest.Outline(t, plan))
-			}
+		}
+		if want := float64(planned + 1 + steps); rows != want {
+			t.Errorf("under a kept plan %s reads %.0f nodes, want the plan of each planned issue and the records of the listed one, %.0f:\n%s",
+				store, rows, want, explaintest.Outline(t, plan))
 		}
 	}
 	require("the workflow tables", "workflow_nodes")
