@@ -14,8 +14,8 @@ import {
 } from "./host-records-runtime";
 
 const TOLD_AFTER_MS = 60_000;
-const COUNT_S = 5;
 const STAYS_MS = 20_000;
+const LATE_MS = 30_000;
 const RESTS_MS = 5_000;
 const BEGAN = "Envoy cannot use this session's message records";
 const ENDED = "Envoy can use this session's message records again";
@@ -26,22 +26,36 @@ interface Row {
   readonly text: string;
 }
 
+/** A running session of one host, whose records can fall silent, and whose model keeps each request. */
 export interface LineSession {
   readonly relay: Relay;
   readonly id: string;
   readonly dir: string;
   readonly tag: (label: string) => string;
+  /** Asks the agent for one turn, and does not wait for its end. */
   readonly prompt: (words: string) => Promise<unknown>;
+  /** Asks for a turn with one tool call, whose first answer the model holds until the returned function is called. */
   readonly heldTurn: (words: string) => Promise<() => void>;
+  /** The text of each request to the model, in order. */
   readonly requests: () => Promise<readonly string[]>;
+  /** Each row that the conversation shows the agent, in order. */
   readonly rows: () => Promise<readonly Row[]>;
+  /** The notices that the host keeps for the agent and has not shown yet. */
   readonly kept: () => Promise<string>;
+  /** Lets each read of the records wait without an answer, or answers all of them again. */
   readonly silence: (isSilent: boolean) => Promise<void>;
+  /** When the session asked its records to read. */
   readonly asked: () => Promise<readonly number[]>;
+  /** How many turns were cut off. */
   readonly cutOff: () => Promise<number>;
   readonly capture: (label: string) => Promise<void>;
+  /** Where the line is a queued card, which starts a turn in an idle session. */
   readonly isCard?: true;
+  /** Where the host stores a line that comes during a turn only with the request that carries it. */
+  readonly storesLate?: true;
+  /** Where the agent reads a notice only at a tool call. */
   readonly readsAtToolCalls?: true;
+  /** The turn in which a working agent reads the line, where the host lets it wait for the turn's end. */
   readonly workingReadsIn?: "the next turn";
 }
 
@@ -57,6 +71,7 @@ async function requestsSince(session: LineSession, from: number): Promise<readon
   return (await session.requests()).slice(from);
 }
 
+/** The model answers at once, so an agent with no held turn rests once its requests stop. */
 async function rests(session: LineSession): Promise<number> {
   for (let seen = -1; ; ) {
     const now = (await session.requests()).length;
@@ -86,10 +101,11 @@ async function begins(session: LineSession, label: string): Promise<Outage> {
   return { words, delivery, askedAt };
 }
 
-async function lineComes(session: LineSession, past: number): Promise<void> {
-  await until(
+/** When the driver first saw the line, in a row or kept for the agent. */
+async function lineComes(session: LineSession, past: number): Promise<number> {
+  return await until(
     "the line that the records do not answer",
-    async () => ((await told(session, BEGAN)) > past ? true : undefined),
+    async () => ((await told(session, BEGAN)) > past ? Date.now() : undefined),
     TOLD_AFTER_MS + 90_000
   );
 }
@@ -113,8 +129,11 @@ async function ends(
   { words, delivery }: Outage,
   past: { readonly began: number; readonly ended: number },
   forAMessage: number
-): Promise<number> {
+): Promise<"read" | "unread"> {
   const from = (await session.requests()).length;
+  const line =
+    session.readsAtToolCalls === true && times(await session.kept(), BEGAN) > 0 ? "unread" : "read";
+  const more = line === "read" ? 1 : 0;
   await session.silence(false);
   await session.relay.done(delivery);
   await rests(session);
@@ -125,52 +144,56 @@ async function ends(
     requests: after.length,
     withTheMessage: after.filter((body) => body.includes(words)).length,
     forAMessage,
+    line,
   });
   assert.equal(await shown(session, words), 1, "The message that waited did not show once");
   assert.deepEqual(
     { began: await told(session, BEGAN), ended: await told(session, ENDED) },
-    { began: past.began + 1, ended: past.ended + 1 },
-    "The agent was not told exactly once that its records answer again"
+    { began: past.began + more, ended: past.ended + more },
+    line === "read"
+      ? "The agent was not told exactly once that its records answer again"
+      : "A line that the agent had not read stayed, or its end was told, after the records answered again"
   );
+  const most = forAMessage + (session.isCard === true ? 1 : 0);
   assert(
-    after.length <= forAMessage,
-    `The end of the outage brought ${after.length} requests, and the message alone brings ${forAMessage}`
+    after.length <= most,
+    `The end of the outage brought ${after.length} requests, and the message with a card brings ${most}`
   );
   assert(after.at(-1)?.includes(words), "The agent was not asked to read the message that waited");
-  return after.length;
+  return line;
 }
 
 async function toAnIdleAgent(session: LineSession, forAMessage: number): Promise<void> {
   const past = { began: await told(session, BEGAN), ended: await told(session, ENDED) };
   const from = await rests(session);
   const outage = await begins(session, "idle-waits");
-  await lineComes(session, past.began);
+  const seenAt = await lineComes(session, past.began);
   await Bun.sleep(STAYS_MS);
   const line = (await session.rows()).filter(({ text }) => text.includes(BEGAN))[past.began];
   const seconds = Number(SILENT_FOR.exec(line?.text ?? (await session.kept()))?.[1]);
   const forTheLine = (await requestsSince(session, from)).length;
-  const toldAfterMs = line === undefined ? undefined : line.at - outage.askedAt;
+  const toldAfterMs = Math.min(line?.at ?? seenAt, seenAt) - outage.askedAt;
   record(join(session.dir, "line-stops-nothing.jsonl"), {
     at: Date.now(),
     step: "idle",
     requestsForTheLine: forTheLine,
     toldAfterMs,
+    toldFrom: line !== undefined && line.at <= seenAt ? "its row" : "first seen",
     silentForSeconds: seconds,
-    firstRefusalMs:
-      toldAfterMs === undefined ? undefined : toldAfterMs - (seconds - COUNT_S) * 1_000,
   });
   await stillHeld(session, outage, past);
+  assert(Number.isFinite(seconds), "The notice does not name why its records did not answer");
   assert.equal(
     forTheLine,
     session.isCard === true ? 1 : 0,
     "The line brought another number of requests to an idle agent than it may"
   );
   assert(
-    seconds * 1_000 >= TOLD_AFTER_MS,
-    `The line says that the records were silent for ${seconds} seconds`
+    toldAfterMs > TOLD_AFTER_MS,
+    `The line came ${toldAfterMs} ms after the first read that the records did not answer`
   );
   const beforeTheEnd = (await session.requests()).length;
-  await ends(session, outage, past, forAMessage);
+  const more = (await ends(session, outage, past, forAMessage)) === "read" ? 1 : 0;
   const withTheMessage = await requestsSince(session, beforeTheEnd);
   if (session.readsAtToolCalls !== true)
     assert.equal(
@@ -183,8 +206,10 @@ async function toAnIdleAgent(session: LineSession, forAMessage: number): Promise
   const last = (await session.requests()).at(-1) ?? "";
   assert.deepEqual(
     { began: times(last, BEGAN), ended: times(last, ENDED) },
-    { began: past.began + 1, ended: past.ended + 1 },
-    "The agent does not read each line once"
+    { began: past.began + more, ended: past.ended + more },
+    more === 1
+      ? "The agent does not read each line once"
+      : "The agent read a line of an outage that was over before it could read the line"
   );
   await session.capture("idle-answered");
 }
@@ -203,7 +228,9 @@ async function toAWorkingAgent(session: LineSession, forAMessage: number): Promi
   const outage = await begins(session, "working-waits");
   const before = (await requestsSince(session, from)).length;
   assert(before < forATurn, "The turn was over before the line came, so nothing was held");
-  await lineComes(session, past.began);
+  if (session.storesLate === true)
+    await Bun.sleep(Math.max(0, outage.askedAt + TOLD_AFTER_MS + LATE_MS - Date.now()));
+  else await lineComes(session, past.began);
   await Bun.sleep(STAYS_MS);
   const meanwhile = (await requestsSince(session, from)).length - before;
   release();
@@ -270,6 +297,7 @@ async function toAWorkingAgent(session: LineSession, forAMessage: number): Promi
   await session.capture("working-answered");
 }
 
+/** The line that a session's records do not answer comes to an idle agent, and then to one that works. */
 export async function lineStopsNothing(session: LineSession): Promise<void> {
   const from = await rests(session);
   const plain = session.tag("without-an-outage");
@@ -283,6 +311,7 @@ export async function lineStopsNothing(session: LineSession): Promise<void> {
 
 const WRONG_CALL = 'HOST-RECORDS-TOOL:envoy_subscribe:{"topics":7}';
 
+/** Oh My Pi refuses the held turn's tool call by itself, since a call that saves a follow would wait for the records. */
 export async function piLineStopsNothing(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay, door, model } = scenarios;
   const host = scenarios.pi(dir);
