@@ -38,9 +38,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"rests on moves the readiness of each task that produces work and of the generated merger and retro "+
 			"checks of those that merge separately, and the daemon reads an issue again only on an event "+
 			"of it; design_gates_open, beside design_gates alone, whether the gate those documents hold is "+
-			"open, or null where the daemon does not know, which Dispatch's merge bot reads: Dispatch stores it from "+
-			"the Legion daemon of the issue's own project alone, ignores it from any other caller, and keeps the "+
-			"stored value where it is left out; and "+
+			"open, or null where the daemon does not know, which Dispatch's merge bot reads, and which keeps its "+
+			"stored value where it is left out. Both are taken from the Legion daemon of the issue's own project "+
+			"alone, on its own broker token that names the project and holds legion-status: a patch of any other "+
+			"caller that names design_gates is refused with 403, STEP_WRITER where no other rule refuses it first, and "+
+			"writes none of its fields; and "+
 			"refuse_open_foreign_children, true beside a status of "+
 			"retro or done, which the Legion daemon's acceptance writes send: while a child of another project is open "+
 			"(any status but done, or, for retro, any status but done and icebox), the write changes nothing and is 409 FOREIGN_CHILD_OPEN, naming in "+
@@ -52,6 +54,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"400 INVALID_ISSUE. "+
 			issuekit.LimitedAssigneeDescription+
 			issuekit.LimitedPrioritiesDescription+
+			issuekit.LimitedRouteDescription+
 			issueFoldDescription+
 			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
 			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+
@@ -161,6 +164,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.IssueStatusInvalidRefusal,
 			ParentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
+			apicode.Refusal{Condition: apicode.DesignGateWriterNotTheDaemon, Code: apicode.StepWriter},
 			apicode.Refusal{Condition: apicode.LegionLabelRemovalNotPermitted, Code: apicode.LegionLabelNotPermitted},
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
 			apicode.Refusal{Condition: apicode.ExternalURLInvalid, Code: apicode.InvalidURL},

@@ -15,6 +15,7 @@ func TestTheVersionsWithoutWordsAreReadOldestFirstByTheirIndexAlone(t *testing.T
 	ctx := t.Context()
 	database := openTestStore(t)
 	seedPrimaryDocument(t, database, "DEM-1", "has its words", "is kept as a difference", "waits longest", "waits")
+	makeVersionWords(t, database)
 	execFixture(t, ctx, database, "seed a file, which has no words", `
 		with file as (
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)

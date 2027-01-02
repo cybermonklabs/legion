@@ -7,12 +7,12 @@
 # must fail: TestNoEndOfALoginLosesWhatItsTokenWasIssuedFor/a_login_that_replaces_it
 --- a/packages/envoy/internal/cipher/oauthstore/store.go
 +++ b/packages/envoy/internal/cipher/oauthstore/store.go
-@@ -1062,7 +1062,7 @@
- 	if _, err := tx.Exec(ctx, `delete from oauth_refresh_tokens where credential_id = $1`, credentialID); err != nil {
- 		return fmt.Errorf("delete the credential's refresh tokens: %w", err)
+@@ -1117,7 +1117,7 @@
+ 	if _, err := tx.Exec(ctx, `delete from oauth_refresh_tokens where credential_id = any($1)`, credentials); err != nil {
+ 		return fmt.Errorf("delete the credentials' refresh tokens: %w", err)
  	}
--	if _, err := tx.Exec(ctx, EndTokensSQL(`credential_id = $1`), credentialID); err != nil {
-+	if _, err := tx.Exec(ctx, `delete from oauth_access_tokens where credential_id = $1`, credentialID); err != nil {
- 		return fmt.Errorf("end the credential's access tokens: %w", err)
- 	}
- 	return writeEndedCredential(ctx, tx, credentialID, "credential_retired")
+-	if _, err := tx.Exec(ctx, `with ended as (`+EndTokensSQL(`credential_id = any($1)`)+` returning t.credential_id)
++	if _, err := tx.Exec(ctx, `with ended as (delete from oauth_access_tokens where credential_id = any($1) returning credential_id)
+ 		insert into ended_rights (kind, record, cause)
+ 		select 'credential', id::text, 'credential_retired' from launcher_credentials
+ 			where id = any($1) and (expires_at > now() or id in (select credential_id from ended)) order by id`, credentials); err != nil {
