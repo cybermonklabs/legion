@@ -744,6 +744,14 @@
       "count": 3
     }
   },
+  "packages/dispatch/web/src/features/doc/MarkdownTableFrame.tsx": {
+    "react-hooks/immutability": {
+      "count": 4
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/doc/ProofDocument.tsx": {
     "react-hooks/immutability": {
       "count": 1
