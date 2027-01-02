@@ -105,7 +105,6 @@ cleanup() {
   local rc=$1
   trap - EXIT INT TERM
   set +e
-  # This run checks nothing of the listener's own stop, so the listener is ended at once.
   if [[ -n "$listener_pid" ]] && kill -0 "$listener_pid" 2>/dev/null; then
     kill -KILL "$listener_pid" 2>/dev/null || true
     wait "$listener_pid" 2>/dev/null || true
@@ -222,8 +221,6 @@ printf 'provisioning NATS with the operator-managed buckets and the stores of th
 "$fixturebuckets_binary" -url "$nats_url" -native-stores -role-stores -private-projects-synced
 
 printf 'starting listener\n'
-# The bus-down answers are asked for twice side by side by one sender, so a sender limit taken
-# from the caller's environment could answer one of them 429; this listener runs with none.
 env -u ENVOY_SENDER_MESSAGES_PER_MINUTE -u ENVOY_SENDER_MESSAGE_BURST \
   PORT="${E2E_PORT:-0}" \
   ENVOY_MACHINE_ID=e2e-local \
@@ -810,8 +807,6 @@ printf 'stopping NATS for the bus-down answers\n'
 stop_nats
 
 printf 'posting a direct message with the bus down, and sending through the real client beside it\n'
-# Each send waits for a bus that does not answer, and neither reads what the other does, so the two
-# run side by side.
 curl --max-time 5 -sS -o "$bus_down_response_file" -D "$bus_down_headers_file" \
   -w '%{http_code}\n%{time_total}\n' \
   -X POST -H 'Content-Type: application/json' \

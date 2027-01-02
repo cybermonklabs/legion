@@ -258,8 +258,6 @@ func TestAnExpiryWakesTheNamedSessionUnlessAnotherPrincipalHoldsIt(t *testing.T)
 	bound := func(principal, expires string) func(string) {
 		return func(session string) { bind(session, principal, expires) }
 	}
-	// lapsed has another person's enrollment record the name, carrying it for its session, with
-	// its lease run out an hour ago and, where holding, a live grant still standing.
 	lapsed := func(holding bool) func(string) {
 		return func(session string) {
 			id, _ := insertEnrollment(t, m.Store, "session", "box-lapsed-"+session, new(otherPerson), nil, nil)

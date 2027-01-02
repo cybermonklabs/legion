@@ -336,7 +336,6 @@ func (lp *loopSessions) run(ctx context.Context, s *loopSession, end time.Time) 
 	lp.stopped.Add(1)
 }
 
-// flush returns once the server has taken the subscriptions that the connection sent or removed.
 func flush(ctx context.Context, nc *nats.Conn) error {
 	ctx, cancel := context.WithTimeout(ctx, sessionWriteTimeout)
 	defer cancel()

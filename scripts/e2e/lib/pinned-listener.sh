@@ -27,9 +27,6 @@ live_rig_fetch() {
   printf '%s\n' "$source"
 }
 
-# live_rig_pinned_listener WORK LOG builds WORK/envoy-listener from the commit that pinned.go names, in
-# WORK/pinned and WORK/listener-src, and prints where that commit came from. It calls no reporting
-# function, because the scripts that source this file alone have their own.
 live_rig_pinned_listener() {
   local work=$1 log=$2 revision from changed
   revision=$(live_rig_pin PinnedRevision) || return 1

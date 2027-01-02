@@ -86,8 +86,6 @@ func newReplaySetup(o replayOptions) (*replaySetup, error) {
 	return s, nil
 }
 
-// rosterEntrySize is how large the JSON of one session's identity and topics is. A session of a replay follows
-// issues until it has the size of production's entries, replayRosterEntryBytes.
 func rosterEntrySize(id string, topics []string) int {
 	s := fixturesession.New(id, topics...)
 	b, _ := json.Marshal(map[string]any{"session_id": s.SessionID, "dir": s.Dir, "title": s.Title, "topics": s.Topics})

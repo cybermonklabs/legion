@@ -27,8 +27,6 @@ import (
 
 const sessionWriteTimeout = 10 * time.Second
 
-// natsSessions are the connections that the simulated sessions share. Each session subscribes to its topics and
-// to its own mail on the NATS server itself, so a receipt times what Dispatch does and no service behind it.
 type natsSessions struct {
 	conns       []*nats.Conn
 	subs        int
@@ -99,7 +97,6 @@ func subscribeTo(nc *nats.Conn, s fixturesession.Session, receive func(mail bool
 	return subs, nil
 }
 
-// receive counts an event once for each session: Dispatch publishes one again when it got no answer for it.
 func (ns *natsSessions) receive(i int, mail bool, nonce int64) nats.MsgHandler {
 	return func(m *nats.Msg) {
 		now := time.Now().UnixNano()
@@ -197,8 +194,6 @@ func newListenerClient(url, token string, sender listenerclient.Doer) *listenerc
 	return &listenerclient.Client{URL: url, Token: token, HTTP: sender, AnswerLimit: listenerAnswerLimit}
 }
 
-// registrar holds the sessions that the listener and Dispatch see: each has its list of topics in the log and a
-// presence, and no agent runs it.
 type registrar struct {
 	sessions      []fixturesession.Session
 	registered    []bool
@@ -344,8 +339,6 @@ func (st *step) checkSubscribers(ctx context.Context, a *api, reg *registrar) er
 	return nil
 }
 
-// startHeartbeat repeats each session's presence, and the record of a read service, since none runs beside this
-// load: without the record the listener cannot say that a session is gone.
 func (st *step) startHeartbeat(ctx context.Context, ns *natsSessions, reg *registrar) {
 	write := func(what string, one func(context.Context) error) {
 		wctx, cancel := context.WithTimeout(ctx, sessionWriteTimeout)
@@ -381,8 +374,6 @@ func (st *step) startHeartbeat(ctx context.Context, ns *natsSessions, reg *regis
 	}()
 }
 
-// listenerPopulation is how many sessions past the live window stand beside the step's own ones, and how many
-// topics those follow together, so that the listener holds what a census counted.
 type listenerPopulation struct {
 	ranges               listenerCountRanges
 	unresponsive, topics int
@@ -428,7 +419,6 @@ func (p *listenerPopulation) checkCounts(c listenerCounts) error {
 	return nil
 }
 
-// standUnresponsive gives each unresponsive session one presence and waits until it is past the live window.
 func (p *listenerPopulation) standUnresponsive(ctx context.Context, stand func(i int, s fixturesession.Session) error) error {
 	if p.unresponsive == 0 {
 		return nil

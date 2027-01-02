@@ -78,7 +78,6 @@ func TestEarlyFamilyHub(t *testing.T) {
 						gcp.NATSUserArgs{Name: "webhook", NKey: webhook, ListenerMachineID: pulumi.StringRef("example-listener-webhook"), GitHubWebhook: true},
 						gcp.NATSUserArgs{Name: "daemon", NKey: daemon, Daemon: true})
 					listeners, others = append(listeners, keyD, webhook, keyListener), append(others, daemon)
-					hearsAll = append(hearsAll, keyD, webhook)
 				}
 				rules := userRules(t, hub.authConf(t, users, inventory))
 				require.Len(t, rules, 1+len(listeners)+len(others))

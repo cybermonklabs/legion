@@ -47,7 +47,6 @@ type NatsProtectedConsumers struct {
 	ListenerMachineIDs []string `json:"listenerMachineIds"`
 }
 
-// awsInputNames spells the aws:Authorization inputs that the shared builder's refusals name.
 var awsInputNames = core.HubInputNames{Callout: "callout", UserPublishSubscribe: true, NoListener: true}
 
 // Core builds the hub's authorization: its users through core.HubAuthorization, the builder of the

@@ -77,8 +77,6 @@ host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end
 [ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
 kubectl_bin=$(command -v kubectl)
 note "the worker image $image; the proof's evidence goes to $evidence"
-# The driver container builds the pinned Envoy listener and renders the rig's grants, each at its pinned
-# revision, then runs the check's exact go test command.
 docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
   --cpus 4 --memory 12g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
   -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$root" \

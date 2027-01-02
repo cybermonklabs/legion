@@ -773,10 +773,6 @@ func ciCopyAdvisoryRows(holder string) []streamRow {
 	return rows
 }
 
-// wakeAdvisoryRows are the export and import of the two consumer advisories of ENVOY_NOTIFICATIONS
-// (natsgrant.WakeReaderAdvisories) that the wake-advisories subscriber reads, from JETSTREAM, which
-// holds the stream at each step. Whether the subscriber hears them through these rows is
-// TestEachRightOfTheWakeAdvisoriesSubscriberReachesTheNotificationStream's.
 func wakeAdvisoryRows() []streamRow {
 	var rows []streamRow
 	for _, subject := range natsgrant.WakeReaderAdvisories() {
@@ -1146,9 +1142,6 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 	}
 }
 
-// withoutRoute are the rights of grant, on the role service and on stores, that lead nowhere from account: a
-// request or a key write needs a service import from the account that holds the store it names. A call to the
-// role service and its answer need that service in the same account, with no import that takes the call away.
 func withoutRoute(l Layout, account string, grant natsgrant.Permissions) []string {
 	importer, _ := l.Account(account)
 	service := natsgrant.RoleService()

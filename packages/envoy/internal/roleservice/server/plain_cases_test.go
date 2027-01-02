@@ -527,7 +527,7 @@ func (s sender) message(role string) contracts.Envelope {
 	switch s.kind {
 	case native.RoleCallerDispatch:
 		project := contracts.RoleProject(role)
-		event := fmt.Sprintf(`{"id":1,"type":"comment.created","project":%q,"issue_key":"%s-1","payload":{}}`, project, project)
+		event := fmt.Sprintf(`{"id":1,"type":"comment.created","project":%q,"issue_key":"%s-1","actor":{"kind":"user","id":"alice"},"payload":{}}`, project, project)
 		message.Source, message.Payload = "dispatch", &event
 	case native.RoleCallerSession:
 		message.SourceSession = s.identity

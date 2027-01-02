@@ -99,7 +99,6 @@ func (s *service) signedIn(t *testing.T, kind, identity string, scope native.Can
 
 func (s *service) listener(t *testing.T, id string, projects ...string) speaker {
 	t.Helper()
-	// The hub gives a listener no claim and no release. The listeners of earlier releases make both.
 	return s.listenerOn(t, id, projects, func(inbox nats.Option) *nats.Conn { return s.connect(t, inbox) })
 }
 
