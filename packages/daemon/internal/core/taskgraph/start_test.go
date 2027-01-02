@@ -2,18 +2,48 @@ package taskgraph
 
 import "testing"
 
-// TestNextStartNamesOneStep holds one row for each step and for each fact that a start waits for. Each row
-// changes the smallest set of facts from a worker that is queued and has never run.
+// TestNextStartNamesOneStep holds a row for a step or for a fact that a start waits for. Each row changes
+// the smallest set of facts from a worker that is queued and has never run, and a row of left the smallest
+// set from a worker with one launch and nothing left to settle.
 func TestNextStartNamesOneStep(t *testing.T) {
 	t.Parallel()
 	free := StartWorker{State: WorkerFree, Process: ProcessRuns, Session: "kept"}
 	ended := StartWorker{State: WorkerQueued, Process: ProcessEnded, Session: "kept"}
 	held := StartWorker{State: WorkerQueued, Session: "kept", HoldsSession: true}
+	left := func(set func(*StartFacts)) func(*StartFacts) {
+		return func(f *StartFacts) {
+			f.Left = StartLeft{FormerAgents: Yes, Exists: true, Found: true, FollowsTree: Yes, OthersEnded: Yes}
+			set(f)
+		}
+	}
 	for _, tc := range []struct {
 		name string
 		set  func(*StartFacts)
 		want StartStep
 	}{
+		{"the former agents of the task end first", left(func(f *StartFacts) { f.Left.FormerAgents = Unread }), StartStep{Do: EndFormerAgents}},
+		{"a busy slot of another team may run no tasks", left(func(f *StartFacts) { f.Left.Found, f.Left.Slot, f.Left.SlotBusy = false, true, true }), StartStep{Do: ReadSlotTasks}},
+		{"a new task lifts an older stop", left(func(f *StartFacts) { f.Left.Found, f.Left.StopHolds = false, true }), StartStep{Do: LiftStop}},
+		{"a newer stop holds a new task", left(func(f *StartFacts) { f.Left.Found, f.Left.StopHolds, f.Left.StopNewer = false, true, true }), StartStep{Do: StartWaits, Missing: MissingStopEnd}},
+		{"a stop holds a launch that it found", left(func(f *StartFacts) { f.Left.StopHolds = true }), StartStep{Do: StartWaits, Missing: MissingStopEnd}},
+		{"a start that nobody finished is looked for once", left(func(f *StartFacts) { f.Left.StartUnfinished = true }), StartStep{Do: RecoverStart}},
+		{"the end of the process is recorded", left(func(f *StartFacts) { f.Left.EndUnrecorded = true }), StartStep{Do: RecordEnd}},
+		{"a process that only the launch names is looked for", left(func(f *StartFacts) { f.Left.ProcessLeft = true }), StartStep{Do: ReadLeftProcess}},
+		{"a failed worker is told once", left(func(f *StartFacts) { f.Worker.State = WorkerGone }), StartStep{Do: TellFailure}},
+		{"a worker whose work is over starts nothing", left(func(f *StartFacts) { f.Left.Over = true }), StartStep{Do: StartWaits, Missing: MissingReopen}},
+		{"a lost session ends its launch", left(func(f *StartFacts) { f.Left.SessionLost = true }), StartStep{Do: EndLostSession}},
+		{"the message of another launch is looked up", left(func(f *StartFacts) { f.Left.Message = LeftMessageUnread }), StartStep{Do: ReadMessageLaunch}},
+		{"the message of a launch that goes on stays", left(func(f *StartFacts) { f.Left.Message = LeftMessageOpen }), StartStep{Do: StartWaits, Missing: MissingMessageEnd}},
+		{"the message of a reported task goes after its turn", left(func(f *StartFacts) {
+			f.Left.Message, f.Worker.State = LeftMessageReported, WorkerInTurn
+		}), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
+		{"another launch keeps the worker", left(func(f *StartFacts) { f.Left.OthersEnded = No }), StartStep{Do: StartWaits, Missing: MissingOtherEnd}},
+		{"a merge asks for its gates", left(func(f *StartFacts) { f.Left.Merges = true }), StartStep{Do: ReadMergeGate}},
+		{"Dispatch hears of the end before the next launch", left(func(f *StartFacts) { f.Launch.Ended = true }), StartStep{Do: TellLaunchEnd}},
+		{"an end waits for the reports on their way", left(func(f *StartFacts) { f.Launch.Ended, f.Left.ReportsOwed = true, true }), StartStep{Do: StartWaits, Missing: MissingReports}},
+		{"the next launch is reserved", left(func(f *StartFacts) { f.Launch.Ended, f.Left.EndTold = true, true }), StartStep{Do: ReserveLaunch}},
+		{"a worker that nobody knows is admitted", left(func(f *StartFacts) { f.Left.Exists = false }), StartStep{Do: AdmitWorker}},
+		{"a worker with nothing left is held", left(func(*StartFacts) {}), StartStep{Do: HoldWorker}},
 		{"a worker in a turn is left alone", func(f *StartFacts) { f.Worker.State = WorkerInTurn }, StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
 		{"a pod without the slot waits for its round", func(f *StartFacts) { f.AwaitsPod = true }, StartStep{Do: StartWaits, Missing: MissingPodRound}},
 		{"a pod place is refused where there are no pods", func(f *StartFacts) { f.PodPlaceOnly = true }, StartStep{Do: RefusePodPlace}},
@@ -50,7 +80,7 @@ func TestNextStartNamesOneStep(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			facts := StartFacts{Launch: StartLaunch{Number: 1}, Worker: StartWorker{State: WorkerQueued}}
+			facts := StartFacts{Left: StartLeft{Settled: true}, Launch: StartLaunch{Number: 1}, Worker: StartWorker{State: WorkerQueued}}
 			tc.set(&facts)
 			if got := NextStart(facts); got != tc.want {
 				t.Errorf("NextStart(%+v) = %+v, want %+v", facts, got, tc.want)

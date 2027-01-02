@@ -30,9 +30,9 @@ type taskStart struct {
 	snapshot     dispatch.WorkflowSnapshot
 	slot         dispatch.WorkflowTaskSlot
 	attempt      dispatch.WorkflowAttempt
-	m            *supervise.Machine
+	worker       claim.Token
 	launch       store.SavedTaskLaunch
-	held         []store.SavedTaskLaunch
+	found        bool
 	queued       store.LegacyTaskDelivery
 	issue, tree  string
 	agent        string
@@ -41,11 +41,18 @@ type taskStart struct {
 	outside      bool
 	newAttempt   bool
 	podPlacement runtime.TaskPodPlacement
-	// endedLaunch is the number of the launch that this pass already ended in Dispatch.
-	endedLaunch uint64
-	mayLaunch   func(context.Context) (bool, error)
+	mayLaunch    func(context.Context) (bool, error)
 
-	c               supervise.Claim
+	m *supervise.Machine
+	// unpin lets the worker's machine go, and moved lets the worker move to another tree again.
+	unpin, moved func()
+	c            supervise.Claim
+	held         []store.SavedTaskLaunch
+	// endedLaunch is the number of the launch that this pass already ended in Dispatch, and byCommand says that
+	// its agent got its task by command.
+	endedLaunch uint64
+	byCommand   bool
+
 	facts           taskgraph.StartFacts
 	tmux            *tmux.Runtime
 	podRuntime      bool
@@ -71,11 +78,14 @@ type taskStart struct {
 
 // maxStartSteps is far above the steps of any pass: each step that lets a pass go on brings a fact that no
 // later decision of the pass asks for again.
-const maxStartSteps = 32
+const maxStartSteps = 64
 
-func (s *taskStart) run(ctx context.Context) error {
-	if err := s.read(ctx); err != nil {
-		return err
+func (s *taskStart) run(ctx context.Context) (err error) {
+	defer func() { s.release(err) }()
+	if s.readLeft(); s.outside {
+		if err := s.load(ctx); err != nil {
+			return err
+		}
 	}
 	for range maxStartSteps {
 		step := taskgraph.NextStart(s.facts)
@@ -128,7 +138,11 @@ func (s *taskStart) take(ctx context.Context, step taskgraph.StartStep) (over bo
 	case taskgraph.ResumeSession, taskgraph.StartProcess, taskgraph.ReplaceSession, taskgraph.RestartProcess:
 		return true, s.start(ctx, step)
 	}
-	return true, fmt.Errorf("the start of task %s has no step %d", s.slot.Key, step.Do)
+	return s.settleLeft(ctx, step)
+}
+
+func (s *taskStart) hint() intake.IssueHint {
+	return intake.IssueHint{Issue: s.snapshot.Issue, Revision: s.snapshot.Revision}
 }
 
 // read takes what the snapshot and the daemon's receipts say at this moment. The facts that cost a further
@@ -209,14 +223,7 @@ func (s *taskStart) readDispatchLaunch() {
 // readWorker takes what the claim says now of the worker, its process and the message it holds.
 func (s *taskStart) readWorker() {
 	c, launch, f := s.c, s.launch, &s.facts
-	process := taskgraph.ProcessNone
-	switch {
-	case c.Locator != nil && c.ProcessEndedAt().IsZero():
-		process = taskgraph.ProcessRuns
-	case c.Locator != nil:
-		process = taskgraph.ProcessEnded
-	}
-	f.Worker = taskgraph.StartWorker{State: startWorkerState(c.State), Process: process, Session: c.Session,
+	f.Worker = taskgraph.StartWorker{State: startWorkerState(c.State), Process: startProcess(c), Session: c.Session,
 		OwnsLaunch:   taskSessionOwnsLaunch(c, launch, s.attempt.TeamRun),
 		HoldsSession: s.session != "" && c.HoldsSession(s.session), InPodRound: c.InOpenPodRound()}
 	f.Launch = taskgraph.StartLaunch{Number: launch.Launch, Outside: isOutsideTaskLaunch(launch), Ended: launch.EndedAt != nil,
@@ -243,6 +250,16 @@ func (s *taskStart) readWorker() {
 	default:
 		f.Message = taskgraph.MessageOther
 	}
+}
+
+func startProcess(c supervise.Claim) taskgraph.Process {
+	switch {
+	case c.Locator == nil:
+		return taskgraph.ProcessNone
+	case c.ProcessEndedAt().IsZero():
+		return taskgraph.ProcessRuns
+	}
+	return taskgraph.ProcessEnded
 }
 
 func startWorkerState(state supervise.ClaimState) taskgraph.WorkerState {
@@ -407,7 +424,7 @@ func (s *taskStart) dropMessage(ctx context.Context) error {
 func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 	later := func() {
 		if s.w.taskIssues != nil {
-			s.w.taskIssues.deferRead(intake.IssueHint{Issue: s.snapshot.Issue, Revision: s.snapshot.Revision})
+			s.w.taskIssues.deferRead(s.hint())
 		}
 	}
 	switch {
@@ -431,6 +448,17 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 				"issue", s.launch.Issue, "task", s.launch.Task, "attempt", s.launch.Attempt, "launch", s.launch.Launch,
 				"launch_session", s.session, "worker", s.c.Token, "worker_state", s.c.State, "worker_session", s.c.Session)
 		}
+	case step.Missing == taskgraph.MissingFormerEnd || step.Missing == taskgraph.MissingTree:
+		// What ends the former agents, and what follows the tree, asked for a later look itself.
+	case step.Missing == taskgraph.MissingReports:
+		later()
+		// A state that the launcher told before the read was owed brought none.
+		if s.w.taskIssues != nil && s.w.awaitsReport(s.launch, s.byCommand) == "" {
+			s.w.taskIssues.retryNow(s.snapshot.Issue)
+		}
+	case step.Missing == taskgraph.MissingMoveEnd:
+		s.w.deferTaskLaunch(s.launch, s.snapshot.Revision, "a move ends its worker in a tree its issue left",
+			fmt.Errorf("%s in tree %s is ending", s.worker, s.m.View().Claim.Tree))
 	case step.Missing == taskgraph.MissingOpenPull:
 		pull := s.reviewPull()
 		reason := fmt.Errorf("pull request %s#%d closed without merging, so review task %s waits for it to reopen or for the plan to change",
@@ -791,8 +819,7 @@ func (s *taskStart) confirmAgain(ctx context.Context, roleType string) error {
 // settle records what the end of a start means for its launch. A start that waits for something is no
 // error: an error would bring each notification of the issue back every second.
 func (s *taskStart) settle(ctx context.Context, spec taskLaunchSpec, nativeInPod bool, err error) error {
-	w, m, launch, snapshot := s.w, s.m, s.launch, s.snapshot
-	hint := intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision}
+	w, m, launch, snapshot, hint := s.w, s.m, s.launch, s.snapshot, s.hint()
 	if s.outside && errors.Is(err, supervise.ErrLaunchesRanOut) {
 		err = errors.Join(err, w.noticeTaskLaunchFailure(ctx, m.View().Claim, launch))
 	}

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "decide.go",
         "start.go",
+        "start_left.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/core/taskgraph",
     visibility = ["//packages/daemon:__subpackages__"],

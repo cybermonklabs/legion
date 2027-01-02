@@ -124,6 +124,9 @@ type StartFacts struct {
 	// PodPlaceOnly says that the task is bound to a pod of its own, which this runtime cannot provide.
 	PodPlaceOnly bool
 
+	// Left is what has to be settled first. The facts below are read after that.
+	Left StartLeft
+
 	Launch      StartLaunch
 	Worker      StartWorker
 	Dispatch    DispatchLaunch
@@ -153,6 +156,40 @@ type StartAction uint8
 const (
 	// StartWaits does nothing before the missing fact that the step names arrives.
 	StartWaits StartAction = iota + 1
+
+	// EndFormerAgents ends what an earlier agent of the task still runs.
+	EndFormerAgents
+	// ReadSlotTasks asks if the busy pod slot of another team runs tasks at all.
+	ReadSlotTasks
+	// LiftStop ends a stop that came before this task was taken.
+	LiftStop
+	// ReserveSlot saves the first launch early, so that the wait for a pod slot is seen.
+	ReserveSlot
+	// FollowSession moves the launch to the process in which its session went on.
+	FollowSession
+	RecoverStart
+	RecordEnd
+	// ReadLeftProcess asks the runtime for the process that only the launch names, and records its end.
+	ReadLeftProcess
+	// RequeueFailed gives a worker that an earlier release failed at this launch another start.
+	RequeueFailed
+	TellFailure
+	SettleRetired
+	EndLostSession
+	// DropPassedMessage retires an imported message that an earlier launch already had.
+	DropPassedMessage
+	ReadMessageLaunch
+	DropLeftMessage
+	FollowTree
+	EndOtherLaunches
+	ReadMergeGate
+	// TellLaunchEnd ends the launch in Dispatch.
+	TellLaunchEnd
+	ReserveLaunch
+	AdmitWorker
+	// HoldWorker keeps the worker from a move to another tree until the pass is over.
+	HoldWorker
+
 	ReadPlace
 	ReadPredecessor
 	ReadImportedPull
@@ -195,6 +232,16 @@ const (
 	MissingSession
 	MissingRegistration
 	MissingOpenPull
+	MissingFormerEnd
+	MissingSlot
+	MissingStopEnd
+	MissingReopen
+	MissingTree
+	MissingOtherEnd
+	MissingMergeGate
+	// MissingReports waits for the answers to the reports that a launcher still sends.
+	MissingReports
+	MissingMoveEnd
 )
 
 // StartStep is the one next step for an eligible task.
@@ -222,6 +269,9 @@ func startWaits(missing Missing) StartStep { return StartStep{Do: StartWaits, Mi
 // NextStart names the next step for a task that Decide launches. A step that reads, records or confirms
 // something brings a new fact, and the decision is then taken again; a refused or failed step does too.
 func NextStart(f StartFacts) StartStep {
+	if step, left := nextSettle(f); left {
+		return step
+	}
 	w, l := f.Worker, f.Launch
 	runs := w.Process == ProcessRuns
 	byCommand := f.StartsByCommand
