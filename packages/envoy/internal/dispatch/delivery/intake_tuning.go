@@ -1,12 +1,14 @@
 package delivery
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
@@ -26,7 +28,7 @@ type intakeTuning struct {
 	callClock               intakeClock
 	headWriteMaxDeliveries  uint64
 	headWriteRedeliverAfter time.Duration
-	createDurable           func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
+	createDurable           func(ctx context.Context, client *bus.Client, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error)
 	fallbackRetry           time.Duration
 	callWait                atomic.Int64
 	drainWait               atomic.Int64
@@ -53,10 +55,15 @@ func newIntakeTuning() *intakeTuning {
 	return tuning
 }
 
-func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
-	info, err := js.AddConsumer(bus.Stream, config, opts...)
+func addDurable(ctx context.Context, client *bus.Client, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
+	durable, err := bus.JetStreamRequest(ctx, client, func(ctx context.Context, js jetstream.JetStream) (jetstream.PushConsumer, error) {
+		return js.CreatePushConsumer(ctx, bus.Stream, config)
+	})
 	eventline.APIError("addDurable", "CONSUMER.CREATE", err)
-	return info, err
+	if err != nil {
+		return nil, err
+	}
+	return durable.CachedInfo(), nil
 }
 
 // IntakeOption sets a part of an intake's tuning a caller outside this package may set:

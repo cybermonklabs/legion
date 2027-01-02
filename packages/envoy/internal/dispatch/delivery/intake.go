@@ -30,6 +30,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/eventline"
@@ -351,20 +352,20 @@ func (t *intakeTuning) ackWait() time.Duration {
 
 const intakeAckLanding = time.Minute
 
-func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
-	return natsgo.ConsumerConfig{
+func deliveryConsumerConfig(tuning *intakeTuning) jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{
 		Durable:        bus.DispatchDeliveryDurable,
 		DeliverSubject: natsgo.NewInbox(),
 		FilterSubjects: githubIntakeSubjects,
-		DeliverPolicy:  natsgo.DeliverNewPolicy,
-		AckPolicy:      natsgo.AckExplicitPolicy,
+		DeliverPolicy:  jetstream.DeliverNewPolicy,
+		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        tuning.ackWait(),
 		MaxAckPending:  tuning.maxAckPending,
 		Metadata:       consumerGenerationMetadata(),
 	}
 }
 
-func pullConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
+func pullConsumerConfig(tuning *intakeTuning) jetstream.ConsumerConfig {
 	config := deliveryConsumerConfig(tuning)
 	config.Durable = bus.DispatchPullRequestDurable
 	config.FilterSubjects = nil
@@ -374,7 +375,7 @@ func pullConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
 
 const deliveryFallbackGeneration = 2
 
-func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
+func deliveryFallbackConfig(config jetstream.ConsumerConfig) jetstream.ConsumerConfig {
 	config.FilterSubject = contracts.GithubFilter(">")
 	config.FilterSubjects = nil
 	config.Metadata = map[string]string{consumerGenerationKey: strconv.Itoa(deliveryFallbackGeneration)}

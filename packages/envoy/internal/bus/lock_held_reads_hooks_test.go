@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -63,7 +64,7 @@ func TestALockHeldConsumerUpdateAnswersTheLossWhenItsVersionReadWaitsForNatsLock
 		}
 		heldStateReadBegins.Store(&begins)
 	}, func() error {
-		_, err := client.UpdateExistingConsumer(WithLockHeld(ctx), Stream, nats.ConsumerConfig{Durable: "lock-held-version-read"})
+		_, err := client.UpdateExistingConsumer(WithLockHeld(ctx), Stream, jetstream.ConsumerConfig{Durable: "lock-held-version-read"})
 		return err
 	})
 	err := answeredWhileHeld(t, conn, "a consumer update whose version read waits for nats.go's lock", call)
@@ -88,7 +89,7 @@ func TestAConsumerUpdateEndsWithItsContextWhileNatsLockHoldsItsVersionRead(t *te
 		}
 		heldStateReadBegins.Store(&begins)
 	}, func() error {
-		_, err := client.UpdateExistingConsumer(ctx, Stream, nats.ConsumerConfig{Durable: "bounded-version-read"})
+		_, err := client.UpdateExistingConsumer(ctx, Stream, jetstream.ConsumerConfig{Durable: "bounded-version-read"})
 		return err
 	})
 	release := hold.HoldWriteLockUnfrozen(t, conn)

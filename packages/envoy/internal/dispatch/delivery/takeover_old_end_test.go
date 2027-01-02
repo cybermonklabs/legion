@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
@@ -242,10 +243,10 @@ func passPosition(t *testing.T, publisher *envoybustest.Client, position uint64)
 	}
 }
 
-func unboundDeliveryDurable(t *testing.T, publisher *envoybustest.Client, start uint64) *natsgo.ConsumerInfo {
+func unboundDeliveryDurable(t *testing.T, publisher *envoybustest.Client, start uint64) *jetstream.ConsumerInfo {
 	t.Helper()
 	config := startingAt(deliveryConsumerConfig(tuningFor(t)), start)
-	info, err := publisher.JS().AddConsumer(testnatsstream.NotificationsStream, &config)
+	info, err := addDurable(testwait.Context(t), publisher, config)
 	if err != nil {
 		t.Fatalf("create the delivery durable at %d: %v", start, err)
 	}

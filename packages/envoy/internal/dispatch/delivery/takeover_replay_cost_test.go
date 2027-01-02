@@ -623,7 +623,7 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 	if err := publisher.JS().DeleteConsumer(bus.Stream, held.Durable); err != nil {
 		t.Fatalf("delete %s: %v", held.Durable, err)
 	}
-	if _, err := publisher.JS().AddConsumer(bus.Stream, &held); err != nil {
+	if _, err := addDurable(testwait.Context(t), publisher, held); err != nil {
 		t.Fatalf("create %s again at the first message %d: %v", held.Durable, first, err)
 	}
 

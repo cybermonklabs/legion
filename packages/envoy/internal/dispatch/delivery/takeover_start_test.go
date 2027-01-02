@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -32,70 +33,70 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
-		deployed *natsgo.ConsumerInfo
+		deployed *jetstream.ConsumerInfo
 		recorded uint64
 		last     uint64
 		want     startPlan
 	}{
 		{
 			name: "a durable with no start of its own whose own counts are 0, created after the stream's first messages aged out, starts after the stream's last",
-			deployed: &natsgo.ConsumerInfo{
-				AckFloor: natsgo.SequenceInfo{Stream: 49}, Delivered: natsgo.SequenceInfo{Stream: 49},
+			deployed: &jetstream.ConsumerInfo{
+				AckFloor: jetstream.SequenceInfo{Stream: 49}, Delivered: jetstream.SequenceInfo{Stream: 49},
 			},
 			last: 100,
 			want: startPlan{start: 101, handed: 100},
 		},
 		{
 			name:     "a durable with no start of its own whose own counts are 0, on an empty stream, starts at 1",
-			deployed: &natsgo.ConsumerInfo{},
+			deployed: &jetstream.ConsumerInfo{},
 			want:     startPlan{start: 1},
 		},
 		{
 			name: "a DeliverNew durable with no start of its own that was never delivered a message starts after its floor",
-			deployed: &natsgo.ConsumerInfo{
-				Config:   natsgo.ConsumerConfig{DeliverPolicy: natsgo.DeliverNewPolicy},
-				AckFloor: natsgo.SequenceInfo{Stream: 41}, Delivered: natsgo.SequenceInfo{Stream: 41},
+			deployed: &jetstream.ConsumerInfo{
+				Config:   jetstream.ConsumerConfig{DeliverPolicy: jetstream.DeliverNewPolicy},
+				AckFloor: jetstream.SequenceInfo{Stream: 41}, Delivered: jetstream.SequenceInfo{Stream: 41},
 			},
 			last: 100,
 			want: startPlan{start: 42, handed: 41},
 		},
 		{
 			name: "a durable created at start 42 that was never delivered a message starts at 42",
-			deployed: &natsgo.ConsumerInfo{
-				Config:   natsgo.ConsumerConfig{OptStartSeq: 42},
-				AckFloor: natsgo.SequenceInfo{Stream: 41}, Delivered: natsgo.SequenceInfo{Stream: 41},
+			deployed: &jetstream.ConsumerInfo{
+				Config:   jetstream.ConsumerConfig{OptStartSeq: 42},
+				AckFloor: jetstream.SequenceInfo{Stream: 41}, Delivered: jetstream.SequenceInfo{Stream: 41},
 			},
 			last: 100,
 			want: startPlan{start: 42, handed: 41},
 		},
 		{
 			name: "a durable that reports no ack floor and was delivered up to the sequence before its start 42 starts at 42",
-			deployed: &natsgo.ConsumerInfo{
-				Config:    natsgo.ConsumerConfig{OptStartSeq: 42},
-				Delivered: natsgo.SequenceInfo{Stream: 41},
+			deployed: &jetstream.ConsumerInfo{
+				Config:    jetstream.ConsumerConfig{OptStartSeq: 42},
+				Delivered: jetstream.SequenceInfo{Stream: 41},
 			},
 			last: 100,
 			want: startPlan{start: 42, handed: 41},
 		},
 		{
 			name:     "a durable created at start 1 that was never delivered a message starts at 1",
-			deployed: &natsgo.ConsumerInfo{Config: natsgo.ConsumerConfig{OptStartSeq: 1}},
+			deployed: &jetstream.ConsumerInfo{Config: jetstream.ConsumerConfig{OptStartSeq: 1}},
 			last:     12,
 			want:     startPlan{start: 1},
 		},
 		{
 			name: "a durable with no start of its own that was delivered messages it did not acknowledge starts at the first of them",
-			deployed: &natsgo.ConsumerInfo{
-				Delivered: natsgo.SequenceInfo{Stream: 3, Consumer: 3}, NumAckPending: 3,
+			deployed: &jetstream.ConsumerInfo{
+				Delivered: jetstream.SequenceInfo{Stream: 3, Consumer: 3}, NumAckPending: 3,
 			},
 			last: 12,
 			want: startPlan{start: 1, handed: 3},
 		},
 		{
 			name: "a durable with an ack floor and messages awaiting an ack starts right after the floor",
-			deployed: &natsgo.ConsumerInfo{
-				Config:   natsgo.ConsumerConfig{OptStartSeq: 2},
-				AckFloor: natsgo.SequenceInfo{Stream: 30, Consumer: 10}, Delivered: natsgo.SequenceInfo{Stream: 33, Consumer: 13},
+			deployed: &jetstream.ConsumerInfo{
+				Config:   jetstream.ConsumerConfig{OptStartSeq: 2},
+				AckFloor: jetstream.SequenceInfo{Stream: 30, Consumer: 10}, Delivered: jetstream.SequenceInfo{Stream: 33, Consumer: 13},
 				NumAckPending: 3,
 			},
 			last: 100,
@@ -103,24 +104,24 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 		},
 		{
 			name: "a durable whose stream lost data starts right after the floor it reports, below its start",
-			deployed: &natsgo.ConsumerInfo{
-				Config:   natsgo.ConsumerConfig{OptStartSeq: 42},
-				AckFloor: natsgo.SequenceInfo{Stream: 20, Consumer: 5}, Delivered: natsgo.SequenceInfo{Stream: 20, Consumer: 5},
+			deployed: &jetstream.ConsumerInfo{
+				Config:   jetstream.ConsumerConfig{OptStartSeq: 42},
+				AckFloor: jetstream.SequenceInfo{Stream: 20, Consumer: 5}, Delivered: jetstream.SequenceInfo{Stream: 20, Consumer: 5},
 			},
 			last: 20,
 			want: startPlan{start: 21, handed: 20},
 		},
 		{
 			name:     "a durable whose answer shows its start and no delivery yet, neither in its delivered count nor in its floor, starts at its start",
-			deployed: &natsgo.ConsumerInfo{Config: natsgo.ConsumerConfig{OptStartSeq: 42}},
+			deployed: &jetstream.ConsumerInfo{Config: jetstream.ConsumerConfig{OptStartSeq: 42}},
 			last:     100,
 			want:     startPlan{start: 42, handed: 41},
 		},
 		{
 			name: "a durable with more messages handed out past its open one than the window holds is kept",
-			deployed: &natsgo.ConsumerInfo{
-				Config:   natsgo.ConsumerConfig{OptStartSeq: 2},
-				AckFloor: natsgo.SequenceInfo{Stream: 30, Consumer: 10}, Delivered: natsgo.SequenceInfo{Stream: 31 + intakeMaxAckPending, Consumer: 16},
+			deployed: &jetstream.ConsumerInfo{
+				Config:   jetstream.ConsumerConfig{OptStartSeq: 2},
+				AckFloor: jetstream.SequenceInfo{Stream: 30, Consumer: 10}, Delivered: jetstream.SequenceInfo{Stream: 31 + intakeMaxAckPending, Consumer: 16},
 				NumAckPending: 1,
 			},
 			last: 100,
@@ -128,9 +129,9 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 		},
 		{
 			name: "a durable that stands with a start after the recorded one, whose delete never landed, starts at the recorded one",
-			deployed: &natsgo.ConsumerInfo{
-				Config:   natsgo.ConsumerConfig{OptStartSeq: 42},
-				AckFloor: natsgo.SequenceInfo{Stream: 60, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 60, Consumer: 19},
+			deployed: &jetstream.ConsumerInfo{
+				Config:   jetstream.ConsumerConfig{OptStartSeq: 42},
+				AckFloor: jetstream.SequenceInfo{Stream: 60, Consumer: 19}, Delivered: jetstream.SequenceInfo{Stream: 60, Consumer: 19},
 			},
 			recorded: 1,
 			last:     100,
@@ -138,9 +139,9 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 		},
 		{
 			name: "a durable that stands with the recorded start as its own starts right after its floor",
-			deployed: &natsgo.ConsumerInfo{
-				Config:   natsgo.ConsumerConfig{OptStartSeq: 42},
-				AckFloor: natsgo.SequenceInfo{Stream: 60, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 60, Consumer: 19},
+			deployed: &jetstream.ConsumerInfo{
+				Config:   jetstream.ConsumerConfig{OptStartSeq: 42},
+				AckFloor: jetstream.SequenceInfo{Stream: 60, Consumer: 19}, Delivered: jetstream.SequenceInfo{Stream: 60, Consumer: 19},
 			},
 			recorded: 42,
 			last:     100,
@@ -164,7 +165,7 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			if row.deployed != nil {
 				got = takeOverStart(row.deployed, row.recorded, row.last)
 				created := takeOverConfig(row.deployed, deliveryConsumerConfig(tuningFor(t)), got.start)
-				if created.DeliverPolicy != natsgo.DeliverByStartSequencePolicy || created.OptStartSeq != got.start {
+				if created.DeliverPolicy != jetstream.DeliverByStartSequencePolicy || created.OptStartSeq != got.start {
 					t.Fatalf("the take-over creates the durable with deliver policy %v at start %d, want an explicit start at %d",
 						created.DeliverPolicy, created.OptStartSeq, got.start)
 				}
@@ -204,12 +205,12 @@ func TestATakeOverDoesNotReplayBelowTheOldFloorAfterStreamReplacement(t *testing
 	tuning := tuningFor(t)
 	wanted := startingAt(deliveryConsumerConfig(tuning), 1)
 	stale := struct {
-		natsgo.ConsumerInfo
+		jetstream.ConsumerInfo
 		Type string `json:"type"`
 	}{
-		ConsumerInfo: natsgo.ConsumerInfo{
+		ConsumerInfo: jetstream.ConsumerInfo{
 			Stream: bus.Stream, Name: wanted.Durable, Created: stream.Created.Add(-time.Minute), Config: wanted,
-			AckFloor: natsgo.SequenceInfo{Stream: 2, Consumer: 2}, Delivered: natsgo.SequenceInfo{Stream: 2, Consumer: 2},
+			AckFloor: jetstream.SequenceInfo{Stream: 2, Consumer: 2}, Delivered: jetstream.SequenceInfo{Stream: 2, Consumer: 2},
 		},
 		Type: "io.nats.jetstream.api.v1.consumer_info_response",
 	}
@@ -479,10 +480,13 @@ func TestATakeOverOfADurableACutLeftPastTheEndOfItsOneReadOfTheStreamStartsAtThe
 	if err != nil || stream.State.FirstSeq != stored[1] || stream.State.LastSeq != stored[beforeTheRead-1] {
 		t.Fatalf("control: the stream after the purge reads %+v (%v), want it to hold %d to %d", stream, err, stored[1], stored[beforeTheRead-1])
 	}
-	cut, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	push, err := bus.JetStreamRequest(testwait.Context(t), publisher, func(ctx context.Context, js jetstream.JetStream) (jetstream.PushConsumer, error) {
+		return js.PushConsumer(ctx, bus.Stream, bus.DispatchDeliveryDurable)
+	})
 	if err != nil {
 		t.Fatalf("read the durable after the cut: %v", err)
 	}
+	cut := push.CachedInfo()
 	floor := bus.AckFloor(consumerPosition(cut))
 	if floor+1 <= stream.State.LastSeq+1 || floor+1 > storedTo {
 		t.Fatalf("control: after the cut and the restart the durable's floor is %d, want the sequence after it past the stream's next sequence %d and at most %d, the last the test stores",
@@ -753,7 +757,7 @@ func TestATakeOverWhoseFloorLiesPastTheOneReadOfTheStreamReplaysFromTheFirstMess
 	}
 	last := stored[held-1]
 	future := startingAt(deliveryConsumerConfig(tuning), last+5)
-	old, err := client.JS().AddConsumer(bus.Stream, &future)
+	old, err := addDurable(testwait.Context(t), client, future)
 	if err != nil {
 		t.Fatalf("create the durable at a start past the stream's end: %v", err)
 	}
@@ -895,7 +899,7 @@ func TestATakeOverOfADurableThatNeverDeliveredWhoseFloorLiesPastTheEndOfAStreamT
 		t.Fatalf("control: the stream after the purge reads %+v (%v), want its first message at %d and its last at %d", stream, err, stored[purged], last)
 	}
 	future := startingAt(deliveryConsumerConfig(tuningFor(t)), last+5)
-	old, err := natsClient.JS().AddConsumer(bus.Stream, &future)
+	old, err := addDurable(testwait.Context(t), natsClient, future)
 	if err != nil {
 		t.Fatalf("create the durable at a start past the stream's end: %v", err)
 	}

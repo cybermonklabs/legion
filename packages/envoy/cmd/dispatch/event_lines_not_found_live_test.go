@@ -22,7 +22,7 @@ func (r *eventLinesRun) checkNotFoundLocked(lines []keptLine, marks map[string]i
 	if !ok {
 		return []string{"the 10014 check reads the capture bound, which the run did not mark"}
 	}
-	callers := []string{heldLookupCaller, heldCreateCaller, ciReadCaller, ciStreamReadCaller, clickHouseReadCaller}
+	callers := []string{heldLookupCaller, ciReadCaller, ciStreamReadCaller, clickHouseReadCaller}
 	var failures []string
 	byKind := map[lineKind][]keptLine{}
 	for _, line := range notFoundOf(lines[:min(at, len(lines))]) {

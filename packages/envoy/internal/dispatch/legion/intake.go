@@ -11,6 +11,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -75,13 +76,13 @@ const (
 // unacknowledged, the held one among them. A take-over that creates the durable again at that floor
 // delivers the message again and replays every message of every project after it, for as long as
 // stateMaxHolds bounds the hold.
-func consumerConfig() natsgo.ConsumerConfig {
-	return natsgo.ConsumerConfig{
+func consumerConfig() jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{
 		Durable:        bus.DispatchLegionStateDurable,
 		DeliverSubject: natsgo.NewInbox(),
 		FilterSubject:  stateSubject,
-		DeliverPolicy:  natsgo.DeliverNewPolicy,
-		AckPolicy:      natsgo.AckExplicitPolicy,
+		DeliverPolicy:  jetstream.DeliverNewPolicy,
+		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        stateAckWait,
 		MaxAckPending:  stateMaxAckPending,
 	}

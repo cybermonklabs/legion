@@ -401,6 +401,7 @@ go_test(
         "takeover_created_after_test.go",
         "takeover_denied_test.go",
         "takeover_fallback_test.go",
+        "takeover_legacy_durable_test.go",
         "takeover_old_end_hooks_test.go",
         "takeover_old_end_test.go",
         "takeover_replay_cost_test.go",

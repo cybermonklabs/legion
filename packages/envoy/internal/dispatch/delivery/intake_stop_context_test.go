@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -53,7 +53,7 @@ func TestARunArmsItsStopDeadlineBeforeTheFunctionScheduledAtItsCtxsEndRuns(t *te
 	setStopArmed(t, tuning, &armed)
 	client := intakeTestClient(t)
 	wanted := deliveryConsumerConfig(tuning)
-	durable := newHeldDurable(tuning, client, nil, func(*intakeTuning) natsgo.ConsumerConfig { return wanted },
+	durable := newHeldDurable(tuning, client, nil, func(*intakeTuning) jetstream.ConsumerConfig { return wanted },
 		intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
 	durable.clock, durable.holdClock = stopClock, fakeIntakeClock()
 	if _, err := durable.subscribe(wanted.DeliverSubject); err != nil {

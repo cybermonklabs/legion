@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -351,7 +352,7 @@ func TestIntakesWithoutAReaderStartPullRequestsAndTheCIRecordWatch(t *testing.T)
 	js := publisher.JS()
 	stream := testnatsstream.NotificationsStream
 	shared := deliveryConsumerConfig(tuningFor(t))
-	if _, err := js.AddConsumer(stream, &shared); err != nil {
+	if _, err := addDurable(testwait.Context(t), publisher, shared); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := js.Publish("notifications.github.acme.widgets.workflow.build.completed", []byte(`{}`)); err != nil {
@@ -480,10 +481,10 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 	}
 
 	const otherDurable = "another-intake"
-	other := newHeldDurable(tuningFor(t), shared, leases, func(*intakeTuning) natsgo.ConsumerConfig {
-		return natsgo.ConsumerConfig{
+	other := newHeldDurable(tuningFor(t), shared, leases, func(*intakeTuning) jetstream.ConsumerConfig {
+		return jetstream.ConsumerConfig{
 			Durable: otherDurable, DeliverSubject: natsgo.NewInbox(), FilterSubject: "notifications.legion.>",
-			DeliverPolicy: natsgo.DeliverNewPolicy, AckPolicy: natsgo.AckExplicitPolicy, Metadata: consumerGenerationMetadata(),
+			DeliverPolicy: jetstream.DeliverNewPolicy, AckPolicy: jetstream.AckExplicitPolicy, Metadata: consumerGenerationMetadata(),
 		}
 	}, func(*natsgo.Msg) (string, *contracts.Envelope, bool) { return "", nil, true },
 		func(d *intakeDelivery, m intakeMessage) { d.acknowledge(m.msg, eventline.AckAck) })

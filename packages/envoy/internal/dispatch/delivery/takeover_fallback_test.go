@@ -43,7 +43,7 @@ func TestADurableTheGrantRefusesIsCreatedWithGenerationTwosConfigUntilTheGrantAd
 	admin := grants.admin
 
 	older := deliveryFallbackConfig(deliveryConsumerConfig(tuningFor(t)))
-	if _, err := admin.JS().AddConsumer(testnatsstream.NotificationsStream, &older); err != nil {
+	if _, err := addDurable(testwait.Context(t), admin, older); err != nil {
 		t.Fatalf("the admin creates the older build's durable: %v", err)
 	}
 	const before, after = 6401, 6402
@@ -114,7 +114,7 @@ func TestTheFallbackDurableAcknowledgesABodyCopyAndDoesNothingWithIt(t *testing.
 	admin := grants.admin
 
 	older := deliveryFallbackConfig(deliveryConsumerConfig(tuningFor(t)))
-	if _, err := admin.JS().AddConsumer(testnatsstream.NotificationsStream, &older); err != nil {
+	if _, err := addDurable(testwait.Context(t), admin, older); err != nil {
 		t.Fatalf("the admin creates the older build's durable: %v", err)
 	}
 	const copied, own = 6601, 6602
@@ -164,7 +164,7 @@ func TestAKeptDurableWhoseUpdateTheGrantRefusesIsCreatedAgainWithGenerationTwosC
 	admin := grants.admin
 
 	kept := deliveryConsumerConfig(tuningFor(t))
-	if _, err := admin.JS().AddConsumer(testnatsstream.NotificationsStream, &kept); err != nil {
+	if _, err := addDurable(testwait.Context(t), admin, kept); err != nil {
 		t.Fatalf("the admin creates this build's durable: %v", err)
 	}
 	delivered, err := admin.Connection().SubscribeSync(kept.DeliverSubject)

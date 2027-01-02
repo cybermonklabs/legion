@@ -89,20 +89,30 @@ func streamEpochAnswer(stream string, data []byte) (int64, error) {
 }
 
 func (c *Client) NotificationStreamProgress(ctx context.Context) (id string, lastSeq uint64, maxAge time.Duration, err error) {
-	info, err := c.JS().StreamInfo(Stream, nats.Context(ctx))
+	stream, err := RequestOnConnectionWithoutWait(ctx, c, func(ctx context.Context) (jetstream.Stream, error) {
+		return JetStreamRequest(ctx, c, func(ctx context.Context, js jetstream.JetStream) (jetstream.Stream, error) {
+			return js.Stream(ctx, Stream)
+		})
+	})
 	eventline.APIError("Client.NotificationStreamProgress", "STREAM.INFO", err)
 	if err != nil {
 		return "", 0, 0, err
 	}
+	info := stream.CachedInfo()
 	return info.Config.Metadata[StreamIDMetadataKey], info.State.LastSeq, info.Config.MaxAge, nil
 }
 
 func (c *Client) DeliveryDurableProgress(ctx context.Context) (bound bool, floor uint64, pending, ackPending int, err error) {
-	info, err := c.JS().ConsumerInfo(Stream, DispatchDeliveryDurable, nats.Context(ctx))
+	durable, err := RequestOnConnectionWithoutWait(ctx, c, func(ctx context.Context) (jetstream.PushConsumer, error) {
+		return JetStreamRequest(ctx, c, func(ctx context.Context, js jetstream.JetStream) (jetstream.PushConsumer, error) {
+			return js.PushConsumer(ctx, Stream, DispatchDeliveryDurable)
+		})
+	})
 	eventline.APIError("Client.DeliveryDurableProgress", "CONSUMER.INFO", err)
 	if err != nil {
 		return false, 0, 0, 0, err
 	}
+	info := durable.CachedInfo()
 	floor = AckFloor(ConsumerPosition{
 		AckFloorStream: info.AckFloor.Stream, AckFloorConsumer: info.AckFloor.Consumer,
 		OptStartSeq: info.Config.OptStartSeq, DeliveredStream: info.Delivered.Stream,

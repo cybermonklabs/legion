@@ -50,6 +50,7 @@ go_library(
         "heard_errors.go",
         "hub_build.go",
         "intake.go",
+        "jetstream_request.go",
         "keeper.go",
         "kept_duplicate.go",
         "kept_expiry.go",

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -51,7 +52,7 @@ type startPlan struct {
 	keep          bool
 }
 
-func takeOverConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig, start uint64) natsgo.ConsumerConfig {
+func takeOverConfig(deployed *jetstream.ConsumerInfo, wanted jetstream.ConsumerConfig, start uint64) jetstream.ConsumerConfig {
 	config := wanted
 	if bus.MetadataGeneration(deployed.Config.Metadata, consumerGenerationKey) > consumerConfigGeneration {
 		config = deployed.Config
@@ -62,26 +63,26 @@ func takeOverConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig,
 	return startingAt(config, start)
 }
 
-func keptConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig) (natsgo.ConsumerConfig, bool) {
+func keptConfig(deployed *jetstream.ConsumerInfo, wanted jetstream.ConsumerConfig) (jetstream.ConsumerConfig, bool) {
 	was := deployed.Config
 	config := takeOverConfig(deployed, wanted, 0)
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = was.DeliverPolicy, was.OptStartSeq, was.OptStartTime
 	return config, was.DeliverSubject != "" &&
 		config.AckPolicy == was.AckPolicy && config.ReplayPolicy == was.ReplayPolicy &&
-		config.Heartbeat == was.Heartbeat && config.FlowControl == was.FlowControl &&
+		config.IdleHeartbeat == was.IdleHeartbeat && config.FlowControl == was.FlowControl &&
 		config.MaxWaiting == was.MaxWaiting && config.MemoryStorage == was.MemoryStorage &&
 		config.DeliverGroup == was.DeliverGroup && config.FilterSubject == was.FilterSubject &&
 		slices.Equal(config.FilterSubjects, was.FilterSubjects)
 }
 
-func filterOf(config natsgo.ConsumerConfig) string {
+func filterOf(config jetstream.ConsumerConfig) string {
 	if len(config.FilterSubjects) == 0 {
 		return config.FilterSubject
 	}
 	return strings.Join(config.FilterSubjects, ",")
 }
 
-func takeOverStart(deployed *natsgo.ConsumerInfo, recorded, last uint64) startPlan {
+func takeOverStart(deployed *jetstream.ConsumerInfo, recorded, last uint64) startPlan {
 	if recorded != 0 && recorded < deployed.Config.OptStartSeq {
 		return createStart(recorded, last)
 	}
@@ -103,16 +104,16 @@ func createStart(recorded, last uint64) startPlan {
 	return startPlan{start: start, handed: start - 1}
 }
 
-func startsAtTheTip(deployed *natsgo.ConsumerInfo) bool {
-	return deployed.Config.DeliverPolicy == natsgo.DeliverAllPolicy && deployed.Config.OptStartSeq == 0 &&
+func startsAtTheTip(deployed *jetstream.ConsumerInfo) bool {
+	return deployed.Config.DeliverPolicy == jetstream.DeliverAllPolicy && deployed.Config.OptStartSeq == 0 &&
 		deliveredNothing(deployed)
 }
 
-func deliveredNothing(info *natsgo.ConsumerInfo) bool {
+func deliveredNothing(info *jetstream.ConsumerInfo) bool {
 	return info.Delivered.Consumer == 0 && info.AckFloor.Consumer == 0
 }
 
-func consumerPosition(info *natsgo.ConsumerInfo) bus.ConsumerPosition {
+func consumerPosition(info *jetstream.ConsumerInfo) bus.ConsumerPosition {
 	return bus.ConsumerPosition{
 		AckFloorStream: info.AckFloor.Stream, AckFloorConsumer: info.AckFloor.Consumer,
 		OptStartSeq: info.Config.OptStartSeq, DeliveredStream: info.Delivered.Stream,
@@ -120,8 +121,8 @@ func consumerPosition(info *natsgo.ConsumerInfo) bus.ConsumerPosition {
 	}
 }
 
-func startingAt(config natsgo.ConsumerConfig, start uint64) natsgo.ConsumerConfig {
-	config.DeliverPolicy = natsgo.DeliverByStartSequencePolicy
+func startingAt(config jetstream.ConsumerConfig, start uint64) jetstream.ConsumerConfig {
+	config.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
 	config.OptStartSeq = start
 	return config
 }

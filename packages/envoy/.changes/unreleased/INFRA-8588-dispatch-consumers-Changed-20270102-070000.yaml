@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch reads, makes and deletes its NATS consumers with nats.go's `jetstream` client. Each
+  consumer keeps its name and its place. Dispatch no longer reads a consumer once more right
+  before it makes it, so a consumer that is made for the first time writes two
+  `envoy.jetstream_api_error` lines with code 10014, not three.
+time: 2027-01-02T07:00:00Z
+custom:
+    Issue: INFRA-8588

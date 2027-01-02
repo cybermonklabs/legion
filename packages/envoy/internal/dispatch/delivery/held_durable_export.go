@@ -5,6 +5,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -27,11 +28,11 @@ type HeldMessage struct {
 // the handling of what that subscription delivers runs under it (duty.WithFence), so a write the
 // handling makes through duty.BeginFenced commits only while no later take-over of the durable has
 // advanced it.
-func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() natsgo.ConsumerConfig,
+func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() jetstream.ConsumerConfig,
 	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(HeldMessage), subscribing, bound func(),
 	options ...IntakeOption,
 ) *HeldDurable {
-	consumer := func(*intakeTuning) natsgo.ConsumerConfig { return config() }
+	consumer := func(*intakeTuning) jetstream.ConsumerConfig { return config() }
 	held := &HeldDurable{heldDurable: newHeldDurable(tunedBy(options), natsClient, leases, consumer, key, func(delivery *intakeDelivery, message intakeMessage) {
 		handle(HeldMessage{Msg: message.msg, Envelope: message.envelope, Key: message.key, delivery: delivery})
 	})}

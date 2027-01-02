@@ -9,6 +9,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -148,12 +149,9 @@ func TestAKeptDurablesUpdateLostWithItsConnectionIsSentAgainOnceTheConnectionIsB
 		t.Fatal("take the intake's hold, though the test's database is its own")
 	}
 	js := r.d.nats.JS()
-	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{Durable: r.d.name, DeliverSubject: r.conn.NewInbox(), AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
-		t.Fatalf("create the durable the take-over keeps: %v", err)
-	}
-	deployed, err := js.ConsumerInfo(testnatsstream.NotificationsStream, r.d.name)
+	deployed, err := addDurable(testwait.Context(t), r.d.nats, jetstream.ConsumerConfig{Durable: r.d.name, DeliverSubject: r.conn.NewInbox(), AckPolicy: jetstream.AckExplicitPolicy})
 	if err != nil {
-		t.Fatalf("read the durable: %v", err)
+		t.Fatalf("create the durable the take-over keeps: %v", err)
 	}
 	kept := deployed.Config
 	kept.DeliverSubject = r.conn.NewInbox()

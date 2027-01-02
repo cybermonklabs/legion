@@ -380,9 +380,6 @@ func (r *eventLinesRig) notFoundLines(t *testing.T) {
 		t.Fatalf("%d of the held durables' first lookups got 10014 on a fresh server, want each of the %d durables' %d: lookupDurable's and readDurable's",
 			callers[heldLookupCaller], len(heldDurables), heldLookups)
 	}
-	if callers[heldCreateCaller] != len(heldDurables) {
-		t.Fatalf("%d of the held durables' creates read 10014 on a fresh server, want each of the %d durables' one", callers[heldCreateCaller], len(heldDurables))
-	}
 	for _, lane := range ciLanes {
 		for _, name := range lane.reads() {
 			reads := lanes[name]
