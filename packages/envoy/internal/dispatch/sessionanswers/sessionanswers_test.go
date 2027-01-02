@@ -898,9 +898,9 @@ func requireCommentDeliveryPlan(t testing.TB, plan json.RawMessage, windows int,
 		t.Errorf("%s: %d window scans, %d command probes, %d probes of a moved post's attempts and %d reads of an intent's post's attempts, both by post ID; want %d, 2, %d and %d:\n%s",
 			subject, windowScans, probes, unmoved, attempts, windows, wantUnmoved, wantAttempts, plan)
 	}
-	if lookup := slices.ContainsFunc(explaintest.Nodes(t, plan), isReceiptLookup); lookup != asOf {
-		t.Errorf("%s reads the intents' receipts by a read of %s that names the post and bounds the id: %t, want %t:\n%s",
-			subject, receiptsIndex, lookup, asOf, plan)
+	if lookup := holdsARead(nodes, isReceiptLookup); lookup != asOf {
+		t.Errorf("%s reads the intents' receipts by a read of %v that bounds the id: %t, want %t:\n%s",
+			subject, receiptKeys, lookup, asOf, plan)
 	}
 }
 
@@ -978,8 +978,7 @@ func (*listStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEn
 
 // readsAtNoPosition holds plan, a plan of List's statement, to reading the current state alone:
 // each relation of rangedRelations under an index condition (readsByIndexRanges), and no receipt
-// through receiptsIndex but those that give a listed post its kind (deliveredAsMessage's reached),
-// which the post's id keys, no event after a position (isReceiptsAfterScan) and no state event of
+// but those that give a listed post its kind (deliveredAsMessage's reached), no event after a position (isReceiptsAfterScan) and no state event of
 // an ask (answer_ids' state_event, as of a position). Each failure names subject and prints the plan
 // through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
 func readsAtNoPosition(t testing.TB, plan json.RawMessage, subject string) {
@@ -987,9 +986,10 @@ func readsAtNoPosition(t testing.TB, plan json.RawMessage, subject string) {
 	readsByIndexRanges(t, plan, subject)
 	nodes := explaintest.Nodes(t, plan)
 	for at, node := range nodes {
+		read, receipts := receiptsRead(nodes, at)
 		switch {
-		case node.Index == receiptsIndex && !strings.HasPrefix(scanAlias(nodes, at), "reached"):
-			t.Errorf("%s reads receipts by %s on `%s`, want no read of an attempt's receipts:\n%s", subject, node, node.IndexCond, plan)
+		case receipts && !strings.HasPrefix(read.Alias, "reached"):
+			t.Errorf("%s reads receipts by %s on `%s`, want no read of an attempt's receipts:\n%s", subject, node, read.Filter, plan)
 		case isReceiptsAfterScan(node):
 			t.Errorf("%s reads the events after a position by %s on `%s`, want no read of the log by a position:\n%s", subject, node, node.IndexCond, plan)
 		case node.Alias == "state_event":
