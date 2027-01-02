@@ -1,11 +1,9 @@
 import type { QueryKey } from "@tanstack/react-query";
 
-import type { WriteBounds, WriteRequest } from "../../api/client";
-import { endedWithoutVerdict } from "./keyed-write";
+import type { WriteRequest } from "../../api/client";
+import { type Attempt, endedWithoutVerdict } from "./keyed-write";
 import type { Write } from "./write-rows";
 import { type KeptState, keptRefusal } from "./write-storage";
-
-export type Attempt<T> = (bounds: WriteBounds) => Promise<T>;
 
 export type InlineRefusal = boolean | ((refusal: Error, awaited: boolean) => boolean | "claim");
 

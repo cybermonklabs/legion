@@ -376,10 +376,12 @@ test("first load: a page citing 50 issues reads one summary per citation and one
       targets.map(({ key }) => `/api/v1/issues/${key}/summary`).sort()
     );
     const checkInRead = `/api/v2/issues/${source.key}?include=check_in&exclude=artifacts`;
-    const checkInReads = firstLoad.filter((get) => get === checkInRead);
-    expect(checkInReads, "check-in reads of the open issue").toEqual([checkInRead]);
+    const issueDetailReads = firstLoad.filter((get) =>
+      /^\/api\/v2\/issues\/[^/?]+(?:\?|$)/.test(get)
+    );
+    expect(issueDetailReads, "v2 issue-detail reads at the first load").toEqual([checkInRead]);
     expect(
-      firstLoad.length - checkInReads.length,
+      firstLoad.length - issueDetailReads.length,
       `GETs at the first load, by path:\n${byPath(firstLoad)}`
     ).toBe(FIRST_LOAD_GETS_BEFORE_CHECK_INS);
   } finally {

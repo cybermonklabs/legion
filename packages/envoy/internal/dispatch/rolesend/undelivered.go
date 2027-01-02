@@ -30,15 +30,15 @@ const (
 	// MayHaveArrivedAdvice is what a comment advises about a send that may have arrived.
 	MayHaveArrivedAdvice = "An agent that held this role may have received it and acted on it. " + lookFirst
 
-	lookFirst = "Check whether the work is done before you ask for it again."
-	sendAgain = "To deliver it, find the session that should hold this role, and send it the work again."
-	inTheLog  = "The details are in the server's log."
+	lookFirst  = "Check whether the work is done before you ask for it again."
+	sendAgain  = "To deliver it, find the session that should hold this role, and send it the work again."
+	tellHolder = "If the role needs to know of it, tell the session that should hold the role."
 )
 
 // UndeliveredSend is a send to a role that ended with no session known to have taken it, as the
 // comment that Dispatch writes about it tells it. Whoever reads the comment's issue or document reads
-// the comment, so What, Role and Reason are each empty where they would tell of another project, and
-// Reason also where it could name a session (Account.Own).
+// the comment, so What and Role are each empty where they would tell of another project, and Reason where it is
+// no sentence of Dispatch's own (Account.Own).
 type UndeliveredSend struct {
 	// What names what was sent, in Markdown: an event by its type and what it is about, a post by its
 	// reference. Where it is empty the comment tells of an event, and of nothing else that it knows.
@@ -49,9 +49,11 @@ type UndeliveredSend struct {
 	Began   SendBegan
 	// Stopped is when Dispatch stopped.
 	Stopped time.Time
-	// Reason is why, in Markdown, as a clause with no full stop. Where it is empty the comment points to
-	// the server's log.
+	// Reason is why, in Markdown, as a clause with no full stop. Where it is empty the comment's last
+	// sentence points to the server's log.
 	Reason string
+	// EventID is the event that the line in the server's log names, and zero for a post.
+	EventID int64
 }
 
 // Comment is the body of the comment about s.
@@ -67,22 +69,30 @@ func (s UndeliveredSend) Comment() string {
 	case NoReadRecorded:
 		outcome = fmt.Sprintf("No read of %s by %s was recorded. ", what, role)
 	}
+	inTheLog := "The details are in the server's log."
+	if s.EventID != 0 {
+		inTheLog = fmt.Sprintf("The details are in the server's log, at event %d.", s.EventID)
+	}
 	if s.What == "" {
 		return outcome + inTheLog
 	}
 	comment := outcome + fmt.Sprintf("%s, and Dispatch stopped at %s", s.Began, model.CommentTime(s.Stopped))
 	if s.Reason != "" {
-		comment += ": " + s.Reason + "."
-	} else {
-		comment += ". " + inTheLog
+		comment += ": " + s.Reason
 	}
+	comment += "."
 	switch {
 	case s.Arrival != NotDelivered && s.Role != "":
 		comment += " " + MayHaveArrivedAdvice
 	case s.Arrival != NotDelivered:
 		comment += " An agent may have received it and acted on it. " + lookFirst
+	case s.Role != "" && s.EventID != 0:
+		comment += " " + tellHolder
 	case s.Role != "":
 		comment += " " + sendAgain
+	}
+	if s.Reason == "" {
+		comment += " " + inTheLog
 	}
 	return comment
 }

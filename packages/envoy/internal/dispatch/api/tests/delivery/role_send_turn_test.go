@@ -136,8 +136,8 @@ func TestATurnToTheListenerJudgesNoReadThatTheRoleServiceOverruled(t *testing.T)
 					if len(comments) != 1 || !strings.Contains(comments[0], "Dispatch does not know whether the "+kind) || !strings.Contains(comments[0], rolesend.MayHaveArrivedAdvice) {
 						t.Errorf("the undelivered comments are\n%q, want one that says that Dispatch does not know", comments)
 					}
-					if told := strings.Join(comments, "\n"); strings.Contains(told, left) || strings.Contains(told, "Holder") {
-						t.Errorf("the undelivered comments are\n%q, want none that names the session %s or its title", comments, left)
+					if told := strings.Join(comments, "\n"); strings.Contains(told, left) || strings.Contains(told, "(Holder)") {
+						t.Errorf("the undelivered comment names the agent that holds the role: %s", told)
 					}
 				})
 			}
@@ -360,8 +360,7 @@ func TestALostSendIsStillKnownAfterAReadThatFailedAndASecondStop(t *testing.T) {
 
 // At listener a try can end before any send. Dispatch stops right before it records such a try, and the row
 // tells why it sent nothing. The next try ends the post as without that stop: with no comment on its issue, or,
-// where the holder cannot be read until the post's limit, with one that says that it was not delivered. The attempt
-// alone gives the listener's words, since they can name a session.
+// where the holder cannot be read until the post's limit, with one that says that it was not delivered.
 func TestAStopAfterATryThatSentNothingKeepsItsCause(t *testing.T) {
 	t.Parallel()
 	const session = "session:s-unknown"
@@ -409,8 +408,8 @@ func TestAStopAfterATryThatSentNothingKeepsItsCause(t *testing.T) {
 				}
 				comments := apitest.UndeliveredComments(t, rig.database)
 				if row.untilLimit {
-					if len(comments) != 1 || !strings.Contains(comments[0], "Dispatch did not deliver the "+kind) || !strings.Contains(comments[0], "The details are in the server's log.") {
-						t.Errorf("the undelivered comments are\n%q, want one that says that the %s was not delivered, and where its cause is", comments, kind)
+					if len(comments) != 1 || !strings.Contains(comments[0], "Dispatch did not deliver the "+kind) || !strings.Contains(comments[0], toTheLog) || strings.Contains(comments[0], row.cause) {
+						t.Errorf("the undelivered comments are\n%q, want one that says that the %s was not delivered, and that the server's log says why", comments, kind)
 					}
 				} else if len(comments) != 0 {
 					t.Errorf("the undelivered comments are %q, want none for a refusal of the listener", comments)

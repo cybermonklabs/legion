@@ -294,6 +294,23 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
 	return validateTaskMergeWaits(issue, tasks)
 }
 
+// ValidateTaskPlanModels refuses two named models for the same explicit agent key.
+func ValidateTaskPlanModels(tasks []PlanTask) error {
+	byAgent := make(map[string]*PlanTask)
+	for i := range tasks {
+		task := &tasks[i]
+		if task.Agent == "" || task.Model == "" {
+			continue
+		}
+		if other := byAgent[task.Agent]; other != nil && other.Model != task.Model {
+			return refusal(ErrPlanInput, "task %s assigns agent %q model %q, but task %s assigns it model %q",
+				task.ID, task.Agent, task.Model, other.ID, other.Model)
+		}
+		byAgent[task.Agent] = task
+	}
+	return nil
+}
+
 const singleTaskMergeRemedy = "Name a separate merge task for the work and make sure the next task depends on the work or the merge task."
 
 // DuplicateTaskPullBindingReason identifies both tasks and the change that resolves their binding.

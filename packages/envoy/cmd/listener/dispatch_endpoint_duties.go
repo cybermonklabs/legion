@@ -332,8 +332,8 @@ func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.Ses
 	if records.BucketMissing() {
 		return "", nil, fmt.Errorf("%s: %w", bus.KnownSessionBucket, bus.ErrBucketMissing)
 	}
-	if err := records.Err(); err != nil && !errors.Is(err, kvwatch.ErrRefilling) {
-		return "", nil, err
+	if records.Unreadable() {
+		return "", nil, records.Err()
 	}
 	query := listenerwire.SessionsQuery{IncludeUnresponsive: true}
 	entries, err := listedSessions(d.registry, d.sessions, d.sessions.List, append(slices.Clip(sessionsListing), session.IncludeUnresponsive())...)

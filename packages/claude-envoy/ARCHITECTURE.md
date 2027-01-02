@@ -436,6 +436,12 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - File-backed records use an OS advisory lock on a stable sidecar inode.
   The lock protects short read, repair, append and sync operations, and ends with its process.
   It is not a claim over delivery: no lock is held while a harness takes a message.
+  A new sidecar is empty, and every reader takes an empty sidecar as a missing one, so taking the lock syncs neither the new sidecar nor its directory.
+  The sidecar holds a mark once the records are set up.
+  A new mark is written only after the record data and its directory entry are synced.
+  When the write or sync of a new mark fails, the store empties the sidecar again, and a start that finds it empty writes and syncs the mark anew; a mark that was already there stays.
+  When the sidecar cannot be emptied, the error names both failures.
+  A process that dies after it writes the mark and before its sync returns leaves the mark, and the next start trusts it.
 
 - `src/kept-file.ts` reads every small file that says something about one message: an earlier release's lists and take markers, an inbox item, a hook's notes, a queue run, and the whole words of a long card.
   A missing file says nothing.

@@ -65,11 +65,11 @@ func (rig *servedRig) requireAttempt(t *testing.T, post sentPost, state string) 
 	}
 }
 
-func finalEnds() map[string][]string {
+func finalEnds(notTaken string) map[string][]string {
 	return map[string][]string{
 		"expired":           {noReadSeen, "(`expired`)", lookFirst},
-		"recipient_refused": {notDelivered, "(`recipient_refused`)", sendAgain},
-		"a_later_word":      {mayBeThere, "`a_later_word`", lookFirst},
+		"recipient_refused": {notDelivered, "(`recipient_refused`)", notTaken},
+		"a_later_word":      {mayBeThere, inTheServersLog, lookFirst},
 	}
 }
 
@@ -87,7 +87,8 @@ func TestAFinalNoticeEndsACopyOfTheService(t *testing.T) {
 		return rig
 	}
 
-	for reason, says := range finalEnds() {
+	ofEvent, ofPost := finalEnds(tellHolder), finalEnds(sendAgain)
+	for reason := range ofPost {
 		t.Run(reason, func(t *testing.T) {
 			t.Parallel()
 			rig := newRig(t)
@@ -98,7 +99,7 @@ func TestAFinalNoticeEndsACopyOfTheService(t *testing.T) {
 					rig.pass(t)
 					notice := finalNoticeOf(t, rig.asked(fmt.Sprint(event.ID))[0], reason)
 					rig.notify(t, notice)
-					rig.requireEventTold(t, event, rig.now(), says...)
+					rig.requireEventTold(t, event, rig.now(), ofEvent[reason]...)
 					notice.Sequence = 1<<40 + leasedSequence.Add(1)
 					rig.notify(t, notice)
 					rig.requireNoMoreTold(t, "the notice again")
@@ -111,7 +112,7 @@ func TestAFinalNoticeEndsACopyOfTheService(t *testing.T) {
 						notice := finalNoticeOf(t, rig.askedFor(post)[0], reason)
 						rig.notify(t, notice)
 						rig.requireAttempt(t, post, model.DeliveryStateFailed)
-						rig.requirePostToldWithoutSession(t, post, holder, says...)
+						rig.requirePostToldWithoutSession(t, post, holder, ofPost[reason]...)
 						notice.Sequence = 1<<40 + leasedSequence.Add(1)
 						rig.notify(t, notice)
 						rig.requireNoMoreTold(t, "the notice again")
@@ -138,7 +139,7 @@ func TestAFinalNoticeEndsACopyOfTheService(t *testing.T) {
 					post := write(t)
 					rig.pass(t)
 					rig.requireAttempt(t, post, model.DeliveryStateFailed)
-					rig.requirePostTold(t, post, finalEnds()["expired"]...)
+					rig.requirePostTold(t, post, ofPost["expired"]...)
 				}
 			})
 		}
@@ -172,7 +173,7 @@ func TestAFinalNoticeEndsACopyOfTheService(t *testing.T) {
 		rig.age(t, 72*time.Hour)
 		deleteUnlistedRecipients(t, rig.database)
 		rig.notify(t, notice)
-		rig.requireEventTold(t, event, first, finalEnds()["expired"]...)
+		rig.requireEventTold(t, event, first, ofEvent["expired"]...)
 	})
 
 	t.Run("an event with no recipient's row", func(t *testing.T) {
@@ -183,7 +184,7 @@ func TestAFinalNoticeEndsACopyOfTheService(t *testing.T) {
 		rig.pass(t)
 		rig.exec(t, `delete from event_recipients where event_id = $1`, event.ID)
 		rig.notify(t, finalNoticeOf(t, rig.asked(fmt.Sprint(event.ID))[0], "expired"))
-		rig.requireEventTold(t, event, time.Time{}, finalEnds()["expired"]...)
+		rig.requireEventTold(t, event, time.Time{}, ofEvent["expired"]...)
 	})
 
 	t.Run("a feed event", func(t *testing.T) {
@@ -211,7 +212,7 @@ func TestAFinalNoticeEndsACopyOfTheService(t *testing.T) {
 		rig.told.tell(answers["stored for nobody"])
 		event, post := rig.event(t), rig.comment(t)
 		rig.pass(t)
-		ofEvent := rig.asked(fmt.Sprint(event.ID))[0]
+		sent := rig.asked(fmt.Sprint(event.ID))[0]
 		for what, change := range map[string]func(*envoybustest.KeptCopyExpiry){
 			"another role":       func(notice *envoybustest.KeptCopyExpiry) { notice.Role = "another-role" },
 			"another dedupe key": func(notice *envoybustest.KeptCopyExpiry) { notice.DedupeKey += "0" },
@@ -220,7 +221,7 @@ func TestAFinalNoticeEndsACopyOfTheService(t *testing.T) {
 				notice.EventID = "another-envelope"
 			},
 		} {
-			notice := finalNoticeOf(t, ofEvent, "expired")
+			notice := finalNoticeOf(t, sent, "expired")
 			change(&notice)
 			rig.notify(t, notice)
 			rig.requireNoMoreTold(t, "a notice of "+what)
@@ -239,14 +240,14 @@ func TestAFinalNoticeEndsACopyOfTheService(t *testing.T) {
 			rig.told.tell(ended)
 			post := write(t)
 			rig.pass(t)
-			rig.requirePostTold(t, post, finalEnds()["expired"]...)
+			rig.requirePostTold(t, post, ofPost["expired"]...)
 			rig.notify(t, finalNoticeOf(t, rig.askedFor(post)[0], "expired"))
 			rig.requireNoMoreTold(t, "the notice after the "+post.kind+"'s answer")
 		}
 		rig.told.tell(ended)
 		event := rig.event(t)
 		rig.pass(t)
-		rig.requireEventTold(t, event, rig.now(), finalEnds()["expired"]...)
+		rig.requireEventTold(t, event, rig.now(), ofEvent["expired"]...)
 		rig.notify(t, finalNoticeOf(t, rig.asked(fmt.Sprint(event.ID))[0], "expired"))
 		rig.requireNoMoreTold(t, "the notice after the event's answer")
 	})

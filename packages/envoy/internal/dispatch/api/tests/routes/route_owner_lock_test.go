@@ -522,7 +522,7 @@ func readyThreadFollow(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 	t.Helper()
 	fixture := base.Issue(t, "Thread follow")
 	comment := apitest.CreateReferenceAPIComment(t, fixture.Handler, fixture.IssueKey, "Who follows this?").ID
-	return fixture.RouteWrite(t, "the thread's follower row",
+	return fixture.RouteWrite(t, "the thread's follower link",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/comments/"+comment+"/followers/s3", nil, "alice")
 		},
@@ -530,7 +530,7 @@ func readyThreadFollow(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 			if answer.Code != http.StatusOK {
 				t.Fatalf("follow the thread once the lock was released: status=%d body=%s", answer.Code, answer.Body.String())
 			}
-			if followers := fixture.RowCount(t, `select count(*) from comment_thread_follows where comment_id = $1 and session_id = 's3' and follows`, comment); followers != 1 {
+			if followers := fixture.RowCount(t, `select count(*) from graph_tuples where from_kind = 'comment' and from_id = $1 and kind = 'followed_by' and to_id = 's3' and asserted`, comment); followers != 1 {
 				t.Fatalf("the thread has %d followers named s3, want the one the route added", followers)
 			}
 		})

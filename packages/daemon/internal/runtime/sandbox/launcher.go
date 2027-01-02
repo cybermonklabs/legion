@@ -526,6 +526,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 			command.ResumeSession = l.spec.ResumeSession
 		}
 	}
+	if l.spec.PrepareTaskPodStart != nil && (command.ResumeSession != "" || command.ResumeFile != "") {
+		command.ID += "-resume"
+	}
 	if l.runsOMP() {
 		command.AgentExecutable = agent[0]
 		if command.ResumeFile != "" {

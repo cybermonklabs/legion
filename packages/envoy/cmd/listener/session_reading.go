@@ -401,7 +401,7 @@ func (d *listenerDeps) shownSessionEntry(ctx context.Context, r *http.Request, s
 
 func knownRecordOf(records session.KnownLook, sessionID string) (record session.KnownSession, recorded, unread bool, err error) {
 	record, recorded, unread, err = records.LookupUnread(sessionID)
-	if neverOpened := errors.Is(err, session.ErrKnownSessionsUnavailable) && !errors.Is(err, kvwatch.ErrRefilling); neverOpened {
+	if records.Unreadable() {
 		err = nil
 	}
 	return record, recorded, unread, err

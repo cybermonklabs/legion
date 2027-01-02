@@ -1,0 +1,66 @@
+package core
+
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/sjawhar/envoy/internal/intake/receiverconfig"
+)
+
+const (
+	IntakeQueueCI    = "ENVOY_INTAKE_QUEUE_CI"
+	IntakeQueueOther = "ENVOY_INTAKE_QUEUE_OTHER"
+
+	IntakeGitHubSecret = "ENVOY_GITHUB_WEBHOOK_SECRET"
+	IntakeSlackSecret  = "ENVOY_SLACK_SIGNING_SECRET"
+
+	IntakeCILane     = string(delivery.LaneCI)
+	IntakeOtherLane  = string(delivery.LaneOther)
+	IntakeFailedLane = "failed"
+
+	IntakeGitHubRoute = string(delivery.GitHub)
+	IntakeSlackRoute  = string(delivery.Slack)
+
+	IntakeReceiver = "receiver"
+	IntakeListener = "listener"
+	IntakeResend   = "resend"
+
+	// IntakeReceiverPort is the HTTP port the receiver serves by default.
+	IntakeReceiverPort = receiverconfig.Port
+	// IntakeReceiverReadyPath is the receiver's HTTP readiness endpoint.
+	IntakeReceiverReadyPath = receiverconfig.ReadyPath
+
+	IntakeCIBacklog          = 1000
+	IntakeOtherBacklog       = 20
+	IntakeSustainedMinutes   = 5
+	IntakeCrashCount         = 3
+	IntakeCrashWindowMinutes = 60
+	IntakeFailureWarning     = "intake delivery failing for an hour"
+)
+
+// IntakeQueueAccess describes which programs can read and write one queue and when it pages.
+type IntakeQueueAccess struct {
+	Lane          string
+	Publishers    []string
+	Subscriber    string
+	PageThreshold int
+}
+
+// IntakeQueues gives the three queues and the program identities that need access to each.
+func IntakeQueues() []IntakeQueueAccess {
+	return []IntakeQueueAccess{
+		{Lane: IntakeCILane, Publishers: []string{IntakeReceiver, IntakeResend}, Subscriber: IntakeListener, PageThreshold: IntakeCIBacklog},
+		{Lane: IntakeOtherLane, Publishers: []string{IntakeReceiver, IntakeResend}, Subscriber: IntakeListener, PageThreshold: IntakeOtherBacklog},
+		{Lane: IntakeFailedLane, Publishers: []string{IntakeListener}, Subscriber: IntakeResend},
+	}
+}
+
+// IsFailed reports whether the queue holds deliveries set aside for resend.
+func (q IntakeQueueAccess) IsFailed() bool {
+	return q.Lane == IntakeFailedLane
+}
+
+// IntakeWorkQueues lists the queues the receiver writes and the listener reads.
+func IntakeWorkQueues() []IntakeQueueAccess {
+	return slices.DeleteFunc(IntakeQueues(), IntakeQueueAccess.IsFailed)
+}

@@ -84,15 +84,12 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 		files = os.DirFS(".")
 	}
 	var held []string
-	for _, step := range []string{contentStampsAlone.Step, contentPolicies.Step, directPostColumns.Step, directPostPolicies.Step} {
+	for _, step := range []string{"content_row_security", contentPolicies.Step, directPostColumns.Step, directPostPolicies.Step} {
 		found, err := fs.Glob(files, "migrations/*_"+step+"*.up.sql")
 		if err != nil {
 			t.Fatal(err)
 		}
 		held = append(held, found...)
-	}
-	for _, file := range newestBaseline(t, shippedMigrations(t)).Baseline.Covers {
-		rendered["migrations/"+file.Identity.Name] = true
 	}
 	for _, path := range held {
 		if rendered[path] {
@@ -107,9 +104,9 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 }
 
 // TestTheReleaseBeforeWritesAfterEachFileOfTheStamps: its servers write while the files are applied, and they name no
-// key. From the file with the triggers on, a new row and a changed older one get the project of their issue.
+// key. A new row and a changed older one get the project of their issue.
 func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
-	const first, triggers = 20261229080204, 20261229080211
+	const first, want = 20261229080204, "SEEDA SEEDB"
 	last := migrationBefore(t, first)
 	database := openMigratedTestStore(t, last)
 	seedContentProjects(t, database)
@@ -136,10 +133,6 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 		write(migration.Name)
 		changeRow(t, database, `update messages set edited_at = now() where body = 'older'`)
 		changeRow(t, database, `update comments set edited_at = now() where body = 'older'`)
-		want := "none none"
-		if migration.Version >= triggers {
-			want = "SEEDA SEEDB"
-		}
 		for _, body := range []string{migration.Name, "older"} {
 			if held := keys(body); held != want {
 				t.Errorf("after %s the message and the comment %q hold %s, want %s", migration.Name, body, held, want)

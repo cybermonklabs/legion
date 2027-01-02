@@ -236,6 +236,11 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 				return nil, err
 			}
 		}
+		if changed {
+			if err := OweOpenTaskPullIssues(ctx, tx, repo, branch, ""); err != nil {
+				return nil, err
+			}
+		}
 		if broker == nil || !changed && !windowChanged {
 			return nil, nil
 		}

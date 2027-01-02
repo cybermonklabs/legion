@@ -1089,6 +1089,9 @@ func (h *privateHold) hidesSessionIn(records session.KnownLook, sessions *sessio
 }
 
 func (h *privateHold) hidesNamed(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {
+	if !h.mayHide() {
+		return false, nil
+	}
 	records := known.Look()
 	hidden, err := h.hidesSessionIn(records, sessions, sessionID)
 	if (hidden || errors.Is(err, errPrivateProjectsUnknown)) && records.Err() != nil {

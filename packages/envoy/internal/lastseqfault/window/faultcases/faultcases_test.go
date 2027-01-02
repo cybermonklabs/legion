@@ -55,10 +55,10 @@ func declaresACase(t *testing.T, path string, data []byte) bool {
 	return found
 }
 
-func faultCasePackages(t *testing.T, envoy string) []string {
+func faultCasePackages(t *testing.T, envoy, tree string) []string {
 	t.Helper()
 	found := map[string]bool{}
-	err := filepath.WalkDir(envoy, func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(tree, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -80,12 +80,16 @@ func faultCasePackages(t *testing.T, envoy string) []string {
 			if err != nil {
 				return err
 			}
-			found["./"+filepath.ToSlash(dir)+"/"] = true
+			name := filepath.ToSlash(dir) + "/"
+			if !strings.HasPrefix(name, "../") {
+				name = "./" + name
+			}
+			found[name] = true
 		}
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("walk %s: %v", envoy, err)
+		t.Fatalf("walk %s: %v", tree, err)
 	}
 	packages := make([]string, 0, len(found))
 	for p := range found {
@@ -107,7 +111,8 @@ func TestFaultCasePackagesAreThePackagesThatDeclareACase(t *testing.T) {
 		t.Fatalf("read the declaration: %v", err)
 	}
 	declared := slices.Sorted(slices.Values(placement.FaultCases))
-	found := faultCasePackages(t, filepath.Join(root, window.EnvoyModule))
+	envoy := filepath.Join(root, window.EnvoyModule)
+	found := slices.Concat(faultCasePackages(t, envoy, filepath.Join(root, "dispatch")), faultCasePackages(t, envoy, envoy))
 	if len(found) == 0 {
 		t.Fatalf("no Go file of %s declares a lastseqfault.Case", window.EnvoyModule)
 	}

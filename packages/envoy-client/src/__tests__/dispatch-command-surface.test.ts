@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
+import { partsAskedIn } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
@@ -24,6 +25,7 @@ import {
   handoffBody,
   ISSUE,
   issueBody,
+  issueReadBody,
   issueResultsBody,
   messageBody,
   needsChangeBody,
@@ -109,8 +111,6 @@ function answerFor(
       const sent = typeof body === "string" ? (JSON.parse(body) as { markdown?: unknown }) : {};
       return response({ markdown: typeof sent.markdown === "string" ? sent.markdown : "" });
     }
-    case "GET /api/v1/issues/resolve":
-      return response({ key: ISSUE });
     case "POST /api/v2/issues":
       return response({ ...issueBody("DSP-216"), created: true }, 201);
     case "GET /api/v1/issues":
@@ -269,12 +269,9 @@ function answerFor(
         return response(needsChangeBody(segments[3] ?? ISSUE, sent));
       }
     }
-    if (rest === "" && (method === "GET" || method === "PATCH")) {
-      return response(
-        query.get("include") === "check_in"
-          ? { ...issueBody(segments[3]), check_in: null }
-          : issueBody(segments[3])
-      );
+    if (rest === "" && method === "PATCH") return response(issueBody(segments[3]));
+    if (segments[1] === "v2" && rest === "" && method === "GET") {
+      return response(issueReadBody(segments[3], partsAskedIn(query)));
     }
     if (rest === "claim") {
       return response({
@@ -284,6 +281,7 @@ function answerFor(
       });
     }
     if (rest === "events") return response([]);
+    if (rest === "asks" && query.has("dry_run")) return response({ id: UUID, outcome: "passed" });
     if (rest === "asks" && method === "POST") return response(askBody(), 201);
     if (rest === "asks") return response([]);
     if (rest === "comments" && method === "POST") return response(commentBody(), 201);

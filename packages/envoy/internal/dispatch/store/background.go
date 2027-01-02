@@ -34,8 +34,9 @@ var BackgroundStepNames = []string{
 // a step without one count as in a row. GiveWay is how long the step lets each write go before it, at
 // most half of the time that its context has left, and in a pass at most what the steps before it left
 // (WithBackgroundPass). Hold is how long it may keep its locks, from
-// the first of them to the end of its commit. Its work is stopped a tenth of Hold before that, at
-// most half a second, so that the commit fits. Zero is the time in TurnLimits, and less than zero is
+// the first of them to the end of its commit. That time begins anew with each try of its opening. Its
+// opening and its work are stopped a tenth of Hold before that, at most half a second, so that the
+// commit fits. Zero is the time in TurnLimits, and less than zero is
 // no time to give way, and no limit to hold. Wait limits the time until the step has its turn and its
 // opening is done, the time in which it gives way included: a step that needs longer ends with
 // ErrStepWaited. Zero is no limit, and GiveWay is at most half of Wait too. OutsidePlaces takes the
@@ -142,6 +143,9 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 	tx, err := w.begin(waiting)
 	w.endGivingWay()
 	if err != nil {
+		if errors.Is(err, errHoldEnded) {
+			return w.noteHold(time.Since(w.firstHeld), true, err)
+		}
 		if errors.Is(context.Cause(waiting), ErrStepWaited) {
 			return fmt.Errorf("%w: %w", ErrStepWaited, err)
 		}
@@ -151,29 +155,30 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 }
 
 func (w *turnWriter) runStep(ctx context.Context, tx *turnTx) error {
-	step, locked := w.step.step, !w.firstHeld.IsZero()
 	work, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	tx.limit = &holdLimit{end: func() { cancel(errHoldEnded) }}
-	step.Hold = w.stepHold()
-	if locked && step.Hold > 0 {
-		tx.limit.start(workTime(step.Hold) - time.Since(w.firstHeld))
-	}
+	tx.limit = w.step.limit
+	tx.limit.endWith(cancel)
 	defer tx.limit.stop()
-	err := runWork(ctx, work, tx, step.Work)
-	held := tx.endedAt.Sub(w.firstHeld)
+	err := runWork(ctx, work, tx, w.step.step.Work)
 	ended := err != nil && errors.Is(context.Cause(work), errHoldEnded)
-	if locked && held > w.limits.Hold {
-		w.queue.noteHoldPassed(step, held, w.limits.Hold)
-	}
-	if ended {
-		w.queue.noteHoldEnded(step, held)
-		return &HoldEndedError{Step: step.Name, Subject: step.Subject, Limit: step.Hold, err: err}
-	}
-	if err == nil {
-		w.queue.noteStepDone(step)
+	if err = w.noteHold(tx.endedAt.Sub(w.firstHeld), ended, err); err == nil {
+		w.queue.noteStepDone(w.step.step)
 	}
 	return err
+}
+
+func (w *turnWriter) noteHold(held time.Duration, ended bool, err error) error {
+	step := w.step.step
+	step.Hold = w.stepHold()
+	if !w.firstHeld.IsZero() && held > w.limits.Hold {
+		w.queue.noteHoldPassed(step, held, w.limits.Hold)
+	}
+	if !ended {
+		return err
+	}
+	w.queue.noteHoldEnded(step, held)
+	return &HoldEndedError{Step: step.Name, Subject: step.Subject, Limit: step.Hold, err: err}
 }
 
 func runWork(ctx, work context.Context, tx *turnTx, do func(context.Context, pgx.Tx) error) error {
@@ -202,7 +207,7 @@ func workTime(hold time.Duration) time.Duration {
 type holdLimit struct {
 	mu     sync.Mutex
 	timer  *time.Timer
-	end    func()
+	end    context.CancelCauseFunc
 	ended  bool
 	lifted bool
 }
@@ -215,9 +220,18 @@ func (l *holdLimit) start(left time.Duration) {
 		defer l.mu.Unlock()
 		if !l.lifted {
 			l.ended = true
-			l.end()
+			l.end(errHoldEnded)
 		}
 	})
+}
+
+func (l *holdLimit) endWith(end context.CancelCauseFunc) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.end = end
+	if l.ended {
+		end(errHoldEnded)
+	}
 }
 
 func (l *holdLimit) stop() (inTime bool) {
@@ -244,6 +258,7 @@ type stepWait struct {
 	tries  time.Time
 	lined  time.Time
 	busy   turnLock
+	limit  *holdLimit
 }
 
 func (w *turnWriter) giveWay(ctx context.Context) time.Duration {

@@ -582,6 +582,14 @@ A group set in part, a setting its kind does not read, and an http endpoint outs
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/).
 
+## Comparing a new question with earlier answers
+
+Before `dispatch ask` creates a question, Dispatch can compare it with the questions that a person already answered, and refuse a likely repeat ([Comparing a new question with earlier answers](/legion/dispatch/server/ask-comparison/)).
+It is off until you set its model group, `DISPATCH_ASK_COMPARE_MODEL_*`, and on whenever it is set.
+The group takes the same settings as the one of [Rewrite and Define](#rewrite-and-define), and a group set in part stops Dispatch from starting.
+To switch the comparison off, unset the group and restart Dispatch.
+Where only this group uses the keyless Azure sign-in, unset the sign-in too, because Dispatch does not start with one that nothing uses.
+
 ## Command-bar runs
 
 Dispatch stores command-bar runs separately from short answers.
@@ -1137,7 +1145,9 @@ request it writes a request line for, labelled `method`, `route` and `code`: fro
 the request to the end of its answer's last write, or, for an answer that streams (a websocket's
 upgrade, an event stream, a file download), to its first byte. `method` is a method a route is
 mounted under, with `HEAD` beside `GET`, or `other` for any other method. `route` is the route
-pattern the request line names, or `unmatched` or `refused`. `code` is the status class, `1xx` to
+pattern the request line names, or `unmatched` or `refused`. A comparison of a question, which is a
+dry run of its create, is counted under that pattern with `?dry_run=true` at its end, where
+the request line has `dry_run` set to true instead. `code` is the status class, `1xx` to
 `5xx` (a status of 600 or more counts as `5xx`), where a request its client closed counts as `4xx`
 and one whose handler panicked as `5xx`. Those two read the request as its handler left it, so
 they reach a reply; an answer that streams keeps the class it was counted under at its first byte.
@@ -1161,6 +1171,7 @@ A wait that grows on `requests` while `dispatch_db_pool_in_use_conns` stands at 
 It compares the clock of the server that committed the event with the clock of the server that delivered it, so keep the servers' clocks in step.
 A delivery counts above every bucket when the event's commit time did not arrive within 60 seconds, or before the server stopped, and `envoy_dispatch_live_delivery_unstamped_total` counts it too.
 A server can count such a delivery up to two minutes after it was made, so read both counts two minutes after the last delivery that you want to judge.
+A project's controller feed waits in Dispatch while no session holds the controller's role, and its delivery counts with that whole wait: after such an absence the 99th percentile of `bus` can read 60 seconds with no fault in the server.
 Commit times are lost while a server's Postgres listener reconnects, so when that counter grows, the slow deliveries can have been fast.
 The commands `project-owner`, `migrate`, `backfill-block-ids`, `backfill-anchor-blocks`, `restore-answered-asks` and `convert-decisions` send no commit times, so deliveries of the events that they write can raise that counter too.
 `envoy_dispatch_live_delivery_untimed_total` counts the deliveries that the histogram lacks, labelled `path` and `reason`: `replay`, an event that committed before its page subscribed; `no_bus_answer`, an event whose last acknowledgement by the bus has no known time, because the bus refused its sends, an earlier attempt had made them, one of its deliveries settled with nothing sent, another was made or still to be made apart from it, as a person's Retry is, or a copy of it went through Envoy's role service, which does not say when the bus acknowledged it; or `before_commit`, a delivery that the clocks put before its commit.
@@ -1790,13 +1801,15 @@ The shared listener hub always uses `dispatch-listener <process id>`, and the HN
 Each of these names then ends with a space and the `process` ID that `dispatch: roles` logs, so `right(application_name, 36)` in `pg_stat_activity` names the process of a session.
 A shared pool with no configured name shows the ID alone.
 PostgreSQL keeps 63 bytes of a name, so only the last 26 bytes before the space remain: `X/dispatch-github-graphql-targeted` shows as `ch-github-graphql-targeted <process id>`.
-Four kinds of maintenance work show a name of their own without the ID while they run, because other processes compare it:
+Five kinds of maintenance work show a name of their own without the ID while they run, because other processes compare it:
 
 - a step of the search index compaction: `dispatch-search-index-compaction`
 
 - the write-out of a keyword index: `dispatch-search-index-write-out`
 
 - a session that builds indexes: `dispatch-index-build`, or `dispatch-search-bm25-build` for a `bm25` build
+
+- the HNSW freeze's session during each `VACUUM`: `dispatch-index-build`, so that a migration run cancels it
 
 - a reading transaction of the meaning vector prewarm pass: `dispatch-maintenance:meaning-vector-pass`
 
@@ -1851,7 +1864,8 @@ Cancellation and errors close it without sending an unlock.
 The dial and cleanup each have a five-second bound.
 A running VACUUM has no statement deadline.
 
-Each qualifying heap that is no partition of `meaning_vectors` gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `lock_timeout` and `verbose` with the raw heap VERBOSE summary.
+Each qualifying heap that is no partition of `meaning_vectors` gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken`, `gave_way` or `error`), `duration`, `lock_timeout` and `verbose` with the raw heap VERBOSE summary.
+`gave_way` is a `VACUUM` that another session cancelled, as a migration run does where it waits for the heap's lock: the next pass takes the heap again if it is still due.
 `lock_timeout` is the value the pass's own session reported for its `lock_timeout` when it set it for the VACUUM (`set_config`'s own result), in the server's own rendering: `30s` in a deployment.
 It is empty only where the pass failed before or at the statement that sets that timeout.
 A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
@@ -1876,7 +1890,7 @@ It begins with the partition that PostgreSQL's catalog (`pg_class.relpages`) hol
 The largest partition does not depend on this step, because its `autovacuum_vacuum_scale_factor` of 5% starts PostgreSQL's own autovacuum.
 The command is `VACUUM (INDEX_CLEANUP ON, SKIP_LOCKED, PARALLEL 0, PROCESS_TOAST FALSE, VERBOSE)`, with the cost settings of an autovacuum.
 A partition that another session holds locked waits for a later pass.
-Each vacuum gets a `dispatch: meaning graph vacuum` line with `table`, `dead_rows`, `freeze`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `verbose` and, when it is done, `index_scans`.
+Each vacuum gets a `dispatch: meaning graph vacuum` line with `table`, `dead_rows`, `freeze`, `outcome` (`done`, `lock_not_taken`, `gave_way` or `error`), `duration`, `verbose` and, when it is done, `index_scans`.
 
 `DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age.
 `DISPATCH_TEST_HNSW_FREEZE_INTERVAL` sets a positive interval no longer than one hour.
@@ -1905,7 +1919,8 @@ order by 1, 2;
 The migration creates the table, its index and the function, and locks no existing table.
 The maintenance sweep ([`maintenance.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/usecases/maintenance.go)) installs the triggers: each pass, while they are not all there, it makes one attempt (`store.InstallEmbeddingsWriteCountsTriggers`), one transaction that takes `SHARE ROW EXCLUSIVE` on `embeddings` under a `lock_timeout` of 500 ms, reads `pg_trigger` again under that lock, creates each trigger missing, and records the coverage start as each trigger's comment.
 That lock holds the table's writes, never its reads, for the catalog writes.
-A vacuum to prevent wraparound, a manual `VACUUM` such as the HNSW freeze's, or an index build on `embeddings` holds a lock Postgres does not cancel for it, and a routine autovacuum holds it too, since Postgres cancels one only after `deadlock_timeout` (1 s by default): the attempt gives up within its 500 ms and the next pass tries again, so such a holder delays the counts and never the boot, where a migration behind it for longer than the runner's three minutes would fail the boot.
+A vacuum to prevent wraparound, a manual `VACUUM`, the HNSW freeze's among them, or an index build on `embeddings` holds a lock Postgres does not cancel for it, and a routine autovacuum holds it too, since Postgres cancels one only after `deadlock_timeout` (1 s by default): the attempt gives up within its 500 ms and the next pass tries again, so such a holder delays the counts and never the boot.
+A migration run ends the server's own vacuums and index builds, and one behind another such holder for longer than the runner's three minutes would fail the boot.
 Until the install succeeds, each attempt that waits holds the writes of `embeddings` queued behind its lock request for up to 500 ms, once a minute.
 An attempt that fails at any statement rolls back whole, leaving none of its own changes, and two attempts that race converge through that transaction, the second finding the first's triggers under the lock; the sweep's lease runs one process's attempt at a time anyway.
 The coverage start is the database's `clock_timestamp()` read once the lock is held, so every write of a transaction that starts at or after it waits for the triggers and is counted; a missing or disagreeing comment on any of the three makes the install incomplete, and the next attempt records one new start on all three.
@@ -2709,9 +2724,9 @@ release that carries pull request #4274, is the one to call: every list answers
 declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
 `GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
 `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
-`DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
-lists no refusal codes for their reads and only `WRITE_CONFLICT` for their writes, a query key they
-do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
+`DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so a query key they do
+not declare is not refused, except `as_of` (`400 AS_OF_NOT_SERVED`), and their `PUT` and `DELETE`
+take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built
@@ -2731,8 +2746,8 @@ browser's, so the access log names the web app by the fields that its page gives
 [`web_build`, `web_browser`, `web_tab` and `web_read`](/legion/dispatch/server/access-log/).
 
 The routes of `/api/v1` go one by one. A request under `/api/v1` that no route serves answers
-`410 API_V1_ENDED`. Its `error` names the request, points to `GET /api/v2` and says how to update
-the `dispatch` command. For a request of the web app these words are in `hint`, and `error` tells
+`410 API_V1_ENDED`. Its `error` names the request and, where the server knows it, the call to make in
+its place, points to `GET /api/v2` and says how to update the `dispatch` command. For a request of the web app these words are in `hint`, and `error` tells
 the person to reload the page.
 
 A route of `/api/v2` that goes leaves a file in `packages/envoy/internal/dispatch/routes/v2/ended/`, and a

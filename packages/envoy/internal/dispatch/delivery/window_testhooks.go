@@ -158,6 +158,12 @@ func (caughtUpWindowFeed) Consumer(context.Context) (WindowConsumer, error) {
 // that records each event itself and reconciles as production does, through Sweep.
 func CaughtUpWindowEventFeed() WindowEventFeed { return caughtUpWindowFeed{} }
 
+// RecordRepositoryBranchForTest records branch as repo's default branch, read at readAt, as the
+// repository branch pass does after GitHub answers it.
+func RecordRepositoryBranchForTest(ctx context.Context, pool *store.Pool, broker *events.Broker, repo, branch string, readAt time.Time) error {
+	return recordRepositoryBranch(ctx, pool, broker, repo, branch, readAt)
+}
+
 // RefreshRepositoryBranches is one pass over the repositories whose default branch or GitHub id is
 // due a read, or whose finished pull requests are still owed the answer of a changed default branch.
 // It lasts at most repositoryBranchPassLimit, and at most repositoryBranchDelayLimit more for the

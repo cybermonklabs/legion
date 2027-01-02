@@ -153,7 +153,7 @@ func heldTaskStart(t *testing.T, h *harness, cut func(context.Context) error) (<
 		}
 	}
 	done := make(chan error, 1)
-	go func() { done <- h.m.StartTaskProcess(h.ctx, "", nil) }()
+	go func() { done <- h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil) }()
 	testwait.Receive(t, "the task start to reach the runtime", entered)
 	return done, release
 }
@@ -387,7 +387,7 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 			t.Fatalf("ReleaseUnfinishedLaunchAt(1) = %t, %v, want the cut launch queued", released, err)
 		}
 		h.rt.OnSpawn = nil
-		if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
 			t.Fatalf("the successor's start returned %v, want it started", err)
 		}
 		if got := h.m.Claim(); got.Generation != 2 || got.Locator == nil {

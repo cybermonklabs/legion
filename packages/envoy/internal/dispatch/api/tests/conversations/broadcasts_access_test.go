@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,8 +45,13 @@ type broadcastAccessRig struct {
 
 func newBroadcastAccessRig(t *testing.T, intercepts ...func(http.ResponseWriter, *http.Request) bool) broadcastAccessRig {
 	t.Helper()
+	return newBroadcastAccessRigOn(t, nil, intercepts...)
+}
+
+func newBroadcastAccessRigOn(t *testing.T, database *store.Store, intercepts ...func(http.ResponseWriter, *http.Request) bool) broadcastAccessRig {
+	t.Helper()
 	listener, _ := apitest.NewBroadcastListener(t, broadcastAccessSessions, intercepts...)
-	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, Relay: true})
 	rig := broadcastAccessRig{handler: handler, database: database, deps: deps}
 	apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	apitest.CreateInteractionIssue(t, handler, "YARD", "Yard review", "Review the yard.")
@@ -367,6 +373,60 @@ func TestASendLeavesOutASessionLostDuringItsRead(t *testing.T) {
 	}
 	if broadcasts, messages := broadcastCount(t, rig.handler), apitest.CountMessages(t, rig.database); broadcasts != 0 || messages != 0 {
 		t.Errorf("the sends wrote %d broadcasts and %d messages, want nothing written", broadcasts, messages)
+	}
+}
+
+// Every project is public as each of these sends begins, so its sender saw each session when it asked the first time.
+func TestASendAsksAgainAfterItsReadWhileEveryProjectIsPublic(t *testing.T) {
+	t.Parallel()
+	const private, restricted, unread = "the session's project becomes private", "the sender becomes a restricted member", "the sender cannot be read again"
+	for _, name := range []string{private, restricted, unread} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tracer := &brokenDatabase{}
+			var rig broadcastAccessRig
+			during := sync.OnceFunc(func() {
+				switch name {
+				case private:
+					testserver.MakeMessageProjectPrivate(t, rig.deps)
+				case restricted:
+					apitest.AccessWrite(t, rig.database, "restrict the sender", func(tx pgx.Tx) error {
+						_, err := access.SetMemberKind(t.Context(), tx, bob, model.MemberRestricted)
+						return err
+					})
+				case unread:
+					tracer.broken.Store(true)
+				}
+			})
+			rig = newBroadcastAccessRigOn(t, apitest.TracePublicSocketStore(t, storetest.Open(t), tracer), func(_ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+					during()
+				}
+				return false
+			})
+			testserver.SeedMember(t, rig.database, rig.deps, bob, "full", "")
+			key, keyOfMissing := uuid.NewString(), uuid.NewString()
+			answer := rig.send(t, bob, key, "Anyone?", "vaulted")
+			tracer.broken.Store(false)
+			switch {
+			case name == unread && answer.Code < http.StatusInternalServerError:
+				t.Errorf("the send answers %d %s, want an error", answer.Code, answer.Body)
+			case name == restricted && (answer.Code != http.StatusForbidden || !strings.Contains(answer.Body.String(), `"RESTRICTED_MEMBER"`)):
+				t.Errorf("the send answers %d %s, want 403 RESTRICTED_MEMBER", answer.Code, answer.Body)
+			}
+			if name == restricted {
+				answer = withoutTheKeyNamedBack(answer)
+			}
+			if name != unread {
+				missing := rig.send(t, bob, keyOfMissing, "Anyone?", "ghost")
+				for _, difference := range apitest.AnswerDifferences(answer, missing, strings.NewReplacer("ghost", "vaulted", keyOfMissing, key)) {
+					t.Errorf("the send %s", difference)
+				}
+			}
+			if broadcasts, messages := broadcastCount(t, rig.handler), apitest.CountMessages(t, rig.database); broadcasts != 0 || messages != 0 {
+				t.Errorf("the send wrote %d broadcasts and %d messages, want nothing written", broadcasts, messages)
+			}
+		})
 	}
 }
 

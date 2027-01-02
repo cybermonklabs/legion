@@ -3560,7 +3560,16 @@ test("the Inbox's Type list draws no count for any type while the thread read is
           });
         }
       });
+      const threadRead = page.waitForRequest(
+        (request) => request.method() === "GET" && inboxRead(new URL(request.url()))
+      );
       await navigateInApp(page, "/");
+      await threadRead;
+      if (how === "refused") {
+        await expect(
+          main.getByRole("alert").filter({ hasText: "Could not load your replies." })
+        ).toBeVisible();
+      }
       await expect(rows).toHaveCount(2);
       expect(await typeOptions(), `thread read ${how}`).toEqual([
         "Question",
@@ -4786,9 +4795,9 @@ test("Start next of rows that Legion then starts, with the row now at the place 
         shown: listed.filter(seen).map((row) => row.getAttribute("data-issue-row") ?? ""),
       };
     });
-  const landingOn = (key: string, edge: "bottom" | "header") =>
+  const landingOn = (key: string, edge: "bottom" | "header", stood: number) =>
     page.evaluate(
-      ([key, edge]) => {
+      ([key, edge, stood]) => {
         const round = (value: number) => Math.round(value * 10) / 10;
         const focused = document.activeElement;
         const scroller = document.querySelector('[data-testid="issues-table-scroll"]');
@@ -4808,15 +4817,17 @@ test("Start next of rows that Legion then starts, with the row now at the place 
         const name = focused.getAttribute("aria-label") || focused.tagName.toLowerCase();
         const whole = own.top >= top - 0.5 && own.bottom <= bottom + 0.5;
         const gap = edge === "bottom" ? bottom - own.bottom : own.top - top;
+        const leastScroll = gap <= 2 || scroller.scrollTop === stood;
         return {
-          ok: name === `Select ${key}` && whole && gap <= 2,
+          ok: name === `Select ${key}` && whole && leastScroll,
           text:
             `the focus is on "${name}" at top ${round(own.top)} to bottom ${round(own.bottom)}, ` +
             `in a visible part from ${round(top)} (the head's bottom ${round(head)}, the box's ` +
-            `padding edge ${round(padded)}) to ${round(bottom)}`,
+            `padding edge ${round(padded)}) to ${round(bottom)}, with the box scrolled from ` +
+            `${round(stood)} to ${round(scroller.scrollTop)}`,
         };
       },
-      [key, edge] as const
+      [key, edge, stood] as const
     );
   const landings: { ok: boolean; text: string }[] = [];
   for (const size of [
@@ -4869,17 +4880,17 @@ test("Start next of rows that Legion then starts, with the row now at the place 
         },
         [edge, part] as const
       );
-      await settledScrollTop(box, WHEEL_STILL_FRAMES);
+      const stood = await settledScrollTop(box, WHEEL_STILL_FRAMES);
       await bar.getByRole("button", { exact: true, name: "Start next" }).focus();
       await page.keyboard.press("Enter");
       await expect(bar).toHaveCount(0);
       await expect(markOf(upper)).toHaveCount(0);
       await nextFrames(page);
       await settledScrollTop(box);
-      const landing = await landingOn(after, edge);
+      const landing = await landingOn(after, edge, stood);
       landings.push({
         ok: landing.ok,
-        text: `${where}: ${landing.text}, want "Select ${after}" whole at that edge`,
+        text: `${where}: ${landing.text}, want "Select ${after}" whole, at that edge or with no scroll`,
       });
     }
   }

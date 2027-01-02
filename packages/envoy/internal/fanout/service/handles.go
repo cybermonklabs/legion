@@ -128,6 +128,14 @@ func (k *kept) ReadRow(ctx context.Context, slice int, session string) (native.F
 	return k.on.Load().State.ReadRow(ctx, slice, session)
 }
 
+func (k *kept) Behind(ctx context.Context, slice int) ([]string, error) {
+	return k.on.Load().State.Behind(ctx, slice)
+}
+
+func (k *kept) ReadBehind(ctx context.Context, slice int, session string) (native.FanoutBehind, uint64, error) {
+	return k.on.Load().State.ReadBehind(ctx, slice, session)
+}
+
 func (k *kept) WriteRow(ctx context.Context, slice int, session string, row native.FanoutRow, revision uint64) (state.Answer, error) {
 	return k.write(func(s *state.State) (state.Answer, error) { return s.WriteRow(ctx, slice, session, row, revision) })
 }

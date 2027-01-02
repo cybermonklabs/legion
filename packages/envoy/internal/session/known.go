@@ -627,6 +627,10 @@ func (l KnownLook) Err() error { return l.err }
 // BucketMissing says that the store had found no bucket.
 func (l KnownLook) BucketMissing() bool { return l.missing }
 
+// Unreadable says that the store had neither opened the bucket nor found it missing. It is false for a copy
+// that fills again, which has the records of its last read.
+func (l KnownLook) Unreadable() bool { return l.watcher == nil && !l.missing }
+
 // Lookup answers a session's record, or that the store holds none, and Err where the copy could not be
 // served. A copy that fills again keeps its records until the new read has completed. A look at a missing
 // bucket finds no record, also once the bucket has opened, since that copy can be half filled.

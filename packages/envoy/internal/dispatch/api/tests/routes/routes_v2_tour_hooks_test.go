@@ -88,13 +88,14 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.T
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag. A list read with
 //     continuation=true answers 200 again: its next holds the token of the list that the read keeps.
-func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
+func TestV2RouteTour(t *testing.T) {
+	t.Parallel()
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
 		visits := apptest.VisitsOf(t, true, testserver.Toured)
 		inTourWalkGroups(t, func(t *testing.T, steps []testserver.TourStep) {
 			gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
-			tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates)).Walking(table)
+			tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates))
 			contract := testserver.NewTourContract(t)
 			for _, step := range steps {
 				t.Run(step.NameMethod(), func(t *testing.T) {
@@ -118,7 +119,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
 		inTourWalkGroups(t, func(t *testing.T, steps []testserver.TourStep) {
-			tour := witnessedTour(t).Walking(table)
+			tour := witnessedTour(t)
 			testserver.EnsureRelayBeside(t, tour.Database)
 			contract := testserver.NewTourContract(t)
 			for _, step := range steps {
@@ -149,7 +150,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := witnessedTour(t)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			if step.Method == http.MethodGet {
@@ -189,7 +190,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("missing-objects", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := witnessedTour(t)
 		steps := testserver.TourSteps()
 		contract := testserver.NewTourContract(t)
 		for _, step := range steps {
@@ -255,7 +256,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("unauthenticated", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := witnessedTour(t)
 		steps := testserver.TourSteps()
 		contract := testserver.NewTourContract(t)
 		for _, step := range steps {
@@ -278,7 +279,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("replays", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := witnessedTour(t)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			route := tour.StepRoute(t, step)
@@ -299,7 +300,12 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					sameAnswer = apitest.JsonEqual(t, apitest.WithoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
 						string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
 				}
-				if route.AnswerHoldsSecret && core.RecoveryRouteHandlerForTest(&route.Recovery) == nil {
+				if step.NeverKept {
+					if again.Code != step.Status || apitest.Replayed(again) {
+						t.Fatalf("the repeat answered %d %s (replayed %v), want an answer of its own with %d",
+							again.Code, again.Body.String(), apitest.Replayed(again), step.Status)
+					}
+				} else if route.AnswerHoldsSecret && core.RecoveryRouteHandlerForTest(&route.Recovery) == nil {
 					if code, _ := testserver.RefusalOf(t, again); again.Code != http.StatusConflict || code != "KEY_COMMITTED" {
 						t.Fatalf("a repeat of a write whose answer holds a secret answered %d %s, want 409 KEY_COMMITTED",
 							again.Code, again.Body.String())
@@ -317,7 +323,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("first-commit-refused", func(t *testing.T) {
 		t.Parallel()
-		testFirstCommitRefused(t, table)
+		testFirstCommitRefused(t)
 	})
 
 	t.Run("command-sign-in-replays", func(t *testing.T) {
@@ -326,7 +332,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	})
 	t.Run("conditional-reads", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := witnessedTour(t)
 		steps := testserver.TourSteps()
 		held := 0
 		for _, step := range steps {

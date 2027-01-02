@@ -5352,7 +5352,7 @@ The sender's explanation says that the message was kept for the role until its t
 Where any notice carries `forward_unconfirmed`, or any try may have arrived, the comment does not say that the event was not delivered: it says that Dispatch does not know (`rolesend.MayHaveArrived`).
 The comment is on the event's issue, on the issue of the document the event is about, or on the project document.
 Its author is a system actor, so it wakes no route and reaches no role.
-The outbox stops the same way, with fewer keeps, when NATS refused the stand-in of a keep or a forward for good too, and the comment then gives the refusal.
+The outbox stops the same way, with fewer keeps, when NATS refused the stand-in of a keep or a forward for good too, and the comment then says that Envoy refused it, while a line of the server's log has the refusal.
 Where the bound is reached or no other copy carries its delivery on, every expiry of the event still owed a keep is settled, and its one comment is written, so nothing keeps it again.
 A copy that cannot be kept again ends nothing while another copy of the event carries its delivery on, that is, while another expiry of it is still owed a keep or was kept, forwarded or skipped after this one was recorded; its row is settled `carried`, and nothing else is written.
 An event whose project document is deleted, an event of a project alone and an event whose row is gone have nowhere to take a comment: each ends with one Error line.
@@ -5447,12 +5447,12 @@ is not on its way, which is judged by the limit that the relay itself sends it b
 (`QueueUndelivered`), and the words are in `rolesend.UndeliveredSend`.
 
 The comment is stored once for everybody who reads its issue or document, so it tells nothing of
-another project and names no session, since some of them may not see it. A role whose name holds another
-project is not named, nor is an event about an issue of one. The reason stands only where it is
-Dispatch's own sentence or one bare word of Envoy's (`rolesend.Account.Own`), since a text of Envoy, of
-the listener or of the bus can hold a session's id and title or the role's name: for each other reason
-the comment points to the server's log. The line in the log that goes with the
-comment has the role, the event's id and the reason. While somebody who wrote what was sent, or who
+another project. A role whose name holds one is not named, nor is an event about an issue of one. The
+reason of any role stands only where it is Dispatch's own sentence (`rolesend.Account.Own`), since a
+text of Envoy, of the listener or of a failed try can name the agent that holds the role, or another
+role. Without one the comment's last sentence points to the server's log, whose line for it has the role,
+the id of the event or the post, and the whole reason; for an event that sentence gives its id.
+While somebody who wrote what was sent, or who
 asked for an ended attempt of it, may not see a project of the role, no comment is written and the log
 alone tells of it (`roleHiddenFromASender`): the comment would tell them whether anybody holds the role.
 

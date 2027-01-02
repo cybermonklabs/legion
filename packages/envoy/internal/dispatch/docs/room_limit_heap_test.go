@@ -261,35 +261,15 @@ func closedDocumentLeavesNothing(t *testing.T, service *Service, before int64) {
 	}
 }
 
-//nolint:paralleltest // it reads the heap of the whole process.
-func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
-	for _, shape := range []struct {
-		name    string
-		rows    func() [][]byte
-		clients string
-	}{
-		{"a document at the element bound", func() [][]byte {
-			const weight = 4
-			return markdownRows(t, strings.Repeat("# a\n\n", pmdoc.MaxDocumentElements/weight))
-		}, ""},
-		{"a paragraph of 1 MiB", func() [][]byte {
-			return markdownRows(t, strings.Repeat("words of prose ", pmdoc.MaxDocumentBytes/15))
-		}, ""},
-		{"500,000 characters, every other one deleted", func() [][]byte { return alternateRows(1, 500_000) }, ""},
-		{"150 writers of 126 characters each, every other one deleted", func() [][]byte { return alternateRows(150, 126) }, ""},
-		{"20,000 writers of 4 characters each, every other one deleted", func() [][]byte { return mergedRow(t, alternateRows(20_000, 4)) }, ""},
-		{"40,000 characters, each one an item of its own", func() [][]byte { return interleavedRow(t, 20_000) }, ""},
-		{"10,000 elements of one attribute each", func() [][]byte { return attributeRow(10_000, func(index int) any { return fmt.Sprint(index) }) }, ""},
-		{"100,000 elements of one attribute each", func() [][]byte { return attributeRow(100_000, func(index int) any { return fmt.Sprint(index) }) }, ""},
-		{"100,000 empty elements", func() [][]byte { return elementsRow(100_000, func(*crdt.Transaction, *crdt.YXmlElement, int) {}) }, ""},
-		{"20,000 short paragraphs", func() [][]byte { return elementsRow(20_000, paragraphOfAWord) }, ""},
-		{"100,000 objects of one name each", func() [][]byte { return attributeRow(100, smallObjects) }, ""},
-		{"1 MB of edits from many sessions", func() [][]byte { return [][]byte{editedHistory(t, 1_000_000)} }, ""},
-		{"an empty document", func() [][]byte { return markdownRows(t, "") }, ""},
-		{"an empty document and 100,000 deletions", func() [][]byte { return append(markdownRows(t, ""), deletionsAlone(100_000)) }, ""},
-		{"a document whose history was replaced, with 115,000 earlier clients", func() [][]byte { return markdownRows(t, "") }, retiredClientRows},
-		{"a document that refuses 115,000 clients", func() [][]byte { return markdownRows(t, "") }, refusedClientRows},
-	} {
+type openShape struct {
+	name    string
+	rows    func(t *testing.T) [][]byte
+	clients string
+}
+
+func chargeCoversOpenDocuments(t *testing.T, shapes []openShape) {
+	t.Helper()
+	for _, shape := range shapes {
 		t.Run(shape.name, func(t *testing.T) {
 			database := storetest.Open(t)
 			service, server := newTestServiceInstance(t, database)
@@ -297,7 +277,7 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 			ids := createDocuments(t, database, 2)
 			openAndCloseFirstDocument(t, service, server.URL, ids[0])
 			id := ids[1]
-			storeRows(t, database, id, shape.rows())
+			storeRows(t, database, id, shape.rows(t))
 			if shape.clients != "" {
 				storeClients(t, database, id, shape.clients, 115_000)
 			}
@@ -327,6 +307,51 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 			}
 		})
 	}
+}
+
+//nolint:paralleltest // it reads the heap of the whole process.
+func TestTheChargeOfManyElementsCoversTheirHeap(t *testing.T) {
+	chargeCoversOpenDocuments(t, []openShape{
+		{"a document at the element bound", func(t *testing.T) [][]byte {
+			const weight = 4
+			return markdownRows(t, strings.Repeat("# a\n\n", pmdoc.MaxDocumentElements/weight))
+		}, ""},
+		{"10,000 elements of one attribute each", func(t *testing.T) [][]byte {
+			return attributeRow(10_000, func(index int) any { return fmt.Sprint(index) })
+		}, ""},
+		{"100,000 elements of one attribute each", func(t *testing.T) [][]byte {
+			return attributeRow(100_000, func(index int) any { return fmt.Sprint(index) })
+		}, ""},
+		{"100,000 empty elements", func(t *testing.T) [][]byte {
+			return elementsRow(100_000, func(*crdt.Transaction, *crdt.YXmlElement, int) {})
+		}, ""},
+		{"20,000 short paragraphs", func(t *testing.T) [][]byte { return elementsRow(20_000, paragraphOfAWord) }, ""},
+		{"100,000 objects of one name each", func(t *testing.T) [][]byte { return attributeRow(100, smallObjects) }, ""},
+	})
+}
+
+//nolint:paralleltest // it reads the heap of the whole process.
+func TestTheChargeOfTextAndItsEditsCoversItsHeap(t *testing.T) {
+	chargeCoversOpenDocuments(t, []openShape{
+		{"a paragraph of 1 MiB", func(t *testing.T) [][]byte {
+			return markdownRows(t, strings.Repeat("words of prose ", pmdoc.MaxDocumentBytes/15))
+		}, ""},
+		{"500,000 characters, every other one deleted", func(t *testing.T) [][]byte { return alternateRows(1, 500_000) }, ""},
+		{"150 writers of 126 characters each, every other one deleted", func(t *testing.T) [][]byte { return alternateRows(150, 126) }, ""},
+		{"20,000 writers of 4 characters each, every other one deleted", func(t *testing.T) [][]byte { return mergedRow(t, alternateRows(20_000, 4)) }, ""},
+		{"40,000 characters, each one an item of its own", func(t *testing.T) [][]byte { return interleavedRow(t, 20_000) }, ""},
+		{"1 MB of edits from many sessions", func(t *testing.T) [][]byte { return [][]byte{editedHistory(t, 1_000_000)} }, ""},
+	})
+}
+
+//nolint:paralleltest // it reads the heap of the whole process.
+func TestTheChargeOfManyClientsCoversTheirHeap(t *testing.T) {
+	chargeCoversOpenDocuments(t, []openShape{
+		{"an empty document", func(t *testing.T) [][]byte { return markdownRows(t, "") }, ""},
+		{"an empty document and 100,000 deletions", func(t *testing.T) [][]byte { return append(markdownRows(t, ""), deletionsAlone(100_000)) }, ""},
+		{"a document whose history was replaced, with 115,000 earlier clients", func(t *testing.T) [][]byte { return markdownRows(t, "") }, retiredClientRows},
+		{"a document that refuses 115,000 clients", func(t *testing.T) [][]byte { return markdownRows(t, "") }, refusedClientRows},
+	})
 }
 
 //nolint:paralleltest // it reads the heap of the whole process.

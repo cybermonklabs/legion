@@ -98,20 +98,21 @@ func TestARoleMessageEndsOnceUnderTheFullService(t *testing.T) {
 	}
 	type message struct {
 		role string
-		told func(t *testing.T, says ...string)
+		told func(t *testing.T, reason string)
 	}
+	ofEvent, ofPost := finalEnds(tellHolder), finalEnds(sendAgain)
 	writes := map[string]func(t *testing.T, rig *fullRig) message{
 		"an event": func(t *testing.T, rig *fullRig) message {
 			event, first := rig.event(t), rig.now()
-			return message{rig.route, func(t *testing.T, says ...string) { rig.requireEventTold(t, event, first, says...) }}
+			return message{rig.route, func(t *testing.T, reason string) { rig.requireEventTold(t, event, first, ofEvent[reason]...) }}
 		},
 		"a comment": func(t *testing.T, rig *fullRig) message {
 			post := rig.comment(t)
-			return message{rig.mention, func(t *testing.T, says ...string) { rig.requirePostTold(t, post, says...) }}
+			return message{rig.mention, func(t *testing.T, reason string) { rig.requirePostTold(t, post, ofPost[reason]...) }}
 		},
 		"a message": func(t *testing.T, rig *fullRig) message {
 			post := rig.message(t)
-			return message{rig.mention, func(t *testing.T, says ...string) { rig.requirePostTold(t, post, says...) }}
+			return message{rig.mention, func(t *testing.T, reason string) { rig.requirePostTold(t, post, ofPost[reason]...) }}
 		},
 	}
 
@@ -124,7 +125,7 @@ func TestARoleMessageEndsOnceUnderTheFullService(t *testing.T) {
 				rig.pass(t)
 				end(t, rig, sent.role)
 				rig.readNotices(t)
-				sent.told(t, finalEnds()[reason]...)
+				sent.told(t, reason)
 				rig.repeatNotice(t, sent.role)
 				rig.requireNoMoreTold(t, "the same notice again")
 			})
@@ -146,7 +147,7 @@ func TestARoleMessageEndsOnceUnderTheFullService(t *testing.T) {
 						rig.requireNoMoreTold(t, "the notice of a message whose answer was lost")
 					}
 					rig.pass(t)
-					sent.told(t, finalEnds()[reason]...)
+					sent.told(t, reason)
 					rig.readNotices(t)
 					rig.requireNoMoreTold(t, "the notice after the next try")
 				})
@@ -184,7 +185,7 @@ func TestARoleMessageEndsOnceUnderTheFullService(t *testing.T) {
 		if asked := rig.asked(fmt.Sprint(earlier.ID)); len(asked) != 1 {
 			t.Errorf("the earlier event was sent %d times, want once", len(asked))
 		}
-		rig.requireEventTold(t, earlier, first, finalEnds()["expired"]...)
+		rig.requireEventTold(t, earlier, first, ofEvent["expired"]...)
 	})
 
 	t.Run("a notice without a last word", func(t *testing.T) {
@@ -303,7 +304,7 @@ func TestARoleMessageEndsOnceUnderTheFullService(t *testing.T) {
 			rig.readNotices(t)
 			rig.requireAttempt(t, answered, model.DeliveryStateSent)
 			rig.requireAttempt(t, unread, model.DeliveryStateFailed)
-			rig.requirePostToldWithoutSession(t, unread, holder, finalEnds()["expired"]...)
+			rig.requirePostToldWithoutSession(t, unread, holder, ofPost["expired"]...)
 		})
 	}
 }

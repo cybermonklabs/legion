@@ -43,7 +43,7 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 	if end.EventID != 0 {
 		attrs = append(attrs, "event_id", end.EventID)
 	} else {
-		attrs = append(attrs, "post_kind", end.Post.Kind, "post_id", end.Post.ID, "attempts", end.Attempts)
+		attrs = append(attrs, "post_kind", end.Post.Kind, "post_id", end.Post.ID, "attempts", end.Attempts, "failure", end.Known.Failure)
 	}
 	// untold logs the end once it is stored, since the transaction of one that is not can run again.
 	untold := func(level slog.Level, why string) (model.CommitComment, error) {
@@ -73,7 +73,7 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 	}
 	told := rolesend.UndeliveredSend{
 		What: sent.what, Role: end.Role, Arrival: end.Known.Arrival,
-		Began: sent.began, Stopped: sent.stopped,
+		Began: sent.began, Stopped: sent.stopped, EventID: end.EventID,
 	}
 	if end.Known.Own {
 		told.Reason = end.Known.Why

@@ -136,12 +136,8 @@ func (outcome SendOutcome) reachedEpoch() uint64 {
 }
 
 func (outcome SendOutcome) told(kept string) rolesend.Account {
-	if outcome.answer == nil {
+	if outcome.answer == nil || outcome.answer.Reason == rolesend.ForbiddenMode {
 		return rolesend.Tell(kept, outcome.failure)
 	}
-	told := rolesend.TellAnswer(kept, *outcome.answer)
-	if outcome.answer.Reason == rolesend.ForbiddenMode {
-		told.Failure = rolesend.Tell(kept, outcome.failure).Failure
-	}
-	return told
+	return rolesend.TellAnswer(kept, *outcome.answer)
 }

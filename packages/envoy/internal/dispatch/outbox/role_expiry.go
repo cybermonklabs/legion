@@ -415,7 +415,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 				fail(item.held, item.forward.failedTry(err))
 				continue
 			}
-			cannot = append(cannot, cannotKeep{held: item.held, tell: endedFor(undeliveredRefused(err))})
+			cannot = append(cannot, cannotKeep{held: item.held, tell: endedInOwnWords(refusedForGood)})
 		case sendEnded:
 			answer, _ := endedForGood(err)
 			cannot = append(cannot, cannotKeep{held: item.held, tell: func(doubt bool, _ string) rolesend.Account {
