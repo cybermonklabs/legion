@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -48,8 +49,8 @@ func VisibilityEventFamily(subject string) EventFamily {
 	return OtherEvents
 }
 
-var projectKey = regexp.MustCompile(ProjectKeyPattern)
-var projectNumber = regexp.MustCompile("^" + keyshape.ProjectNumberShape + "$")
+var projectKey = lazyRegexp(ProjectKeyPattern)
+var projectNumber = lazyRegexp("^" + keyshape.ProjectNumberShape + "$")
 
 func cutExceptions(topic string) (lead, wrapped string) {
 	wrapped = topic
@@ -64,14 +65,14 @@ func isLiteral(token string) bool {
 }
 
 func projectOfToken(token string) string {
-	if projectKey.MatchString(token) {
+	if projectKey().MatchString(token) {
 		return token
 	}
 	return NoProject
 }
 
 func IssueProject(key string) (string, bool) {
-	if !projectNumber.MatchString(key) {
+	if !projectNumber().MatchString(key) {
 		return "", false
 	}
 	project, _, _ := strings.Cut(key, "-")
@@ -226,7 +227,7 @@ func SplitPrivate(name string) (project, subject string, ok bool) {
 		return "", "", false
 	}
 	project, subject, found = strings.Cut(rest, ".")
-	if !found || !projectKey.MatchString(project) || !strings.HasPrefix(subject, "notifications.") || len(subject) == len("notifications.") {
+	if !found || !projectKey().MatchString(project) || !strings.HasPrefix(subject, "notifications.") || len(subject) == len("notifications.") {
 		return "", "", false
 	}
 	return project, subject, true
@@ -262,7 +263,7 @@ func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType st
 		return "", "", "", false
 	}
 	tokens := strings.Split(rest, ".")
-	if len(tokens) != 4 || !projectKey.MatchString(tokens[0]) || !issueEventKeyPattern.MatchString(tokens[1]) ||
+	if len(tokens) != 4 || !projectKey().MatchString(tokens[0]) || !issueEventKeyPattern().MatchString(tokens[1]) ||
 		(private && wrapper != tokens[0]) || (tokens[2] != "plan" && tokens[2] != "step") || tokens[3] != "recorded" {
 		return "", "", "", false
 	}
@@ -297,7 +298,7 @@ func PrivateRecordFilter(topic string) (string, bool) {
 			return "", false
 		}
 	}
-	if project != "*" && project != ">" && !projectKey.MatchString(project) {
+	if project != "*" && project != ">" && !projectKey().MatchString(project) {
 		return "", false
 	}
 	if project == ">" {
@@ -419,7 +420,7 @@ func LegacyIssueFilter(topic string) (canonical string, legacy bool) {
 		return "", false
 	}
 	rest := tokens[3:]
-	if issueKeyToken(rest[0]) || (issueFilterMatches(rest, issueKeyToken) && !issueFilterMatches(rest, projectKey.MatchString, issueKeyToken)) {
+	if issueKeyToken(rest[0]) || (issueFilterMatches(rest, issueKeyToken) && !issueFilterMatches(rest, projectKey().MatchString, issueKeyToken)) {
 		return DispatchIssueTopicPrefix + "*." + strings.Join(rest, "."), true
 	}
 	return "", false
@@ -451,7 +452,7 @@ func issueKeyToken(token string) bool  { return strings.Contains(token, "-") }
 func issueTypeToken(token string) bool { return !strings.Contains(token, "-") }
 
 func isProjectPosition(token string) bool {
-	return projectKey.MatchString(token) || token == NoProject || token == "*"
+	return projectKey().MatchString(token) || token == NoProject || token == "*"
 }
 
 func LegacyTwin(canonical string) (string, bool) {
@@ -497,14 +498,14 @@ func TopicForms(topic string) []string {
 
 func CanonicalRole(role string) (project, name string, legacy bool) {
 	if project, name, found := strings.Cut(role, "."); found {
-		if (projectKey.MatchString(project) || project == NoProject) && name != "" && !strings.Contains(name, ".") {
+		if (projectKey().MatchString(project) || project == NoProject) && name != "" && !strings.Contains(name, ".") {
 			return project, name, false
 		}
 	}
 	return RoleProject(role), role, true
 }
 
-var issueEventKeyPattern = regexp.MustCompile(`^([A-Z][A-Z0-9]*)-[0-9]+$`)
+var issueEventKeyPattern = lazyRegexp(`^([A-Z][A-Z0-9]*)-[0-9]+$`)
 
 func IssueEventKey(subject string) (key string, legacy, ok bool) {
 	rest, found := strings.CutPrefix(subject, DispatchIssueTopicPrefix)
@@ -512,11 +513,11 @@ func IssueEventKey(subject string) (key string, legacy, ok bool) {
 		return "", false, false
 	}
 	first, after, _ := strings.Cut(rest, ".")
-	if issueEventKeyPattern.MatchString(first) {
+	if issueEventKeyPattern().MatchString(first) {
 		return first, true, true
 	}
 	second, _, _ := strings.Cut(after, ".")
-	if match := issueEventKeyPattern.FindStringSubmatch(second); match != nil && match[1] == first {
+	if match := issueEventKeyPattern().FindStringSubmatch(second); match != nil && match[1] == first {
 		return second, false, true
 	}
 	return "", false, false
@@ -540,7 +541,7 @@ func ClaimProject(role, requested string) (string, error) {
 		}
 		return own, nil
 	}
-	if !projectKey.MatchString(requested) && requested != NoProject {
+	if !projectKey().MatchString(requested) && requested != NoProject {
 		return "", fmt.Errorf("a claim of role %s asks for project %s, which is no project key", role, requested)
 	}
 	return requested, nil
@@ -569,10 +570,10 @@ func RoleClaimOf(role string) (RoleClaimName, error) {
 // RoleNamePattern is the form of a role's name, without its project.
 const RoleNamePattern = `^[a-z0-9][a-z0-9_-]*$`
 
-var roleName = regexp.MustCompile(RoleNamePattern)
+var roleName = lazyRegexp(RoleNamePattern)
 
 // ValidRoleName reports whether role has the form of a role's name, without a project.
-func ValidRoleName(role string) bool { return roleName.MatchString(role) }
+func ValidRoleName(role string) bool { return roleName().MatchString(role) }
 
 // ValidRoleClaimKey reports whether key is the key of a claim: a role's name, after its project and a
 // dot where the name does not name the project itself.
@@ -583,9 +584,13 @@ func ValidRoleClaimKey(key string) bool {
 
 func ParseRoleClaimKey(key string) (project, role string) {
 	if project, role, found := strings.Cut(key, "."); found {
-		if (projectKey.MatchString(project) || project == NoProject) && role != "" && !strings.Contains(role, ".") {
+		if (projectKey().MatchString(project) || project == NoProject) && role != "" && !strings.Contains(role, ".") {
 			return project, role
 		}
 	}
 	return RoleProject(key), key
+}
+
+func lazyRegexp(expr string) func() *regexp.Regexp {
+	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(expr) })
 }
