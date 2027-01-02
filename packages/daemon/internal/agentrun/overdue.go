@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
@@ -129,6 +130,11 @@ func (r *runner) replied(overdue string, update acpclient.Update) bool {
 
 func (r *runner) cancelCall(call journal.Overdue) {
 	t := r.turn
+	if r.settings.RoleType == "controller" {
+		stop := launcherwire.StopRequest{Conversation: r.conversation, Turn: t.id}
+		go r.stop(r.life, stop, cancelTimeout)
+		return
+	}
 	call.Since = call.Since.UTC().Round(0)
 	log := r.log.With("turn", t.id, "call", call.ID, "name", call.Name, "since", call.Since, "limit", call.Limit)
 	if err := r.failure(r.journal.Cancel(t.id, call, r.calls.open()...)); err != nil {
