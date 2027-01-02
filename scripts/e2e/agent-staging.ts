@@ -23,6 +23,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts read ISSUE work|pod|agents|conversation|saved|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon
   agent-staging.ts read ISSUE records CLAIM
+  agent-staging.ts read ISSUE commit SHA
   agent-staging.ts project roles [set [ROLE...] [--lose ISSUE]|immovable ROLE...]
   agent-staging.ts --self-test
 
@@ -35,6 +36,7 @@ const longestFault = 3 * 60 * 60 * 1000;
 const mostPublished = 20_000;
 const nobody = "NOBODY-1";
 const stateDir = "/legion/scratch/state";
+const repositories = ["/legion/repos", "/legion/workspaces"];
 const configDir = "/etc/legion-config";
 const configKey = "legion.yaml";
 const turnWait = 60_000;
@@ -1003,6 +1005,23 @@ async function recordsOf(issue: string, token: string) {
   return recordsIn(await filesOf(await needPod(issue), find));
 }
 
+function searchOf(sha: string, places: string[]): string {
+  return `found=''
+    for o in $(find ${places.join(" ")} -maxdepth 7 -name objects -type d -not -path '*/node_modules/*' 2>/dev/null); do
+      git -c safe.directory='*' --git-dir "\${o%/objects}" rev-parse --git-dir >/dev/null || continue
+      found=yes
+      if git -c safe.directory='*' --git-dir "\${o%/objects}" cat-file -e '${sha}^{commit}' 2>/dev/null; then echo held; exit; fi
+    done
+    [ -n "$found" ] || exit 1
+    echo absent`;
+}
+async function commitOf(issue: string, sha: string) {
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("commit wants the 40 characters of its ID");
+  const pod = await needPod(issue);
+  const said = (await inPod(pod, "sh", "-c", searchOf(sha, repositories))).trim();
+  return { pod: pod.uid, held: said === "held" };
+}
+
 type Part = {
   type?: string;
   id?: string;
@@ -1308,6 +1327,8 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return daemonNow();
     case "records":
       return recordsOf(issue, role);
+    case "commit":
+      return commitOf(issue, role);
     default:
       throw new Error(`there is no reading ${what}`);
   }
@@ -1889,6 +1910,28 @@ async function selfTest() {
       ],
     }
   );
+
+  const kept = mkdtempSync(join(tmpdir(), "agent-staging-commit-"));
+  try {
+    const git = (...args: string[]) => run(["git", "-C", join(kept, "one/two"), ...args]);
+    mkdirSync(join(kept, "one/two"), { recursive: true });
+    await git("init", "-q");
+    await git(
+      ...["-c", "user.name=x", "-c", "user.email=x@example.com"],
+      ...["commit", "-q", "--allow-empty", "-m", "x"]
+    );
+    const sha = (await git("rev-parse", "HEAD")).trim();
+    const search = (...of: [string, string[]]) =>
+      run(["sh", "-c", searchOf(...of)]).then(
+        (said) => said.trim(),
+        () => "not read"
+      );
+    same("a commit on the disk", await search(sha, [kept]), "held");
+    same("a commit that is gone", await search("0".repeat(40), [kept]), "absent");
+    same("a disk without a repository", await search(sha, [join(kept, "one/none")]), "not read");
+  } finally {
+    rmSync(kept, { recursive: true, force: true });
+  }
 
   const row = (type: string, uuid: string, content: unknown, more = {}) =>
     JSON.stringify({
