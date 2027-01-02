@@ -77,7 +77,11 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.MergeBotRunnerGoogleServiceAccount = dispatchMergeBotRunnerGoogleAccount
 		}), nil},
 		{"IAP", dispatchIAPArgs, nil},
-		{"service identity", dispatchServiceIdentityArgs, nil},
+		{"service identity", func() *gcp.DispatchArgs {
+			args := dispatchServiceIdentityArgs()
+			args.DispatchEndpoints = true
+			return args
+		}, nil},
 		{"listener alarms", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.ListenerAlarms = &gcp.ListenerAlarmsArgs{
 				Project:              "example-observability",
@@ -116,6 +120,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.ForwardMergeManualResults = true
 		}), []string{"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS"}},
 		{"role delivery", dispatchArgsWith(func(a *gcp.DispatchArgs) { a.RoleDelivery = "service" }), []string{"DISPATCH_ROLE_DELIVERY"}},
+		{"session delivery", dispatchArgsWith(func(a *gcp.DispatchArgs) { a.SessionDelivery = "envoy" }), []string{"DISPATCH_SESSION_DELIVERY"}},
 		{"merge window lists", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
@@ -172,6 +177,12 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			return connectionBudgetArgs(2, false, budget)
 		}, []string{"DISPATCH_CONNECTION_BUDGET", "DISPATCH_CONNECTION_PROCESSES"}},
 		{"role entries with every pool size", dispatchRoleArgsWithEveryPoolSize, append([]string{"DISPATCH_ROLES"}, dispatchPoolSettingNames()...)},
+		{"sign-in frontend with a named client secret", signInFrontendArgs, []string{"DISPATCH_SIGNIN_GROUP", "DISPATCH_SIGNIN_ISSUER", "DISPATCH_SERVED_ORIGINS"}},
+		{"sign-in frontend with an inline client secret", signInFrontendArgsWith(func(a *gcp.DispatchArgs) {
+			a.SignInFrontend.ClientSecretName, a.SignInFrontend.ClientSecretKey = "", ""
+			a.SignInFrontend.ClientSecret = pulumi.String(signInFrontendInlineSecret)
+			a.SignInFrontend.Replicas = pulumi.IntRef(2)
+		}), []string{"DISPATCH_SIGNIN_GROUP"}},
 		{"Azure answerer of the legacy chat branch", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			setAzureSignIn(a)
 			a.AzureChatEndpoint = pulumi.String("https://example.services.ai.azure.com/models")
