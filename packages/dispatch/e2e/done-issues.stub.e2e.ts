@@ -205,7 +205,7 @@ for (const view of ["Done", "Open"] as const) {
       );
     }
     const sizes = hasTouch
-      ? [page.viewportSize() ?? { height: 0, width: 0 }]
+      ? [page.viewportSize() ?? { height: 0, width: 0 }, { height: 1180, width: 820 }]
       : [
           { height: 900, width: 1440 },
           { height: 844, width: 390 },
@@ -224,7 +224,7 @@ for (const view of ["Done", "Open"] as const) {
           if (row.key === "WAREHOUSES-10498" && size.width === 1440)
             expect.soft(row.counts, `${name}: a count is drawn`).toContain("whole");
           expect.soft(row.labels, `${name}: two labels and a count`).toEqual(LABELS_DRAWN[row.key]);
-          const target = size.width < 768 ? TOUCH_TARGET : 0;
+          const target = hasTouch || size.width < 768 ? TOUCH_TARGET : 0;
           if (target > 0)
             expect
               .soft(Math.max(...row.labelsOffMiddle), `${name}: each label is in the row's middle`)
