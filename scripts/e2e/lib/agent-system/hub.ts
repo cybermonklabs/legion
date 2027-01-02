@@ -185,10 +185,10 @@ export async function startHub(own: HubSettings) {
   };
   /** The daemon's own settings, where its pods reach the servers at the name HOST. */
   const daemonConfig = (host: string): Kube => {
-    const urls = clients.map((port) => `nats://${host}:${port}`);
+    const urls = () => clients.map((port) => `nats://${host}:${port}`);
     return {
-      nats_urls: urls,
-      ...(hasMailboxes && { native_nats_urls: urls }),
+      nats_urls: urls(),
+      ...(hasMailboxes && { native_nats_urls: urls() }),
       nats_daemon_service_token_file: "/var/run/legion-broker/hub",
       scoped_nats_intake: true,
       ...(way === "mailbox" && { role_service: true }),

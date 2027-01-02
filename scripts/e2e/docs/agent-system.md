@@ -32,6 +32,7 @@ A pod is a tree of processes that sees the worker image's files, its own volumes
 The programs that `agent-system-build.sh` made lie over those of the image.
 
 - With `--without-plugins`, no pod has the Envoy and Legion plugins of the image, so an agent can use the commands `dispatch` and `envoy` only.
+  The pod with which the daemon tests the image keeps them, as the build made them.
 
 - What a container writes outside its volumes is in memory.
 
@@ -84,3 +85,16 @@ Codex itself comes from the worker image, its adapter from the build, and it sta
 `MODEL_TOKEN_COMMAND` runs again every ten minutes, and the agents read the new key from a file.
 
 `--services-only` starts PostgreSQL, NATS, the listener and Dispatch alone, for a case without agents.
+
+## One case with a scripted model
+
+`system-case.sh` runs one case of a file `agent-*.runs` on a copy of its own, with [`lib/scripted-model.ts`](lib/scripted-model.md) in place of a real model.
+
+```bash
+scripts/e2e/system-case.sh --binaries DIR --program omp --case agent-restart/hung-call --run tool-call-hangs --evidence EVIDENCE
+```
+
+`--case up` makes one issue and waits until its implementer has read its task and holds a command, so it shows that the copy works.
+The steps of the scripted model come from the directory `agent-NAME-steps` beside the script of the case.
+EVIDENCE gets the logs of the services and the pods, the calls to the model and the files of the case.
+The last line of output is `CASE PROGRAM PASS|FAIL|UNKNOWN scripted-model REASON`, and the exit code is 0, 1 or 2.
