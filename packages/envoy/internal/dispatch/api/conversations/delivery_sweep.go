@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -28,10 +29,9 @@ const (
 )
 
 var (
-	owedCommentAttempt = `d.state = 'pending' and ` + model.OwedMentionAttemptSQL("d") +
-		` and not ` + model.LaterReleaseCommentAttemptSQL("d")
+	owedCommentAttempt       = `d.state = 'pending' and ` + model.OwedMentionAttemptSQL("d")
 	supersededCommentAttempt = `d.state = 'pending' and ` + model.DeliveryClaimFreeSQL +
-		` and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` and not ` + model.LaterReleaseCommentAttemptSQL("d")
+		` and ` + model.MentionAttemptDeliveredLaterSQL("d")
 	commentAttemptMentionGone = `not exists (
 		select 1 from comment_mentions cm where cm.comment_id = d.comment_id and cm.target = d.target
 	)`
@@ -39,6 +39,7 @@ var (
 		select 1 from comments c
 		where c.id = d.comment_id and (
 			c.issue_key is not null
+			or c.direct_session_id is not null
 			or exists (select 1 from artifacts a where a.id = c.artifact_id and a.issue_key is null)
 		)
 	)`
@@ -69,7 +70,7 @@ func (s *Server) SettleOwedDeliveries(ctx context.Context) error {
 	}
 	sent := questions.SendOwedSideQuestions(ctx, owed)
 	s.resumeStoppedDefinitions(ctx)
-	err := s.settleUnsendableMentions(ctx)
+	err := errors.Join(s.settleUnsendableMentions(ctx), s.settleOpenWriteReceipts(ctx))
 	return errors.Join(err, core.SweepFailure(ctx, "owed side questions", sent()))
 }
 
@@ -79,6 +80,11 @@ func (s *Server) settleUnsendableMentions(ctx context.Context) error {
 		return err
 	}
 	return core.RunSweep(ctx, "superseded mentions", func() error { return s.SettleSupersededMentions(ctx) })
+}
+
+func (s *Server) settleOpenWriteReceipts(ctx context.Context) error {
+	ctx = store.WithBackgroundPass(ctx)
+	return core.RunSweep(ctx, "write receipts of gone sessions", func() error { return s.settleCommentReceipts(ctx) })
 }
 
 type UndeliverableAttempt struct {
@@ -246,7 +252,6 @@ func (s *Server) SettleUndeliverableMention(ctx context.Context, undeliverable U
 		failed, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
 			update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
 			where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
-			  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
 			  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
 			returning `+inboxsql.CommentDeliveryColumns,
 			comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))
@@ -308,7 +313,8 @@ func settlementBoundHit(ctx context.Context, err error) bool {
 
 type settlementTx struct {
 	pgx.Tx
-	cutoff core.SweepCutoff
+	cutoff    core.SweepCutoff
+	lockBound time.Duration
 }
 
 func (t *settlementTx) Unwrapped() pgx.Tx { return t.Tx }
@@ -322,7 +328,12 @@ func (t *settlementTx) before(ctx context.Context) error {
 		return err
 	}
 	ms := strconv.FormatInt(store.AtLeastMilliseconds(left), 10)
-	if _, err := t.Tx.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`, ms); err != nil {
+	lock := ms
+	if t.lockBound > 0 && t.lockBound < left {
+		lock = strconv.FormatInt(store.AtLeastMilliseconds(t.lockBound), 10)
+	}
+	if _, err := t.Tx.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)`,
+		lock, ms); err != nil {
 		return err
 	}
 	if !t.cutoff.Clock.Now().Before(t.cutoff.At) {

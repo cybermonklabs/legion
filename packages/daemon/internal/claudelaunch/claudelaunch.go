@@ -190,10 +190,12 @@ func spendTagged(env []string, held bool) []string {
 	return append(env, customHeaders+"="+strings.Join(lines, "\n"))
 }
 
-// ModelRouteSettings carries either an inline settings argument or a launch-owned file.
+// ModelRouteSettings carries either an inline settings argument or a launch-owned file. Beside File,
+// PrepareModelRouteOfRole makes QuietFile: the same settings, with every hook off.
 type ModelRouteSettings struct {
-	Inline string
-	File   string
+	Inline    string
+	File      string
+	QuietFile string
 }
 
 // PrepareModelRoute returns the launch settings argument and the native process environment.
@@ -226,17 +228,46 @@ func PrepareModelRouteOfRole(
 			return rolefile.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		},
 		remove: rolefile.Remove,
+		quiet:  true,
 	}
 	return prepareModelRoute(ctx, env, file, check, systemCAFiles, systemCADirectories)
 }
 
 const settingsFilePrefix, settingsFileSuffix = ".legion-model-route-", ".json"
 
-// settingsFile makes the file of the launch settings, and removes one that could not be written.
+// settingsFile makes the file of the launch settings, and removes one that could not be written. With quiet it makes
+// ModelRouteSettings.QuietFile too.
 type settingsFile struct {
 	create func() (*os.File, error)
 	remove func(path string) error
+	quiet  bool
 }
+
+func (made settingsFile) write(settings map[string]any) (string, error) {
+	file, err := made.create()
+	if err != nil {
+		return "", fmt.Errorf("create Claude Code launch settings: %w", err)
+	}
+	if err := errors.Join(json.NewEncoder(file).Encode(settings), file.Close()); err != nil {
+		_ = made.remove(file.Name())
+		return "", fmt.Errorf("write Claude Code launch settings: %w", err)
+	}
+	return file.Name(), nil
+}
+
+// WithoutHooks gives these settings of Claude Code, a JSON object or nothing, with every hook off.
+func WithoutHooks(settings string) (map[string]any, error) {
+	quiet := map[string]any{}
+	if settings != "" {
+		if err := json.Unmarshal([]byte(settings), &quiet); err != nil {
+			return nil, fmt.Errorf("read the settings of the model route: %w", err)
+		}
+	}
+	quiet[hooksOff] = true
+	return quiet, nil
+}
+
+const hooksOff = "disableAllHooks"
 
 func settingsFileIn(dir string) settingsFile {
 	return settingsFile{
@@ -302,17 +333,21 @@ func prepareModelRoute(
 		command = "unset " + strings.Join(unsetEnv, " ") + "; " + command
 	}
 	settings := map[string]any{"apiKeyHelper": command, "env": routeEnv, "model": ""}
-	file, err := made.create()
+	file, err := made.write(settings)
 	if err != nil {
-		return ModelRouteSettings{}, nil, fmt.Errorf("create Claude Code launch settings: %w", err)
+		return ModelRouteSettings{}, nil, err
 	}
-	if err := errors.Join(json.NewEncoder(file).Encode(settings), file.Close()); err != nil {
-		_ = made.remove(file.Name())
-		return ModelRouteSettings{}, nil, fmt.Errorf("write Claude Code launch settings: %w", err)
+	route := ModelRouteSettings{File: file}
+	if made.quiet {
+		settings[hooksOff] = true
+		if route.QuietFile, err = made.write(settings); err != nil {
+			_ = made.remove(file)
+			return ModelRouteSettings{}, nil, err
+		}
 	}
 	env = shimwire.WithoutEnv(env, providerManagedByHost)
 	env = append(spendTagged(env, true), "CLAUDE_CODE_HOST_AUTH_ENV_VAR=ANTHROPIC_API_KEY")
-	return ModelRouteSettings{File: file.Name()}, env, nil
+	return route, env, nil
 }
 
 var helperProxyPairs = [][2]string{

@@ -10,6 +10,7 @@
 | `aws:WebhookIntake` | A public webhook receiver on Fargate, three SQS queues, and alerts. |
 | <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. See [database role setup](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="awssecretsbroker"></a>`aws:SecretsBroker` | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
+| <a name="awsroleservice"></a>`aws:RoleService` | Envoy's [role service](../cmd/role-service/README.md) on Fargate, with an alarm. |
 | <a name="awseventstore"></a>`aws:EventStore` | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
 | `gcp:NatsHub` | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
 | <a name="gcpclusterednatshub"></a>`gcp:ClusteredNatsHub` | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
@@ -63,6 +64,16 @@ For a broker-backed hub, configure the broker's callout in `authorization.callou
 Run `aws iam enable-outbound-web-identity-federation` once in the AWS account that owns the task role before starting a token-backed listener. [AWS IAM outbound identity federation](https://docs.aws.amazon.com/IAM/latest/APIReference/API_EnableOutboundWebIdentityFederation.html)
 `envoy-infra aws-role-token` requests up to one hour and starts refreshing with 12 minutes left. It requests a shorter token if the current task-role session cannot cover the full hour.
 Register `webhook-listener/<machineId>/*` for a listener that receives GitHub webhooks, or `listener/<machineId>/*` for other listeners, with the exact AWS Identity and Access Management (IAM) task role ARN.
+Set the broker's `BROKER_NATS_AWS_AUDIENCE` to `natsAudience`, and its `BROKER_AWS_OIDC_ISSUER` to the account's issuer, which `aws iam get-outbound-web-identity-federation-info` prints.
+An entry admits every task that runs as the role, because the token names the role and not the task.
+To shut a role out, take its entries out of `BROKER_NATS_SERVICES` and restart the broker.
+Its open connections end with their logins, 10 to 15 minutes after each login began.
+To shut out the tokens that a role already has, end the role as the broker's guide says, and replace its tasks.
+A role whose name or path holds `=` or `,` cannot stand in `BROKER_NATS_SERVICES`, and the broker refuses to start with one.
+The listener sends its token to a `nats://` address in the clear, so use such an address only on a network that you trust.
+No test has signed in with a token that AWS made.
+Before a stack depends on this way, start one listener with it on your account and check that it connects.
+Give that listener's role a path, such as `/envoy/`, since AWS's pages do not say that a token names the role with its path.
 A supplied `taskRoleArn` needs `sts:GetWebIdentityToken` for the configured audience. Allow `sts:DurationSeconds` up to `3600` with `NumericLessThanEquals`, set `sts:SigningAlgorithm` to `RS256`, and set `sts:SubjectMode` to `AWSIdentity`.
 For a seeded listener, set `seedSecretArn` and omit `natsAudience`.
 When `privateProjects` and `authorization.heldRender` are off, register the public key of a dedicated bucket operator with the [bucket grant](docs/buckets.md#the-bucket-operators-grant).
@@ -88,7 +99,8 @@ Give that job the explicit `command` provider and list the desired stores in `to
 For fan-out, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records` there.
 The job runs with `--set one`, so it also makes the readers of those stores, and fan-out's readers of the log where the log stands.
 On a new hub the listener makes the log after this job, and fan-out makes no reader itself.
-So run the job again once the log stands, with `pulumi up --replace <urn>`.
+So run the job again once the log stands, with `pulumi up --replace '<urn>'`.
+The quotes keep the shell from taking the `$command` in it for a variable.
 The `<urn>` is that of the command whose name ends in `-topology-apply`, which `pulumi stack --show-urns` shows.
 Set `topology.image` to a digest-pinned Envoy image that includes `envoy-infra`.
 Use `topology.seedSecretArn` or the pair `topology.natsAudience` and `topology.taskRoleArn`.
@@ -98,11 +110,29 @@ The task role needs the matching AWS role-token policy and the broker's `topolog
 The topology grant covers the stores listed by `envoy-infra topology list --json --set one`, and the update of `ENVOY_NOTIFICATIONS`.
 Use the dedicated bucket operator for the copied listener buckets.
 
-Give `aws:Dispatch` the NATS address and a separate Secrets Manager seed in `natsSeedSecretArn`.
+Give `aws:Dispatch` the NATS address and one identity of its own at the message servers.
+For a broker-backed hub, set `natsAudience` and `ownReplyInbox`.
+Dispatch then signs in as its task role, with a token that its task keeps current.
+Register `dispatch/<component name>/*` with its task role's ARN in the broker's `BROKER_NATS_SERVICES` before you set `natsAudience`.
+The broker compares the whole ARN, and you know it before the role exists: `arn:aws:iam::<account>:role<iamPath><namePrefix><component name>-task-role`.
+Without the input `iamPath`, the path is `/<component name>/`, so the role of a Dispatch called `dispatch` is `arn:aws:iam::<account>:role/dispatch/dispatch-task-role`.
+The output `taskRoleArn` holds it.
+As for a listener with `natsAudience`, outbound web identity federation has to be on in the AWS account, and the broker needs `BROKER_AWS_OIDC_ISSUER` and `BROKER_NATS_AWS_AUDIENCE`.
+Write no user and password into `natsUrl` or `nativeNatsUrls` then: the component refuses them, since Dispatch would sign in with them and never with its role.
+For a seeded Dispatch, set `natsSeedSecretArn` to a separate Secrets Manager seed and omit `natsAudience`.
 Use the `SecretVersion` resource's `secretArn` output if this update creates the Dispatch seed.
 Set the listener's `internalUrl` as Dispatch's `envoyUrl` and pass the listener component in Dispatch's Pulumi `dependsOn` option.
 The listener creates the `ENVOY_NOTIFICATIONS` stream that Dispatch needs to start.
 For a database with ownerless projects, set `projectOwnerFallback` to the lowercase email of a full member.
+
+To keep roles and their messages in the role service, add `aws:RoleService` on a broker-backed hub, and follow [its move](../cmd/role-service/README.md#move-to-the-role-service-and-back).
+Register both of its entries, `role-service/-/*` and `role-storage/-/*`, with its task role's ARN before you deploy it.
+The broker needs a release that takes AWS roles there, with `BROKER_AWS_OIDC_ISSUER` set and `BROKER_NATS_AWS_AUDIENCE` equal to `natsAudience`: an older one does not start with such an entry.
+As for a listener with `natsAudience`, outbound web identity federation has to be on in the AWS account.
+The role is called `<namePrefix><component name>-task-role` under `iamPath`, so its ARN is known before the role exists.
+Make the service's nine stores before the component, since the hub's `topology` input does not make them in this release.
+Without them no task gets healthy, and the update fails.
+If the listener limits its senders, give the component the same `senderMessagesPerMinute` and `senderMessageBurst`.
 
 On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
 Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
@@ -167,7 +197,7 @@ Keep the store directory under `/data`, retain client port `4222` and monitor po
 The component exposes no monitor port through its service.
 Use the monitor on `127.0.0.1:8222` from inside the NATS task with ECS Exec when `ecsExec` is enabled.
 Check the total rendered authorization size against the [ECS task-definition limit](docs/nats-hub.md#the-hubs-users).
-For an existing authorization file with `notifications.>` in `publish.allow`, add `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier` to `publish.deny`.
+For an existing authorization file with `notifications.>` in `publish.allow`, add `notifications.envoy.hold.barrier`, `notifications.envoy.mailbox.hold.barrier` and `notifications.envoy.mailbox.role.*.hold.barrier` to `publish.deny`.
 Use the [NATS grant guide](docs/nats-hub.md#the-hubs-users) to check broader custom rules for the other required denies.
 
 For a TLS WebSocket endpoint in the VPC, configure `websocket` and an AWS Certificate Manager certificate for its hostname.
@@ -397,9 +427,8 @@ Four things are different from a hub in Kubernetes:
   The note goes when this server shows the right messages, or shows that they ended by age.
   Where it shows a wrong message, [no server holds the messages](#no-server-holds-the-messages).
 - The command writes no entry, so the parts below on entries do not apply.
-  Where one server of three shows a wrong message and another the right one, it prints the name of the wrong one and leaves the note.
-  Give that server an empty store, wait until it has the same messages as the others, and run the command again.
-  Where it prints no name, every server keeps its store, since one of them can hold the last copy.
+  Where a line says `repair its store` of a server, give that server an empty store, wait until it has the same messages as the others, and run the command again.
+  Without such a line every server keeps its store, also one that showed a wrong message, since one of them can hold the last copy.
 - Each run asks every server again, also one that showed a wrong message before.
   At the end of a run a server that showed everything right leads.
   Where none did, or the run ended early, restart no server, and run the command again.
@@ -454,9 +483,9 @@ So the way out is yours:
 The command names no server where none is known to be better than the others.
 That is so where no server shows the right message, and where each one that answers lacks a message that another has.
 It also names none that can hold the last copy of another note's message.
-That is so where it alone showed that message, where it gave no answer for one that no other server showed, and where the command could not read a note.
-Repair no server then: every one keeps its disk until the command names it.
-Its own entry stays then.
+That is so where it alone showed that message, where it gave no answer for one that no other server showed, and where the command could not read a note or not tell which store it is about.
+Repair no server then, not even one that has an entry from an earlier run: every one keeps its disk until the command can read every note and names it.
+The command's own entry stays then.
 
 ### The command's own entry
 

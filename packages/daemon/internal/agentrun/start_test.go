@@ -54,6 +54,21 @@ func TestSkillsComeBeforeTheProgram(t *testing.T) {
 	})
 }
 
+func TestAProgramThatHasTheSkillsOfItsRoleStartsWithoutAnInstaller(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.settings.SkillInstaller = ""
+		r.launch()
+		if r.daemon.last().Conversation == "" {
+			t.Fatal("the program opened no conversation")
+		}
+		if first := r.host.commands[0].Argv; !slices.Equal(first, []string{"claude-agent-acp"}) {
+			t.Fatalf("the first command is %q, want the program", first)
+		}
+	})
+}
+
 func TestProgramDoesNotStartWithoutItsSkills(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

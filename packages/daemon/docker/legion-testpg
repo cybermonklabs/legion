@@ -150,29 +150,51 @@ need_dsn() {
 	parse_dsn "$LEGION_TEST_PG_DSN"
 }
 
-psql_retry() (
-	stderr=$(mktemp 2> /dev/null) || exec psql "$@"
+retry_fresh() (
+	tries=$1 refused=$2 retried=$3 gave_up=$4
+	shift 4
+	stderr=$(mktemp 2> /dev/null) || {
+		"$@"
+		exit
+	}
 	trap 'rm -f -- "$stderr"' EXIT
 	attempt=1
 	while :; do
 		status=0
-		psql "$@" 2> "$stderr" || status=$?
+		"$@" 2> "$stderr" || status=$?
 		cat "$stderr" >&2
-		[ "$status" -eq 2 ] || exit "$status"
-		head -n 1 "$stderr" |
-			grep -Eq '^psql: error: connection to server .* failed: server closed the connection unexpectedly$' ||
-			exit "$status"
-		if [ "$attempt" -eq "$psql_tries" ]; then
-			say "$psql_gave_up_format" "$name" "$psql_tries" >&2
+		[ "$status" -ne 0 ] || exit 0
+		[ -n "$gave_up" ] || [ "$attempt" -lt "$tries" ] || exit "$status"
+		"$refused" "$status" "$stderr" || exit "$status"
+		if [ "$attempt" -eq "$tries" ]; then
+			"$gave_up" "$tries" >&2
 			exit "$status"
 		fi
 		attempt=$((attempt + 1))
-		say "$psql_retry_format" "$name" "$log" "$attempt" "$psql_tries" >&2
+		"$retried" "$attempt" "$tries" >&2
 	done
 )
 
+psql_refused() {
+	[ "$1" -eq 2 ] &&
+		head -n 1 "$2" |
+		grep -Eq '^psql: error: connection to server .* failed: server closed the connection unexpectedly$'
+}
+
+psql_retried() {
+	say "$psql_retry_format" "$name" "$log" "$1" "$2"
+}
+
+psql_gave_up() {
+	say "$psql_gave_up_format" "$name" "$1"
+}
+
+psql_retry() {
+	retry_fresh "$psql_tries" psql_refused psql_retried psql_gave_up psql "$@"
+}
+
 serving() {
-	[ "$(PGCONNECT_TIMEOUT=5 psql_retry -X -w -tAq "$LEGION_TEST_PG_DSN" -c "select has_parameter_privilege('deadlock_timeout', 'SET')" 2> /dev/null)" = t ]
+	[ "$(PGCONNECT_TIMEOUT=5 psql_retry -X -w -tAq "$LEGION_TEST_PG_DSN" -c "select pg_catalog.has_parameter_privilege('deadlock_timeout', 'SET')" 2> /dev/null)" = t ]
 }
 
 log_window() {
@@ -271,24 +293,21 @@ start_command() {
 	fi
 }
 
-start_pg_ctl() (
-	stderr=$(mktemp 2> /dev/null) || {
-		start_command "$@"
-		exit
-	}
-	trap 'rm -f -- "$stderr"' EXIT
-	attempt=1
-	while :; do
-		status=0
-		(start_command "$@") 2> "$stderr" || status=$?
-		cat "$stderr" >&2
-		[ "$status" -ne 0 ] && [ "$attempt" -lt "$start_tries" ] || exit "$status"
-		grep -Fxq 'pg_ctl: could not start server due to setsid() failure: Operation not permitted' "$stderr" ||
-			exit "$status"
-		attempt=$((attempt + 1))
-		say "$start_retry_format" "$name" "$attempt" "$start_tries" >&2
-	done
+ctl_refused() {
+	[ "$1" -ne 0 ] && grep -Fxq 'pg_ctl: could not start server due to setsid() failure: Operation not permitted' "$2"
+}
+
+ctl_retried() {
+	say "$start_retry_format" "$name" "$1" "$2"
+}
+
+ctl_start() (
+	start_command "$@"
 )
+
+start_pg_ctl() {
+	retry_fresh "$start_tries" ctl_refused ctl_retried '' ctl_start "$@"
+}
 
 start_cluster() {
 	mkdir -p "$data" "$sockets" || die "making $data and $sockets failed"

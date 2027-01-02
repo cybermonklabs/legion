@@ -749,11 +749,12 @@ func (m *sessionDelivery) register(ctx context.Context, d *listenerDeps, body li
 	if m != nil && m.beforeRegister != nil {
 		m.beforeRegister()
 	}
-	outcome, refusal, unlock := m.consumerFor(ctx, d, body, plan, told, asked)
-	if refusal == nil && m != nil && m.afterRegisterFilter != nil {
+	outcome, refused, unlock := m.consumerFor(ctx, d, body, plan, told, asked)
+	if refused == nil && m != nil && m.afterRegisterFilter != nil {
 		m.afterRegisterFilter()
 	}
-	return outcome, refusal, unlock
+	m.countRefusedPath(body.SessionID, refused)
+	return outcome, refused, unlock
 }
 
 func noUnlock() {}
@@ -1772,7 +1773,7 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) (bool, error) 
 	case err == nil:
 		m.granted()
 		return true, nil
-	case m.grantRefusal("list session consumers, to learn whether a takeover pass may run and whether the durable may hold and read a message for a session's consumer", "", err):
+	case m.grantRefusal("list session consumers, to learn whether a takeover pass may run, whether the durable may hold and read a message for a session's consumer, and whether the role claim reaper may look at what a holder left unread", "", err):
 		return false, nil
 	}
 	return false, fmt.Errorf("read the session consumers' grant: %w", err)

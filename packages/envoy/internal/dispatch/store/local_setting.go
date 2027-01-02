@@ -35,3 +35,42 @@ func QueuePlanCacheMode(batch *pgx.Batch, mode string) (restore func()) {
 	QueueLocalSetting(batch, "plan_cache_mode", mode)
 	return func() { batch.Queue(RestorePlanCacheMode) }
 }
+
+const longList = 100
+
+// QueueListPlan gives the statement that batch queues next, which joins a list of entries entries
+// with stored rows, a plan of its own where the list is long. The caller calls restore once the
+// statement is queued. PostgreSQL can keep one plan of such a statement for lists of every length,
+// which expects ten entries. On a table that was analyzed before its first rows were committed, that
+// plan also expects one stored row, and comparing each entry with each row then costs it least. A
+// plan made for a long list knows its length, and joins the two by a hash or a sort, which reads each
+// once. A short list costs little in any plan, and its statement goes alone.
+func QueueListPlan(batch *pgx.Batch, entries int) (restore func()) {
+	if entries < longList {
+		return func() {}
+	}
+	return QueuePlanCacheMode(batch, "force_custom_plan")
+}
+
+// QueueList is Queue for a statement that joins a list of entries entries with stored rows. It plans
+// the statement as QueueListPlan does.
+func (b *WriteBatch) QueueList(entries int, what, sql string, args ...any) Queued {
+	if entries < longList {
+		return b.Queue(what, sql, args...)
+	}
+	b.Queue("keep the plan_cache_mode", SavePlanCacheMode)
+	b.Queue("plan the statement of a long list alone", LocalSettingSQL, "plan_cache_mode", "force_custom_plan")
+	queued := b.Queue(what, sql, args...)
+	b.Queue("set the plan_cache_mode kept", RestorePlanCacheMode)
+	return queued
+}
+
+// EndListPlan ends the where clause of a QueueList statement that writes a column of a foreign key.
+// PostgreSQL checks the key once for each written row, and under the plan_cache_mode of a long list it
+// would plan each of those checks again, so the statement sets the one kept before it writes.
+func EndListPlan(entries int) string {
+	if entries < longList {
+		return ""
+	}
+	return ` and (` + RestorePlanCacheMode + `) is not null`
+}
