@@ -90,9 +90,7 @@ func taskLaunchChoice(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Workf
 	if !chosen.OwnCopy(placement) || placement.Revision != "" {
 		return chosen, nil
 	}
-	after, err := taskbranch.EarlierMerge(snapshot, defaultBranch)
-	chosen.After = after
-	return chosen, err
+	return chosen, nil
 }
 
 func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation, options taskTextOptions) (string, error) {
