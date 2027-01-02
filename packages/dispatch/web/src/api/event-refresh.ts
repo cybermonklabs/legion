@@ -940,6 +940,11 @@ function listsIssue(key: string): (data: unknown) => boolean {
     );
 }
 
+function listIsCut(data: unknown): boolean {
+  const read = data as { issues?: readonly unknown[]; total?: number } | undefined;
+  return (read?.total ?? 0) > (read?.issues?.length ?? 0);
+}
+
 function issueWriteTargets(
   event: DispatchEvent,
   key: string,
@@ -1082,7 +1087,11 @@ function issueWriteTargets(
       queryKey: PRIORITY_ISSUES_LIST,
       when: (data) => {
         const listed = listsIssue(key)(data);
-        return (moved("labels") && listed !== priority) || (shown && listed);
+        return (
+          (moved("labels") && listed !== priority) ||
+          (shown && listed) ||
+          (moved("rank") && priority === true && listIsCut(data))
+        );
       },
     });
   }
