@@ -36,9 +36,8 @@ import (
 // retro attempt whose standing report holds a rating when PlannedOrRated asks (stepFrom's reading
 // of a rating), the requested page by close, each left-joined through the `part_of` tuples into it
 // (workflow_tuples_inbound, whose predicate the literal to_kind implies) to the node rows of its
-// runs and plans, and by its key to its attempts, each with its standing report, that report's
-// launch, its latest launch and its plan node. Its one row of counts stands alone when it lists no
-// issue.
+// runs and plans, and by its key to its attempts, each with its standing report, what one look at
+// its launches tells, and its plan node. Its one row of counts stands alone when it lists no issue.
 func ProjectPlans(ctx context.Context, q store.Queryer, project string, window Window, filter PlansFilter) (PlansRead, error) {
 	// A null limit, which a Limit of 0 sends, keeps every issue.
 	var limit *int
@@ -65,7 +64,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 				select 1
 				from workflow_task_attempts a join workflow_run_reports r on `+plansStandingReport+`
 				where a.issue_key = f.key and a.task_key like '`+generatedTaskPrefix+generatedRetro+`/%' and r.rating is not null
-					and `+native+`
+					and `+native+` and `+AttemptStarted("a.issue_key", "a.id")+`
 			)
 		), listed as (
 			select k.key, k.project_key, k.title, k.closed_at
@@ -106,8 +105,7 @@ const (
 )
 
 func plansRunsVisible(project, visible string) (native, positional string) {
-	native = `(` + visible + `::text[] is null or a.team_project in ('', ` + project + `) or a.team_project = any(` + visible + `)) and ` +
-		AttemptStarted("a.issue_key", "a.id")
+	native = `(` + visible + `::text[] is null or a.team_project in ('', ` + project + `) or a.team_project = any(` + visible + `))`
 	daemonProject := func(session string) string {
 		return `substring(` + session + ` from '^` + contracts.LegionDaemonSessionPrefix + `(.*)$')`
 	}
@@ -140,23 +138,21 @@ func plansStatement(listed, counts, visible string) string {
 			where n.kind = '` + KindPlan + `' or ` + positional + `
 			union all
 			select l.key, '` + projectPlansAttempt + `', a.id::text, null, null, a.started_at, null,
-				a.task_key, case when r.id is null then latest.ended_at else coalesce(accepted.at, reported.ended_at) end,
+				a.task_key, case when r.id is null then launches.newest_end else coalesce(accepted.at, launches.reported_end) end,
 				(p.attributes->>'` + AttributeGeneration + `')::bigint, r.task_decision, r.rating, r.rating_reason, a.fix_check,
-				(select s.agent_key from workflow_run_launches s
-					where s.issue_key = a.issue_key and s.run_id = a.id and s.session <> '' and s.agent_key <> ''
-					order by s.launch desc limit 1)
+				launches.agent
 			from listed l
 			join workflow_task_attempts a on a.issue_key = l.key and ` + native + `
 			left join workflow_run_reports r on ` + plansStandingReport + `
-			left join workflow_run_launches reported
-				on reported.issue_key = r.issue_key and reported.run_id = r.run_id and reported.launch = r.launch
-			left join lateral (
-				select launch.ended_at
+			join lateral (
+				select bool_or(` + launchStarted("launch") + `) as started,
+					(array_agg(launch.ended_at order by launch.launch desc))[1] as newest_end,
+					max(launch.ended_at) filter (where launch.launch = r.launch) as reported_end,
+					(array_agg(launch.agent_key order by launch.launch desc)
+						filter (where ` + launchStarted("launch") + ` and launch.agent_key <> ''))[1] as agent
 				from workflow_run_launches launch
 				where launch.issue_key = a.issue_key and launch.run_id = a.id
-				order by launch.launch desc
-				limit 1
-			) latest on true
+			) launches on launches.started
 			left join lateral (
 				select min(e.created_at) as at
 				from events e

@@ -123,9 +123,11 @@ func RetireRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch i
 func AttemptStarted(issue, id string) string {
 	return `exists (
 		select from workflow_run_launches started
-		where started.issue_key = ` + issue + ` and started.run_id = ` + id + ` and started.session <> ''
+		where started.issue_key = ` + issue + ` and started.run_id = ` + id + ` and ` + launchStarted("started") + `
 	)`
 }
+
+func launchStarted(launch string) string { return launch + `.session <> ''` }
 
 // RunTask answers the task of the run that an attempt of the issue is. It answers "" for an attempt
 // that no session started and for a run that no attempt holds.

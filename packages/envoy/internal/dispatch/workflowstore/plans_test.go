@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // The plan of an issue's run, a node of kind plan part of its issue, and the read of a project's
@@ -1386,6 +1387,80 @@ func TestProjectPlansCountsTheAttemptsOfTheTaskPath(t *testing.T) {
 	}
 	if !slices.Equal(keys, []string{"LEG-2", "LEG-1"}) || kept.Total != 2 {
 		t.Errorf("the read with a plan or a rating lists %v of %d, want LEG-2 and LEG-1 of 2", keys, kept.Total)
+	}
+}
+
+func TestPlansOfIssuesReadsTheStartsOfARunOnce(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	first, second := new(minute(5)), new(minute(9))
+	rows := []struct {
+		name     string
+		launches []seededLaunch
+		report   *seededReport
+		runs     int
+		end      *time.Time
+	}{
+		{"the newest start has no session and goes on", []seededLaunch{{session: "one", ended: first}, {}}, nil, 1, nil},
+		{"the newest start has no session and ended", []seededLaunch{{session: "one", ended: first}, {ended: second}}, nil, 1, second},
+		{"a start before the newest one reported", []seededLaunch{{session: "one", ended: first}, {ended: second}},
+			&seededReport{launch: 1, decision: report.TaskPass}, 1, first},
+		{"no start has a session", []seededLaunch{{ended: first}, {ended: second}}, nil, 0, nil},
+	}
+	issues, keys := make([]seededIssue, len(rows)), make([]string, len(rows))
+	for i := range rows {
+		keys[i] = fmt.Sprintf("LEG-%d", i+1)
+		issues[i] = seededIssue{key: keys[i], status: "todo"}
+	}
+	seedIssues(t, pool, "LEG", issues...)
+	for i, row := range rows {
+		seedAttempt(t, pool, keys[i], seededAttempt{role: "tester", team: "LEG", started: minute(1), launches: row.launches, report: row.report})
+	}
+
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(t.Context()))
+	recorded := &explaintest.RecordedTx{Tx: tx}
+	read, err := PlansOfIssues(t.Context(), recorded, keys, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := IssuesRuns(t.Context(), pool, keys, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(moment *time.Time) string {
+		if moment == nil {
+			return "no end"
+		}
+		return moment.UTC().Format(time.TimeOnly)
+	}
+	plans := map[string]IssuePlan{}
+	for _, issue := range read {
+		plans[issue.Issue] = issue
+	}
+	for i, row := range rows {
+		got := plans[keys[i]]
+		if got.Attempts != row.runs || got.SetModelSteps.Unknown != row.runs || at(got.EndedAt) != at(row.end) {
+			t.Errorf("%s: the plans read counts %d runs, %d of them with an agent, and %s; want %d of each and %s",
+				row.name, got.Attempts, got.SetModelSteps.Unknown, at(got.EndedAt), row.runs, at(row.end))
+		}
+		if held := runs[keys[i]]; len(held) != row.runs || (len(held) == 1 && at(held[0].EndedAt) != at(row.end)) {
+			t.Errorf("%s: IssuesRuns answers %+v, want %d runs and %s", row.name, held, row.runs, at(row.end))
+		}
+	}
+
+	plan := explaintest.ExplainBuffered(t, t.Context(), pool, recorded.Sent[0], "force_custom_plan", "json")
+	looks := 0
+	for _, scan := range explaintest.Scans(t, plan) {
+		if scan.Relation == "workflow_run_launches" {
+			looks++
+		}
+	}
+	if looks != 1 {
+		t.Errorf("the statement looks for the starts of a run %d times, want once:\n%s", looks, explaintest.Outline(t, plan))
 	}
 }
 
