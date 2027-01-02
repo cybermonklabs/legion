@@ -271,7 +271,7 @@ index ddf63db54ac23c06b4c7f558b5260803eb220d86..3fdd81fcb3ab847f24047e7c5ad38a1c
  		const directory = selected ?? reserved;
 diff --git a/src/legion.ts b/src/legion.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..9e1d40de6179a7ee66426725504f4983c99e4132
+index 0000000000000000000000000000000000000000..64d50b04754caccd00fbb4f699355045aed7e5b8
 --- /dev/null
 +++ b/src/legion.ts
 @@ -0,0 +1,599 @@
@@ -279,7 +279,7 @@ index 0000000000000000000000000000000000000000..9e1d40de6179a7ee66426725504f4983
 +import { rm } from "node:fs/promises";
 +
 +export const LEGION_CODEGRAPH_RULE =
-+	"In a Legion issue pod only the launcher's warm-up builds and updates this CodeGraph index; a session never does. Before a local query or a `status` call, run `find <project>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`: while it prints the path, the warm-up is building, so read the source and make no local `codegraph` call. A call with `repo` or `ref` asks the hosted CodeGraph service, not this index, so the warm-up does not stop it. Read a file changed since the build, and any project with no index, from the source with your usual tools.";
++	"In a Legion issue pod only the launcher's warm-up builds and updates this CodeGraph index; a session never does. Before a local query or a `status` call, run `find <project>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`: while it prints the path, the warm-up is building, so read the source and make no local `codegraph` call. A call with a nonempty `repo` or `ref` asks the hosted CodeGraph service, not this index, so the warm-up does not stop it. Read a file changed since the build, and any project with no index, from the source with your usual tools.";
 +
 +export const MAINTENANCE_ACTIONS = new Set(["init", "index", "sync", "unlock"]);
 +
@@ -299,7 +299,7 @@ index 0000000000000000000000000000000000000000..9e1d40de6179a7ee66426725504f4983
 +const EMPTY_INDEX =
 +	"The index holds no file yet: read the source with your usual tools; only the launcher's warm-up fills the index.";
 +export const BUILD_RUNNING =
-+	"An index build is running in another process: read the source, and make no `codegraph` call until it ends.";
++	"An index build is running in another process: read the source, and make no local `codegraph` call until it ends.";
 +const INCOMPLETE_INDEX = "Read the source for what it lacks.";
 +export const MAINTENANCE_ONLY =
 +	"Only the launcher's warm-up builds and updates the index. Read the source with your usual tools.";
