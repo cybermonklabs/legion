@@ -24,9 +24,12 @@ func TestDecodeReadsTheListenersAuthorityEnvelopes(t *testing.T) {
 			Event{Kind: "repository", Action: "privatized", Delivery: "delivery-1", RepositoryIDs: []int64{3130}}},
 	} {
 		got, ok, err := Decode(listenerwire.Envelope{Source: "github", SourceEventID: "delivery-1", Payload: tc.payload})
-		if err != nil || !ok || !reflect.DeepEqual(got, tc.want) {
+		if err != nil || !ok || !IsKind(got.Kind) || !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: Decode = %+v, %v, %v; want %+v", tc.name, got, ok, err, tc.want)
 		}
+	}
+	if IsKind("pr") {
+		t.Error("IsKind takes a pull request for an authority event")
 	}
 	if got, ok, err := Decode(listenerwire.Envelope{Source: "github", SourceEventID: "delivery-2",
 		Payload: `{"kind":"pr","action":"opened","repo":"acme/widgets"}`}); ok || err != nil || !reflect.DeepEqual(got, Event{}) {
