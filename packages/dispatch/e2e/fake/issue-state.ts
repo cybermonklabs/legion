@@ -1,4 +1,4 @@
-import type { Actor, IssueAskRow } from "@legion/contracts";
+import type { Actor, ApprovalGateLine, IssueAskRow } from "@legion/contracts";
 import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import type { Result } from "../../web/src/api/paths";
 import { compareTimestamps } from "../../web/src/lib/timestamps";
@@ -62,6 +62,14 @@ export function issueCreatedAt(world: World, key: string): string {
 
 export function signedIn(world: World): Actor {
   return { id: world.signedInAs.login, kind: "user", proven: true };
+}
+
+export const SPEC_APPROVAL = { carries_version: null, latest_version: 1, state: "draft" } as const;
+
+export function approvalGate(issue: Issue): ApprovalGateLine[] {
+  return issue.spec === undefined
+    ? [{ approval: null, artifact_id: null }]
+    : [{ approval: SPEC_APPROVAL, artifact_id: issue.spec.id }];
 }
 
 function lifecycle(status: IssueStatus, closedAt: string, closedBy: Actor): IssueLifecycle {

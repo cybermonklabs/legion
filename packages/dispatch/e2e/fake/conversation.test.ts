@@ -391,6 +391,41 @@ test("a post whose Markdown the editor cannot read is left unanswered, and the t
   );
 });
 
+test("CORE-12's thread in alice's Inbox carries its spec's approval gate, as the issue read does, and an unread row none", async () => {
+  const running = launch();
+  const json = async (path: string) => {
+    const response = await as(running, "alice", path);
+    expect({ path, status: response.status }).toEqual({ path, status: 200 });
+    return response.json();
+  };
+  type Row = { readonly thread_id: string; readonly approval_gate?: unknown };
+  const issue = (await json(`/api/v1/issues/${LEASE}?referenced_by_count=none`)) as {
+    approval_gate: unknown;
+  };
+  const replies = (await json("/api/v1/me/replies?state=inbox")) as { rows: Row[] };
+  const inbox = (await json("/api/v2/me/inbox")) as { items: { thread: Row }[] };
+  await as(running, "bob", `/api/v1/issues/${LEASE}/comments`, {
+    body: { ask_id: LEASE_QUESTION, body: "Merged." },
+  });
+  const unread = (await json("/api/v1/me/replies?state=unread")) as { rows: Row[] };
+  const lease = (rows: readonly Row[]) => rows.find((row) => row.thread_id === LEASE_QUESTION);
+  const unreadRow = lease(unread.rows);
+  const gate = [
+    {
+      approval: { carries_version: null, latest_version: 1, state: "draft" },
+      artifact_id: "019a2c01-0000-7000-8000-00000000d012",
+    },
+  ];
+
+  expect({
+    inbox: lease(inbox.items.map((item) => item.thread))?.approval_gate,
+    issue: issue.approval_gate,
+    replies: lease(replies.rows)?.approval_gate,
+    unread: unreadRow === undefined ? "no row" : "approval_gate" in unreadRow,
+  }).toEqual({ inbox: gate, issue: gate, replies: gate, unread: false });
+  heldTheContract(running, 5);
+});
+
 test("a write in CORE-40's Conversation shows in the next read of another person", async () => {
   const running = launch();
   const post = await as(running, "alice", `/api/v2/issues/${KEY}/comments`, {

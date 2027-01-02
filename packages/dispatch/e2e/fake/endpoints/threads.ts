@@ -15,7 +15,7 @@ import {
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
-import { closeWithdrawal, scenarioIssue } from "../issue-state";
+import { approvalGate, closeWithdrawal, scenarioIssue } from "../issue-state";
 import { type AskThread, canonicalLogin, replyStore, type ThreadReply, type World } from "../world";
 import { agentStates } from "./agents";
 
@@ -67,7 +67,7 @@ function laterOf(left: string | null, right: string | undefined): string | null 
   return compareTimestamps(right, left) > 0 ? right : left;
 }
 
-function row(world: World, thread: AskThread, login: string) {
+function row(world: World, thread: AskThread, login: string, inInbox: boolean) {
   const marked = readMarks.get(world)?.get(thread.id);
   if (thread.answer === null) return undefined;
   const answer = {
@@ -111,6 +111,7 @@ function row(world: World, thread: AskThread, login: string) {
   ).length;
   const firstLine = previewLine(last.body);
   return {
+    ...(inInbox ? { approval_gate: approvalGate(thread.issue) } : {}),
     ask_type: "question",
     issue: { key: thread.issue.key, title: thread.issue.title },
     kind: "ask",
@@ -137,11 +138,11 @@ function row(world: World, thread: AskThread, login: string) {
   } satisfies MyReplyRow;
 }
 
-function replyRows(world: World, issue?: string) {
+function replyRows(world: World, issue: string | undefined, inInbox: boolean) {
   const login = canonicalLogin(world.signedInAs.login);
   return world.threads
     .filter((thread) => issue === undefined || thread.issue.key === issue)
-    .map((thread) => row(world, thread, login))
+    .map((thread) => row(world, thread, login, inInbox))
     .filter((row) => row !== undefined)
     .sort((left, right) => compareTimestamps(right.reply.created_at, left.reply.created_at));
 }
@@ -164,7 +165,7 @@ export const myReplies = getEndpoint(
     }
     const issue = singleQuery(ask, "issue");
     const rows = kinds.includes("reply")
-      ? replyRows(world, issue).filter((row) => state === "inbox" || row.unread)
+      ? replyRows(world, issue, state === "inbox").filter((row) => state === "inbox" || row.unread)
       : [];
     return {
       as_of: world.at,
@@ -183,7 +184,7 @@ export const myInbox: Endpoint = {
     if (shape !== "list" && shape !== "counts") {
       throw new UnmodelledQuery(`unknown Inbox shape: ${shape}`);
     }
-    const rows = replyRows(world);
+    const rows = replyRows(world, undefined, true);
     const threadsUnread = rows.filter((thread) => thread.unread).length;
     const byType: Record<string, number> = {};
     if (threadsUnread > 0) byType.question = threadsUnread;

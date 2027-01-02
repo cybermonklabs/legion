@@ -28,10 +28,12 @@ import {
 } from "../endpoint";
 import {
   appendIssueEvent,
+  approvalGate,
   changeIssueState,
   heldIssue,
   type IssueState,
   issueCreatedAt,
+  SPEC_APPROVAL,
   scenarioIssue,
   signedIn,
   stateOf,
@@ -64,7 +66,7 @@ function specOf(world: World, issue: Issue) {
     summary: null,
   };
   return {
-    approval: { carries_version: null, latest_version: version.number, state: "draft" },
+    approval: SPEC_APPROVAL,
     created_at: created,
     created_by: createdBy,
     id: issue.spec.id,
@@ -233,10 +235,7 @@ const issueRead: Endpoint = {
       .reduce((count, thread) => count + repliesOf(world, thread).length, 0);
     return answers({
       ...patchAnswer(world, issue, state),
-      approval_gate:
-        spec === undefined
-          ? [{ approval: null, artifact_id: null }]
-          : [{ approval: spec.approval, artifact_id: spec.id }],
+      approval_gate: approvalGate(issue),
       ...(documentsOnly ? { artifact_count: artifacts.length } : {}),
       artifacts,
       blocks: [],
