@@ -103,9 +103,9 @@ func (v batchedVersion) earlyBatch(t *testing.T, prepared VersionBlocks, size in
 		if err != nil {
 			return err
 		}
-		indexing, planned, err := PlanBlockBatch(ctx, tx, versions.HeadForm, index, BlockIndexMarkingRule, now, prepared,
+		indexing, next, err := PlanBlockBatch(ctx, tx, versions.HeadForm, index, BlockIndexMarkingRule, now, prepared,
 			BlockBatch{Size: size, Most: size, Newest: newest})
-		if err != nil || !planned {
+		if err != nil || next != EarlyBatch {
 			return err
 		}
 		due = true
