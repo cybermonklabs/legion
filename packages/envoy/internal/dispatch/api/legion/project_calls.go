@@ -58,6 +58,15 @@ func ProjectCallOperations(server func() *core.Server) []routing.Binding {
 			}
 			return &projectcalls.FenceAnswer{Body: fence}, nil
 		}, routing.Hooks{}),
+		routing.Bind(projectcalls.RecordOutage, func(ctx context.Context, in *projectcalls.OutageInput) (*projectcalls.OutageAnswer, error) {
+			record, err := Of(server()).recordOutage(ctx, in.Key, in.Body, core.OperationWriter)
+			if err != nil {
+				return nil, err
+			}
+			return &projectcalls.OutageAnswer{Body: record}, nil
+		}, routing.Hooks{Recovery: routing.Recover(func(_ context.Context, _ *routing.Request, point core.OutageRecovery) (*projectcalls.OutageAnswer, error) {
+			return &projectcalls.OutageAnswer{Body: point.Answer}, nil
+		}, routing.ReplaysLost)}),
 	}
 }
 

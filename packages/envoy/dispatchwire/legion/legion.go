@@ -30,3 +30,12 @@ type LegionFenceAnswer struct {
 	RaisedAt *time.Time `json:"raised_at"`
 	RaisedBy *string    `json:"raised_by"`
 }
+
+// LegionOutageRecord is one item of a project's Legion outage: the issue that records it, and whether the
+// outage has ended.
+type LegionOutageRecord struct {
+	Project string `json:"project"`
+	Item    int64  `json:"item"`
+	Issue   string `json:"issue"`
+	Ended   bool   `json:"ended"`
+}

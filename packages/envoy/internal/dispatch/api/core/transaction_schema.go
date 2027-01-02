@@ -55,3 +55,17 @@ func (s *Server) UnderDecodedWriteSchema(w http.ResponseWriter, r *http.Request,
 		return struct{}{}
 	})
 }
+
+// WithinWriteSchema answers what step answers, and runs it as UnderDecodedWriteSchema runs the step of a
+// handler: once more where an install of the document schema overtakes it before its commit. Within
+// another such step it runs once, as a part of that one.
+func WithinWriteSchema[T any](ctx context.Context, s *Server, step func(context.Context) (T, error)) (T, error) {
+	if held, _ := ctx.Value(decodedWriteSchemaKey{}).(bool); held {
+		return step(ctx)
+	}
+	return docs.UnderTransactionSchema(withFirstAnswers(ctx), func(ctx context.Context) (T, error) {
+		value, err := step(context.WithValue(ctx, decodedWriteSchemaKey{}, true))
+		s.Hooks.afterDecodedWriteStep()
+		return value, err
+	})
+}

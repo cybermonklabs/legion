@@ -425,6 +425,10 @@ func NewPage[T any](items []T, total int, query wirekit.PageQuery) wirekit.Page[
 	return wirekit.NewPage[T](items, total, query)
 }
 
+func Outliving(ctx context.Context) context.Context {
+	return wirekit.Outliving(ctx)
+}
+
 func OutlivingTheClient(r *http.Request) context.Context {
 	return wirekit.OutlivingTheClient(r)
 }

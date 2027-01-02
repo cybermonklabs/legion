@@ -1,11 +1,8 @@
 package wirekit
 
-type LegionOutageRecord struct {
-	Project string `json:"project"`
-	Item    int64  `json:"item"`
-	Issue   string `json:"issue"`
-	Ended   bool   `json:"ended"`
-}
+import "github.com/sjawhar/envoy/dispatchwire/legion"
+
+type LegionOutageRecord = legion.LegionOutageRecord
 
 type OutageRecovery struct {
 	Answer LegionOutageRecord `json:"answer"`

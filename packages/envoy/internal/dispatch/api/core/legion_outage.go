@@ -7,20 +7,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/projectcalls"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type LegionOutageInput struct {
-	Action    string `json:"action" required:"true"`
-	Item      int64  `json:"item" required:"true"`
-	Effect    int64  `json:"effect" required:"true"`
-	Kind      string `json:"kind"`
-	Subject   string `json:"subject"`
-	Episode   int64  `json:"episode"`
-	LastError string `json:"last_error"`
-}
+type LegionOutageInput = projectcalls.LegionOutageInput
 
 func ReadOutageItem(ctx context.Context, q Queryer, project string, item int64) (issue string, ended, found bool, err error) {
 	err = q.QueryRow(ctx, `select dispatch_issue, ended from core_outage_items where project = $1 and item = $2`, project, item).Scan(&issue, &ended)
