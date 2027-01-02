@@ -305,9 +305,7 @@ func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{},
 		_ = cmd.Process.Kill()
 		gone = within(exited, delay)
 	}
-	if gone {
-		_ = reap()
-	} else {
+	if !gone {
 		go func() { _ = reap() }()
 	}
 	switch {
