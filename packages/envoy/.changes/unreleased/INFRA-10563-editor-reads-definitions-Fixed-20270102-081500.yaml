@@ -1,7 +1,6 @@
 kind: Fixed
 body: |-
-  Dispatch's editor reads and writes more lists and links as the server does.
-  A task that nobody has typed in yet keeps its checkbox, also above a list, a heading or another block.
+  Dispatch's editor reads more lists and links as the server does.
   A list item beside a link definition has the spacing that the server stores, in a quote, a footnote and a callout too.
   Words in brackets that follow a link stay text, and a checkbox that does not open its item can be the name of a link.
   When you paste a footnote that holds another footnote, a block after the inner one stays out of it.

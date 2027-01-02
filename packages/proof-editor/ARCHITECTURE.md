@@ -56,8 +56,6 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
   `packages/envoy/internal/dispatch/pmdoc/testdata/reads-as-the-server.json` holds texts with the document that is stored for each, and a test on each side reads it.
 
-- A task that holds no text is written as `- [ ] []()` (`src/empty-list-paragraph.ts`), because an empty link is the form that both sides read as a checkbox and an empty paragraph.
-
 - The block-id plugin and the Go document service keep a duplicated block id by one rule, which the shared corpus (`packages/envoy/internal/dispatch/pmdoc/testdata/block-id-corpus.json`) holds: `tests/block-id-corpus.test.ts` runs each of its browser forms as real editor transactions, and Go's docs package runs its Go forms, each side making the change with its own edits and reading the same answer.
   A change to the rule changes the corpus and both runners in one change.
 
