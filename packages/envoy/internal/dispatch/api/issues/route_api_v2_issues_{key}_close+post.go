@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -79,14 +80,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			},
 		},
 		NoRequestKey: true,
-		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, documentkit.IssueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
-			core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal,
-			closeRevisionRefusal, closeChildRefusal, closePullRequestRefusal, closeDeliveryRefusal, closeCheckFailedRefusal,
-			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, ParentStatusConflictRefusal, GraphMovedRefusal,
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(append(ops.CloseRefusals(),
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, documentkit.IssueMissingRefusal,
+			core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, ParentStatusConflictRefusal, GraphMovedRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
-			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged})...),
+			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged})...)...),
 	}
 })
 

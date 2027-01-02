@@ -26,14 +26,17 @@ const (
 	marksIssueStatus
 )
 
-const closeReasonMember = "cancel_reason"
+const (
+	closeReasonMember  = "cancel_reason"
+	closeCommentMember = "reason"
+)
 
 var (
 	issueStatusOptions = []string{"include_children", "unlink_children", "include_parent", "dry_run"}
 
 	membersOfIssueWrite = map[issueWrite][]string{
 		setsIssueState:   append([]string{"state", "reason", "expected_sequence", "actor"}, issueStatusOptions...),
-		closesIssue:      {"state", "request_id", "expected_revision", closeReasonMember},
+		closesIssue:      {"state", "request_id", "expected_revision", closeCommentMember, closeReasonMember},
 		marksIssueStatus: {"status", "write_id", "expected_sequence", "actor"},
 	}
 
@@ -173,7 +176,10 @@ func (s *Server) patchMarkedStatus(ctx context.Context, in *ops.ChangeInput) (an
 
 func (s *Server) patchIssueClose(ctx context.Context, in *ops.ChangeInput) (any, error) {
 	body, callers := in.Body, in.Callers()
-	input := core.IssueCloseInput{ExpectedRevision: body.ExpectedRevision, Reason: body.CancelReason, ReasonMember: closeReasonMember}
+	input := core.IssueCloseInput{
+		ExpectedRevision: body.ExpectedRevision, Reason: body.CancelReason, ReasonMember: closeReasonMember,
+		Comment: body.Reason, CommentMember: closeCommentMember,
+	}
 	if body.RequestID != nil {
 		input.RequestID = *body.RequestID
 	}

@@ -214,7 +214,7 @@ func partRefusals() []apicode.Refusal {
 }
 
 func stateRefusals() []apicode.Refusal {
-	return []apicode.Refusal{
+	return append([]apicode.Refusal{
 		{Condition: apicode.IssueStateUnknown, Code: apicode.StateInvalid},
 		{Condition: apicode.MessageInvalid, Code: apicode.InvalidMessage},
 		{Condition: apicode.MessageInputRefused, Code: apicode.MessageInput},
@@ -223,6 +223,12 @@ func stateRefusals() []apicode.Refusal {
 		{Condition: apicode.WriteIDCarried, Code: apicode.WriteIDTaken},
 		{Condition: apicode.WriteIDNotTaken, Code: apicode.RestrictedMember},
 		apicode.ActingSessionMismatchRefusal,
+	}, CloseRefusals()...)
+}
+
+// CloseRefusals are the refusals of a close, at each address that closes an issue.
+func CloseRefusals() []apicode.Refusal {
+	return []apicode.Refusal{
 		{Condition: apicode.CloseInputInvalid, Code: apicode.CloseInput},
 		{Condition: apicode.CloseCallerNotPermitted, Code: apicode.CloseCallerForbidden},
 		{Condition: apicode.CloseRequestChanged, Code: apicode.CloseRequestReused},
@@ -241,7 +247,11 @@ const stateText = " state sets the state, with reason (stored as a comment of th
 	"expected_sequence, actor and include_children, unlink_children, include_parent or dry_run at most. state done with " +
 	"request_id (a UUID) and expected_revision (the last_seq that the close was decided at) closes the issue once for " +
 	"that request_id: Dispatch verifies the close as POST /api/v2/issues/{key}/close does, or cancels the unfinished " +
-	"work where cancel_reason says why. That close takes no other member and no Idempotency-Key, and a refused one is 409 " +
+	"work where cancel_reason says why. reason beside a verified close is what its closer says of it: Dispatch posts it as the " +
+	"closer's comment on the issue in the transaction that closes it, and a refused close, a close of a closed issue and a " +
+	"repeat of the request_id post nothing. A reason beside cancel_reason, or with no visible character, is 400 CLOSE_INPUT, " +
+	"one longer than an event body is 400 CAP_EXCEEDED, and one that holds an ask block is 400 DECISION_BLOCK_IN_BODY. " +
+	"That close takes no other member and no Idempotency-Key, and a refused one is 409 " +
 	"with its CLOSE_ code and the record of the request. write_id (a UUID) marks a write of status and expected_sequence: " +
 	"the event of the issue's own change carries it, and a second write of it is 409 WRITE_ID_TAKEN. It goes with actor at " +
 	"most. A member that does not go with the others is 400 INVALID_INPUT, which names it, and the request writes nothing. " +
@@ -250,7 +260,8 @@ const stateText = " state sets the state, with reason (stored as a comment of th
 	"the answer is made, on a repeat under an Idempotency-Key too, and it is left out where that read failed after the write. "
 
 const rightsText = "Some members have a writer of their own. design_gates and design_gates_open take the Legion daemon " +
-	"of the issue's project, else 403 STEP_WRITER. A close takes a person or that daemon, and with cancel_reason also the " +
+	"of the issue's project, else 403 STEP_WRITER. A close takes a person, that daemon, or the current proven " +
+	"architect of the issue or of an issue above it in its Legion tree, and with cancel_reason a person or the " +
 	"proven architect of the issue that manages it, else 403 CLOSE_CALLER_FORBIDDEN. write_id takes no restricted member " +
 	"(403 RESTRICTED_MEMBER). priority 0 takes a credential with the p0 scope or the project's controller, and check_in a " +
 	"person's. status and state follow the rules for a Legion child's status."

@@ -26,6 +26,7 @@ type IssueCloseInput struct {
 	ExpectedRevision *int64  `json:"expected_revision" required:"true" minimum:"0"`
 	Reason           *string `json:"reason,omitempty"`
 	ReasonMember     string  `json:"-" dispatch:"private"`
+	CommentMember    string  `json:"-" dispatch:"private"`
 	Comment          *string `json:"comment,omitempty" description:"What the closer says about the verified close. Dispatch posts it as the closer's comment on the issue in the transaction that closes it. A close with a reason takes no comment."`
 }
 

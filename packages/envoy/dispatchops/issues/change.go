@@ -41,7 +41,7 @@ type PatchIssueV2Input struct {
 	DryRun                      *bool                   `json:"dry_run,omitempty"`
 	IncludeParent               *bool                   `json:"include_parent,omitempty"`
 	State                       *string                 `json:"state,omitempty" closedset:"issue_status" doc:"The state to set. done with request_id and expected_revision asks for a close that Dispatch verifies, or for a cancellation."`
-	Reason                      *string                 `json:"reason,omitempty" doc:"Why the state changes, stored as a comment of the issue with the change."`
+	Reason                      *string                 `json:"reason,omitempty" doc:"Why the state changes, or what the closer says of a verified close. Dispatch posts it as a comment of the issue with the change."`
 	CancelReason                *string                 `json:"cancel_reason,omitempty" doc:"Asks a close to cancel the unfinished work, and says why."`
 	RequestID                   *string                 `json:"request_id,omitempty" doc:"The UUID of a close. A repeat of it is the same close."`
 	ExpectedRevision            *int64                  `json:"expected_revision,omitempty" doc:"The issue's last_seq that a close was decided at."`

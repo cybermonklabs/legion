@@ -73,24 +73,24 @@ func closeInputProblem(input IssueCloseInput) error {
 	if input.ExpectedRevision == nil || *input.ExpectedRevision < 0 {
 		return InputErrorf("expected_revision", apicode.CloseInput, "expected_revision is required: the issue's revision (its last_seq) the caller read, zero or more")
 	}
+	reason, comment := cmp.Or(input.ReasonMember, "reason"), cmp.Or(input.CommentMember, "comment")
 	if input.Reason != nil && (!VisibleText(*input.Reason) || strings.ContainsRune(*input.Reason, 0)) {
-		member := cmp.Or(input.ReasonMember, "reason")
-		return InputErrorf(member, apicode.CloseInput, "%s must hold at least one visible character, a letter, digit, punctuation mark or symbol, "+
-			"and no NUL character: a reason of spaces, blank fillers, zero-width or control characters alone shows nothing to the person who reads the close", member)
+		return InputErrorf(reason, apicode.CloseInput, "%s must hold at least one visible character, a letter, digit, punctuation mark or symbol, "+
+			"and no NUL character: a reason of spaces, blank fillers, zero-width or control characters alone shows nothing to the person who reads the close", reason)
 	}
 	if input.Comment == nil {
 		return nil
 	}
 	if input.Reason != nil {
-		return InputErrorf("comment", apicode.CloseInput, "a close with a reason takes no comment: the reason already says why Dispatch cancels the work")
+		return InputErrorf(comment, apicode.CloseInput, "a close with a %s takes no %s: the %s already says why Dispatch cancels the work", reason, comment, reason)
 	}
 	if !VisibleText(*input.Comment) || strings.ContainsRune(*input.Comment, 0) {
-		return InputErrorf("comment", apicode.CloseInput, "comment must hold at least one visible character, a letter, digit, punctuation mark or symbol, and no NUL character")
+		return InputErrorf(comment, apicode.CloseInput, "%s must hold at least one visible character, a letter, digit, punctuation mark or symbol, and no NUL character", comment)
 	}
 	if length := text.Units16(*input.Comment); length > contracts.DispatchEventBodyMax {
-		return apiform.CapExceeded("comment", length, contracts.DispatchEventBodyMax)
+		return apiform.CapExceeded(comment, length, contracts.DispatchEventBodyMax)
 	}
-	if err := BlockBoundError(itemblocks.Check("comment", *input.Comment)); err != nil {
+	if err := BlockBoundError(itemblocks.Check(comment, *input.Comment)); err != nil {
 		return err
 	}
 	return nil

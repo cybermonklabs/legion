@@ -66,6 +66,7 @@ func issuePatchCases() []issuePatchCase {
 			patch := apitest.WithFields(old, map[string]any{"state": "done"})
 			if renamed != nil {
 				delete(patch, "reason")
+				delete(patch, "comment")
 				maps.Copy(patch, renamed)
 			}
 			return old, patch
@@ -74,7 +75,7 @@ func issuePatchCases() []issuePatchCase {
 	stating := func(body map[string]any) func(int) (map[string]any, map[string]any) {
 		return func(int) (map[string]any, map[string]any) { return body, body }
 	}
-	const cancels = "The work ended."
+	const cancels, delivered = "The work ended.", "The work is on main."
 	return []issuePatchCase{
 		{name: "a state and its reason", chosen: "state", method: http.MethodPut, path: "/state",
 			body: stating(map[string]any{"state": "in_progress", "reason": "Work starts."})},
@@ -87,6 +88,8 @@ func issuePatchCases() []issuePatchCase {
 			}},
 		{name: "a close on its checks", chosen: "close", method: http.MethodPost, path: "/close", claimed: true, merged: true,
 			body: closing(nil, nil)},
+		{name: "a close on its checks with its closer's words", chosen: "close", method: http.MethodPost, path: "/close", claimed: true, merged: true,
+			body: closing(map[string]any{"comment": delivered}, map[string]any{"reason": delivered})},
 		{name: "a close that cancels", chosen: "close", method: http.MethodPost, path: "/close",
 			body: closing(map[string]any{"reason": cancels}, map[string]any{"cancel_reason": cancels})},
 	}
@@ -165,7 +168,6 @@ func TestAChangeOfAnIssueRefusesTheMembersOfTwoCasesAndWritesNothing(t *testing.
 		"a state and a status":                      {"state": "in_progress", "status": "in_progress"},
 		"a state and the reason of a cancellation":  {"state": "in_progress", "cancel_reason": "The work ended."},
 		"a state and a write_id":                    apitest.WithFields(marked, map[string]any{"state": "in_progress"}),
-		"a close and a reason of a state":           apitest.WithFields(closing, map[string]any{"reason": "The work ended."}),
 		"a close and a title":                       apitest.WithFields(closing, map[string]any{"title": "Another title"}),
 		"a close and an expected_sequence":          apitest.WithFields(closing, map[string]any{"expected_sequence": sequence}),
 		"a close and a dry run":                     apitest.WithFields(closing, map[string]any{"dry_run": true}),
