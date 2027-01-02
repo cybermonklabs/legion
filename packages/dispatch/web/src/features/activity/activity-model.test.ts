@@ -1,11 +1,11 @@
 import { beforeAll, expect, test } from "bun:test";
 import {
   DELETED_POST_DELIVERY_ERROR,
+  type DispatchEvent,
   NO_LIVE_SESSION,
   type SettledDeliveryState,
 } from "@legion/contracts";
 
-import type { DispatchEvent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type * as ActivityModel from "./activity-model";
 import { activityDescription, buildActivityItems, dateKey, dayLabel } from "./activity-model";

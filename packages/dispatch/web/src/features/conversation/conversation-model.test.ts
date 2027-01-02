@@ -1,5 +1,4 @@
 import { beforeAll, expect, test } from "bun:test";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type {
   Actor,
   Ask,
@@ -9,7 +8,8 @@ import type {
   IssueAskThreadRow,
   Message,
   MessageRead,
-} from "../../api/types";
+} from "@legion/contracts";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { activityDescription } from "../activity/activity-model";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
