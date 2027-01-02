@@ -275,7 +275,6 @@ var visiblePlanSelectorsSQL = `select receipt.event_id, to_jsonb(receipt.selecto
 		and not ` + access.HiddenSessionClause("receipt.selector_session", "$2") +
 	` and not ` + access.HiddenSessionClause("event.actor->>'id'", "$2")
 
-// The identity is not in the event sent to listeners or stored for earlier log readers.
 func (s *Server) projectPlanSelectionReceipts(ctx context.Context, page []model.Event, viewer model.Viewer) error {
 	var ids []int64
 	var candidates map[int64]*model.Event
