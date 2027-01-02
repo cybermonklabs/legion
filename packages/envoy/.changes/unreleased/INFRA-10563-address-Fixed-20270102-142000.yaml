@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In a document, a mail address such as `root@my_host.internal` stays a link when Dispatch's editor
+  saves the text. Before, the editor wrote it in angle brackets, which Markdown does not read as a
+  link where the host part holds an underscore, starts or ends with a hyphen, or has a part longer
+  than 63 characters.
+time: 2027-01-02T14:20:00Z
+custom:
+    Issue: INFRA-10563

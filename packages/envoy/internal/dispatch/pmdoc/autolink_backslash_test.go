@@ -27,6 +27,21 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 				link:     autolinkLink{text: address, href: address},
 			})
 		}
+		for _, text := range []string{
+			"root@my_host.internal", "a@-b.c", "a@b-.c", "a@b.c-", "a@" + strings.Repeat("b", 64) + ".c", "\u00e9@b.c", "a",
+		} {
+			rows = append(rows, autolinkRow{
+				name:     "autolink-backslash: " + context.name + " mailto:" + text,
+				template: context.template,
+				link:     autolinkLink{text: text, href: "mailto:" + text},
+			})
+		}
+		longScheme := strings.Repeat("s", 33) + ":a"
+		rows = append(rows, autolinkRow{
+			name:     "autolink-backslash: " + context.name + " " + longScheme,
+			template: context.template,
+			link:     autolinkLink{text: longScheme, href: longScheme},
+		})
 	}
 	rows = append(rows, autolinkRow{
 		name:     "autolink-backslash: table https://x.y/a|b",

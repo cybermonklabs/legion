@@ -54,10 +54,10 @@ const contexts = { paragraph, table } as const;
 
 type Row = { readonly name: string; readonly tree: ProseMirrorNode };
 
-function row(context: keyof typeof contexts, address: string): Row {
+function row(context: keyof typeof contexts, address: string, text = address): Row {
   return {
     name: `autolink-backslash: ${context} ${address}`,
-    tree: documentFromJSON(engine.schema, contexts[context](linked(address, address))),
+    tree: documentFromJSON(engine.schema, contexts[context](linked(text, address))),
   };
 }
 
@@ -69,10 +69,22 @@ const addresses = [
   "https://x.y/a",
 ] as const;
 
+const unbracketedMail = [
+  "root@my_host.internal",
+  "a@-b.c",
+  "a@b-.c",
+  "a@b.c-",
+  `a@${"b".repeat(64)}.c`,
+  "\u00e9@b.c",
+  "a",
+] as const;
+
 const rows: readonly Row[] = [
-  ...(["paragraph", "table"] as const).flatMap((context) =>
-    addresses.map((address) => row(context, address))
-  ),
+  ...(["paragraph", "table"] as const).flatMap((context) => [
+    ...addresses.map((address) => row(context, address)),
+    ...unbracketedMail.map((text) => row(context, `mailto:${text}`, text)),
+    row(context, `${"s".repeat(33)}:a`),
+  ]),
   row("table", "https://x.y/a|b"),
 ];
 
@@ -93,6 +105,21 @@ const controls: readonly (readonly [name: string, inline: DocumentJSON, written:
     "see [**https://x.y/a**](https://x.y/a)\n",
   ],
   ["an email autolink", linked("a@x.y", "mailto:a@x.y"), "see <a@x.y>\n"],
+  [
+    "an email autolink whose host part has 63 characters",
+    linked(`a_b@${"b".repeat(61)}-c.d`, `mailto:a_b@${"b".repeat(61)}-c.d`),
+    `see <a_b@${"b".repeat(61)}-c.d>\n`,
+  ],
+  [
+    "an address whose scheme has 32 characters",
+    linked(`${"s".repeat(32)}:a`, `${"s".repeat(32)}:a`),
+    `see <${"s".repeat(32)}:a>\n`,
+  ],
+  [
+    "a mail address written out with its scheme",
+    linked("mailto:root@my_host.internal", "mailto:root@my_host.internal"),
+    "see <mailto:root@my_host.internal>\n",
+  ],
   [
     "an address holding a space",
     linked("https://x.y/a b", "https://x.y/a b"),
