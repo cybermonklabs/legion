@@ -742,7 +742,7 @@ func TestCoverageCountsNoCheckOfAHiddenChild(t *testing.T) {
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+child, "verification.md",
 		apitest.CheckServing("k1", "dispatch://"+root.Key+"/spec#b-r1"))
 	checksOf := func(login string) int {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+root.Key+"/coverage", nil, login)
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+root.Key+"/coverage", nil, login)
 		if read.Code != http.StatusOK {
 			t.Fatalf("GET the coverage of %s as %s: %d %s", root.Key, login, read.Code, read.Body.String())
 		}

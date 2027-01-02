@@ -171,7 +171,7 @@ func (r *ownerStepsRig) readPlan(artifact, owner string) plannersPlan {
 			PlanTasks int    `json:"plan_tasks"`
 		} `json:"requirements"`
 	}
-	r.person(http.MethodGet, "/api/v1/issues/"+r.key+"/coverage", nil, http.StatusOK, &coverage)
+	r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/coverage", nil, http.StatusOK, &coverage)
 	for _, requirement := range coverage.Requirements {
 		read.served[requirement.BlockID] = requirement.PlanTasks
 	}

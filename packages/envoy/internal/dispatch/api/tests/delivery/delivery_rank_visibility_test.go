@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -82,10 +83,11 @@ func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 	}
 	routes := []struct {
 		name, path string
+		versions   []string
 		body       any
 	}{
-		{"across", "/delivery-rank", issues.DeliveryRankOrderRequestForTest{Issues: []string{a1, b1, b2}}},
-		{"project", "/projects/" + apitest.BrokerTestProject + "/delivery-rank", issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{b2, b1}}},
+		{"across", "/delivery-rank", []string{"v2"}, issues.DeliveryRankOrderRequestForTest{Issues: []string{a1, b1, b2}}},
+		{"project", "/projects/" + apitest.BrokerTestProject + "/delivery-rank", []string{"v1", "v2"}, issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{b2, b1}}},
 	}
 	absent := make(map[string]map[string]any, len(routes))
 	for _, route := range routes {
@@ -111,6 +113,9 @@ func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			for _, route := range routes {
+				if !slices.Contains(route.versions, version) {
+					continue
+				}
 				t.Run(route.name, func(t *testing.T) {
 					for _, caller := range []struct {
 						name string
@@ -179,20 +184,20 @@ func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 					t.Errorf("missing project answer differs: %+v, want %+v", got, absent["missing_project"])
 				}
 			}
-			var missing issueswire.RankUnread
-			for _, key := range []string{apitest.MissingIssue, h} {
-				response := browser(stranger)(t, "/api/"+version+"/delivery-rank", issues.DeliveryRankOrderRequestForTest{Issues: []string{key}})
-				if response.Code != http.StatusOK {
-					t.Fatalf("unread issue: %d %s", response.Code, response.Body.String())
-				}
-				got := apitest.DecodeStrict[issues.DeliveryRankOrderUnreadForTest](t, response).Unread
-				if key == apitest.MissingIssue {
-					missing = got
-				} else if got.Code != deliveryrank.RankInputMissing || !reflect.DeepEqual(got, missing) {
-					t.Errorf("unreadable issue = %+v, want missing %+v", got, missing)
-				}
-			}
 		})
+	}
+	var missing issueswire.RankUnread
+	for _, key := range []string{apitest.MissingIssue, h} {
+		response := browser(stranger)(t, "/api/v2/delivery-rank", issues.DeliveryRankOrderRequestForTest{Issues: []string{key}})
+		if response.Code != http.StatusOK {
+			t.Fatalf("unread issue: %d %s", response.Code, response.Body.String())
+		}
+		got := apitest.DecodeStrict[issues.DeliveryRankOrderUnreadForTest](t, response).Unread
+		if key == apitest.MissingIssue {
+			missing = got
+		} else if got.Code != deliveryrank.RankInputMissing || !reflect.DeepEqual(got, missing) {
+			t.Errorf("unreadable issue = %+v, want missing %+v", got, missing)
+		}
 	}
 }
 
@@ -207,39 +212,38 @@ func TestDeliveryRankRoutesRestrictPublicInputsToTheCredentialList(t *testing.T)
 	}
 	apitest.SeedExec(t, rig.Database, "the public projects' owner", `update projects set owner = $1 where key = any($2)`, apitest.BrokerTestPerson, []string{apitest.BrokerTestProject, apitest.PrivateTestProject})
 	apitest.SeedExec(t, rig.Database, "a restricted project owner", `update people set member_kind = 'restricted' where email = $1`, apitest.BrokerTestPerson)
+	t.Run("across", func(t *testing.T) {
+		path := "/api/v2/delivery-rank"
+		body := issues.DeliveryRankOrderRequestForTest{Issues: []string{b1, b2}}
+		got := requireDeliveryRankOrder(t, rig.Send(t, apitest.ScopedToken, http.MethodPost, path, body))
+		if want := wantRankOrder(deliveryrank.OrderEntry{Issue: b1}, deliveryrank.OrderEntry{Issue: b2}); !reflect.DeepEqual(got.Order, want) {
+			t.Fatalf("restricted credential: %+v, want %+v", got.Order, want)
+		}
+		control := requireDeliveryRankOrder(t, rig.AsPerson(t, http.MethodPost, path, body))
+		if len(control.Order) != 2 || control.Order[0].Issue != b2 || control.Order[0].RankSource != h {
+			t.Fatalf("the person's browser did not read the public lender: %+v", control.Order)
+		}
+		for _, key := range []string{apitest.MissingIssue, h} {
+			response := rig.Send(t, apitest.ScopedToken, http.MethodPost, path, issues.DeliveryRankOrderRequestForTest{Issues: []string{key}})
+			if response.Code != http.StatusOK || apitest.DecodeStrict[issues.DeliveryRankOrderUnreadForTest](t, response).Unread.Code != deliveryrank.RankInputMissing {
+				t.Fatalf("unreadable public key: %d %s", response.Code, response.Body.String())
+			}
+		}
+	})
 	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			t.Run("across", func(t *testing.T) {
-				path := "/api/" + version + "/delivery-rank"
-				body := issues.DeliveryRankOrderRequestForTest{Issues: []string{b1, b2}}
-				got := requireDeliveryRankOrder(t, rig.Send(t, apitest.ScopedToken, http.MethodPost, path, body))
-				if want := wantRankOrder(deliveryrank.OrderEntry{Issue: b1}, deliveryrank.OrderEntry{Issue: b2}); !reflect.DeepEqual(got.Order, want) {
-					t.Fatalf("restricted credential: %+v, want %+v", got.Order, want)
-				}
-				control := requireDeliveryRankOrder(t, rig.AsPerson(t, http.MethodPost, path, body))
-				if len(control.Order) != 2 || control.Order[0].Issue != b2 || control.Order[0].RankSource != h {
-					t.Fatalf("the person's browser did not read the public lender: %+v", control.Order)
-				}
-				for _, key := range []string{apitest.MissingIssue, h} {
-					response := rig.Send(t, apitest.ScopedToken, http.MethodPost, path, issues.DeliveryRankOrderRequestForTest{Issues: []string{key}})
-					if response.Code != http.StatusOK || apitest.DecodeStrict[issues.DeliveryRankOrderUnreadForTest](t, response).Unread.Code != deliveryrank.RankInputMissing {
-						t.Fatalf("unreadable public key: %d %s", response.Code, response.Body.String())
-					}
-				}
-			})
-			t.Run("project", func(t *testing.T) {
-				path := "/api/" + version + "/projects/" + apitest.BrokerTestProject + "/delivery-rank"
-				body := issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{b2, b1}}
-				got := testserver.RequireDeliveryRank(t, rig.Send(t, apitest.ScopedToken, http.MethodPost, path, body), apitest.BrokerTestProject,
-					[]issueswire.RankBand{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{b1, b2}}})
-				if got.HiddenInputs || len(got.ReadSet.Issues) != 2 || len(got.ReadSet.Projects) != 1 {
-					t.Fatalf("unreadable public input was included: %+v", got)
-				}
-				testserver.RequireDeliveryRank(t, rig.AsPerson(t, http.MethodPost, path, body), apitest.BrokerTestProject,
-					[]issueswire.RankBand{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{b2, b1}}})
-			})
+		t.Run(version+"/project", func(t *testing.T) {
+			path := "/api/" + version + "/projects/" + apitest.BrokerTestProject + "/delivery-rank"
+			body := issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{b2, b1}}
+			got := testserver.RequireDeliveryRank(t, rig.Send(t, apitest.ScopedToken, http.MethodPost, path, body), apitest.BrokerTestProject,
+				[]issueswire.RankBand{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{b1, b2}}})
+			if got.HiddenInputs || len(got.ReadSet.Issues) != 2 || len(got.ReadSet.Projects) != 1 {
+				t.Fatalf("unreadable public input was included: %+v", got)
+			}
+			testserver.RequireDeliveryRank(t, rig.AsPerson(t, http.MethodPost, path, body), apitest.BrokerTestProject,
+				[]issueswire.RankBand{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{b2, b1}}})
 		})
 	}
+
 }
 
 func deliveryRankBodyWithoutTime(t *testing.T, response *httptest.ResponseRecorder) map[string]any {

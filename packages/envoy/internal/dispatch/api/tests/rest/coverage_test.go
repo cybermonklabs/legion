@@ -97,7 +97,7 @@ func TestCoverageSaysWhenTheSpecMarksNoRequirements(t *testing.T) {
 		t.Fatalf("coverage of an unmarked spec = %+v, want no requirements and %q", coverage, documentkit.NoRequirementsGapForTest)
 	}
 
-	if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/NOPE-1/coverage", nil, "alice"); response.Code != http.StatusNotFound {
+	if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/NOPE-1/coverage", nil, "alice"); response.Code != http.StatusNotFound {
 		t.Fatalf("coverage of an issue nobody has: status=%d body=%s, want 404", response.Code, response.Body.String())
 	}
 }

@@ -523,7 +523,7 @@ func TestATypedBlockInAListItemWhoseRowRecordsNoContainerReadsAsTheCoverageReadD
 			after, afterKind, afterAddress, kind, address)
 	}
 
-	coverage := apitest.DecodeBody[displaymodel.IssueCoverage](t, apitest.TreesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/coverage", true))
+	coverage := apitest.DecodeBody[displaymodel.IssueCoverage](t, apitest.TreesRequest(t, handler, "/api/v2/issues/"+issue.Key+"/coverage", true))
 	covered := json.RawMessage(apitest.RequirementOf(t, coverage, "r1").TextTree)
 	if want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(content, pmdoc.DisplayLatest, nil)); covered == nil || !bytes.Equal(apitest.SameShape(t, covered), want) {
 		t.Errorf("the coverage read's text_tree of r1 is\n\t%s\nwant the tree of its content %q\n\t%s", covered, content, want)

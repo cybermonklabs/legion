@@ -85,7 +85,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 			{Path: "checks.*.results.*.commit_stands.basis.learned_at.at", Reason: "the same moment, on the basis each result stands at"},
 			{Path: "checks.*.pass_stands.subjects.*.basis.learned_at.at", Reason: "the same moment, on the basis each subject's pass stands at"},
 		}},
-	"GET /api/v1/issues/{key}/coverage":      {Target: "/api/v1/issues/$issue/coverage", Statement: apitest.StatementOf(`\bt\.type\s*=\s*'requirement'`)},
+	"GET /api/v2/issues/{key}/coverage":      {Target: "/api/v2/issues/$issue/coverage", Statement: apitest.StatementOf(`\bt\.type\s*=\s*'requirement'`)},
 	"GET /api/v1/issues/{key}/messages":      {Target: "/api/v1/issues/$issue/messages", Statement: apitest.StatementOf(`\bfrom\s+messages\s+where\s+issue_key\s*=\s*\$1\s+and\s+in_reply_to\s+is\s+null\b`)},
 	"GET /api/v1/issues/{key}/messages/{id}": {Target: "/api/v1/issues/$issue/messages/$message", Statement: apitest.StatementOf(`\bfrom\s+messages\s+where\s+id\s*=\s*\$1\s+and\s+issue_key\s*=\s*\$2\b`)},
 	"GET /api/v1/issues/{key}/handoffs":      {Target: "/api/v1/issues/$issue/handoffs", Statement: apitest.StatementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+order\s+by\b`)},

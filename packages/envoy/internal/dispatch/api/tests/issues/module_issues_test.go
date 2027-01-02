@@ -38,7 +38,6 @@ var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]is
 		issueKeyAnswered("POST /api/v1/projects/{key}/delivery-rank", "starting[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"starting": []any{"$"}, "waiting": []any{"$"}})),
 		issueKeyAnswered("POST /api/v1/projects/{key}/delivery-rank", "holding[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"holding": []any{"$"}})),
 		issueKeyAnswered("POST /api/v1/projects/{key}/delivery-rank", "waiting[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"starting": []any{"$"}, "waiting": []any{"$"}})),
-		issueKeyAnswered("POST /api/v1/delivery-rank", "issues[]", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"issues": []any{"$"}})),
 		issueKeyRefused("POST /api/v2/issues", "parent", http.StatusBadRequest, "PARENT_INPUT", fromStep("", noProject), setting(map[string]any{"parent": "$"})),
 		issueKeyRefused("POST /api/v2/issues", "needs", http.StatusBadRequest, "NEEDS_INPUT", fromStep("", noProject), setting(map[string]any{"needs": []any{"$"}})),
 		issueKeyRefused("POST /api/v2/issues", "blocked_by", http.StatusBadRequest, "BLOCKED_BY_INPUT", fromStep("", noProject), setting(map[string]any{"blocked_by": []any{"$"}})),

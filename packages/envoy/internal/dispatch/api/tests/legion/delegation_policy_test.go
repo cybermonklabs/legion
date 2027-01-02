@@ -83,7 +83,7 @@ func delegationInventoryProbeAt(t *testing.T, caller *testserver.BrokerCaller, t
 			body = json.RawMessage(`{}`)
 		case strings.HasSuffix(route.Pattern, "/reply"), strings.HasSuffix(route.Pattern, "/replies"):
 			body = json.RawMessage(`{"attempt":1,"body":"A text reply."}`)
-		case route.Pattern == "/api/v1/delivery-rank", route.Pattern == "/api/v2/delivery-rank":
+		case route.Pattern == "/api/v2/delivery-rank":
 			body = json.RawMessage(`{"issues":[]}`)
 		case strings.HasSuffix(route.Pattern, "/delivery-rank"):
 			body = json.RawMessage(`{"returned":[],"starting":[]}`)

@@ -832,7 +832,7 @@ test("a key is read only on a route Dispatch keys: elsewhere even a malformed ke
   const refuse = { code: "EXAMPLE", error: "the handler ran", status: 400 };
   const routes = [
     ["POST", "/api/v2/me/capability-checks"],
-    ["POST", "/api/v1/delivery-rank"],
+    ["POST", "/api/v1/projects/CORE/delivery-rank"],
     ["POST", "/api/v1/not-a-route"],
     ["PUT", "/api/v2/settings/new-issue"],
     ["POST", "/api/v2/issues"],
@@ -863,8 +863,8 @@ test("a key is read only on a route Dispatch keys: elsewhere even a malformed ke
     status: 400,
   };
   expect(answered).toEqual({
-    "POST /api/v1/delivery-rank": ran,
     "POST /api/v1/not-a-route": ran,
+    "POST /api/v1/projects/CORE/delivery-rank": ran,
     "POST /api/v2/issues": refused,
     "POST /api/v2/me/capability-checks": ran,
     "PUT /api/v2/settings/new-issue": refused,
