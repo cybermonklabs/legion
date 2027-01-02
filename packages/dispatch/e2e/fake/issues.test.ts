@@ -4,6 +4,7 @@ import type { Result } from "../../web/src/api/paths";
 import type { Endpoint } from "./endpoint";
 import { issueEndpoints } from "./endpoints/issues";
 import { changeIssueState, isIssueClosed, issueState } from "./issue-state";
+import { CONVERSATION_IDS, CONVERSATION_KEY, conversationScenario } from "./scenarios/conversation";
 import { shellScenario } from "./scenarios/shell";
 import { type Fake, startFake } from "./server";
 import { askThread, type Issue, person, project, type World, world } from "./world";
@@ -811,6 +812,27 @@ test("the asks read lists an issue's questions oldest first, each last reply as 
   expect(await report(running)).toEqual({ checked: 9, offContract: [], unanswered: [] });
 });
 
+test("CORE-40's issue read lists its open question until it is answered", async () => {
+  const scenario = conversationScenario();
+  const running = fake(scenario.endpoints, scenario.world);
+
+  expect((await readIssue(running, CONVERSATION_KEY, "bob")).open_asks).toMatchObject([
+    {
+      id: CONVERSATION_IDS.open,
+      issue_key: CONVERSATION_KEY,
+      question: "How long should the log keep a finished run?",
+      state: "open",
+    },
+  ]);
+  const answer = await call(running, "POST", `/api/v1/asks/${CONVERSATION_IDS.open}/answer`, {
+    body: { selected: ["A day"] },
+    login: "alice",
+  });
+  expect(answer.status).toBe(200);
+  expect((await readIssue(running, CONVERSATION_KEY, "bob")).open_asks).toEqual([]);
+  expect(await report(running)).toEqual({ checked: 3, offContract: [], unanswered: [] });
+});
+
 const LEASE_ASK = "019a2c01-0000-7000-8000-000000000101";
 const LEASE_DETAIL = `/api/v1/asks/${LEASE_ASK}`;
 const LEASE_REPLIES = "/api/v1/issues/CORE-12/comments";
@@ -1596,6 +1618,57 @@ test("the Spec tab's part_of read answers each spec's node with one edge for eac
   const seen = await report(running);
   expect(seen.offContract).toEqual([]);
   expect(seen.unanswered).toHaveLength(8);
+});
+
+test("a spec's part_of read names the document and returns one incoming edge per block", async () => {
+  const key = "CORE-21";
+  const spec = "019a2c01-0000-7000-8000-00000000d021";
+  const document = `dispatch://${key}/spec`;
+  const running = fake(
+    shellScenario().endpoints,
+    world({
+      issues: [
+        {
+          key,
+          project: "CORE",
+          spec: { id: spec, text: "# Plan\n\nClosing paragraph.\n" },
+          title: "Plan",
+        },
+      ],
+      projects: [project({ key: "CORE" })],
+    })
+  );
+  const response = await call(
+    running,
+    "GET",
+    `/api/v1/references?to=${encodeURIComponent(document)}&kind=part_of`
+  );
+  expect(response).toMatchObject({
+    body: { node: { id: spec, issue_key: key, kind: "artifact", ref: document } },
+    status: 200,
+  });
+  const { edges } = response.body as Result<"/api/v1/references", "get">;
+  if (edges === null) throw new Error("Expected the Spec block edges");
+  expect(edges.map((edge) => edge.excerpt?.text).sort()).toEqual(["# Plan", "Closing paragraph."]);
+  for (const edge of edges) {
+    const block = edge.excerpt?.block_id;
+    expect(block).toEqual(expect.any(String));
+    expect(edge).toMatchObject({
+      direction: "in",
+      kind: "part_of",
+      node: {
+        block_id: block,
+        document,
+        id: `${key}/spec#${block}`,
+        kind: "block",
+        parent: { id: spec, kind: "artifact", ref: document },
+        parent_version: 1,
+        ref: `${document}#b-${block}`,
+      },
+    });
+  }
+  expect(new Set(edges.map((edge) => edge.node.id)).size).toBe(2);
+  expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
 });
 
 test("a read-mark PUT is read back for its document and its person alone", async () => {

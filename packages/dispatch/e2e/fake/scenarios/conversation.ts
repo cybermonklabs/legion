@@ -155,8 +155,12 @@ export const CONVERSATION_ISSUE: Issue = {
   title: CONVERSATION_TITLE,
 };
 
-export function withConversationIssue(world: World): World {
-  return { ...world, issues: [...world.issues, CONVERSATION_ISSUE] };
+function withConversationIssue(world: World): World {
+  return {
+    ...world,
+    conversations: new Map(world.conversations),
+    issues: [...world.issues, CONVERSATION_ISSUE],
+  };
 }
 
 export function threadSeed(thread: AskThread): ConversationSeed {
@@ -167,6 +171,7 @@ export function threadSeed(thread: AskThread): ConversationSeed {
     id: thread.id,
     kind: "ask",
     options: [...thread.options],
+    readThrough: thread.readThrough,
     text: thread.question,
     under: `dispatch://${key}`,
     ...(thread.answer === null
@@ -203,9 +208,9 @@ export function conversationIssue(world: World, rest: readonly Endpoint[]): read
   if (agent === undefined) throw new Error("the world holds no agent session");
   const seed = conversationSeed(world.signedInAs.login, agent.session_id, Date.parse(world.at));
   const lease = world.threads.find((thread) => thread.issue.key === THREAD_CONVERSATION_KEY);
-  const shared = lease === undefined ? rest : conversationEndpoints(threadSeed(lease), rest);
-  const endpoints: readonly Endpoint[] = conversationEndpoints(seed, [
-    ...shared,
+  const seeds = lease === undefined ? [seed] : [seed, threadSeed(lease)];
+  const endpoints: readonly Endpoint[] = conversationEndpoints(world, seeds, [
+    ...rest,
     referenceReads(() => endpoints),
   ]);
   return endpoints;

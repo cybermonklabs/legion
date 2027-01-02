@@ -113,6 +113,10 @@ export function changeIssueState(
     updatedAt: compareTimestamps(at, before.updatedAt) > 0 ? at : before.updatedAt,
   };
   issueStore(world).states.set(key, after);
+  const graph = world.conversations.get(key);
+  if (graph !== undefined && before.closedAt !== after.closedAt) {
+    graph.close(graph, after.closedAt, after.closedBy);
+  }
   return after;
 }
 
@@ -121,6 +125,7 @@ export function isIssueClosed(world: World, key: string): boolean {
 }
 
 export function closeWithdrawal(world: World, thread: AskThread): AskResolution | null {
+  if (thread.resolution !== undefined) return thread.resolution;
   const state = thread.answer === null ? issueState(world, thread.issue.key) : undefined;
   if (state?.status !== "done") return null;
   return {

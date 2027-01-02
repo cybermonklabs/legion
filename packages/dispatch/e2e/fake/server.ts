@@ -1,4 +1,3 @@
-import { STATUS_CODES } from "node:http";
 import type { AgentStreamFrame } from "@legion/contracts/agent-stream";
 import {
   DISPATCH_LOGIN_CHANGED,
@@ -32,6 +31,7 @@ import {
   type Ask,
   type Endpoint,
   isJsonObject,
+  problemAnswer,
   respond,
   segmentOf,
   segmentsOf,
@@ -50,7 +50,14 @@ import {
   storedAnswer,
 } from "./request-keys";
 import { missingHeader } from "./required-headers";
-import { canonicalLogin, type IssueDocument, person, shareReplyState, type World } from "./world";
+import {
+  canonicalLogin,
+  type IssueDocument,
+  person,
+  servedWorld,
+  shareReplyState,
+  type World,
+} from "./world";
 
 type SocketData = { readonly world: World; readonly spec: IssueDocument } | undefined;
 
@@ -104,16 +111,6 @@ const KEPT_ANSWER_MAX_BYTES = 1 << 20;
 
 const INTERNAL_API_ROOT = "/api/internal";
 const PROBLEM_ROOTS = ["/api/v2", INTERNAL_API_ROOT];
-const PROBLEM_TYPE_BASE = "https://cybermonklabs.github.io/legion/dispatch/reference/problems/";
-
-const GO_STATUS_TEXT: Readonly<Record<number, string>> = {
-  413: "Request Entity Too Large",
-  414: "Request URI Too Long",
-  416: "Requested Range Not Satisfiable",
-  418: "I'm a teapot",
-  509: "",
-};
-
 let internalOffContract: typeof offContract | undefined;
 
 function internalCheck(): typeof offContract {
@@ -149,21 +146,8 @@ function refusalFor(
     mountedRoute(method, contractPath)?.problem ??
     PROBLEM_ROOTS.some((root) => contractPath === root || contractPath.startsWith(`${root}/`));
   if (!problem) return { body: { code, error }, status };
-  return {
-    body: {
-      type: `${PROBLEM_TYPE_BASE}#${code.toLowerCase()}`,
-      title:
-        code === IDEMPOTENCY_ANSWER_NOT_KEPT
-          ? "Answer Not Kept"
-          : (GO_STATUS_TEXT[status] ?? STATUS_CODES[status] ?? ""),
-      status,
-      detail: error,
-      code,
-      error,
-    },
-    headers: { "content-type": "application/problem+json" },
-    status,
-  };
+  const title = code === IDEMPOTENCY_ANSWER_NOT_KEPT ? "Answer Not Kept" : undefined;
+  return problemAnswer(code, error, status, {}, title);
 }
 
 function parsesAsJson(body: Buffer): boolean {
@@ -394,7 +378,7 @@ export function startFake(options: FakeOptions): Fake {
   let checked = 0;
   const hidden = hiddenEndpoints(options.endpoints, options.scenario);
   for (const line of hidden) log(`fake: hidden endpoint ${line}`);
-  const root = { ...options.world };
+  const root = servedWorld(options.world);
   shareIssueState(options.world, root);
   const worlds = new Map<string, World>();
   const rules = new AnswerRules();
@@ -405,7 +389,13 @@ export function startFake(options: FakeOptions): Fake {
     if (login === undefined || login === root.signedInAs.login) return root;
     let held = worlds.get(login);
     if (held === undefined) {
-      held = { ...root, signedInAs: person(login) };
+      held = {
+        ...root,
+        signedInAs: person(login),
+        get threads() {
+          return root.threads;
+        },
+      };
       shareIssueState(root, held);
       shareReplyState(root, held);
       worlds.set(login, held);

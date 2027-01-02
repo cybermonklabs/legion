@@ -4,6 +4,10 @@ import { type DocumentJSON, documentFromJSON } from "@legion/proof-editor/docume
 import { BLOCK_ID_ATTR, blockIdOf, createHeadlessProof } from "@legion/proof-editor/headless";
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import {
+  prosemirrorJSONToYXmlFragment,
+  yXmlFragmentToProsemirrorJSON,
+} from "@legion/proof-editor/testing";
+import {
   createDecoder,
   type Decoder,
   readVarString,
@@ -24,7 +28,7 @@ import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
 import { UnmodelledRequest } from "./endpoint";
 import { holdSpecDocuments } from "./spec-documents";
-import { type IssueDocument, issuesOf, type World } from "./world";
+import { type IssueDocument, issuesOf, replyStore, type World } from "./world";
 
 interface Markdown {
   readonly type: string;
@@ -70,19 +74,19 @@ const SYNC_UPDATE = 2;
 const AUTH_TOKEN = 0;
 const AUTH_AUTHENTICATED = 2;
 const EMPTY_AWARENESS = Uint8Array.of(0);
-const HASHED_MARK = /(.*)(--[a-zA-Z0-9+/=]{8})$/u;
 const MARKDOWN_OF: Readonly<Record<string, (node: Markdown) => boolean>> = {
   blockquote: (node) => node.type === "blockquote",
   bullet_list: (node) => node.type === "list" && node.ordered !== true,
   code_block: (node) => node.type === "code",
   heading: (node) => node.type === "heading",
+  hr: (node) => node.type === "thematicBreak",
   list_item: (node) => node.type === "listItem",
   ordered_list: (node) => node.type === "list" && node.ordered === true,
   paragraph: (node) => node.type === "paragraph",
 };
 
 const headless = await createHeadlessProof();
-const held = new WeakMap<World, Map<string, HeldDocument>>();
+const held = new WeakMap<object, Map<string, HeldDocument>>();
 
 function uuidOf(seed: string): string {
   const hex = createHash("sha256").update(seed).digest("hex");
@@ -101,66 +105,13 @@ function stamped(json: DocumentJSON, mint: () => string): DocumentJSON {
   };
 }
 
-function marksOf(text: DocumentJSON): Record<string, unknown> | undefined {
-  if (text.marks === undefined || text.marks.length === 0) return undefined;
-  return Object.fromEntries(text.marks.map((mark) => [mark.type, mark.attrs ?? {}]));
-}
-
-function shared(children: readonly DocumentJSON[]): (Y.XmlElement | Y.XmlText)[] {
-  const written: (Y.XmlElement | Y.XmlText)[] = [];
-  let run: DocumentJSON[] = [];
-  const flush = () => {
-    if (run.length === 0) return;
-    const text = new Y.XmlText();
-    text.applyDelta(run.map((node) => ({ attributes: marksOf(node), insert: node.text ?? "" })));
-    written.push(text);
-    run = [];
-  };
-  for (const child of children) {
-    if (child.type === "text") {
-      run.push(child);
-      continue;
-    }
-    flush();
-    const element = new Y.XmlElement(child.type);
-    for (const [name, value] of Object.entries(child.attrs ?? {})) {
-      if (value !== null) element.setAttribute(name, value as string);
-    }
-    element.insert(0, shared(child.content ?? []));
-    written.push(element);
-  }
-  flush();
-  return written;
-}
-
-function nodesOf(child: unknown): DocumentJSON[] {
-  if (child instanceof Y.XmlText) {
-    const runs: { insert: unknown; attributes?: Record<string, unknown> }[] = child.toDelta();
-    return runs.map((run) => {
-      const marks = Object.entries(run.attributes ?? {}).map(([name, attrs]) => ({
-        attrs: (attrs ?? {}) as Record<string, unknown>,
-        type: HASHED_MARK.exec(name)?.[1] ?? name,
-      }));
-      return { text: String(run.insert), type: "text", ...(marks.length === 0 ? {} : { marks }) };
-    });
-  }
-  if (!(child instanceof Y.XmlElement)) {
-    throw new UnmodelledRequest(`the ${FRAGMENT} fragment holds neither an element nor a text`);
-  }
-  const attrs = child.getAttributes();
-  const content = child.toArray().flatMap(nodesOf);
-  return [
-    {
-      type: child.nodeName,
-      ...(Object.keys(attrs).length === 0 ? {} : { attrs }),
-      ...(content.length === 0 ? {} : { content }),
-    },
-  ];
-}
-
 function documentNode(doc: Y.Doc): DocumentNode {
-  const content = doc.getXmlFragment(FRAGMENT).toArray().flatMap(nodesOf);
-  return documentFromJSON(headless.schema, { content, type: "doc" });
+  try {
+    const json = yXmlFragmentToProsemirrorJSON(doc.getXmlFragment(FRAGMENT)) as DocumentJSON;
+    return documentFromJSON(headless.schema, json);
+  } catch (error) {
+    throw new UnmodelledRequest(`the editor reads no ${FRAGMENT} document: ${String(error)}`);
+  }
 }
 
 function parsedMarkdown(text: string, source: string): DocumentNode {
@@ -172,8 +123,9 @@ function parsedMarkdown(text: string, source: string): DocumentNode {
 }
 
 function heldOf(world: World, spec: IssueDocument): HeldDocument {
-  const documents = held.get(world) ?? new Map<string, HeldDocument>();
-  held.set(world, documents);
+  const replies = replyStore(world);
+  const documents = held.get(replies) ?? new Map<string, HeldDocument>();
+  held.set(replies, documents);
   const found = documents.get(spec.id);
   if (found !== undefined) return found;
   let minted = 0;
@@ -184,7 +136,7 @@ function heldOf(world: World, spec: IssueDocument): HeldDocument {
   });
   const doc = new Y.Doc();
   doc.clientID = SEED_CLIENT;
-  doc.getXmlFragment(FRAGMENT).insert(0, shared(json.content ?? []));
+  prosemirrorJSONToYXmlFragment(headless.schema, json, doc.getXmlFragment(FRAGMENT));
   const made: HeldDocument = {
     doc,
     peers: new Map(),

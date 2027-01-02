@@ -2,7 +2,7 @@ export { macBaseKeymap } from "@milkdown/kit/prose/commands";
 export { DOMSerializer, type Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 export { EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
 export { EditorView, type NodeView } from "@milkdown/kit/prose/view";
-export { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
+export { prosemirrorJSONToYXmlFragment, yXmlFragmentToProsemirrorJSON } from "y-prosemirror";
 export { Awareness } from "y-protocols/awareness";
 export * as Y from "yjs";
 export { failEveryTransaction } from "../tests/failing-store";

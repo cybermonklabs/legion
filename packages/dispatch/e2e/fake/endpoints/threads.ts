@@ -15,7 +15,7 @@ import {
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
-import { approvalGate, closeWithdrawal, scenarioIssue } from "../issue-state";
+import { approvalGate, changeIssueState, closeWithdrawal, scenarioIssue } from "../issue-state";
 import { type AskThread, canonicalLogin, replyStore, type ThreadReply, type World } from "../world";
 import { agentStates } from "./agents";
 
@@ -23,12 +23,12 @@ export function tree(text: string) {
   return { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
 }
 
-function actor(who: Actor): Actor {
+export function actor(who: Actor): Actor {
   return who.kind === "user" ? { ...who, proven: true } : who;
 }
 
 export function answeredAt(thread: AskThread): string {
-  return new Date(Date.parse(thread.at) + 500).toISOString();
+  return thread.answer?.at ?? new Date(Date.parse(thread.at) + 500).toISOString();
 }
 
 function isOwnWrite(author: Actor, login: string): boolean {
@@ -220,20 +220,19 @@ function answerOf(thread: AskThread) {
     at: answeredAt(thread),
     selected: [...thread.answer.selected],
     selected_trees: thread.answer.selected.map(tree),
-    text: null,
+    text: thread.answer.text ?? null,
     user: thread.answer.by,
   };
 }
 
-function reply(thread: AskThread, given: ThreadReply): CommentWithTrees {
+export function commentFields(issueKey: string, given: ThreadReply) {
   return {
     anchor: null,
     answers: null,
     artifact_id: null,
-    ask_id: thread.id,
+    ask_id: null,
     author: actor(given.author),
     body: given.body,
-    ...(postedReplies.has(given) ? {} : { body_tree: tree(given.body) }),
     broadcast_id: null,
     created_at: given.at,
     deleted_at: null,
@@ -242,7 +241,7 @@ function reply(thread: AskThread, given: ThreadReply): CommentWithTrees {
     direct_session_id: null,
     edited_at: null,
     id: given.id,
-    issue_key: thread.issue.key,
+    issue_key: issueKey,
     mentions: [],
     reply_block: null,
     reply_to: null,
@@ -251,6 +250,43 @@ function reply(thread: AskThread, given: ThreadReply): CommentWithTrees {
     resolved_by: null,
     suggestion: null,
     turn: null,
+  } satisfies CommentWithTrees;
+}
+
+function reply(thread: AskThread, given: ThreadReply): CommentWithTrees {
+  return {
+    ...commentFields(thread.issue.key, given),
+    ask_id: thread.id,
+    ...(postedReplies.has(given) ? {} : { body_tree: tree(given.body) }),
+  };
+}
+
+export function questionFields(
+  question: Pick<AskThread, "at" | "author" | "id" | "options" | "question">,
+  issueKey: string,
+  treeOf: (text: string) => NonNullable<IssueAskRow["question_tree"]> = tree
+) {
+  return {
+    anchor: null,
+    artifact_id: null,
+    asked_of: null,
+    asked_of_at: null,
+    asked_of_by: null,
+    author: actor(question.author),
+    block_id: null,
+    created_at: question.at,
+    id: question.id,
+    issue_key: issueKey,
+    kind: "question" as const,
+    multiple: false,
+    options: question.options.map((label, index) => ({
+      id: `b${index + 2}`,
+      label,
+      label_tree: treeOf(label),
+    })),
+    question: question.question,
+    question_tree: treeOf(question.question),
+    urgency: "med" as const,
   };
 }
 
@@ -260,32 +296,13 @@ function detail(thread: AskThread, world: World): AskRead {
   return {
     answers: answer === null ? [] : [answer],
     ask: {
-      anchor: null,
+      ...questionFields(thread, thread.issue.key),
       answer: answer === null ? null : { ...answer, id: `b${thread.options.length + 2}` },
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: actor(thread.author),
-      block_id: null,
-      created_at: thread.at,
       edited_at: null,
-      id: thread.id,
-      issue_key: thread.issue.key,
-      kind: "question",
-      multiple: false,
       opened_event_id: 1,
-      options: thread.options.map((label, index) => ({
-        id: `b${index + 2}`,
-        label,
-        label_tree: tree(label),
-      })),
-      question: thread.question,
-      question_tree: tree(thread.question),
       referenced_by_count: 0,
       revision: answer === null && withdrawn === null ? 1 : 2,
       state: withdrawn !== null ? "resolved" : answer === null ? "open" : "answered",
-      urgency: "med",
       ...(withdrawn === null
         ? { waiting_on_person: world.signedInAs.login }
         : { resolution: withdrawn }),
@@ -493,8 +510,14 @@ export const askReply: Endpoint = {
       id: crypto.randomUUID(),
     };
     postedReplies.add(given);
-    const replies = replyStore(world);
-    replies.set(thread.id, [...(replies.get(thread.id) ?? []), given]);
+    const graph = world.conversations.get(thread.issue.key);
+    if (graph === undefined) {
+      const replies = replyStore(world);
+      replies.set(thread.id, [...(replies.get(thread.id) ?? []), given]);
+    } else {
+      graph.reply(graph, thread.id, given);
+      changeIssueState(world, thread.issue.key, {});
+    }
     const answer: Result<"/api/v1/issues/{key}/comments", "post"> = reply(thread, given);
     return answers(answer, 201);
   },

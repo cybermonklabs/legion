@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { STATUS_CODES } from "node:http";
 import type { IssueTreeNode, NodeOperation } from "@legion/contracts/dispatch-api-v2";
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 
 import type { Result } from "../../../web/src/api/paths";
 import type { Actor, CommentWithTrees, IssueAskRow } from "../../../web/src/api/types";
@@ -11,20 +11,34 @@ import {
   type Ask,
   answers,
   type Endpoint,
+  isJsonObject,
+  jsonBody,
   named,
+  problemAnswer,
   refusal,
   respond,
   singleQuery,
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
-import { changeIssueState, isIssueClosed, issueState, scenarioIssue } from "../issue-state";
-import { replyStore, type World } from "../world";
+import {
+  changeIssueState,
+  heldIssue,
+  isIssueClosed,
+  issueState,
+  scenarioIssue,
+} from "../issue-state";
+import type {
+  AskThread,
+  ConversationState as Conversation,
+  ConversationNode as Held,
+  ConversationProposal as Proposal,
+  ConversationKind as RowKind,
+  ThreadReply,
+  World,
+} from "../world";
 import { issueAsksRead } from "./issues";
-import { repliesOf } from "./threads";
-
-export type RowKind = "comment" | "ask" | "requirement" | "check";
-type Proposal = "proposed" | "settled";
+import { actor as actorOut, commentFields, questionFields } from "./threads";
 
 export interface ConversationRow {
   readonly kind: RowKind;
@@ -35,6 +49,7 @@ export interface ConversationRow {
   readonly under: string;
   readonly state?: Proposal;
   readonly options?: readonly string[];
+  readonly readThrough?: string | null;
   readonly answer?: {
     readonly by: string;
     readonly selected: readonly string[];
@@ -50,39 +65,6 @@ export interface ConversationSeed {
   readonly rows: readonly ConversationRow[];
 }
 
-interface Held {
-  kind: RowKind;
-  id: string;
-  author: Actor;
-  text: string;
-  madeAt: string;
-  editedAt: string | null;
-  under: string;
-  reply: boolean;
-  state: "live" | "deleted" | "withdrawn" | Proposal | "gone";
-  before: Proposal | null;
-  removed: { by: Actor; at: string } | null;
-  revision: number;
-  options: readonly string[];
-  answer: {
-    by: string;
-    selected: string[];
-    text: string | null;
-    at: string;
-    firstAt: string;
-  } | null;
-  resolution: { kind: string; reason: string; by: Actor; at: string } | null;
-  closeWithdrew: boolean;
-  serves: string[];
-  fields: Record<string, string>;
-}
-
-interface Conversation {
-  rows: Held[];
-  revision: number;
-  closedAt: string | null;
-}
-
 type Refusal = (code: string, detail: string, status: number, extra?: object) => never;
 
 class Refused extends Error {
@@ -91,22 +73,8 @@ class Refused extends Error {
   }
 }
 
-const PROBLEM_TYPE_BASE = "https://cybermonklabs.github.io/legion/dispatch/reference/problems/";
-
-const problem: Refusal = (code, detail, status, extra = {}) => {
-  throw new Refused({
-    body: {
-      type: `${PROBLEM_TYPE_BASE}#${code.toLowerCase()}`,
-      title: STATUS_CODES[status] ?? "",
-      status,
-      detail,
-      code,
-      error: detail,
-      ...extra,
-    },
-    headers: { "content-type": "application/problem+json" },
-    status,
-  });
+const problem: Refusal = (code, detail, status, extra) => {
+  throw new Refused(problemAnswer(code, detail, status, extra));
 };
 
 const plain: Refusal = (code, detail, status, extra = {}) => {
@@ -118,10 +86,6 @@ function tree(text: string) {
   return text === "" ? { content: [], type: "doc" } : markdownTree(text);
 }
 
-function actorOut(who: Actor): Actor {
-  return who.kind === "user" ? { ...who, proven: true } : who;
-}
-
 function isProposal(row: Pick<Held, "kind">): boolean {
   return row.kind === "requirement" || row.kind === "check";
 }
@@ -131,18 +95,10 @@ function now(): string {
 }
 
 function bodyOf(ask: Ask, allowed: readonly string[]): Record<string, unknown> {
-  let read: unknown;
-  try {
-    read = JSON.parse(ask.body?.toString("utf8") ?? "");
-  } catch {
-    throw new UnmodelledRequest("expected a JSON object body");
-  }
-  if (typeof read !== "object" || read === null || Array.isArray(read)) {
-    throw new UnmodelledRequest("expected a JSON object body");
-  }
+  const read = jsonBody(ask);
   const extra = Object.keys(read).filter((name) => !allowed.includes(name));
   if (extra.length > 0) throw new UnmodelledRequest(`unmodelled field: ${extra.sort().join(", ")}`);
-  return Object.fromEntries(Object.entries(read));
+  return read;
 }
 
 function words(value: unknown): string {
@@ -163,6 +119,7 @@ function heldOf(
     options: [],
     removed: null,
     reply: false,
+    readThrough: null,
     closeWithdrew: false,
     resolution: null,
     serves: [],
@@ -171,13 +128,53 @@ function heldOf(
   };
 }
 
+interface ConversationRoute {
+  readonly endpoint: Endpoint;
+  readonly owns: (world: World, ask: Ask) => boolean;
+}
+
+function routeKey(endpoint: Endpoint): string {
+  return `${endpoint.method} ${endpoint.path}`;
+}
+
 export function conversationEndpoints(
-  seed: ConversationSeed,
-  rest: readonly Endpoint[] = []
+  owner: World,
+  seeds: readonly ConversationSeed[],
+  shared: readonly Endpoint[]
 ): readonly Endpoint[] {
+  const routes = new Map<string, ConversationRoute[]>();
+  for (const route of seeds.flatMap((seed) => conversationRoutes(owner, seed))) {
+    const key = routeKey(route.endpoint);
+    const group = routes.get(key);
+    if (group === undefined) routes.set(key, [route]);
+    else group.push(route);
+  }
+  const endpoints = [...routes.values()].map(([first, ...rest]): Endpoint => {
+    if (first === undefined) throw new Error("Conversation route group is empty");
+    const group = [first, ...rest];
+    const fallback = shared.find((endpoint) => routeKey(endpoint) === routeKey(first.endpoint));
+    const queries = new Set([
+      ...group.flatMap(({ endpoint }) => endpoint.queries ?? []),
+      ...(fallback?.queries ?? []),
+    ]);
+    return {
+      ...first.endpoint,
+      queries: [...queries],
+      answer: (world, ask) => {
+        const endpoint = group.find(({ owns }) => owns(world, ask))?.endpoint ?? fallback;
+        const answer = respond(endpoint === undefined ? [] : [endpoint], world, ask);
+        if ("unanswered" in answer) throw new UnmodelledRequest(answer.unanswered);
+        return answer;
+      },
+    };
+  });
+  return [...endpoints, ...shared.filter((endpoint) => !routes.has(routeKey(endpoint)))];
+}
+
+function conversationRoutes(owner: World, seed: ConversationSeed): ConversationRoute[] {
   const { key } = seed.issue;
   const root = `dispatch://${key}`;
-  const held = new WeakMap<ReturnType<typeof replyStore>, Conversation>();
+  const issue = heldIssue(owner, key);
 
   function addressOf(row: Pick<Held, "id" | "kind">): string {
     return row.kind === "comment" || row.kind === "ask"
@@ -193,20 +190,18 @@ export function conversationEndpoints(
     return rows.filter((row) => row.under === address);
   }
 
-  function followClose(world: World, given: Conversation): void {
-    const closedAt = issueState(world, key)?.closedAt ?? null;
-    if (closedAt === given.closedAt) return;
-    given.closedAt = closedAt;
+  function close(given: Conversation, closedAt: string | null, closedBy: Actor | null): void {
     for (const row of given.rows) {
       if (
         closedAt !== null &&
+        closedBy !== null &&
         row.kind === "ask" &&
         row.state === "live" &&
         askState(row) === "open"
       ) {
         row.resolution = {
           at: closedAt,
-          by: person(world),
+          by: closedBy,
           kind: "withdrawn",
           reason: `Withdrawn by the close of ${key}.`,
         };
@@ -220,71 +215,93 @@ export function conversationEndpoints(
     }
   }
 
-  function adopt(world: World, given: Conversation): void {
-    for (const thread of world.threads) {
-      const ask = given.rows.find((row) => row.kind === "ask" && row.id === thread.id);
-      if (ask === undefined) continue;
-      for (const written of repliesOf(world, thread)) {
-        if (given.rows.some((row) => row.id === written.id)) continue;
-        const row = heldOf({
-          author: written.author,
-          id: written.id,
-          kind: "comment",
-          madeAt: written.at,
-          reply: true,
-          revision: 0,
-          text: written.body,
-          under: addressOf(ask),
-        });
-        bump(given, row);
-        placeAfter(given.rows, row, row.under, undefined);
-      }
-    }
+  function addReply(given: Conversation, question: string, written: ThreadReply): void {
+    tree(written.body);
+    const row = heldOf({
+      author: written.author,
+      id: written.id,
+      kind: "comment",
+      madeAt: written.at,
+      reply: true,
+      revision: 0,
+      text: written.body,
+      under: addressOf({ kind: "ask", id: question }),
+    });
+    bump(given, row);
+    placeAfter(given.rows, row, row.under, undefined);
+  }
+
+  function threadViews(given: Conversation): AskThread[] {
+    return given.rows
+      .filter((row) => row.kind === "ask")
+      .map((row) => ({
+        id: row.id,
+        issue,
+        author: row.author,
+        at: row.madeAt,
+        question: row.text,
+        options: row.options,
+        answer: row.answer,
+        readThrough: row.readThrough,
+        replies: repliesUnder(given.rows, row).map((reply) => ({
+          id: reply.id,
+          at: reply.madeAt,
+          author: reply.author,
+          body: reply.state === "deleted" ? "" : reply.text,
+        })),
+        ...(row.resolution === null
+          ? {}
+          : {
+              resolution: {
+                actor: row.resolution.by,
+                at: row.resolution.at,
+                kind: row.resolution.kind,
+                reason: row.resolution.reason,
+              },
+            }),
+      }));
   }
 
   function conversation(world: World): Conversation {
-    const shared = replyStore(world);
-    let found = held.get(shared);
-    if (found === undefined) {
-      const rows = seed.rows.map((row, index) =>
-        heldOf({
-          answer:
-            row.answer === undefined
-              ? null
-              : { ...row.answer, firstAt: row.answer.at, selected: [...row.answer.selected] },
-          author: row.author,
-          fields: { ...row.fields },
-          id: row.id,
-          kind: row.kind,
-          madeAt: row.at,
-          options: row.options ?? [],
-          revision: index + 1,
-          serves: [...(row.serves ?? [])],
-          state: row.state ?? "live",
-          text: row.text,
-          under: row.under,
-        })
-      );
-      for (const row of rows) {
-        const above = byAddress(rows, row.under);
-        row.reply = row.kind === "comment" && (above?.kind === "ask" || above?.kind === "comment");
-      }
-      found = { closedAt: null, revision: rows.length, rows };
-      held.set(shared, found);
-    }
-    followClose(world, found);
-    adopt(world, found);
-    return found;
+    const graph = world.conversations.get(key);
+    if (graph === undefined) throw new UnmodelledRequest("Conversation absent from the world");
+    return graph;
   }
 
-  function keepOnThread(world: World, rows: readonly Held[], row: Held): void {
-    const above = byAddress(rows, row.under);
-    if (!row.reply || above?.kind !== "ask") return;
-    if (!world.threads.some((thread) => thread.id === above.id)) return;
-    const written = replyStore(world);
-    const reply = { at: row.madeAt, author: row.author, body: row.text, id: row.id };
-    written.set(above.id, [...(written.get(above.id) ?? []), reply]);
+  const seedRows = seed.rows.map((row, index) =>
+    heldOf({
+      answer:
+        row.answer === undefined
+          ? null
+          : { ...row.answer, firstAt: row.answer.at, selected: [...row.answer.selected] },
+      author: row.author,
+      fields: { ...row.fields },
+      id: row.id,
+      kind: row.kind,
+      madeAt: row.at,
+      options: row.options ?? [],
+      readThrough: row.readThrough ?? null,
+      revision: index + 1,
+      serves: [...(row.serves ?? [])],
+      state: row.state ?? "live",
+      text: row.text,
+      under: row.under,
+    })
+  );
+  for (const row of seedRows) {
+    const above = byAddress(seedRows, row.under);
+    row.reply = row.kind === "comment" && (above?.kind === "ask" || above?.kind === "comment");
   }
+  const graph: Conversation = {
+    rows: seedRows,
+    revision: seedRows.length,
+    threadViews,
+    reply: addReply,
+    close,
+  };
+  owner.conversations.set(key, graph);
+  const state = issueState(owner, key);
+  if (state?.status === "done") close(graph, state.closedAt, state.closedBy);
 
   function listed(rows: readonly Held[], row: Held): boolean {
     if (row.state !== "deleted" && row.state !== "withdrawn") return true;
@@ -397,7 +414,17 @@ export function conversationEndpoints(
 
   function askRow(world: World, row: Held): IssueAskRow {
     return {
-      anchor: null,
+      ...questionFields(
+        {
+          at: row.madeAt,
+          author: row.author,
+          id: row.id,
+          options: row.options,
+          question: row.text,
+        },
+        key,
+        tree
+      ),
       answer:
         row.answer === null
           ? null
@@ -408,30 +435,11 @@ export function conversationEndpoints(
               text: row.answer.text,
               user: row.answer.by,
             },
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: actorOut(row.author),
-      block_id: null,
-      created_at: row.madeAt,
       edited_at: row.editedAt,
-      id: row.id,
-      issue_key: key,
-      kind: "question",
       last_reply: lastReply(conversation(world).rows, row),
-      multiple: false,
-      options: row.options.map((label, index) => ({
-        id: `b${index + 2}`,
-        label,
-        label_tree: tree(label),
-      })),
-      question: row.text,
-      question_tree: tree(row.text),
       revision: row.revision,
       state: askState(row),
-      urgency: "med",
-      waiting_on_person: world.signedInAs.login,
+      waiting_on_person: owner.signedInAs.login,
       ...(row.resolution === null
         ? {}
         : {
@@ -449,7 +457,7 @@ export function conversationEndpoints(
     return {
       ...askRow(world, row),
       document: null,
-      issue: { assignee: world.signedInAs.login, key, title: seed.issue.title },
+      issue: { assignee: owner.signedInAs.login, key, title: seed.issue.title },
       opened_event_id: 1,
       priority: null,
       ref: `/issues/${key}/asks/${row.id}`,
@@ -462,30 +470,13 @@ export function conversationEndpoints(
     const above = byAddress(rows, row.under);
     const body = row.state === "deleted" ? "" : row.text;
     return {
-      anchor: null,
-      answers: null,
-      artifact_id: null,
+      ...commentFields(key, { at: row.madeAt, author: row.author, body, id: row.id }),
       ask_id: row.reply && above?.kind === "ask" ? above.id : null,
-      author: actorOut(row.author),
-      body,
       body_tree: tree(body),
-      broadcast_id: null,
-      created_at: row.madeAt,
       deleted_at: row.state === "deleted" ? (row.removed?.at ?? null) : null,
       deleted_by: row.state === "deleted" && row.removed !== null ? actorOut(row.removed.by) : null,
-      deliveries: [],
-      direct_session_id: null,
       edited_at: row.editedAt,
-      id: row.id,
-      issue_key: key,
-      mentions: [],
-      reply_block: null,
       reply_to: row.reply && above?.kind === "comment" ? above.id : null,
-      resolved: false,
-      resolved_at: null,
-      resolved_by: null,
-      suggestion: null,
-      turn: null,
     } satisfies CommentWithTrees;
   }
 
@@ -544,41 +535,34 @@ export function conversationEndpoints(
     return false;
   }
 
-  function guarded(endpoint: Endpoint): Endpoint {
+  function route(endpoint: Endpoint, owns: ConversationRoute["owns"]): ConversationRoute {
     return {
-      ...endpoint,
-      answer: (world, ask) => {
-        try {
-          return endpoint.answer(world, ask);
-        } catch (error) {
-          if (error instanceof Refused) return error.answer;
-          throw error;
-        }
-      },
-    };
-  }
-
-  function mine(endpoint: Endpoint, owns: (world: World, ask: Ask) => boolean): Endpoint {
-    return {
-      ...endpoint,
-      answer: (world, ask) => {
-        if (owns(world, ask)) {
-          const answer = guarded(endpoint).answer(world, ask);
-          if (ask.method !== "GET" && answer.status < 300) changeIssueState(world, key, {});
-          return answer;
-        }
-        const other = respond(rest, world, ask);
-        if ("unanswered" in other) throw new UnmodelledRequest(other.unanswered);
-        return other;
+      owns,
+      endpoint: {
+        ...endpoint,
+        answer: (world, ask) => {
+          try {
+            if (ask.method === "GET") return endpoint.answer(world, ask);
+            const before = conversation(world).revision;
+            const answer = endpoint.answer(world, ask);
+            if (answer.status < 300 && conversation(world).revision !== before) {
+              changeIssueState(world, key, {});
+            }
+            return answer;
+          } catch (error) {
+            if (error instanceof Refused) return error.answer;
+            throw error;
+          }
+        },
       },
     };
   }
 
   const onIssue = (endpoint: Endpoint) =>
-    mine(endpoint, (_world, ask) => named(endpoint, ask).key === key);
+    route(endpoint, (_world, ask) => named(endpoint, ask).key === key);
 
   const onRow = (endpoint: Endpoint, kind: RowKind) =>
-    mine(endpoint, (world, ask) => rowOf(world, kind, named(endpoint, ask).id) !== undefined);
+    route(endpoint, (world, ask) => rowOf(world, kind, named(endpoint, ask).id) !== undefined);
 
   function rowOf(world: World, kind: RowKind, id: string | undefined): Held | undefined {
     return conversation(world).rows.find((row) => row.kind === kind && row.id === id);
@@ -629,7 +613,8 @@ export function conversationEndpoints(
       answers: answer === null ? [] : [answer],
       claimant: null,
       edits: [],
-      followers: [],
+      followers:
+        row.author.kind === "session" ? [{ session_id: row.author.id, since: row.madeAt }] : [],
       replies: repliesUnder(rows, row).map((child) => commentOut(rows, child)),
       route: null,
       route_holder: null,
@@ -720,11 +705,8 @@ export function conversationEndpoints(
   };
 
   const ROW_REFERENCE = /^dispatch:\/\/([A-Z][A-Z0-9]*-[0-9]+)\/(comment|ask)\/([^/?#]+)$/u;
-  const WHOLE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-
-  function idPrefix(id: string): boolean {
-    return id.length >= 8 && /^[0-9a-f][0-9a-f-]*$/iu.test(id) && !WHOLE_ID.test(id);
-  }
+  const WHOLE_ID =
+    /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/iu;
 
   function nodeReference(ask: Ask): { kind: "comment" | "ask"; id: string } | undefined {
     const to = ask.query.getAll("to");
@@ -735,7 +717,7 @@ export function conversationEndpoints(
     if (found?.[1] !== key) return undefined;
     const [, , kind, id] = found;
     if ((kind !== "comment" && kind !== "ask") || id === undefined) return undefined;
-    return WHOLE_ID.test(id) || idPrefix(id) ? { id, kind } : undefined;
+    return WHOLE_ID.test(id) || isIdPrefix(id) ? { id, kind } : undefined;
   }
 
   function parentOf(rows: readonly Held[], row: Held) {
@@ -799,7 +781,11 @@ export function conversationEndpoints(
 
   function applyOps(world: World, given: Conversation, ops: readonly NodeOperation[]) {
     const refuse = problem;
-    const work: Conversation = { ...given, rows: given.rows.map((row) => ({ ...row })) };
+    const revisions = new Map(given.rows.map((row) => [row.id, row.revision]));
+    const work: Conversation = {
+      ...given,
+      rows: given.rows.map((row) => ({ ...row, fields: { ...row.fields } })),
+    };
     const { rows } = work;
     const acted: Held[] = [];
     const writer = person(world);
@@ -910,9 +896,10 @@ export function conversationEndpoints(
       if (!isProposal(row) && op.op !== "move") {
         refuse("NODE_OPERATION_INPUT", `${place}: ${op.op} takes a requirement or a check`, 400);
       }
-      if (op.revision !== undefined && isProposal(row) && op.revision !== String(row.revision)) {
+      const revision = revisions.get(row.id) ?? row.revision;
+      if (op.revision !== undefined && isProposal(row) && op.revision !== String(revision)) {
         refuse("NODE_CHANGED", `${addressOf(row)} changed since revision ${op.revision}`, 409, {
-          current_revision: String(row.revision),
+          current_revision: String(revision),
           node: addressOf(row),
         });
       }
@@ -929,15 +916,38 @@ export function conversationEndpoints(
           bump(work, row);
           break;
         }
-        case "set":
+        case "set": {
+          let changed = false;
           for (const [name, value] of Object.entries(op.fields ?? {})) {
+            if ((row.fields[name] ?? "") === value) continue;
             if (value === "") delete row.fields[name];
-            else if (typeof value === "string") row.fields[name] = value;
+            else row.fields[name] = value;
+            changed = true;
           }
-          if (op.serves !== undefined)
-            row.serves = op.serves.map((name) => addressOf(target(name)));
-          bump(work, row);
+          if (
+            row.kind === "check" &&
+            (row.fields.when ?? "before_merge") === "before_merge" &&
+            words(row.fields.negative_control) === ""
+          ) {
+            refuse(
+              "NEGATIVE_CONTROL_REQUIRED",
+              `${place}: a before_merge check needs negative_control`,
+              400
+            );
+          }
+          if (op.serves !== undefined) {
+            const serves = op.serves.map((name) => addressOf(target(name)));
+            if (
+              serves.length !== row.serves.length ||
+              serves.some((name, index) => name !== row.serves[index])
+            ) {
+              row.serves = serves;
+              changed = true;
+            }
+          }
+          if (changed) bump(work, row);
           break;
+        }
         case "move": {
           if (row.kind === "comment" && row.reply) {
             refuse("NODE_OPERATION_INPUT", `${place}: a reply stays with what it answers`, 400);
@@ -952,6 +962,7 @@ export function conversationEndpoints(
           row.under = under;
           placeAfter(rows, row, under, after);
           if (isProposal(row)) bump(work, row);
+          else work.revision += 1;
           break;
         }
         case "settle":
@@ -1010,72 +1021,48 @@ export function conversationEndpoints(
     }));
   }
 
+  function isOperation(value: unknown): value is NodeOperation {
+    if (!isJsonObject(value) || typeof value.op !== "string") return false;
+    const strings = ["kind", "node", "revision", "text", "under", "after", "of"];
+    if (strings.some((name) => value[name] !== undefined && typeof value[name] !== "string")) {
+      return false;
+    }
+    const { fields, serves } = value;
+    return (
+      (fields === undefined ||
+        (isJsonObject(fields) &&
+          Object.values(fields).every((field) => typeof field === "string"))) &&
+      (serves === undefined ||
+        (Array.isArray(serves) && serves.every((ref) => typeof ref === "string")))
+    );
+  }
+
   const nodeOperations: Endpoint = {
     answer: (world, ask) => {
       const body = bodyOf(ask, ["ops"]);
-      if (!Array.isArray(body.ops)) problem("NODE_OPERATION_INPUT", "ops must be a list", 400);
+      if (!Array.isArray(body.ops) || !body.ops.every(isOperation)) {
+        return problem("NODE_OPERATION_INPUT", "ops must be a list of node operations", 400);
+      }
       if (isIssueClosed(world, key)) problem("ISSUE_CLOSED", `${key} is closed`, 409);
-      const nodes = applyOps(world, conversation(world), body.ops as NodeOperation[]);
+      const nodes = applyOps(world, conversation(world), body.ops);
       return answers({ nodes } satisfies Result<"/api/v2/issues/{key}/node-operations", "post">);
     },
     method: "POST",
     path: "/api/v2/issues/{key}/node-operations",
   };
 
-  const nodeState: Endpoint = {
-    answer: (world, ask) => {
-      const { id = "" } = named(nodeState, ask);
-      const { state } = bodyOf(ask, ["state"]);
-      if (
-        state !== "live" &&
-        state !== "gone" &&
-        state !== "proposed" &&
-        state !== "settled" &&
-        state !== "overtaken"
-      ) {
-        return problem(
-          "INVALID_ATTRIBUTE_VALUE",
-          "state is none of live, gone, proposed, settled, overtaken",
-          400
-        );
-      }
-      const address = id.startsWith("dispatch://") ? id : `dispatch://${id}`;
-      const given = conversation(world);
-      const row = given.rows.find((each) => isProposal(each) && addressOf(each) === address);
-      if (row === undefined) return problem("NOT_FOUND", `no node ${id} under ${key}`, 404);
-      if (row.state === "gone") problem("NODE_GONE", `${address} is gone`, 409);
-      if (state === "gone")
-        problem("NODE_STATE_NOT_WRITABLE", `gone does not go on a ${row.kind}`, 409);
-      if (state !== "settled" && state !== "proposed") {
-        throw new UnmodelledRequest(`the fake models no state ${state} on a ${row.kind}`);
-      }
-      const previous = row.state === "settled" ? "settled" : "proposed";
-      if (state === "settled" && previous !== "proposed") {
-        problem("NODE_NOT_PROPOSED", `${address} is not proposed`, 409);
-      }
-      if (state !== previous) {
-        row.state = state;
-        bump(given, row);
-      }
-      const written: Result<"/api/v2/issues/{key}/nodes/{id}/state", "put"> = {
-        node: { address, kind: row.kind, state, visibility: "project" },
-        previous,
-      };
-      return answers(written);
-    },
-    method: "PUT",
-    path: "/api/v2/issues/{key}/nodes/{id}/state",
-  };
-
   const answerWrite: Endpoint = {
     answer: (world, ask) => {
       const row = heldRow(world, answerWrite, ask, "ask");
       const body = bodyOf(ask, ["selected", "text", "expected_edited_at", "expected_answer_at"]);
-      if (row.resolution !== null) plain("ASK_CLOSED", "the ask is closed", 409);
+      if (row.resolution !== null) plain("ASK_RESOLVED", "the ask is resolved", 409);
       if (isIssueClosed(world, key)) {
         throw new UnmodelledRequest("the fake models no change of an answer on a closed issue");
       }
       const expected = body.expected_answer_at ?? null;
+      if (row.answer !== null && expected !== null && row.answer.by !== world.signedInAs.login) {
+        plain("NOT_ANSWERER", "only the person who answered can change that answer", 403);
+      }
       if (row.answer !== null && expected === null) {
         plain(
           "ASK_CLOSED",
@@ -1094,14 +1081,25 @@ export function conversationEndpoints(
       if (chosen.length !== selected.length) {
         throw new UnmodelledRequest("an answer names a label the ask does not offer");
       }
+      const text = typeof body.text === "string" ? body.text : null;
+      if (text !== null) tree(text);
+      if (
+        row.answer !== null &&
+        text === row.answer.text &&
+        chosen.length === row.answer.selected.length &&
+        chosen.every((label, index) => label === row.answer?.selected[index])
+      ) {
+        return answers({ ...askRow(world, row), under: row.under });
+      }
       const at = now();
       row.answer = {
         at,
         by: world.signedInAs.login,
         firstAt: row.answer?.firstAt ?? at,
         selected: chosen,
-        text: typeof body.text === "string" ? body.text : null,
+        text,
       };
+      bump(conversation(world), row);
       const written: Result<"/api/v1/asks/{id}/answer", "post"> = {
         ...askRow(world, row),
         under: row.under,
@@ -1160,7 +1158,6 @@ export function conversationEndpoints(
       const text = words(body.body);
       if (text === "") problem("INVALID_COMMENT", "a comment needs a body", 400);
       const { row, rows } = placePost(world, body, "comment", text);
-      keepOnThread(world, rows, row);
       const written: Result<"/api/v2/issues/{key}/comments", "post"> = {
         ...commentOut(rows, row),
         advice: advice(world),
@@ -1174,7 +1171,25 @@ export function conversationEndpoints(
 
   const askWrite: Endpoint = {
     answer: (world, ask) => {
-      const body = bodyOf(ask, ["question", "under", "after", "responds_to", "options"]);
+      const body = bodyOf(ask, [
+        "question",
+        "under",
+        "after",
+        "responds_to",
+        "options",
+        "kind",
+        "multiple",
+        "urgency",
+      ]);
+      if (
+        (body.kind !== undefined && body.kind !== "question") ||
+        (body.multiple !== undefined && body.multiple !== false) ||
+        (body.urgency !== undefined && body.urgency !== "med")
+      ) {
+        throw new UnmodelledRequest(
+          "the fixture models only single-choice questions with med urgency"
+        );
+      }
       if (isIssueClosed(world, key)) problem("ISSUE_CLOSED", `${key} is closed`, 409);
       const question = words(body.question);
       if (question === "") problem("INVALID_ASK", "an ask needs a question", 400);
@@ -1296,21 +1311,20 @@ export function conversationEndpoints(
     path: "/api/v1/asks/{id}/resolve",
   };
 
-  const own = [
+  return [
     onIssue(treeRead),
     onIssue(asksRead),
     onIssue(nodeOperations),
-    onIssue(nodeState),
     onIssue(commentWrite),
     onIssue(askWrite),
-    mine(referenceTargets, (world, ask) => {
+    route(referenceTargets, (world, ask) => {
       const refs = ask.query.getAll("ref");
       const rows = conversation(world).rows;
       return (
         refs.length > 0 && refs.every((ref) => ref === root || byAddress(rows, ref) !== undefined)
       );
     }),
-    mine(referenceNode, (_world, ask) => nodeReference(ask) !== undefined),
+    route(referenceNode, (_world, ask) => nodeReference(ask) !== undefined),
     onRow(askRead, "ask"),
     onRow(answerWrite, "ask"),
     onRow(askEdit, "ask"),
@@ -1318,11 +1332,5 @@ export function conversationEndpoints(
     onRow(commentRead, "comment"),
     onRow(commentEdit, "comment"),
     onRow(commentDelete, "comment"),
-  ];
-  return [
-    ...own,
-    ...rest.filter(
-      (shared) => !own.some((held) => held.method === shared.method && held.path === shared.path)
-    ),
   ];
 }

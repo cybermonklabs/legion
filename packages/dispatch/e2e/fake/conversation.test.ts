@@ -6,9 +6,7 @@ import {
   conversationScenario,
   CONVERSATION_IDS as IDS,
   CONVERSATION_KEY as KEY,
-  withConversationIssue,
 } from "./scenarios/conversation";
-import { shellScenario } from "./scenarios/shell";
 import { type Fake, startFake } from "./server";
 import type { World } from "./world";
 
@@ -281,6 +279,18 @@ test("a reply written in CORE-12's Conversation is the thread's reply in every r
   heldTheContract(running, 5);
 });
 
+test("CORE-12's question keeps its shell follower in Conversation detail", async () => {
+  const running = launch();
+  const response = await as(running, "bob", `/api/v1/asks/${LEASE_QUESTION}`);
+
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    ask: { id: LEASE_QUESTION },
+    followers: [{ session_id: "01a2c0de-0000-7000-8000-000000000001", since: expect.any(String) }],
+  });
+  heldTheContract(running, 1);
+});
+
 interface TreeJSON {
   readonly type: string;
   readonly text?: string;
@@ -389,6 +399,23 @@ test("a post whose Markdown the editor cannot read is left unanswered, and the t
   expect(running.fake.unanswered[0]).toStartWith(
     `POST /api/v2/issues/${KEY}/comments: the editor reads no document from a text`
   );
+});
+
+test("an unanswered rich-block answer leaves the Conversation tree readable and intact", async () => {
+  const running = launch();
+  const before = await nodes(running);
+  const path = `/api/v1/asks/${IDS.open}/answer`;
+  const answer = await send(running, "POST", path, {
+    selected: ["A week"],
+    text: ":::note\nKeep the log short.\n:::",
+  });
+
+  expect(await refusal(answer)).toEqual({ code: "FAKE_UNANSWERED", status: 501 });
+  expect(await nodes(running)).toEqual(before);
+  expect(running.fake.unanswered).toEqual([
+    expect.stringContaining(`POST ${path}: the editor reads no document from a text`),
+  ]);
+  expect(running.fake.offContract).toEqual([]);
 });
 
 test("CORE-12's thread in alice's Inbox carries its spec's approval gate, as the issue read does, and an unread row none", async () => {
@@ -586,6 +613,24 @@ test("an answer shows in the next read, and a second answer needs the first one'
   heldTheContract(running, 3);
 });
 
+test("a second person cannot replace Alice's answer even at its current timestamp", async () => {
+  const running = launch();
+  const path = `/api/v1/asks/${IDS.open}/answer`;
+  const first = await as(running, "alice", path, { body: { selected: ["A week"] } });
+  expect(first.status).toBe(200);
+  const { answer } = (await first.json()) as { answer: { at: string } };
+  expect(answer.at).toEqual(expect.any(String));
+
+  const replacement = await as(running, "bob", path, {
+    body: { expected_answer_at: answer.at, selected: ["A day"] },
+  });
+  expect(await refusal(replacement)).toEqual({ code: "NOT_ANSWERER", status: 403 });
+  expect(await node(running, IDS.open)).toMatchObject({
+    answer: { at: answer.at, by: { id: "alice", kind: "user" }, selected: ["A week"] },
+  });
+  heldTheContract(running, 3);
+});
+
 test("a node operation writes text, a move, a settle and a new requirement", async () => {
   const running = launch();
   const before = (await node(running, IDS.proposed)) as Node;
@@ -622,6 +667,39 @@ test("a node operation writes text, a move, a settle and a new requirement", asy
   heldTheContract(running, 3);
 });
 
+test("the page edits a check's words and fails-when field at one revision", async () => {
+  const running = launch();
+  const before = await node(running, IDS.proposedCheck);
+  const revision = before?.revision;
+  expect(revision).toEqual(expect.any(String));
+
+  const address = check(IDS.proposedCheck);
+  const text = "Open a log with two failed runs and check the first line.";
+  const negative = "Put a successful run first and check that the assertion fails.";
+  const update = await ops(
+    running,
+    { node: address, op: "text", revision, text },
+    { fields: { negative_control: negative }, node: address, op: "set", revision }
+  );
+
+  expect(update.status).toBe(200);
+  const after = await node(running, IDS.proposedCheck);
+  expect(after).toMatchObject({
+    attributes: { negative_control: negative, when: "before_merge" },
+    revision: expect.any(String),
+    state: "proposed",
+    text,
+  });
+  expect(after?.revision).not.toBe(revision);
+  expect(await update.json()).toEqual({
+    nodes: [
+      { address, revision: after?.revision, state: "proposed" },
+      { address, revision: after?.revision, state: "proposed" },
+    ],
+  });
+  heldTheContract(running, 3);
+});
+
 test("a stale revision is refused with NODE_CHANGED and writes nothing of the batch", async () => {
   const running = launch();
 
@@ -636,6 +714,62 @@ test("a stale revision is refused with NODE_CHANGED and writes nothing of the ba
     "Each line of the log names what moved and where it went."
   );
   expect((await node(running, IDS.proposed))?.state).toBe("proposed");
+  heldTheContract(running, 3);
+});
+
+test("a failed batch leaves the check's nested fields and revision intact", async () => {
+  const running = launch();
+  const before = await node(running, IDS.proposedCheck);
+  const original = "Sort the runs by time alone: the failed run is not first, and the check fails.";
+  expect(before).toMatchObject({
+    attributes: { negative_control: original, when: "before_merge" },
+  });
+  expect(before?.revision).toEqual(expect.any(String));
+
+  const write = await ops(
+    running,
+    {
+      fields: { negative_control: "Replace the failure condition before the batch aborts." },
+      node: check(IDS.proposedCheck),
+      op: "set",
+      revision: before?.revision,
+    },
+    { node: requirement(IDS.proposed), op: "settle", revision: "stale" }
+  );
+
+  expect(await refusal(write)).toEqual({ code: "NODE_CHANGED", status: 409 });
+  expect(await node(running, IDS.proposedCheck)).toEqual(before);
+  heldTheContract(running, 3);
+});
+
+test("a before-merge check cannot lose its fails-when field", async () => {
+  const running = launch();
+  const write = await ops(running, {
+    fields: { negative_control: "" },
+    node: check(IDS.proposedCheck),
+    op: "set",
+  });
+
+  expect(await refusal(write)).toEqual({ code: "NEGATIVE_CONTROL_REQUIRED", status: 400 });
+  expect(await node(running, IDS.proposedCheck)).toMatchObject({
+    attributes: {
+      negative_control:
+        "Sort the runs by time alone: the failed run is not first, and the check fails.",
+      when: "before_merge",
+    },
+  });
+  heldTheContract(running, 2);
+});
+
+test("a null operation is refused without changing the tree", async () => {
+  const running = launch();
+  const before = await nodes(running);
+  const write = await send(running, "POST", `/api/v2/issues/${KEY}/node-operations`, {
+    ops: [{ node: requirement(IDS.proposed), op: "settle" }, null],
+  });
+
+  expect(write.status).toBe(400);
+  expect(await nodes(running)).toEqual(before);
   heldTheContract(running, 3);
 });
 
@@ -659,19 +793,26 @@ test("a requirement with a standing check is not removed alone, and removing bot
   heldTheContract(running, 3);
 });
 
-test("the node's state settles a proposal and refuses gone on a requirement", async () => {
+test("the page's settle operation settles a proposal and refuses a second settle", async () => {
   const running = launch();
-  const path = (id: string) =>
-    `/api/v2/issues/${KEY}/nodes/${encodeURIComponent(requirement(id))}/state`;
+  const settle = { node: requirement(IDS.proposed), op: "settle" };
+  const accepted = await ops(running, settle);
+  const repeated = await ops(running, settle);
 
-  const settled = await send(running, "PUT", path(IDS.proposed), { state: "settled" });
-  const gone = await send(running, "PUT", path(IDS.settled), { state: "gone" });
-
-  expect(settled.status).toBe(200);
-  expect(await settled.json()).toMatchObject({ previous: "proposed" });
-  expect(await refusal(gone)).toEqual({ code: "NODE_STATE_NOT_WRITABLE", status: 409 });
+  expect(accepted.status).toBe(200);
+  expect(await refusal(repeated)).toEqual({ code: "NODE_NOT_PROPOSED", status: 409 });
   expect((await node(running, IDS.proposed))?.state).toBe("settled");
   heldTheContract(running, 3);
+});
+
+test("the unused node state route leaves the proposal intact and reports the request", async () => {
+  const running = launch();
+  const path = `/api/v2/issues/${KEY}/nodes/${encodeURIComponent(requirement(IDS.proposed))}/state`;
+
+  expect((await send(running, "PUT", path, { state: "settled" })).status).toBe(501);
+  expect((await node(running, IDS.proposed))?.state).toBe("proposed");
+  expect(running.fake.unanswered).toEqual([`PUT ${path}: no endpoint takes this request`]);
+  expect(running.fake.offContract).toEqual([]);
 });
 
 test("a post's words change, a stale words revision is refused, and a removed post leaves its reply", async () => {
@@ -724,6 +865,44 @@ test("a question taken back is withdrawn and drops out of the tree", async () =>
   heldTheContract(running, 3);
 });
 
+test("undo remakes a retracted question with its kind, multiple flag, urgency and place", async () => {
+  const running = launch();
+  const path = `/api/v2/issues/${KEY}/asks`;
+  const place = { after: comment(IDS.personPost), under: `dispatch://${KEY}` };
+  const question = "Should the log show sizes?";
+  const options = [{ label: "Show them" }, { label: "Hide them" }];
+  const first = await send(running, "POST", path, { ...place, options, question });
+  expect(first.status).toBe(201);
+  const { id } = (await first.json()) as { id: string };
+
+  const retracted = await send(running, "POST", `/api/v1/asks/${id}/resolve`, {
+    kind: "retracted",
+    reason: "Taken back.",
+  });
+  expect(retracted.status).toBe(200);
+  expect(await node(running, id)).toBeUndefined();
+
+  const remade = await send(running, "POST", path, {
+    ...place,
+    kind: "question",
+    multiple: false,
+    options,
+    question,
+    urgency: "med",
+  });
+  expect(remade.status).toBe(201);
+  const { id: remadeId } = (await remade.json()) as { id: string };
+  expect(remadeId).not.toBe(id);
+  const detail = await read(running, `/api/v1/asks/${remadeId}`);
+  expect(detail.status).toBe(200);
+  expect(await detail.json()).toMatchObject({
+    ask: { kind: "question", multiple: false, options, question, state: "open", urgency: "med" },
+  });
+  const roots = (await nodes(running)).filter((row) => row.parent.id === KEY);
+  expect(roots.map((row) => row.id)).toEqual([IDS.personPost, remadeId, IDS.answered, IDS.open]);
+  heldTheContract(running, 6);
+});
+
 function setStatus(running: Running, status: string): Promise<Response> {
   return send(running, "PATCH", `/api/v1/issues/${KEY}`, { status });
 }
@@ -756,7 +935,7 @@ test("a closed issue refuses a question and a node operation, and takes a post",
   heldTheContract(running, 5);
 });
 
-test("closing withdraws the open question, and reopening opens it again", async () => {
+test("Alice's close withdraws the question in Bob's first read, and reopening opens it again", async () => {
   const running = launch();
   const openAsks = async () =>
     (
@@ -765,10 +944,17 @@ test("closing withdraws the open question, and reopening opens it again", async 
       }[]
     ).map((row) => row.id);
 
-  await setStatus(running, "done");
-  const closed = (await node(running, IDS.open)) as Node & {
-    resolution?: { kind: string; reason: string; by: { id: string } };
+  const close = await as(running, "alice", `/api/v1/issues/${KEY}`, {
+    body: { status: "done" },
+    method: "PATCH",
+  });
+  expect(close.status).toBe(200);
+  const firstRead = await as(running, "bob", `/api/v2/issues/${KEY}/tree?view=conversation`);
+  expect(firstRead.status).toBe(200);
+  const { nodes: closedTree } = (await firstRead.json()) as {
+    nodes: (Node & { resolution?: { kind: string; reason: string; by: { id: string } } })[];
   };
+  const closed = closedTree.find((row) => row.id === IDS.open);
   const whileClosed = await openAsks();
   const answer = await send(running, "POST", `/api/v1/asks/${IDS.open}/answer`, {
     selected: ["A day"],
@@ -776,20 +962,37 @@ test("closing withdraws the open question, and reopening opens it again", async 
   await setStatus(running, "backlog");
   const reopened = (await node(running, IDS.open)) as Node & { resolution?: unknown };
 
-  expect(closed.resolution).toMatchObject({
-    by: { id: running.world.signedInAs.login },
+  expect(closed?.resolution).toMatchObject({
+    by: { id: "alice", kind: "user" },
     kind: "withdrawn",
     reason: `Withdrawn by the close of ${KEY}.`,
   });
-  expect(closed.words_revision).toBeUndefined();
+  expect(closed?.words_revision).toBeUndefined();
   expect(whileClosed).toEqual([]);
-  expect(await refusal(answer)).toEqual({ code: "ASK_CLOSED", status: 409 });
+  expect(await refusal(answer)).toEqual({ code: "ASK_RESOLVED", status: 409 });
   expect(reopened.resolution).toBeUndefined();
   expect(await openAsks()).toEqual([IDS.open]);
   expect((await node(running, IDS.answered)) as Node & { resolution?: unknown }).not.toHaveProperty(
     "resolution"
   );
   heldTheContract(running, 6);
+});
+
+test("a resolved question refuses an answer with ASK_RESOLVED", async () => {
+  const running = launch();
+  const path = `/api/v1/asks/${IDS.open}`;
+  const resolved = await send(running, "POST", `${path}/resolve`, {
+    kind: "resolved",
+    reason: "The retention policy already sets this.",
+  });
+  expect(resolved.status).toBe(200);
+
+  const answer = await send(running, "POST", `${path}/answer`, { selected: ["A day"] });
+  expect(await refusal(answer)).toEqual({ code: "ASK_RESOLVED", status: 409 });
+  expect(await node(running, IDS.open)).toMatchObject({
+    resolution: { kind: "resolved", reason: "The retention policy already sets this." },
+  });
+  heldTheContract(running, 3);
 });
 
 test("each write the fake takes is one event of the issue, and a read or a refused write is none", async () => {
@@ -810,6 +1013,38 @@ test("each write the fake takes is one event of the issue, and a read or a refus
   expect(seq()).toBe((before ?? 0) + 2);
 });
 
+test("repeating a node's current words keeps its revision and appends no issue event", async () => {
+  const running = launch();
+  const issueSequence = async () => {
+    const response = await read(running, `/api/v1/issues/${KEY}?referenced_by_count=none`);
+    expect(response.status).toBe(200);
+    const { last_seq } = (await response.json()) as { last_seq: number };
+    expect(last_seq).toEqual(expect.any(Number));
+    return last_seq;
+  };
+  const before = await issueSequence();
+  const edit = {
+    node: requirement(IDS.settled),
+    op: "text",
+    text: "Each log line names the source and destination.",
+  };
+  const changed = await ops(running, edit);
+  expect(changed.status).toBe(200);
+  const written = (await changed.json()) as {
+    nodes: { address: string; revision: string; state: string }[];
+  };
+  expect(written.nodes).toEqual([
+    { address: edit.node, revision: expect.any(String), state: "settled" },
+  ]);
+  expect(await issueSequence()).toBe(before + 1);
+
+  const repeated = await ops(running, { ...edit, revision: written.nodes[0]?.revision });
+  expect(repeated.status).toBe(200);
+  expect(await repeated.json()).toEqual(written);
+  expect(await issueSequence()).toBe(before + 1);
+  heldTheContract(running, 5);
+});
+
 test("each world starts from the seed, also where two worlds share the endpoints", async () => {
   const first = launch();
   await ops(first, { node: requirement(IDS.proposed), op: "settle" });
@@ -818,7 +1053,7 @@ test("each world starts from the seed, also where two worlds share the endpoints
   await ops(one, { node: requirement(IDS.proposed), op: "settle" });
 
   const second = launch();
-  const other = withConversationIssue(shellScenario().world);
+  const other = conversationScenario().world;
   const two = { fake: serve(shared.endpoints, other), world: other };
 
   expect((await node(first, IDS.proposed))?.state).toBe("settled");
@@ -898,6 +1133,48 @@ test("a node read of a post, a reply and a question answers the row as Dispatch'
   heldTheContract(running, 4);
 });
 
+test("a node-only read keeps an edited reply's provenance and canonical parent", async () => {
+  const running = launch();
+  const text = "Keep the newest **failed** run on top.";
+  const edited = await send(running, "PATCH", `/api/v1/comments/${IDS.personReply}`, {
+    body: text,
+  });
+  expect(edited.status).toBe(200);
+
+  const ref = comment(IDS.personReply);
+  const { body, status } = await nodeRead(running, ref, true);
+  const alice = { id: "alice", kind: "user", proven: true };
+  expect({ body, status }).toMatchObject({
+    body: {
+      edges: [],
+      node: {
+        changed_by: [alice],
+        id: IDS.personReply,
+        issue_key: KEY,
+        kind: "comment",
+        made_by: [alice],
+        parent: { id: IDS.agentReply, kind: "comment", ref: comment(IDS.agentReply) },
+        parent_version: null,
+        project: "CORE",
+        ref,
+        state: "live",
+        text,
+        visibility: "project",
+      },
+    },
+    status: 200,
+  });
+  const post = body.node;
+  expect(Date.parse(post.changed_at)).toBeGreaterThan(Date.parse(post.made_at));
+  expect(post.changed_at).toBe(post.edited_at);
+  expect(runs(post.text_tree)).toEqual([
+    ["Keep the newest ", []],
+    ["failed", ["strong"]],
+    [" run on top.", []],
+  ]);
+  heldTheContract(running, 2);
+});
+
 test("a node read names a row by a prefix of its id, and answers an unknown id as Dispatch does", async () => {
   const running = launch();
   const post = await send(running, "POST", `/api/v2/issues/${KEY}/comments`, {
@@ -914,6 +1191,11 @@ test("a node read names a row by a prefix of its id, and answers an unknown id a
   });
   expect(await nodeRead(running, comment(unknown))).toEqual({
     body: { code: "NOT_FOUND", error: `no comment at ${unknown}` },
+    status: 404,
+  });
+  const compact = IDS.personPost.replaceAll("-", "");
+  expect(await nodeRead(running, comment(compact))).toEqual({
+    body: { code: "NOT_FOUND", error: `no comment at ${compact}` },
     status: 404,
   });
   expect(running.fake.unanswered).toEqual([]);

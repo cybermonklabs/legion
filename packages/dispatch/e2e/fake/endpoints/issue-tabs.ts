@@ -3,7 +3,6 @@ import type { Actor, ArtifactWithTrees } from "@legion/contracts";
 import { hasContainerDirective } from "@legion/proof-editor/markdown-directives";
 import type { Result } from "../../../web/src/api/paths";
 import { compareTimestamps } from "../../../web/src/lib/timestamps";
-import type { DocumentBlock } from "../documents";
 import {
   answers,
   type Endpoint,
@@ -17,7 +16,7 @@ import {
 } from "../endpoint";
 import { stateOf } from "../issue-state";
 import { specDocuments } from "../spec-documents";
-import { type Issue, issuesOf, type World } from "../world";
+import { type Issue, type IssueDocument, issuesOf, type World } from "../world";
 import { issueAskRow } from "./threads";
 
 type DocumentRead = Result<"/api/v1/me/documents/{id}/read", "get">;
@@ -38,9 +37,8 @@ export type SpecArtifact = Omit<ArtifactWithTrees, "version_count" | "versions">
 interface HeldSpec {
   readonly issue: Issue;
   readonly artifact: SpecArtifact;
-  readonly blocks: readonly DocumentBlock[];
+  readonly document: IssueDocument;
   readonly latest: SpecVersion;
-  readonly text: string;
 }
 
 const documentReads = new WeakMap<World, Map<string, DocumentRead>>();
@@ -154,8 +152,7 @@ export function issueTabReads(
     if (issue?.spec === undefined || artifact === undefined || latest === undefined) {
       return undefined;
     }
-    const { blocks, markdown } = specDocuments().read(world, issue.spec);
-    return { artifact, blocks, issue, latest, text: markdown };
+    return { artifact, document: issue.spec, issue, latest };
   }
 
   function specOfIssue(world: World, key: string | undefined): HeldSpec {
@@ -176,10 +173,10 @@ export function issueTabReads(
   }
 
   const text: Endpoint = getEndpoint("/api/v1/artifacts/{id}/text", (world, ask) => {
-    const { artifact, latest, text: markdown } = document(world, named(text, ask).id);
+    const { artifact, document: spec, latest } = document(world, named(text, ask).id);
     return {
       asks: [],
-      markdown,
+      markdown: specDocuments().text(world, spec),
       token: `${artifact.id}:${latest.number}`,
       unsettled: false,
       version: latest.number,
@@ -192,17 +189,18 @@ export function issueTabReads(
       if (ask.query.getAll("include").join(",") !== "blocks") {
         throw new UnmodelledQuery("expected include=blocks");
       }
-      const spec = document(world, named(blocks, ask).id);
-      const { artifact, latest } = spec;
+      const { artifact, document: spec, latest } = document(world, named(blocks, ask).id);
       return {
-        blocks: spec.blocks.map(({ from, id, to, token, type }) => ({
-          from,
-          id,
-          references: { asks: 0, comments: 0 },
-          to,
-          token,
-          type,
-        })),
+        blocks: specDocuments()
+          .read(world, spec)
+          .blocks.map(({ from, id, to, token, type }) => ({
+            from,
+            id,
+            references: { asks: 0, comments: 0 },
+            to,
+            token,
+            type,
+          })),
         created_at: artifact.created_at,
         created_by: artifact.created_by,
         id: artifact.id,
@@ -274,7 +272,7 @@ export function issueTabReads(
 
   const coverage: Endpoint = getEndpoint("/api/v1/issues/{key}/coverage", (world, ask) => {
     const spec = specOfIssue(world, named(coverage, ask).key);
-    if (spec.text.includes(":::requirement")) {
+    if (specDocuments().text(world, spec.document).includes(":::requirement")) {
       throw new UnmodelledRequest("the fake reads no requirement block of a spec");
     }
     return {
@@ -383,7 +381,8 @@ export function issueTabReads(
       const { artifact, latest } = spec;
       const specRef = `dispatch://${spec.issue.key}/spec`;
       const trees = ask.headers.get("dispatch-trees") === "1";
-      const edges = [...spec.blocks]
+      const blocks = view.length === 1 ? [] : specDocuments().read(world, spec.document).blocks;
+      const edges = [...blocks]
         .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
         .map((block) => ({
           created_at: latest.created_at,
@@ -420,7 +419,7 @@ export function issueTabReads(
           source_seq: null,
         }));
       return answers({
-        edges: view.length === 1 ? [] : edges,
+        edges,
         node: {
           changed_at: latest.created_at,
           changed_by: [...latest.authors],

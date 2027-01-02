@@ -1,4 +1,11 @@
-import type { Actor, Agent, AgentPodRow, AgentStateRow, InboxRow } from "@legion/contracts";
+import type {
+  Actor,
+  Agent,
+  AgentPodRow,
+  AgentStateRow,
+  InboxRow,
+  IssueAskRow,
+} from "@legion/contracts";
 import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import type { Result } from "../../web/src/api/paths";
 
@@ -39,9 +46,54 @@ export interface AskThread {
   readonly at: string;
   readonly question: string;
   readonly options: readonly string[];
-  readonly answer: { readonly by: string; readonly selected: readonly string[] } | null;
+  readonly answer: {
+    readonly by: string;
+    readonly selected: readonly string[];
+    readonly at?: string;
+    readonly text?: string | null;
+  } | null;
+  readonly resolution?: NonNullable<IssueAskRow["resolution"]>;
   readonly replies: readonly ThreadReply[];
   readonly readThrough: string | null;
+}
+
+export type ConversationKind = "comment" | "ask" | "requirement" | "check";
+export type ConversationProposal = "proposed" | "settled";
+
+export interface ConversationNode {
+  kind: ConversationKind;
+  id: string;
+  author: Actor;
+  text: string;
+  madeAt: string;
+  editedAt: string | null;
+  under: string;
+  reply: boolean;
+  state: "live" | "deleted" | "withdrawn" | ConversationProposal | "gone";
+  before: ConversationProposal | null;
+  removed: { by: Actor; at: string } | null;
+  revision: number;
+  options: readonly string[];
+  answer: {
+    by: string;
+    selected: string[];
+    text: string | null;
+    at: string;
+    firstAt: string;
+  } | null;
+  resolution: { kind: string; reason: string; by: Actor; at: string } | null;
+  closeWithdrew: boolean;
+  readThrough: string | null;
+  serves: string[];
+  fields: Record<string, string>;
+}
+
+export interface ConversationState {
+  rows: ConversationNode[];
+  revision: number;
+  readonly threadViews: (graph: ConversationState) => AskThread[];
+  readonly reply: (graph: ConversationState, question: string, reply: ThreadReply) => void;
+  readonly close: (graph: ConversationState, at: string | null, by: Actor | null) => void;
 }
 
 type SessionAskCount = NonNullable<Result<"/api/v2/me/asks/by-session", "get">["sessions"]>[number];
@@ -60,6 +112,7 @@ export interface World {
   readonly asksWaiting: number;
   readonly inbox: readonly InboxRow[];
   readonly credentialRequests: readonly CredentialRequest[];
+  readonly conversations: Map<string, ConversationState>;
   readonly threads: readonly AskThread[];
   readonly issues: readonly Issue[];
   readonly at: string;
@@ -102,6 +155,7 @@ export function world(given: WorldInput = {}): World {
     asksBySession: [],
     asksWaiting: 0,
     at: "2026-01-01T00:00:10.000Z",
+    conversations: new Map(),
     credentialRequests: [],
     inbox: [],
     issues: [],
@@ -110,6 +164,26 @@ export function world(given: WorldInput = {}): World {
     signedInAs: person(),
     threads: [],
     ...given,
+  };
+}
+
+export function servedWorld(seed: World): World {
+  const conversations = new Map(
+    [...seed.conversations].map(([key, graph]) => [
+      key,
+      { ...graph, rows: structuredClone(graph.rows) },
+    ])
+  );
+  const threads = seed.threads.filter((thread) => !conversations.has(thread.issue.key));
+  return {
+    ...seed,
+    conversations,
+    get threads() {
+      return [
+        ...threads,
+        ...[...conversations.values()].flatMap((graph) => graph.threadViews(graph)),
+      ];
+    },
   };
 }
 

@@ -24,9 +24,9 @@ an edit to `web/src` redraws the open page in about a second. The fake answers f
 stubbed browser rows use. It answers a request it does not model with 501 and lists it, with any
 answer the API contract does not hold, at the `/__fake/report` address it prints.
 `--scenario conversation` opens one issue's Conversation with posts, questions, requirements and
-checks. Its writes show on the page and in the next read, from state held in memory until the
-fake restarts. The fake sends no live event after a write, so a change shows in a second tab
-only after that tab reads again.
+checks. The tree and thread reads use the same in-memory rows until the fake restarts.
+Conversation edits show in another tab when that tab reads again.
+The Spec socket shares live edits between signed-in readers.
 
 To see how the page looks while an answer is slow, or after it is refused, post a rule as JSON to
 the fake's `/__fake/answer` address, which the command also prints:
