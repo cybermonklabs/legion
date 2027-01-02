@@ -283,6 +283,7 @@ it("a terminal session answers done for a delivery this server's Stop withdrew, 
   const written: ModCallArguments["session.message"][] = []
   const answer = Promise.withResolvers<ModCallResults["session.message"]>()
   const armed = Promise.withResolvers<string>()
+  const pressed = Promise.withResolvers<void>()
   const terminal = modSession({
     link: {
       connected: () => true,
@@ -345,6 +346,7 @@ it("a terminal session answers done for a delivery this server's Stop withdrew, 
             async key(_, { ready, current, beforeWrite }) {
               if (!(await ready()) || !current()) return false
               beforeWrite()
+              pressed.resolve()
               return true
             },
           },
@@ -388,6 +390,7 @@ it("a terminal session answers done for a delivery this server's Stop withdrew, 
     expect(written[0]?.message).toMatchObject({ messageId, text: "Dispatch's stored body" })
     const stopped = turnStop.stopTurn(turn)
     const token = await armed.promise
+    await pressed.promise
     answer.resolve({ as: "row", deny: "a Stop withdrew it", withdrawn: true })
     terminal.observe({
       kind: "turn-complete",

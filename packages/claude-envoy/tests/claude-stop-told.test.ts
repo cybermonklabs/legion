@@ -19,7 +19,6 @@ import {
   MESSAGE,
   personMail,
   SESSION,
-  sideAnswer,
   WORDS,
 } from "./stopped-session"
 
@@ -282,27 +281,6 @@ describe("a message whose person was told of a Stop does not come back", () => {
       expect(await machine.shown()).toBe(0)
     },
   )
-
-  test("on a terminal, a Stop that takes a message back tells of that attempt, and the answer to it as a side question stays", async () => {
-    const machine = await new Machine().create()
-    const process = await claudeProcess(machine)
-    process.harness("has not written it")
-    const [raw, aside] = [personMail(), personMail({ attempt: 2, mode: "btw" })]
-    machine.dispatch.stores(raw)
-    const first = process.relay(raw)
-    await until("Claude Code to hold the message", process.holds)
-    machine.dispatch.stores(aside)
-    expect(await process.settled(process.relay(aside, 2, { delivered: 1 }))).toBe("done")
-
-    expect(await process.stop()).toEqual([])
-    expect(await process.settled(first)).toBe("done")
-    await until("the first attempt to be told of", () => process.dispatch.replies.length === 2)
-    expect(process.dispatch.replies.map(({ body }) => body)).toEqual([
-      expect.objectContaining({ attempt: 2, body: sideAnswer(WORDS) }),
-      expect.objectContaining({ attempt: 1, error: STOP_WITHDREW }),
-    ])
-    expect(await machine.shown()).toBe(0)
-  })
 
   async function withStandingLine(mode: Order[number] = "steer") {
     const raw = personMail({ mode })

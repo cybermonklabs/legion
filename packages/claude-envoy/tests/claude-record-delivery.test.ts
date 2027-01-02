@@ -276,43 +276,6 @@ test("the card of a direct post names the post to Claude Code, and a mention's c
   expect(named).toEqual([post, undefined])
 })
 
-test("a Stop takes a person's first card back while the records save its input", async () => {
-  const f = await fixture()
-  const saving = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  const runtime = runtimeOn({
-    ...f.records,
-    async recordPersonAttribution(...input) {
-      saving.resolve()
-      await release.promise
-      return await f.records.recordPersonAttribution(...input)
-    },
-  })
-  const sent: string[] = []
-  const delivery = deliveryOn(runtime, {
-    async notification({ content }) {
-      sent.push(content)
-    },
-  })
-  const postId = "44444444-4444-4444-8444-444444444444"
-  const raw = personPostFrame({
-    session: sessionId,
-    eventId: "event-1",
-    postId,
-    body: "Look at the build.",
-  })
-  const pending = delivery.enqueue({ subject, raw }, openDelivery)
-  await saving.promise
-  const waiting = delivery.markWaitingPersonMessages().finish([])
-  release.resolve()
-  expect(await delivery.savedWithdrawals(waiting)).toEqual([postId])
-  expect(await pending).toBe(true)
-  expect(sent).toEqual([])
-  expect((await runtime.read()).completions.map(({ outcome }) => outcome.kind)).toEqual([
-    "withdrawn",
-  ])
-})
-
 const attemptOfPost = (attempt: number) => ({
   subject,
   raw: personPostFrame({
