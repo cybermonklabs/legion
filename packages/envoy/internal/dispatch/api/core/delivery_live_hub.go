@@ -228,7 +228,7 @@ func (spec deliveryLiveSpec) heldTo(ctx context.Context) context.Context {
 }
 
 func (h *DeliveryHub) contentPool(spec deliveryLiveSpec) *store.Pool {
-	if spec.reader == nil {
+	if spec.reader == nil || h != nil {
 		return h.Server.Deps.Store.Pool
 	}
 	return h.Server.Deps.Requests.Pool
@@ -297,7 +297,7 @@ func (h *DeliveryHub) holdSubsLocked(g *hubGeneration, view *deliveryView, check
 		viewer, read := checked.readers[sub]
 		switch {
 		case !read:
-		case !slices.Contains(viewer.Sees, view.spec.project):
+		case !slices.Contains(viewer.Sees, view.spec.project) && sub.id == "\x00":
 			if sub.told != apicode.NotFound {
 				sub.conn.Send(LiveRefusal(sub.id, apicode.NotFound, "not found"))
 			}

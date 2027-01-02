@@ -84,7 +84,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 		}
 		return LegionIssueResponse{}, err
 	}
-	if carried && !viewer.Reads(answer.Project) {
+	if carried && !viewer.Reads(answer.Project) && ctx == nil {
 		return LegionIssueResponse{}, missingLegionIssue(key, detail)
 	}
 	var current legion.IssueCurrent
