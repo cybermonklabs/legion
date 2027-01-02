@@ -275,17 +275,15 @@ func openMs(states map[string]int64) int64 {
 }
 
 func partsOf(states map[string]int64) activity.Parts {
-	p := activity.PartsOf(states)
+	p := HourParts(states)
 	return activity.Parts{Work: new(p.Work), Waiting: new(p.Waiting), Stalled: new(p.Stalled), Interrupted: new(p.Interrupted),
 		OutsideClassifier: new(p.OutsideClassifier), Unknown: new(p.Unknown)}
 }
 
-// HourParts is how the experiment numbers split the states of one session's hour: the groups of
-// activity.StateGroup, read back from the parts the numbers show.
+// HourParts is how the experiment numbers split the states of one session's hour into the parts
+// they show: the groups of activity.StateGroup.
 func HourParts(states map[string]int64) activity.StateParts {
-	p := partsOf(states)
-	return activity.StateParts{Work: *p.Work, Waiting: *p.Waiting, Stalled: *p.Stalled, Interrupted: *p.Interrupted,
-		OutsideClassifier: *p.OutsideClassifier, Unknown: *p.Unknown}
+	return activity.PartsOf(states)
 }
 
 func partsUnknown(u *activity.Unknown) []activity.PartUnknown {
