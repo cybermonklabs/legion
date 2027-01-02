@@ -36,9 +36,7 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 			return err
 		}
 	}
-	if err := w.retireUnrecordedEndsOfDroppedTasks(ctx, snapshot); err != nil {
-		return err
-	}
+	retired := w.retireUnrecordedEndsOfDroppedTasks(ctx, snapshot)
 	replaced := func(a dispatch.WorkflowAttempt) bool { return !a.Current && a.Report == nil }
 	var tasks []string
 	for _, slot := range snapshot.Tasks {
@@ -52,12 +50,12 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 		}
 	}
 	if len(tasks) == 0 {
-		return nil
+		return retired
 	}
-	return w.dropTurnsOf(ctx, snapshot, tasks, func(launch store.SavedTaskLaunch) bool {
+	return errors.Join(retired, w.dropTurnsOf(ctx, snapshot, tasks, func(launch store.SavedTaskLaunch) bool {
 		a, found := taskAttemptOf(snapshot, launch.Attempt)
 		return taskLeftPlan(snapshot, launch) || found && replaced(a)
-	})
+	}))
 }
 
 func (w *workflowRuntime) retireUnrecordedEndsOfDroppedTasks(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
