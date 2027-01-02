@@ -183,7 +183,7 @@ var (
 	PageTokenCaller = v2Only("PAGE_TOKEN_CALLER", http.StatusBadRequest, "The page_token is another caller's: another key owner made the continuation.")
 	// PageTokenOffset is a query that holds the key offset, whatever its value, beside page_token
 	// or beside continuation=true: the token's place is the page's offset.
-	PageTokenOffset = v2Only("PAGE_TOKEN_OFFSET", http.StatusBadRequest, "The query holds offset beside page_token or beside continuation=true: the token's place is the page's offset.")
+	PageTokenOffset = pairedInV2Only(InvalidInput, "PAGE_TOKEN_OFFSET", http.StatusBadRequest, "The query holds offset beside page_token or beside continuation=true: the token's place is the page's offset.")
 	// PageTokenExpired is a page_token whose token or list is past its expiry, 15 minutes after its
 	// first page, whether or not the server still holds it, whose list's saved keys are gone, whose
 	// first page's reader saw a project the caller does not see now, or whose list holds an issue the

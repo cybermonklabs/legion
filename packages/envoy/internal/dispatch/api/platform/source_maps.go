@@ -74,7 +74,7 @@ func NamesSourceMap(r *http.Request) bool {
 
 func (s *Server) getSourceMap(w http.ResponseWriter, r *http.Request) {
 	file := strings.TrimPrefix(r.URL.Path, sourceMapPath)
-	if refusal := core.UnstorableText("path parameter "+sourceMapWildcard, file); refusal != nil {
+	if refusal := core.UnstorableText(sourceMapWildcard, "path parameter "+sourceMapWildcard, file); refusal != nil {
 		s.WriteHandlerError(w, r, refusal)
 		return
 	}

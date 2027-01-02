@@ -615,10 +615,6 @@ func (s *Server) SignInLogin(r *http.Request) (string, error) {
 
 var ErrShuttingDown = Errorf(apicode.ShuttingDown, "the server is shutting down")
 
-func InputErrorf(input string, code apicode.Code, format string, args ...any) *apicode.Refused {
-	return apicode.RefuseInput(input, code, format, args...)
-}
-
 func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, err error) {
 	if caller, ok := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); ok {
 		return caller.Actor, caller.Human, caller.Err
@@ -1645,7 +1641,7 @@ func ReadPastForm(body io.Reader) error {
 }
 
 func InvalidJSONBody(err error) error {
-	return Errorf(apicode.InvalidJSON, "invalid JSON body: %s", JSONFaultText(err))
+	return InputErrorf(MistypedMember(err), apicode.InvalidJSON, "invalid JSON body: %s", JSONFaultText(err))
 }
 
 // WriteTreesJSON answers r with body, a list whose texts carry display trees where r asked for them.

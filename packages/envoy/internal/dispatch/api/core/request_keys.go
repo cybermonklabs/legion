@@ -283,7 +283,7 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		form := RequestRefusalForm(r)
+		form := RequestRefusalForm(r).Kept()
 		replayed := body
 		if held.Problem != nil {
 			replayed, err = held.Problem.Restore(*held.Status, body)

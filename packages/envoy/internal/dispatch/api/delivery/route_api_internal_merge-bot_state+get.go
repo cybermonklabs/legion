@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"first_group_at is the pass time of the repository's first group, kept after the retention prunes that group. " +
 			"group_at is the last proposal at or before at, and active_stagings the stagings in progress at at. " +
 			"Ranks have the same visibility as group reads. " +
-			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. An at that is not an RFC 3339 time returns 400 INVALID_QUERY. " +
+			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. An at that is not an RFC 3339 time returns 400 INVALID_INPUT. " +
 			"An at before the group retention cutoff returns 410 MERGE_BOT_DAY_NOT_KEPT. " +
 			"A Dispatch with no merge bot records returns 404 FEATURE_OFF.",
 		Handler: MergeBotState(s), Query: MergeBotStateQuery{},
@@ -28,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.RepositoryPathInvalidRefusal,
 			{Condition: apicode.MergeBotUnconfigured, Code: apicode.FeatureOff},
-			{Condition: apicode.MergeBotStateQueryInvalid, Code: apicode.InvalidQuery},
+			core.ValueInvalidRefusal,
 			{Condition: apicode.MergeBotStateBeforeRetention, Code: apicode.MergeBotDayNotKept},
 		},
 	}

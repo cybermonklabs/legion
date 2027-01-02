@@ -37,7 +37,7 @@ var (
 	// SourceMapNameHoldsNUL is a name in GET /assets/{chunk}.js.map that holds U+0000.
 	SourceMapNameHoldsNUL = Condition{"source map name holds a nul character"}
 	// SourceMapNameNotUTF8 is a name in GET /assets/{chunk}.js.map that holds a byte that is not
-	// UTF-8, answered INVALID_UTF8.
+	// UTF-8.
 	SourceMapNameNotUTF8 = Condition{"source map name not utf-8"}
 )
 
@@ -180,12 +180,4 @@ var (
 	// Whether the caller wrote the post or the ask is read from its row, so the handler decides
 	// it, after the row is found.
 	NotTheAuthor = Condition{"caller not the author"}
-)
-
-// The conditions of what a deployment configures.
-var (
-	// TestModelUnserved is a request whose Dispatch-Test-Model header names a test model, on a
-	// Dispatch that runs without its test hooks or that lists no test model of that name
-	// (DISPATCH_TEST_MODELS).
-	TestModelUnserved = Condition{"test model not served"}
 )

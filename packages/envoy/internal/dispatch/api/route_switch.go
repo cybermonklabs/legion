@@ -331,7 +331,7 @@ func (served *routeSwitch) choose(w http.ResponseWriter, admitted admission, bod
 	}
 	query, err := url.ParseQuery(read.URL.RawQuery)
 	if err != nil && dated && graph.QueryNames(r.URL.RawQuery, core.AsOfParameter) {
-		return nil, nil, core.Errorf(apicode.InvalidAsOf, undecodableAsOf, err)
+		return nil, nil, core.InputErrorf(core.AsOfParameter, apicode.InvalidAsOf, undecodableAsOf, err)
 	}
 	if err != nil {
 		return nil, nil, core.Errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)

@@ -26,6 +26,29 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func admittedProbes(t *testing.T) (testserver.TestServerOptions, func(route core.ApiRouteForTest, query string) *http.Request) {
+	t.Helper()
+	const daemonToken = "notice-daemon"
+	issuer, broker, daemon := apitest.NewServiceTokenIssuer(t), ciphertokentest.NewStubBroker(t), testserver.NewBrokerCaller(t)
+	broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, "TEST"))
+	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
+	options := testserver.TestServerOptions{
+		Register: apptest.RegisterModules,
+		Oidc:     issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
+		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
+		BrokerTokens:           apitest.StubBrokerTokens(t, broker),
+	}
+	return options, func(route core.ApiRouteForTest, query string) *http.Request {
+		if route.Caller.Kind != core.CallerNoticeDaemonForTest {
+			return testserver.AsOfProbe(route, query, reader)
+		}
+		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, testserver.RouteProbeBodyValue(route))
+		request.URL.RawQuery = query
+		request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
+		return request
+	}
+}
+
 func asOfNotServedMessage(name string) string {
 	return "as_of: " + name + " holds no history; it answers the present only"
 }
@@ -112,7 +135,8 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
 // decoder reads (apiRoute.decoded) and that answers no past time declares no as_of: it answers as_of
 // 400 QUERY_KEY_UNKNOWN, as it answers every key it does not declare, and a query that does not
-// decode 400 INVALID_QUERY, and its handler never runs. Every row of kind answers runs its handler
+// decode 400 INVALID_QUERY, or INVALID_INPUT where the route follows the cases, and its handler never
+// runs. Every row of kind answers runs its handler
 // once, with the cut on its context, rounded down to the microsecond; sent again with no as_of, it
 // runs its handler with no cut. The test identity records the person it resolves, a write, and the
 // cut decorator refuses every write under a cut, so a row whose caller rule implies a scope
@@ -122,26 +146,9 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
-	issuer := apitest.NewServiceTokenIssuer(t)
-	const daemonToken = "notice-daemon"
-	broker, daemon := ciphertokentest.NewStubBroker(t), testserver.NewBrokerCaller(t)
-	broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, "TEST"))
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Register:  apptest.RegisterModules,
-		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
-		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
-		BrokerTokens:           apitest.StubBrokerTokens(t, broker),
-	})
-	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
-	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
-		if route.Caller.Kind != core.CallerNoticeDaemonForTest {
-			return testserver.AsOfProbe(route, query, reader)
-		}
-		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, testserver.RouteProbeBodyValue(route))
-		request.URL.RawQuery = query
-		request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
-		return request
-	}
+	options, probeOf := admittedProbes(t)
+	options.TestHooks = true
+	_, _, _, served := testserver.NewRegisteredTestServer(t, options)
 	mounted := api.ServerMountedRoutesForTest(served)
 	const (
 		asOf    = "2026-01-02T03:04:05.123456789Z"
