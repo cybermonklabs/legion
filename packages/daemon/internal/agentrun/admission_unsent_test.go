@@ -146,7 +146,8 @@ func TestTheGateHoldsAWaitForTheAgentsOwnJobWhileItStands(t *testing.T) {
 // hours away.
 //
 // Controls (run first): a hold that ends only at the wait's time, one that ends before the daemon has confirmed the
-// later end, and one that takes a compaction for a later turn each fail a step.
+// later end, one that takes a compaction for a later turn, and one that ends when the agent works in the later turn
+// (the rule by which the launcher sends the wait no more) each fail a step.
 func TestAWaitForTheAgentsOwnJobHoldsUntilTheDaemonHasWhatEndsItEarly(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

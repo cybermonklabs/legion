@@ -26,26 +26,27 @@ import (
 const lateReceipt = "historical"
 
 type savedRequest struct {
-	key        string
-	path       string
-	request    launcherwire.SavedRequest
-	issue      string
-	attempt    string
-	launch     uint64
-	number     uint64
-	savedAt    time.Time
-	wakeAt     time.Time
-	ownJob     bool
-	passed     bool
-	earlier    bool   // Only of a report: a wait is of the launch that its file names.
-	over       string // Why a wait does not count any more, and empty while it counts.
-	unreadable error
-	failure    error
-	kept       bool
-	answered   bool
-	refused    bool
-	answer     launcherwire.SavedAnswer
-	receipt    string
+	key         string
+	path        string
+	request     launcherwire.SavedRequest
+	issue       string
+	attempt     string
+	launch      uint64
+	number      uint64
+	savedAt     time.Time
+	wakeAt      time.Time
+	ownJob      bool
+	passed      bool
+	earlier     bool   // Only of a report: a wait is of the launch that its file names.
+	over        string // Why a wait does not count any more, and empty while it counts.
+	overForHold string // over without passed: why a wait holds the actor no more (stands).
+	unreadable  error
+	failure     error
+	kept        bool
+	answered    bool
+	refused     bool
+	answer      launcherwire.SavedAnswer
+	receipt     string
 }
 
 func (s savedRequest) report() bool {
@@ -66,9 +67,11 @@ func (s savedRequest) unsent() bool {
 	return s.request != nil && !s.answered && !s.earlier && s.over == "" && !errors.Is(s.failure, ErrNoLogin)
 }
 
-// stands says of a wait that it still counts: its time has not passed, nothing later of its launch is saved, its
-// launch is the agent's, and Dispatch did not refuse it. An unanswered wait stands too.
-func (s savedRequest) stands() bool { return s.wait() && s.over == "" && !s.refused }
+// stands says of a wait that it still holds the actor: its time has not passed, nothing later of its launch is saved,
+// its launch is the agent's, and Dispatch did not refuse it. An unanswered wait stands too, and so does one that the
+// launcher sends no more because the agent has worked in a later turn (passed): Dispatch ends that wait only once the
+// daemon has the end of that later turn, and until then the hold is the runner's (endedEarly).
+func (s savedRequest) stands() bool { return s.wait() && s.overForHold == "" && !s.refused }
 
 func (s savedRequest) undecided() bool { return s.unsent() && !errors.Is(s.failure, ErrNotYet) }
 
@@ -149,6 +152,9 @@ func inOrder(requests []savedRequest, launch journal.Launch, programRuns bool, n
 	for i := range requests {
 		if requests[i].wait() {
 			requests[i].over = whyOver(requests[i], requests[i+1:], launch, programRuns, now)
+			unpassed := requests[i]
+			unpassed.passed = false
+			requests[i].overForHold = whyOver(unpassed, requests[i+1:], launch, programRuns, now)
 		}
 	}
 }

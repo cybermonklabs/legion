@@ -43,17 +43,18 @@ var ErrAdmissionClosed = errors.New("turn admission is closed")
 // EndsUnsent, WaitsUnsent and ReportsUnsent say what the runner still has to send out of the actor, which
 // nothing sends while the actor is suspended: the end of a turn that the daemon has not confirmed, and a
 // declared wait or a report saved on the disk that Dispatch has not answered. A saved wait that no longer
-// counts (its time passed, a later request of its launch is saved, or its launch is not the agent's) and a
-// report of an earlier launch do not count. When the runner cannot read every saved request, it says that
-// both may wait.
+// counts (its time passed, a later request of its launch is saved, its launch is not the agent's, or the agent
+// has worked in a later turn) and a report of an earlier launch do not count. When the runner cannot read every
+// saved request, it says that both may wait.
 //
 // OwnJobWait says that a declared wait for the agent's own job stands on the disk, answered or not: its time has
 // not passed, nothing later of its launch is saved, its launch is the agent's, and Dispatch did not refuse it. It
 // holds the actor from the moment the agent saves the wait, before the daemon's own read of Dispatch has seen it.
-// It holds until the daemon has what makes Dispatch end the wait before its time (endedEarly), and the daemon's read of
-// Dispatch holds the actor from then until Dispatch has ended it. EarliestDeadline is the earliest wake time of the
-// declared waits that stand and that Dispatch does not end early, and zero when none has one. When the runner cannot
-// read every saved request, OwnJobWait is true.
+// It holds until the daemon has what makes Dispatch end the wait before its time (endedEarly), also after the agent
+// has worked in a later turn and the launcher sends the wait no more, and the daemon's read of Dispatch holds the
+// actor from then until Dispatch has ended it. EarliestDeadline is the earliest wake time of the declared waits that
+// stand and that Dispatch does not end early, and zero when none has one. When the runner cannot read every saved
+// request, OwnJobWait is true.
 type Admission struct {
 	Closed           bool
 	TurnOpen         bool
