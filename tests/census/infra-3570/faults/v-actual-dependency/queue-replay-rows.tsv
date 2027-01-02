@@ -1,0 +1,4 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+8478bdd2a5770fab59d05aaecc02e1b7e3dfe954bd850b7b28dd93799bb8a0d7	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_1	TestPlanDependencyUsesTheContainingIssuesProtectedFinalization	whole_issue_admission	treatment	-	-
+8478bdd2a5770fab59d05aaecc02e1b7e3dfe954bd850b7b28dd93799bb8a0d7	bazel	//scripts:merger_native_queue_replay_test	native_queue_replay	-	treatment	-	-
+8478bdd2a5770fab59d05aaecc02e1b7e3dfe954bd850b7b28dd93799bb8a0d7	bazel	//scripts:merger_native_queue_replay_test	native_queue_replay	-	control	6	tests/census/infra-3570/faults/v-actual-dependency/6-queue-replay.patch
