@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+filegroup(
+    name = "files",
+    srcs = ["ctl_test.go"],
+)
+
+go_test(
+    name = "ctl_test",
+    size = "small",
+    srcs = ["ctl_test.go"],
+    args = ["$(locations :files)"],
+    data = [":files"],
+)
