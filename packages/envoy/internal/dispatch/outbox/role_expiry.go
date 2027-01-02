@@ -462,9 +462,6 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			if item.forward.keptFor != "" || item.forward.storedByRoleService() {
 				record.outcome = expiryKept
 			}
-			if item.answerEvent {
-				record.holder = item.forward.reachedHolder()
-			}
 			records = append(records, record)
 		case sendRefused:
 			if item.held.controllerFeed {
