@@ -34,6 +34,7 @@ import {
   resolveAsk,
   userHeaders,
 } from "./api";
+import { replyRowId } from "./inbox-threads";
 import { issuePage, presetChooser, presetMenu, presetRow } from "./issue-page";
 
 export const THREADS = "Threads";
@@ -180,6 +181,36 @@ export function newThreadPanel(page: Page): Locator {
 
 export function backToList(page: Page): Locator {
   return threadsView(page).getByRole("button", { exact: true, name: BACK_TO_LIST });
+}
+
+export function shippedThreads(page: Page): Locator {
+  return issuePage(page).locator("#issue-threads-panel");
+}
+
+export function shippedList(page: Page): Locator {
+  return shippedThreads(page).getByRole("list", { exact: true, name: THREADS });
+}
+
+export function shippedRow(page: Page, id: string): Locator {
+  return shippedList(page).locator(`[data-inbox-row="${replyRowId(id)}"]`);
+}
+
+export function shippedPane(page: Page): Locator {
+  return shippedThreads(page).locator("[data-testid='inbox-pane']");
+}
+
+export function shippedTurn(page: Page, id: string): Locator {
+  return shippedPane(page).locator(`[data-inbox-thread-turn="${id}"]`);
+}
+
+export function shippedNewThread(page: Page): Locator {
+  return shippedThreads(page)
+    .locator("[data-issue-threads-head]")
+    .getByRole("button", { exact: true, name: NEW_THREAD });
+}
+
+export function shippedNewThreadBox(page: Page): Locator {
+  return shippedThreads(page).locator("[data-issue-threads-new]");
 }
 
 export const READER = "alice";
@@ -1216,6 +1247,16 @@ export async function pressThreads(page: Page): Promise<void> {
 
 export async function expectThreadsDrawn(page: Page, where: string): Promise<void> {
   await expect(threadsView(page), `${where} draws no Threads view`).toBeVisible();
+}
+
+export async function loadShippedThreads(page: Page, key: string, id?: string): Promise<void> {
+  const path = threadsPath(key, id);
+  await page.goto(path);
+  await expect(issuePage(page), `${path} drew no [data-issue-page]`).toHaveCount(1);
+  await expect(
+    id === undefined ? shippedNewThread(page) : shippedTurn(page, id),
+    `${path} draws no Threads tab, or not the thread it names`
+  ).toHaveCount(1);
 }
 
 export async function loadThreads(page: Page, key: string, id?: string): Promise<void> {
