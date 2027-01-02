@@ -349,18 +349,12 @@ In the release of that code, do not drop or rename a table or column, change a c
   PostgreSQL then passes each insert, update, delete, `on conflict` and row lock of those builds on to the table.
   The view has `security_invoker` and each column that those builds name, and the table keeps a unique constraint for each of their conflict targets.
   The row policies go with the table to its new name, so where its class changes, the same migration replaces them with those of `rowSecurityPolicySQL`.
-  A test runs a shipped build on the view: its statements are prepared before the migration, it writes while the migration runs, and no write fails or waits over 3 seconds (`TestThePreviousReleaseAgreesAcrossTheMigration`, for `answer_agreements`).
+  A test runs a shipped build on the view: its statements are prepared before the migration, it writes while the migration runs, and no write fails or waits over 3 seconds.
 
 - An old place may go in the release after the one that stops using it, if production cannot go back behind that first release, the program of the first release neither reads nor writes the place, and no job or login outside the server names it.
+  Where triggers keep the old place in step, cut them off in a file of its own, which first compares the two and stops where they differ.
+  Drop the table in the next file and delete what it left elsewhere in the one after, so that no file holds the locks of another (`TestTheOldPlacesOfAnAgreementAreGone`, for the places before `agreements`).
   The key fill of the first release may still list the place, if no fill runs from the merge of the release that deletes it until every server runs that release.
-
-- Until the release that deletes them, `decision_keeps`, the link `kept_by` and the value `kept_text_sum` show one agreement of each decision to a build that does not know `agreements`.
-  The triggers `agreements_state_old_decision_written`, `agreements_state_old_decision_removed` and `decision_keeps_make_agreement` keep them in step with `agreements` at each commit, whichever build writes.
-  They name the newest agreement with the words that somebody agreed with last, because no trigger knows the present words: the program makes those from the document.
-  So after the text changes, and until somebody agrees again, such a build can differ in two cases.
-  Where the text returns to words that only an earlier agreement has, it says that the decision waits for review, and this build says that somebody agreed.
-  Where nobody agreed with the present words, both say that it waits, but the two can name different people.
-  Neither ever says that somebody agreed with the present words when nobody did.
 
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 

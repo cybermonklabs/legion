@@ -152,18 +152,9 @@ func (a answeredAsk) thing() string { return fmt.Sprintf("the answer %d of %s", 
 const storedAgreementRows = `select login, coalesce('the answer ' || answer_event_id || ' of ' || ask_id::text, 'the decision ' || block_id || ' of ' || artifact_id::text),
 	coalesce(text_sha256, ''), coalesce(changed_version, 0), coalesce(token_id, ''), coalesce(session, ''), agreed_at from agreements`
 
-const olderAgreementRows = `
-	select login, 'the answer ' || answer_event_id || ' of ' || ask_id::text, '', 0, coalesce(token_id, ''), coalesce(session, ''), agreed_at from answer_agreements
-	union all
-	select k.kept_by, 'the decision ' || k.block_id || ' of ' || k.artifact_id::text, k.text_sha256, k.changed_version,
-		coalesce(link.who -> 'act' ->> 'token_id', ''), coalesce(link.who -> 'act' ->> 'session', ''), k.kept_at
-	from decision_keeps k join artifacts a on a.id = k.artifact_id
-	left join graph_tuples link on link.from_kind = 'block' and link.from_id = a.ref_key || '#' || k.block_id
-		and link.kind = 'kept_by' and link.to_id = k.kept_by and link.at = k.kept_at and link.asserted`
-
-func readAgreements(t *testing.T, database *store.Store, statement string) agreementLog {
+func readAgreements(t *testing.T, database *store.Store) agreementLog {
 	t.Helper()
-	rows, err := database.Pool.Query(testwait.Context(t), statement)
+	rows, err := database.Pool.Query(testwait.Context(t), storedAgreementRows)
 	if err != nil {
 		t.Fatalf("read the stored agreements: %v", err)
 	}
@@ -181,15 +172,15 @@ func readAgreements(t *testing.T, database *store.Store, statement string) agree
 
 func requireAgreementRows(t *testing.T, database *store.Store, when string, want agreementLog) {
 	t.Helper()
-	if apart := want.apart(readAgreements(t, database, storedAgreementRows)); apart != "" {
+	if apart := want.apart(readAgreements(t, database)); apart != "" {
 		t.Errorf("%s, the rows of agreements are not the %d that the writes gave:\n%s", when, len(want), apart)
 	}
 }
 
-func requireOlderBuildWithoutAgreements(t *testing.T, b *twoBuilds) {
+func requireOldPlaces(t *testing.T, b *twoBuilds) {
 	t.Helper()
-	if hasTable(t, b.database, "agreements") {
-		t.Skipf("the %s makes the table agreements itself, so it cannot cross the migration that makes it", b.previousName())
+	if !hasTable(t, b.database, "decision_keeps") {
+		t.Skipf("the %s has dropped decision_keeps itself, so it cannot cross the migrations that do", b.previousName())
 	}
 }
 
@@ -499,23 +490,40 @@ func (l *agreementLoad) finish(t *testing.T, who string) {
 	}
 }
 
-func TestThePreviousReleaseAgreesAcrossTheMigration(t *testing.T) {
-	t.Parallel()
-	agreeAcrossTheMigration(t, openReleaseBeforeBuild(t))
+const openKeyFillAgain = `update key_fills set next_block = 0, stale = 0, done_at = null
+	where table_name not in ('embedding_issue_sources', 'search_coverage_issues', 'moved_post_writers')`
+
+const paceKeyFill = `update key_fill_control set duty = $1, wal_bytes_per_second = $2, paused = false`
+
+const openKeyFillSteps = `select coalesce(string_agg(table_name, ', ' order by table_name), '') from key_fills where done_at is null`
+
+func endKeyFill(t *testing.T, b *twoBuilds) {
+	t.Helper()
+	migrateSQL(t, b.database, paceKeyFill, 1, int64(1)<<40)
+	testwait.Until(t, "the key fill of the "+b.previousName()+" to end every step", func() (string, bool) {
+		open := migrateRead[string](t, b.database, openKeyFillSteps)
+		return migrateRead[string](t, b.database, `select 'paused ' || paused || ', stopped because "' || coalesce(stopped_because, '') || '", waits for "' || coalesce(waits_for, '') || '", rests until ' || coalesce(rest_until::text, 'now') from key_fill_control`) + ", open: " + open, open == ""
+	})
 }
 
-func TestTheRollbackFloorAgreesAcrossTheMigration(t *testing.T) {
+func TestThePreviousReleaseAgreesAcrossTheDropOfTheOldPlaces(t *testing.T) {
 	t.Parallel()
-	agreeAcrossTheMigration(t, openRollbackFloorBuild(t))
+	agreeAcrossTheDrop(t, openReleaseBeforeBuild(t))
 }
 
-func agreeAcrossTheMigration(t *testing.T, build previousBuild) {
+func TestTheRollbackFloorAgreesAcrossTheDropOfTheOldPlaces(t *testing.T) {
+	t.Parallel()
+	agreeAcrossTheDrop(t, openRollbackFloorBuild(t))
+}
+
+func agreeAcrossTheDrop(t *testing.T, build previousBuild) {
 	t.Helper()
 	const decisions, questions, people = 100, 3, 34
 	b := unmigratedPair(t, build)
 	dispatchSlots.reserve(t, 1)
-	older := b.startPrevious(t, nil)
-	requireOlderBuildWithoutAgreements(t, b)
+	quick := map[string]string{"DISPATCH_TEST_LEASE_INTERVAL": "2s"}
+	older := b.startPrevious(t, quick)
+	requireOldPlaces(t, b)
 
 	blocks := []string{"together", "handed", "busy"}
 	for n := range decisions {
@@ -542,25 +550,15 @@ func agreeAcrossTheMigration(t *testing.T, build previousBuild) {
 	}
 	ada, bela, cleo := s.person("ada"), s.person("bela"), s.person("cleo")
 	agentOfCleo := s.agentOf(t, older, "cleo")
-	first, err := s.keep(older, ada, "together", postKeep)
-	if err == nil {
-		_, err = s.keep(older, cleo, "handed", postKeep)
+	for _, agreed := range []struct {
+		by    agreer
+		block string
+	}{{ada, "together"}, {bela, "together"}, {cleo, "handed"}, {agentOfCleo, "handed"}} {
+		s.agree(t, older, agreed.by, agreed.block, postKeep)
 	}
-	if err != nil {
-		t.Fatalf("on the %s: %v", b.previousName(), err)
-	}
-	s.agree(t, older, bela, "together", postKeep)
-	s.agree(t, older, agentOfCleo, "handed", postKeep)
-	if apart := s.log.apart(readAgreements(t, b.database, olderAgreementRows)); apart != "" {
-		t.Fatalf("before the migration, the old places of the %s do not hold the %d agreements that stand:\n%s", b.previousName(), len(s.log), apart)
-	}
-	lost := 2
-	if links := migrateRead[int](t, b.database, `select count(*) from (
-		select distinct on (to_id) asserted from graph_tuples
-		where from_kind = 'block' and from_id = (select ref_key from artifacts where id = $1::uuid) || '#together' and kind = 'kept_by' and to_kind = 'person'
-		order by to_id, seq desc) link where asserted`, s.document); links == 2 {
-		lost = 1
-		s.log.agree(s.keyOf(ada, "together"), first)
+	requireAgreementRows(t, b.database, "before the drop", s.log)
+	if rows := migrateRead[int](t, b.database, `select count(*) from decision_keeps`); rows != decisions+2 {
+		t.Fatalf("before the drop, decision_keeps of the %s has %d rows, want one for each of the %d decisions with an agreement", b.previousName(), rows, decisions+2)
 	}
 
 	busy := s.question(t, older, "Does the busy lane ship?")
@@ -570,8 +568,6 @@ func agreeAcrossTheMigration(t *testing.T, build previousBuild) {
 	}
 	keeper := s.person("zora")
 	marks := agreementLog{}
-	var kept agreementRow
-	var keptAt []time.Time
 	load := startAgreementLoad(t, func(n int) error {
 		if n%2 == 0 {
 			n /= 2
@@ -579,36 +575,47 @@ func agreeAcrossTheMigration(t *testing.T, build previousBuild) {
 		}
 		made, err := s.keep(older, keeper, "busy", postKeep)
 		if err == nil {
-			kept, keptAt = made, append(keptAt, made.at)
+			marks.agree(s.keyOf(keeper, "busy"), made)
 		}
 		return err
 	})
-	load.awaitMore(t, "before the migration")
+	migrateSQL(t, b.database, paceKeyFill, 0.1, int64(1)<<40)
+	migrateSQL(t, b.database, openKeyFillAgain)
+	load.awaitMore(t, "before the drop")
 	page := lanePage(t)
 	step := startLaneMigrate(t, b.executable, b.databaseURL(t), page, nil)
 	requireLaneMigrate(t, b.database, page, step)
-	load.awaitMore(t, "after the migration")
-	load.finish(t, "the client of the "+b.previousName()+" during the migration")
+	if open := migrateRead[string](t, b.database, openKeyFillSteps); open == "" {
+		t.Error("the key fill ended before the drop did, so the two did not meet")
+	}
+	load.awaitMore(t, "after the drop")
+	endKeyFill(t, b)
+	load.finish(t, "the client of the "+b.previousName()+" during the drop")
 
 	maps.Copy(s.log, marks)
-	kept.at = readAgreements(t, b.database, storedAgreementRows)[s.keyOf(keeper, "busy")].at
-	if !slices.ContainsFunc(keptAt, kept.at.Equal) {
-		t.Errorf("the agreement of %s with the busy decision stands at %s, which none of its %d writes was answered", keeper, kept.at, len(keptAt))
+	if hasTable(t, b.database, "decision_keeps") {
+		t.Error("migrate leaves decision_keeps")
 	}
-	s.log[s.keyOf(keeper, "busy")] = kept
-	if warning := fmt.Sprintf(`agreements with a decision that an older build lost before: %d"`, lost); !strings.Contains(step.Output.String(), warning) {
-		t.Errorf("the migration does not warn %s:\n%s", warning, step.Output)
-	}
-	s.requireShown(t, "after the migration", older)
+	s.requireShown(t, "after the drop", older)
 
 	s.agree(t, older, ada, "together", postKeep)
 	s.agree(t, older, bela, "together", postKeep)
 	s.agree(t, older, agentOfCleo, "together", postKeep)
 	s.mark(t, older, crowd[1], asks[0], false)
-	s.requireShown(t, "after new writes over the connections from before the migration", older)
+	s.requireShown(t, "after new writes over the connections from before the drop", older)
 	stop(t, older)
-	older = b.startPrevious(t, nil)
-	s.requireShown(t, "after a restart on the new schema", older)
+	older = b.startPrevious(t, quick)
+	older.awaitLoggedLine(t, logLine("dispatch duty: leased pass ran", "lease", "key-fill"))
+	if back := migrateRead[string](t, b.database, `select coalesce(string_agg(table_name, ' '), '') from key_fills where table_name in ('decision_keeps', 'answer_agreements')`); back != "" {
+		t.Errorf("the %s names the steps %s of the key fill again, which no server ends", b.previousName(), back)
+	}
+	migrateSQL(t, b.database, openKeyFillAgain)
+	endKeyFill(t, b)
+	s.requireShown(t, "after a restart on the new schema and a key fill that ran again", older)
+	later := newAgreementScene(t, b, older, "later")
+	maps.Copy(later.log, s.log)
+	later.agree(t, older, later.person("ada"), "later", postKeep)
+	later.requireShown(t, "after a new document of the build that read the block schema from the new schema", older)
 }
 
 func TestThePreviousReleaseAgreesBesideThisBuild(t *testing.T) {
@@ -709,17 +716,6 @@ func TestTheRollbackFloorAndThisReleaseAgreeOverHTTPAtOnce(t *testing.T) {
 
 const agreementDeadlocks = `select deadlocks from pg_stat_database where datname = current_database()`
 
-const decisionsApartFromTheirAgreements = `
-	select coalesce(string_agg(format('%s: the old row is %s, and the newest agreement with its words is %s',
-		thing.block_id, coalesce(k::text, 'missing'), coalesce(newest::text, 'missing')), e'\n'), '')
-	from (select artifact_id, block_id from decision_keeps union select artifact_id, block_id from agreements where artifact_id is not null) thing
-	left join decision_keeps k on k.artifact_id = thing.artifact_id and k.block_id = thing.block_id
-	left join lateral (
-		select g.text_sha256, g.changed_version, g.login, g.agreed_at from agreements g
-		where g.artifact_id = thing.artifact_id and g.block_id = thing.block_id
-		order by (g.text_sha256 is not distinct from k.text_sha256) desc, g.agreed_at desc, g.id desc limit 1) newest on true
-	where (k.text_sha256, k.changed_version, k.kept_by, k.kept_at) is distinct from (newest.text_sha256, newest.changed_version, newest.login, newest.agreed_at)`
-
 func agreeOverHTTPAtOnce(t *testing.T, build previousBuild) {
 	t.Helper()
 	const clients = 8
@@ -776,9 +772,6 @@ func agreeOverHTTPAtOnce(t *testing.T, build previousBuild) {
 	}
 
 	s.requireShown(t, "after the writes of both builds at once", servers...)
-	if apart := migrateRead[string](t, b.database, decisionsApartFromTheirAgreements); apart != "" {
-		t.Errorf("after the writes of both builds at once, decisions stand apart from their agreements:\n%s", apart)
-	}
 	stop(t, servers...)
 	testwait.Until(t, "the connections of both servers to end, which then have reported their deadlocks", func() (string, bool) {
 		left := migrateRead[string](t, b.database, `select coalesce(string_agg(application_name || ' ' || pid, ', '), '') from pg_stat_activity
@@ -787,77 +780,5 @@ func agreeOverHTTPAtOnce(t *testing.T, build previousBuild) {
 	})
 	if now := migrateRead[int64](t, b.database, agreementDeadlocks); now != deadlocks {
 		t.Errorf("the writes of both builds at once ended in %d deadlocks, want none", now-deadlocks)
-	}
-}
-
-func TestAnEndedKeyFillOfThePreviousReleaseStaysEnded(t *testing.T) {
-	t.Parallel()
-	b := unmigratedPair(t, openReleaseBeforeBuild(t))
-	dispatchSlots.reserve(t, 1)
-	quick := map[string]string{"DISPATCH_TEST_LEASE_INTERVAL": "2s"}
-	older := b.startPrevious(t, quick)
-	requireOlderBuildWithoutAgreements(t, b)
-	ask := answeredAsk{}
-	if err := b.database.Pool.QueryRow(testwait.Context(t), `
-		with file as (
-			insert into artifacts (session_id, slug, name, kind, created_by)
-			values ($1, 'cover-png', 'cover.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
-			returning id
-		), ask as (
-			insert into asks (artifact_id, author, question, state, answer)
-			select id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?', 'answered',
-				jsonb_build_object('user', $2::text, 'text', 'The second one.', 'at', now())
-			from file returning *
-		), answered as (
-			insert into events (artifact_id, seq, type, actor, payload, notify)
-			select artifact_id, 1, 'ask.answered', jsonb_build_object('kind', 'user', 'id', $2::text), to_jsonb(ask), false from ask
-			returning id
-		)
-		select ask.id::text, answered.id from ask, answered`, "ses_two_builds_without_a_project", dispatchTestLogin).Scan(&ask.id, &ask.event); err != nil {
-		t.Fatalf("store an answered question without a project: %v", err)
-	}
-	log := agreementLog{}
-	if err := markAnswer(older, log, agreer{login: "ada"}, ask, true); err != nil {
-		t.Fatalf("on the %s: %v", b.previousName(), err)
-	}
-
-	testwait.Eventually(t, "the "+b.previousName()+" to name the steps of its key fill", func() bool {
-		return migrateRead[bool](t, b.database, `select count(*) = 2 from key_fills where table_name in ('asks', 'answer_agreements')`)
-	})
-	migrateSQL(t, b.database, `update key_fills set started_at = now() where table_name = 'asks'`)
-	refused := startLaneMigrate(t, b.executable, b.databaseURL(t), lanePage(t), nil)
-	finishLaneMigrate(t, refused, 1)
-	if !strings.Contains(refused.Output.String(), "run migrate again") {
-		t.Errorf("migrate beside a started key fill does not say what to do:\n%s", refused.Output)
-	}
-	if kind := migrateRead[string](t, b.database, `select relkind::text from pg_class where oid = 'answer_agreements'::regclass`); kind != "r" || hasTable(t, b.database, "agreements") {
-		t.Fatalf("migrate beside a started key fill leaves answer_agreements as relkind %q and agreements there %t, want the table alone", kind, hasTable(t, b.database, "agreements"))
-	}
-
-	const openSteps = `select coalesce(string_agg(table_name, ', ' order by table_name), '') from key_fills where done_at is null`
-	migrateSQL(t, b.database, `update key_fill_control set duty = 1, wal_bytes_per_second = $1, paused = false`, int64(1)<<40)
-	testwait.Until(t, "the key fill of the "+b.previousName()+" to end every step", func() (string, bool) {
-		open := migrateRead[string](t, b.database, openSteps)
-		return migrateRead[string](t, b.database, `select 'paused ' || paused || ', stopped because "' || coalesce(stopped_because, '') || '"' from key_fill_control`) + ", open: " + open, open == ""
-	})
-	b.migrateLane(t, b.executable)
-	requireAgreementStepsEnded := func(when string) {
-		t.Helper()
-		if open := migrateRead[string](t, b.database, openSteps+` and table_name in ('artifact_versions', 'artifacts', 'asks', 'answer_agreements', 'agreements', 'decision_keeps')`); open != "" {
-			t.Errorf("%s, steps of the key fill that write agreements are open: %s", when, open)
-		}
-	}
-	requireAgreementStepsEnded("after the migration")
-	requireAgreementRows(t, b.database, "after the migration behind an ended key fill", log)
-	if owner := migrateRead[string](t, b.database, `select coalesce(owner, 'nobody') from agreements`); owner != "person:ada" {
-		t.Errorf("the agreement with an answer without a project belongs to %s, want person:ada", owner)
-	}
-
-	stop(t, older)
-	older = b.startPrevious(t, quick)
-	older.awaitLoggedLine(t, logLine("dispatch duty: leased pass ran", "lease", "key-fill"))
-	requireAgreementStepsEnded("after a pass of the " + b.previousName() + " on the new schema")
-	if stopped := migrateRead[string](t, b.database, `select coalesce(stopped_because, '') from key_fill_control`); stopped != "" {
-		t.Errorf("the key fill of the %s stopped itself on the new schema: %s", b.previousName(), stopped)
 	}
 }
