@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchclient"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
@@ -260,6 +262,11 @@ func found(ref Ref, row documents.ArtifactAddress) Target {
 }
 
 func isRefusal(err error, codes ...string) bool {
+	var response *dispatchclient.Error
+	if errors.As(err, &response) {
+		return slices.Contains(codes, response.Problem.Code) ||
+			response.Sent && response.Problem.Status == http.StatusNotFound && slices.Contains(codes, "ARTIFACT_NOT_FOUND")
+	}
 	var refusal *clikit.CommandError
 	return errors.As(err, &refusal) && slices.Contains(codes, refusal.Problem.Code)
 }

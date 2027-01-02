@@ -10,7 +10,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/clikit"
-	"github.com/sjawhar/envoy/internal/contracts/keyshape"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The reference kinds distinguish issue addresses, plan selectors and conversation files.
@@ -35,9 +35,7 @@ type Ref struct {
 }
 
 var (
-	issueKey      = regexp.MustCompile("^" + keyshape.IssueKeyShape + "$")
 	externalIssue = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$`)
-	projectKey    = regexp.MustCompile(keyshape.ProjectKeyPattern)
 	uuid          = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 )
 
@@ -97,21 +95,21 @@ func Parse(ref string) (Ref, error) {
 	switch {
 	case len(parts) == 1 && uuid.MatchString(strings.ToLower(name)), len(parts) == 2 && parts[0] == "artifact" && uuid.MatchString(strings.ToLower(name)):
 		target.Kind, target.ID = Artifact, strings.ToLower(name)
-	case len(parts) == 1 && issueKey.MatchString(key):
+	case len(parts) == 1 && text.IsIssueKey(key):
 		target.Kind, target.Issue = Issue, key
-	case len(parts) == 1 && projectKey.MatchString(key) && target.Version == nil:
+	case len(parts) == 1 && text.IsProjectKey(key) && target.Version == nil:
 		return Ref{}, clikit.Usage(fmt.Sprintf("%q names a project. Use dispatch project view %s.", raw, key))
-	case len(parts) == 4 && parts[0] == "agent" && parts[2] == "artifact":
+	case len(parts) == 4 && parts[0] == "agent" && parts[2] == "artifact" && text.IsSessionID(parts[1]):
 		target.Kind, target.Session, target.Slug = AgentFile, parts[1], name
-	case len(parts) == 2 && issueKey.MatchString(key) && name == "plan":
+	case len(parts) == 2 && text.IsIssueKey(key) && name == "plan":
 		target.Kind, target.Issue = Plan, key
-	case len(parts) == 2 && issueKey.MatchString(key) && name == "spec":
+	case len(parts) == 2 && text.IsIssueKey(key) && name == "spec":
 		target.Kind, target.Issue = Spec, key
-	case len(parts) == 2 && issueKey.MatchString(key) && name == "verification":
+	case len(parts) == 2 && text.IsIssueKey(key) && name == "verification":
 		target.Kind, target.Issue, target.Slug = Artifact, key, "verification-md"
-	case len(parts) == 3 && parts[1] == "artifact" && (issueKey.MatchString(key) || projectKey.MatchString(key)):
+	case len(parts) == 3 && parts[1] == "artifact" && (text.IsIssueKey(key) || text.IsProjectKey(key)):
 		target.Kind = Artifact
-		if issueKey.MatchString(key) {
+		if text.IsIssueKey(key) {
 			target.Issue = key
 		} else {
 			target.Project = key
@@ -121,9 +119,9 @@ func Parse(ref string) (Ref, error) {
 		} else {
 			target.Slug = name
 		}
-	case len(parts) >= 3 && issueKey.MatchString(key) && parts[1] == "handoff":
+	case len(parts) >= 3 && text.IsIssueKey(key) && parts[1] == "handoff":
 		return Ref{}, clikit.Usage(fmt.Sprintf("%q names a handoff. Use dispatch read %s.", raw, raw))
-	case len(parts) >= 2 && issueKey.MatchString(key) && strings.Contains("|ask|comment|message|log|children|comments|tab|block|", "|"+parts[1]+"|"):
+	case len(parts) >= 2 && text.IsIssueKey(key) && strings.Contains("|ask|comment|message|log|children|comments|tab|block|", "|"+parts[1]+"|"):
 		return Ref{}, clikit.Usage(fmt.Sprintf("%q names a %s. Use dispatch read %s.", raw, parts[1], raw))
 	default:
 		return Ref{}, invalid(raw)
