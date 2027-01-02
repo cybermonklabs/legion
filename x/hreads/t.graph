@@ -1,0 +1,10 @@
+//packages/envoy/internal/dispatch/api/tests/graph:graph_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/graph:graph_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/graph:contracts_test
+//packages/envoy/internal/dispatch/api/tests/graph:dispatch_cli_test
+//packages/envoy/internal/dispatch/api/tests/graph:reads_rest_on_test
+//packages/envoy/internal/dispatch/api/tests/graph:reference_guards_test
+//packages/envoy/internal/dispatch/api/tests/graph:references_access_test
+//packages/envoy/internal/dispatch/api/tests/graph:references_access_backlinks_test
+//packages/envoy/internal/dispatch/api/tests/graph:references_access_hidden_nodes_test
+//packages/envoy/internal/dispatch/api/tests/graph:references_access_reserved_test

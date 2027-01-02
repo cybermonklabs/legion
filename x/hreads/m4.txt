@@ -1,0 +1,5 @@
+feat(dispatch): serve the index and the OpenAPI document from one declaration each on Huma (INFRA-10462)
+
+GET /api/v2 and GET /api/v2/openapi are declared in dispatchops/routeindex, and the server, the
+published document and a Go client read those declarations. The answers, the refusals and the headers
+stay.

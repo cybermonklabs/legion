@@ -1,0 +1,5 @@
+feat(dispatch): serve what arrived of a keyed body from one declaration on Huma (INFRA-10462)
+
+GET /request-keys/{key}/received is declared in dispatchops/requestkeys, for both versions of the
+API, and the server, the published documents and a Go client read that declaration. The answer, the
+refusals and the headers stay.

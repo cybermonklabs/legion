@@ -1,0 +1,6 @@
+feat(dispatch): the lists read beside serving name the routes on Huma, and a schema has one form in the document (INFRA-10462)
+
+The lines of the priorities on Huma that each other conversion needs, unchanged: the routes of a
+server for the access log, the request metrics, route-declarations and problem-types, the schema
+that a type states in place, the text of the description tag, and the refusal of a query key that an
+operation of /api/v2 does not declare.

@@ -1,0 +1,5 @@
+feat(dispatch): serve what arrived of a keyed body from one declaration on Huma (INFRA-10462)
+
+GET /api/v2/request-keys/{key}/received is declared in dispatchops/requestkeys, and the server, the
+published document and a Go client read that declaration. The answer, the refusals and the headers
+stay. KEY_NOT_RECEIVING is a code of /api/v2 alone, since the route's old address has ended.

@@ -1,0 +1,5 @@
+test(dispatch): hold an operation that answers from memory to no statement (INFRA-10462)
+
+TestAReadFromMemoryRunsNoStatement called the handler that the route table holds, and the table holds
+none of a Huma operation. It sends such a read to the server itself and takes off the statements that
+the route's layers run without the handler.

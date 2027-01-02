@@ -1,0 +1,5 @@
+fix(dispatch): a value that can be null keeps the text of its type (INFRA-7486)
+
+A type that states its schema in place can state a description too. The schema pass moved that
+description from the value to the union with null. It now stays on the value, and a description that
+the field's own tag gives stands on the union.

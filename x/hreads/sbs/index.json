@@ -1,0 +1,1 @@
+{"name": "the index and the document", "routes": ["GET /api/v2", "GET /api/v2/openapi"], "tables": ["events"]}

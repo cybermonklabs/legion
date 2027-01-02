@@ -1,0 +1,10 @@
+refactor(dispatch): the lists read from the routes name the operations on Huma (INFRA-7486)
+
+The words of the access log, the methods and the dry runs of the request
+metrics, route-declarations and problem-types were read from package api's
+table, which holds no operation that a module serves on Huma. They are now read
+from the composed routes. Declare adds the refusal of an undeclared query key to
+an operation of /api/v2 alone. The schema pass keeps a schema that a type states
+in place and reads the tag description, the document writes null first as the
+table's emitter does, and the walk over the authorization gates serves an
+operation through the server that mounted it.

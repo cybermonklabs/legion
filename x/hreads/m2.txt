@@ -1,0 +1,4 @@
+feat(dispatch): serve the schema from one declaration on Huma (INFRA-10462)
+
+GET /api/v2/schema is declared in dispatchops/schema, and the server, the published document and a
+Go client read that declaration. The answer, the refusals and the headers stay.

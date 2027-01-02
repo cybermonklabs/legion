@@ -1,0 +1,9 @@
+//packages/envoy/internal/dispatch/api/tests/requests:requests_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/requests:requests_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/requests:no_database_test
+//packages/envoy/internal/dispatch/api/tests/plain:plain_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/plain:dispatch_cli_test
+//packages/envoy/internal/dispatch/api/tests/plain:no_database_test
+//packages/envoy/internal/dispatch/api/tests/plain:norace_test
+//packages/envoy/internal/dispatch/api/tests/plain:on_request_test
+//packages/envoy/internal/dispatch/api/tests/plain:term_list_walks_test
