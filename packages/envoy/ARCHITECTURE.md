@@ -894,7 +894,9 @@ The six share one module, which pins their dependency versions, and one image; t
   The version names that schema by its digest, which is the same in every process that serves it, and a text read serves a stored version that names the served schema without a build of the room's document.
   A version that leaves out something of the room's document, such as what an old ask holds of its answer, names its schema too, and no text read serves it.
   A version that names another schema, or none because an earlier release or a copy stored it, can spell the room's document otherwise, so the read compares the two and serves the version only where they agree, or where the served schema cannot read the room's document.
-  The issue-create duplicate gate and the seed run under one block schema: an install between them rolls the create back, and the gate and the create then run again from the start, as often as an install overtakes them.
+  An issue's create prepares its text before its transaction (`docs.Service.PrepareSeed`): it parses, renders, checks and encodes it while it holds no lock, so no other create of the project waits for that work.
+  Under its locks it writes that text (`SeedPrepared`) and reads again what the store decides, such as the targets of pointers, the project's controller and its proven sessions.
+  The duplicate gate and the text's preparation run under one block schema: an install after them rolls the create back, and both then run again, as often as an install overtakes them.
   The gate reads on a connection and a snapshot of its own each time, because a gate that ends at its time limit closes the connection it reads on.
   The rollback comes before the next gate, so a create never holds two pool connections.
   A create goes past a refusal only with `force`, or where the refusal's record could not be confirmed.
@@ -3709,6 +3711,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It takes them in its opening, unless work on a document follows: during that work, another write whose event needs such a row would wait, and the live feed waits for each write that has written an event.
   A write with such work takes them directly before its first write, and waits for them in Postgres, with its connection and its locks.
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
+
+- Each project's board and the priority list is an ordered list with one lock for its ranks (`boardrank.Lock`, `prioritystore.LockRanks`).
+  A write that gives a row a new place takes the lock of its list after the locks of its owners, and holds it until it commits.
+  A change of a priority's place takes it before that priority's row, because another move of the priority waits for the row while it holds the lock.
+  Under that lock, `rank.Place` makes the rank of one row and `rank.PlaceRun` the ranks of several, for both lists, so two writes at once never give one rank twice in a list where a free one fits.
+  An undo of a board move stores the earlier rank as it was, also where another issue has it since.
 
 - A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its opening or its work is stopped when it keeps its locks for as long as it may.
   Two steps have no such limit: `settlement`, which has limits of its own (`docs/settlement_limit.go`), and `meaning-vector-attach`.

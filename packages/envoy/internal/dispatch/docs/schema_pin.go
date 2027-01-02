@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// ErrSeedOvertaken answers a seed held to one schema (WithSeedSchema) that an install overtook.
-// The seed stored nothing, and its caller ends the transaction.
-var ErrSeedOvertaken = errors.New("an install changed the block schema that the seed's text was judged under")
-
 var errSchemaMoved = errors.New("an install changed the served block schema during the operation")
 
 type pinnedSchemaKey struct{}

@@ -74,6 +74,8 @@ A PATCH that moves an issue's rank takes `issue-rank` after its last owner lock 
 Only SQL takes it: an insert of an issue or of a link in its triggers, and a write of a pull request in `lock_unfound_item_sources`, before its first write of a head or a delivery row.
 A write that takes values of several tables takes the keys of issues first and then the addresses, each in the ascending order of its keys.
 
+A write of a priority's place takes `priority-rank` as the first lock of its transaction, before that priority's row (`prioritystore.LockRanks`).
+
 `document-room` comes before `spec-terms`.
 A version write takes its document's room, and takes its spec root's `spec-terms` only when it carries an approval under that root, as a settlement that carries an approval does.
 With `spec-terms` first, a version write under a spec root would take its root's terms before its room, and one that carries no approval would wait for terms it never reads.
