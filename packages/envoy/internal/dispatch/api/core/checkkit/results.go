@@ -76,16 +76,14 @@ type IssueCheckResults struct {
 }
 
 type ResultsView struct {
-	Standing       bool   `json:"-" dispatch:"private"`
-	Check          string `json:"-" dispatch:"private"`
-	NoComparisons  bool   `json:"-" dispatch:"private"`
-	ExcludeResults bool   `json:"-" dispatch:"private"`
-	QueueWriters   bool   `json:"-" dispatch:"private"`
-	EveryResult    bool   `json:"-" dispatch:"private"`
-	// PlaceAtACut gives the JSON pointer, in an answer at a past time, of the check at an index of those the view keeps, or ""
-	// for one that the answer leaves out. Without it they are the elements of /checks.
-	PlaceAtACut func(index int) string `json:"-" dispatch:"private"`
-	resultBases bool
+	Standing       bool                   `json:"-" dispatch:"private"`
+	Check          string                 `json:"-" dispatch:"private"`
+	NoComparisons  bool                   `json:"-" dispatch:"private"`
+	ExcludeResults bool                   `json:"-" dispatch:"private"`
+	QueueWriters   bool                   `json:"-" dispatch:"private"`
+	EveryResult    bool                   `json:"-" dispatch:"private"`
+	PlaceAtACut    func(index int) string `json:"-" dispatch:"private"`
+	resultBases    bool
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {

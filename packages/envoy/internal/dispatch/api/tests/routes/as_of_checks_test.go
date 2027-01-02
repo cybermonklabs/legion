@@ -58,7 +58,7 @@ func newPastChecks(t *testing.T) pastChecks {
 		"actor": map[string]string{"kind": "session", "id": apitest.CarrySession},
 		"check": "k1", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": apitest.CarryReason,
 	}), http.StatusCreated)
-	apitest.RequireTaken(t, "retract the wrong measurement", apitest.RetractAsPerson(t, handler, wrong, "It ran on the wrong host."), http.StatusOK)
+	apitest.RequireTaken(t, "retract the wrong measurement", apitest.RetractAsPerson(t, handler, wrong, "It ran on the wrong host."), http.StatusCreated)
 	carried := testserver.SettledResultsCut(t, database, served)
 
 	later := measure("pass", "go test ./second")
