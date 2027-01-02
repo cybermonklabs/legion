@@ -1,0 +1,5 @@
+packages/claude-envoy/tests/native-channel.test.ts
+packages/envoy-client/ARCHITECTURE.md
+packages/envoy-client/src/host/session-mail-host.test.ts
+packages/envoy-client/src/host/session-mail-host.ts
+packages/envoy-client/src/host/session-transport.ts
