@@ -106,6 +106,7 @@ go_test(
         "timed_thread_reads_test.go",
         "undelivered_event_test.go",
         "undelivered_post_test.go",
+        "verification_document_readers_test.go",
         "waits_test.go",
     ],
     args = skipped_tests(),  # keep
