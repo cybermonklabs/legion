@@ -206,7 +206,10 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 		}
 	}
 	if at != nil {
-		asof.LeaveOut(ctx, "/holders", "/holders_revision", "/claim_tasks")
+		asof.LeaveOut(ctx, "/holders", "/holders_revision")
+		if len(versions) == 0 {
+			asof.LeaveOut(ctx, "/claim_tasks")
+		}
 		return read, nil
 	}
 	if len(versions) == 0 {

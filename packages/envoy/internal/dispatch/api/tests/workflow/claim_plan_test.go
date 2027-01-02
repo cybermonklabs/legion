@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -145,6 +146,18 @@ func TestClaimPlanCannotBeRevisedWhenLegionTakesTheIssue(t *testing.T) {
 		rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{"labels_add": []string{"legion"}}), http.StatusOK)
 	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, claimPlanPath, holder, oneClaimTask(id, "deliver", 1)),
 		http.StatusForbidden, "STEP_WRITER", "managed by Legion")
+}
+
+func TestClaimPlanPreservesHistoricalLegionRunsHeader(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	rig := testserver.NewDependencyPlanIssue(t, tour, "prepare")
+	path := testserver.WithAsOf(t, "/api/v2/issues/"+rig.Issue.Key+"/runs", apitest.DatabaseCut(t, tour.Database))
+	response := apitest.WantStatus(t, "read Legion runs at a cut",
+		apitest.DispatchRequest(t, tour.Handler, http.MethodGet, path, nil, "alice"), http.StatusOK)
+	if got := response.Header().Get(contracts.DispatchAsOfAbsentHeader); got != "/holders,/holders_revision" {
+		t.Fatalf("historical Legion runs name %q absent, want /holders,/holders_revision", got)
+	}
 }
 
 func TestClaimPlanCannotBeSavedAfterTheIssueCloses(t *testing.T) {
