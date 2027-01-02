@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "email": {
+      "type": "string"
+    },
+    "member_kind": {
+      "description": "full sees every public project and each private one whose list names them. restricted sees only the projects whose lists name them.",
+      "enum": [
+        "full",
+        "restricted"
+      ],
+      "type": "string"
+    },
+    "name": {
+      "description": "null until a sign-in gives a name.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "email",
+    "name"
+  ],
+  "type": "object"
+}
