@@ -156,6 +156,20 @@ func (r *mixRoute) replayedInHour() float64 {
 	return r.InHour.sum()
 }
 
+func sentAs(moved []mixAddressMoved, inMix string) []string {
+	var out []string
+	for _, m := range moved {
+		if m.From == inMix {
+			mount, _, _ := strings.Cut(m.To, "?")
+			out = append(out, mount)
+		}
+	}
+	if len(out) == 0 {
+		return []string{inMix}
+	}
+	return out
+}
+
 func (in judgeInput) comparedRoutes() *reportRouteCalls {
 	out := &reportRouteCalls{Lighter: []lighterCalls{}, Routes: []comparedRoute{}}
 	_, _, why := in.agentsPlan()
@@ -181,13 +195,14 @@ func (in judgeInput) comparedRoutes() *reportRouteCalls {
 		if n == 0 || n/total[r.Kind] < comparedRouteShare {
 			continue
 		}
-		run := runRouteCalls{Method: r.Method, Route: r.Route}
-		if j := slices.IndexFunc(in.RouteCalls, func(c runRouteCalls) bool { return c.Method == r.Method && c.Route == r.Route }); j >= 0 {
-			run = in.RouteCalls[j]
+		for _, name := range sentAs(in.Load.Addresses, r.Method+" "+r.Route) {
+			var run runRouteCalls
+			if j := slices.IndexFunc(in.RouteCalls, func(c runRouteCalls) bool { return c.Method+" "+c.Route == name }); j >= 0 {
+				run = in.RouteCalls[j]
+			}
+			out.Routes = append(out.Routes, comparedRoute{Route: name, Kind: r.Kind, Share: n / total[r.Kind], Requests: run.Requests, Succeeded: run.Succeeded,
+				Numbers: compareCalls(r.Calls, &run.mixRouteCalls), Explained: in.Explained[name]})
 		}
-		name := mixEntryName(r.Method, r.Route, "")
-		out.Routes = append(out.Routes, comparedRoute{Route: name, Kind: r.Kind, Share: n / total[r.Kind], Requests: run.Requests, Succeeded: run.Succeeded,
-			Numbers: compareCalls(r.Calls, &run.mixRouteCalls), Explained: in.Explained[name]})
 	}
 	slices.SortFunc(out.Routes, func(a, b comparedRoute) int {
 		return cmp.Or(cmp.Compare(b.Kind, a.Kind), cmp.Compare(b.Share, a.Share), cmp.Compare(a.Route, b.Route))

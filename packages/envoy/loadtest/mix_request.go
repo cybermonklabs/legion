@@ -291,6 +291,7 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	default:
 		req.sender = req.namedSender(nil)
 	}
+	req.move()
 	return req, true
 }
 

@@ -123,6 +123,7 @@ type mixRun struct {
 	sessionTraffic         *sessionTraffic
 	search                 *searchLedger
 	failed                 failedRequests
+	addresses              addressLedger
 }
 
 func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
@@ -483,6 +484,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 	} else {
 		res = call(req.body)
 	}
+	mr.countAddress(req.sentRoute(), address, in, res)
 	if mr.recordSend(req.entry, req.scheduleMinute, in, req.trees, res.wrote, load) {
 		mr.search.observe(req.search, true)
 		if t := mr.docCouplings[req.entry.Name]; t != nil {
@@ -631,9 +633,10 @@ func (f *failedRequests) add(e *mixEntry, address, pod string, sent int64, rec r
 		return
 	}
 	f.kept++
+	to := e.address()
 	w := csv.NewWriter(&f.rows)
 	w.Comma = '\t'
-	_ = w.Write([]string{time.Unix(0, sent).UTC().Format(time.RFC3339Nano), e.Method, e.Route, addressWithoutText(e.Method+" "+e.Route, address),
+	_ = w.Write([]string{time.Unix(0, sent).UTC().Format(time.RFC3339Nano), to.Method, to.Pattern, addressWithoutText(mountPattern(to), address),
 		strconv.Itoa(rec.status), failure, strconv.FormatFloat(float64(rec.latency)/1e6, 'f', 3, 64), pod})
 	w.Flush()
 }
@@ -1148,6 +1151,7 @@ type mixRecord struct {
 	Only              string                `json:"only,omitempty"`
 	Entries           []mixEntryRecord      `json:"entries"`
 	AnswerSizes       []routeAnswerSize     `json:"answer_sizes"`
+	NotServed         []addressNotServed    `json:"not_served"`
 	Sockets           []mixSocketPlan       `json:"sockets,omitempty"`
 	Unmeasured        bool                  `json:"unmeasured"`
 	UnmeasuredEntries []string              `json:"unmeasured_entries,omitempty"`
@@ -1237,6 +1241,7 @@ type mixEntryRecord struct {
 	Project             string      `json:"project,omitempty"`
 	Method              string      `json:"method"`
 	Route               string      `json:"route"`
+	MovedFrom           string      `json:"moved_from,omitempty"`
 	Family              routeFamily `json:"family"`
 	Kind                routeKind   `json:"kind"`
 	PerSecond           float64     `json:"per_second"`
@@ -1275,7 +1280,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		Uploads:     s.uploadCounts(mr.uploads.Load(), mr.uploadBytes.Load()),
 		Edits:       s.edits.counts(),
 		WriteKinds:  s.pools.weights.record(),
-		Differences: s.differences(),
+		Differences: s.differences().withAddresses(mr.movedAddresses()),
 		LiveSockets: live,
 		DocSockets:  docs,
 		Messages:    mixMessageCounts{Sessions: mr.messages.Sessions, Sent: mr.msgSent.Load(), OK: mr.msgOK.Load()},
@@ -1285,6 +1290,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	out.Documents, out.Callers = s.docReports(mr.docCouplings), s.callers
 	out.PersonClaims = s.pools.personClaims
 	out.AnswerSizes = s.answerSizes(recs)
+	out.NotServed = mr.addresses.notServed()
 	mr.targetRecordMu.Lock()
 	out.TargetRecordFailures, out.TargetRecordError = mr.targetRecordFailures, mr.targetRecordError
 	mr.targetRecordMu.Unlock()
@@ -1323,12 +1329,16 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	}
 	for _, e := range s.recorded() {
 		c := mr.counts[e.Name]
-		rec := mixEntryRecord{Name: e.Name, Project: s.entryProject(e), Method: e.Method, Route: e.Route, Family: e.Family, Kind: e.Kind, PerSecond: e.total,
+		to := e.address()
+		rec := mixEntryRecord{Name: e.Name, Project: s.entryProject(e), Method: to.Method, Route: to.Pattern, Family: e.Family, Kind: e.Kind, PerSecond: e.total,
 			RequestsPerDay: e.perDay, Offered: c.offered.Load(), Dropped: c.dropped.Load(), Sent: c.sent.Load(), MixNotModifiedShare: e.source.NotModifiedShare,
 			MixBrowserShare: e.source.browserShare(),
 			SearchAnswers:   c.searchAnswers.Load(), SearchFound: c.searchFound.Load(), SearchUnlisted: c.searchNoList.Load()}
 		rec.TopUpOffered, rec.TopUpSent = c.topUpOffered.Load(), c.topUpSent.Load()
 		rec.Unsent = max(0, rec.Offered-rec.Dropped-rec.Sent)
+		if e.successor != nil {
+			rec.MovedFrom = e.Method + " " + e.Route
+		}
 		if rec.Sent > 0 {
 			rec.TreesShare = float64(c.trees.Load()) / float64(rec.Sent)
 		}
@@ -1350,7 +1360,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		for i := range out.TopUp.Routes {
 			row := &out.TopUp.Routes[i]
 			for _, e := range out.Entries {
-				if e.Method == row.Method && e.Route == row.Route {
+				if e.inMix() == (mountedRoute{Method: row.Method, Pattern: row.Route}) {
 					row.Offered += e.Offered
 					row.Sent += e.Sent
 				}

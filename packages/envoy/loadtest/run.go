@@ -1260,6 +1260,14 @@ func execute(cfg runConfig, sf seedFile) error {
 		if err := checkMovedRoutes(ctx, a, cfg.mixReplay.changes); err != nil {
 			return err
 		}
+		served, err := servedRoutes(ctx, a)
+		if err != nil {
+			return err
+		}
+		cfg.mixReplay.moveAddresses(served)
+		if err := cfg.mixReplay.missingRoutes(served); err != nil {
+			return err
+		}
 		if err := st.prepareCloses(ctx, a); err != nil {
 			return err
 		}

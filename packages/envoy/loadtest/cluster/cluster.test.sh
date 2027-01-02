@@ -11118,21 +11118,21 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
 { ((RC != 0)) && grep -q -- "--mix-change 'move 0.5 GET /api/v1/issues/{key}/results' is not" "$tmp/out"; } ||
   fail "tenfold took a --mix-change with no target: exit $RC"
 local part='move 1.0 GET /api/v1/issues/{key}/references -> GET /api/v2/issues/{key}/references without='
-for refused in 'redraw GET /api/v1/issues max-bytes=0' 'redraw GET /api/v1/issues max-rows=500' 'redraw GET /api/v1/issues?project=X max-issues=500' "$part" "${part}counts callers=user"; do
+for refused in 'redraw GET /api/v1/issues max-bytes=0' 'redraw GET /api/v1/issues max-rows=500' 'redraw GET /api/v1/issues?project=X max-issues=500' 'leave-out /api/v1/issues' 'leave-out GET /api/v1/issues?project=X' "$part" "${part}counts callers=user"; do
   run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${embed_args[@]}" \
     --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf --mix-change "$refused" \
     --github-fake sample --github-fake-image "$fake_image" --merge-window-no-record "the test's merge window worker has no record of the day"
   { ((RC != 0)) && grep -qF -- "--mix-change '$refused' is not" "$tmp/out"; } ||
     fail "tenfold took --mix-change '$refused': exit $RC: $(tail -3 "$tmp/out")"
 done
-for taken in 'redraw GET /api/v1/issues max-bytes=5000000' 'redraw GET /api/v2/issues max-issues=2000' "${part}counts,direction"; do
+for taken in 'redraw GET /api/v1/issues max-bytes=5000000' 'redraw GET /api/v2/issues max-issues=2000' 'leave-out GET /api/v1/issues/{key}' "${part}counts,direction"; do
   run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${embed_args[@]}" \
     --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf --mix-change "$taken" --merge-views 20 \
     --github-fake sample --github-fake-image "$fake_image" --merge-window-no-record "the test's merge window worker has no record of the day"
   { ((RC != 0)) && grep -qF -- "--merge-views belongs to --merges-per-day" "$tmp/out" && ! grep -qF -- "--mix-change" "$tmp/out"; } ||
     fail "tenfold refused --mix-change '$taken', or did not go on to the check after it: exit $RC: $(tail -3 "$tmp/out")"
 done
-pass "tenfold takes a --mix-change 'redraw <METHOD> <route> max-bytes=<n>' or 'max-issues=<n>' and refuses one with no whole number above 0, another bound or a query; it takes a move with without=<field>[,<field>] and refuses one with no field or with callers=<kind> beside it"
+pass "tenfold takes a --mix-change 'redraw <METHOD> <route> max-bytes=<n>' or 'max-issues=<n>' and refuses one with no whole number above 0, another bound or a query; it takes a move with without=<field>[,<field>] and refuses one with no field or with callers=<kind> beside it; it takes 'leave-out <METHOD> <route>' and refuses one with no method or with a query"
 
 reset_fake
 printf '%s\n' '{'"$mix_day"', "source": "Cloud Logging, the worker'"'"'s container", "lines": [' \

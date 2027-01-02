@@ -113,6 +113,7 @@ _SEED_CASES = [
 ]
 
 _EVERY_READ_CASES = [
+    "TestTheServerTakesEachReadAtItsNewAddress",
     "TestTheServerAnswersEveryReadThatTheReplaySends",
 ]
 
@@ -501,6 +502,7 @@ go_library(
         "judge_input_images.go",
         "judge_input_podlogs.go",
         "judge_load.go",
+        "judge_not_served.go",
         "judge_outbox.go",
         "judge_parts.go",
         "judge_plan.go",
@@ -534,6 +536,7 @@ go_library(
         "metrics.go",
         "minutes.go",
         "mix.go",
+        "mix_addresses.go",
         "mix_agents.go",
         "mix_bodies.go",
         "mix_calls.go",
@@ -724,6 +727,7 @@ go_library(
         "seedlists.go",
         "seedtokens.go",
         "sender_transport.go",
+        "served_routes.go",
         "server_latency.go",
         "server_log.go",
         "server_log_linux.go",
@@ -1244,6 +1248,7 @@ go_test(
         "judge_input_test.go",
         "judge_job_test.go",
         "judge_lines_test.go",
+        "judge_not_served_test.go",
         "judge_plan_test.go",
         "judge_pods_test.go",
         "judge_prewindow_test.go",
@@ -1264,6 +1269,7 @@ go_test(
         "login_test.go",
         "merge_state_github_test.go",
         "metrics_window_test.go",
+        "mix_addresses_test.go",
         "mix_agents_test.go",
         "mix_calls_test.go",
         "mix_conditional_test.go",
@@ -3450,6 +3456,7 @@ go_test(
 # gazelle:exclude locked_buffer_test.go
 # gazelle:exclude merges_tell_test.go
 # gazelle:exclude merges_test.go
+# gazelle:exclude mix_addresses_server_test.go
 # gazelle:exclude mix_closes_test.go
 # gazelle:exclude mix_creates_test.go
 # gazelle:exclude mix_credentials_test.go
@@ -3493,6 +3500,7 @@ go_test(
 # gazelle:exclude seed_test.go
 # gazelle:exclude sender_dispatch_test.go
 # gazelle:exclude sender_transport_test.go
+# gazelle:exclude served_routes_test.go
 # gazelle:exclude server_routes_test.go
 # gazelle:exclude warm_test.go
 # keep
@@ -3524,6 +3532,7 @@ go_test(
         "login_test.go",
         "merges_tell_test.go",
         "merges_test.go",
+        "mix_addresses_server_test.go",
         "mix_closes_test.go",
         "mix_creates_test.go",
         "mix_credentials_test.go",
@@ -3569,6 +3578,7 @@ go_test(
         "seed_test.go",
         "sender_dispatch_test.go",
         "sender_transport_test.go",
+        "served_routes_test.go",
         "server_routes_test.go",
         "stubembed_serve_test.go",
         "testmain_test.go",

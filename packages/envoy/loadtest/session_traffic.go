@@ -130,7 +130,7 @@ func bodySession(body any) string {
 
 func (req mixRequest) namedSender(body any) string {
 	if req.entry.poll {
-		return pathSession(req.entry.Route, req.path)
+		return pathSession(req.sentRoute().Pattern, req.path)
 	}
 	if id := bodySession(body); id != "" {
 		return id
@@ -164,7 +164,7 @@ func (t *sessionTraffic) wrote(req mixRequest, body any) {
 		t.sent[sender] = true
 	}
 	if req.entry.Kind == kindWrite {
-		t.countWrite(sender, pathSession(req.entry.Route, req.path))
+		t.countWrite(sender, pathSession(req.sentRoute().Pattern, req.path))
 	} else if req.caller == accesslog.KindSession && sender == "" {
 		t.client[req.reader] = true
 	}

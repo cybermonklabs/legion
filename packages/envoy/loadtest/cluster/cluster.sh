@@ -619,7 +619,7 @@
 #                 [--rollout-at OFFSET --to-commit SHA [--to-image REF@sha256]]
 #                 [--fleet SHAa:N,SHAb:N [--fleet-image SHAa=REF,SHAb=REF] [--drain-at OFFSET --drain SHA]]
 #                 [--rollback-after-ddl SHA [--to-image REF@sha256]]
-#                 [--mix-change 'move F <METHOD> <route> -> <METHOD> <route>' | 'add ...' | 'redraw ...']...
+#                 [--mix-change 'move F <METHOD> <route> -> <METHOD> <route>' | 'add ...' | 'leave-out <METHOD> <route>' | 'redraw ...']...
 #                 [--mix-top-up FILE]
 #                 --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D [--embed-query-delays FILE] [--production-answers FILE] [--production-tables FILE]
 #                 --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
@@ -730,6 +730,7 @@
 #       sent. Where loadgen run ends during its lists, no arm fires;
 #       --mix-change is loadgen run's repeatable -mix-change: each change of the saved mix is applied
 #       in order; 'redraw <METHOD> <route> max-bytes=N|max-issues=N' bounds the projects a list route draws.
+#       'leave-out <METHOD> <route>' sends no request of that route, and the report lists it as left out.
 #       'move F GET <route> -> GET <route>[?query] without=<field>[,<field>]' moves only the requests
 #       whose query names none of the fields, and no load starts where the server lacks the new route.
 #       'add POST /api/v1/issues|PATCH /api/v1/issues/{key} like <METHOD> <route> [callers=<kind>]
@@ -9988,8 +9989,9 @@ replay_mix_check_opts() {
     [[ $change =~ ^(move\ (0|1)(\.[0-9]+)?\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+\ -\>\ |add\ )[A-Z]+\ /[A-Za-z0-9_{}/.=\&?-]+(\ like\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+)?(\ callers=[a-z-]+)?(\ share=[0-9.]+)?$ ]] ||
       [[ $change =~ ^move\ (0|1)(\.[0-9]+)?\ GET\ /[A-Za-z0-9_{}/.-]+\ -\>\ GET\ /[A-Za-z0-9_{}/.=\&?-]+\ without=[a-z_]+(,[a-z_]+)*$ ]] ||
       [[ $change =~ ^redraw\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+\ max-(bytes|issues)=[1-9][0-9]*$ ]] ||
+      [[ $change =~ ^leave-out\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+$ ]] ||
       mix_change_one_project "$change" ||
-      die "$cmd: --mix-change '$change' is not 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>|without=<field>[,<field>]]', 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>', 'add POST /api/v1/issues|PATCH /api/v1/issues/{key} like <METHOD> <route> [callers=<kind>] one-project[=<KEY>] per-hour=<n>|share=<f>' or 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>'"
+      die "$cmd: --mix-change '$change' is not 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>|without=<field>[,<field>]]', 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>', 'add POST /api/v1/issues|PATCH /api/v1/issues/{key} like <METHOD> <route> [callers=<kind>] one-project[=<KEY>] per-hour=<n>|share=<f>', 'leave-out <METHOD> <route>' or 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>'"
   done
   if [ -n "${OPT[merges-per-day]:-}" ]; then
     positive_number "${OPT[merges-per-day]}" || die "$cmd: --merges-per-day '${OPT[merges-per-day]}' is not a number above 0"

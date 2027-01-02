@@ -42,6 +42,7 @@ type report struct {
 	Closes             *reportCloses        `json:"closes,omitempty"`
 	RouteCalls         *reportRouteCalls    `json:"route_calls,omitempty"`
 	Refusals           *reportRefusals      `json:"refusals,omitempty"`
+	NotServed          []addressNotServed   `json:"not_served,omitempty"`
 	Readings           *reportReadings      `json:"readings,omitempty"`
 	SearchSlots        *searchSlotReadings  `json:"search_slots,omitempty"`
 }
