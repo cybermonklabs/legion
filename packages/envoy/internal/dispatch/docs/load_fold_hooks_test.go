@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -39,9 +40,8 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 		t.Fatalf("open the rooms pool: %v", err)
 	}
 	ctx := context.Background()
-	stored := func(t *testing.T, versioned *PgVersioned, rows [][]byte) string {
+	storeRows := func(t *testing.T, versioned *PgVersioned, artifactID string, rows [][]byte) {
 		t.Helper()
-		artifactID := createDocument(t, database, "history")
 		updates := make([]BrowserUpdate, len(rows))
 		for index, row := range rows {
 			updates[index] = BrowserUpdate{Update: row, ContentChanged: true}
@@ -49,20 +49,26 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 		if _, err := versioned.AppendUpdatesWithCredit(ctx, artifactID, updates); err != nil {
 			t.Fatalf("store the history: %v", err)
 		}
+	}
+	stored := func(t *testing.T, versioned *PgVersioned, rows [][]byte) string {
+		t.Helper()
+		artifactID := createDocument(t, database, "history")
+		storeRows(t, versioned, artifactID, rows)
 		return artifactID
 	}
 	// The modes differ only in how a load folds the stored rows, and a load reads them in a read-only
 	// transaction. So each fixture's history is stored once, and both modes read the same rows.
 	storing := NewPgVersioned(database)
+	documents := createHistoryDocuments(t, database, len(fixtures))
 	histories := make([]foldedFixture, len(fixtures))
 	for index, fixture := range fixtures {
 		history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
 		handed := cloneHistory(history)
-		artifactID := stored(t, storing, handed)
+		storeRows(t, storing, documents[index], handed)
 		if changed := changedUpdate(handed, history); changed >= 0 {
 			t.Fatalf("%s: storing the history changed update %d of the %d handed in", fixture.Name, changed, len(history))
 		}
-		histories[index] = foldedFixture{name: fixture.Name, artifactID: artifactID, rows: len(history), want: readMerged(t, history)}
+		histories[index] = foldedFixture{name: fixture.Name, artifactID: documents[index], rows: len(history), want: readMerged(t, history)}
 	}
 	for _, mode := range []struct {
 		name  string
@@ -115,9 +121,10 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 				requireReadsAs(t, "the cold read", coldRead(t, artifactID), readMerged(t, [][]byte{row}))
 			})
 			t.Run("many rows", func(t *testing.T) {
-				for _, built := range histories {
-					requireReadsAs(t, built.name+": the load", load(t, built.artifactID, built.rows), built.want)
-					requireReadsAs(t, built.name+": the cold read", coldRead(t, built.artifactID), built.want)
+				for index := range histories {
+					built := &histories[index]
+					built.requireRead(t, "the load", load(t, built.artifactID, built.rows))
+					built.requireRead(t, "the cold read", coldRead(t, built.artifactID))
 				}
 			})
 			t.Run("parked items", func(t *testing.T) {
@@ -146,6 +153,44 @@ type foldedFixture struct {
 	artifactID string
 	rows       int
 	want       documentReading
+	read       []byte
+}
+
+func createHistoryDocuments(t *testing.T, database *store.Store, count int) []string {
+	t.Helper()
+	createDocument(t, database, "history")
+	rows, err := database.Pool.Query(context.Background(), `
+		with created as (
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			select 'DOC-1', 'DOC', 'history-' || n, 'document.md', 'doc', false, '{"kind":"user","id":"alice"}'
+			from generate_series(1, $1::int) n
+			returning id
+		), versions as (
+			insert into artifact_versions (artifact_id, number, markdown, authors)
+			select id, 1, E'history\n', '[{"kind":"user","id":"alice"}]' from created
+		)
+		select id::text from created
+	`, count)
+	if err != nil {
+		t.Fatalf("create the documents: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("create the documents: %v", err)
+	}
+	if len(ids) != count {
+		t.Fatalf("created %d documents, want %d", len(ids), count)
+	}
+	return ids
+}
+
+func (f *foldedFixture) requireRead(t *testing.T, what string, state []byte) {
+	t.Helper()
+	if f.read != nil && bytes.Equal(state, f.read) {
+		return
+	}
+	requireReadsAs(t, f.name+": "+what, state, f.want)
+	f.read = state
 }
 
 func cloneHistory(history [][]byte) [][]byte {
