@@ -3,13 +3,13 @@ package issues
 import (
 	"cmp"
 	"context"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
@@ -21,52 +21,6 @@ import (
 )
 
 const runConversationsMember = "conversation_sessions"
-
-type issueRunsV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"conversation_sessions"`
-}
-
-// IssueRunTask is one task of the newest plan of an issue, as model.StepTask gives it, without its runs.
-type IssueRunTask struct {
-	Task     string                  `json:"task"`
-	Document *model.StepPlanDocument `json:"document"`
-	Needs    *[]string               `json:"needs"`
-	Planned  []model.PlannedStep     `json:"planned" nullable:"false"`
-}
-
-// IssueRuns is every run of the steps of an issue with the tasks of its newest plan and, for a full member, its
-// attestations and the sessions that hold its roles.
-type IssueRuns struct {
-	Issue                string                               `json:"issue"`
-	Tasks                []IssueRunTask                       `json:"tasks" nullable:"false"`
-	Runs                 []model.StepRecord                   `json:"runs" nullable:"false"`
-	Attestations         []model.AttestationRecord            `json:"attestations,omitzero" nullable:"false"`
-	Holders              []legionkit.IssueRoleHolderSetRecord `json:"holders,omitzero" nullable:"false"`
-	HoldersRevision      *int64                               `json:"holders_revision,omitempty"`
-	ConversationSessions *[]string                            `json:"conversation_sessions,omitempty"`
-	Next                 *string                              `json:"next" description:"Always null: an answer holds every run of the issue, and no run is left out."`
-}
-
-const (
-	roleHolderAtTheCut = "issue_role_session_holders and issue_role_holder_revisions keep only the present holders, " +
-		"so no record gives the sessions that held the issue's roles at the cut."
-	nativeRunAtTheCut = "No record gives the time at which a launch of a native run was confirmed, retired or given its execution model, " +
-		"or at which its task was decided, and a report that an import stored can have no time of its own."
-	requiredByStepRecord = "The writes of a step answer this same schema, and the web app and packages/envoy-client read a run from a type " +
-		"that requires this member, and ask for no past time."
-)
-
-func issueRunsAbsentFields() []asof.AbsentField {
-	fields := []asof.AbsentField{
-		{Pointer: "/holders", Reason: roleHolderAtTheCut},
-		{Pointer: "/holders_revision", Reason: roleHolderAtTheCut},
-	}
-	for _, member := range workflowstore.UndatedNativeMembers() {
-		fields = append(fields, asof.AbsentField{Pointer: "/runs/*/" + member, Reason: nativeRunAtTheCut, StillRequired: requiredByStepRecord})
-	}
-	return fields
-}
 
 type madeRun struct {
 	record  model.StepRecord
@@ -80,40 +34,45 @@ type issueRunsSnapshot struct {
 	conversations stepConversations
 }
 
-func (s *Server) getIssueRuns(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[issueRunsV2Query](r)
-	conversations := slices.Contains(query.Include, runConversationsMember)
-	if core.RefuseAtCut(w, r, apiform.RefuseFormAtCut(r.Context(), conversations, "include="+runConversationsMember,
-		strings.TrimSuffix(asof.ReasonLiveness, "."))) {
-		return
+// RunOperations binds the read of an issue's runs to a handler that runs on the server that server answers.
+func RunOperations(server func() *core.Server) []routing.Binding {
+	return []routing.Binding{routing.Bind(ops.Runs, func(ctx context.Context, in *ops.RunsInput) (*ops.RunsAnswer, error) {
+		return (&Server{Server: server()}).issueRuns(ctx, in)
+	}, routing.Hooks{})}
+}
+
+func (s *Server) issueRuns(ctx context.Context, in *ops.RunsInput) (*ops.RunsAnswer, error) {
+	conversations := slices.Contains(in.Include, runConversationsMember)
+	if err := apiform.RefuseFormAtCut(ctx, conversations, "include="+runConversationsMember,
+		strings.TrimSuffix(asof.ReasonLiveness, ".")); err != nil {
+		return nil, err
 	}
 	var shape core.ReadShape
-	shape.List("include", query.Include)
-	core.NoteReadShape(r.Context(), shape)
-	caller, _, admitted := core.AdmittedCallerOf(r)
+	shape.List("include", in.Include)
+	core.NoteReadShape(ctx, shape)
+	caller, _, admitted := core.AdmittedCallerIn(ctx)
 	forPerson := admitted && core.RouteScopeRefusal(caller.Credential, core.RouteScopeSet{model.ScopePerson}) == nil
-	key := r.PathValue("key")
-	read, err := s.readIssueRuns(r.Context(), key, conversations && forPerson)
+	read, err := s.readIssueRuns(ctx, in.Key, conversations && forPerson)
 	if err != nil {
-		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
-		return
+		return nil, core.IssueNotFoundOf(err, in.Key)
 	}
-	if conversations {
-		after, open, err := s.openStepConversations(read.viewing, w, read.conversations)
-		if err == nil && after != read.viewing {
-			if !(&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r.WithContext(after), routing.ProjectPathIssue) {
-				return
-			}
-			read, err = s.readIssueRuns(after, key, false)
-		}
-		if err != nil {
-			s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
-			return
-		}
-		open = append([]string{}, open...)
-		read.answer.ConversationSessions = &open
+	if !conversations {
+		return &ops.RunsAnswer{Body: read.answer}, nil
 	}
-	core.WriteJSON(w, http.StatusOK, read.answer)
+	request, _ := routing.RequestOf(ctx)
+	after, open, err := s.openStepConversations(read.viewing, request.Writer(), read.conversations)
+	if err == nil && after != read.viewing {
+		if err := (&apiaccess.Server{Server: s.Server}).SeenRow(after, routing.ProjectPathIssue, core.StepPath{"key": in.Key}); err != nil {
+			return nil, err
+		}
+		read, err = s.readIssueRuns(after, in.Key, false)
+	}
+	if err != nil {
+		return nil, core.IssueNotFoundOf(err, in.Key)
+	}
+	open = append([]string{}, open...)
+	read.answer.ConversationSessions = &open
+	return &ops.RunsAnswer{Body: read.answer}, nil
 }
 
 func (s *Server) readIssueRuns(ctx context.Context, key string, conversations bool) (issueRunsSnapshot, error) {
