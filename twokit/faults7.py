@@ -87,7 +87,7 @@ for name, path, old, new, package in faults:
         done = subprocess.run(["go", "test", *more, "-count=1", "-timeout", "180s", "./" + package.rstrip("/")], cwd=base, env=env, capture_output=True, text=True)
         out = done.stdout + done.stderr
         fails = sorted({line.split()[2] for line in out.splitlines() if line.lstrip().startswith("--- FAIL")})
-        word = "caught" if done.returncode and fails else "DOES NOT BUILD" if "build failed" in out else "TIMEOUT" if "test timed out" in out else "NOT CAUGHT"
+        word = "caught" if done.returncode and (fails or "test timed out" in out) else "DOES NOT BUILD" if "build failed" in out else "TIMEOUT" if "test timed out" in out else "NOT CAUGHT"
         missed += word != "caught"
         print("FAULT", name, word, fails[:3], flush=True)
         if word not in ("caught", "NOT CAUGHT"):

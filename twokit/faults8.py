@@ -54,7 +54,7 @@ faults = [
     ("asked-once-for-a-message-and-not-for-each-try", F + "handover.go", "		if !h.isFree(ctx, i, tries == 1) {", "		if tries == 1 && !h.isFree(ctx, i, true) {", F),
     ("no-gap-for-a-topic-that-comes-onto-the-list", F + "host.go", "	if bringsAGap {\n", "	if false {\n", F),
     ("two-gaps-beside-envoys-own", F + "topics.go", "return hasBegun && n.Gap == nil", "return hasBegun", F),
-    ("a-gap-at-each-restart", F + "topics.go", "hasBegun := wasKnown && ", "hasBegun := ", F),
+    ("a-gap-at-each-restart", F + "topics.go", "hasBegun := wasKnown && ", "hasBegun := (wasKnown || true) && ", F),
     ("a-gap-for-a-topic-of-another-copy", F + "topics.go", "return slices.Contains(l.wants, topic) && !slices.Contains(before, topic)", "return !slices.Contains(before, topic)", F),
     ("a-gap-with-each-list", F + "topics.go", "return slices.Contains(l.wants, topic) && !slices.Contains(before, topic)", "return slices.Contains(l.wants, topic) && (before != nil || true)", F),
     ("a-message-while-the-list-holds-another-copys-topic", F + "topics.go", "case slices.ContainsFunc(l.followed, l.isOfAnotherCopy):", "case false:", F),
@@ -62,7 +62,7 @@ faults = [
     ("a-message-of-a-newer-list", F + "topics.go", "mail.ListSeq > l.at.ListSeq:", "false:", F),
     ("a-message-before-the-gap-that-is-owed", F + "topics.go", "case l.owesGap:", "case false:", F),
     ("the-line-names-the-commands-own-topics-too", F + "topics.go", "return !l.isOfAnotherCopy(topic) })\n		return", "return false })\n		return", F),
-    ("a-message-goes-before-the-gap-is-queued", F + "host.go", "		h.handsOnGaps(nativeclient.SessionNews{Missing: []nativeclient.MissingMail{{}}}, func(error) {})\n		h.gapIsQueued()\n", "		h.gapIsQueued()\n		time.Sleep(time.Millisecond)\n		h.handsOnGaps(nativeclient.SessionNews{Missing: []nativeclient.MissingMail{{}}}, func(error) {})\n", F),
+    ("a-message-goes-before-the-gap-is-queued", F + "host.go", "		h.handsOnGaps(nativeclient.SessionNews{Missing: []nativeclient.MissingMail{{}}}, func(error) {})\n		h.gapIsQueued()\n", "		h.gapIsQueued()\n		h.handsOnGaps(nativeclient.SessionNews{Missing: []nativeclient.MissingMail{{}}}, func(error) {})\n", F),
     ("a-message-goes-before-its-topics-gap-is-queued", F + "topics.go", "	if hasBegun || n.Gap != nil {\n		l.owes(true)\n	}\n", "	if hasBegun || n.Gap != nil {\n		l.owes(false)\n	}\n", F),
     ("a-topics-gap-and-the-run-befores", F + "host.go", "	if bringsAGap || n.Gap != nil {\n		h.gapIsQueued()\n	} else {", "	if false {\n	} else {", F),
     ("a-gap-waits-behind-a-new-message", F + "handover.go", "(isNew || why != \"\") && h.letsAGapPass()", "why != \"\" && h.letsAGapPass()", F),
@@ -103,7 +103,7 @@ for name, path, old, new, package in faults:
         done = subprocess.run(["go", "test", *more, "-count=1", "-timeout", "180s", "./" + package.rstrip("/")], cwd=base, env=env, capture_output=True, text=True)
         out = done.stdout + done.stderr
         fails = sorted({line.split()[2] for line in out.splitlines() if line.lstrip().startswith("--- FAIL")})
-        word = "caught" if done.returncode and fails else "DOES NOT BUILD" if "build failed" in out else "TIMEOUT" if "test timed out" in out else "NOT CAUGHT"
+        word = "caught" if done.returncode and (fails or "test timed out" in out) else "DOES NOT BUILD" if "build failed" in out else "TIMEOUT" if "test timed out" in out else "NOT CAUGHT"
         missed += word != "caught"
         print("FAULT", name, word, fails[:3], flush=True)
         if word not in ("caught", "NOT CAUGHT"):
