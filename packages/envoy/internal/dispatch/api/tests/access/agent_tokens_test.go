@@ -181,10 +181,20 @@ func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
 
 func TestAKeyedTokenMintKeepsNoPlaintextAndMintsOnce(t *testing.T) {
 	t.Parallel()
+	for _, address := range []string{"/api/v2/me/agent-tokens", "/api/v2/tokens"} {
+		t.Run(address, func(t *testing.T) {
+			t.Parallel()
+			requireKeyedMintKeepsNoPlaintext(t, address)
+		})
+	}
+}
+
+func requireKeyedMintKeepsNoPlaintext(t *testing.T, address string) {
+	t.Helper()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	mint := func() *httptest.ResponseRecorder {
 		t.Helper()
-		return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]string{"name": "laptop"}, "alice", "mint-1")
+		return apitest.KeyedRequest(t, handler, http.MethodPost, address, map[string]string{"name": "laptop"}, "alice", "mint-1")
 	}
 	first := mint()
 	if first.Code != http.StatusCreated {
