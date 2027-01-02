@@ -1,0 +1,11 @@
+Fault: Let an older staged blocker replace a newer admission clear in the mirror read
+Expect: the mirror read of LEGION-1 after the clear of sequence 8 = .*want no blocker: the staged row of sequence 7 is older
+diff --git a/packages/daemon/internal/store/migrations/20261229130633_dispatch_recovery_generations.up.sql b/packages/daemon/internal/store/migrations/20261229130633_dispatch_recovery_generations.up.sql
+index fb926f70faa..6003bd50d2e 100644
+--- a/packages/daemon/internal/store/migrations/20261229130633_dispatch_recovery_generations.up.sql
++++ b/packages/daemon/internal/store/migrations/20261229130633_dispatch_recovery_generations.up.sql
+@@ -87,3 +87,3 @@ language sql stable as $$
+         case when s.seq > coalesce(b.status_seq, 0) then s.status else b.status end,
+-        case when s.seq > coalesce(greatest(b.blockers_seq, b.blockers_cleared_seq), 0) then s.blockers else b.blockers end,
++        case when s.seq > coalesce(b.blockers_seq, 0) then s.blockers else b.blockers end,
+         greatest(b.dispatch_seq, s.seq),
