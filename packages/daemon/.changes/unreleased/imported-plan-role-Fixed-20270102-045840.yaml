@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  After an upgrade, a task converted from a plan step can start with the prompt and model of the registered plan role.
+  Already converted tasks can recover their role without registering the plan again or starting another attempt.
+time: 2027-01-02T04:58:40Z
+custom:
+    Issue: imported-plan-role
