@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -152,8 +154,7 @@ func (p sightPlanter) plantWork() {
 	}, "alice"); sub.Code != http.StatusCreated {
 		t.Fatalf("file HIDDEN's sub-issue: %d %s", sub.Code, sub.Body.String())
 	}
-	apitest.SeedExec(t, tour.Database, "observe HIDDEN's issue", `insert into legion_observations (project, issue_key, field, value)
-		values ($1, $2, 'status', '"implementing"')`, apitest.SightHidden, issue.Key)
+	apitest.SeedExec(t, tour.Database, "observe HIDDEN's issue", legionseed.One, apitest.SightHidden, issue.Key, "status", `"implementing"`, time.Now().UTC())
 	apitest.SeedExec(t, tour.Database, "record HIDDEN's spec check", `insert into spec_check_results
 		(project_key, repository, check_id, commit_sha, procedure_digest, job, leg, check_run_id, run_id, attempt, verdict, attestation, session)
 		values ($1, 'legion/arch', 'k1', $2, 'digest', 'spec', 'leg', 1, 1, 1, 'pass', '{"_type": "planted39attestation"}', $3)`, apitest.SightHidden, apitest.HeadCommit, apitest.SightHiddenSession)
