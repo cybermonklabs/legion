@@ -261,10 +261,6 @@ export interface ArtifactFileVersion {
   readonly bytes: Uint8Array;
 }
 
-export interface StrictReading {
-  readonly membersUnchecked?: () => void;
-}
-
 export type RouteAnswer =
   | { readonly status: number; readonly payload: unknown }
   | { readonly status: number; readonly body: Uint8Array; readonly type: string | undefined };
@@ -2481,9 +2477,9 @@ export class DispatchClient {
     method: DispatchApiMethod,
     path: string,
     body?: string,
-    strict?: StrictReading
+    membersUnchecked?: () => void
   ): Promise<RouteAnswer> {
-    return this.#route(method, path, body, {}, strict);
+    return this.#route(method, path, body, {}, membersUnchecked);
   }
 
   async myInbox(read: AsOfRead = {}): Promise<MeInbox> {
@@ -4252,7 +4248,7 @@ export class DispatchClient {
     path: string,
     body?: string,
     read: CutlessRead = {},
-    strict?: StrictReading
+    membersUnchecked?: () => void
   ): Promise<RouteAnswer> {
     const { writes } = UNKEYED_REQUESTS[method];
     const keyed = (method === "PUT" || method === "DELETE") && putOrDeleteReadsKey(path);
@@ -4268,7 +4264,7 @@ export class DispatchClient {
           encoded,
           "application/json",
           undefined,
-          strict === undefined ? undefined : { Prefer: STRICT_READING_PREFERENCE },
+          membersUnchecked === undefined ? undefined : { Prefer: STRICT_READING_PREFERENCE },
           false,
           []
         ));
@@ -4280,7 +4276,7 @@ export class DispatchClient {
       const message = "Dispatch session move reservation response body omitted";
       if (await answersNoRoute(response)) throw new Error(`${message} (HTTP 404 NO_ROUTE)`);
       if (!response.ok) throw new Error(`${message} (HTTP ${response.status})`);
-      if (!readStrictly(response)) strict?.membersUnchecked?.();
+      if (!readStrictly(response)) membersUnchecked?.();
       return { status: response.status, payload: { message, status: response.status } };
     }
     const { answer: response, presentations } = await this.#send(
@@ -4293,7 +4289,7 @@ export class DispatchClient {
       writes
         ? {
             Prefer:
-              strict === undefined
+              membersUnchecked === undefined
                 ? WRITE_RECIPIENTS_PREFERENCE
                 : `${WRITE_RECIPIENTS_PREFERENCE}, ${STRICT_READING_PREFERENCE}`,
             ...(keyed ? { [IDEMPOTENCY_KEY_HEADER]: crypto.randomUUID() } : {}),
@@ -4307,7 +4303,7 @@ export class DispatchClient {
         payload: await this.#response(method, url, response, writes),
       };
     }
-    if (!readStrictly(response)) strict?.membersUnchecked?.();
+    if (!readStrictly(response)) membersUnchecked?.();
     const answer = await this.#routeAnswer(method, url, response, presentations, writes);
     this.#answeredAtCut(url, response, read);
     return answer;

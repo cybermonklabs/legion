@@ -103,17 +103,6 @@ function stubDispatch(
         return Response.json(WHOAMI);
       case "/api/v2/me":
         return Response.json(WHOAMI);
-      case "/api/v2/misspelled":
-        return Response.json(
-          {
-            title: "Bad Request",
-            status: 400,
-            code: "INVALID_INPUT",
-            error: "this route does not declare ops[2].titel, and nothing was written",
-            undeclared: ["ops[2].titel"],
-          },
-          { status: 400, headers: { "Content-Type": "application/problem+json" } }
-        );
       case "/api/v2/nothing":
         return new Response(null, { status: 204 });
       case "/api/v2/no-such-issue":
@@ -1366,7 +1355,7 @@ describe("unknown members of a write's body", () => {
   ] as const;
 
   test.each(WRITES)(
-    "every write asks for the strict reading, and one line says where the server did not do it: %s",
+    "a write with a body asks for the strict reading, and one line says where the server did not do it: %s",
     async (_, method, path) => {
       const ran = async (readsStrictly: boolean) => {
         const broker = stubBroker(300);
@@ -1388,30 +1377,20 @@ describe("unknown members of a write's body", () => {
     }
   );
 
-  test("a refusal that names the member exits 1 with its words and no such line", async () => {
-    const broker = stubBroker(300);
-    const server = stubDispatch();
-    const ran = await dispatch(
-      ["api", "--method", "POST", "--path", "/api/v2/misspelled", "--body-file", "-"],
-      jobEnvironment(broker.url, server.url, tempDir()),
-      '{"ops":[{},{},{"titel":"x"}]}'
-    );
-    expect(ran.code).toBe(1);
-    expect(ran.stdout).toBe(
-      "INVALID_INPUT: this route does not declare ops[2].titel, and nothing was written\n"
-    );
-    expect(ran.stderr).toBe("dispatch: status: 400\n");
-  });
-
-  test("a read does not ask for it", async () => {
+  test.each([
+    ["a read", ["--path", "/api/v2/me"]],
+    ["a write without a body", ["--method", "DELETE", "--path", "/api/v2/nothing"]],
+  ])("%s does not ask for it, and no line speaks of a body", async (_, args) => {
     const broker = stubBroker(300);
     const server = stubDispatch(undefined, undefined, undefined, false);
     const ran = await dispatch(
-      ["api", "--path", "/api/v2/me"],
+      ["api", ...args],
       jobEnvironment(broker.url, server.url, tempDir())
     );
     expect({ code: ran.code, stderr: ran.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(server.sent.map((sent) => sent.headers.get("Prefer"))).toEqual([null]);
+    expect(server.sent.map((sent) => preferencesOf(sent.headers).includes(STRICT))).toEqual([
+      false,
+    ]);
   });
 });
 

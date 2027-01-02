@@ -246,6 +246,7 @@ export async function sendApiCall(
   const path = stringArg(args, "path");
   const method = optionalString(args, "method") as DispatchApiMethod | undefined;
   const cuts: ReadCut[] = [];
+  const body = optionalString(args, "body");
   const unchecked: string[] = [];
   const answer =
     method === undefined
@@ -259,11 +260,16 @@ export async function sendApiCall(
           .catch((error: unknown) => {
             throw searchNotRun(error);
           })
-      : await client.sendRoute(method, path, optionalString(args, "body"), {
-          membersUnchecked: () => {
-            unchecked.push(formatDispatchWarning(MEMBERS_UNCHECKED));
-          },
-        });
+      : await client.sendRoute(
+          method,
+          path,
+          body,
+          body === undefined
+            ? undefined
+            : () => {
+                unchecked.push(formatDispatchWarning(MEMBERS_UNCHECKED));
+              }
+        );
   const warnings = [...cuts.map((cut) => cut.line()), ...unchecked];
   const details = { path, ...defined("method", method) };
   const warned = warnings.length === 0 ? {} : { warnings };

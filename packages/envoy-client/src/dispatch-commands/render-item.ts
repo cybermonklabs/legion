@@ -267,11 +267,13 @@ export function postHistorySummary(
   kind: "Comment" | "Message",
   ref: string,
   id: string,
-  read: PostHistoryRead
+  read: PostHistoryRead,
+  asOf?: string
 ): string {
   const entries = read.entries ?? [];
   const deleted = read.deleted_at != null;
   const route = `/api/v2/${kind === "Comment" ? "comments" : "messages"}/${id}/corrections`;
+  const cut = asOf === undefined ? "" : `&as_of=${encodeURIComponent(asOf)}`;
   return [
     `${kind} history: ${ref}`,
     ...(read.deleted_at == null ? [] : [deletedMark(read.deleted_at, read.deleted_by)]),
@@ -284,7 +286,7 @@ export function postHistorySummary(
     ...(entries.length < POST_HISTORY_PAGE_LIMIT
       ? []
       : [
-          `This is the newest page, and a page holds ${POST_HISTORY_PAGE_LIMIT} rows: GET ${route}?offset=${POST_HISTORY_PAGE_LIMIT} reads any older rows.`,
+          `This is the newest page, and a page holds ${POST_HISTORY_PAGE_LIMIT} rows: GET ${route}?offset=${POST_HISTORY_PAGE_LIMIT}${cut} reads any older rows.`,
         ]),
   ].join("\n");
 }

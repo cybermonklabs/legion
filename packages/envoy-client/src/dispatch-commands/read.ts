@@ -266,7 +266,8 @@ export async function readCommand(
           "Comment",
           commentRef,
           id,
-          await throughPostCorrections(input.tool, configUrl, client.commentHistory(id, cut))
+          await throughPostCorrections(input.tool, configUrl, client.commentHistory(id, cut)),
+          cut?.asOf
         ),
         details:
           ref.owner.kind === "project"
@@ -310,7 +311,8 @@ export async function readCommand(
             input.tool,
             configUrl,
             client.messageHistory(id, hostSession === "" ? undefined : hostSession, cut)
-          )
+          ),
+          cut?.asOf
         ),
         details: { issue: messageIssue, message: id },
       };

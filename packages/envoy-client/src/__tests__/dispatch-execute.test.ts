@@ -25203,7 +25203,10 @@ async function runCorrection(
       pathname,
       body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
     });
-    return response(answer(pathname, method));
+    const answered = response(answer(pathname, method));
+    const cut = new URL(String(url)).searchParams.get("as_of");
+    if (cut !== null) answered.headers.set(DISPATCH_AS_OF_HEADER, cut);
+    return answered;
   };
   const result = await executeDispatchTool({
     tool,
@@ -25568,10 +25571,10 @@ test("a post nobody edited lists no earlier body, and --history is refused off o
 test("dispatch read --history of a full page ends with the route that reads the older rows", async () => {
   const editedAt = (index: number) =>
     new Date(Date.UTC(2026, 10, 11, 9) - index * 60_000).toISOString();
-  const read = async (kind: "comment" | "message", id: string, count: number) => {
+  const read = async (kind: "comment" | "message", id: string, count: number, past = {}) => {
     const { result } = await runCorrection(
       "dispatch_read",
-      { ref: `dispatch://DSP-42/${kind}/${id}`, history: true },
+      { ref: `dispatch://DSP-42/${kind}/${id}`, history: true, ...past },
       (pathname) => {
         if (pathname === `/api/v1/comments/${id}`) return { comment: commentRow(), replies: [] };
         if (pathname === `/api/v1/messages/${id}`) return { message: messageRow(), replies: [] };
@@ -25599,6 +25602,15 @@ test("dispatch read --history of a full page ends with the route that reads the 
   ]);
   expect((await read("message", correctedMessage, page)).at(-1)).toBe(
     `This is the newest page, and a page holds ${page} rows: GET /api/v2/messages/${correctedMessage}/corrections?offset=${page} reads any older rows.`
+  );
+
+  const past = { as_of: "2026-11-12T00:00:00+02:00" };
+  const older = `corrections?offset=${page}&as_of=2026-11-12T00%3A00%3A00%2B02%3A00 reads any older rows.`;
+  expect(await read("comment", correctedComment, page, past)).toContain(
+    `This is the newest page, and a page holds ${page} rows: GET /api/v2/comments/${correctedComment}/${older}`
+  );
+  expect(await read("message", correctedMessage, page, past)).toContain(
+    `This is the newest page, and a page holds ${page} rows: GET /api/v2/messages/${correctedMessage}/${older}`
   );
 
   const short = await read("comment", correctedComment, page - 1);
