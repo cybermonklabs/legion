@@ -14,7 +14,7 @@ filegroup(
 )
 
 go_library(
-    name = "v2",
+    name = "routes",
     srcs = ["v2.go"],
     embedsrcs = glob([
         "ended/**",
@@ -25,8 +25,8 @@ go_library(
 )
 
 go_test(
-    name = "v2_test",
+    name = "routes_test",
     size = "small",
     srcs = ["v2_test.go"],
-    embed = [":v2"],
+    embed = [":routes"],
 )
