@@ -130,18 +130,15 @@ test.each([
     const toggle = container.querySelector(".coverage-toggle");
     expect(toggle?.textContent).toBe(marker ? "Partial coverage" : "Source coverage");
     expect(toggle?.getAttribute("data-incomplete")).toBe(marker ? "true" : null);
-    const link = queryByRole("button", { name: "Session coverage" });
+    // One button beside the facts opens the panel that says what Activity could not read.
+    const link = queryByRole("button", { name: "What is missing" });
     if (sessionCoverage) {
       expect(link?.closest(".scope-summary")).not.toBeNull();
       link?.click();
       expect(container.querySelector<HTMLDetailsElement>("#timeline-coverage")?.open).toBe(true);
-    } else {
-      expect(link).toBeNull();
     }
     if (coverage.includes(unknown)) {
-      expect(getByText("Session count unknown")).toBeDefined();
-      expect(getByText("Active effort: Unknown")).toBeDefined();
-      expect(getByText("Classified waiting: Unknown")).toBeDefined();
+      expect(getByText("Sessions unknown")).toBeDefined();
     }
     expect(container.querySelector(".coverage-detail")?.textContent).toContain(
       coverage.at(-1)?.detail ?? "read model"

@@ -437,39 +437,27 @@ test.each([
     const empty = await screen.findByTestId("timeline-empty");
     const summary = container.querySelector<HTMLElement>(".scope-summary") ?? expect.unreachable();
     const figures = [...summary.children].map((figure) => figure.textContent).join(" ");
+    // The facts stand on one line. Every reason a figure is short sits in the coverage panel,
+    // which the "What is missing" button opens, not beside the number.
+    const panel = container.querySelector("#timeline-coverage")?.textContent ?? "";
     if (issueReason) {
       expect(figures).not.toMatch(/\b0 issues?\b/i);
       expect(empty.textContent).not.toMatch(/\bno issues?\b/i);
-      const count = within(summary).getByText(/^issue count\b[^.]*\bunknown\b/i);
-      expect(count.closest(".scope-summary > span")?.textContent).toContain(
-        String(coverage(issueReason)?.detail)
-      );
+      expect(within(summary).getByText(/^issue count\b[^.]*\bunknown\b/i)).toBeDefined();
+      expect(panel).toContain(String(coverage(issueReason)?.detail));
     } else {
       expect(figures).toMatch(/\b0 issues\b/i);
       expect(within(empty).getByRole("heading", { name: /\bno issues\b/i })).toBeDefined();
     }
     if (sessionCountKnown) {
-      expect(figures).toMatch(/\b0 linked sessions\b/i);
+      expect(figures).toMatch(/\b0 sessions\b/i);
     } else {
-      expect(figures).not.toMatch(/\b0 linked sessions?\b/i);
-      const count = within(summary).getByText(/^(?:linked )?session count\b[^.]*\bunknown\b/i);
-      const figure = count.closest(".scope-summary > span");
-      if (!membershipsComplete) {
-        expect(figure?.textContent).toContain(String(coverage("memberships")?.detail));
-        expect(figure?.textContent).toMatch(/\bmemberships\b/i);
-      }
-      if (!linksComplete) {
-        expect(figure?.textContent).toContain(String(coverage("issue links")?.detail));
-        expect(figure?.textContent).toMatch(/\bissue links\b/i);
-      }
-      // An unknown session count points to the issue count's note for the same reason.
-      if (missingParent && linksComplete && membershipsComplete) {
-        expect(figure?.textContent).not.toContain(String(coverage("issue snapshots")?.detail));
-        expect(figure?.getAttribute("aria-describedby")).toBe("timeline-issue-note");
-        expect(summary.querySelector("#timeline-issue-note")?.textContent).toContain(
-          String(coverage("issue snapshots")?.detail)
-        );
-      }
+      expect(figures).not.toMatch(/\b0 sessions?\b/i);
+      expect(within(summary).getByText(/^sessions unknown$/i)).toBeDefined();
+      if (!membershipsComplete) expect(panel).toContain(String(coverage("memberships")?.detail));
+      if (!linksComplete) expect(panel).toContain(String(coverage("issue links")?.detail));
+      if (missingParent && linksComplete && membershipsComplete)
+        expect(panel).toContain(String(coverage("issue snapshots")?.detail));
     }
   } finally {
     client.clear();

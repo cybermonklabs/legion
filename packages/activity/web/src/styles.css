@@ -897,21 +897,11 @@ button:disabled {
     margin: 0;
   }
   .timeline-grid {
-    /* On a phone the chart takes the row's whole width: the key and title stand above it,
-       with the hours at the right of that line. A longer key ends in an ellipsis. */
-    --lane-columns: minmax(0, 1fr) 72px;
-  }
-  .timeline-grid .activity-lane > :first-child,
-  .timeline-grid .lane-head > div:first-child {
-    grid-column: 1 / -1;
-  }
-  .timeline-grid .activity-lane {
-    grid-template-rows: auto auto;
-    row-gap: 2px;
-    padding-block: 4px;
-  }
-  .timeline-grid .activity-lane .row-effort {
-    align-self: center;
+    /* The chart needs the row's whole width, with the key and title above it. That waits for a
+       row whose height the list measures: every lane is 44 px tall and placed by that number,
+       so a stacked row is drawn over the row below it. Until then the chart keeps what is left
+       beside a short first column. */
+    --lane-columns: minmax(150px, 34%) minmax(0, 1fr) 72px;
   }
   .row-label[data-level="session"] .session-suffix {
     display: none;
