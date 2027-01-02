@@ -24,16 +24,16 @@ const (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
 				legion_state_intake, going_run_shape)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($15::integer, 0))
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($14::integer, 0))
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
 		), ranks as (
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
-			select instance, $14::integer from registered
+			select instance, $13::integer from registered
 			on conflict (instance) do nothing
 		), recording as (
 			insert into server_process_session_recording (instance, session_recording)
-			select instance, $16::bigint from registered
+			select instance, $15::bigint from registered
 			on conflict (instance) do nothing
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
@@ -47,14 +47,10 @@ const (
 			insert into server_process_version_forms (instance, version_forms)
 			select instance, $12::integer from registered
 			on conflict (instance) do update set version_forms = excluded.version_forms
-		), excerpts as (
-			insert into server_process_excerpts_owed_by_document (instance)
-			select instance from registered
-			on conflict (instance) do nothing
 		)
-		insert into server_process_mergeable_barriers (instance, read_since)
-		select instance, $13::timestamptz from registered where $13::timestamptz is not null
-		on conflict (instance) do update set read_since = excluded.read_since`
+		insert into server_process_excerpts_owed_by_document (instance)
+		select instance from registered
+		on conflict (instance) do nothing`
 	olderDeregister = `
 	with removed as (
 		delete from server_processes where instance = $1
@@ -129,7 +125,7 @@ var olderQuestions = map[string]string{
 			and not exists (select from server_process_fence_protocols f where f.instance = server_processes.instance and f.fence_protocol = 1))`,
 }
 
-func registerOlder(t *testing.T, database *store.Store, id string, readSince *time.Time) {
+func registerOlder(t *testing.T, database *store.Store, id string) {
 	t.Helper()
 	ctx := context.Background()
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -137,11 +133,19 @@ func registerOlder(t *testing.T, database *store.Store, id string, readSince *ti
 			return err
 		}
 		_, err := tx.Exec(ctx, olderAdmit, id, "older", "build-older", fingerprints(t, "K0"), 3, 3, "", false,
-			store.OwnerLockProtocol, 1, 1, 2, readSince, 1, 1, SessionRecording)
+			store.OwnerLockProtocol, 1, 1, 2, 1, 1, SessionRecording)
 		return err
 	})
 	if err != nil {
-		t.Fatalf("register a process as v69.0.0 does: %v", err)
+		t.Fatalf("register a process as v102.0.0 does: %v", err)
+	}
+}
+
+func leaveCutoff(t *testing.T, database *store.Store, id string, readSince time.Time) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(),
+		`insert into server_process_mergeable_barriers (instance, read_since) values ($1, $2)`, id, readSince); err != nil {
+		t.Fatalf("leave a merge bot's cutoff of process %s: %v", id, err)
 	}
 }
 
@@ -190,10 +194,10 @@ func requireNoOlderQuestionNamesAProcess(t *testing.T, database *store.Store, wh
 	for name, question := range olderQuestions {
 		var lacking bool
 		if err := database.Pool.QueryRow(context.Background(), question, LiveWindow.Seconds()).Scan(&lacking); err != nil {
-			t.Fatalf("%s: ask %s as v69.0.0 does: %v", what, name, err)
+			t.Fatalf("%s: ask %s as v102.0.0 does: %v", what, name, err)
 		}
 		if lacking {
-			t.Errorf("%s: %s of v69.0.0 finds a process without the fact, want none", what, name)
+			t.Errorf("%s: %s of v102.0.0 finds a process without the fact, want none", what, name)
 		}
 	}
 }
@@ -260,9 +264,9 @@ func TestTheDatabaseKeepsTheFactTablesOfAProcessForOlderBuilds(t *testing.T) {
 	requireFactTables(t, database.Pool, kept.ID, "after a prune, of a process silent for less than PruneAge", true, nil)
 }
 
-// A process of an older build keeps its own rows of the fact tables, its merge bot's cutoff among
-// them, and each build's deregistration and prune leave no row of a process of the other
-// (migration 20270101033000).
+// A process of an older build keeps its own rows of the fact tables, and each build's deregistration
+// and prune leave no row of a process of the other, nor a merge bot's cutoff, which releases
+// before v92.0.0 wrote (migration 20270101033000).
 //
 // Negative control: where server_process_facts_kept deletes no row of
 // server_process_mergeable_barriers, this build's deregistration and prune of an older process leave
@@ -271,17 +275,18 @@ func TestEachBuildRemovesEveryFactRowOfAProcessOfTheOther(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	first, second := readClock(t, database), readClock(t, database)
+	cutoff := readClock(t, database)
 	older := uuid.NewString()
-	registerOlder(t, database, older, &first)
-	requireFactTables(t, database.Pool, older, "after the older build's registration", true, &first)
-	registerOlder(t, database, older, &second)
-	requireFactTables(t, database.Pool, older, "after its readmission at a later cutoff", true, &second)
+	registerOlder(t, database, older)
+	requireFactTables(t, database.Pool, older, "after the older build's registration", true, nil)
+	leaveCutoff(t, database, older, cutoff)
+	registerOlder(t, database, older)
+	requireFactTables(t, database.Pool, older, "after its readmission beside a cutoff", true, &cutoff)
 	requireNoOlderQuestionNamesAProcess(t, database, "beside an older process")
 
 	mine := mustRegisterHolding(t, database, "this-build", "K0", clocktest.New(time.Now()))
 	if _, err := database.Pool.Exec(ctx, olderDeregister, mine.ID); err != nil {
-		t.Fatalf("deregister this build's process as v69.0.0 does: %v", err)
+		t.Fatalf("deregister this build's process as v102.0.0 does: %v", err)
 	}
 	requireFactTables(t, database.Pool, mine.ID, "after the older build's deregistration of it", false, nil)
 	if refusal, err := mine.renew(ctx); refusal != nil || err != nil {
@@ -290,13 +295,14 @@ func TestEachBuildRemovesEveryFactRowOfAProcessOfTheOther(t *testing.T) {
 	processestest.AgeHeartbeat(t, database, mine.ID, PruneAge+time.Second)
 	var pruned int
 	if err := database.Pool.QueryRow(ctx, olderPrune, PruneAge.Seconds()).Scan(&pruned); err != nil || pruned != 1 {
-		t.Fatalf("v69.0.0's prune = %d, %v; want this build's one lapsed process", pruned, err)
+		t.Fatalf("v102.0.0's prune = %d, %v; want this build's one lapsed process", pruned, err)
 	}
 	requireFactTables(t, database.Pool, mine.ID, "after the older build's prune of it", false, nil)
 
 	underRegistryLock(t, database, func(tx pgx.Tx) { prunedRow(t, tx, older) })
 	requireFactTables(t, database.Pool, older, "after this build's deregistration of it", false, nil)
-	registerOlder(t, database, older, &second)
+	registerOlder(t, database, older)
+	leaveCutoff(t, database, older, cutoff)
 	processestest.AgeHeartbeat(t, database, older, PruneAge+time.Second)
 	if count, err := prune(ctx, database.Pool); err != nil || count != 1 {
 		t.Fatalf("prune = %d, %v; want the older build's one lapsed process", count, err)
@@ -317,5 +323,5 @@ func TestAProcessRegistersBesideAStandingFence(t *testing.T) {
 	}
 	registration := mustRegister(t, database, "c1", "K0")
 	requireFactTables(t, database.Pool, registration.ID, "beside a standing fence", true, nil)
-	registerOlder(t, database, uuid.NewString(), nil)
+	registerOlder(t, database, uuid.NewString())
 }

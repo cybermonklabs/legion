@@ -462,7 +462,7 @@ const kept: Readonly<Record<string, Kept>> = {
   server_process_mergeable_barriers: {
     class: "server",
     reason:
-      "the mergeability cutoff that a live server process of an older build registers at boot for its enabled merge bot, which the database deletes with that process's server_processes row (migration 20270101033000)",
+      "no release from v92.0.0 on writes a row, and each one still deletes its own process's, so the table stays while one of them can run; the database deletes a row that is left with its server_processes row (migration 20270101033000)",
   },
   server_process_version_forms: {
     class: "server",

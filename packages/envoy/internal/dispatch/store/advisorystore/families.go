@@ -246,15 +246,6 @@ var (
 		Why:        "Two boots, or a boot and a returning process, must take turns so the second observes the first's live row.",
 		Statements: []Statement{{Exclusive, Transaction, processRegistrySQL}},
 	}
-	LegionFenceActivation = Row{
-		Name: "legion-fence-activation", Key: pair(literal(int64(FenceActivationNamespace)), literal(int64(FenceActivationKey))),
-		Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
-		Guards:        "The registration of a process of a build that does not check the Legion fence against a raise of a fence: a raise holds it shared while it reads the registry for such a process (legion.RaiseFence), and the trigger on server_processes takes it exclusive for the registration of such a process (legion_fence_activation).",
-		Why:           "A raise of any project's fence must see each such process of the deployment, and each such registration must see each fence, so neither passes on what the other has not committed.",
-		KeyCapturedAt: "316a5f91",
-		Statements:    []Statement{{Shared, Transaction, fenceActivationShared}},
-		SQLModes:      []SQLMode{{Mode: Exclusive, Function: "legion_fence_activation", KeyCapturedAt: "316a5f91"}},
-	}
 	LegionFenceGate = Row{
 		Name: "legion-fence-gate", Key: pair(literal(int64(FenceGateNamespace)), hashInput("")),
 		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
