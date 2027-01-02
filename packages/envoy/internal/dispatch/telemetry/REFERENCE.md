@@ -4612,6 +4612,24 @@ DROP TABLE IF EXISTS events.ci_run_deliveries;
 
 `events.ci_jobs` and `events.ci_runs` keep every row they hold and take each delivery after the drop as before. No code reads the ledger yet, and no login but `legion_dispatch_reader` may, so until the readers' logins get their grants the drop loses no answer a reader uses.
 
+## The store's activity views
+
+Legion defines none of the fourteen views below: the transcript store does, and their names, parameters and columns are the store's contract with Dispatch's activity reads.
+Migration `20270102054426_activity_views_grant` grants `SELECT` on these fourteen views to `legion_dispatch_reader`, and nothing more: no other object, and nothing to `legion_reader`, which reads none of them.
+A `GRANT` names an object and does not require it to exist, so the grant can apply before the store makes the views, and takes effect once they exist.
+Each view runs as its definer, and each that gives a host's or a session's rows keeps only the hosts and sessions tied to an issue of a project marked public (`events.public_projects`); the views check no viewer, so the reader still passes only the hosts and sessions its viewer may read.
+The store's views of transcript content and the helper views the activity views read as their definer get no grant here.
+
+- `events.activity_loads_public`, `events.activity_load_starts_public` and `events.activity_host_invalidations_public`: each host's loads, the loads it started and its invalidations, for the hosts of `host_refs`.
+
+- `events.activity_sessions_public`, `events.activity_session_batches_public`, `events.activity_session_resets_public` and `events.activity_session_invalidations_public`: each session of `host_refs` and `sessions` (with its child sessions where `children` is true), its batches, its resets and its invalidations.
+
+- `events.activity_issue_links_public`, `events.activity_message_facts_public` (from `since`), `events.activity_tool_calls_public` (the months of `since` to `until`), `events.activity_skill_offers_public` and `events.activity_state_sets_public`: each such session's ties to issues, its messages' facts without their text, its tool calls, the skills its system prompts offered and its sets of activity states.
+
+- `events.activity_interval_cuts_public` and `events.activity_interval_epochs_public`, which take no parameter: the cuts and epochs the state sets are built under.
+
+`legion_dispatch_reader` already reads `events.stage_visits_public` and `events.issue_pull_requests_public`, Legion's own views (`20261222030000_issue_timeline`), so this migration does not name them.
+
 ## Queries
 
 Each Dispatch event of an issue, in the order Dispatch wrote them, as `legion_reader` reads them:

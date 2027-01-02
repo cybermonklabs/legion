@@ -48,6 +48,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_acceptance_public_test": [
         "TestLegionReaderReadsTheResultsDeploysAndEdgesOfAPublicProjectAlone",
     ],
+    "telemetry_containers_activity_views_grant_test": [
+        "TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted",
+    ],
     "telemetry_containers_check_results_test": [
         "TestTheCheckResultsOfAnIssue",
     ],
@@ -532,6 +535,7 @@ _PART_BUDGETS = {
     "telemetry_containers_8_test": ("small", 60),
     "telemetry_containers_acceptance_edges_test": ("small", 60),
     "telemetry_containers_acceptance_public_test": ("small", 60),
+    "telemetry_containers_activity_views_grant_test": ("small", 60),
     "telemetry_containers_announced_deploys_test": ("small", 60),
     "telemetry_containers_blocked_by_edges_test": ("small", 60),
     "telemetry_containers_blocker_hours_test": ("small", 60),
@@ -686,6 +690,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_9_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_acceptance_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_acceptance_public_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_activity_views_grant_test": ("clickhouse_before_activity_views_grant", 1500),
     "telemetry_containers_announced_deploys_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocked_by_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocker_hours_test": _MIGRATED_CLICKHOUSE,
@@ -839,6 +844,7 @@ go_test(
     name = "telemetry_test",
     srcs = [
         "acceptance_edges_test.go",
+        "activity_views_grant_test.go",
         "blocker_waits_stored_test.go",
         "ci_wait_test.go",
         "ci_wait_volume_test.go",

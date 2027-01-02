@@ -310,6 +310,15 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_before_activity_views_grant": struct(
+        label = "//bazel/clickhouse:server_before_activity_views_grant",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_activity_views_grant.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20270102054426",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_activity_views_grant.http}",
+        },
+        data = [],
+    ),
     "seaweedfs": struct(
         label = "//bazel/seaweedfs:server",
         env = {

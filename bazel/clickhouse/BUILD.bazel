@@ -141,6 +141,12 @@ clickhouse_state(
 )
 
 clickhouse_state(
+    name = "state_before_activity_views_grant",
+    before = "20270102054426",
+    memory = "858993459",
+)
+
+clickhouse_state(
     name = "state_ci_wait_volume",
     fill = "//packages/envoy/internal/dispatch/telemetry:testdata/ci-wait-volume/fill.sql",
     memory = "1717986918",
@@ -236,6 +242,7 @@ _HOLDS_VIEWS = [
         ("server_before_unknown_intervals", "858993459", "", ":state_before_unknown_intervals", "24"),
         ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts", "24"),
         ("server_before_phase_session_end", "858993459", "", ":state_before_phase_session_end", "24"),
+        ("server_before_activity_views_grant", "858993459", "", ":state_before_activity_views_grant", "24"),
         ("replica_1", "858993459", "clickhouse-1", "", ""),
         ("replica_2", "858993459", "clickhouse-2", "", ""),
         ("replica_1_migrated", "858993459", "clickhouse-1", ":state_migrated", "24"),
