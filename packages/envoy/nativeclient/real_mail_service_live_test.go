@@ -856,8 +856,7 @@ func TestRealMailService_TakesAProjectAwayAndBringsItsMailAgain(t *testing.T) {
 	t.Parallel()
 	m := startRealMail(t)
 	p := m.program(m.mine)
-	p.config.Times.Heartbeat = 2 * time.Second
-	p.host.renews = func() {}
+	p.host.renews = func() { go p.SetRights(m.narrow.rights) }
 	p.answers(func(text string) *nativeclient.Answer {
 		if text == "open" {
 			return nil
@@ -881,7 +880,6 @@ func TestRealMailService_TakesAProjectAwayAndBringsItsMailAgain(t *testing.T) {
 		_, numbers := m.record(mySession)
 		return slices.Equal(numbers.Withheld, []mailrules.NumberRange{{From: open.Seq, To: open.Seq}}) && slices.Equal(m.list(mySession).Topics, []string{acmeTopic})
 	})
-	p.SetRights(m.narrow.rights)
 	p.follows(acmeTopic)
 	p.gives(p.item("open"), nativeclient.NotNow)
 	gone, missing := p.hearsOfProjects()

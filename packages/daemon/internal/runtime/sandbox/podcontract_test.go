@@ -6,6 +6,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func TestTheIssuePodsContractIsReadAsALaunchKeepsThePod(t *testing.T) {
@@ -102,6 +105,60 @@ func TestTheIssuePodsContractIsReadAsALaunchKeepsThePod(t *testing.T) {
 			}
 			if contract.Pod != pod || contract.Present != tc.annotated || (contract.Recorded != "") != tc.annotated {
 				t.Fatalf("IssuePodContract(%s) = %+v; want pod %s, the contract present %t", issue, contract, pod, tc.annotated)
+			}
+		})
+	}
+}
+
+func TestALivePodIsNamedOnlyWhereItsConnectedLauncherTakesNoRunOfTheProgram(t *testing.T) {
+	t.Parallel()
+	const program = shimwire.AgentProgramClaudeCode
+	for _, tc := range []struct {
+		name     string
+		programs []string
+		asked    string
+		of       claim.Token
+		gives    bool
+		noStart  bool
+		change   func(t *testing.T, g *rig, name string)
+		lacks    bool
+	}{
+		{name: "a launcher that names no program", asked: program, lacks: true},
+		{name: "a launcher that names the program", programs: []string{program}, asked: program},
+		{name: "a launcher that names the program, and gives the agent's reports to the daemon", programs: []string{program}, gives: true, asked: program, lacks: true},
+		{name: "a launcher of v54.2.0, whose image has no dispatch task start", programs: []string{program}, noStart: true, asked: program, lacks: true},
+		{name: "a launcher that names another program", programs: []string{program}, asked: "another-program", lacks: true},
+		{name: "a role of the issue whose launcher is not connected", asked: program, of: implementerToken},
+		{name: "an ended pod whose launcher is still connected", asked: program, change: func(t *testing.T, g *rig, name string) {
+			g.editPod(name, "the pod store to hold the pod failed", func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, func(g *rig, _ *Options) {
+				g.agentPrograms, g.givesReports, g.lacksTaskStart = tc.programs, tc.gives, tc.noStart
+			})
+			spec := workerSpec(t)
+			if pod, lacks := g.r.PodLacksProgram(spec.Claim, tc.asked); pod != "" || lacks {
+				t.Fatalf("an issue with no pod has the pod %q without the program: %t", pod, lacks)
+			}
+			pod := g.spawn(spec).Sandbox.PodUID
+			if launcherSessionOf(g, spec.Claim) == nil {
+				t.Fatal("the started role has no connected launcher")
+			}
+			token := spec.Claim
+			if tc.of != "" {
+				token = tc.of
+			}
+			if tc.change != nil {
+				tc.change(t, g, SandboxName(spec.Claim))
+			}
+			want := ""
+			if tc.lacks {
+				want = pod
+			}
+			if got, lacks := g.r.PodLacksProgram(token, tc.asked); got != want || lacks != tc.lacks {
+				t.Fatalf("PodLacksProgram(%s, %s) = %q, %t, want %q, %t", token, tc.asked, got, lacks, want, tc.lacks)
 			}
 		})
 	}

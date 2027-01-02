@@ -24,6 +24,10 @@ export async function startSession(
     readonly machine?: Machine
     readonly client?: Partial<FakeClient>
     readonly heartbeatMs?: number
+    readonly claudeStartedAt?: number
+    readonly claudeVersion?: string
+    readonly lateRowMs?: number
+    readonly command?: () => Promise<string>
   } = {},
 ): Promise<NativeRun> {
   const envoy = options.envoy ?? new StandInEnvoy()
@@ -32,6 +36,10 @@ export async function startSession(
     native: envoy.options,
     ...(options.client === undefined ? {} : { client: options.client }),
     ...(options.heartbeatMs === undefined ? {} : { heartbeatMs: options.heartbeatMs }),
+    ...(options.claudeStartedAt === undefined ? {} : { claudeStartedAt: options.claudeStartedAt }),
+    ...(options.claudeVersion === undefined ? {} : { claudeVersion: options.claudeVersion }),
+    ...(options.lateRowMs === undefined ? {} : { lateRowMs: options.lateRowMs }),
+    ...(options.command === undefined ? {} : { command: options.command }),
   })
   return { envoy, machine, process }
 }

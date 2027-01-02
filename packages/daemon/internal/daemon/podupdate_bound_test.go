@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const (
-	podUpdateBoundLine     = "supervise pod update replaced at the bound"
-	podUpdateRefusedNotice = "supervise: tell the issue's architect that an update round is held past its bound; telling again at the next sweep"
-)
-
 var podUpdateBound = podUpdateStart.Add(podUpdateGrace)
 
 func (r *podUpdateRig) clockAt(at time.Time) {

@@ -87,7 +87,8 @@ import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { useNotedPresses } from "../writes/second-press";
-import { pressStillReaders, useWriteSelection, useWrites } from "../writes/write-store";
+import { useWriteSelection, useWrites } from "../writes/useWrites";
+import { pressStillReaders } from "../writes/write-store";
 import { AskAssignWritesContext, AskAssignWritesProvider } from "./AssignToMe";
 import { answerChangeUnderWay, changedAskOf, useAnswerChanges } from "./answer-changes";
 import { changeFormIn, focusChangeForm } from "./answer-place";
@@ -595,6 +596,7 @@ function InboxBody({
   const sort = filter.sort ?? "newest";
   const groupBy = filter.group ?? "priority";
   const filters: InboxFilters = filter.filters ?? {};
+  const checkInsChosen = (filters.type ?? []).includes("check-in");
   const [threadOrder, setThreadOrder] = useThreadOrder();
   const { folded, openFoldedBand, toggleFold } = useFoldedGroups(groupBy);
   // How many pages of rows each band is drawing; a band starts on its first.
@@ -931,7 +933,7 @@ function InboxBody({
     [done, filter.section, fromAgent]
   );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
-  const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
+  const threads = useInboxThreadRows({ asksOnly, checkIns: checkInsChosen, keptAt, listRef, show });
   const donePress = useReadPress(threads.showingMore, () => threads.showMore?.());
   // A list that can hold a thread waits for its read before selecting a row or saying it is empty.
   const threadRowsPending =

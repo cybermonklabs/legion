@@ -401,6 +401,11 @@ var callerHandlerChecks = []callerHandlerCheck{
 		mounts:  []string{"PUT /api/v2/issues/{key}/workflow/import", "PUT /api/v2/issues/{key}/workflow/import/continuation"},
 		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/workflow/import"},
 		admit:   admitAsIssueDaemon},
+	{code: apicode.StepWriter, check: "the gates' writer check for the issue's proven project daemon (refuseDesignGateWriter)",
+		why:     "the route's signed-in rule admits other identities, and the handler checks the writer against the stored issue's project",
+		mounts:  []string{"PUT /api/v1/issues/{key}/design-gates"},
+		witness: callerMounted{mount: "PUT /api/v1/issues/{key}/design-gates"},
+		admit:   admitAsIssueDaemon},
 	{code: apicode.ParentApproverRequired, check: "the parent approval's hold of the caller to a session that holds the architect claim of the child's parent (lockParentApprover)",
 		why:     "the proven-session rule admits every proven session's broker token, and only the approval's transaction reads, under the locks of the child and its parent, which sessions the Legion daemon published as the parent's architect",
 		mounts:  []string{"POST /api/v2/issues/{key}/parent-approvals"},
@@ -492,20 +497,6 @@ var callerHandlerChecks = []callerHandlerCheck{
 			api.ServerDepsForTest(v.w.Served).OutageIssueProjects = append(slices.Clone(prior), key)
 			defer func() { api.ServerDepsForTest(v.w.Served).OutageIssueProjects = prior }()
 			return v.Send(t, callerSendRekeyed(v.built.Send), v.built.Target)
-		}},
-	{code: apicode.CheckInNotOwner, check: "the check-in removal's hold of the caller to the person who turned the check-in on (deleteCheckIn)",
-		why:     "the person rule admits every person who may see the issue, and only the write's transaction reads, under the issue's lock, who owns the issue's check-in",
-		mounts:  []string{"DELETE /api/v2/issues/{key}/check-in"},
-		witness: callerMounted{server: callerfixture.CallerServer{Public: true}, mount: "DELETE /api/v2/issues/{key}/check-in"},
-		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
-			built := v.fresh(t)
-			person := v.credentialActor(t, built)
-			login := person.ID
-			if person.Owner != nil {
-				login = *person.Owner
-			}
-			v.Exec(t, `update check_ins set owner_login = $2 where issue_key = $1`, v.mount.PathValue(built.Send.Target, "{key}"), model.CanonicalLogin(login))
-			return v.Send(t, built.Send, built.Target)
 		}},
 	{code: apicode.CheckInOtherSession, check: "the reminder's hold of the caller to the session the check-in names (recordCheckInReminder)",
 		why:     "the bearer rule admits every bearer credential that proves or names a session, and only the record's transaction reads, under the issue's lock and the check-in's row lock, which session the check-in names",

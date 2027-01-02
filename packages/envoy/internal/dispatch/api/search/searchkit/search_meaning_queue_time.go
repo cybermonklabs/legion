@@ -13,12 +13,6 @@ func (q *meaningQueue) timeLeft() time.Duration {
 	return q.deadline.Sub(q.clock.Now())
 }
 
-func (q *meaningQueue) share() time.Duration {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.shareLocked(q.clock.Now())
-}
-
 func (q *meaningQueue) shareLocked(now time.Time) time.Duration {
 	left := q.deadline.Sub(now)
 	waiting := len(q.shared) + len(q.firstOwn) + len(q.conn0Own) + 1
@@ -44,13 +38,10 @@ func (q *meaningQueue) coldTimeout() (time.Duration, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	now := q.clock.Now()
-	if q.s.MeaningColdUnderTimeLeft {
-		left := q.deadline.Sub(now)
-		return left, left > 0
-	}
 	timeout := q.shareLocked(now)
 	if budget := cmp.Or(q.s.MeaningColdBudget, meaningColdBudget); budget > 0 {
 		timeout = min(timeout, budget-q.coldTimeSpent(now))
 	}
+	timeout = q.aroundColdTimeout(timeout, q.deadline.Sub(now))
 	return timeout, timeout > 0
 }

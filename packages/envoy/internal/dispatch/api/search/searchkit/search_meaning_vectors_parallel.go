@@ -84,7 +84,7 @@ type meaningArmRows struct {
 }
 
 type meaningConnState struct {
-	conn        int
+	testHooks   meaningConnTestHooks
 	role        core.MeaningRole
 	lowered     bool
 	lockTimeout string
@@ -341,9 +341,6 @@ func (q *meaningQueue) pick(role core.MeaningRole) *meaningItem {
 		if item := take(&q.firstOwn); item != nil {
 			return item
 		}
-		if q.s.MeaningFirstHelperOffShared {
-			return nil
-		}
 	case meaningConn0:
 		if q.ending && q.held > 0 {
 			return nil
@@ -356,23 +353,13 @@ func (q *meaningQueue) pick(role core.MeaningRole) *meaningItem {
 				return item
 			}
 		}
-		if q.s.MeaningConn0OffShared && q.held > 0 {
-			return nil
-		}
 	}
-	return take(&q.shared)
+	return take(q.aroundShared(role, &q.shared))
 }
 
 func (q *meaningQueue) runItem(ctx context.Context, tx pgx.Tx, state *meaningConnState, item *meaningItem) (meaningItemAnswer, error) {
-	var extra []string
 	path := item.filteredPath()
-	if hook := q.s.BeforeMeaningItem; hook != nil {
-		seen := core.MeaningItemSeen{Conn: state.conn, Role: state.role, Kind: item.kind, Graph: item.arm.graph.Key, Projects: item.reads(), Cold: item.cold, Filtered: path}
-		if item.cold || path != 0 {
-			seen.Share = q.share()
-		}
-		extra = hook(ctx, seen)
-	}
+	queueBefore := state.testHooks.beforeItem(ctx, q, state.role, item)
 	answer := meaningItemAnswer{left: q.timeLeft()}
 	answer.timeout = answer.left
 	switch {
@@ -392,9 +379,6 @@ func (q *meaningQueue) runItem(ctx context.Context, tx pgx.Tx, state *meaningCon
 		answer.timeout = timeout
 	}
 	statement := q.statement(item)
-	if rewrite := q.s.MeaningItemRewrite; rewrite != nil {
-		statement.sql = rewrite(statement.sql)
-	}
 	arguments := q.itemArguments(statement, item)
 	if err := q.conn0Lock(ctx, tx, state); err != nil {
 		return answer, err
@@ -417,7 +401,7 @@ func (q *meaningQueue) runItem(ctx context.Context, tx pgx.Tx, state *meaningCon
 	switch item.kind {
 	case meaningWalkItem:
 		settings = append(settings, core.MeaningSetting{Name: "hnsw.ef_search", Value: q.walkSearch(item.arm), Restore: meaningWalkSearchRestored}, core.MeaningSetting{Name: "enable_sort", Value: "off", Restore: "on"})
-		settings = append(settings, q.s.MeaningWalkSettings...)
+		settings = q.aroundWalkSettings(settings)
 		if item.filtered != nil {
 			settings = append(settings, core.MeaningSetting{Name: "hnsw.max_scan_tuples", Value: strconv.Itoa(item.arm.graph.FilteredScanTuples), Restore: strconv.Itoa(MeaningScanTuples)})
 		}
@@ -429,22 +413,19 @@ func (q *meaningQueue) runItem(ctx context.Context, tx pgx.Tx, state *meaningCon
 	for _, setting := range settings {
 		store.QueueLocalSetting(batch, setting.Name, setting.Value)
 	}
-	for _, sql := range extra {
-		batch.Queue(sql)
-	}
-	batch.Queue(statement.sql, arguments...)
+	queueBefore(batch)
+	before := batch.Len()
+	batch.Queue(q.aroundItemSQL(statement.sql), arguments...)
 	for _, setting := range slices.Backward(settings) {
 		store.QueueLocalSetting(batch, setting.Name, setting.Restore)
 	}
 	if walk {
 		batch.Queue(meaningGraphCheckSQL[item.arm.graph.Key], item.project)
 	}
-	if path != 0 && q.s.MeaningFilteredSeen != nil {
-		q.s.MeaningFilteredSeen(core.MeaningFilteredEvent{Graph: item.arm.graph.Key, Project: item.project, Path: path, Started: true, Allowance: answer.timeout})
-	}
+	q.beforeFilteredItem(item, answer.timeout)
 	results := running.SendBatch(ctx, batch)
 	err := func() error {
-		for range len(settings) + len(extra) {
+		for range before {
 			if _, err := results.Exec(); err != nil {
 				return err
 			}

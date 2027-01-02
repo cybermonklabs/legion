@@ -33,7 +33,7 @@ type SearchTestOptions struct {
 	MeaningVectorArms         bool
 	ForceMeaningVectorWalk    bool
 	MeaningVectorExactWindows int64
-	MeaningWalkSettings       []core.MeaningSettingForTest
+	MeaningWalkSettings       []core.MeaningSetting
 	MeaningGraphTuning        func(store.MeaningGraphKind) store.MeaningGraphKind
 	MeaningColdBudget         time.Duration
 	MeaningQueueHelpers       int

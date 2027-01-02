@@ -101,8 +101,8 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "any listener's held rebuild (holdForMissingRow), which marks the session and asks for the entry's rewrite (filterUnconfirmed, sessionRewrites)", reaches: reachLocal | reachRevision},
 	{cause: causeTrustEnded, what: "a kept registration as old as registrationTrustedFor allows its session, once the hub answers the reads that a full registration needs: a filter update that got no answer, on this listener or another, can change the consumer's filter late and move no revision, whether that update was overtaken, was sent before a take-over, came from a second live listener of the session, or only looked made because the consumer already showed its list",
 		arises: "the listener's clock (keptRegistration.trusted) and the hub's answer (hubAnswers)", reaches: reachDecision},
-	{cause: causeRemovalUnanswered, what: "a removal of topics from the interest row, sent by this listener at the row's revision, that got no answer: the bucket can still take it over the row that the heartbeat finds unchanged",
-		arises: "this listener's removals: the unsubscribe and admin routes, Dispatch's unfollow, the private-project hold, the edge prune (store.Registry.RemovalUnanswered)", reaches: reachDecision},
+	{cause: causeRemovalUnanswered, what: "a write of the interest row, sent by this listener at the row's revision, that got no answer: the bucket can still take it over the row that the heartbeat finds unchanged, and topics off it",
+		arises: "this listener's writes of the row (store.Registry.RemovalUnanswered)", reaches: reachDecision},
 }
 
 type subscribeFieldClass int

@@ -255,7 +255,10 @@ func (w *workflowRuntime) queueArchitectFailure(ctx context.Context, tx pgx.Tx, 
 	if err != nil {
 		return err
 	}
-	return w.records.Enqueue(ctx, tx, row)
+	if err := w.records.Enqueue(ctx, tx, row); err != nil || deaths || !claim.IsTreeRoot(c.Issue, c.Tree) {
+		return err
+	}
+	return w.tellRootArchitectCannotStart(ctx, tx, c)
 }
 
 func architectFailingNotice(c supervise.Claim, limits supervise.Limits) record.Notice {

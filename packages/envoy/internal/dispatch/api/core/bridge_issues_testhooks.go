@@ -4,7 +4,6 @@ package core
 
 import (
 	"context"
-	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -113,8 +112,6 @@ type LegionBoardPopulationForTest = legionBoardPopulation
 
 var LegionIssueStateOfForTest = legionIssueStateOf
 
-type LogPageForTest[T any] = LogPage[T]
-
 func NewIssueCommentForTest(f IssueCommentFieldsForTest) *IssueComment {
 	return &IssueComment{Author: f.Author, Words: f.Words}
 }
@@ -141,15 +138,9 @@ func NewRouteRosterForTest(f RouteRosterFieldsForTest) *RouteRoster {
 	return &RouteRoster{Reason: f.Reason}
 }
 
-func NewServiceSubjectListForTest(f ServiceSubjectListFieldsForTest) *serviceSubjectList {
-	return &serviceSubjectList{entries: f.Entries}
-}
-
 func NewStreamOriginsForTest(viewer model.Viewer, seen map[string]bool) *StreamOrigins {
 	return &StreamOrigins{viewer: viewer, seen: seen}
 }
-
-func PageOfForTest[T any](items []T, query PageQuery) Page[T] { return PageOf[T](items, query) }
 
 var ParentDepthCapSQLForTest = ParentDepthCapSQL
 
@@ -171,10 +162,6 @@ func QueuedRouteRosterSentForTest(v *QueuedRouteRoster) time.Time { return v.sen
 func QueuedRouteRosterSetNowForTest(v *QueuedRouteRoster, now time.Time) { v.now = now }
 
 var ReadOutageItemForTest = ReadOutageItem
-
-type RecoverableWriteFieldsForTest struct {
-	Replay func(http.ResponseWriter, *http.Request, StatusChangeRecovery, []byte)
-}
 
 var RecoveryHandleDecodeForTest = RecoveryHandle[StatusChangeRecovery].decode
 
@@ -273,33 +260,11 @@ var ServerSendRouteRosterForTest = (*Server).sendRouteRoster
 
 var ServerStoreRouteRosterForTest = (*Server).storeRouteRoster
 
-var ServesServiceTokenForTest = servesServiceToken
-
-const ServiceListAccessAccountsForTest = serviceListAccessAccounts
-
-type ServiceListForTest = ServiceList
-
-const ServiceListNoneForTest = serviceListNone
-
-const ServiceListProjectRepositoryReadersForTest = serviceListProjectRepositoryReaders
-
-type ServiceSubjectListFieldsForTest struct {
-	Entries []ServiceSubject
-}
-
-type ServiceSubjectListsForTest = serviceSubjectLists
-
-var SettingsScopeForTest = SettingsScope
-
-type StatusChangeMoveForTest = StatusChangeMove
-
 var StatusGroupForTest = StatusGroup
 
 const StoreRouteRosterQueryForTest = storeRouteRosterQuery
 
 type UpdateIssueInputForTest = UpdateIssueInput
-
-var V2PersonScopeForTest = V2PersonScope
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
