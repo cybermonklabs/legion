@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { open, rename, rm, writeFile } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
   AGENT_TOPIC_PREFIX,
   normalizeSubscriptionTopic,
@@ -465,14 +466,18 @@ export interface FollowsOfEnvoyAgent {
   /** The topics of the listener's row, or undefined where it has none. It throws where the listener does not answer. */
   readonly row: () => Promise<readonly string[] | undefined>;
   /** Saves the list. `followed` holds the topics that the agent itself followed through `envoy-agent`. */
-  readonly save: (follows: FollowPayload, followed: readonly string[]) => Promise<void>;
+  readonly save: (
+    follows: FollowPayload,
+    followed: readonly string[],
+    may: (now: Pick<RecordView, "records">) => boolean
+  ) => Promise<boolean>;
+  readonly read: () => Promise<Pick<RecordView, "records">>;
   readonly log: (message: string, error: unknown) => void;
 }
 
 /**
- * Brings the saved list to what the session follows now, where `envoy-agent` ran since this plugin ran last: of
- * the saved topics those that the listener's row still has, and those that the agent followed there. What it
- * left there and the listener has not removed yet is owed as an unfollow. It answers true when it saved a list.
+ * Brings the saved list to what the session follows now, where `envoy-agent` ran since this plugin ran last. What
+ * it left there and the listener has not removed yet is owed as an unfollow. It answers true when it saved a list.
  *
  * The file is the sign for that. It is marked once the list is saved, and keeps all that is not about topics.
  * `envoy-agent` begins with the row then, as the file names no topic, and drops the mark when it writes the
@@ -485,7 +490,7 @@ export interface FollowsOfEnvoyAgent {
  */
 export async function takeFollowsOfEnvoyAgent(
   view: Pick<RecordView, "records">,
-  { file, session, row, save, log }: FollowsOfEnvoyAgent
+  { file, session, row, save, read: readAgain, log }: FollowsOfEnvoyAgent
 ): Promise<boolean> {
   if (file === undefined) return false;
   const read = await readAsked(file);
@@ -534,30 +539,38 @@ export async function takeFollowsOfEnvoyAgent(
   const inRow = registered && new Set(registered.flatMap(formsOf));
   const isKept = (topic: string): boolean =>
     topic.startsWith(AGENT_TOPIC_PREFIX) || inRow === undefined || isIn(inRow, topic);
-  const { state, position } = savedFollows(view);
-  const topics = new Set(
-    [...(state?.topics.filter(isKept) ?? []), ...followed].filter((topic) => !isIn(left, topic))
-  );
-  const dropped = new Set(state?.topics.filter((topic) => !topics.has(topic)));
-  const keptOf = (times: Readonly<Record<string, number>>) =>
-    Object.fromEntries(Object.entries(times).filter(([topic]) => !dropped.has(topic)));
-  await save(
-    {
+  const writtenAt = askedFileTime(read.state) ?? Number.POSITIVE_INFINITY;
+  const listFrom = (current: Pick<RecordView, "records">): FollowPayload => {
+    const { state, position, lastAskAt } = savedFollows(current);
+    const since = new Set(
+      state?.topics.filter((topic) => (lastAskAt.get(topic) ?? 0) > writtenAt).flatMap(formsOf)
+    );
+    const saved = state?.topics.filter((topic) => isKept(topic) || isIn(since, topic)) ?? [];
+    const topics = new Set(
+      [...saved, ...followed].filter((topic) => !isIn(left, topic) || isIn(since, topic))
+    );
+    const dropped = new Set(state?.topics.filter((topic) => !topics.has(topic)));
+    const keptOf = (times: Readonly<Record<string, number>>) =>
+      Object.fromEntries(Object.entries(times).filter(([topic]) => !dropped.has(topic)));
+    return {
       operation: "replace",
       takenFrom: read.state,
       topics: [...topics],
       asked: [...new Set([...(state?.asked ?? []), ...named])].filter((topic) => topics.has(topic)),
       unfollowed: [...new Set([...(state?.unfollowed ?? []), ...ending])].filter(
-        (topic) => !isIn(again, topic) && !isRole(topic)
+        (topic) => !isIn(again, topic) && !isIn(since, topic) && !isRole(topic)
       ),
       unreleasedShortKeys: state?.unreleasedShortKeys,
       ...(state?.rowTaken ? { rowTaken: true } : {}),
       ...(position === undefined
         ? {}
         : { since: keptOf(position.follows), ended: position.ended && { ...position.ended } }),
-    },
-    followed
-  );
+    };
+  };
+  for (let follows = listFrom(view); ; follows = listFrom(await readAgain())) {
+    const made = follows;
+    if (await save(made, followed, (now) => isDeepStrictEqual(listFrom(now), made))) break;
+  }
   await mark();
   return true;
 }

@@ -1503,6 +1503,41 @@ describe("the save of a list beside another process of the session", () => {
     expect(topics()).toEqual([TOPIC, TEAM, OTHER_TOPIC]);
   });
 
+  test("gives each topic that was left the time of its leave, and one without a known time that of the save", async () => {
+    const saved: HostRecord[] = [followRecord([TOPIC, OTHER_TOPIC, TEAM])];
+    const leaves = new Map([
+      [TOPIC, T0 - 5],
+      [OTHER_TOPIC, T0 - 2],
+      [ISSUE, T0 - 9],
+    ]);
+    const waits = Promise.withResolvers<void>();
+    const writer = createFollowWriter(
+      {
+        ...followRecords(saved, (batch) => saved.push(...batch)),
+        inOrder: async (write) => {
+          await waits.promise;
+          return await write();
+        },
+      },
+      () => undefined,
+      () => new Map(leaves)
+    );
+    const writing = writer.save({ topics: [ISSUE], unfollowed: [TOPIC] });
+    leaves.clear();
+    waits.resolve();
+    await writing;
+    const { state, leftAt, addedAt } = savedFollows(viewOf(saved));
+    expect({ state, leftAt, added: addedAt.get(ISSUE) }).toEqual({
+      state: { topics: [ISSUE], unfollowed: [TOPIC] },
+      leftAt: new Map([
+        [TOPIC, T0 - 5],
+        [OTHER_TOPIC, T0 - 2],
+        [TEAM, T0],
+      ]),
+      added: T0,
+    });
+  });
+
   test("gives its line the time at which the save was asked for, where the save waits", async () => {
     const times: unknown[] = [];
     const turn = Promise.withResolvers<void>();

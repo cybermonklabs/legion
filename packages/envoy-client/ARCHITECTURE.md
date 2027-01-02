@@ -348,8 +348,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   It looks only in the row of the session that the call was for, so where the process has moved on, it looks once it is back.
   A registration that was answered cannot arrive after the unfollow, since an unsubscribe goes out after each registration asked for before it.
   Each other topic that came back can be a follow of another process, so it stays, and the next start takes it out if no saved follow names it.
-  One loss is left: where a late call was possible, and another process follows the topic before that look, its follow goes off the row.
-  The other process's own next heartbeat puts it back, so while that process runs the topic is off for at most one heartbeat.
+  One loss is left: where a late call was possible, and another process of the session follows the topic before that look, its follow goes off the row.
+  While that other process runs, its own next heartbeat puts the topic back; where it has ended, nothing does, and the topic stays off the row, without a word to the agent, until the next start of the session.
   A list without a follow has no mark, and so has one that was saved while the row could not be read, so the next start asks the row again.
   An older plugin that runs in between keeps the mark, so a follow that it could not save is lost at the next start of the newer one.
 
@@ -358,7 +358,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The file of `envoy-agent` with what the agent asked for (`envoy-asked.json`) shows that this happened, and Legion names it to the plugin in `ENVOY_ASKED_FILE`.
   Before the plugin restores its follows, it makes its saved list new (`takeFollowsOfEnvoyAgent` in `src/host/saved-follows.ts`).
   It keeps the saved topics that the row still has, adds those that the file names, and owes an unfollow for each one that the agent was still leaving.
+  A saved topic that was asked for after the time of that file stays too, also where the row lacks it or the agent had left it through `envoy-agent` before.
   It reads the row, saves the list and then marks the file with `taken_over`, in this order.
+  Claude Code saves the list only while the records still give the same one, and makes it again otherwise, since another process can follow or leave a topic in between.
+  Oh My Pi saves it without that look.
   The list names the state of the file that it was made from (its words and its time), and a second list from the same state counts for nothing.
   So a process that ends before the mark, or a second one that is late, takes back nothing that the agent did since.
   A topic that the new list lacks and does not name as left is no leave for another running process of the session: that one keeps it, and saves it again at its next read.
@@ -546,6 +549,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   So neither Envoy's answer to that unfollow nor a list from before that answer ends the topic, also where the listener's answer to a registration has closed the open change before (`answeredByListener`).
   Nor does Envoy's word that such a topic was changed elsewhere (`changed_elsewhere`), since that change is the session's own unfollow, and the agent hears nothing of it.
   Any other reason of Envoy ends it.
+  The agent is told of that end, unless an open unfollow makes it the session's own (`isOwnEnd` in `noticesOf`).
+  It is no own end where a spelling of the topic that the session still follows ends with it.
   A new list does not take it off, or the session would lose a topic that its agent was told it follows, and Envoy is asked for it at once.
   The first list has none before it, so a saved topic that it lacks stays too, unless an open change or the same news ends it.
   A topic that Envoy takes off ends in both of its spellings, since the relay can have saved the other one.
@@ -590,6 +595,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Where Envoy's list has the topic while that follow is open, or in the answer to that follow, the host saves one unfollow and hands it on.
   The agent hears nothing of that.
   A start gives the library an unfollow in place of such a follow, and leaves every other open follow as it is (`changedOnRelay`).
+  It saves that only while the records still give the same answer, and works it out again otherwise, since another process can follow the topic again in between.
 
 - Some cases stay in which such a topic comes back, and the agent can leave it again.
   A topic that was left through `envoy-agent` while a follow of it was open comes back, since the line of that takeover does not say which of the two was later.

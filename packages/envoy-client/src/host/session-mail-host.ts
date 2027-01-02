@@ -2262,8 +2262,14 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       },
     });
   }
-  const overtaken = changedOnRelay(before, newId);
-  if (overtaken !== undefined) await append({ kind: "native-session", payload: overtaken });
+  const overtakenIn = (current: RecordView): string | undefined =>
+    JSON.stringify(changedOnRelay(current, () => ""));
+  for (let current = before; ; current = await view()) {
+    const payload = changedOnRelay(current, newId);
+    if (payload === undefined) break;
+    const isStillSo = (now: RecordView): boolean => overtakenIn(now) === overtakenIn(current);
+    if (await appendWhile(isStillSo, { kind: "native-session", payload })) break;
+  }
   const opened = await view();
   let askedBefore = savedFollows(opened).asked;
   const { native, owed } = opened;

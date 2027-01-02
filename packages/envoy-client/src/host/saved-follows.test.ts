@@ -59,7 +59,11 @@ function session(asked: object | string | undefined, saved = true) {
           if (row instanceof Error) throw row;
           return row;
         },
-        save,
+        save: async (change) => {
+          await save(change);
+          return true;
+        },
+        read: async () => view(),
         log: (message) => logged.push(message),
       }),
   };
