@@ -113,6 +113,8 @@ func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, time
 		reason = "no_email"
 	case !claims.EmailVerified:
 		reason = "email_not_verified"
+	case a.workloadPrincipal(account):
+		reason = workloadPrincipalReason
 	case !a.roleFront.Enforced() && !slices.Contains(a.google.accounts, account):
 		reason = "not_listed"
 	default:
@@ -127,12 +129,23 @@ func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, time
 }
 
 func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (string, time.Time, error) {
-	claims, err := identityCheck(r, a.clk(), a.verifier, a.verifier.Verify, raw)
+	verify := a.verifier.Verify
+	if a.roleFront.Enforced() {
+		verify = a.verifier.VerifyGoogleIdentity
+	}
+	claims, err := identityCheck(r, a.clk(), a.verifier, verify, raw)
 	if err != nil {
 		a.logger.Warn("listener: service-account token rejected",
 			slog.String("reason", oidc.Reason(err)),
 			requestPath(r))
 		return "", time.Time{}, err
+	}
+	if account := fold.ASCII(claims.Email); oidc.CanonicalIssuer(claims.Issuer) == oidc.GoogleIssuer && a.workloadPrincipal(account) {
+		a.logger.Warn("listener: service-account token rejected",
+			slog.String("reason", workloadPrincipalReason),
+			requestPath(r),
+			slog.String("account", account))
+		return "", time.Time{}, identityRefusal(nil, workloadPrincipalReason)
 	}
 	if !a.roleFront.Enforced() && len(a.accounts) > 0 && !slices.Contains(a.accounts, claims.Subject) {
 		a.logger.Warn("listener: service-account token rejected",

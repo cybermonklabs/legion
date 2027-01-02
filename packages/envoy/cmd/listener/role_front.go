@@ -11,13 +11,23 @@ import (
 )
 
 const (
-	roleFrontSetting = "ENVOY_ROLE_FRONT"
-	roleGroupSetting = "ENVOY_ROLE_GROUP"
-	dispatchRole     = "dispatch"
+	roleFrontSetting        = "ENVOY_ROLE_FRONT"
+	roleGroupSetting        = "ENVOY_ROLE_GROUP"
+	rolePrincipalSetting    = "ENVOY_ROLE_PRINCIPAL_PREFIX"
+	dispatchRole            = "dispatch"
+	workloadPrincipalReason = "workload_principal"
 )
 
 func loadListenerRoleFront(getenv func(string) string) (rolefront.Front, error) {
-	return rolefront.Load(getenv, roleFrontSetting, roleGroupSetting)
+	return rolefront.Load(getenv, roleFrontSetting, roleGroupSetting, rolePrincipalSetting)
+}
+
+func (a listenerAPIAuth) workloadPrincipal(account string) bool {
+	if !a.roleFront.Enforced() {
+		return false
+	}
+	_, named := a.roleFront.WorkloadPrincipal(account)
+	return named
 }
 
 type dispatchIdentity struct {

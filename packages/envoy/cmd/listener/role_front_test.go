@@ -18,22 +18,27 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/rolefront"
 )
 
 const (
-	listenerRoleForm     = "access-listener-{role}@example.com"
-	listenerDispatchRole = "access-listener-dispatch@example.com"
-	listenerAlertsRole   = "access-listener-alerts@example.com"
-	frontRefusedMessage  = "listener: identity token refused without a role of the role front"
+	listenerRoleForm              = "access-listener-{role}@example.com"
+	listenerDispatchRole          = "access-listener-dispatch@example.com"
+	listenerAlertsRole            = "access-listener-alerts@example.com"
+	listenerPrincipalPrefix       = "wp-"
+	listenerWorkloadAccount       = "wp-legion-worker@example-project.iam.gserviceaccount.com"
+	frontRefusedMessage           = "listener: identity token refused without a role of the role front"
+	serviceAccountRejectedMessage = "listener: service-account token rejected"
 )
 
 func enforcedListenerFront(t *testing.T) rolefront.Front {
 	t.Helper()
-	front, err := rolefront.Enforce(listenerRoleForm)
+	front, err := rolefront.Enforce(listenerRoleForm, listenerPrincipalPrefix)
 	if err != nil {
-		t.Fatalf("rolefront.Enforce(%q): %v", listenerRoleForm, err)
+		t.Fatalf("rolefront.Enforce(%q, %q): %v", listenerRoleForm, listenerPrincipalPrefix, err)
 	}
 	return front
 }
@@ -45,21 +50,24 @@ func withRoles(request *http.Request, values ...string) *http.Request {
 	return request
 }
 
-func TestTheListenerRoleFrontIsReadFromItsTwoSettingsAtStart(t *testing.T) {
+func TestTheListenerRoleFrontIsReadFromItsThreeSettingsAtStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		env       map[string]string
 		enforced  bool
 		group     string
+		workload  bool
 		wantError string
 	}{
 		{name: "unset is off", env: map[string]string{}},
-		{name: "off is off, its group form kept", env: map[string]string{roleFrontSetting: "off", roleGroupSetting: listenerRoleForm}, group: listenerDispatchRole},
-		{name: "enforce with its group form", env: map[string]string{roleFrontSetting: " enforce ", roleGroupSetting: listenerRoleForm}, enforced: true, group: listenerDispatchRole},
-		{name: "enforce without a group form", env: map[string]string{roleFrontSetting: "enforce"}, wantError: roleGroupSetting},
-		{name: "a mode that is neither", env: map[string]string{roleFrontSetting: "on", roleGroupSetting: listenerRoleForm}, wantError: roleFrontSetting},
-		{name: "a group form with no role place", env: map[string]string{roleFrontSetting: "enforce", roleGroupSetting: listenerDispatchRole}, wantError: roleGroupSetting},
+		{name: "off is off, its group form and principal prefix kept", env: map[string]string{roleFrontSetting: "off", roleGroupSetting: listenerRoleForm, rolePrincipalSetting: listenerPrincipalPrefix}, group: listenerDispatchRole, workload: true},
+		{name: "enforce with its group form and principal prefix", env: map[string]string{roleFrontSetting: " enforce ", roleGroupSetting: listenerRoleForm, rolePrincipalSetting: listenerPrincipalPrefix}, enforced: true, group: listenerDispatchRole, workload: true},
+		{name: "enforce without a group form", env: map[string]string{roleFrontSetting: "enforce", rolePrincipalSetting: listenerPrincipalPrefix}, wantError: roleGroupSetting},
+		{name: "enforce without a principal prefix", env: map[string]string{roleFrontSetting: "enforce", roleGroupSetting: listenerRoleForm}, wantError: rolePrincipalSetting},
+		{name: "a principal prefix of no service account's name", env: map[string]string{roleFrontSetting: "enforce", roleGroupSetting: listenerRoleForm, rolePrincipalSetting: "WP_"}, wantError: rolePrincipalSetting},
+		{name: "a mode that is neither", env: map[string]string{roleFrontSetting: "on", roleGroupSetting: listenerRoleForm, rolePrincipalSetting: listenerPrincipalPrefix}, wantError: roleFrontSetting},
+		{name: "a group form with no role place", env: map[string]string{roleFrontSetting: "enforce", roleGroupSetting: listenerDispatchRole, rolePrincipalSetting: listenerPrincipalPrefix}, wantError: roleGroupSetting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			front, err := loadListenerRoleFront(func(key string) string { return tc.env[key] })
@@ -69,8 +77,10 @@ func TestTheListenerRoleFrontIsReadFromItsTwoSettingsAtStart(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || front.Enforced() != tc.enforced || front.Group(dispatchRole) != tc.group {
-				t.Fatalf("front enforced %t, group %q, error %v; want enforced %t, group %q", front.Enforced(), front.Group(dispatchRole), err, tc.enforced, tc.group)
+			_, workload := front.WorkloadPrincipal(listenerWorkloadAccount)
+			if err != nil || front.Enforced() != tc.enforced || front.Group(dispatchRole) != tc.group || workload != tc.workload {
+				t.Fatalf("front enforced %t, group %q, %s a workload principal %t, error %v; want enforced %t, group %q, workload principal %t",
+					front.Enforced(), front.Group(dispatchRole), listenerWorkloadAccount, workload, err, tc.enforced, tc.group, tc.workload)
 			}
 		})
 	}
@@ -253,6 +263,68 @@ func TestTheRoleFrontAdmitsAnIdentityTokenOnlyWithARoleOfTheListener(t *testing.
 				}
 			}
 			assertRejectionLines(t, logged.String(), frontRefusedMessage, tc.wantReason, "", tc.authorize)
+		})
+	}
+}
+
+func TestTheRoleFrontRefusesAGoogleCredentialOfAWorkloadPrincipalUnderEnforce(t *testing.T) {
+	t.Parallel()
+	google := newGoogleStandIn(t, listenerWorkloadAccount)
+	cluster := newClusterIssuer(t)
+	keys, err := oidc.NewKeys(testwait.Context(t), cluster.issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
+	if err != nil {
+		t.Fatalf("oidc.NewKeys: %v", err)
+	}
+	googleIssuer := oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerTestAudience, keys), oidc.WithWaitArm(testwait.BoundArm(t)))
+	mint := func(issuer, account string) string {
+		claims := cluster.issuer.Claims("118000000000000000002", listenerTestAudience)
+		claims["iss"], claims["email"], claims["email_verified"] = issuer, account, true
+		return cluster.issuer.Mint(t, cluster.key, claims)
+	}
+	googleToken, googleIssued := google.token(t, listenerWorkloadAccount, true, listenerGoogleAudience), mint(oidc.GoogleIssuer, listenerWorkloadAccount)
+	enforced := enforcedListenerFront(t)
+
+	for _, tc := range []struct {
+		name       string
+		front      rolefront.Front
+		verifier   *oidc.LazyVerifier
+		authorize  string
+		wantStatus int
+		rejected   string
+	}{
+		{name: "off: a listed workload principal's Google identity token is admitted, as today", authorize: googleToken, wantStatus: http.StatusNoContent},
+		{name: "enforce: a Google identity token of a workload principal is refused beside the role of Dispatch", front: enforced, authorize: googleToken, wantStatus: http.StatusUnauthorized, rejected: googleRejectedMessage},
+		{name: "enforce: a Google identity token of a workload principal in capitals is refused", front: enforced, authorize: google.token(t, strings.ToUpper(listenerWorkloadAccount), true, listenerGoogleAudience), wantStatus: http.StatusUnauthorized, rejected: googleRejectedMessage},
+		{name: "enforce: a Google identity token of another service account is admitted with the role", front: enforced, authorize: google.token(t, listenerGoogleOtherEmail, true, listenerGoogleAudience), wantStatus: http.StatusNoContent},
+		{name: "off: a workload principal's token on a verifier of Google's issuer is admitted, as today", verifier: googleIssuer, authorize: googleIssued, wantStatus: http.StatusNoContent},
+		{name: "enforce: a workload principal's token on a verifier of Google's issuer is refused", front: enforced, verifier: googleIssuer, authorize: googleIssued, wantStatus: http.StatusUnauthorized, rejected: serviceAccountRejectedMessage},
+		{name: "enforce: the same workload's projected token is admitted with the role", front: enforced, authorize: cluster.token(t, listenerUnlistedSubject), wantStatus: http.StatusNoContent},
+		{name: "enforce: a token of the cluster's issuer that names the workload principal's address is admitted with the role", front: enforced, authorize: mint(cluster.issuer.URL(), listenerWorkloadAccount), wantStatus: http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logged logtest.Buffer
+			verifier := tc.verifier
+			if verifier == nil {
+				verifier = cluster.verifier
+			}
+			auth := listenerAPIAuth{
+				verifier:  verifier,
+				google:    google.identities,
+				roleFront: tc.front,
+				logger:    logging.NewWithWriter("test-machine", &logged),
+			}
+			recorder := httptest.NewRecorder()
+			apiAuth(auth, served).ServeHTTP(recorder, withRoles(bearerRequest("/v1/sessions", "Bearer "+tc.authorize), listenerDispatchRole))
+			if recorder.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d; body = %s; log: %s", recorder.Code, tc.wantStatus, recorder.Body.String(), logged.String())
+			}
+			for _, message := range []string{googleRejectedMessage, serviceAccountRejectedMessage} {
+				reason, account := "", ""
+				if message == tc.rejected {
+					reason, account = workloadPrincipalReason, listenerWorkloadAccount
+				}
+				assertRejectionLines(t, logged.String(), message, reason, account, tc.authorize)
+			}
 		})
 	}
 }

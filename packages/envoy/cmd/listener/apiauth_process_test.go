@@ -146,7 +146,7 @@ func TestTheListenerBinaryTakesItsRolesFromTheRoleFrontUnderEnforce(t *testing.T
 	uri := testnats.URL(t)
 	listener := startListenerProcess(t, binary, uri, "role-front-enforce",
 		"ENVOY_OIDC_ISSUER="+issuer.URL(), "ENVOY_OIDC_AUDIENCE="+listenerTestAudience,
-		"ENVOY_ROLE_FRONT=enforce", "ENVOY_ROLE_GROUP=access-listener-{role}@example.com")
+		"ENVOY_ROLE_FRONT=enforce", "ENVOY_ROLE_GROUP=access-listener-{role}@example.com", "ENVOY_ROLE_PRINCIPAL_PREFIX=wp-")
 	listener.waitHealthy(t)
 	listener.WaitForOutput(t, "ENVOY_ROLE_FRONT=enforce")
 	base := "http://127.0.0.1:" + strconv.Itoa(listener.port)
@@ -192,9 +192,11 @@ func TestTheListenerBinaryChecksItsAccountSettingsByTheModeOfItsRoleFront(t *tes
 		{name: "off, a Google audience with no account list", machineID: "role-front-off-audience", want: "ENVOY_OIDC_GOOGLE_ACCOUNTS",
 			env: []string{audience}},
 		{name: "enforce with no group form", machineID: "role-front-no-group", want: "ENVOY_ROLE_GROUP",
-			env: []string{"ENVOY_ROLE_FRONT=enforce"}},
+			env: []string{"ENVOY_ROLE_FRONT=enforce", "ENVOY_ROLE_PRINCIPAL_PREFIX=wp-"}},
+		{name: "enforce with no principal prefix", machineID: "role-front-no-prefix", want: "ENVOY_ROLE_PRINCIPAL_PREFIX",
+			env: []string{"ENVOY_ROLE_FRONT=enforce", "ENVOY_ROLE_GROUP=access-listener-{role}@example.com"}},
 		{name: "a mode that is neither off nor enforce", machineID: "role-front-on", want: "ENVOY_ROLE_FRONT",
-			env: []string{"ENVOY_ROLE_FRONT=on", "ENVOY_ROLE_GROUP=access-listener-{role}@example.com"}},
+			env: []string{"ENVOY_ROLE_FRONT=on", "ENVOY_ROLE_GROUP=access-listener-{role}@example.com", "ENVOY_ROLE_PRINCIPAL_PREFIX=wp-"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.CommandContext(testwait.Context(t), binary)
@@ -206,10 +208,34 @@ func TestTheListenerBinaryChecksItsAccountSettingsByTheModeOfItsRoleFront(t *tes
 			}
 		})
 	}
+	cluster := oidctest.New(t)
+	clusterKey := cluster.PublishKey(t, "listener-role-front-key")
 	listener := startListenerProcess(t, binary, uri, "role-front-enforce-audience",
-		append(google.env(), audience, "ENVOY_ROLE_FRONT=enforce", "ENVOY_ROLE_GROUP=access-listener-{role}@example.com",
+		append(google.env(), audience, "ENVOY_OIDC_ISSUER="+cluster.URL(), "ENVOY_OIDC_AUDIENCE="+listenerTestAudience,
+			"ENVOY_ROLE_FRONT=enforce", "ENVOY_ROLE_GROUP=access-listener-{role}@example.com", "ENVOY_ROLE_PRINCIPAL_PREFIX=wp-",
 			"ENVOY_DISPATCH_PRINCIPAL="+listenerGoogleOtherEmail)...)
 	listener.waitHealthy(t)
+	base := "http://127.0.0.1:" + strconv.Itoa(listener.port)
+	call := func(bearer string) int {
+		t.Helper()
+		request := mustRequest(t, http.MethodGet, base+"/v1/sessions").WithContext(testwait.Context(t))
+		request.Header.Set("Authorization", "Bearer "+bearer)
+		request.Header.Set("X-Theorem-Roles", "access-listener-alerts@example.com")
+		status, _ := do(t, request)
+		return status
+	}
+	google.answer()
+	other := google.token(t, listenerGoogleOtherEmail)
+	waitFor(t, "a Google identity token of another service account, beside a header with a role of the listener, to be admitted once Google's issuer answers", func() bool {
+		return call(other) == http.StatusOK
+	})
+	if status := call(google.token(t, listenerWorkloadAccount)); status != http.StatusUnauthorized {
+		t.Fatalf("a Google identity token of a workload principal beside a header with a role of the listener: status %d, want 401\n%s", status, listener.Output.String())
+	}
+	listener.WaitForOutput(t, `"reason":"workload_principal"`)
+	if status := call(cluster.Mint(t, clusterKey, cluster.Claims(listenerUnlistedSubject, listenerTestAudience))); status != http.StatusOK {
+		t.Fatalf("the same workload's projected token beside a header with a role of the listener: status %d, want 200\n%s", status, listener.Output.String())
+	}
 }
 
 // A listener that takes Google identities whose issuer does not answer discovery at start comes up
