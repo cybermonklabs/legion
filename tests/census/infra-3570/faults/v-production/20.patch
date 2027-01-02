@@ -1,0 +1,12 @@
+Fault: a task that needs a merging task is released (ready to take) before that task's protected delivery
+Expect: the dependent did not stay waiting on its input pull
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..44234b12a988 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -626,5 +626,2 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
+ 		}
+-		if w.needsTaskDelivery(task, *p) && !a.Delivered {
+-			return false
+-		}
+ 		if i := slices.IndexFunc(inputs, func(in AttemptInput) bool { return in.Attempt == a.ID }); i >= 0 {
