@@ -115,7 +115,7 @@ type workflowWaitWriter struct {
 
 func (s *Server) writeWorkflowWait(ctx context.Context, target waitTarget, write func(workflowWaitWriter) (workflowstore.WorkflowWait, *model.Event, error)) (workflowstore.WorkflowWait, error) {
 	var none workflowstore.WorkflowWait
-	if err := s.RefuseMissingIssueV2(ctx, target.issue); err != nil {
+	if err := s.RefuseUnseenIssueV2(ctx, target.issue); err != nil {
 		return none, err
 	}
 	id, err := uuid.Parse(target.id)

@@ -77,7 +77,7 @@ func (s *Server) answerWait(w http.ResponseWriter, r *http.Request, answer waitA
 
 func (s *Server) writeTaskWorkflowWait(ctx context.Context, target waitTarget, end report.TaskWaitEnd, declaration *report.TaskWaitDeclaration) (waitAnswer, error) {
 	issue := target.issue
-	if err := s.RefuseMissingIssueV2(ctx, issue); err != nil {
+	if err := s.RefuseUnseenIssueV2(ctx, issue); err != nil {
 		return waitAnswer{}, err
 	}
 	id, err := core.RunReportUUID("wait id", target.id)
