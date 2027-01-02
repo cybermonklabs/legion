@@ -19,15 +19,18 @@ func unstatedKeptAnswers(routes []core.ApiRoute) []string {
 	return refused
 }
 
-func (s *server) rowRulesNoOperationStates() []string {
+func (s *server) rowRulesNotStated() (statingWhatNoneCan, leavingOut []string) {
 	if len(s.operations) == 0 {
-		return nil
+		return nil, nil
 	}
-	var refused []string
 	for _, row := range s.tableRoutes() {
 		name := row.Method + " " + row.Pattern
-		if _, replaced := s.operations[name]; !replaced {
+		operation, replaced := s.operations[name]
+		if !replaced {
 			continue
+		}
+		if row.WithholdsStoredSuccess != nil && operation.Hooks.WithholdsStoredSuccess == nil {
+			leavingOut = append(leavingOut, name+" (WithholdsStoredSuccess)")
 		}
 		for _, rule := range []struct {
 			field  string
@@ -36,15 +39,14 @@ func (s *server) rowRulesNoOperationStates() []string {
 			{"Recovery", row.Recovery.Handler != nil},
 			{"KeyedFor", row.KeyedFor != nil},
 			{"Reread", row.Reread != nil},
-			{"WithholdsStoredSuccess", row.WithholdsStoredSuccess != nil},
 			{"AuthorizeBeforeRun", row.AuthorizeBeforeRun != nil},
 		} {
 			if rule.stated {
-				refused = append(refused, name+" ("+rule.field+")")
+				statingWhatNoneCan = append(statingWhatNoneCan, name+" ("+rule.field+")")
 			}
 		}
 	}
-	return refused
+	return statingWhatNoneCan, leavingOut
 }
 
 // A lost answer of a write that names an issue or a project passes the rule, since it has no words. A write that answers
