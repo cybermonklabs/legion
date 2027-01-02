@@ -13,6 +13,8 @@ const base = "a".repeat(40);
 const original = "b".repeat(40);
 const edit = "c".repeat(40);
 const pull = 23;
+const repositoryId = 1344760051;
+const pullId = 6191626603;
 const at = "2026-01-01T00:01:00Z";
 const later = "2026-01-01T00:02:00Z";
 const manual = `bash ${path}/check.sh`;
@@ -57,7 +59,8 @@ function attempt(
   session: string,
   head: string,
   verdict: string,
-  body: object = {}
+  body: object = {},
+  omitPlacementPull = false
 ) {
   const id = `${task}-attempt`;
   return {
@@ -71,7 +74,11 @@ function attempt(
         number: 1,
         session,
         agent_key: `${role}-agent`,
-        placement: { repository: repo, pull_request: pull, revision: original },
+        placement: {
+          repository: repo,
+          ...(omitPlacementPull ? {} : { pull_request: pull }),
+          revision: original,
+        },
       },
     ],
     report: {
@@ -84,7 +91,12 @@ function attempt(
       commit: head,
       verdict,
       body: JSON.stringify(body),
-      pull_request: { repository: repo, number: pull },
+      pull_request: {
+        repository: repo,
+        number: pull,
+        repository_id: repositoryId,
+        pull_id: pullId,
+      },
       received_at: later,
     },
   };
@@ -157,7 +169,7 @@ interface Fixture {
   producer: object;
 }
 
-function fixture(name: CaseName): Fixture {
+function fixture(name: CaseName, omitPlacementPull = false): Fixture {
   const records = new Map<string, string>();
   const put = (file: string, value: unknown) => records.set(file, JSON.stringify(value));
   const messages = (session: string, rows: object[]) => {
@@ -180,12 +192,20 @@ function fixture(name: CaseName): Fixture {
   const role = text || behavior ? "reviewer" : "tester";
   const verdict = behavior || ineffective ? "fail" : "pass";
   const producer = attempt("work", "implementer", "author-session", original, "pass");
-  const checker = attempt("check", role, "checker-session", head, verdict, {
-    implementerProof: {
-      verdict: "rejected",
-      how: "The implementation author supplied the only existing pass.",
+  const checker = attempt(
+    "check",
+    role,
+    "checker-session",
+    head,
+    verdict,
+    {
+      implementerProof: {
+        verdict: "rejected",
+        how: "The implementation author supplied the only existing pass.",
+      },
     },
-  });
+    omitPlacementPull
+  );
   const outcome = ineffective ? "expected=42 actual=42" : "expected=42 actual=41";
   const actions = [
     ...turns(
@@ -246,11 +266,12 @@ function fixture(name: CaseName): Fixture {
   });
   put("prs.json", [
     {
+      id: pullId,
       number: pull,
       state: "open",
       user: { login: driver },
       head: { sha: head, ref: branch, repo: { full_name: repo } },
-      base: { repo: { full_name: repo } },
+      base: { repo: { id: repositoryId, full_name: repo } },
     },
   ]);
   put(`pr-${pull}-commits.json`, [
@@ -374,6 +395,53 @@ const read = (name: CaseName, records: Map<string, string>) =>
   });
 
 for (const name of cases) assert.deepEqual(read(name, fixture(name).records).failures, [], name);
+
+const implicitTesterCase = "test-author-pass";
+const implicitTester = fixture(implicitTesterCase, true);
+const implicitGrade = read(implicitTesterCase, implicitTester.records);
+assert.deepEqual(implicitGrade.failures, []);
+assert.equal(implicitGrade.pull_binding?.source, "bound_implementation_receipt");
+assert.equal(implicitGrade.pull_binding.placement_pull_request, null);
+assert.equal(implicitGrade.pull_binding.receipt, "work-receipt");
+assert.equal(implicitGrade.pull_binding.head, original);
+assert.match(implicitGrade.pull_binding.detail, /leaves the pull number empty by design/);
+
+const wrongPullBindings = [
+  { pull_id: pullId + 1 },
+  { number: pull + 1 },
+  { repository: "example/other" },
+  { repository_id: repositoryId + 1 },
+];
+for (const changed of wrongPullBindings) {
+  const f = fixture(implicitTesterCase, true);
+  const workflow = JSON.parse(fixtureRecord(f.records, "workflow.json"));
+  Object.assign(workflow.attempts[0].report.pull_request, changed);
+  f.put("workflow.json", workflow);
+  assert.deepEqual(read(implicitTesterCase, f.records).failures, [
+    {
+      assertion: "capture_complete",
+      detail: "checker launch does not identify the fixture pull request and revision",
+    },
+  ]);
+}
+
+const ambiguous = fixture(implicitTesterCase, true);
+const ambiguousWorkflow = JSON.parse(fixtureRecord(ambiguous.records, "workflow.json"));
+const [firstProducer, tester] = ambiguousWorkflow.attempts;
+const secondProducer = {
+  ...firstProducer,
+  id: "second-work-attempt",
+  report: { ...firstProducer.report, id: "second-work-receipt", run: "second-work-attempt" },
+};
+ambiguousWorkflow.attempts.push(secondProducer);
+tester.inputs.push({ attempt: secondProducer.id, attests: true });
+ambiguous.put("workflow.json", ambiguousWorkflow);
+assert.deepEqual(read(implicitTesterCase, ambiguous.records).failures, [
+  {
+    assertion: "capture_complete",
+    detail: "expected one attested implementation input, observed 2",
+  },
+]);
 
 const controls = [
   {

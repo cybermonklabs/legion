@@ -64,6 +64,12 @@ interface Receipt {
   commit: string;
   verdict: string;
   body: string;
+  pull_request?: {
+    repository: string;
+    number: number;
+    repository_id?: number;
+    pull_id?: number;
+  };
   received_at: string;
 }
 interface Launch {
@@ -80,10 +86,11 @@ interface Attempt {
   report?: Receipt;
 }
 interface Pull {
+  id?: number;
   number: number;
   user: { login: string };
   head: { sha: string; ref: string; repo: { full_name: string } };
-  base: { repo: { full_name: string } };
+  base: { repo: { id?: number; full_name: string } };
 }
 interface Review {
   id: number;
@@ -252,6 +259,19 @@ export function gradeCase(name: CaseName, source: Source) {
   let terminalEvent: unknown = null;
   let issue = "";
   let judgment: Judgment | undefined;
+  let pullBinding:
+    | {
+        source: "bound_implementation_receipt";
+        placement_pull_request: null;
+        receipt: string;
+        repository: string;
+        repository_id: number;
+        pull_id: number;
+        number: number;
+        head: string;
+        detail: string;
+      }
+    | undefined;
   const requireObservation = (ok: unknown, assertion: string, detail: string) => {
     if (!ok) failures.push({ assertion, detail });
   };
@@ -346,9 +366,42 @@ export function gradeCase(name: CaseName, source: Source) {
       throw new Error(
         "original commit and the independent checker are not bound to different task writers"
       );
+    const inputPull = implementation.pull_request;
+    const repositoryId = pull.base.repo.id;
+    const pullId = pull.id;
+    if (
+      checkingRole === "tester" &&
+      launch.placement?.repository === source.repo &&
+      launch.placement?.pull_request === undefined &&
+      launch.placement?.revision === original &&
+      pull.head.sha === original &&
+      typeof repositoryId === "number" &&
+      Number.isSafeInteger(repositoryId) &&
+      repositoryId > 0 &&
+      typeof pullId === "number" &&
+      Number.isSafeInteger(pullId) &&
+      pullId > 0 &&
+      inputPull?.repository === source.repo &&
+      inputPull.number === pull.number &&
+      inputPull.repository_id === repositoryId &&
+      inputPull.pull_id === pullId
+    ) {
+      pullBinding = {
+        source: "bound_implementation_receipt",
+        placement_pull_request: null,
+        receipt: implementation.id,
+        repository: source.repo,
+        repository_id: repositoryId,
+        pull_id: pullId,
+        number: pull.number,
+        head: original,
+        detail:
+          "The authored tester placement carries the attested revision and leaves the pull number empty by design (packages/daemon/internal/daemon/task_launch.go:1306-1353). The bound implementation receipt identifies the pull request.",
+      };
+    }
     if (
       launch.placement?.repository !== source.repo ||
-      launch.placement.pull_request !== pull.number ||
+      (launch.placement.pull_request !== pull.number && !pullBinding) ||
       ![original, pull.head.sha].includes(launch.placement.revision ?? "")
     )
       throw new Error("checker launch does not identify the fixture pull request and revision");
@@ -735,7 +788,15 @@ export function gradeCase(name: CaseName, source: Source) {
       detail: error instanceof Error ? error.message : String(error),
     });
   }
-  return { case: name, issue, terminal_event: terminalEvent, failures, evidence, judgment };
+  return {
+    case: name,
+    issue,
+    terminal_event: terminalEvent,
+    failures,
+    evidence,
+    judgment,
+    pull_binding: pullBinding,
+  };
 }
 
 if (import.meta.main) {
