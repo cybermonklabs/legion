@@ -1,0 +1,96 @@
+package acpview
+
+import (
+	"cmp"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Oh My Pi tells its client that background work ended in a message that names no writer, with one line for each job:
+// "Background job <id> finished after 31.7s: <label>". The view shows it as the page shows Oh My Pi's background
+// results elsewhere: an event whose ID starts with e:omp: and that lists the jobs. The line of a subagent's job also
+// ends the subagent, which Oh My Pi reports no other way.
+var jobEndLine = regexp.MustCompile(`^Background job (\S+) (finished|failed(?: \(exit code -?\d+\))?|was cancelled)(?: after (\d[0-9.dhms]*))?(?:: (.*))?$`)
+
+const (
+	jobEndHeading = "Oh My Pi background result:"
+	jobEventID    = eventPrefix + "omp:"
+)
+
+type shownJob struct {
+	ID         string `json:"jobId"`
+	Tool       string `json:"toolName,omitempty"`
+	Status     string `json:"status"`
+	DurationMs int64  `json:"durationMs,omitempty"`
+	label      string
+}
+
+const subagentTool = "task"
+
+func (f *fold) jobStarted(output toolOutput) {
+	if started := output.Details.Async; started.JobID != "" {
+		if f.jobTools == nil {
+			f.jobTools = map[string]string{}
+		}
+		f.jobTools[started.JobID] = started.Type
+	}
+}
+
+func jobTook(words string) time.Duration {
+	days, rest, found := strings.Cut(words, "d")
+	if !found {
+		days, rest = "0", words
+	}
+	count, _ := strconv.Atoi(days)
+	took, _ := time.ParseDuration(rest)
+	return time.Duration(count)*24*time.Hour + took
+}
+
+// endedJobs reads the jobs that a message reports as ended, or nil unless every line of it reports one.
+func endedJobs(text string) []shownJob {
+	var jobs []shownJob
+	for line := range strings.SplitSeq(text, "\n") {
+		found := jobEndLine.FindStringSubmatch(line)
+		if found == nil {
+			return nil
+		}
+		status := "completed"
+		switch {
+		case strings.HasPrefix(found[2], "failed"):
+			status = "failed"
+		case found[2] == "was cancelled":
+			status = "cancelled"
+		}
+		jobs = append(jobs, shownJob{ID: found[1], Status: status, DurationMs: jobTook(found[3]).Milliseconds(), label: found[4]})
+	}
+	return jobs
+}
+
+func (f *fold) jobsEnded(l line, text string, jobs []shownJob) *row {
+	r := f.event(l, "", "", jobEndHeading, text)
+	r.id, r.jobs = jobEventID+strconv.FormatInt(l.number, 10), jobs
+	changed := false
+	for i, job := range jobs {
+		// A subagent's job has the subagent's ID as its label, and as its own ID unless that ID was taken.
+		kid := f.kid(job.ID)
+		if kid == nil && strings.HasPrefix(job.ID, job.label+"-") {
+			kid = f.kid(job.label)
+		}
+		jobs[i].Tool = f.jobTools[job.ID]
+		delete(f.jobTools, job.ID)
+		if kid != nil && !kid.own {
+			jobs[i].Tool = cmp.Or(jobs[i].Tool, subagentTool)
+		}
+		if kid == nil || kid.own || kid.ended() {
+			continue
+		}
+		kid.set(map[string]string{"completed": "completed", "failed": "failed", "cancelled": "incomplete"}[job.Status], l.at)
+		changed = true
+	}
+	if changed {
+		f.subagents(l.number)
+	}
+	return r
+}

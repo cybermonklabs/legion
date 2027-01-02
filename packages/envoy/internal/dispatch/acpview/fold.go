@@ -69,9 +69,10 @@ type fold struct {
 
 	placed int
 
-	state map[string]stateFrame
-	kids  []*subagent
-	names map[string]string
+	state    map[string]stateFrame
+	kids     []*subagent
+	names    map[string]string
+	jobTools map[string]string
 }
 
 type logID struct {
@@ -98,6 +99,7 @@ type row struct {
 	author     *shownAuthor
 	state      *sendState
 	model      string
+	jobs       []shownJob
 }
 
 type part struct {
@@ -305,13 +307,22 @@ func (f *fold) closeReply(l line) {
 
 func (f *fold) userMessage(l line, saved bool) {
 	u := l.update
-	if u.Meta.DeliveryID+u.Meta.ActingFor == "" && strings.HasPrefix(wordsOf(readBlocks(u.Content)), claudeInterrupted) {
+	unnamed := u.Meta.DeliveryID+u.Meta.ActingFor == ""
+	if unnamed && strings.HasPrefix(wordsOf(readBlocks(u.Content)), claudeInterrupted) {
 		return
 	}
 	r := f.writing
 	if r == nil || u.MessageID == "" || r.sent != u.sending() {
 		if saved {
 			f.endPart(l.number - 1)
+		}
+		if unnamed {
+			text := wordsOf(readBlocks(u.Content))
+			if jobs := endedJobs(text); jobs != nil {
+				r = f.jobsEnded(l, text, jobs)
+				r.sent, f.writing = u.sending(), r
+				return
+			}
 		}
 		id := u.Meta.DeliveryID
 		if u.Meta.ActingFor != "" {
@@ -511,6 +522,7 @@ func (f *fold) toolCall(l line, begins bool) {
 		c.row.touch(l)
 	}
 	output := c.take(l, ends || c.ended != 0)
+	f.jobStarted(output)
 	f.taskProgress(l, output)
 	if ends {
 		c.failed = c.failed || u.Status == "failed" || u.Status == "" && u.Meta.Exit.Code != nil && *u.Meta.Exit.Code != 0
