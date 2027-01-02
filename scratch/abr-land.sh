@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# abr-land.sh <solved join> <keep ref> [push <number> <branch>]: carries a solved join over to the newest main, compares, and pushes.
+# abr-land.sh <solved join> <keep ref> [push|dry <number> <branch>]: carries a solved join over to the newest main, compares, and pushes.
 # The join's first parent stays the first parent. What main gained since the join's own main parent is merged into the solved tree,
 # so only a conflict with that stops it. MAIN=<commit> takes that commit in place of a fetch. LANDED=<commit> must be in main.
+# dry checks the branch and pushes with --dry-run.
 # PARENT=<commit> is the first parent instead: the pushed join itself, once the branch holds it.
 # It pushes only where the change itself is the same as in the solved join, and never by force.
 set -euo pipefail
@@ -24,9 +25,10 @@ bash $N/abr-compare.sh "$B" "$J" "$M" "$H" > "$W/cmp" || true; head -1 "$W/cmp"
 S=$($g diff --name-only "$B" "$M" -- packages/contracts/schemas | wc -l); echo "API files that main changed since: $S$([ "$S" = 0 ] || echo ' (the openapi check must run on this head)')"
 if [ "$(wc -l < "$W/cmp")" != 1 ]; then echo "THE CHANGE ITSELF DIFFERS, nothing pushed:"; tail -n +2 "$W/cmp" | head -80; exit 4; fi
 echo "$(t) the change itself is the same, line for line"
-[ "$DO" = push ] || { echo "not pushed: no order"; exit 0; }
+[ "$DO" = push ] || [ "$DO" = dry ] || { echo "not pushed: no order"; exit 0; }
 NR=${4:?}; BR=${5:?}; OLD=$($g ls-remote origin "refs/heads/$BR" | cut -f1)
 [ -n "$OLD" ] && $g merge-base --is-ancestor "$OLD" "$H" || { echo "the branch's head ${OLD:-none} is not in this join: nothing pushed"; exit 5; }
+[ "$DO" = push ] || { $g push --dry-run --porcelain origin "$H:refs/heads/$BR"; echo "$(t) dry run over the head $OLD: nothing pushed"; exit 0; }
 $g push origin "$H:refs/heads/$BR"; echo "$(t) pushed $H to $BR"
 mkdir -p /tmp/nogit; cd /tmp/nogit; gh pr view "$NR" -R cybermonklabs/legion --json changedFiles,reviewDecision,headRefOid,mergeable
 echo "own files: $($g -C $C diff --name-only "$M" "$H" | wc -l)"

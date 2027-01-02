@@ -8,7 +8,7 @@ export GIT_AUTHOR_NAME='legion-implementer[bot]' GIT_AUTHOR_EMAIL='343353655+leg
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 $g read-tree "$TREE" || exit 1
 V=packages/contracts/schemas/dispatch-openapi-v2/paths
-for f in "$V/%2Fapi%2Fv2%2Fagents.json" "$V/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D.json"; do
+[ -n "$S" ] && for f in "$V/%2Fapi%2Fv2%2Fagents.json" "$V/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D.json"; do
   O=$($g rev-parse "$B:$f") && $g update-index --add --cacheinfo "100644,$O,$f" || exit 1
 done
 (cd "$R" && find . -type f ! -name '*.theirs' | sed 's#^\./##' | sort) > "$W/files"

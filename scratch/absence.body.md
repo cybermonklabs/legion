@@ -26,7 +26,7 @@
 
 **Proven by:**
 - **At this head:** RUNS-AT-HEAD
-- **At `f72898217c2a`, the head of the second review,** which has `main` of 2 January, 09:13 UTC, merged in. Since then only the repair above was added, two rows and one test that repeated others were taken out, and three comments:
+- **At `f72898217c2a`, the head of the second review,** which has `main` of 2 January, 09:13 UTC, merged in. Since then only the repair above was added, two rows and one test that repeated others were taken out, and comments changed:
   - `go vet` of each Go package that this changes, in five tag sets (`20270102T092430Z-f72898217c2a-d7a2`).
   - The shards of the API tests, among them claims, issue lists, agents, routes and what a limited reader is told: 38 of 38 (`20270102T092618Z-f72898217c2a-2519`, `20270102T093206Z-f72898217c2a-00de` and `20270102T093543Z-f72898217c2a-9158`).
   - The parts of the API tests that are targets of their own: 40 of 40 (`20270102T095027Z-f72898217c2a-72fa` and `20270102T095819Z-f72898217c2a-a503`).
@@ -54,13 +54,14 @@
 
 ## Contract change census
 
-The searches ran over `packages`, `scripts`, `docs`, `skills` and `plugins`: `absence_unknown`, `AgentStatePage`, `PageOfAgentStateRow`, `NATIVE_FOLLOWERS` and `nativeFollowers`.
+The searches ran over `packages`, `scripts`, `docs`, `skills` and `plugins`: `absence_unknown`, `AgentPage`, `PageOfAgentResponse`, `AgentStatePage`, `PageOfAgentStateRow`, `NATIVE_FOLLOWERS` and `nativeFollowers`.
 
 | Contract | Producers | Readers | What each needs |
 | --- | --- | --- | --- |
 | `absence_unknown` beside the items of `GET /api/v2/agents` and of `GET /api/v1/agents/states`, which is also served under `/api/v2` | `access/v2_misc.go`, `access/agents.go` | the command bar's list of agents (`going/going_agent_call.go`, `going/going_reads.go`), and the `dispatch` command (`envoy-client/src/dispatch-http.ts`) | both changed here. The pages pass over it and follow in their own pull request |
 | `route_status_reason` can be `absence_unknown` | `core/issue_route_status.go` | the route controls of both issue pages (`issue-page/IssueRouteControl.tsx`, `issue/IssueHeader.tsx`), and the `dispatch` command (`dispatch-commands/render-issue.ts`) | the pages need nothing: they name `refilling` and treat every other reason alike. The command names the new reason since this change |
 | The reason `absence_unknown` in the stored list of agents (`route_roster`) | `ListRouteRoster` | `RouteRoster.AbsenceUnknown`, and a process of an older release during a roll | changed here. An older process judges the row as it does today |
+| The schema name `AgentPage`, which was `PageOfAgentResponse` | the OpenAPI document of `/api/v2` | nobody by name: it is the answer of `GET /api/v2/agents` alone | nothing. The changelog names it |
 | The schema name `AgentStatePage`, which was `PageOfAgentStateRow` | the OpenAPI documents | `envoy-client/src/dispatch-http.ts` | changed here. The old name is left nowhere |
 | The setting `DISPATCH_NATIVE_FOLLOWERS` and the input `nativeFollowers` | `infra/gcp/dispatch.go` | `cmd/dispatch/boot_config_features.go` | both are new here. No stack sets them |
 | A stop (`POST /api/v2/agents/{session_id}/interrupts`) and the history (`GET /api/v2/agents/{session_id}/stream/history`) give 503 where the registration cannot be read | `acpview/relay.go` | the agent's page alone (`AgentConversationPage.tsx`, `useAgentStream.ts`, `useSubagentTranscript.ts`). The `dispatch` command and the plugins call neither | nothing. Both routes gave this 503 for a failed relay before. An older page shows the stop's error or says that it is not confirmed, and can read the history again |

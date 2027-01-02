@@ -3,6 +3,8 @@ import re
 import sys
 
 ROOT = sys.argv[1]
+# The agents' list still answers for ids= where main lacks INFRA-10471.
+IDS = sys.argv[2:] == ["ids"]
 E = "packages/envoy/internal/dispatch"
 MARKED = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]*\n", re.S | re.M)
 
@@ -50,26 +52,27 @@ resolve(f"{E}/api/apitest/testserver/direct_directory.go",
         "\treturn func(client *envoy.Client) envoy.Directory {\n"
         "\t\treturn envoy.NewDirect(client, sessions, publisher, roles, options...)\n")
 
-resolve(f"{E}/api/access/agents.go", theirs)
-swap(f"{E}/api/access/agents.go", (
-    "type agentStatePage struct {\n",
-    "type agentPage struct {\n"
-    "\tcore.Page[core.AgentResponse] `dispatch:\"private\"`\n"
-    "\tAbsenceUnknown                bool `json:\"absence_unknown,omitempty\"`\n"
-    "}\n\n"
-    "type agentStatePage struct {\n"))
+if not IDS:
+    resolve(f"{E}/api/access/agents.go", theirs)
+    swap(f"{E}/api/access/agents.go", (
+        "type agentStatePage struct {\n",
+        "type agentPage struct {\n"
+        "\tcore.Page[core.AgentResponse] `dispatch:\"private\"`\n"
+        "\tAbsenceUnknown                bool `json:\"absence_unknown,omitempty\"`\n"
+        "}\n\n"
+        "type agentStatePage struct {\n"))
 
-swap(f"{E}/api/access/v2_misc.go", (
-    "\trouting.WriteJSON(w, http.StatusOK, core.NewPage(rows, page.Total, query.PageQuery))\n",
-    "\trouting.WriteJSON(w, http.StatusOK, agentPage{Page: core.NewPage(rows, page.Total, query.PageQuery), AbsenceUnknown: roster.AbsenceUnknown()})\n"))
+    swap(f"{E}/api/access/v2_misc.go", (
+        "\trouting.WriteJSON(w, http.StatusOK, core.NewPage(rows, page.Total, query.PageQuery))\n",
+        "\trouting.WriteJSON(w, http.StatusOK, agentPage{Page: core.NewPage(rows, page.Total, query.PageQuery), AbsenceUnknown: roster.AbsenceUnknown()})\n"))
 
-swap(f"{E}/api/access/route_api_v2_agents+get.go",
-     ('core.AgentFromRecordText + " " + core.SessionHeldText + " A session that has ended is not in the list: " +\n\t\t\t"GET /api/v2/known-sessions says whether Dispatch knows it. " +\n',
-      'core.AgentFromRecordText + " " + core.SessionHeldText + " A session that has ended is not in the list: " +\n\t\t\t"GET /api/v2/known-sessions says whether Dispatch knows it. " + core.AbsenceUnknownText + " " +\n'),
-     ("Response: core.Page[core.AgentResponse]{}}", "Response: agentPage{}}"))
+    swap(f"{E}/api/access/route_api_v2_agents+get.go",
+         ('core.AgentFromRecordText + " " + core.SessionHeldText + " A session that has ended is not in the list: " +\n\t\t\t"GET /api/v2/known-sessions says whether Dispatch knows it. " +\n',
+          'core.AgentFromRecordText + " " + core.SessionHeldText + " A session that has ended is not in the list: " +\n\t\t\t"GET /api/v2/known-sessions says whether Dispatch knows it. " + core.AbsenceUnknownText + " " +\n'),
+         ("Response: core.Page[core.AgentResponse]{}}", "Response: agentPage{}}"))
 
-resolve("packages/envoy-client/src/__tests__/dispatch-execute.test.ts",
-        lambda a, b: b.replace("        issues: [\n", "        items: [\n"))
+    resolve("packages/envoy-client/src/__tests__/dispatch-execute.test.ts",
+            lambda a, b: b.replace("        issues: [\n", "        items: [\n"))
 
 D = f"{E}/envoy/direct.go"
 resolve(D,
@@ -141,14 +144,15 @@ WORD = '''func TestTheAgentsListSaysWhileNoAbsenceIsKnownThatItCanLackASessionAt
 }
 
 '''
-with open(f"{ROOT}/{L}.theirs", encoding="utf-8") as f:
-    text = f.read()
-mark = "func TestTheAgentsListCutsTheRowsOfTheV1ListInEachOrder("
-assert text.count(mark) == 1
-text = text.replace(mark, WORD + mark)
-text = text.replace('\t"strings"\n\t"testing"\n\n', '\t"strings"\n\t"testing"\n\t"time"\n\n', 1)
-assert '\t"time"\n' in text
-write(L, text)
+if not IDS:
+    with open(f"{ROOT}/{L}.theirs", encoding="utf-8") as f:
+        text = f.read()
+    mark = "func TestTheAgentsListCutsTheRowsOfTheV1ListInEachOrder("
+    assert text.count(mark) == 1
+    text = text.replace(mark, WORD + mark)
+    text = text.replace('\t"strings"\n\t"testing"\n\n', '\t"strings"\n\t"testing"\n\t"time"\n\n', 1)
+    assert '\t"time"\n' in text
+    write(L, text)
 
 swap(f"{E}/api/apitest/testserver/native_sessions.go",
      ("Direct(sessions.Sessions(), nil, envoy.WithNativeFollowers(true))", "Direct(sessions.Sessions(), nil, nil, envoy.WithNativeFollowers(true))"))

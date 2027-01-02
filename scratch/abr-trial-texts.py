@@ -2,6 +2,7 @@
 import sys
 
 ROOT = sys.argv[1]
+IDS = sys.argv[2:] == ["ids"]
 
 
 def swap(path, *pairs):
@@ -16,7 +17,10 @@ def swap(path, *pairs):
 
 swap("packages/envoy/ARCHITECTURE.md",
      ("  The read of one session then fails as an outage, so a claim of its issue",
-      "  The read of one session, or of the session that holds a role, then fails as an outage, so a claim of its issue"),
+      "  The read of one session, or of the session that holds a role, then fails as an outage, so a claim of its issue"))
+if IDS:
+    sys.exit()
+swap("packages/envoy/ARCHITECTURE.md",
      ("  A session that is named but not in the list (`GET /api/v2/agents?ids=`, and the holder of a claim in the command bar's list of agents) then reads `unknown` too, and not `gone`.",
       "  The holder of a claim that the list lacks then reads `unknown` in the command bar's list of agents too, and not `gone`."))
 swap("packages/envoy/.changes/unreleased/INFRA-9354-native-absence-Added-20270101-190000.yaml",
