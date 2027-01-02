@@ -589,6 +589,30 @@ async function pod(agent: Agent, staging: (...words: string[]) => Promise<string
   };
 }
 
+type Early = { sent: string[]; refused: string[]; control: string[] };
+/** Writes to the agent's session when the daemon names it, before Envoy's program beside the agent runs. */
+async function writesEarly(agent: Agent): Promise<Early> {
+  const claim = await until("the session of the launch", 900, () => agent.claim());
+  const runs = async () => (await agent.programs().catch(() => [])).length > 0;
+  const before = await runs();
+  const { sent, refused } = await agent.writeAll("starting", claim);
+  const after = await runs();
+  agent.note("written to the session", claim.session, "in the state", claim.state, { before, after });
+  return {
+    sent,
+    refused,
+    control: holds(!after, "Envoy's program ran when the messages were written"),
+  };
+}
+async function starting(agent: Agent, { sent, refused, control }: Early): Promise<Found> {
+  const { lines } = await agent.gets(sent, 600, 30);
+  return {
+    wrong: [...named(refused, "refused"), ...once(lines, sent)],
+    counts: countsOf(lines, sent),
+    control: [...control, ...heldBack(lines, sent)],
+  };
+}
+
 /** A person moves the issue to Backlog, so the daemon stops its agents, and back. */
 async function stopped(agent: Agent): Promise<Found> {
   await agent.idle();
@@ -998,7 +1022,7 @@ async function move(agent: Agent, system: System, dir: string): Promise<Found> {
 }
 
 const casesOf = {
-  listener: ["idle", "busy", "stop", "send", "killed", "pod", "server", "stopped"],
+  listener: ["starting", "idle", "busy", "stop", "send", "killed", "pod", "server", "stopped"],
   moves: ["move"],
 };
 const casesFor = (mail: string, only?: string) =>
@@ -1026,6 +1050,7 @@ async function playCases(program: Program, mail: string, out: string, only?: str
     );
   };
   let agent: Agent | undefined;
+  let early: Early = { sent: [], refused: [], control: ["nothing was written"] };
   try {
     const spec = join(here, "agent-mail-texts/messages.md");
     await runner("create", "--case", `agent-mail-${program}-${mail}`, "--spec-file", spec);
@@ -1033,6 +1058,7 @@ async function playCases(program: Program, mail: string, out: string, only?: str
     await runner("start");
     const made = new Agent(system, issue, "architect", out);
     made.note(`the issue is ${issue}`);
+    if (names.includes("starting")) early = await writesEarly(made);
     await until("the architect", 900, async () => (await made.read()).lines.length > 0);
     const talk = await made.idle(1800);
     made.note("the architect is", talk.program, await made.claim());
@@ -1047,6 +1073,7 @@ async function playCases(program: Program, mail: string, out: string, only?: str
     const own = new Agent(system, agent?.issue ?? "", "architect", dir);
     try {
       const play = {
+        starting: () => starting(own, early),
         idle: () => idle(own),
         busy: () => busy(own),
         stop: () => stop(program, own, system, dir),
