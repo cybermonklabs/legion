@@ -245,7 +245,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		AccessAccounts:           []core.ServiceSubject{{Subject: apitest.TourAccessAccount}},
 		SessionMoveConsumers:     []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 		PrivacyStores:            PrivacyTestStores(),
-		ExclusionRosterReaders:   map[string]string{apitest.TourExclusionProject: apitest.TourExclusionService, "NOROSTER": apitest.TourExclusionService},
+		ExclusionRosterReaders:   map[string]string{apitest.TourExclusionProject: apitest.TourExclusionService, apitest.TourInternalExclusionProject: apitest.TourExclusionService, "NOROSTER": apitest.TourExclusionService},
 		AgentStream:              &apitest.TourStopSource{Memory: agentStream},
 		PodView:                  &apitest.FakePodReader{},
 		RewriteDefine:            requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
