@@ -515,7 +515,7 @@ func TestReplaceKeepsAnEdgeOfANodeKindThisBuildDoesNotKnow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin fixture transaction: %v", err)
 	}
-	insertReference(t, tx, "comment", "c1", "future", "x#y")
+	insertReference(t, tx, "comment", "c1", "invented_future", "x#y")
 	insertReference(t, tx, "comment", "c1", "issue", "CORE-9")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit fixture: %v", err)
@@ -526,7 +526,7 @@ func TestReplaceKeepsAnEdgeOfANodeKindThisBuildDoesNotKnow(t *testing.T) {
 	for _, row := range readProvenance(t, database, "comment", "c1") {
 		targets = append(targets, row.ToKind+"/"+row.ToID)
 	}
-	if want := []string{"future/x#y", "issue/CORE-1"}; !reflect.DeepEqual(targets, want) {
+	if want := []string{"invented_future/x#y", "issue/CORE-1"}; !reflect.DeepEqual(targets, want) {
 		t.Fatalf("edges after the rewrite = %v; want %v", targets, want)
 	}
 }
@@ -602,9 +602,9 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	createReferenceIssue(t, tx, "OPS-1", "OPS")
 	commentID := createReferenceComment(t, tx, "CORE-1")
 	insertReference(t, tx, "comment", commentID, "issue", "CORE-1")
-	insertReference(t, tx, "future", "x#y", "issue", "CORE-1")
-	insertReference(t, tx, "comment", commentID, "future", "x#y")
-	insertReference(t, tx, "future", "x#y", "issue", "OPS-1")
+	insertReference(t, tx, "invented_future", "x#y", "issue", "CORE-1")
+	insertReference(t, tx, "comment", commentID, "invented_future", "x#y")
+	insertReference(t, tx, "invented_future", "x#y", "issue", "OPS-1")
 
 	incoming, err := Edges(ctx, tx, model.ServerReader, Query{Direction: "in", Kind: "issue", ID: "CORE-1", Kinds: []string{"mentions"}})
 	if err != nil {

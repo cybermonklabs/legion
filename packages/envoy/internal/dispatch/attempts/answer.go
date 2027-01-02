@@ -26,6 +26,29 @@ func Accept(ctx context.Context, tx pgx.Tx, attempt Key, sessionID, as string, r
 		returning `+Columns, as, sessionID, receivedAt)
 }
 
+// LockReceipt locks and answers the attempt number of the post that a write receipt of session is for: the one that it
+// took, else the one that goes to it, else the first by target. It answers pgx.ErrNoRows where the post has none.
+func LockReceipt(ctx context.Context, tx pgx.Tx, postID string, number int, session string) (model.CommentDelivery, error) {
+	return Scan(tx.QueryRow(ctx, `
+		select `+Columns+`
+		from comment_deliveries
+		where comment_id = $1 and attempt = $2
+		order by accepted_at is not null and session_id = $3 desc, target = 'session:' || $3::text desc, target
+		limit 1
+		for update`, postID, number, session))
+}
+
+// StepReceipt moves the write receipt of an attempt that session took to proposed (model.WriteReceiptStepSQL). It answers
+// pgx.ErrNoRows, and stores nothing, where session did not take the attempt, or where from names another receipt than
+// the one it has.
+func StepReceipt(ctx context.Context, tx pgx.Tx, attempt Key, session, proposed string, from *string) (model.CommentDelivery, error) {
+	return writeAttempt(ctx, tx, attempt, nil, `
+		update comment_deliveries set `+model.WriteReceiptStepSQL("$5::text")+`
+		where `+thisAttempt+` and accepted_at is not null and session_id = $4
+		  and ($6::text is null or write_receipt = $6::text)
+		returning `+Columns, session, proposed, from)
+}
+
 // Withdraw stores on each of attempts that a Stop of its session had the session drop the post.
 func Withdraw(ctx context.Context, tx pgx.Tx, attempts []Key) error {
 	if err := lockAll(ctx, tx, attempts); err != nil {

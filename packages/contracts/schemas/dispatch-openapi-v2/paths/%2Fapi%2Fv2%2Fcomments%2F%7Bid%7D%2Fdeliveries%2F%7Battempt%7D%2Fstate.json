@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "The attempt's session records that it took a direct post as its user's own turn, under a bearer credential, the session naming itself in actor, with the plugin's timing fields envoy_stored_at and plugin_receipt_to_accept_ms where it has them, and first_handling, the token of the listener's record of the attempt's first handoff to the session: a cookie caller and another session's attempt are 403 ACCEPT_FORBIDDEN, and 503 ENVOY_UNAVAILABLE where the Envoy listener does not say whether that session replaced the post's. One compare-and-set: only a post of a direct conversation written to that session itself, its one mention session:\u003cid\u003e, on no issue and no document, neither a broadcast's copy nor in a copy's thread (409 ACCEPT_NOT_DIRECT), that a person wrote (409 ACCEPT_NOT_WRITTEN_BY_PERSON) themselves, not an agent for them (409 ACCEPT_WRITTEN_BY_AGENT), sent as a Send or an Aside (409 ACCEPT_NOT_ASIDE_OR_STEER); only the post's latest attempt to that session (409 ACCEPT_SUPERSEDED), when no attempt of it was accepted before (409 ACCEPT_ALREADY_ACCEPTED), which a person requested (409 ACCEPT_NOT_REQUESTED_BY_PERSON), that person being the post's author (409 ACCEPT_NOT_REQUESTED_BY_AUTHOR), which did not fail (409 ACCEPT_FAILED). Dispatch takes a qualifying attempt within one minute of the delivery request. For an older attempt, first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this session, and that handoff must have occurred within the past minute. The header Prefer: wait=N says that the session still waits N whole seconds for the answer. Dispatch then waits for that record until one second before that time ends, counted from the request's arrival, and accepts nothing by the record after it. Connected-only deliveries (connected_only) and model or thinking switches expire one minute after the delivery request. Dispatch refuses an older attempt without eligible proof (409 ACCEPT_STALE). An attempt a Stop of the session withdrew that passes every check above is 409 ACCEPT_WITHDRAWN. A session that reports the post as saved says that its conversation already has it: the same checks hold, but no time limit, and first_handling is not read. Answers the attempt with accepted_at and accepted_as and the post's stored body under comment_id, and appends comment.accepted. A repeat of a take under its Idempotency-Key gets the first answer; one under another key answers 409 ACCEPT_ALREADY_ACCEPTED until the plugins read already_accepted. An attempt the post does not have is 404 DELIVERY_NOT_FOUND. A process of a build that has no such route answers it as no route.",
+    "description": "The attempt's session records that it took a direct post as its user's own turn, under a bearer credential, the session naming itself in actor, with the plugin's timing fields envoy_stored_at and plugin_receipt_to_accept_ms where it has them, and first_handling, the token of the listener's record of the attempt's first handoff to the session: a cookie caller and another session's attempt are 403 ACCEPT_FORBIDDEN, and 503 ENVOY_UNAVAILABLE where the Envoy listener does not say whether that session replaced the post's. One compare-and-set: only a post of a direct conversation written to that session itself, its one mention session:\u003cid\u003e, on no issue and no document, neither a broadcast's copy nor in a copy's thread (409 ACCEPT_NOT_DIRECT), that a person wrote (409 ACCEPT_NOT_WRITTEN_BY_PERSON) themselves, not an agent for them (409 ACCEPT_WRITTEN_BY_AGENT), sent as a Send or an Aside (409 ACCEPT_NOT_ASIDE_OR_STEER); only the post's latest attempt to that session (409 ACCEPT_SUPERSEDED), when no attempt of it was accepted before (409 ACCEPT_ALREADY_ACCEPTED), which a person requested (409 ACCEPT_NOT_REQUESTED_BY_PERSON), that person being the post's author (409 ACCEPT_NOT_REQUESTED_BY_AUTHOR), which did not fail (409 ACCEPT_FAILED). Dispatch takes a qualifying attempt within one minute of the delivery request. For an older attempt, first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this session, and that handoff must have occurred within the past minute. The header Prefer: wait=N says that the session still waits N whole seconds for the answer. Dispatch then waits for that record until one second before that time ends, counted from the request's arrival, and accepts nothing by the record after it. Connected-only deliveries (connected_only) and model or thinking switches expire one minute after the delivery request. Dispatch refuses an older attempt without eligible proof (409 ACCEPT_STALE). An attempt a Stop of the session withdrew that passes every check above is 409 ACCEPT_WITHDRAWN. A session that reports the post as saved says that its conversation already has it: the same checks hold, but no time limit, and first_handling is not read, and the take also stores the write receipt written and appends comment.written. Answers the attempt with accepted_at and accepted_as and the post's stored body under comment_id, and appends comment.accepted. write_receipt required on a take (accepted) promises the session's write receipt: the take stores and answers write_receipt pending with write_receipt_at. Any other value is 400 INVALID_INPUT, and null is the member left out. A take without it leaves write_receipt null, which says nothing of whether the session saved the post; a build that predates receipts ignores the member and answers no write_receipt, so a caller counts on a receipt only where the answer says pending. {state: written}, from the session that took the attempt, is its write receipt: the post's row is saved in the session's conversation, never only that its host took it. It stores write_receipt written at write_receipt_at, whether or not the take promised it, appends comment.written, and answers as the take does. {state: not_written}, from that session too, is its word that the post's row is not in its conversation: write_receipt not_written, the same way. A receipt only goes forward: written and not_written replace pending or unconfirmed, nothing replaces either of them, and a receipt that does not move the attempt answers 200 the attempt as stored and writes nothing. Dispatch sets unconfirmed on a promise still pending five minutes after the take once the listener answers that the session is gone or holds no entry of it: the session may have saved the row and ended before its receipt was stored, so unconfirmed never says that the post is not in its conversation. A receipt for an attempt no session took is 409 WRITE_RECEIPT_UNACCEPTED, and one from another session 403 ACCEPT_FORBIDDEN; a build that predates a receipt's state answers it 400 STATE_INVALID. A repeat of a take or a receipt under its Idempotency-Key gets the first answer; a take under another key answers 409 ACCEPT_ALREADY_ACCEPTED until the plugins read already_accepted. An attempt the post does not have is 404 DELIVERY_NOT_FOUND. A process of a build that has no such route answers it as no route.",
     "operationId": "putApiV2CommentsByIdDeliveriesByAttemptState",
     "parameters": [
       {
@@ -64,12 +64,55 @@
           "schema": {
             "discriminator": {
               "mapping": {
-                "accepted": "#/components/schemas/AcceptDeliveryStateInput",
-                "saved": "#/components/schemas/AcceptDeliveryStateInput"
+                "accepted": "#/components/schemas/CommentTakeInput",
+                "not_written": "#/components/schemas/CommentWriteReceiptInput",
+                "saved": "#/components/schemas/AcceptDeliveryStateInput",
+                "written": "#/components/schemas/CommentWriteReceiptInput"
               },
               "propertyName": "state"
             },
             "oneOf": [
+              {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CommentTakeInput"
+                  },
+                  {
+                    "properties": {
+                      "state": {
+                        "enum": [
+                          "accepted"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CommentWriteReceiptInput"
+                  },
+                  {
+                    "properties": {
+                      "state": {
+                        "enum": [
+                          "not_written",
+                          "written"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
               {
                 "allOf": [
                   {
@@ -79,7 +122,6 @@
                     "properties": {
                       "state": {
                         "enum": [
-                          "accepted",
                           "saved"
                         ]
                       }
@@ -230,6 +272,7 @@
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
+      "INVALID_INPUT": 400,
       "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
@@ -258,7 +301,8 @@
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401,
-      "WRITE_CONFLICT": 503
+      "WRITE_CONFLICT": 503,
+      "WRITE_RECEIPT_UNACCEPTED": 409
     },
     "x-write-scope": "session"
   }

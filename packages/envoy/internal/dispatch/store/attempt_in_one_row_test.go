@@ -621,5 +621,11 @@ func TestAttemptInOneRow(t *testing.T) {
 		if got := mark(); got == before {
 			t.Error("control: the attempt's state left the mark of the list as it was")
 		}
+		oneRowExec(t, pool, "add a column as a later release does", `alter table comment_deliveries add column added_later text`)
+		before = mark()
+		oneRowExec(t, pool, "write the new column alone", `update comment_deliveries set added_later = 'new' where `+oneRowAttempt, comment, session)
+		if got := mark(); got == before {
+			t.Error("a change of a column that a later release adds left the mark of the list as it was, want it to rise")
+		}
 	})
 }

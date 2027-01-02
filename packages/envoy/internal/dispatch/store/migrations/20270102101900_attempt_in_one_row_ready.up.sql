@@ -1,7 +1,7 @@
 -- 20270102101900_attempt_in_one_row_ready.up.sql: stops the run where the release before this one still has work to do.
 --
--- It comes ahead of every other file of this release, reads alone and takes no lock that a write waits for. So a run that
--- stops here leaves the database to the servers of the release before, which go on as they are and finish that work.
+-- It comes ahead of the files that give an attempt its one row, reads alone and takes no lock that a write waits for. So a run that
+-- stops here leaves the queue to the servers of the release before, which go on as they are and finish that work.
 --
 -- Each of its four reasons is a loss that the files after it would make:
 --
@@ -64,7 +64,7 @@ begin
   if open_work is not null then
     raise exception using errcode = 'object_not_in_prerequisite_state',
       message = 'the release before this one still has work to do on this database: ' || open_work
-        || '. This run changed nothing of this release. Let the servers of the release before run on until that is done, then migrate again';
+        || '. This run has left the queue as it was. Let the servers of the release before run on until that is done, then migrate again';
   end if;
 end
 $ready$;

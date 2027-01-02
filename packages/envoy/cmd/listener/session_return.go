@@ -93,7 +93,6 @@ func (m *sessionDelivery) takeReturn(ctx context.Context, d *listenerDeps, sessi
 	return d.registry.TakeReturn(ctx, sessionID, stay, change.Start.Topics, accountedFor(ctx, d.known, sessionID, stay))
 }
 
-// takeReturnAtRegistration answers the stay whose topics the session's row has had, which can have no row since.
 func (m *sessionDelivery) takeReturnAtRegistration(ctx context.Context, d *listenerDeps, sessionID string, asked sessionAsked) (stay uint64, err error) {
 	if m == nil || m.paths == nil {
 		return 0, nil

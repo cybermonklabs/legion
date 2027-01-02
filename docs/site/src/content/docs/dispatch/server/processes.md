@@ -356,7 +356,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **A delivery attempt beside the build before this one.**
   The build before keeps the place of an attempt in the queue in `delivery_intents`, and the end of a copy that was kept for a role in `kept_delivery_expiries`; this build keeps both on the attempt, in `comment_deliveries`.
   Triggers carry each write of one build to the other's rows in the same transaction, so either build sends what the other queued, each post once, and a rollback runs no down script ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md)).
-  Where the build before still has work that this one cannot take over, `20270102101900_attempt_in_one_row_ready`, the first migration of this version, stops the run with a sentence that names the work, before anything changes: let the servers of the build before run on until that is done, then migrate again.
+  Where the build before still has work that this one cannot take over, the migration `20270102101900_attempt_in_one_row_ready` stops the run with a sentence that names the work, before the queue changes: let the servers of the build before run on until that is done, then migrate again.
   A process of this build serves only once the attempts that stood before the migration have their place (`attempt-sends-copy`, `store.CopyAttemptSends`), and `/readyz` and `migrate wait` name `pass attempt-sends-copy` until then.
 
 - **Stored documents: the block schema.**
