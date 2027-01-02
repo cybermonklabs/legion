@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -405,8 +404,7 @@ func ArmSideBySidePauses(t *testing.T, handler http.Handler, targets []string) {
 func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger) *CallerWorld {
 	t.Helper()
 	database := storetest.Open(t)
-	fakeURL, listener := testserver.NewFakeListener(t, nil, nil)
-	moveRegistrations := &sync.Map{}
+	listener := testserver.NewTourEnvoy(t)
 	github := &apitest.TourGitHub{Answers: map[string]http.HandlerFunc{}}
 	secrets := apitest.NewTourSecretsBroker(t)
 	brokerTokens := ciphertokentest.NewStubBroker(t)
@@ -416,7 +414,7 @@ func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.Service
 	)
 	fakes := CallerFakes{
 		GitHub:        callerWritesGitHub(t, github),
-		Envoy:         testserver.TourDeliveryListener(t, fakeURL, moveRegistrations),
+		Envoy:         listener.URL,
 		AgentSecrets:  secrets.Server.URL,
 		Broker:        brokerTokens.Server.URL,
 		ServiceIssuer: service.URL(),
@@ -441,7 +439,7 @@ func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.Service
 	}
 	tour := &testserver.RouteTour{
 		Handler: handler, Database: traced, Served: served, Routes: routes,
-		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
+		Listener: listener, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
 		ServiceTokens:  service,
 		AgentStream:    options.AgentStream.(*agentstream.Memory),
 		PersonToken:    testserver.PersonalTokenOwnedBy(t, traced, "alice", model.ScopePerson),

@@ -23,9 +23,8 @@ import (
 func TestABroadcastToAnAgentOfAPrivateProjectIsHiddenFromAnOutsider(t *testing.T) {
 	t.Parallel()
 	const outsider = "outsider@example.com"
-	const sessions = `[{"session_id":"hidden-agent","title":"Hidden","capabilities":["btw","aside","steer"],"last_seen":300}]`
 	ctx := t.Context()
-	listener := envoytest.New(t, sessions...)
+	listener := envoytest.New(t, envoytest.Live("hidden-agent", "Hidden", "btw", "aside", "steer"))
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	testserver.SeedMember(t, f.Database, f.Deps, outsider, "full", "")
 	f.Project(t, "HIDE")

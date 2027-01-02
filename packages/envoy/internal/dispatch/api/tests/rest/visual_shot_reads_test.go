@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -409,13 +410,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	database := storetest.Open(t)
 	statements := &shotStatements{}
 	traced := storetest.TracedStore(t, database, statements)
-	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/interests/" {
-			return false
-		}
-		core.WriteJSON(w, http.StatusOK, []map[string]any{})
-		return true
-	})
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	broker := apitest.NewFakeBrokerRig(t)
 	cookies, cookie := shotSignIn(t, database, traced)
 	serverClock := clocktest.New(time.Now())

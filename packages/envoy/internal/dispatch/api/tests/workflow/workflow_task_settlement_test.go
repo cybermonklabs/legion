@@ -3,8 +3,8 @@
 package workflow_test
 
 import (
+	"errors"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1070,19 +1071,10 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 				t.Fatalf("UNKNOWN: no exact automatic intent for finding %s: %+v (%v)", finding.ID, intents, err)
 			}
 			original := intents[0]
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+fixer.Token {
-					core.WriteJSON(w, http.StatusOK, map[string]string{"session_id": fixer.Token, "state": dispatchenvoy.StateGone})
-					return
-				}
-				t.Errorf("the gone-session fixture did not expect %s %s", r.Method, r.URL.Path)
-				w.WriteHeader(http.StatusNotFound)
-			}))
-			t.Cleanup(listener.Close)
-			api.ServerDepsForTest(f.Served).Envoy = dispatchenvoy.New(listener.URL)
-			gone, err := api.ServerDepsForTest(f.Served).Envoy.SessionIncludingStopped(t.Context(), fixer.Token)
-			if err != nil || gone.SessionID != fixer.Token || gone.State != dispatchenvoy.StateGone {
-				t.Fatalf("UNKNOWN: the real registry client did not read the target as gone: %+v (%v)", gone, err)
+			directory := envoytest.New(t).Direct()
+			api.ServerDepsForTest(f.Served).Envoy = directory
+			if found, err := directory.SessionIncludingStopped(t.Context(), fixer.Token); !errors.Is(err, dispatchenvoy.ErrNotFound) {
+				t.Fatalf("UNKNOWN: the directory did not read the target as gone: %+v (%v)", found, err)
 			}
 			api.ServerDepsForTest(f.Served).AgentPublisher = nil
 			testserver.ExpireFindingTakeover(t, f, original.ID)

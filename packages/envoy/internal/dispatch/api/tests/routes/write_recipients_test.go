@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -39,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topicmatch"
 )
 
@@ -47,6 +50,7 @@ const recipientPrefer = `return=representation; include="dispatch-recipients"`
 type recipientFixture struct {
 	handler                                                           http.Handler
 	db                                                                *store.Store
+	listener                                                          *envoytest.Envoy
 	broker                                                            *events.Broker
 	issue, document, projectDocument, ask, comment, direct, mentioned string
 	mu                                                                sync.Mutex
@@ -57,79 +61,60 @@ type recipientFixture struct {
 	beforeResolve                                                     func()
 	observeResolve                                                    func(context.Context, func() context.Context)
 	observeInterests                                                  func(context.Context)
-	holdInterests                                                     func(*http.Request)
+	holdInterests                                                     func(ctx context.Context, subject string)
 	recipientRoles
 	relay model.RelayFunc
 }
 
-type recipientTransport struct {
-	http.RoundTripper
-	fixture *recipientFixture
+// follow has Envoy and the publications that comparePublication reads name the same followers.
+func (f *recipientFixture) follow(interests map[string][]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listener.DropFollows(slices.Collect(maps.Keys(f.interests))...)
+	f.listener.FollowEach(interests)
+	f.interests = interests
 }
 
-func (transport recipientTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.URL.Path == "/v1/interests/" {
-		transport.fixture.mu.Lock()
-		observe := transport.fixture.observeInterests
-		transport.fixture.mu.Unlock()
-		if observe != nil {
-			observe(r.Context())
-		}
+func (f *recipientFixture) answer(ctx context.Context, call envoytest.Call) error {
+	if call.Ask != envoytest.AskFollows {
+		return nil
 	}
-	return transport.RoundTripper.RoundTrip(r)
+	f.mu.Lock()
+	observe, hold, unanswered := f.observeInterests, f.holdInterests, f.unanswered
+	f.mu.Unlock()
+	if observe != nil {
+		observe(ctx)
+	}
+	if hold != nil {
+		hold(ctx, call.Subject)
+	}
+	if unanswered {
+		return envoytest.Unavailable("the listener is away")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.subjects = append(f.subjects, call.Subject)
+	return ctx.Err()
+}
+
+func (f *recipientFixture) roleHolder(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.rolesUnavailable {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	envoytest.WriteJSON(w, http.StatusOK, listenerwire.RoleHolder{
+		Role: strings.TrimPrefix(r.URL.Path, "/v1/roles/"), Holder: "recipient", HolderState: listenerwire.ResolvedLive, Capabilities: []string{"btw", "aside", "steer"},
+	})
 }
 
 func newRecipientFixture(t *testing.T) *recipientFixture {
 	t.Helper()
 	f := &recipientFixture{db: storetest.Open(t), broker: events.NewBroker(), interests: map[string][]string{}}
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/v1/interests/":
-			f.mu.Lock()
-			hold := f.holdInterests
-			f.mu.Unlock()
-			if hold != nil {
-				hold(r)
-			}
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			if f.unanswered {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			subject := r.URL.Query().Get("subject")
-			f.subjects = append(f.subjects, subject)
-			rows := []map[string]any{}
-			for session, topics := range f.interests {
-				matched := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool {
-					return !slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return topicmatch.Match(form, subject) })
-				})
-				if len(matched) > 0 {
-					rows = append(rows, map[string]any{"session_id": session, "topics": matched, "updated_at": time.Now().UnixMilli()})
-				}
-			}
-			_ = json.NewEncoder(w).Encode(rows)
-		case strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"session_id": "recipient", "title": "Receiver", "state": "live", "last_seen": time.Now().UnixMilli(), "capabilities": []string{"btw", "aside", "steer"}})
-		case r.URL.Path == "/v1/sessions":
-			_ = json.NewEncoder(w).Encode([]map[string]any{{"session_id": "recipient", "title": "Receiver", "state": "live", "last_seen": time.Now().UnixMilli(), "capabilities": []string{"btw", "aside", "steer"}}})
-		case strings.HasPrefix(r.URL.Path, "/v1/roles/"):
-			f.mu.Lock()
-			unavailable := f.rolesUnavailable
-			f.mu.Unlock()
-			if unavailable {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			_, _ = w.Write([]byte(`{"holder":"recipient","holder_state":"live","state":"live","capabilities":["btw","aside","steer"]}`))
-		case r.Method == http.MethodPost:
-			_, _ = w.Write([]byte(`{"envelope_id":"recipient-envelope","state":"sent"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	testcleanup.Add(t, listener.Close)
+	f.listener = envoytest.New(t, envoytest.Live("recipient", "Receiver", "btw", "aside", "steer"))
+	f.listener.Before(f.answer)
+	f.listener.AnswerEachRole(f.roleHolder)
 	people := peoplestore.NewPgPeopleStore(f.db.Pool, auth.SingleSigningKey("recipient-tests"), nil)
 	for _, login := range []string{"alice", "bob"} {
 		if err := people.Record(t.Context(), login); err != nil {
@@ -152,7 +137,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store: f.db, Docs: documents, Events: f.broker, Identity: identity.HeaderIdentity{People: people},
-		AgentTokens: tokens, ServerURL: "https://dispatch.example", EnvoyURL: listener.URL,
+		AgentTokens: tokens, ServerURL: "https://dispatch.example", EnvoyURL: f.listener.URL,
 		EnvoyAccountTokenFile:  listenerToken,
 		ListenerTakeoverWindow: time.Millisecond,
 		ResolveWriteDestinations: func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
@@ -174,8 +159,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deps.Envoy = envoy.New(listener.URL, envoy.WithAccountTokenFile(listenerToken),
-		envoy.WithHTTPClient(&http.Client{Transport: recipientTransport{RoundTripper: listener.Client().Transport, fixture: f}}))
+	deps.Envoy = f.listener.Direct(envoy.WithAccountTokenFile(listenerToken))
 	mux := http.NewServeMux()
 	background := api.Register(mux, t.Context(), deps)
 	testcleanup.Add(t, background.Wait)
@@ -658,13 +642,11 @@ func TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant(t *t
 	t.Parallel()
 	f := newRecipientFixture(t)
 	base := "notifications.dispatch.issue." + f.issue
-	f.mu.Lock()
-	f.interests = map[string][]string{
+	f.follow(map[string][]string{
 		"subscriber": {base + ".>"},
 		"recipient":  {base + ".comment.>"},
 		"too-short":  {base + ".*"},
-	}
-	f.mu.Unlock()
+	})
 	if _, err := f.db.Pool.Exec(t.Context(), `update issues set claimed_by = '{"kind":"session","id":"recipient"}', claimed_at = now() where key = $1`, f.issue); err != nil {
 		t.Fatal(err)
 	}
@@ -691,15 +673,13 @@ func TestWriteRecipientsIncludeProjectOnlySubscribers(t *testing.T) {
 	f := newRecipientFixture(t)
 	legacy := "notifications.dispatch.issue." + f.issue
 	project := "notifications.dispatch.issue.RECIP." + f.issue
-	f.mu.Lock()
-	f.interests = map[string][]string{
+	f.follow(map[string][]string{
 		"project-only":  {"notifications.dispatch.issue.RECIP.>"},
 		"legacy-only":   {legacy + ".comment.>"},
 		"both":          {legacy + ".comment.>", project + ".comment.>"},
 		"other-project": {"notifications.dispatch.issue.OTHER.>"},
 		"too-short":     {project + ".*"},
-	}
-	f.mu.Unlock()
+	})
 	answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments",
 		map[string]any{"body": "Project-scoped subscription audience."}, false, uuid.NewString(), false))
 	counts := map[string]int{}
@@ -727,12 +707,10 @@ func TestWriteRecipientsLeaveOutTheEventsOfAHiddenProject(t *testing.T) {
 	apitest.SeedExec(t, f.db, "record where each session worked", `insert into session_projects (session_id, project_key) values ($1, 'HIDE'), ($2, 'RECIP')`,
 		hiddenSession, seenSession)
 	apitest.SeedExec(t, f.db, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
-	f.mu.Lock()
-	f.interests = map[string][]string{
+	f.follow(map[string][]string{
 		hiddenSession: {"notifications.dispatch.issue." + parent + ".>"},
 		seenSession:   {"notifications.dispatch.issue." + f.issue + ".>"},
-	}
-	f.mu.Unlock()
+	})
 	path := "/api/v1/issues/" + f.issue
 	named := func(login string, body map[string]any) {
 		t.Helper()
@@ -772,12 +750,10 @@ func TestWriteRecipientsLeaveOutASessionThatGetsNoCopyOfALimitedMembersWrite(t *
 		[]string{"recipient", withLogin, withoutLogin})
 	apitest.SeedExec(t, f.db, "make two sessions bob's own and record what their logins named", `insert into agent_sessions (id, person, target_project_keys) values ($1, 'bob', '{RECIP}'), ($2, 'bob', '{OTHER}')`,
 		withLogin, withoutLogin)
-	f.mu.Lock()
-	f.interests = map[string][]string{
+	f.follow(map[string][]string{
 		withLogin:    {"notifications.dispatch.issue." + f.issue + ".>"},
 		withoutLogin: {"notifications.dispatch.issue." + f.issue + ".>"},
-	}
-	f.mu.Unlock()
+	})
 	for login, want := range map[string][]string{"alice": {"recipient", withLogin, withoutLogin}, "bob": {withLogin}} {
 		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments",
 			map[string]any{"body": "Who gets this?"}, false, uuid.NewString(), false, login))
@@ -801,12 +777,10 @@ func TestWriteRecipientsLeaveOutAFollowerWhosePersonMayNotSeeTheProject(t *testi
 	apitest.SeedExec(t, f.db, "say where each session worked", `insert into session_projects (session_id, project_key) select unnest($1::text[]), 'RECIP' on conflict do nothing`,
 		[]string{"recipient", ofMember, ofOutsider})
 	apitest.SeedExec(t, f.db, "tie two sessions to their people", `insert into session_owners (session_id, login) values ($1, 'alice'), ($2, 'bob')`, ofMember, ofOutsider)
-	f.mu.Lock()
-	f.interests = map[string][]string{
+	f.follow(map[string][]string{
 		ofMember:   {"notifications.dispatch.issue." + f.issue + ".>"},
 		ofOutsider: {"notifications.dispatch.issue." + f.issue + ".>"},
-	}
-	f.mu.Unlock()
+	})
 	for _, row := range []struct {
 		name, change string
 		want         []string
@@ -925,11 +899,11 @@ func TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	const count = 3000
-	f.mu.Lock()
+	followers := make(map[string][]string, count)
 	for index := range count {
-		f.interests[fmt.Sprintf("séance-雪-%04d", index)] = []string{"notifications.dispatch.issue." + f.issue + ".comment.>"}
+		followers[fmt.Sprintf("séance-雪-%04d", index)] = []string{"notifications.dispatch.issue." + f.issue + ".comment.>"}
 	}
-	f.mu.Unlock()
+	f.follow(followers)
 	response := f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{"body": "Large audience."}, false, uuid.NewString(), false)
 	answer := audienceOf(t, response)
 	if !answer.Known || len(answer.Items) != count {
@@ -1178,8 +1152,8 @@ func TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown(t *testing.T) {
 	f.mu.Lock()
 	f.rolesUnavailable = false
 	f.claims, f.sessions = failed, failed
-	f.interests = map[string][]string{"subscriber": {"notifications.dispatch.issue." + f.issue + ".>"}}
 	f.mu.Unlock()
+	f.follow(map[string][]string{"subscriber": {"notifications.dispatch.issue." + f.issue + ".>"}})
 	answer = f.commentWhile(t, "Sent while the role read fails immediately.")
 	want := []string{"person:alice inbox", "role:reviewer unknown", "session:subscriber subscribed"}
 	if got := recipientStates(answer); answer.Known || !slices.Equal(got, want) {

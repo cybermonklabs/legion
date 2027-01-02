@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -211,8 +212,8 @@ func TestAPersonsTokenWritesNoAskAsASessionOfAnotherPerson(t *testing.T) {
 // are each refused, and alice's own token, from another of her machines, is taken on each.
 func TestAPersonsTokenChangesNoFollowOrSubscriptionOfAnotherPersonsSession(t *testing.T) {
 	t.Parallel()
-	envoyURL, listener := testserver.NewFakeListener(t, nil, nil)
-	p := newSessionPersonRigOn(t, testserver.TestServerOptions{EnvoyURL: envoyURL})
+	listener := envoytest.New(t)
+	p := newSessionPersonRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	handler := p.rig.Handler
 	bob, alice := p.tokens(t, []string{model.ScopePerson})
 	asked := testserver.OpenAskAs(t, handler, p.key, "session-asking", "Follow?")
@@ -222,17 +223,10 @@ func TestAPersonsTokenChangesNoFollowOrSubscriptionOfAnotherPersonsSession(t *te
 		ID string `json:"id"`
 	}](t, thread).ID
 	document := testserver.CreateProjectDocument(t, handler, "OWN", "Design notes", "# Design notes\n")
-	listener.Mu.Lock()
-	listener.Interests[apitest.BrokerTestSession] = []string{
-		"notifications.dispatch.issue." + p.key + ".>",
-		"notifications.dispatch.document." + document.Project + "." + document.Slug + ".>",
-	}
-	listener.Mu.Unlock()
-	unsubscribed := func() int {
-		listener.Mu.Lock()
-		defer listener.Mu.Unlock()
-		return len(listener.Calls)
-	}
+	listener.Follow(apitest.BrokerTestSession,
+		"notifications.dispatch.issue."+p.key+".>",
+		"notifications.dispatch.document."+document.Project+"."+document.Slug+".>")
+	unsubscribed := func() int { return listener.Calls(envoytest.AskUnfollow, "") }
 
 	for _, change := range []struct {
 		what, method, path string
@@ -614,8 +608,7 @@ func TestATokenReadsNoAnswersOfAnotherPersonsSession(t *testing.T) {
 
 func TestEveryLegionDaemonsSessionIsRefusedAlikeToAPersonalToken(t *testing.T) {
 	t.Parallel()
-	envoyURL, _ := testserver.NewFakeListener(t, nil, nil)
-	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{EnvoyURL: envoyURL})
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{EnvoyURL: envoytest.New(t).URL})
 	const reader, quiet, missing = apitest.UnlistedPerson, "QUIET", "NOSUCH"
 	apitest.RequireTaken(t, "create "+quiet, rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": quiet, "name": quiet}), http.StatusCreated)
 	daemon := func(project string) string { return core.LegionDaemonSessionPrefixForTest + project }

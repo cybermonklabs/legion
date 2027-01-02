@@ -34,9 +34,11 @@ const (
 // HandedOffRole's, which goes to StoppedNewest.
 type stoppedAgentListener struct {
 	*envoytest.Envoy
-	RefuseSends        atomic.Bool
-	StoreSends         atomic.Bool
-	NotAnswering       atomic.Bool
+	RefuseSends  atomic.Bool
+	StoreSends   atomic.Bool
+	NotAnswering atomic.Bool
+	// WritesFalse has the answer for a role write its false field, and not leave it out.
+	WritesFalse        atomic.Bool
 	RolesDown          atomic.Bool
 	HolderUnresponsive atomic.Bool
 	PublishAnswer      atomic.Int32
@@ -80,9 +82,11 @@ func NewStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 		role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
 		holder := listener.RoleHolder.Load()
 		if holder == nil {
-			envoytest.WriteJSON(w, http.StatusNotFound, listenerwire.RoleRefusal{
-				Error: "no holder for role " + role, Reason: roleholder.Unclaimed, Answering: !listener.NotAnswering.Load(),
-			})
+			refusal := map[string]any{"error": "no holder for role " + role, "reason": roleholder.Unclaimed}
+			if answering := !listener.NotAnswering.Load(); answering || listener.WritesFalse.Load() {
+				refusal["answering"] = answering
+			}
+			envoytest.WriteJSON(w, http.StatusNotFound, refusal)
 			return
 		}
 		state := listenerwire.ResolvedLive

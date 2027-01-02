@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -27,10 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/webhooktest"
 )
 
@@ -403,31 +401,9 @@ func TestTheRunningCIFixReceivesBothManualFindingsWithoutAnotherReturn(t *testin
 		t.Fatalf("UNKNOWN: the CI repair %s is not the running fix of %s: %+v", fix, work, running.CIFailures)
 	}
 
-	var mu sync.Mutex
-	var sends []listenerwire.SendRequest
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var send listenerwire.SendRequest
-			if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
-				t.Errorf("decode a send to the repair agent: %v", err)
-			}
-			mu.Lock()
-			sends = append(sends, send)
-			mu.Unlock()
-			core.WriteJSON(w, http.StatusOK, map[string]string{
-				"event_id": "envelope-" + uuid.NewString(), "recipient": apitest.TourRecipient,
-				"recipient_state": dispatchenvoy.StateLive, "state": dispatchenvoy.SendStateConnected,
-			})
-		case r.URL.Path == "/v1/registry/"+apitest.TourRecipient:
-			core.WriteJSON(w, http.StatusOK, apitest.ReadAsBeforeLiveRow(apitest.TourRecipient, "repair agent", []string{"steer", "aside", "btw"}))
-		default:
-			core.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "no live session", "state": dispatchenvoy.StateGone})
-		}
-	}))
-	t.Cleanup(listener.Close)
+	listener := envoytest.New(t, envoytest.Live(apitest.TourRecipient, "repair agent", "steer", "aside", "btw"))
 	publisher := conversations.NewAgentPublishRecorder()
-	(*api.ServerDepsForTest(f.Served)).Envoy = dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))
+	(*api.ServerDepsForTest(f.Served)).Envoy = listener.Direct()
 	(*api.ServerDepsForTest(f.Served)).AgentPublisher = publisher
 
 	type finding struct {
@@ -455,16 +431,14 @@ func TestTheRunningCIFixReceivesBothManualFindingsWithoutAnotherReturn(t *testin
 	}
 	testserver.RelaySeededIntents(t, f.Served, f.Database, findings[0].intent.PostID, findings[1].intent.PostID)
 
-	mu.Lock()
-	received := slices.Clone(sends)
-	mu.Unlock()
+	received := listener.Sends()
 	if len(received) != len(findings) {
 		t.Fatalf("the repair agent received %d sends, want one for each of the %d findings: %+v", len(received), len(findings), received)
 	}
 	for _, sent := range findings {
-		i := slices.IndexFunc(received, func(send listenerwire.SendRequest) bool { return send.IdempotencyKey == sent.intent.DedupeID })
-		if i < 0 || received[i].TargetSession != fixer.Token || !strings.Contains(received[i].Message, sent.receipt.ID) ||
-			!strings.Contains(received[i].Message, sent.receipt.Summary) {
+		i := slices.IndexFunc(received, func(send envoytest.Send) bool { return send.Key == sent.intent.DedupeID })
+		if i < 0 || received[i].Session != fixer.Token || !strings.Contains(received[i].Payload, sent.receipt.ID) ||
+			!strings.Contains(received[i].Payload, sent.receipt.Summary) {
 			t.Errorf("the repair agent %s did not receive finding %s once with its report: %+v", fixer.Token, sent.receipt.ID, received)
 		}
 		delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, sent.intent.PostID, 1)

@@ -62,9 +62,7 @@ func (p sightPlanter) hiddenSession(session string, topics ...string) {
 	p.t.Helper()
 	p.exec("the place of "+session, `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightHidden)
 	if len(topics) > 0 {
-		p.tour.Listener.Mu.Lock()
-		p.tour.Listener.Interests[session] = topics
-		p.tour.Listener.Mu.Unlock()
+		p.tour.Listener.Follow(session, topics...)
 	}
 }
 

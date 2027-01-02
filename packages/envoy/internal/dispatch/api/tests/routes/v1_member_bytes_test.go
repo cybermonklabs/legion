@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -517,9 +518,7 @@ func (f *v1MemberFixture) Write(t *testing.T, operation, name, method, target st
 
 func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 	t.Helper()
-	listener, _ := apitest.NewBroadcastListener(t, `[
-		{"session_id":"v1-member-session","title":"V1 member session","capabilities":["aside","btw","steer"],"last_seen":100}
-	]`)
+	listener := envoytest.New(t, envoytest.Live("v1-member-session", "V1 member session", "aside", "btw", "steer"))
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Settle: time.Hour})
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
