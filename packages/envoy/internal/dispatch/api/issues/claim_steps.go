@@ -3,10 +3,10 @@ package issues
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -14,7 +14,7 @@ import (
 
 type claimStepInput struct {
 	Actor  *model.Actor `json:"actor,omitempty"`
-	Action string       `json:"action" enum:"start,done,drop"`
+	Action string       `json:"action" enum:"start,done,drop" required:"true"`
 	Step   string       `json:"step,omitempty"`
 }
 
@@ -29,12 +29,12 @@ func (s *Server) putClaimStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	at, err := issuekit.TransactionNow(ctx, tx)
-	if err != nil {
+	var at time.Time
+	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	change, changed, err := workflowstore.ChangeClaimStep(ctx, tx, key, r.PathValue("task"), input.Step, input.Action, actor, at)
+	change, changed, err := workflowstore.ChangeClaimStep(ctx, tx, key, r.PathValue("task"), input.Step, input.Action, actor, at.UTC())
 	if errors.Is(err, workflowstore.ErrPlanInput) {
 		core.WriteError(w, r, apicode.PlanInput, err.Error())
 		return

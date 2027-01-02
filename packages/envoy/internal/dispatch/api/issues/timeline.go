@@ -93,6 +93,7 @@ var IssueTimelineText = fmt.Sprintf(" include=timeline adds timeline: the issue'
 	"Completion comes from Legion's recorded pass or completed planned steps with every "+
 	"associated pull request settled and at least one merged when any are associated. Hidden pull requests affect the "+
 	"completion decision but contribute no date or output. The issue's plan, spec and verification stay at issue level. "+
+	"Current claim plan tasks are shown alongside tasks from the plan document and take precedence where an ID is shared. "+
 	"Claim plan tasks keep their recorded step states and times in claim. A claim task's start is null until recorded. "+
 	"Estimate history uses visible tasks of the project's newest finished issues. An open pull request awaits its first "+
 	"review when Dispatch reads the repository's reviews and holds no review row or first review time for it. No other "+
@@ -337,7 +338,7 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 	if facts.selectedPlan != nil {
 		selected = *facts.selectedPlan
 	} else {
-		claim, err = workflowstore.ReadClaimPlan(ctx, q, key)
+		claim, err = readCurrentClaimPlan(ctx, q, key)
 		if err != nil {
 			return err
 		}
@@ -345,9 +346,6 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 	planDocument, overtaken, err := answer.readPlan(ctx, q, selected, labels, title)
 	if err != nil {
 		return err
-	}
-	if claim != nil {
-		answer.Tasks = nil
 	}
 	index := answer.addRuns(facts.steps.Tasks, labels)
 	for _, task := range selected.Plan.Tasks {
@@ -397,9 +395,7 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 	answer.Tasks = slices.DeleteFunc(answer.Tasks, func(task timelineTask) bool {
 		return overtaken[task.Key] && len(task.Runs) == 0 && len(task.Outputs) == 0
 	})
-	if claim != nil {
-		answer.Tasks = append(timelineClaimPlanTasks(*claim), answer.Tasks...)
-	}
+	answer.Tasks = timelineTasksWithClaim(answer.Tasks, claim)
 	if err := answer.readDescendantTasks(ctx, q, viewer); err != nil {
 		return err
 	}
@@ -544,6 +540,39 @@ func (answer *issueTimeline) addDocumentTasks(doc *documentkit.IssuePlanDocument
 func newTimelineTask(key, label string, inPlan bool) timelineTask {
 	return timelineTask{Key: key, Label: cmp.Or(label, key), InPlan: inPlan,
 		Needs: []string{}, Runs: []timelineRun{}, Outputs: []timelineOutput{}}
+}
+
+func timelineTasksWithClaim(tasks []timelineTask, plan *workflowstore.ClaimPlan) []timelineTask {
+	if plan == nil {
+		return tasks
+	}
+	claims := timelineClaimPlanTasks(*plan)
+	byID := make(map[string]int, len(claims))
+	for i, task := range claims {
+		byID[task.Claim.TaskID] = i
+	}
+	var earlier []timelineTask
+	kept := tasks[:0]
+	for _, task := range tasks {
+		i, shared := byID[task.Key]
+		if !shared || !task.InPlan {
+			kept = append(kept, task)
+			continue
+		}
+		claims[i].documentRef = task.documentRef
+		claims[i].planTaskKey = task.planTaskKey
+		claims[i].EstimateMinutes = task.EstimateMinutes
+		claims[i].Needs = append(claims[i].Needs, task.Needs...)
+		claims[i].qualifiedNeeds = task.qualifiedNeeds
+		if len(task.Runs) != 0 || len(task.Outputs) != 0 {
+			task.InPlan = false
+			task.EstimateMinutes = nil
+			task.Needs = []string{}
+			task.qualifiedNeeds = nil
+			earlier = append(earlier, task)
+		}
+	}
+	return append(append(claims, kept...), earlier...)
 }
 
 func timelineClaimPlanTasks(plan workflowstore.ClaimPlan) []timelineTask {

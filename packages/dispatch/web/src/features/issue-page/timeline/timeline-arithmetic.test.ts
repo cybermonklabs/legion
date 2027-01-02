@@ -939,6 +939,22 @@ test("a child task is named by its issue and key, its needs in its own issue and
   ]);
 });
 
+test("a child task resolves a same-issue dependency with a claim key", () => {
+  const tasks = timelineTasks({
+    issue_key: "ROOT-1",
+    tasks: [
+      childTask("CHILD-2", "document", { needs: ["claim/shared"] }),
+      childTask("CHILD-2", "claim/shared"),
+      timelineTask("root", { needs: ["CHILD-2/claim/shared"] }),
+    ],
+  });
+  expect(tasks.map(({ key, needs }) => [key, needs])).toEqual([
+    ["CHILD-2/document", ["CHILD-2/claim/shared"]],
+    ["CHILD-2/claim/shared", []],
+    ["root", ["CHILD-2/claim/shared"]],
+  ]);
+});
+
 test("a task is finished by its done flag where the read has one, with no time too, and by its done time where it has none", () => {
   expect(
     [

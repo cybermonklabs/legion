@@ -42,6 +42,7 @@ import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentCommentsQuery,
   artifactReviewsQuery,
+  heldIssueQuery,
   inboxKey,
   inboxThreadsKey,
   myAsksKey,
@@ -1342,6 +1343,58 @@ function changesCollaborators(event: DispatchEvent): boolean {
   }
 }
 
+function movesLegionLabel(event: DispatchEvent): boolean {
+  if (event.type !== "issue.updated" && event.type !== "issue.closed") return false;
+  const change = payloadValue(event, "legion_label_change");
+  return change === "added" || change === "removed";
+}
+
+function claimReadsOnDescendants(key: string, project: string | undefined): RefreshTarget {
+  return {
+    queryKey: ["issue"],
+    matchesKey: (read) =>
+      typeof read[1] === "string" &&
+      read[1] !== key &&
+      (read.length === 2 ||
+        (read.length === 3 &&
+          (read[2] === "full" ||
+            read[2] === "steps" ||
+            read[2] === "timeline" ||
+            read[2] === "milestones"))),
+    when: (_data, query, client) => {
+      if (client === undefined) return true;
+      let issue = query.queryKey[1];
+      const seen = new Set<string>();
+      while (typeof issue === "string" && !seen.has(issue)) {
+        if (issue === key) return true;
+        seen.add(issue);
+        const held = client.getQueryState<IssueDetails>(heldIssueQuery(client, issue).queryKey);
+        if (held?.data === undefined || held.isInvalidated || held.fetchStatus !== "idle") {
+          return true;
+        }
+        if (project !== undefined && held.data.project !== project) return false;
+        if (held.data.parent === null) return false;
+        issue = held.data.parent;
+      }
+      return true;
+    },
+  };
+}
+
+function changesClaimPlanSource(event: DispatchEvent): boolean {
+  switch (event.type) {
+    case "issue.claim_plan_changed":
+      return true;
+    case "issue.closed":
+    case "issue.updated":
+      return movesLegionLabel(event);
+    case "workflow.task.changed":
+      return event.payload.task === "@plan";
+    default:
+      return false;
+  }
+}
+
 function changesSteps(event: DispatchEvent): boolean {
   switch (event.type) {
     case "handoff.recorded":
@@ -1355,7 +1408,12 @@ function changesSteps(event: DispatchEvent): boolean {
       return true;
     case "issue.updated": {
       const changes = issueChanges(event);
-      return changes === undefined || changes.has("status") || changes.has("route");
+      return (
+        changesClaimPlanSource(event) ||
+        changes === undefined ||
+        changes.has("status") ||
+        changes.has("route")
+      );
     }
     default:
       return false;
@@ -1422,7 +1480,12 @@ function changesListedTimeline(event: DispatchEvent): boolean {
       return true;
     case "issue.updated": {
       const changes = issueChanges(event);
-      return changes === undefined || changes.has("title") || changes.has("status");
+      return (
+        changesClaimPlanSource(event) ||
+        changes === undefined ||
+        changes.has("title") ||
+        changes.has("status")
+      );
     }
     default:
       return false;
@@ -1788,6 +1851,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (changesSteps(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
+  }
+  if (changesClaimPlanSource(event)) {
+    targets.push({ exact: true, queryKey: ["issue", key, "milestones"] });
+  }
+  if (movesLegionLabel(event)) {
+    targets.push(claimReadsOnDescendants(key, project));
+    for (const ancestor of payloadStrings(event, "ancestors") ?? []) {
+      targets.push({ exact: true, queryKey: ["issue", ancestor, "timeline"] });
+    }
   }
   if (changesTimeline(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "timeline"] });
