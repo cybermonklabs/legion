@@ -1,94 +1,9 @@
---- a/packages/daemon/internal/daemon/outbox.go
-+++ b/packages/daemon/internal/daemon/outbox.go
-@@ -2573,6 +2573,13 @@
- 	if queued.Kind == "" {
- 		return fmt.Errorf("controller notice row %d has no kind", row.ID)
- 	}
-+	if queued.Kind == record.ProjectResumedNotice {
-+		decoded, err := record.DecodeOutboxPayload(row)
-+		if err != nil {
-+			return err
-+		}
-+		return r.publishRestoredProjectNotice(ctx, row, decoded.(record.ControllerNotice), record.ClassWake)
-+	}
- 	class, _ := record.ControllerNoticeClass(queued.Kind)
- 	if class != record.ClassAlert {
- 		return nil
-@@ -2608,6 +2615,68 @@
- 		return notice.Reason
- 	}
- 	return notice.Reason + "\nnotice: " + string(encoded)
-+}
-+
-+func (r *outbox) publishRestoredProjectNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice, class record.NoticeClass) error {
-+	role := claim.ControllerToken(r.project)
-+	if err := r.controllerHolds(ctx, row, role); err != nil {
-+		return err
-+	}
-+	topic := notify.RoleTopicPrefix + string(role)
-+	key, err := r.sendKey(ctx, row)
-+	if err != nil {
-+		return err
-+	}
-+	marked := markedNotice{Notice: record.Notice(payload), Origin: noticeOrigin, Class: class, Key: key}
-+	var taken notify.Published
-+	if err = r.heldBack(ctx, topic, key); err == nil {
-+		var first record.FirstPublish
-+		var sent any
-+		first, sent, err = r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: key}, marked, nil)
-+		if err == nil {
-+			if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, []byte(first.Payload), r.now()); err != nil {
-+				return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
-+			}
-+			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController})
-+		}
-+	}
-+	if outcome, over := unreadEnd(taken, err); over {
-+		r.log.Info("outbox controller notice finished with no session told",
-+			"row", row.ID, "issue", row.Issue, "role", role, "outcome", outcome)
-+		return nil
-+	}
-+	switch {
-+	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
-+		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)
-+	case err != nil:
-+		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
-+	}
-+	return nil
-+}
-+func (r *outbox) controllerHolds(ctx context.Context, row record.OutboxRow, role claim.Token) error {
-+	if r.pool == nil || r.records == nil {
-+		return errors.New("controller notice executor has no store to read the registered controller from")
-+	}
-+	var session string
-+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-+		var err error
-+		session, err = r.records.ControllerSession(ctx, tx, r.dispatchProject)
-+		return err
-+	}); err != nil {
-+		return fmt.Errorf("read the controller session the controller notice for %s is for: %w", row.Issue, err)
-+	}
-+	if session == "" {
-+		return wait.Routine(wait.Errorf("the controller notice for %s waits for a controller to register", row.Issue))
-+	}
-+	holder, err := r.notices.RoleHolder(ctx, string(role))
-+	if err != nil {
-+		return fmt.Errorf("read the holder of %s before the controller notice for %s: %w", role, row.Issue, err)
-+	}
-+	if holder.Session != session || holder.State != notify.StateLive {
-+		return wait.Errorf("the controller notice for %s waits for controller session %s to hold %s live (%s): sent before then, it reaches no live controller",
-+			row.Issue, session, role, holderNamed(holder))
-+	}
-+	return nil
- }
- 
- func holderNamed(holder notify.Holder) string {
 --- a/packages/daemon/internal/pause/pause.go
 +++ b/packages/daemon/internal/pause/pause.go
 @@ -214,8 +214,15 @@
  		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, s.now())
  		return err
- 	}, OwedStart: owedStart}
+ 	}, OwedStart: OwedStartRow}
 +	tell, err := s.tellsController(ctx, by)
 +	if err != nil {
 +		return store.Pause{}, nil, err
@@ -102,7 +17,7 @@
  		var err error
  		if resumed, err = s.store.Resume(ctx, req); err != nil {
  			return err
-@@ -347,3 +354,27 @@
+@@ -348,3 +355,27 @@
  	}
  	return store.PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
  }
@@ -130,3 +45,158 @@
 +func actor(a store.PauseActor) record.PauseActor {
 +	return record.PauseActor{Kind: string(a.Kind), Session: a.Session}
 +}
+--- a/packages/daemon/internal/store/pause.go
++++ b/packages/daemon/internal/store/pause.go
+@@ -179,6 +179,7 @@
+ 	By       PauseActor
+ 	At       time.Time
+ 	MarkHeld func(ctx context.Context, tx pgx.Tx, held Pause) error
++	Notice   func(ended Pause) (PauseRow, error)
+ 	// OwedStart builds the start row of a launch the pause owes a worker whose issue the project
+ 	// records; the resume queues it in its own transaction.
+ 	OwedStart func(ended Pause, owed PauseLaunch) (PauseRow, error)
+@@ -251,6 +252,9 @@
+ 				}
+ 			}
+ 		}
++		if req.Notice != nil {
++			return queuePauseNotice(ctx, tx, out.Pause, req.Notice, req.At)
++		}
+ 		return nil
+ 	})
+ 	if err != nil {
+@@ -296,6 +300,18 @@
+ 	}
+ 	_, err = insertOutboxRow(ctx, tx, ended.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload}, at)
+ 	return err == nil, err
++}
++
++func queuePauseNotice(ctx context.Context, tx pgx.Tx, pause Pause, notice func(Pause) (PauseRow, error), at time.Time) error {
++	row, err := notice(pause)
++	if err != nil {
++		return fmt.Errorf("build the controller's notice of pause %d: %w", pause.ID, err)
++	}
++	if row.Issue != pause.Project {
++		return fmt.Errorf("the controller's notice of pause %d is keyed by %q, not the project %s", pause.ID, row.Issue, pause.Project)
++	}
++	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload}, at)
++	return err
+ }
+ 
+ const pauseColumns = `id, project, began_at, by_kind, by_session, reason, ended_at,
+--- a/packages/daemon/internal/record/outbox_notice_kinds.go
++++ b/packages/daemon/internal/record/outbox_notice_kinds.go
+@@ -75,6 +75,8 @@
+ 
+ const MessageRefusedNotice NoticeKind = "message-refused"
+ 
++const ProjectResumedNotice NoticeKind = "project-resumed"
++
+ func validNoticeKind(kind NoticeKind) bool {
+ 	return slices.Contains(validNoticeKinds, kind)
+ }
+@@ -99,7 +101,7 @@
+ // retiredControllerNoticeKinds are the controller notices an earlier release queued and this one
+ // no longer sends.
+ var retiredControllerNoticeKinds = []NoticeKind{
+-	"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",
++	"todo", "slot-free", "triage", "parked-decision", "project-paused", "intake-gave-up",
+ 	PodWaitHeldNotice, UpdateStalledNotice, MemoryGuardKillNotice, ProductionCheckHeldNotice, CoreObligationControllerNotice,
+ 	TreeStalledNotice,
+ }
+--- a/packages/daemon/internal/record/outbox.go
++++ b/packages/daemon/internal/record/outbox.go
+@@ -237,6 +237,7 @@
+ 
+ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
+ 	TickNotice:                     ClassWake,
++	ProjectResumedNotice:           ClassWake,
+ 	PodWaitHeldNotice:              ClassWake,
+ 	TreeStalledNotice:              ClassWake,
+ 	ArchitectStalledNotice:         ClassWake,
+--- a/packages/daemon/internal/record/outbox_notices.go
++++ b/packages/daemon/internal/record/outbox_notices.go
+@@ -51,6 +51,7 @@
+ 	Decision         DecisionKind     `json:"decision,omitempty"`
+ 	Root             string           `json:"root,omitempty"`
+ 	Update           *UpdateStalled   `json:"update,omitempty"`
++	Pause            *ProjectPause    `json:"pause,omitempty"`
+ 	Volume           *VolumeNearFull  `json:"volume,omitempty"`
+ 	OwnerStep        *NoticeStep      `json:"ownerStep,omitempty"`
+ 	HeldSince        *time.Time       `json:"heldSince,omitempty"`
+@@ -95,6 +96,45 @@
+ 
+ func (s NoticeStep) StepPlace() StepPlace {
+ 	return StepPlace{Task: s.Task, Kind: s.Kind, Place: s.Place}
++}
++
++type ProjectPause struct {
++	ID     int64      `json:"id"`
++	By     PauseActor `json:"by"`
++	At     time.Time  `json:"at"`
++	Reason string     `json:"reason,omitempty"`
++}
++
++type PauseActor struct {
++	Kind    string `json:"kind"`
++	Session string `json:"session,omitempty"`
++}
++
++const (
++	PauseByController = "controller"
++	PauseByOperator   = "operator"
++)
++
++func (p ProjectPause) validate(kind NoticeKind) error {
++	if p.ID <= 0 || p.At.IsZero() {
++		return fmt.Errorf("a %s notice names its pause and when it was acted on", kind)
++	}
++	switch p.By.Kind {
++	case PauseByController:
++		if p.By.Session == "" {
++			return fmt.Errorf("a %s notice by the controller names the controller's session", kind)
++		}
++	case PauseByOperator:
++		if p.By.Session != "" {
++			return fmt.Errorf("a %s notice by the operator names no session; it names %q", kind, p.By.Session)
++		}
++	default:
++		return fmt.Errorf("a %s notice is by the controller or the operator, not %q", kind, p.By.Kind)
++	}
++	if p.Reason != "" {
++		return fmt.Errorf("a %s notice carries no reason; only a project-paused notice does", kind)
++	}
++	return nil
+ }
+ 
+ type VolumeNearFull struct {
+--- a/packages/daemon/internal/record/outbox_validate.go
++++ b/packages/daemon/internal/record/outbox_validate.go
+@@ -141,6 +141,17 @@
+ 		if value.Kind != TickNotice && value.Slots != nil {
+ 			return fmt.Errorf("a %s notice carries a slots reading only when it is a tick", value.Kind)
+ 		}
++		if (value.Kind == ProjectResumedNotice) != (value.Pause != nil) {
++			return fmt.Errorf("a %s notice carries a project pause only when it is a project-resumed notice", value.Kind)
++		}
++		if pause := value.Pause; pause != nil {
++			if value.Reason != "" {
++				return fmt.Errorf("a %s notice carries its reason in its pause, not beside it", value.Kind)
++			}
++			if err := pause.validate(value.Kind); err != nil {
++				return err
++			}
++		}
+ 		if value.Volume != nil {
+ 			return fmt.Errorf("a %s controller notice carries a volume sweep; a filling issue pod's volume is its own architect's to read", value.Kind)
+ 		}
+@@ -562,6 +573,9 @@
+ 	}
+ 	if value.Update != nil {
+ 		return fmt.Errorf("a %s notice carries an update round; only the controller's update-stalled notice does", value.Kind)
++	}
++	if value.Pause != nil {
++		return fmt.Errorf("a %s notice carries a project pause; only the controller's project-resumed notice does", value.Kind)
+ 	}
+ 	if value.Slots != nil {
+ 		return fmt.Errorf("a %s notice carries a slots reading; only the controller's tick notice does", value.Kind)
