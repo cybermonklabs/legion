@@ -2274,8 +2274,9 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
       }
       const askedAt = Date.now() + MINUTE
       setSystemTime(new Date(Date.now() + 2 * MINUTE))
+      const before = (await askLines(second)).length
       await tool(second, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
-      await settled()
+      await until("the line of the later ask", async () => (await askLines(second)).length > before)
       const notice = removalNotice([ISSUE_TOPIC], askedAt)
       expect(await first.envoy.library.give("m-1", notice)).toBe("handled")
       expect(issueTopicsOf(first)).toEqual(topics)
@@ -2289,6 +2290,8 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
     const file = await readFile(claudeHostRecordsFile(machine.configDir, SESSION), "utf8")
     return file.split("\n").filter((line) => line !== "")
   }
+  const askLines = async (run: NativeRun): Promise<readonly string[]> =>
+    (await savedLines(run)).filter((line) => line.includes(`"asked":["${ISSUE_TOPIC}`))
   const followedTwice = async () => {
     const first = await startNative()
     await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
@@ -2331,8 +2334,7 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
     const asksAfter = async (later: string) => {
       await tool(run, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
       await tool(run, "envoy_subscribe", { topics: [later] })
-      const asked = `"asked":["${ISSUE_TOPIC}`
-      return (await savedLines(run)).filter((line) => line.includes(asked)).length
+      return (await askLines(run)).length
     }
     expect(await asksAfter(TEAM_TOPIC)).toBe(1)
     setSystemTime(new Date(Date.now() + 2 * MINUTE))
