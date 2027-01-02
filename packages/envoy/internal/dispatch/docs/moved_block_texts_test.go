@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -76,6 +77,26 @@ func recordedTexts(t *testing.T, q store.Queryer, post string, revision int) int
 		t.Fatalf("count the recorded block texts of %s at revision %d: %v", post, revision, err)
 	}
 	return recorded
+}
+
+// queueCopiedPost writes a post on an issue of its own, and queues its block texts as the copy of a moved post does.
+func queueCopiedPost(t *testing.T, database *store.Store, post string, issue int, body string) {
+	t.Helper()
+	var blocks []movedTextBlock
+	for index, block := range itemblocks.Split(body) {
+		blocks = append(blocks, movedTextBlock{BlockID: fmt.Sprintf("block-%d", index+1), TextSHA256: block.Hash})
+	}
+	movedExec(t, database.Pool, `
+		with issue as (
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ('MOVED-' || $2::integer, 'MOVED', $2, 'Moved posts', '{"kind":"user","id":"alice"}', 'U000' || $2::integer)
+			returning key
+		)
+		insert into comments (id, issue_key, author, body)
+		select $1::uuid, key, '{"kind":"user","id":"alice"}'::jsonb, $3::text from issue`, post, issue, body)
+	movedExec(t, database.Pool, `
+		insert into comment_block_texts_owed (comment_id, revision, body_sha256, blocks)
+		select id, 1, encode(sha256(convert_to(body, 'UTF8')), 'hex'), $2::jsonb from comments where id = $1`, post, blocks)
 }
 
 func editBaseMessage(t *testing.T, database *store.Store, id, body string) {
@@ -218,25 +239,15 @@ func TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{1, 4} {
 		t.Run(fmt.Sprintf("%d holders", count), func(t *testing.T) {
+			t.Parallel()
 			ctx := testwait.Context(t)
-			database := openMovedPostsBase(t)
+			database := storetest.Open(t)
+			movedExec(t, database.Pool, `insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice')`)
 			var posts []string
 			for index := range count + 1 {
-				issue := fmt.Sprintf("MOVED-%d", index+1)
-				if index > 0 {
-					movedExec(t, database.Pool, `
-						insert into issues (key, project_key, number, title, created_by, rank)
-						values ($1, 'MOVED', $2, 'More moved posts', '{"kind":"user","id":"alice"}', $3)`,
-						issue, index+1, fmt.Sprintf("U%04d", index+1))
-				}
-				post := movedID(91 + index)
-				posts = append(posts, post)
-				movedExec(t, database.Pool, `
-					insert into messages (id, issue_key, author, body)
-					values ($1, $2, '{"kind":"user","id":"alice"}', $3)`, post, issue, twoSections)
-				indexBaseMessage(t, database, post, true)
+				posts = append(posts, movedID(91+index))
+				queueCopiedPost(t, database, posts[index], index+1, twoSections)
 			}
-			migrateMovedPosts(t, database)
 			var order []string
 			if err := database.Pool.QueryRow(ctx, `
 				select array_agg(key order by hashtext('issue:' || key)) from issues where project_key = 'MOVED'`).Scan(&order); err != nil {
