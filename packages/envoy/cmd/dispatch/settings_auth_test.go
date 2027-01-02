@@ -217,6 +217,61 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_PROOF_ORIGINS": public + ",," + inCluster}, "DISPATCH_PROOF_ORIGINS entry 2 of 3 is empty")
 		refusedWith(t, map[string]string{"DISPATCH_PROOF_ORIGINS": public + "/"}, `DISPATCH_PROOF_ORIGINS entry 1 of 1 is "`+public+`/"`)
 	},
+	googleAudienceSetting: func(t *testing.T) {
+		const cluster = "https://cluster.example/id/CLUSTER"
+		google := oidc.NamedIssuer{Name: googleIssuerName, URL: oidc.GoogleIssuer, Audience: "dispatch-google"}
+		if boot := resolveWith(t, map[string]string{googleAudienceSetting: " dispatch-google "}); !slices.Equal(boot.OIDCIssuers, []oidc.NamedIssuer{google}) {
+			t.Errorf("the Google audience alone: OIDCIssuers = %+v, want Google's issuer alone, with its own audience", boot.OIDCIssuers)
+		}
+		beside := map[string]string{"DISPATCH_OIDC_ISSUER": "cluster=" + cluster, "DISPATCH_OIDC_AUDIENCE": "dispatch", googleAudienceSetting: "dispatch-google"}
+		if boot := resolveWith(t, beside); !slices.Equal(boot.OIDCIssuers, []oidc.NamedIssuer{{Name: "cluster", URL: cluster}, google}) || boot.OIDCAudience != "dispatch" {
+			t.Errorf("beside a named issuer: OIDCIssuers = %+v, audience %q, want cluster then Google, and the cluster's audience dispatch", boot.OIDCIssuers, boot.OIDCAudience)
+		}
+		if boot := resolveWith(t, map[string]string{googleAudienceSetting: " "}); len(boot.OIDCIssuers) != 0 {
+			t.Errorf("a blank Google audience: OIDCIssuers = %+v, want none", boot.OIDCIssuers)
+		}
+		for issuer, naming := range map[string]string{
+			cluster:                               "a bare DISPATCH_OIDC_ISSUER URL names no issuer beside it",
+			"google=" + cluster:                   "DISPATCH_OIDC_ISSUER names an issuer google",
+			"cluster=https://accounts.google.com": "DISPATCH_OIDC_ISSUER names Google's issuer",
+		} {
+			refusedWith(t, map[string]string{"DISPATCH_OIDC_ISSUER": issuer, "DISPATCH_OIDC_AUDIENCE": "dispatch", googleAudienceSetting: "dispatch-google"}, naming)
+		}
+	},
+	roleFrontSetting: func(t *testing.T) {
+		enforce := map[string]string{roleFrontSetting: " enforce ", roleGroupSetting: "access-dispatch-{role}@example.com", rolePrincipalPrefixSetting: "wp-"}
+		if boot := resolveWith(t, enforce); !boot.RoleFront.Enforced() {
+			t.Errorf("%s=enforce: the role front is not enforced", roleFrontSetting)
+		}
+		for _, off := range []string{"", "off"} {
+			if boot := resolveWith(t, map[string]string{roleFrontSetting: off}); boot.RoleFront.Enforced() {
+				t.Errorf("%s=%q: the role front is enforced, want off", roleFrontSetting, off)
+			}
+		}
+		refusedWith(t, map[string]string{roleFrontSetting: "Enforce", roleGroupSetting: enforce[roleGroupSetting], rolePrincipalPrefixSetting: "wp-"}, roleFrontSetting+" must be off or enforce")
+	},
+	roleGroupSetting: func(t *testing.T) {
+		const form = "access-dispatch-{role}@example.com"
+		if boot := resolveWith(t, map[string]string{roleFrontSetting: "enforce", roleGroupSetting: " " + form + " ", rolePrincipalPrefixSetting: "wp-"}); boot.RoleFront.Group("admin") != "access-dispatch-admin@example.com" {
+			t.Errorf("%s=%s: the admin role's group is %q, want access-dispatch-admin@example.com", roleGroupSetting, form, boot.RoleFront.Group("admin"))
+		}
+		if boot := resolveWith(t, map[string]string{roleGroupSetting: form}); boot.RoleFront.Enforced() || boot.RoleFront.Group("admin") != "access-dispatch-admin@example.com" {
+			t.Errorf("%s set with the front off: enforced %t, admin group %q, want off and the form read", roleGroupSetting, boot.RoleFront.Enforced(), boot.RoleFront.Group("admin"))
+		}
+		refusedWith(t, map[string]string{roleFrontSetting: "enforce", rolePrincipalPrefixSetting: "wp-"}, roleGroupSetting+" is required when "+roleFrontSetting+" is enforce")
+		refusedWith(t, map[string]string{roleGroupSetting: "access-dispatch-admin@example.com"}, roleGroupSetting+" must be one lowercase group address")
+	},
+	rolePrincipalPrefixSetting: func(t *testing.T) {
+		boot := resolveWith(t, map[string]string{roleFrontSetting: "enforce", roleGroupSetting: "access-dispatch-{role}@example.com", rolePrincipalPrefixSetting: " wp- "})
+		if name, ok := boot.RoleFront.WorkloadPrincipal("wp-cipher@project.iam.gserviceaccount.com"); !ok || name != "cipher" {
+			t.Errorf("%s=wp-: wp-cipher@project.iam.gserviceaccount.com reads as workload principal %q, %t, want cipher", rolePrincipalPrefixSetting, name, ok)
+		}
+		if _, ok := boot.RoleFront.WorkloadPrincipal("cipher@project.iam.gserviceaccount.com"); ok {
+			t.Errorf("%s=wp-: cipher@project.iam.gserviceaccount.com reads as a workload principal", rolePrincipalPrefixSetting)
+		}
+		refusedWith(t, map[string]string{roleFrontSetting: "enforce", roleGroupSetting: "access-dispatch-{role}@example.com"}, rolePrincipalPrefixSetting+" is required when "+roleFrontSetting+" is enforce")
+		refusedWith(t, map[string]string{rolePrincipalPrefixSetting: "WP_"}, rolePrincipalPrefixSetting+" must be the lowercase start")
+	},
 })
 
 func brokerReceived(t *testing.T, token string) string {

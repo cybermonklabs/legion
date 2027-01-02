@@ -217,6 +217,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SIGNING_KEY":                       {"duplicate duplicate", nil},
 	"DISPATCH_OIDC_ISSUER":                       {"https://user:secret@issuer.example", map[string]string{"DISPATCH_OIDC_AUDIENCE": "agents"}},
 	"DISPATCH_OIDC_AUDIENCE":                     {"", map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example"}},
+	"DISPATCH_ROLE_FRONT":                        {"invalid-secret", nil},
 	"DISPATCH_PROJECT_REPOSITORY_READERS":        {"invalid-secret=other", nil},
 	"DISPATCH_SESSION_MOVE_CONSUMERS":            {"invalid-secret=other", nil},
 	"DISPATCH_ACCESS_ACCOUNTS":                   {"invalid-secret=other", nil},

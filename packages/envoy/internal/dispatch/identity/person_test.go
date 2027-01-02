@@ -83,6 +83,9 @@ func TestPersonUnderTheDomainRefusesEachWayWithItsReason(t *testing.T) {
 		{"no email", func(c *oidc.Claims) { c.Email = "" }, ErrNoEmail, ""},
 		{"an email of no address's shape", func(c *oidc.Claims) { c.Email = "not-an-address" }, ErrNoEmail, ""},
 		{"no subject", func(c *oidc.Claims) { c.Subject = "" }, ErrNoPerson, ""},
+		{"a workload principal, a service account of no Workspace", func(c *oidc.Claims) {
+			c.Email, c.HostedDomain = "wp-cipher@project.iam.gserviceaccount.com", ""
+		}, ErrNotInDomain, "wp-cipher@project.iam.gserviceaccount.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			claims := googleAccount()
