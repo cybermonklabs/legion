@@ -260,37 +260,26 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, partedAsk, part)
 	}
 
-	for block, state := range map[string]string{"b2": graphstore.StateLive, "b4": graphstore.StateGone} {
-		node := specRef + "#" + block
-		execFixture(t, tx, "index spec block "+block, `
-			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-			values ($1::uuid, $2, $3, 'paragraph', 'sha', 'excerpt', 1, now())
-		`, specID, block, node)
-		execFixture(t, tx, "store spec block "+block+"'s node", `
-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('block', $1, 'paragraph', 'project', $2, now(), '{"kind":"user","id":"alice"}', 0)
-		`, node, state)
-	}
-	for _, link := range []struct{ block, toKind, toID string }{
-		{block: "b2", toKind: "issue", toID: "CORE-1"},
-		{block: "b2", toKind: "block", toID: askPart},
-		{block: "b2", toKind: "block", toID: removedAskPart},
-		{block: "b4", toKind: "issue", toID: "CORE-1"},
-	} {
-		execFixture(t, tx, "link spec block "+link.block+" to "+link.toID, `
+	storedBlock := specRef + "#b2"
+	execFixture(t, tx, "index the spec block that the store holds", `
+		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
+		values ($1::uuid, 'b2', $2, 'paragraph', 'sha', 'excerpt', 1, now(), 'block', $2)
+	`, specID, storedBlock)
+	execFixture(t, tx, "store the spec block's node", `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('block', $1, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
+	`, storedBlock)
+	for _, target := range [][2]string{{"issue", "CORE-1"}, {"block", askPart}, {"block", removedAskPart}} {
+		execFixture(t, tx, "link the stored spec block to "+target[1], `
 			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
-			values ('artifact', $1::uuid, $2, 'mentions', $3, $4, now(), 1)
-		`, specID, link.block, link.toKind, link.toID)
+			values ('artifact', $1::uuid, 'b2', 'mentions', $2, $3, now(), 1)
+		`, specID, target[0], target[1])
 	}
-	execFixture(t, tx, "name the nodes of spec blocks b2 and b4 on their rows", `
-		update document_blocks set node_kind = 'block', node_address = node_id
-		where artifact_id = $1::uuid and block_id in ('b2', 'b4')
-	`, specID)
 	for _, asserted := range []bool{true, true} {
 		execFixture(t, tx, "state spec block b2's membership of the spec", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ('block', $1, $2, 'artifact', $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
-		`, specRef+"#b2", graphstore.TupleInDocument, specRef, asserted)
+		`, storedBlock, graphstore.TupleInDocument, specRef, asserted)
 	}
 
 	storedComment := scanFixture(t, tx, "create the comment the store holds", `

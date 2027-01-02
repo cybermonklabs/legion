@@ -102,7 +102,6 @@ const (
 	docsBlockRowStatement        = "insert into document_blocks ("
 	docsTieRowStatement          = docsNamedLinks + ", $7::timestamptz[]"
 	docsTieRowDropStatement      = docsNamedLinks + ") as named (block_id, kind, to_kind, to_id) ) delete from text_links r"
-	docsLinkStampStatement       = "update text_links l set source_seq = e.id"
 	docsNamedLinks               = "with p as materialized ( select $1::text as from_kind, $2::uuid as from_id, named.* from unnest($3::text[], $4::text[], $5::text[], $6::text[]"
 	docsAskRowStatement          = "insert into asks ("
 	docsEventStatement           = "with appended as ( insert into events ("

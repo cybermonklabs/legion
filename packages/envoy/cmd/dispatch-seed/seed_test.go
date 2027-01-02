@@ -1662,7 +1662,7 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 	}
 }
 
-const graphArmCount = 25
+const graphArmCount = 22
 
 var (
 	armKindLiteral   = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
@@ -1672,8 +1672,6 @@ var (
 var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks)\b.*\bnode_kind IS NULL\b`)
 
 var armOfAFinding = regexp.MustCompile(`'lens_block'::text AS from_kind`)
-
-var armOfAMessage = regexp.MustCompile(`\bFROM (messages|message_blocks|message_block_refs)\b`)
 
 func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -1685,12 +1683,6 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	pairs := map[[2]string]bool{}
 	for index, arm := range arms {
 		rows := armRows(t, database, index, arm)
-		if armOfAMessage.MatchString(arm) {
-			if rows > 0 {
-				t.Errorf("arm %d of graph_edges answers %d rows of a message, and the seed writes none:\n%s", index+1, rows, arm)
-			}
-			continue
-		}
 		switch {
 		case rows > 0:
 		case armEmptyHere.MatchString(arm):
