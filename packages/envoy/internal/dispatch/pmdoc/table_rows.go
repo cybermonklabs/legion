@@ -135,13 +135,12 @@ func tableOfRows(table *Node, rows []int) *Node {
 	return &small
 }
 
-func (d documentText) ofRows(rows []int) (part documentText, same []string, ok bool) {
+func (d documentText) ofRows(rows []int) (part cutBlock, same []string, ok bool) {
 	lines := rowLines(d)
 	if lines == nil {
-		return documentText{}, nil, false
+		return cutBlock{}, nil, false
 	}
-	var text strings.Builder
-	text.WriteString(lines[0])
+	part = cutBlock{doc: tableOfRows(d.doc, rows), pieces: []string{lines[0]}}
 	same, left := lines[:1], rows
 	for row := 1; row < len(lines); row++ {
 		if len(left) == 0 || left[0] != row {
@@ -149,10 +148,9 @@ func (d documentText) ofRows(rows []int) (part documentText, same []string, ok b
 			continue
 		}
 		left = left[1:]
-		text.WriteByte('\n')
-		text.WriteString(lines[row])
+		part.pieces = append(part.pieces, "\n", lines[row])
 	}
-	return documentText{doc: tableOfRows(d.doc, rows), markdown: text.String()}, same, true
+	return part, same, true
 }
 
 func rowsToCompare(kept, stays []bool) (old, next []int) {

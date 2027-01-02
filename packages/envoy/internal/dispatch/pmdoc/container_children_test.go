@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"fmt"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -51,8 +52,10 @@ func TestAContainersChangedChildrenAnswerForItsDocument(t *testing.T) {
 			held = slices.DeleteFunc(held, func(block *Node) bool { return block.Type != "paragraph" })
 			held = slices.Insert(held, 0, parsedDoc(t, "Status: open.\n").Children[0])
 			held[0].Attrs.BlockID = Some(editor.mint())
-			if index%4 == 1 {
+			if index%8 == 1 {
 				held[0].Children = nil
+			} else if index%8 == 5 {
+				held[0].Children = []*Node{{Type: "text"}}
 			}
 		}
 		doc := containerBeside(t, editor.mint, kind, held)
@@ -74,6 +77,11 @@ func TestAContainersChangedChildrenAnswerForItsDocument(t *testing.T) {
 				inside, next := &Node{Type: "doc", Children: before.Tree.Children[at].Children}, *before.Tree.Children[at]
 				edited, names := editor.edit(inside, 1+editor.random.IntN(2))
 				next.Children = sharingUnchangedBlocks(inside, edited).Children
+				if step == 3 && index%8 == 0 {
+					misread := &Node{Type: "code_block", Attrs: Attrs{BlockID: Some(editor.mint()), Core: CodeBlockAttrs{Language: Some("")}}}
+					next.Children = slices.Insert(next.Children, editor.random.IntN(len(next.Children)+1), misread)
+					names = append(names, "code that names an empty language")
+				}
 				after.Children[at], kinds = &next, names
 			}
 			if beside < 2 {
@@ -123,11 +131,49 @@ func TestAContainersChangedChildrenAnswerForItsDocument(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it reads what the whole process allocates, which a parallel test would add to.
+func TestLaterOperationsCopyNoTextOfAnEarlierPlace(t *testing.T) {
+	first := strings.Repeat("The first child of the callout. ", 6000) + "End."
+	rest := strings.Repeat("A long paragraph after the callout. ", 14000) + "End."
+	markdown := "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\n" + first + "\n\nLast.\n:::\n\n" + rest + "\n\nAfter.\n"
+	start, rendered := readWhole(t, "the document", parsedDoc(t, markdown))
+	if !rendered || !start.Layout.reading.Known() {
+		t.Fatal("the document does not read back as written")
+	}
+	allocated := func(operations int) int {
+		added := parsedDoc(t, strings.Repeat("Added.\n\n", operations)).Children
+		doc, kept := start.Tree, ReadBacksOf(start.Tree, start)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		for index, block := range added {
+			at := len(doc.Children)
+			if index == 0 {
+				at = 1
+			}
+			next := *doc
+			next.Children = slices.Insert(slices.Clone(doc.Children), at, block)
+			if err := RefuseMisreadWrite(doc, &next, kept); err != nil {
+				t.Fatal(err)
+			}
+			doc = &next
+		}
+		runtime.ReadMemStats(&after)
+		if kept.Tree != nil {
+			t.Fatal("an operation has read the whole text, want its blocks alone")
+		}
+		return int(after.TotalAlloc - before.TotalAlloc)
+	}
+	if few, many := allocated(10), allocated(40); many-few > 2*len(first) {
+		t.Errorf("10 operations after an edit beside a callout allocate %d bytes, and 40 %d, want at most twice the %d bytes of its first child more", few, many, len(first))
+	}
+}
+
 func TestWhichChildrenOfAContainerAreRead(t *testing.T) {
 	t.Parallel()
 	const (
 		inner = "First.\n\nSecond.\n\nThird.\n\n- a\n\n* b\n\nSixth.\n\nSeventh.\n\nEighth.\n\nNinth."
 		lists = "- a\n\nSecond.\n\nThird.\n\nFourth.\n\nFifth.\n\nSixth.\n\nSeventh.\n\nEighth.\n\n- b"
+		last  = "First.\n\nSecond.\n\nThird.\n\nFourth.\n\nFifth.\n\nSixth.\n\nSeventh.\n\n- a\n\n* b"
 		count = 9
 	)
 	word := func(at int) func([]*Node) []*Node {
@@ -171,9 +217,10 @@ func TestWhichChildrenOfAContainerAreRead(t *testing.T) {
 			}
 			return children
 		}, nil},
-		{"nothing between two lists of one kind", lists, nothing, []int{0, 1, 8}},
-		{"nothing between two lists of different kinds", strings.Replace(lists, "- b", "1. b", 1), nothing, []int{0, 8}},
-		{"a child between two lists", lists, word(5), []int{0, 4, 5, 6, 8}},
+		{"nothing between two lists of one kind", lists, nothing, []int{0, 7, 8}},
+		{"nothing between two lists of different kinds", strings.Replace(lists, "- b", "1. b", 1), nothing, []int{0, 7, 8}},
+		{"a child between two lists", lists, word(5), []int{0, 4, 5, 6, 7, 8}},
+		{"nothing before two lists of one kind at the end", last, nothing, []int{0, 6, 7, 8}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
