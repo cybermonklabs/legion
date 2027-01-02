@@ -202,9 +202,12 @@ func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic,
 	if selected != nil {
 		row.TaskCheckFailure = selected
 	}
+	// A CI notice takes its key at its first send, from the session it goes to. When the notice
+	// moves to the next launch after that session ended, it keeps that key: the listener may hold
+	// the first send's copy unread and hand it to the role's next holder under that key, and it
+	// drops a repeat under one key for one holder, so the successor is told once either way.
 	var key string
-	if row.TaskCheckFailure != nil && (row.FirstPublish == nil ||
-		row.FirstPublish.TaskNoticeTarget.Session == "" && target.Session != "") {
+	if row.TaskCheckFailure != nil && row.FirstPublish == nil {
 		key = taskCheckFailureSendKey(row, target.Session, row.Refusals)
 	} else {
 		var err error
@@ -288,7 +291,7 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 		published, err = r.notices.Publish(ctx, topic, first.Message, payload, first.DedupeKey)
 	}
 	if row.TaskCheckFailure != nil && notify.IsRoleServiceRefusal(err) && row.LeaseToken != "" {
-		next := taskCheckFailureSendKey(row, session, row.Refusals+1)
+		next := record.AfterRefusals(record.KeyBeforeRefusals(first.DedupeKey), row.Refusals+1)
 		counting, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 		defer cancel()
 		if countErr := store.Transact(counting, r.pool, func(ctx context.Context, tx pgx.Tx) error {

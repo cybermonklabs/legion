@@ -107,6 +107,12 @@ func AfterRefusals(key string, refusals int) string {
 	return key + refusalsMark + strconv.Itoa(refusals)
 }
 
+// KeyBeforeRefusals is the key that AfterRefusals counted its refusals onto.
+func KeyBeforeRefusals(key string) string {
+	base, _ := cutRefusals(key)
+	return base
+}
+
 func cutRefusals(key string) (string, int) {
 	at := strings.LastIndex(key, refusalsMark)
 	if at < 0 {
