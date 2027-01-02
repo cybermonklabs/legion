@@ -117,7 +117,7 @@ func daemonLifecycle(t *testing.T, checkSecond bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, plugin := range []string{"pi-legion", "pi-envoy"} {
+	for _, plugin := range []string{"pi-legion", "pi-envoy", "pi-dispatch"} {
 		p := filepath.Join(plugins, plugin)
 		if err := os.MkdirAll(p, 0700); err != nil {
 			t.Fatal(err)
@@ -126,6 +126,18 @@ func daemonLifecycle(t *testing.T, checkSecond bool) {
 		if err := os.WriteFile(filepath.Join(p, "package.json"), []byte(manifest), 0600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	dispatch := filepath.Join(plugins, "pi-dispatch")
+	for _, subdir := range []string{"bin", "dist"} {
+		if err := os.MkdirAll(filepath.Join(dispatch, subdir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := execfile.Write(filepath.Join(dispatch, "bin", "dispatch"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dispatch, "dist", "dispatch.js"), []byte(`throw new Error("the boot fixture runs no Dispatch command")`), 0600); err != nil {
+		t.Fatal(err)
 	}
 	omp := filepath.Join(home, "omp")
 	script := "#!/bin/sh\nif [ \"$1\" = --help ]; then\n" +

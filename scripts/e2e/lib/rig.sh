@@ -26,6 +26,15 @@ legion_path() {
   printf '%s\n' "$1/bin:${2-$PATH}"
 }
 
+stub_dispatch_plugin() {
+  local dir=$1/pi-dispatch
+  mkdir -p "$dir/bin" "$dir/dist" || return 1
+  printf '%s\n' '{"name":"@sjawhar/pi-dispatch","version":"1.0.0"}' >"$dir/package.json" || return 1
+  printf '%s\n' '#!/bin/sh' 'exit 1' >"$dir/bin/dispatch" || return 1
+  chmod 0755 "$dir/bin/dispatch" || return 1
+  printf '%s\n' 'throw new Error("the daemon boot fixture runs no Dispatch command")' >"$dir/dist/dispatch.js"
+}
+
 pinned_bun() {
   local pin found err said lines version path
   [ -f "$root/.bun-version" ] || fail "$root holds no .bun-version, which names the Bun release to run on"

@@ -483,6 +483,7 @@ with open(sys.argv[2], "w", encoding="utf-8") as writing:
     json.dump({"name": package["name"], "version": package["version"]}, writing)
 ' "$root/packages/pi-envoy/package.json" "$plugins/pi-envoy/package.json" ||
     fail "the gate's pi-envoy manifest could not be written"
+  stub_dispatch_plugin "$plugins" || fail "could not make the Dispatch command for the boot gate"
   chmod -R a+rX "$home/.omp"
   note "the gate reads $plugins/pi-legion/package.json, which declares daemon API contract $contract"
 }

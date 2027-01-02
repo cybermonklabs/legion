@@ -1029,6 +1029,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/envoy-client:__pkg__",
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//plugins/pi-dispatch:__pkg__",

@@ -85,6 +85,9 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	case podLack(pod, slot, claim.Role(slot)).Any():
 		return runtime.Locator{}, false, nil
 	case !connected:
+		if _, _, stuck := neverStarted(pod, r.now(), r.startBound(s)); stuck {
+			return runtime.Locator{}, false, nil
+		}
 		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s has not reported its process in pod %s", token, pod.UID)
 	}
 	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {

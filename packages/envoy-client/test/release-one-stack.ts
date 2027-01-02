@@ -597,7 +597,7 @@ export interface SessionStack {
   readonly token: string;
   readonly model: StubModel;
   readonly bin: string;
-  readonly extension: string;
+  readonly extensions: readonly string[];
 }
 
 export function listenerGet(stack: SessionStack, route: string): Promise<Response> {
@@ -646,7 +646,7 @@ export async function startOmpSession(
   const rpc: Rpc = spawnRpc(
     binary,
     {
-      extensions: [stack.extension],
+      extensions: stack.extensions,
       home,
       workspace,
       sessions,
@@ -712,7 +712,7 @@ export async function ownPluginCopy(plugin: string, copy: string): Promise<strin
   return copy;
 }
 
-export async function builtPiEnvoy(root: string): Promise<string> {
+export async function builtPiExtension(root: string): Promise<string> {
   const manifest = z
     .object({ omp: z.object({ extensions: z.tuple([z.string()]) }) })
     .parse(JSON.parse(await readFile(path.join(root, "package.json"), "utf8")));
