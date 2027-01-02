@@ -33,6 +33,7 @@ import type { Refusals } from "./session-refusals";
 import type { SessionUnder } from "./session-rights";
 import { type Pace, sent } from "./session-waits";
 import type { SessionWatch, WatchNotice } from "./session-watch";
+import { PAUSES } from "./wait";
 
 /** What the reference of a CI event says of it, and why its text is missing: its store has it no more (`ended`), it is
  * too large to be sent, or the store did not answer in time (`unavailable`). `check` is the name of a check, and `id`
@@ -367,8 +368,8 @@ export function send(
   return call;
 }
 
-export function waiting(turn: Turn, name: Lane, call: number, most = 30_000): void {
-  const pace = sent(turn.state.lanes[name], call, turn.now, turn.random, most);
+export function waiting(turn: Turn, name: Lane, call: number, pauses = PAUSES): void {
+  const pace = sent(turn.state.lanes[name], call, turn.now, turn.random, pauses);
   lane(turn, name, pace);
   later(turn, pace.wait?.until);
 }
