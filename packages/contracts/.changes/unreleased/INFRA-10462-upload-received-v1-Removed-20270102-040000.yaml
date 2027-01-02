@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The OpenAPI document of Dispatch's `/api/v1` no longer has `GET /api/v1/request-keys/{key}/received` and its schema
+  `RequestKeyReceived`. Both are in the document of `/api/v2`.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10462
