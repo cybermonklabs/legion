@@ -11,8 +11,11 @@ import (
 )
 
 func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error {
-	if item.kind == meaningPassItem {
+	switch item.kind {
+	case meaningPassItem:
 		return q.recordPass(item, answer)
+	case meaningRowsItem:
+		return q.rows[item.arm].recordRows(item, answer)
 	}
 	var objects []json.RawMessage
 	if err := json.Unmarshal([]byte(answer.rows), &objects); err != nil {
@@ -20,7 +23,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 	}
 	rows := q.rows[item.arm]
 	if rows == nil {
-		rows = &meaningArmRows{walks: map[string][]meaningRow{}}
+		rows = &meaningArmRows{walks: map[string][]meaningRow{}, untested: map[string]*meaningItem{}, read: map[string]bool{}, shown: map[string]meaningShownRow{}}
 		q.rows[item.arm] = rows
 	}
 	if item.kind == meaningCandidatesItem {
@@ -36,6 +39,9 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 		if read[index].Project != nil {
 			read[index].project = *read[index].Project
 		}
+		if item.kind != meaningWalkItem {
+			read[index].Exact = read[index].Distance
+		}
 	}
 	switch item.kind {
 	case meaningWalkItem:
@@ -48,6 +54,14 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 			return nil
 		}
 		rows.walks[item.project] = read
+		if len(read) < q.walkDepth(item.arm) {
+			q.shortWalks.add(searchShortWalk{Kind: item.arm.graph.Key, Project: item.project, Rows: len(read)})
+		}
+		if item.untested {
+			item.walked = len(read)
+			rows.untested[item.project] = item
+			return nil
+		}
 		if item.filtered != nil && q.markFiltered(item, read) {
 			q.causes = append(q.causes, SearchCauseFilterBudget)
 			rows.marked = append(rows.marked, item.project)
@@ -64,6 +78,10 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 	case meaningExactItem:
 		rows.exact = append(rows.exact, read...)
 		rows.exactProjects = append(rows.exactProjects, item.reads()...)
+		if item.untested && len(read) == meaningUntestedExactRows {
+			item.rows = read
+			rows.filled = append(rows.filled, item)
+		}
 	case meaningCodeItem:
 		rows.walks[item.project] = read
 	case meaningKeptItem:
@@ -82,29 +100,49 @@ func meaningRowOrder(a, b meaningRow) int {
 }
 
 func (q *meaningQueue) merge() {
+	if q.mergedAt.IsZero() {
+		q.mergedAt = q.clock.Now()
+	}
 	q.merged = true
-	q.mergedAt = q.clock.Now()
 	for _, arm := range q.arms {
 		rows := q.rows[arm]
-		if rows == nil {
+		if rows == nil || rows.merged {
 			continue
 		}
-		exact := slices.Clone(rows.exact)
-		slices.SortFunc(exact, meaningRowOrder)
-		exact = meaningRowsOnce(exact, nil)
-		exact = exact[:min(len(exact), searchWindowCandidates)]
-		var walk []meaningRow
-		for _, walked := range rows.walks {
-			walk = append(walk, walked...)
+		rows.merged = true
+		if q.cutsFirst(arm) {
+			rows.merged = q.mergeCutFirst(arm, rows)
+			q.merged = q.merged && rows.merged
+			continue
 		}
-		slices.SortFunc(walk, meaningRowOrder)
-		walk = meaningRowsOnce(walk, rows.exact)
-		walk = walk[:min(len(walk), q.mergeDepth(arm))]
+		exact := nearestExact(rows.exact)
+		walk, _ := q.nearestWalked(arm, rows)
 		if len(walk)+len(exact) == 0 {
 			continue
 		}
 		q.queue(&meaningItem{kind: meaningCandidatesItem, arm: arm, own: q.candidateArguments(walk, exact)})
 	}
+}
+
+func nearestExact(rows []meaningRow) []meaningRow {
+	exact := slices.Clone(rows)
+	slices.SortFunc(exact, meaningRowOrder)
+	exact = meaningRowsOnce(exact, nil)
+	return exact[:min(len(exact), searchWindowCandidates)]
+}
+
+func (q *meaningQueue) nearestWalked(arm *meaningVectorArmKind, rows *meaningArmRows) (walk, tied []meaningRow) {
+	for _, walked := range rows.walks {
+		walk = append(walk, walked...)
+	}
+	slices.SortFunc(walk, meaningRowOrder)
+	walk = meaningRowsOnce(walk, rows.exact)
+	depth := min(len(walk), q.mergeDepth(arm))
+	end := depth
+	for end > 0 && end < len(walk) && walk[end].Distance == walk[depth-1].Distance {
+		end++
+	}
+	return walk[:depth], walk[depth:end]
 }
 
 func meaningRowsOnce(rows, taken []meaningRow) []meaningRow {

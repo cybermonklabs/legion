@@ -33,6 +33,7 @@ type meaningVectorArmKind struct {
 	projection             string
 	exactWhenUnwalkable    bool
 	exactWhenShort         bool
+	cutFirst               bool
 	rowsJoins, rowsCounted string
 	graph                  store.MeaningGraphKind
 	relations              []string
@@ -90,7 +91,7 @@ func meaningVectorTextUnchanged(kind, id, hash string) string {
 func meaningVectorSourceRead(kind, model string) string {
 	return `
     join lateral (select e.id, e.covers from embeddings e
-                   where e.kind = '` + kind + `' and e.id = v.id and e.embedding is not null and e.model = ` + model + `
+                   where e.kind = '` + kind + `' and e.id = v.id and e.model = ` + model + `
                      and ` + meaningVectorTestNeutral("e.embedded_hash = e.content_hash") + `
                      and ` + meaningVectorTextUnchanged(kind, "e.id", "e.embedded_hash") + `
                    limit 1) e on true`
@@ -182,9 +183,12 @@ const (
 	meaningPassItem
 	meaningCodeItem
 	meaningKeptItem
+	meaningRowsItem
+	meaningUntestedWalkItem
+	meaningUntestedExactItem
 )
 
-var meaningItemMarker = [...]string{"walk", "exact", "short", "candidates", "pass", "code", "kept"}
+var meaningItemMarker = [...]string{"walk", "exact", "short", "candidates", "pass", "code", "kept", "rows", "untested walk", "untested exact"}
 
 type meaningItemStatement struct {
 	sql    string
@@ -242,19 +246,27 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 	row := func(distance string) string {
 		return "v.id as meaning_id, v.owner_id as meaning_owner, v.project_key as meaning_project, " + distance + " as meaning_distance"
 	}
+	distance := meaningVectorRead(k.kind, "v") + " <=> $9::vector::halfvec(1536)"
 	marker := "/* meaning " + meaningItemMarker[kind] + " " + k.graph.Key
 	var body, answer string
 	own := 0
 	switch kind {
-	case meaningWalkItem:
+	case meaningWalkItem, meaningUntestedWalkItem:
 		project, order := param(0), k.walkOrder(param(1))
 		own = 3
+		columns, reads := row("("+order+")::float8"), k.reads+source+`, q`
+		if k.cutFirst {
+			columns += ", " + distance + " as meaning_exact"
+		}
+		if kind == meaningUntestedWalkItem {
+			reads, tests = "", ""
+		}
 		body = `meaning_vector_graphs as materialized (
   ` + meaningGraphCurrentSQL("array["+project+"::text]", k.graph.Key) + `
 ),
 ` + k.name + `_walk as materialized (
-  select ` + row("("+order+")::float8") + `
-    from meaning_vectors v` + k.reads + source + `, q
+  select ` + columns + `
+    from meaning_vectors v` + reads + `
    where ` + meaningVectorGraphsGate + ` and v.project_key = ` + project + scope + tests + `
    order by ` + order + `
    limit ` + param(2) + `
@@ -264,7 +276,7 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 	case meaningExactItem, meaningShortItem:
 		projects := ` = any(` + param(0) + `::text[])`
 		own = 1
-		copies := `select v.project_key, v.kind, v.id, v.owner_id, v.model, v.embedding <=> $9::vector::halfvec(1536) as distance
+		copies := `select v.project_key, v.kind, v.id, v.owner_id, v.model, ` + distance + ` as distance
             from meaning_vectors v
            where v.project_key` + projects + scope
 		flag, where := "true", "true"
@@ -292,12 +304,27 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 ),
 `
 		answer = "select " + flag + ", " + meaningItemRows(k.name+"_exact")
+	case meaningUntestedExactItem:
+		own = 2
+		body = k.name + `_exact as materialized (
+  select ` + row(distance) + `
+    from meaning_vectors v
+   where v.project_key = any(` + param(0) + `::text[])` + scope + `
+   order by meaning_distance
+   limit ` + param(1) + `
+),
+`
+		answer = "select true, " + meaningItemRows(k.name+"_exact")
+	case meaningRowsItem:
+		own = 4
+		body, answer = k.rowsSQL(param, source+`, q
+   where true`+tests)
 	case meaningCandidatesItem:
 		own = 8
 		body = `meaning_keyed as (
-  select w.project_key, w.id, w.owner_id, m.embedding <=> $9::vector::halfvec(1536) as distance
+  select w.project_key, w.id, w.owner_id, m.vector <=> $9::vector::halfvec(1536) as distance
     from unnest(` + param(0) + `::text[], ` + param(1) + `::text[], ` + param(2) + `::text[]) as w(project_key, id, owner_id)
-    cross join lateral (select m.embedding from meaning_vectors m
+    cross join lateral (select ` + meaningVectorRead(k.kind, "m") + ` as vector from meaning_vectors m
                          where m.project_key = w.project_key and m.project_key = any(` + param(3) + `::text[])
                            and m.kind = '` + k.kind + `' and m.id = w.id
                         offset 0) m

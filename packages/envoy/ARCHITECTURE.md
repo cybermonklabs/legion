@@ -5699,6 +5699,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - With `DISPATCH_MEANING_VECTOR_ARMS` on and the `meaning_vectors` fill done, the meaning arms of a search, of the related-item check and of its cross-project leg read only the rows of `meaning_vectors` of the projects that their reader may read (`meaningVectorReadProjects`), and walk only graphs of one project and one kind (`store.MeaningGraphKinds`), so a row the reader may not read changes no meaning result.
   The default partition holds the vectors of several projects, each private project's among them: no arm walks it, and each exact read of it names the project keys.
   This rests on the fact that the word counts rest on: a row of a project is readable by exactly the readers of the project.
+  For issues, asks and messages, a walk and an exact read of a search without filters read `meaning_vectors` alone: they test nothing of the texts that they find.
+  The queue then takes the nearest rows of each kind over all its projects, and only for those it reads the owners and texts, tests them and puts the next nearest row in the place of each row that fails.
+  A walk runs again with the tests inside it where one of its rows failed, and an exact read where its rows run out, so the answer is the one that tested walks and reads give.
+  These reads compare `item_vector`, the vector inside the row, and `embedding` only where that is null.
   A search at a past time walks no graph, whatever the setting or its header says: it compares every embedded text, because a walk can miss one.
   It compares issues, asks and messages first by the half-precision vectors in the rows of `meaning_vectors` (`search_texts_copied`), each text by the copy under its own project.
 

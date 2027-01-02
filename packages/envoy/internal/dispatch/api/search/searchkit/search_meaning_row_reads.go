@@ -1,0 +1,182 @@
+package searchkit
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+)
+
+const (
+	meaningUntestedExactRows = searchWindowCandidates + searchWindowCandidates/10
+	meaningRowsPart          = 350
+)
+
+func meaningVectorRead(kind, row string) string {
+	switch kind {
+	case "issue", "ask_part", "message_block":
+		return "coalesce(" + row + ".item_vector, " + row + ".embedding)"
+	}
+	return row + ".embedding"
+}
+
+func (q *meaningQueue) cutsFirst(arm *meaningVectorArmKind) bool {
+	return q.aroundCutFirst(arm.cutFirst && !q.parameters.filtered())
+}
+
+func (k *meaningVectorArmKind) rowsSQL(param func(int) string, tests string) (body, answer string) {
+	return k.name + `_candidates as (
+  select ` + k.selection + `, v.distance, v.n
+    from unnest(` + param(0) + `::text[], ` + param(1) + `::text[], ` + param(2) + `::text[], ` + param(3) + `::float8[]) with ordinality as v(project_key, id, owner_id, distance, n)` + k.reads + tests + `
+),
+` + k.projection, `select true, jsonb_build_object('passed', (select jsonb_agg(n) from ` + k.name + `_candidates),
+  'shown', (select jsonb_agg(to_jsonb(a)) from ` + k.name + ` a(` + meaningArmColumnNames + `)))::text`
+}
+
+func (item *meaningItem) rowColumns() []any {
+	projects, ids, owners := make([]string, len(item.rows)), make([]string, len(item.rows)), make([]string, len(item.rows))
+	distances := make([]float64, len(item.rows))
+	for index, row := range item.rows {
+		projects[index], ids[index], owners[index], distances[index] = row.project, row.ID, row.Owner, row.Exact
+	}
+	return []any{projects, ids, owners, distances}
+}
+
+type meaningShownRow struct {
+	ID       string  `json:"id"`
+	WindowID *string `json:"window_id"`
+	Nearness float64 `json:"r"`
+	text     json.RawMessage
+}
+
+func (r meaningShownRow) window() string {
+	if r.WindowID == nil {
+		return r.ID
+	}
+	return *r.WindowID
+}
+
+func (rows *meaningArmRows) recordRows(item *meaningItem, answer meaningItemAnswer) error {
+	var read struct {
+		Passed []int             `json:"passed"`
+		Shown  []json.RawMessage `json:"shown"`
+	}
+	if err := json.Unmarshal([]byte(answer.rows), &read); err != nil {
+		return fmt.Errorf("read the rows of a meaning %s item: %w", meaningItemMarker[item.kind], err)
+	}
+	for _, row := range item.rows {
+		rows.read[row.ID] = false
+	}
+	for _, place := range read.Passed {
+		rows.read[item.rows[place-1].ID] = true
+	}
+	for _, text := range read.Shown {
+		shown := meaningShownRow{text: text}
+		if err := json.Unmarshal(text, &shown); err != nil {
+			return fmt.Errorf("read a row of a meaning %s item: %w", meaningItemMarker[item.kind], err)
+		}
+		rows.shown[shown.window()] = shown
+	}
+	return nil
+}
+
+func (rows *meaningArmRows) failed(row meaningRow) bool {
+	passed, read := rows.read[row.ID]
+	return read && !passed
+}
+
+func (rows *meaningArmRows) unread(chosen []meaningRow) []meaningRow {
+	return slices.DeleteFunc(slices.Clone(chosen), func(row meaningRow) bool {
+		_, read := rows.read[row.ID]
+		return read
+	})
+}
+
+func (q *meaningQueue) mergeCutFirst(arm *meaningVectorArmKind, rows *meaningArmRows) bool {
+	if q.walkAgain(arm, rows) || q.readExactAgain(arm, rows) {
+		return false
+	}
+	walk, tied := q.nearestWalked(arm, rows)
+	nearest := slices.Concat(walk, nearestExact(rows.exact))
+	slices.SortFunc(nearest, func(a, b meaningRow) int { return cmp.Or(cmp.Compare(a.Exact, b.Exact), meaningRowOrder(a, b)) })
+	nearest = nearest[:min(len(nearest), searchWindowCandidates)]
+	chosen := rows.unread(nearest)
+	behind := rows.unread(meaningRowsOnce(slices.Concat(walk, tied), nearest))
+	if queued := q.queueRows(arm, chosen); q.queueRows(arm, behind) || queued {
+		return false
+	}
+	rows.answer = rows.shownOf(nearest)
+	return true
+}
+
+func (q *meaningQueue) queueRows(arm *meaningVectorArmKind, unread []meaningRow) bool {
+	for part := range slices.Chunk(unread, meaningRowsPart) {
+		q.queue(&meaningItem{kind: meaningRowsItem, arm: arm, rows: part})
+	}
+	return len(unread) > 0
+}
+
+func (q *meaningQueue) walkAgain(arm *meaningVectorArmKind, rows *meaningArmRows) bool {
+	queued := false
+	for _, project := range slices.Sorted(maps.Keys(rows.untested)) {
+		item, walked := rows.untested[project], rows.walks[project]
+		again := &meaningItem{kind: meaningWalkItem, tested: true, arm: arm, project: project, copies: item.copies}
+		if item.walked < q.walkDepth(arm) {
+			if q.queueRows(arm, rows.unread(walked)) {
+				queued = true
+				continue
+			}
+			rows.walks[project] = slices.DeleteFunc(walked, rows.failed)
+			again.kind, again.walked = meaningShortItem, len(rows.walks[project])
+		} else if !slices.ContainsFunc(walked, rows.failed) {
+			continue
+		} else {
+			delete(rows.walks, project)
+		}
+		delete(rows.untested, project)
+		q.queue(again)
+		queued = true
+	}
+	return queued
+}
+
+func (q *meaningQueue) readExactAgain(arm *meaningVectorArmKind, rows *meaningArmRows) bool {
+	rows.exact = slices.DeleteFunc(rows.exact, rows.failed)
+	if len(rows.filled) == 0 {
+		return false
+	}
+	end := slices.MinFunc(rows.filled, func(a, b *meaningItem) int { return cmp.Compare(a.last(), b.last()) }).last()
+	nearest := nearestExact(rows.exact)
+	if len(nearest) == searchWindowCandidates && nearest[len(nearest)-1].Distance < end {
+		return false
+	}
+	for _, item := range rows.filled {
+		rows.exact = slices.DeleteFunc(rows.exact, func(row meaningRow) bool { return slices.Contains(item.reads(), row.project) })
+		q.queue(&meaningItem{kind: meaningExactItem, tested: true, arm: arm, project: item.project, projects: item.projects, copies: item.copies})
+	}
+	rows.filled = nil
+	return true
+}
+
+func (item *meaningItem) last() float64 { return slices.MaxFunc(item.rows, meaningRowOrder).Distance }
+
+func (rows *meaningArmRows) shownOf(nearest []meaningRow) string {
+	best := map[string]meaningShownRow{}
+	for _, row := range nearest {
+		shown, ok := rows.shown[row.ID]
+		if !ok {
+			continue
+		}
+		before, again := best[shown.ID]
+		if !again || cmp.Or(cmp.Compare(shown.Nearness, before.Nearness), cmp.Compare(before.window(), shown.window())) > 0 {
+			best[shown.ID] = shown
+		}
+	}
+	var texts []string
+	for _, id := range slices.Sorted(maps.Keys(best)) {
+		texts = append(texts, string(best[id].text))
+	}
+	return "[" + strings.Join(texts, ",") + "]"
+}

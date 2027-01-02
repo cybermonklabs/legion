@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "rows": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "kind",
+    "project",
+    "rows"
+  ],
+  "type": "object"
+}

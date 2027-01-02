@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The Dispatch API documents describe `short_walks`, optional, on `SearchStep`, and its schemas
+  `SearchShortWalks` and `SearchShortWalk`, which `GET /api/v1/search-records` and
+  `GET /api/v2/search-records` answer in each record's `steps`: on the `statement_round_1` step,
+  `count` is how many walks of vector graphs returned fewer rows than their kind asks for, and
+  `sample` names the first of them by `kind`, `project` and `rows`. A walk in a project that the
+  reader may not see is left out of `sample`. Every other step, a search without such a walk, and a
+  record an older build stored, leaves `short_walks` out.
+time: 2027-01-02T06:00:00Z
+custom:
+    Issue: INFRA-7302

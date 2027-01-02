@@ -72,9 +72,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"valid, ready and live). " +
 			"Each search also holds statement_count (its separate capped keyword count at the present, run after the page, timed_out where the search answered without it, absent where the scan of bm25_read counted the matches), " +
 			"statement_page (the page query and the reads that draw its hits), and, where a meaning search joins a vector queue, " +
-			"statement_round_1 (its remaining wait for the reach read, walks and exact reads until the merge), " +
+			"statement_round_1 (its remaining wait for the reach read, walks and exact reads until the merge; its short_walks are the walks of graphs that returned fewer rows than their kind asks for, as count, how many there were, and sample, " +
+			"the first of them as kind, project and rows, empty where the reader of the record may not see its project; absent where there was none and in a record an older build stored), " +
 			"statement_slowest_walk and statement_slowest_exact (the slowest single read of each, exact reads after a short walk " +
-			"and by counted codes and a filter's lists of issues, asks and messages included), then statement_round_2 (from the merge through the candidate statements until it leaves the queue). " +
+			"and by counted codes and a filter's lists of issues, asks and messages included), then statement_round_2 (from the merge through the reads of the nearest rows and the candidate statements, and a walk or an exact read that runs again because some of its rows failed their tests, until it leaves the queue). " +
 			"These times use us, microseconds. A search by an author counts before its keyword read, so its count's time is in bm25_read " +
 			"and it holds no statement_count; where an index that this needs is missing, it counts after the read, as any other search does. " +
 			"Both slowest steps always appear for a joined queue, zero where none ran, " +

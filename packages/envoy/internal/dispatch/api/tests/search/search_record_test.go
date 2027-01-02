@@ -549,6 +549,13 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		case searchkit.SearchStepBM25ReadForTest:
 			searchkit.SearchStepClockEndForTest(searchkit.SearchTraceStartForTest(trace, step), core.SearchOutcomeTimedOut)
 			searchkit.SearchTraceStepsForTest(trace)[len(searchkit.SearchTraceStepsForTest(trace))-1].Path = searchkit.SearchBM25NarrowForTest.String()
+		case searchkit.SearchStepRound1ForTest:
+			searchkit.SearchStepClockEndForTest(searchkit.SearchTraceStartForTest(trace, step), core.SearchOutcomeTimedOut)
+			short := &searchkit.SearchShortWalksForTest{Count: 155}
+			for _, project := range projects[:searchkit.SearchRecordShortWalks] {
+				short.Sample = append(short.Sample, searchkit.SearchShortWalkForTest{Kind: "document", Project: project, Rows: 1000 + random.IntN(2000)})
+			}
+			searchkit.SearchTraceStepsForTest(trace)[len(searchkit.SearchTraceStepsForTest(trace))-1].Short = short
 		case searchkit.SearchStepHelpersForTest:
 			searchkit.SearchStepClockEndForTest(searchkit.SearchTraceStartForTest(trace, step), core.SearchOutcomeTimedOut)
 			searchkit.SearchTraceStepsForTest(trace)[len(searchkit.SearchTraceStepsForTest(trace))-1].Helpers = &searchkit.SearchHelpersForTest{Asked: searchkit.MeaningQueueHelpersForTest, Opened: searchkit.MeaningQueueHelpersForTest}

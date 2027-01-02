@@ -154,6 +154,7 @@ func meaningExactItems(slicesRead []meaningSlice, bound int64) []*meaningItem {
 }
 
 func (q *meaningQueue) queue(item *meaningItem) {
+	item.untested = !item.tested && (item.kind == meaningWalkItem || item.kind == meaningExactItem) && q.cutsFirst(item.arm)
 	item.cost = q.cost(item)
 	at, _ := slices.BinarySearchFunc(q.shared, item.cost, func(queued *meaningItem, cost float64) int {
 		if queued.cost >= cost {
@@ -166,7 +167,7 @@ func (q *meaningQueue) queue(item *meaningItem) {
 
 func (q *meaningQueue) cost(item *meaningItem) float64 {
 	switch {
-	case item.kind == meaningCandidatesItem, item.kind == meaningKeptItem, !item.arm.exactWhenUnwalkable:
+	case item.kind == meaningCandidatesItem, item.kind == meaningRowsItem, item.kind == meaningKeptItem, !item.arm.exactWhenUnwalkable:
 		return math.MaxFloat64
 	case item.kind == meaningWalkItem && item.arm.graph.Key == "message":
 		return meaningMessageWalkCost
@@ -204,7 +205,14 @@ func (q *meaningQueue) statement(item *meaningItem) meaningItemStatement {
 	if item.kind == meaningPassItem || item.kind == meaningCodeItem || item.kind == meaningKeptItem {
 		return meaningFilteredSQL(item.arm, item.kind, q.window, q.form, meaningFiltersOf(q.parameters))
 	}
-	return meaningItemSQL(item.arm, item.kind, q.window, q.form)
+	kind := item.kind
+	switch {
+	case item.untested && kind == meaningWalkItem:
+		kind = meaningUntestedWalkItem
+	case item.untested:
+		kind = meaningUntestedExactItem
+	}
+	return meaningItemSQL(item.arm, kind, q.window, q.form)
 }
 
 func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meaningItem) []any {
@@ -217,6 +225,11 @@ func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meani
 		arguments = append(arguments, item.project, meaningWalkVector(item.arm.graph, vector), q.walkDepth(item.arm))
 	case meaningExactItem:
 		arguments = append(arguments, item.reads())
+		if item.untested {
+			arguments = append(arguments, meaningUntestedExactRows)
+		}
+	case meaningRowsItem:
+		arguments = append(arguments, item.rowColumns()...)
 	case meaningShortItem:
 		arguments = append(arguments, item.reads(), item.walked)
 	case meaningCandidatesItem:

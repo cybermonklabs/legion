@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "count": {
+      "type": "integer"
+    },
+    "sample": {
+      "items": {
+        "$ref": "#/components/schemas/SearchShortWalk"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "count",
+    "sample"
+  ],
+  "type": "object"
+}

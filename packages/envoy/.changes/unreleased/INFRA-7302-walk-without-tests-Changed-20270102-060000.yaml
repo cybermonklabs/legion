@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A search by meaning over issues, asks and messages does less work in the database and gives the
+  same answers. Until now it tested every text that it compared: whether the text still exists,
+  whether the reader may see it and whether it has changed since its vector was made. It now first
+  compares the vectors alone, and tests only the texts that are nearest over all projects together.
+  The comparison reads each vector inside its row, where it took three or more pages for each
+  before. A search with a filter tests its texts as before.
+time: 2027-01-02T06:00:00Z
+custom:
+    Issue: INFRA-7302
