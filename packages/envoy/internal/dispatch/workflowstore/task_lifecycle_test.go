@@ -39,6 +39,8 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 	controllerTodo := move(controller, "controller", "todo", "")
 	daemonTodo := move(daemon, "", "todo", "")
 	linkedDaemonTodo := move(daemon, "", "todo", parent)
+	directTodo := move(person, "", "todo", "")
+	directTodo.payload["task_resumes"] = true
 	childTodo := move(controller, "controller", "todo", parent)
 	managerPark := move(session, "managing_parent", "backlog", parent)
 	explicit := event{"issue.updated", person, map[string]any{"status": "backlog", "status_rights": true, "parent": parent}}
@@ -64,6 +66,10 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 	}{
 		{name: "no stop", events: []event{personTodo}},
 		{name: "standing stop", events: []event{stop}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
+		{name: "Backlog to Icebox keeps the first stop", events: []event{move(person, "", "in_progress", ""), stop, move(person, "", "icebox", "")},
+			last: 2, held: 2, holdSeq: 2, by: issue, sourceSeq: 2, cause: "backlog"},
+		{name: "Icebox to Backlog keeps the first stop", events: []event{move(person, "", "in_progress", ""), move(person, "", "icebox", ""), stop},
+			last: 2, held: 2, holdSeq: 2, by: issue, sourceSeq: 2, cause: "backlog"},
 		{name: "person resumes a root", events: []event{stop, personTodo}, last: 1, resumed: 2, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "controller Todo leaves a root stopped", events: []event{stop, controllerTodo}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "the daemon's Todo leaves a reference without clearing the root's hold", events: []event{stop, daemonTodo}, last: 1, held: 1, holdSeq: 1, unattributed: 2, by: issue, sourceSeq: 1, cause: "backlog"},
@@ -79,12 +85,15 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 		{name: "another session's Todo leaves no reference", events: []event{stop, move(session, "", "todo", "")}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "controller resumes a child", events: []event{ancestor, childTodo}, bound: true, last: 1, resumed: 2, by: parent, sourceSeq: 14, cause: "backlog"},
 		{name: "person hold survives a later parent stop", events: []event{stop, ancestor}, last: 2, held: 1, holdSeq: 2, holder: person.ID, by: parent, sourceSeq: 14, cause: "backlog"},
-		{name: "person hold survives a later session stop", events: []event{stop, sessionStop}, last: 2, held: 1, holdSeq: 2, holder: person.ID, by: issue, sourceSeq: 2, cause: "backlog"},
+		{name: "person hold survives a later session stop", events: []event{stop, move(session, "", "in_progress", ""), sessionStop},
+			last: 3, held: 1, holdSeq: 3, holder: person.ID, by: issue, sourceSeq: 3, cause: "backlog"},
 		{name: "person resumes beneath hidden parent", events: []event{ancestor, personTodo}, last: 1, resumed: 2, cause: "backlog", hidden: true},
 		{name: "label added leaves its removal standing", events: []event{remove, add}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "label_removed"},
 		{name: "person Todo after relabel", events: []event{remove, add, personTodo}, last: 1, resumed: 3, by: issue, sourceSeq: 1, cause: "label_removed"},
 		{name: "two stops with a Todo between them", events: []event{stop, personTodo, stop}, last: 3, held: 3, holdSeq: 3, resumed: 2, by: issue, sourceSeq: 3, cause: "backlog"},
 		{name: "same-status Todo without stamp", events: []event{stop, controllerTodo, {"issue.updated", person, map[string]any{"status": "todo"}}}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
+		{name: "a direct person Todo still resumes after the controller's Todo", events: []event{stop, controllerTodo, directTodo},
+			last: 1, resumed: 3, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "person stamp for standing stop", events: []event{stop, controllerTodo, stamp(person, 1, false)}, last: 1, resumed: 3, proof: 1, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "person stamp for older stop", events: []event{stop, personTodo, stop, controllerTodo, stamp(person, 1, false)}, last: 3, held: 3, holdSeq: 3, resumed: 2, by: issue, sourceSeq: 3, cause: "backlog"},
 		{name: "a later notice raises the stamp requirement", events: []event{stop, ancestor, stamp(person, 1, false)}, last: 2, held: 1, holdSeq: 2, holder: person.ID, by: parent, sourceSeq: 14, cause: "backlog"},
@@ -93,7 +102,8 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 		{name: "cancelled close", events: []event{cancel}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "cancelled"},
 		{name: "ancestor stop after a Todo", events: []event{stop, personTodo, ancestor}, last: 3, held: 3, holdSeq: 3, resumed: 2, by: parent, sourceSeq: 14, cause: "backlog"},
 		{name: "person takes over a session's hold", events: []event{sessionStop, remove, ancestor}, last: 3, held: 2, holdSeq: 3, holder: person.ID, by: parent, sourceSeq: 14, cause: "backlog"},
-		{name: "ancestor ends the session's ability to resume", events: []event{sessionStop, ancestor, sessionStop, sessionTodo}, bound: true, last: 3, held: 1, holdSeq: 3, by: issue, sourceSeq: 3, unowned: true, cause: "backlog"},
+		{name: "ancestor ends the session's ability to resume", events: []event{sessionStop, ancestor, move(session, "", "in_progress", ""), sessionStop, sessionTodo},
+			bound: true, last: 4, held: 1, holdSeq: 4, by: issue, sourceSeq: 4, unowned: true, cause: "backlog"},
 		{name: "managing parent parks a child without a hold", events: []event{managerPark}, bound: true, last: 1, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "explicit stop while parked", events: []event{managerPark, explicit}, bound: true, last: 2, held: 2, holdSeq: 2, by: issue, sourceSeq: 2, cause: "backlog", explicit: true},
 	} {

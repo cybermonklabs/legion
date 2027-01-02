@@ -33,6 +33,7 @@ type taskLifecyclePayload struct {
 	Rights            bool                           `json:"status_rights"`
 	LegionLabelChange string                         `json:"legion_label_change"`
 	TodoAfterStop     json.RawMessage                `json:"todo_after_stop"`
+	TaskResumes       *bool                          `json:"task_resumes"`
 	Notice            model.IssueStoppedEventPayload `json:"-"`
 }
 
@@ -79,7 +80,7 @@ func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, bound
 		event.Actor = report.TaskLifecycleActor{Kind: actor.Kind, ID: actor.ID}
 		event.Status, event.Parent, event.WriterRole = payload.Status, payload.Parent, payload.WriterRole
 		event.Labeled = slices.ContainsFunc(payload.Labels, func(label string) bool { return strings.EqualFold(label, "legion") })
-		state = foldTaskLifecycle(state, issue, kind, &event, payload, stops, payload.Parent != "")
+		state = foldTaskLifecycle(state, issue, kind, &event, payload, stops, bound && payload.Parent != "")
 		if kind == "issue.updated" && slices.Contains(payload.Changed, "parent") {
 			parentChangeSeq = event.Seq
 		}
@@ -93,7 +94,7 @@ func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, bound
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for _, fact := range []*report.TaskLifecycleEvent{state.Last, state.Holding, state.Resumed} {
+	for _, fact := range []*report.TaskLifecycleEvent{state.Last, state.Holding, state.EffectiveStop, state.Resumed} {
 		if fact == nil {
 			continue
 		}
@@ -116,6 +117,43 @@ func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, bound
 	return &state, nil
 }
 
+// ReadTaskStopBindings adds the confirmed pre-Stop bindings of the affected executing team.
+func ReadTaskStopBindings(ctx context.Context, q store.Queryer, issue, project string, lifecycle *report.TaskLifecycle) error {
+	stops := lifecycle.ExecutionStops(issue)
+	if len(stops) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(stops))
+	for _, stop := range stops {
+		ids = append(ids, stop.ID)
+	}
+	rows, err := q.Query(ctx, `select stop.id, coalesce(array_agg(l.binding_id::text order by l.binding_id)
+		filter (where l.binding_id is not null), '{}')
+		from unnest($3::bigint[]) stop(id)
+		left join workflow_task_attempts a on a.team_project = $2
+			and coalesce(nullif(a.task->>'team_issue', ''), a.issue_key) = $1
+		left join workflow_run_launches l on l.issue_key = a.issue_key and l.run_id = a.id
+			and l.team_lifecycle_event_id < stop.id
+		group by stop.id`, issue, project, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var bindings []string
+		if err := rows.Scan(&id, &bindings); err != nil {
+			return err
+		}
+		for _, event := range []*report.TaskLifecycleEvent{lifecycle.Last, lifecycle.Holding, lifecycle.EffectiveStop} {
+			if event != nil && event.ID == id {
+				event.CutBindings = &bindings
+			}
+		}
+	}
+	return rows.Err()
+}
+
 func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *report.TaskLifecycleEvent, payload taskLifecyclePayload, stops, child bool) report.TaskLifecycle {
 	moved := slices.Contains(payload.Changed, "status")
 	person := event.Actor.Kind == "user" && event.Actor.ID != ""
@@ -131,9 +169,11 @@ func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *re
 		}
 	case payload.LegionLabelChange == "removed":
 		event.Cause = "label_removed"
-	case event.Status == "backlog" && payload.Rights && !moved:
+	case moved && event.Status == "backlog" && event.WriterRole == "managing_parent":
+		event.Cause = "backlog"
+	case stops && event.Status == "backlog" && payload.Rights && !moved:
 		event.Cause, event.ExplicitStop = "backlog", true
-	case stops || moved && slices.Contains([]string{"backlog", "icebox", "triage"}, event.Status):
+	case stops:
 		event.Cause = "backlog"
 	}
 	if event.Cause != "" {
@@ -145,6 +185,7 @@ func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *re
 		if event.WriterRole == "managing_parent" && !event.ExplicitStop && event.Cause == "backlog" {
 			return state
 		}
+		state.EffectiveStop = event
 		if state.Holding == nil {
 			state.Holding = event
 		}
@@ -172,18 +213,24 @@ func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *re
 	if moved {
 		state.UnattributedTodo = nil
 	}
-	proof, _ := strconv.ParseInt(string(payload.TodoAfterStop), 10, 64)
-	if !child && moved && !controller && event.Actor.Kind == "session" {
-		project, ok := contracts.IssueProject(issue)
-		if ok && event.Actor.ID == contracts.LegionDaemonSessionPrefix+project {
-			state.UnattributedTodo = &report.TaskLifecycleEventRef{ID: event.ID, Seq: event.Seq}
+	if payload.TaskResumes != nil {
+		if !*payload.TaskResumes {
 			return state
 		}
-	}
-	if person && proof > 0 && proof == state.HoldSeq {
-		event.StopProof = proof
-	} else if !moved || !person && !(child && (controller || sessionOwnsLifecycleStop(state.Holding, issue) && event.Actor == state.Holding.Actor)) {
-		return state
+	} else {
+		proof, _ := strconv.ParseInt(string(payload.TodoAfterStop), 10, 64)
+		if !child && moved && !controller && event.Actor.Kind == "session" {
+			project, ok := contracts.IssueProject(issue)
+			if ok && event.Actor.ID == contracts.LegionDaemonSessionPrefix+project {
+				state.UnattributedTodo = &report.TaskLifecycleEventRef{ID: event.ID, Seq: event.Seq}
+				return state
+			}
+		}
+		if person && proof > 0 && proof == state.HoldSeq {
+			event.StopProof = proof
+		} else if !moved || !person && !(child && (controller || sessionOwnsLifecycleStop(state.Holding, issue) && event.Actor == state.Holding.Actor)) {
+			return state
+		}
 	}
 	event.By, event.BySeq, event.ClearsSeq = state.Holding.By, state.Holding.BySeq, state.HoldSeq
 	state.Holding, state.Resumed, state.HoldSeq = nil, event, 0

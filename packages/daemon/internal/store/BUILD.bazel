@@ -55,6 +55,7 @@ go_library(
         "task_launch_branch.go",
         "task_launch_settled.go",
         "task_retry.go",
+        "task_stop_cut.go",
         "task_wait.go",
         "task_workflow_import.go",
         "task_workflow_prepared_basis.go",

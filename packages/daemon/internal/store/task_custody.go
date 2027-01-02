@@ -711,8 +711,11 @@ func retainHistoricalTaskScope(ctx context.Context, tx pgx.Tx, scope runtime.Exe
 		return "", err
 	}
 	_, err = tx.Exec(ctx, `update execution_scopes s set ended_at = now(), end_kind = 'start-refused'
-		where s.claim_token = $1 and s.generation = $2 and s.start_binding = ''
-		  and s.issued_at is null and s.locator is null and s.ended_at is null
+		where s.claim_token = $1 and s.generation = $2
+		  and s.locator is null and s.ended_at is null
+		  and (s.start_binding = '' and s.issued_at is null or exists (select from task_agent_launches l
+		    where l.claim_token = s.claim_token and l.process_generation = s.generation
+		      and l.binding_id::text = s.start_binding))
 		  and coalesce((select bool_and(exists (select from processed_events e where e.source = 'task-start-refusal'
 		    and e.event_id = l.binding_id::text || ':' || l.process_generation::text))
 		    from task_agent_launches l where l.claim_token = s.claim_token and l.process_generation = s.generation), false)`,
@@ -1391,14 +1394,14 @@ func (s *Store) RecordTaskProcessExit(ctx context.Context, saved SavedTaskLaunch
 	})
 }
 
-func sealRefusedUnboundTaskStart(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
+func sealRefusedUnboundTaskStart(ctx context.Context, tx pgx.Tx, c supervise.Claim, binding string) error {
 	tag, err := tx.Exec(ctx, `update execution_scopes s set ended_at = now(), end_kind = 'start-refused'
 		where s.claim_token = $1 and s.generation = $2 and s.issue = $3
-		  and s.ended_at is null and s.issued_at is null and s.locator is null and s.start_binding = ''
+		  and s.ended_at is null and s.issued_at is null and s.locator is null and s.start_binding in ('', $4)
 		  and exists (select from claims c where c.token = s.claim_token and c.generation = s.generation
 		    and c.issue = s.issue and c.locator is null)
 		  and not exists (select from task_agent_launches l where l.claim_token = s.claim_token
-		    and l.process_generation = s.generation)`, c.Token, c.Generation, c.Issue)
+		    and l.process_generation = s.generation)`, c.Token, c.Generation, c.Issue, binding)
 	if err != nil || tag.RowsAffected() == 0 {
 		return err
 	}

@@ -845,49 +845,77 @@ func TestAMemberANonRootStopLeftAtAdmittedIsNotReenteredWhenItsDoneRootRunsAgain
 
 func TestAStoppedRootNeedsAnAuthorizedTodoEvenAfterSpecApproval(t *testing.T) {
 	t.Parallel()
-	rig := seedStopTree(t, nil)
-	rig.personMove(ownerRoot, "backlog", true)
-	inTx(t, rig.pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutGate(t.Context(), tx, record.DesignGate{Issue: ownerRoot, ArtifactID: "artifact-root", LatestVersion: 3,
-			ApprovedVersion: new(2)}); err != nil {
-			t.Fatalf("put the gate: %v", err)
-		}
-	})
-	before := issue(t, rig.pool, ownerRoot)
-	view := &dispatch.Issue{Key: ownerRoot, Project: testProject, Title: before.Title, Status: "backlog", Labels: []string{dispatch.LegionLabel},
-		HandedOver: true, PrimaryArtifactID: "artifact-root"}
-	approval := record.EventMark{Seq: before.LastDispatchSeq + 1, At: fixedNow}
-	applyFact(t, rig.pool, rig.admission, "approved", intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved,
-		Version: 3, Mark: approval, Actor: alice, Issue: view})
-	wantWrite := record.PersonHandoverStatusWrite("todo", "backlog")
-	wantWrite.ApprovalSeq = approval.Seq
-	var handover bool
-	for _, row := range effects(t, rig.pool) {
-		if write, ok := row.payload.(record.StatusWrite); ok && row.issue == ownerRoot {
-			handover = handover || reflect.DeepEqual(write, wantWrite)
-		}
-	}
-	if !handover {
-		t.Fatalf("approval of %s's primary spec queued no todo naming its event sequence %d", ownerRoot, approval.Seq)
-	}
-	rig.applyEvent("unowned-todo", intake.DispatchIssue{Key: ownerRoot, ResolvedRepo: before.Repo, Seq: before.LastDispatchSeq + 2, Type: "issue.updated",
-		Status: "todo", Title: before.Title, Rank: before.Rank, HandedOver: true, DaemonActor: true, StatusChanged: true})
-	settleOwedPasses(t, rig.pool, rig.admission)
-	if root := issue(t, rig.pool, ownerRoot); !root.Lingers() || root.Generation != before.Generation || root.StoppedBy != ownerRoot {
-		t.Fatalf("%s after a daemon todo stands at %s, generation %d, linger %v, stopped by %q; want the same stopped run",
-			ownerRoot, root.Phase, root.Generation, root.LingerUntil, root.StoppedBy)
-	}
-	rig.personMove(ownerRoot, "backlog", true)
-	rig.personMove(ownerRoot, "todo", true)
-	settleOwedPasses(t, rig.pool, rig.admission)
-	if root := issue(t, rig.pool, ownerRoot); root.Lingers() || root.Generation != before.Generation+1 || root.StoppedBy != "" {
-		t.Fatalf("%s after its person's todo stands at %s, generation %d, stopped by %q; want a new run with no stop",
-			ownerRoot, root.Phase, root.Generation, root.StoppedBy)
-	}
-	for _, key := range []string{ownerChild, ownerGrandchild, ownerSibling, ownerNephew} {
-		if got := issue(t, rig.pool, key); got.Phase != phase.Done || got.StoppedBy != ownerRoot {
-			t.Errorf("%s after its root's resume stands at %s, stopped by %q; want it still held by %s", key, got.Phase, got.StoppedBy, ownerRoot)
-		}
+	for _, parked := range []string{"backlog", "icebox"} {
+		t.Run(parked, func(t *testing.T) {
+			t.Parallel()
+			rig := seedStopTree(t, nil)
+			rig.personMove(ownerRoot, parked, true)
+			inTx(t, rig.pool, func(tx pgx.Tx) {
+				if err := record.NewStore().PutGate(t.Context(), tx, record.DesignGate{Issue: ownerRoot, ArtifactID: "artifact-root", LatestVersion: 3,
+					ApprovedVersion: new(2)}); err != nil {
+					t.Fatalf("put the gate: %v", err)
+				}
+			})
+			before := issue(t, rig.pool, ownerRoot)
+			if before.StoppedBy != ownerRoot || before.Status != parked {
+				t.Fatalf("premise: root stopped by %q at %s, want its own stop at %s", before.StoppedBy, before.Status, parked)
+			}
+			priorSlots, priorStarts := slots(t, rig.pool), startsOf(t, rig.pool, ownerRoot)
+			priorEffects := len(effects(t, rig.pool))
+			view := &dispatch.Issue{Key: ownerRoot, Project: testProject, Title: before.Title, Status: parked, Labels: []string{dispatch.LegionLabel},
+				HandedOver: true, PrimaryArtifactID: "artifact-root"}
+			approval := intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved,
+				Version: 3, Mark: record.EventMark{Seq: before.LastDispatchSeq + 1, At: fixedNow}, Actor: alice, Issue: view}
+			requireApproval := func() {
+				t.Helper()
+				inTx(t, rig.pool, func(tx pgx.Tx) {
+					gates, err := record.NewStore().GatesOf(t.Context(), tx, ownerRoot)
+					gate := record.SpecGate(gates)
+					if err != nil || gate == nil || gate.ApprovedVersion == nil || *gate.ApprovedVersion != 3 {
+						t.Fatalf("the stopped root lost its version 3 approval: %+v (%v)", gates, err)
+					}
+				})
+			}
+			for _, action := range []string{"approval", "replay"} {
+				applyFact(t, rig.pool, rig.admission, "approved", approval)
+				settleOwedPasses(t, rig.pool, rig.admission)
+				for _, row := range effects(t, rig.pool)[priorEffects:] {
+					if row.issue == ownerRoot && row.kind == record.OutboxKindDispatchStatus {
+						t.Fatalf("%s queued a status write despite the stop: %+v", action, row.payload)
+					}
+				}
+				if root := issue(t, rig.pool, ownerRoot); root.Status != parked || root.Generation != before.Generation ||
+					root.StoppedBy != ownerRoot || root.StopSeq != before.StopSeq {
+					t.Fatalf("%s changed the stopped run: %+v", action, root)
+				}
+				if !reflect.DeepEqual(slots(t, rig.pool), priorSlots) || !reflect.DeepEqual(startsOf(t, rig.pool, ownerRoot), priorStarts) {
+					t.Fatalf("%s changed the slots or starts of the stopped root", action)
+				}
+				requireApproval()
+			}
+			moveSeq := before.LastDispatchSeq + 2
+			rig.applyEvent("approval-todo-echo", intake.DispatchIssue{Key: ownerRoot, ResolvedRepo: before.Repo, Seq: moveSeq, Type: "issue.updated",
+				Status: "todo", Title: before.Title, Rank: before.Rank, HandedOver: true, DaemonActor: true, StatusChanged: true,
+				StatusMoveSeq: moveSeq, PersonActor: alice.ID, Requester: record.RequesterPerson})
+			settleOwedPasses(t, rig.pool, rig.admission)
+			if root := issue(t, rig.pool, ownerRoot); !root.Lingers() || root.Generation != before.Generation || root.StoppedBy != ownerRoot {
+				t.Fatalf("the daemon's old approval echo changed the stopped run: %+v", root)
+			}
+			rig.personMove(ownerRoot, parked, true)
+			rig.personMove(ownerRoot, "todo", true)
+			settleOwedPasses(t, rig.pool, rig.admission)
+			if root := issue(t, rig.pool, ownerRoot); root.Lingers() || root.Generation != before.Generation+1 || root.StoppedBy != "" {
+				t.Fatalf("the person's own Todo did not resume exactly one generation: %+v", root)
+			}
+			if starts := startsOf(t, rig.pool, ownerRoot); len(starts) != len(priorStarts)+1 {
+				t.Fatalf("the person's own Todo added %d starts, want one", len(starts)-len(priorStarts))
+			}
+			for _, key := range []string{ownerChild, ownerGrandchild, ownerSibling, ownerNephew} {
+				if got := issue(t, rig.pool, key); got.Phase != phase.Done || got.StoppedBy != ownerRoot {
+					t.Errorf("%s after its root's resume stands at %s, stopped by %q; want it still held by %s", key, got.Phase, got.StoppedBy, ownerRoot)
+				}
+			}
+		})
 	}
 }
 

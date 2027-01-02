@@ -572,7 +572,7 @@ func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, genera
 				return fmt.Errorf("stop %s generation %d: its launcher did not prove the scope ended", loc.Claim, generation)
 			}
 			command := shimwire.LauncherStop{ID: "scope-stop-" + rand.Text(), Generation: generation,
-				ProveScope: true, GraceMs: int(r.stopGrace.Milliseconds())}
+				ProveScope: true, GraceMs: max(1, int(r.stopGrace.Milliseconds()))}
 			if err := r.paneLaunchers.Stop(ctx, loc.Claim, loc.LauncherID(), command); err != nil {
 				return err
 			}

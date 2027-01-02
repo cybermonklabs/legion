@@ -866,6 +866,198 @@ func TestRealTmuxTaskScopeStopRequiresTheExactPeerAndEnd(t *testing.T) {
 	}
 }
 
+func TestRealTmuxWriterScopeSurvivesLostReplyAndRejectsPaneReuse(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	spec := r.spec("LEGION-20", "LEGION-20", claim.RoleImplementer)
+	nextToken := "next-" + spec.BootToken
+	socket := filepath.Join(r.dir, "scope.sock")
+	addr := "unix://" + socket
+	writerProgram := filepath.Join(r.dir, "omp")
+	if err := os.WriteFile(writerProgram, []byte(`#!/bin/sh
+/bin/sh -c 'while printf "write\n" >>"$1"; do /bin/sleep 0.05; done' writer "$1" &
+echo "$!" >"$1.pid"
+wait
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	type paneWriter struct {
+		loc  runtime.Locator
+		gen  uint64
+		path string
+	}
+	var active atomic.Pointer[paneWriter]
+	type receipt struct {
+		paneWriter
+		writes []byte
+		err    error
+	}
+	lostReply := errors.New("the proof reply was lost when the stream stopped")
+	listen := func(lost bool) (*Runtime, *stream.Listener, context.CancelFunc, <-chan receipt) {
+		t.Helper()
+		received := make(chan receipt, 1)
+		life, cancel := context.WithCancel(ctx)
+		t.Cleanup(cancel)
+		listener, err := stream.Listen(life, addr, func(boot string) (claim.Token, uint64, bool, bool, error) {
+			switch boot {
+			case spec.BootToken:
+				return spec.Claim, 1, false, true, nil
+			case nextToken:
+				return spec.Claim, 2, false, true, nil
+			default:
+				return "", 0, false, false, nil
+			}
+		}, stream.Options{
+			RPCTimeout: testwait.Remaining(t), Log: quietLog(),
+			RecordTaskScopeEnd: func(ctx context.Context, token claim.Token, gen uint64, pid int) error {
+				writer := active.Load()
+				if writer == nil || token != writer.loc.Claim || gen != writer.gen {
+					return errors.New("scope proof named another process")
+				}
+				writes, err := os.ReadFile(writer.path)
+				if err := r.rt.VerifyTaskScopePeer(ctx, writer.loc, pid); err != nil {
+					return err
+				}
+				select {
+				case received <- receipt{paneWriter: *writer, writes: writes, err: err}:
+				default:
+				}
+				if err != nil {
+					return err
+				}
+				if lost {
+					return lostReply
+				}
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.newRuntime(func(o *Options) { o.Conns = listener }), listener, cancel, received
+	}
+	command := func(boot string, writes string, gen uint64) string {
+		t.Helper()
+		tokenFile := filepath.Join(r.dir, "scope-token-"+strconv.FormatUint(gen, 10))
+		if err := os.WriteFile(tokenFile, []byte(boot+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{r.legion, "worker-shim", "--dir", r.dir, "--connect", addr, "--boot-token-file", tokenFile,
+			"--" + shimwire.FreezeWritersFlag, "--", writerProgram, writes}
+		for i := range args {
+			args[i] = shellprefix.Word(args[i])
+		}
+		return "exec " + strings.Join(args, " ")
+	}
+	observedLocator := func(window, pane, writes string, gen uint64) runtime.Locator {
+		t.Helper()
+		pid, err := strconv.Atoi(r.mustTmux("display-message", "-p", "-t", pane, "#{pane_pid}"))
+		if err != nil || pid <= 0 {
+			t.Fatalf("read the exact live pane PID: %d (%v)", pid, err)
+		}
+		ticks, alive, err := r.rt.startTicks(pid)
+		if err != nil || !alive {
+			t.Fatalf("read the pane process identity: alive=%t (%v)", alive, err)
+		}
+		loc := runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: spec.Claim, Incarnation: fmt.Sprintf("%d:%d", pid, ticks),
+			Tmux: &runtime.TmuxLocator{Window: window, Pane: pane}}
+		active.Store(&paneWriter{loc: loc, gen: gen, path: writes})
+		return loc
+	}
+	awaitWrite := func(path string, after int64) int64 {
+		t.Helper()
+		return testwait.Until(t, "the same pane writer to append to "+path, func() (int64, bool) {
+			info, err := os.Stat(path)
+			if err != nil {
+				return 0, false
+			}
+			return info.Size(), info.Size() > after
+		})
+	}
+	wantProof := func(received <-chan receipt, loc runtime.Locator, gen uint64) []byte {
+		t.Helper()
+		got := testwait.Receive(t, "the authenticated shim's writer scope end", received)
+		if got.gen != gen || got.loc.Claim != loc.Claim || got.loc.Incarnation != loc.Incarnation || *got.loc.Tmux != *loc.Tmux {
+			t.Fatalf("scope proof names %s generation %d, want %s generation %d", got.loc.Label(), got.gen, loc.Label(), gen)
+		}
+		if got.err != nil || len(got.writes) == 0 {
+			t.Fatalf("read %s at its scope witness: %d bytes (%v)", got.path, len(got.writes), got.err)
+		}
+		return got.writes
+	}
+
+	rt, first, cancel, firstProof := listen(true)
+	firstWrites := filepath.Join(r.dir, "original-writes")
+	ids := strings.Fields(r.mustTmux("-f", "/dev/null", "new-session", "-d", "-s", rt.Socket(), "-c", r.dir,
+		"-P", "-F", "#{window_id}\t#{pane_id}", command(spec.BootToken, firstWrites, 1)))
+	if len(ids) != 2 {
+		t.Fatalf("the runtime did not start an identified pane: %q", ids)
+	}
+	r.mustTmux("set-option", "-w", "-t", ids[1], "remain-on-exit", "on")
+	original := observedLocator(ids[0], ids[1], firstWrites, 1)
+	if _, err := first.Await(ctx, spec.Claim); err != nil {
+		t.Fatal(err)
+	}
+	awaitWrite(firstWrites, 0)
+	if err := rt.TrackTaskScope(ctx, original, 1); err != nil {
+		t.Fatalf("track the exact original shim: %v", err)
+	}
+	if err := rt.StopTaskScope(ctx, original, 1); err == nil {
+		t.Fatal("scope completion did not wait for the unrecorded proof")
+	}
+	atWitness := wantProof(firstProof, original, 1)
+	cancel()
+	testwait.Eventually(t, "the first daemon to remove its socket", func() bool {
+		_, err := os.Stat(socket)
+		return errors.Is(err, os.ErrNotExist)
+	})
+	rt, second, _, secondProof := listen(false)
+	if replayed := wantProof(secondProof, original, 1); !slices.Equal(atWitness, replayed) {
+		t.Fatalf("the original writer appended between the first and replayed scope witnesses: %d then %d bytes", len(atWitness), len(replayed))
+	}
+	inc, err := parseIncarnation(original.Incarnation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the original shim to retire while its dead pane is retained", paced(costlyPace, func() (string, bool) {
+		ticks, alive, err := rt.startTicks(inc.pid)
+		if err != nil {
+			t.Fatalf("read the recorded process %s: %v", original.Incarnation, err)
+		}
+		if alive && ticks == inc.ticks {
+			return "the exact original process still exists", false
+		}
+		pane := r.mustTmux("display-message", "-p", "-t", ids[1], "#{pane_id} #{pane_dead}")
+		return pane, pane == ids[1]+" 1"
+	}))
+	if observed := probe(t, rt, original); observed.Kind != runtime.NotRecordedProcess {
+		t.Fatalf("probe of the retained dead pane = %+v, want %s", observed, runtime.NotRecordedProcess)
+	}
+	secondWrites := filepath.Join(r.dir, "replacement-writes")
+	r.mustTmux("respawn-pane", "-t", ids[1], command(nextToken, secondWrites, 2))
+	successor := observedLocator(ids[0], ids[1], secondWrites, 2)
+	if successor.Incarnation == original.Incarnation {
+		t.Fatal("the reused pane did not acquire a distinct process identity")
+	}
+	if _, err := second.Await(ctx, spec.Claim); err != nil {
+		t.Fatal(err)
+	}
+	awaitWrite(secondWrites, 0)
+	if err := rt.StopTaskScope(ctx, original, 1); err == nil {
+		t.Fatal("the old locator proved the scope end of a new generation")
+	}
+	afterOldReplay := awaitWrite(secondWrites, 0)
+	awaitWrite(secondWrites, afterOldReplay)
+	if after, err := os.ReadFile(firstWrites); err != nil || !slices.Equal(atWitness, after) {
+		t.Fatalf("the original writer changed after its first scope witness and pane reuse: %d then %d bytes (%v)", len(atWitness), len(after), err)
+	}
+	if err := rt.StopTaskScope(ctx, successor, 2); err != nil {
+		t.Fatalf("end the exact replacement process scope: %v", err)
+	}
+	wantProof(secondProof, successor, 2)
+}
+
 // TestRealTmuxShimWithoutKernelChildrenLists runs both processes under one Unix
 // account. TestPaneShimCallersFindTheChildWithoutKernelLists tests the choice of
 // UID when the wrapper and shim belong to different users.

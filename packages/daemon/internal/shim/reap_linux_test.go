@@ -20,10 +20,11 @@ import (
 )
 
 type reapHelperPlan struct {
-	Address   string
-	Env       []string
-	Reap      bool
-	TaskScope bool
+	Address       string
+	Env           []string
+	Reap          bool
+	TaskScope     bool
+	FreezeWriters bool
 }
 
 func TestReapingShimHelper(t *testing.T) {
@@ -38,7 +39,8 @@ func TestReapingShimHelper(t *testing.T) {
 	}
 	code, err := shim.Run(context.Background(), shim.Config{
 		Network: "unix", Address: plan.Address, BootToken: bootToken, Argv: []string{fakeOMPCopy(t)},
-		Env: plan.Env, Grace: grace, ReapOrphans: plan.Reap, TaskScope: plan.TaskScope, Log: os.Stdout,
+		Env: plan.Env, Grace: grace, ReapOrphans: plan.Reap, TaskScope: plan.TaskScope,
+		FreezeWriters: plan.FreezeWriters, Log: os.Stdout,
 	})
 	fmt.Printf("reap-helper code=%d error=%v\n", code, err)
 	os.Exit(0)
@@ -93,12 +95,28 @@ func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T
 
 func TestTaskScopeEndSurvivesDaemonRestartWithDetachedWriter(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		taskScope     bool
+		freezeWriters bool
+	}{
+		{name: "task_scope", taskScope: true},
+		{name: "plain_tmux", freezeWriters: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskScopeEndSurvivesDaemonRestart(t, tc.taskScope, tc.freezeWriters)
+		})
+	}
+}
+
+func taskScopeEndSurvivesDaemonRestart(t *testing.T, taskScope, freezeWriters bool) {
+	t.Helper()
 	path := socketPath(t)
 	first := listen(t, path)
 	child := newOMP(t)
-	shimProcess := startReapHelper(t, reapHelperPlan{Address: path, Env: child.env, TaskScope: true})
+	shimProcess := startReapHelper(t, reapHelperPlan{Address: path, Env: child.env, TaskScope: taskScope, FreezeWriters: freezeWriters})
 	begin := first.accept(t)
-	const capableHello = `{"type":"hello_ack","recordTaskScopeEnd":true}`
+	const capableHello = `{"type":"hello_ack","recordTaskScopeEnd":true,"recordWriterScopeEnd":true}`
 	begin.expectHello(t)
 	begin.sendLine(t, capableHello)
 	workerPID := readyPID(t, begin.expectRaw(t, "fake_ready"))
@@ -139,7 +157,19 @@ func TestTaskScopeEndSurvivesDaemonRestartWithDetachedWriter(t *testing.T) {
 	if err := syscall.Kill(workerPID, syscall.SIGKILL); err != nil {
 		t.Fatalf("end the worker while its daemon is down: %v", err)
 	}
-	awaitOrphanReaped(t, writerPID)
+	var atWitness []byte
+	checkWrites := func() {
+		t.Helper()
+		writes, err := os.ReadFile(marker)
+		if err != nil || !bytes.HasPrefix(writes, []byte("writing\n")) {
+			t.Fatalf("read the detached writer at its scope witness: %q (%v)", writes, err)
+		}
+		if atWitness == nil {
+			atWitness = writes
+		} else if !bytes.Equal(atWitness, writes) {
+			t.Fatalf("the detached writer wrote between scope witnesses: before %q, after %q", atWitness, writes)
+		}
+	}
 	assertRunningHelper(t, unrelated.Process.Pid)
 
 	for range 2 {
@@ -153,6 +183,7 @@ func TestTaskScopeEndSurvivesDaemonRestartWithDetachedWriter(t *testing.T) {
 				break
 			}
 		}
+		checkWrites()
 		if err := restarted.ln.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -164,9 +195,14 @@ func TestTaskScopeEndSurvivesDaemonRestartWithDetachedWriter(t *testing.T) {
 	last.expectHello(t)
 	last.sendLine(t, capableHello)
 	last.expectRaw(t, shimwire.TaskScopeEndedFrame)
+	checkWrites()
+	awaitOrphanReaped(t, writerPID)
 	last.sendLine(t, `{"type":"task_process_scope_recorded"}`)
 	if code := shimProcess.wait(t); code != 128+int(syscall.SIGKILL) {
 		t.Fatalf("shim exited with %d after release, want the wrapped worker's signal status", code)
+	}
+	if after, err := os.ReadFile(marker); err != nil || !bytes.Equal(atWitness, after) {
+		t.Fatalf("the detached writer wrote after its first scope witness: before %q, after %q (%v)", atWitness, after, err)
 	}
 	assertRunningHelper(t, unrelated.Process.Pid)
 }

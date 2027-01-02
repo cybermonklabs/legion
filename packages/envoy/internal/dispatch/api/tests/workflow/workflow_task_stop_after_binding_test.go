@@ -108,6 +108,40 @@ func TestAStopAfterALaunchIsBoundRefusesThatLaunchAfterTheIssueResumes(t *testin
 				t.Fatalf("before the resume Dispatch holds the protected merge %t, the issue is %s with %d work attempts; want the merge, backlog and the one attempt",
 					mergeRead(testserver.TourPerson("alice")), status, started)
 			}
+			readLifecycle := func(as testserver.TourCaller) legionkit.IssueWorkflowSnapshotForTest {
+				t.Helper()
+				r := rig.Call(t, http.MethodGet, "/workflow", as, nil)
+				facts := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the stopped work", r, http.StatusOK))
+				if facts.Lifecycle == nil || facts.Lifecycle.HoldSeq <= 0 {
+					t.Fatalf("the parked issue has no stop sequence: %+v", facts.Lifecycle)
+				}
+				return facts
+			}
+			person := testserver.TourPerson("alice")
+			firstStop := readLifecycle(person).Lifecycle.HoldSeq
+			for _, parked := range []string{"icebox", "backlog"} {
+				apitest.SetIssueStatus(t, rig.Handler, issue, parked)
+				apitest.WantStatus(t, "the bound worker remains stopped", rig.Call(t, http.MethodGet, path, worker, nil), http.StatusConflict)
+				apitest.WantStatus(t, "the first assignment remains refused", asDaemon(), http.StatusConflict)
+				if held := readLifecycle(person).Lifecycle.HoldSeq; held != firstStop {
+					t.Fatalf("moving within parked statuses changed the first stop from %d to %d", firstStop, held)
+				}
+			}
+			if public := readLifecycle(person).Lifecycle.EffectiveStop; public == nil || public.CutBindings != nil {
+				t.Fatalf("a person must see the stop but not its launch bindings: %+v", public)
+			}
+			if team := readLifecycle(rig.Daemon).Lifecycle.EffectiveStop; team == nil || team.CutBindings == nil ||
+				!slices.Equal(*team.CutBindings, []string{binding}) {
+				t.Fatalf("the executing team's daemon did not receive the original binding: %+v", team)
+			}
+			switch reply := rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]string{"status": "todo"}); reply.Code {
+			case http.StatusOK, http.StatusForbidden, http.StatusConflict:
+				if held := readLifecycle(person).Lifecycle.HoldSeq; held != firstStop {
+					t.Fatalf("the daemon's own Todo changed the first stop from %d to %d", firstStop, held)
+				}
+			default:
+				t.Fatalf("the daemon's Todo returned HTTP %d", reply.Code)
+			}
 			for _, status := range route.resumed {
 				apitest.SetIssueStatus(t, rig.Handler, issue, status)
 			}

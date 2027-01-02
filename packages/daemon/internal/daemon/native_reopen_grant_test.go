@@ -414,6 +414,14 @@ exec git --git-dir="$CONTINUATION_ORIGIN" update-ref "${6#ref=}" "${8#sha=}" 000
 
 func reopenByScratchController(t *testing.T, board *scratchDispatch, daemon *dispatch.HTTPClient, issue string) {
 	t.Helper()
+	status, body := scratchControllerTodo(t, board, daemon, issue)
+	if status != http.StatusOK {
+		t.Fatalf("the controller's todo returned %d %s, want 200", status, body)
+	}
+}
+
+func scratchControllerTodo(t *testing.T, board *scratchDispatch, daemon *dispatch.HTTPClient, issue string) (int, []byte) {
+	t.Helper()
 	session := uuid.NewString()
 	proof, err := daemon.PutProjectController(t.Context(), "LEGION", dispatch.ProjectControllerPublication{StatusSession: &session, Revision: 1})
 	if err != nil || proof.StatusSession == nil || *proof.StatusSession != session {
@@ -425,13 +433,10 @@ func reopenByScratchController(t *testing.T, board *scratchDispatch, daemon *dis
 	}
 	token := sharedScratchBroker().mint(session, "LEGION", false, keyThumbprint(t, key))
 	client := &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
-	status, body := dispatchAnswerWithClient(t, client, board.base, http.MethodPatch, "/api/v1/issues/"+issue,
+	return dispatchAnswerWithClient(t, client, board.base, http.MethodPatch, "/api/v1/issues/"+issue,
 		map[string]any{"status": "todo", "expected_sequence": scratchIssueOf(t, board.base, issue).LastSeq}, func(request *http.Request) {
 			request.Header.Set("Authorization", "DPoP "+token)
 		})
-	if status != http.StatusOK {
-		t.Fatalf("the controller's todo returned %d %s, want 200", status, body)
-	}
 }
 
 func checkScratchRequestWithdrawal(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, started record.Issue, requester claim.Role) {

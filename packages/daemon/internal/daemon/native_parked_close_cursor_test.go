@@ -78,7 +78,7 @@ func TestNativeParkedReopenRecoversWithheldCloseAndFailureBeforeAdvancing(t *tes
 					}
 					if tc.legacyFold {
 						hold := &report.TaskLifecycleEvent{ID: parked.ID, Seq: parked.Seq, By: key, BySeq: parked.Seq, Labeled: true,
-							Status: "backlog", Cause: "backlog", Actor: report.TaskLifecycleActor{Kind: "user", ID: "smoke"}}
+							Status: "backlog", Cause: "backlog", Actor: report.TaskLifecycleActor{Kind: "user", ID: "smoke"}, CutBindings: new([]string{})}
 						snapshot.Lifecycle = &report.TaskLifecycle{Last: hold, Holding: hold, HoldSeq: hold.Seq, CloseSeq: closed.Seq}
 					}
 					_ = json.NewEncoder(w).Encode(snapshot)

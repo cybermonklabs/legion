@@ -18,6 +18,13 @@
       "format": "int64",
       "type": "integer"
     },
+    "cut_bindings": {
+      "description": "Confirmed launch bindings of the executing team before this stop. Only that team's daemon receives this field.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "event_id": {
       "format": "int64",
       "type": "integer"

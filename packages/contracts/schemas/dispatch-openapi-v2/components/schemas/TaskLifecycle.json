@@ -5,6 +5,9 @@
       "format": "int64",
       "type": "integer"
     },
+    "effective_stop": {
+      "$ref": "#/components/schemas/TaskLifecycleEvent"
+    },
     "hold_sequence": {
       "format": "int64",
       "type": "integer"

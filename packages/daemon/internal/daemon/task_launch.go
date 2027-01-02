@@ -125,6 +125,7 @@ const (
 	taskWorkReleased taskWorkHold = "the project is being released"
 	taskWorkPaused   taskWorkHold = "the project is paused"
 	taskWorkStopped  taskWorkHold = "the issue is stopped"
+	taskWorkCutting  taskWorkHold = "the original execution has not ended"
 	taskWorkUnread   taskWorkHold = "the daemon could not read it"
 )
 
@@ -175,6 +176,13 @@ func (w *workflowRuntime) taskWorkHold(ctx context.Context, issue string) (taskW
 	}
 	if stoppedBy != "" {
 		return taskWorkStopped, nil
+	}
+	pending, err := w.taskStopCutPending(ctx, issue)
+	if err != nil {
+		return taskWorkUnread, err
+	}
+	if pending {
+		return taskWorkCutting, nil
 	}
 	return taskWorkFree, nil
 }
@@ -836,6 +844,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		issue, tree = outside, team.Tree
 	} else {
+		if !afterClose {
+			if waiting, err := w.taskTeamStartWaits(ctx, snapshot); waiting || err != nil {
+				return err
+			}
+		}
 		placed, err := w.bootStore.IssueTree(ctx, issue)
 		if errors.Is(err, pgx.ErrNoRows) {
 			w.deferTaskRead(snapshot.Issue, snapshot.Revision, "its issue has no recorded tree yet", err)
@@ -2343,6 +2356,15 @@ type ownStartWait struct{ claim.TaskLaunch }
 func (w *workflowRuntime) checkProcessStart(ctx context.Context, c supervise.Claim) error {
 	if err := w.podTriesStopped(ctx, c); err != nil {
 		return err
+	}
+	if c.Issue != "" && !claim.IsController(c.Role, c.Issue, c.Tree) {
+		pending, err := w.taskStopCutPending(ctx, c.Issue)
+		if err != nil {
+			return fmt.Errorf("%w: read stopped execution scopes: %w", supervise.ErrLaunchWaits, err)
+		}
+		if pending {
+			return fmt.Errorf("%w: the original execution of %s has not ended", supervise.ErrLaunchWaits, c.Issue)
+		}
 	}
 	if err := w.checkArchitectProcessStart(ctx, c); err != nil {
 		return err

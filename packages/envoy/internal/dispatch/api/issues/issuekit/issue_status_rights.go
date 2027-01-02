@@ -71,6 +71,7 @@ type statusAuthorization struct {
 	// managingAdmission is the managing architect's move of its child to todo, which the rules
 	// below decide: the admission of an unstarted child, or the return of its own park.
 	managingAdmission bool
+	managedTodo       bool
 	parkRole          string
 }
 
@@ -216,6 +217,7 @@ func (s *Server) authorizeManagementWriteAs(ctx context.Context, q core.Queryer,
 	reopensClosedChild := step.ParentBefore != nil && step.StatusBefore == "done"
 	reopenGate := listed && reopensClosedChild
 	managedTodo := child && changesStatus && status == "todo"
+	authorization.managedTodo = managedTodo && childBefore && !changesParent
 	managedTriage := childBefore && changesStatus && status == model.IssueStatusTriage
 	if (managedTodo || managedTriage) && writer.Actor.Kind != "user" && writer.Credential.IsPerson() {
 		authorization.parkRole = personParkRole

@@ -1908,6 +1908,12 @@ func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispat
 }
 
 func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	if payload.Kind == record.PersonHandoverStatusRow {
+		stopped, err := r.handoverHasStop(ctx, row.Issue)
+		if err != nil || stopped {
+			return false, err
+		}
+	}
 	person := ""
 	if payload.Kind == record.PersonHandoverStatusRow && payload.ApprovalSeq > 0 {
 		var err error
@@ -2142,6 +2148,27 @@ func (r *outbox) committedWriteSeq(ctx context.Context, row record.OutboxRow, as
 	return landed, nil
 }
 
+func (r *outbox) handoverHasStop(ctx context.Context, issue string) (bool, error) {
+	if r.pool != nil && r.records != nil {
+		stopped, err := store.ReadOnly(ctx, r.pool, "read the root's stop before handover", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			local, err := r.records.Issue(ctx, tx, issue)
+			return local != nil && local.StoppedBy != "", err
+		})
+		if err != nil || stopped {
+			return stopped, err
+		}
+	}
+	reader, ok := r.dispatch.(dispatch.WorkflowSnapshotReader)
+	if !ok {
+		return false, nil
+	}
+	workflow, err := reader.WorkflowSnapshot(ctx, issue)
+	if dispatch.NoRouteAtV2(err) {
+		return false, nil
+	}
+	return err == nil && workflow.Lifecycle != nil && workflow.Lifecycle.Holding != nil, err
+}
+
 func (r *outbox) handoverApprover(ctx context.Context, row record.OutboxRow, seq int64, read dispatch.Issue) (string, error) {
 	if seq > read.LastSeq {
 		return "", fmt.Errorf("read %s at sequence %d before applying its approval at %d", row.Issue, read.LastSeq, seq)
@@ -2160,6 +2187,10 @@ func (r *outbox) handoverApprover(ctx context.Context, row record.OutboxRow, seq
 	approval, ok := fact.(intake.DispatchArtifact)
 	if !ok || approval.Mark.Seq != seq || approval.ArtifactID != read.PrimaryArtifactID || !approval.PersonApproval() {
 		return "", nil
+	}
+	stopped, err := intake.StopNoticeBetween(events[1:], seq, read.LastSeq)
+	if err != nil || stopped {
+		return "", err
 	}
 	change, err := intake.NewestStatusChange(events[1:], read.LastSeq)
 	if err != nil || change != nil {

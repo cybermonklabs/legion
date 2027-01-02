@@ -493,8 +493,10 @@ type issueWriteRows struct {
 }
 
 type issueWriteChange struct {
-	after   model.Issue
-	payload model.IssueEventPayload
+	after      model.Issue
+	payload    model.IssueEventPayload
+	stopCause  string
+	resumeHeld bool
 }
 
 type issueWriteAbove struct {

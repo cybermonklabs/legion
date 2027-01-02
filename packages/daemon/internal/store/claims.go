@@ -256,7 +256,11 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim, o
 		if err != nil {
 			return false, false, fmt.Errorf("check issue %s before issuing the process start: %w", c.Issue, err)
 		}
-		if stopped {
+		pending, err := TaskStopCutPending(ctx, tx, c.Issue)
+		if err != nil {
+			return false, false, err
+		}
+		if stopped || pending {
 			return false, false, runtime.ErrProcessStartStopped
 		}
 		var available bool
@@ -270,6 +274,13 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim, o
 		}
 		if err != nil {
 			return false, false, err
+		}
+		issued, err := MarkExecutionScopeIssued(ctx, tx, c.Token, c.Generation, binding)
+		if err != nil {
+			return false, false, err
+		}
+		if !issued {
+			return false, false, runtime.ErrProcessStartStopped
 		}
 	}
 	save := upsertClaimAndWork
@@ -304,9 +315,11 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim, o
 	if err := recordClaimScopes(ctx, tx, c, stored, over); err != nil {
 		return false, false, fmt.Errorf("put claim %s: store execution scopes: %w", c.Token, err)
 	}
-	if taskClaim && c.Locator == nil && c.ProcessStartUnissued() && supervise.RefusedTaskStartBinding(ctx, c.Generation) != "" {
-		if err := sealRefusedUnboundTaskStart(ctx, tx, c); err != nil {
-			return false, false, fmt.Errorf("put claim %s: seal the refused task start: %w", c.Token, err)
+	if taskClaim && c.Locator == nil && c.ProcessStartUnissued() {
+		if binding := supervise.RefusedTaskStartBinding(ctx, c.Generation); binding != "" {
+			if err := sealRefusedUnboundTaskStart(ctx, tx, c, binding); err != nil {
+				return false, false, fmt.Errorf("put claim %s: seal the refused task start: %w", c.Token, err)
+			}
 		}
 	}
 	if c.InfrastructureChanged {

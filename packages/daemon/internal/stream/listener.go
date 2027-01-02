@@ -472,7 +472,10 @@ func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, h
 	conn.recordTaskScopeEnd = l.recordTaskScopeEnd
 	l.registrations++
 	conn.seq, conn.generation, conn.modelTotals = l.registrations, generation, hello.ModelTotals
-	if err := conn.writer.WriteFrame(shimwire.HelloAck{RecordTaskScopeEnd: l.recordTaskScopeEnd != nil, TurnEndAcks: true}); err != nil {
+	recordsScope := l.recordTaskScopeEnd != nil
+	if err := conn.writer.WriteFrame(shimwire.HelloAck{
+		RecordTaskScopeEnd: recordsScope, RecordWriterScopeEnd: recordsScope, TurnEndAcks: true,
+	}); err != nil {
 		return nil, "connection closed before hello_ack"
 	}
 	l.conns[token] = conn
