@@ -84,7 +84,7 @@ module protocol {
     all {
       inbox != Set(),
       nondet cmd = inbox.oneOf()
-      any { exRun(cmd), exRunOpensOnly(cmd), exReconcile(cmd), exKill(cmd) },
+      any { exRun(cmd), exRunOpensOnly(cmd), exReconcile(cmd), exReconcileFails(cmd), exKill(cmd) },
     },
     exStart,
     exReleaseFails,
@@ -129,7 +129,10 @@ module protocol {
       reservedLaunch != Set(),
       nondet t = reservedLaunch.oneOf()
       nondet leaf = 1.to(4).oneOf()
-      any { dupReserveLaunch(t), claimLaunch(t), handoffLaunch(t), abortLaunch(t), closeExecFailed(t, leaf) },
+      any {
+        all { not(dupLaunch.contains(t)), dupReserveLaunch(t) },
+        claimLaunch(t), handoffLaunch(t), adoptHandoff(t), abortLaunch(t), closeExecFailed(t, leaf),
+      },
     },
   }
 
@@ -199,9 +202,13 @@ module protocol {
     if (g == 0) nextGeneration(i) == 1 and nextGenerationAllowed(i)
     else if (generationLost(i)) nextGeneration(i) == g + 1 and nextGenerationAllowed(i)
     else if (generationDrained(i)) nextGeneration(i) == g + 1
-    else nextGeneration(i) == g and not(nextGenerationAllowed(i)) and
-      (canSpawn(i) implies reaperAlive.get(i))
+    else nextGeneration(i) == g and (canSpawn(i) implies reaperAlive.get(i))
   })
+  // A lost generation can still owe evidence. A successor admitted on discharge or a drain
+  // leaves no actual tool running in the predecessor, even if the old reaper is still tracked.
+  val NoToolLeftByDischargedGeneration = physicalLive.forall(p =>
+    (CALLS.contains(p.call) and p.generation < gen.get(p.inc)) implies
+      lost.contains({ inc: p.inc, generation: p.generation, instance: p.instance }))
   val FenceClosesOpenCalls = CALLS.forall(c =>
     (fenced.contains(callInc.get(c)) and planned(c)) implies finished(c))
 
@@ -238,6 +245,7 @@ module protocol {
     MayHaveRunOnlyWithoutRecord, NoStartAfterNewerReconcile, NoStartAfterCancel, NotStartedOnlyWithoutStart,
     NoTurnFromInputAfterStop, NoLiveProcessAtStopComplete, NoStartInRetiredInstance, FenceClosesOpenCalls, ChargesOnce,
     NoUnticketedFork, NoLaunchAfterSeal, NoUnchallengedDrain, EmptyAfterChallenge, ReportIdentityUnique,
+    NoToolLeftByDischargedGeneration,
   }
 
 

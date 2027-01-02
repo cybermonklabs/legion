@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -423,7 +423,7 @@
+     val settles = settlesOnClose(i, closes)
+     all {
+       closes.forall(t => proofAllowed(t, newest)),
+-      closedLaunch' = closedLaunch.union(closes),
++      closedLaunch' = closedLaunch,
+       settledThrough' = if (settles) settledThrough.set(i, watermarkOf(i)) else settledThrough,
+       settledBasis' = if (settles) settledBasis.set(i, basisWith(i, cgroupAccepted)) else settledBasis,
+       advanceLog(1 + (if (ends) 1 else 0) + (if (settles) 1 else 0)),

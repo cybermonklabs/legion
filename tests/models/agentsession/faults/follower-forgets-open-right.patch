@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -445,7 +445,7 @@
+     val proofs = collectedProof(c)
+     all {
+       proofs.forall(t => proofAllowed(t, newest)),
+-      settleProofs(proofs, pendingDeath),
++      settleProofs(Set(), pendingDeath),
+     },
+     reaperAlive' = reaperAlive, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered,
+     physicalLive' = physicalLive, keepReaperFixedNoLaunch,

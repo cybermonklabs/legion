@@ -1,0 +1,12 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -76,8 +76,7 @@
+     handedOffReaper(runReaperTicket) or runOpensGeneration(cmd)
+ 
+   def runReservations(opens: bool, reserves: bool, t: Process): Set[TicketEvent] =
+-    (if (opens) Set(reservationEvent(runReaperTicket)) else Set()).union(
+-      if (reserves) Set({ ...reservationEvent(t), seq: rowSeq + (if (opens) 2 else 1) }) else Set())
++    if (reserves) Set(reservationEvent(t)) else Set()
+ 
+   // The log's decision on the Run's own call: the executor's checks first, then the call's
+   // reservation and fenced `tool_started`, which refuse a call whose turn was cancelled, which

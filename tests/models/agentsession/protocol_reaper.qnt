@@ -22,9 +22,20 @@ module protocol_reaper {
     keepGw, keepLease, keepDrivers, keepEx, keepLog, keepCrashes, keepGhostOnly, advanceLog(1),
   }
 
-  action endProcesses(i: int): bool = all {
-    stopPending,
-    endReaperGeneration(i, pendingStops),
+  action endProcesses(i: int): bool = any {
+    all { stopPending, endReaperGeneration(i, pendingStops) },
+    all {
+      INCARNATIONS.contains(i), busyCall == "",
+      not(stopPending) or not(reaperAlive.get(i)),
+      val proofs = proofSettlements(CALLS, newest)
+      all {
+        proofs != Set(),
+        settleProofs(proofs, pendingDeath),
+      },
+      reaperAlive' = reaperAlive, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered,
+      physicalLive' = physicalLive, keepReaperFixedNoLaunch,
+      keepGw, keepLease, keepDrivers, keepExCore, keepCrashes, keepGhostOnly, keepStop,
+    },
   }
 
   action endIdleGeneration(i: int): bool = all {
@@ -62,6 +73,9 @@ module protocol_reaper {
   action deliverReportOne(r: ReaperReport): bool = all {
     reportsSent.contains(r),
     r.request != 0,
+    // An observation answering a pending challenge uses the authenticated route. Keep the
+    // legacy route for unchallenged observations and replays without a new row.
+    pendingReaperDrain(r) == Set(),
     deliverReaperReport(r, false),
   }
 
@@ -141,7 +155,8 @@ module protocol_reaper {
     reaperDrains.filter(d => d.report == r and not(d.answered))
 
   def drainedReportMarks(r: ReaperReport): Set[TicketEvent] =
-    pendingReaperDrain(r).fold(Set(), (acc, d) => acc.union(dischargeMarks(reaperTickets(r), d.covers)))
+    if (r.inc != currentInc) Set()
+    else pendingReaperDrain(r).fold(Set(), (acc, d) => acc.union(dischargeMarks(reaperTickets(r), d.covers)))
 
   action deliverDrainedReportOne(r: ReaperReport): bool = all {
     reportsSent.contains(r),
@@ -330,12 +345,8 @@ module protocol_reaper {
     keepCgroupFixedNoLaunch, keepLaunchExceptClosed,
   }
 
-  def groupDischargeMarks(r: CgroupReport): Set[TicketEvent] = {
-    // The model's cgroup identity is the incarnation's instance. A process in another
-    // incarnation's independently opened instance can share its local number.
-    val tickets = reservedLaunch.filter(t => t.inc == r.inc and t.instance == r.instance)
-    dischargeMarks(tickets, coveredBy(tickets))
-  }
+  // The cgroup observation does not cover a fork held by an outside reaper.
+  def groupDischargeMarks(_r: CgroupReport): Set[TicketEvent] = Set()
 
   action deliverCgroupReport: bool = all {
     cgroupSent != Set(),

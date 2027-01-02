@@ -2,7 +2,7 @@
 # log says a tool that may have run did not: refutes NotStartedOnlyWithoutStart.
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -310,7 +310,7 @@
+@@ -375,7 +375,7 @@
        newest' = if (stale(cmd)) newest else newestWith(cmd),
        records' =
          if (stale(cmd)) records

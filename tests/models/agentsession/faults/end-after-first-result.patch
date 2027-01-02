@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/agentsession.qnt
 +++ b/tests/models/agentsession/agentsession.qnt
-@@ -535,9 +535,8 @@
+@@ -545,9 +545,8 @@
      val t = oRunning
      val ends = t > 0 and oTurnOf(c) == t and
        anyIn(log, e => e.kind == "tool_planned" and e.turn == t and e.status == "ends_turn" and

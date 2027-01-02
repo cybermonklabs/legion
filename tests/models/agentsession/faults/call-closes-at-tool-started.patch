@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -127,7 +127,7 @@
+       reservedLaunch' = reservedLaunch.union(reservations.map(e => e.ticket)),
+       claimedLaunch' = (if (writes) claimedLaunch.union(Set(tkt)) else claimedLaunch)
+         .union(if (opens) Set(runReaperTicket) else Set()),
+-      applyRunProofs(proofs, if (opens) Set(runReaperTicket) else Set()),
++      applyRunProofs(proofs, (if (opens) Set(runReaperTicket) else Set()).union(if (writes) Set(tkt) else Set())),
+       badLaunch' = (badLaunch or (writes and sealedAdmission(currentInc))),
+       badRetiredStart' = (badRetiredStart or (writes and retired.contains(currentInc) and nextInstance(currentInc) == instance.get(currentInc))),
+       busyCall' = if (writes) c else busyCall,

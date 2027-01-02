@@ -130,7 +130,7 @@ module agentsessionInd {
     // The log's sequence and the per-generation starts read from it.
     P::rowSeq.in(ROWS), P::genStarts.in(START_MARKS.powerset()),
     P::ticketEvents.forall(e => e.ticket.in(PROCESSES) and e.seq.in(ROWS) and e.leaf.in(0.to(4)) and
-      e.kind.in(Set("reserved", "discharged", "revoked", "exec_failed"))),
+      e.kind.in(Set("reserved", "handoff", "discharged", "revoked", "exec_failed"))),
     P::reaperDrains.forall(d => d.report.in(REPORTS) and d.covers.in(ROWS)),
     P::drainedGenerations.in(GEN_RECORDS.powerset()),
     P::cgroupKilled.in(CGROUP_REPORTS.powerset()), P::cgroupEmpty.in(CGROUP_REPORTS.powerset()),

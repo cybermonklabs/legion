@@ -318,6 +318,12 @@ module protocol_state {
   // into. Reserving an identical admission again is a duplicate: the same receipt, no new right.
   def launchOpen(t: Process): bool = claimedLaunch.contains(t) and not(closedLaunch.contains(t))
 
+  def attemptMayHaveChild(t: Process): bool =
+    not(closedLaunch.contains(t)) or ticketEvents.exists(e => e.ticket == t and e.kind == "handoff")
+
+  def handoffMark(t: Process): TicketEvent =
+    { ticket: t, kind: "handoff", seq: rowSeq, leaf: 0 }
+
   // A call that forked has a tracked child. Its inside right can still be unresolved for another
   // reservation, while the drain already knows which process it must cover.
   def callChildTracked(t: Process): bool =
@@ -391,7 +397,7 @@ module protocol_state {
       else if (starts.get(c) != 0) false
       else if (startedIn(c)) true
       else (fenceOk(epoch) or (claimedLaunch.contains(t) and not(closedLaunch.contains(t)))) and
-        not(reservedLaunch.exists(other => other.call == c and other != t and not(closedLaunch.contains(other))))
+        not(reservedLaunch.exists(other => other.call == c and other != t and attemptMayHaveChild(other)))
     // A restart on this host can speak for its predecessor's file. A committed start binds
     // the call to the same attempt even when it already has a result.
     authorized and (not(startedIn(c)) or trackedProcess(t, c)) and mayWrite

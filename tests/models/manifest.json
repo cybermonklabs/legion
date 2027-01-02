@@ -234,6 +234,7 @@
         { "name": "NoLiveProcessAtStopComplete", "kind": "hold", "stage": "simulate" },
         { "name": "NoStartInRetiredInstance", "kind": "hold", "stage": "simulate" },
         { "name": "GenerationAdmissionFollowsEvidence", "kind": "hold", "stage": "simulate" },
+        { "name": "NoToolLeftByDischargedGeneration", "kind": "hold", "stage": "simulate" },
         { "name": "FenceClosesOpenCalls", "kind": "hold", "stage": "simulate" },
         { "name": "ChargesOnce", "kind": "hold", "stage": "simulate" },
         { "name": "NoUnticketedFork", "kind": "hold", "stage": "simulate" },
@@ -482,6 +483,166 @@
           "patch": "tests/models/agentsession/faults/generation-accepts-legacy-evidence.patch",
           "violates": "GenerationAdmissionFollowsEvidence",
           "tests": ["legacyReportDoesNotAdvanceGenerationTest"]
+        },
+        {
+          "name": "call-reserves-before-reaper",
+          "patch": "tests/models/agentsession/faults/call-reserves-before-reaper.patch",
+          "violates": "GenerationAdmissionFollowsEvidence",
+          "tests": ["noCallReservationWithoutRecordedGenerationTest"]
+        },
+        {
+          "name": "claim-uses-old-registration",
+          "patch": "tests/models/agentsession/faults/claim-uses-old-registration.patch",
+          "violates": "NoLaunchAfterSeal",
+          "tests": ["claimRefusesPriorIncarnationReaperTest"]
+        },
+        {
+          "name": "claim-without-reaper-handoff",
+          "patch": "tests/models/agentsession/faults/claim-without-reaper-handoff.patch",
+          "violates": "NoUnticketedFork",
+          "tests": ["insideRightNeedsHandedOffReaperTest"]
+        },
+        {
+          "name": "receipt-uses-old-registration",
+          "patch": "tests/models/agentsession/faults/receipt-uses-old-registration.patch",
+          "violates": "NoLaunchAfterSeal",
+          "tests": ["replayReceiptRefusesPriorIncarnationTest"]
+        },
+        {
+          "name": "receipt-ignores-workspace",
+          "patch": "tests/models/agentsession/faults/receipt-ignores-workspace.patch",
+          "violates": "NoLaunchAfterSeal",
+          "tests": ["receiptRechecksCallWorkspaceAfterLeaseExpiresTest"]
+        },
+        {
+          "name": "run-omits-reaper-reservation",
+          "patch": "tests/models/agentsession/faults/run-omits-reaper-reservation.patch",
+          "violates": "NoUnticketedFork",
+          "tests": [
+            "firstRunRecordsReaperBeforeCallTest",
+            "firstRunCrashRecordsReaperBeforeCallTest"
+          ]
+        },
+        {
+          "name": "third-reservation-refused",
+          "patch": "tests/models/agentsession/faults/third-reservation-refused.patch",
+          "violates": "GenerationAdmissionFollowsEvidence",
+          "tests": ["retiredUnstartedReaperAllowsThirdReservationTest"]
+        },
+        {
+          "name": "follower-leaves-right-open",
+          "patch": "tests/models/agentsession/faults/follower-leaves-right-open.patch",
+          "violates": "NotStartedOnlyWithoutStart",
+          "tests": ["followerClosesGateTicketWhenCollectingResultTest"]
+        },
+        {
+          "name": "follower-forgets-open-right",
+          "patch": "tests/models/agentsession/faults/follower-forgets-open-right.patch",
+          "violates": "OneResultPerCall",
+          "tests": ["followerClosesGateTicketUnderExistingResultTest"]
+        },
+        {
+          "name": "call-closes-at-tool-started",
+          "patch": "tests/models/agentsession/faults/call-closes-at-tool-started.patch",
+          "violates": "NotStartedOnlyWithoutStart",
+          "tests": ["releaseFailsAfterToolStartedTest", "callHandoffFollowsToolStartedTest"]
+        },
+        {
+          "name": "log-refuses-discharged-generation",
+          "patch": "tests/models/agentsession/faults/log-refuses-discharged-generation.patch",
+          "violates": "GenerationAdmissionFollowsEvidence",
+          "tests": ["dischargedGenerationLogAcceptsSuccessorTest"]
+        },
+        {
+          "name": "log-advances-over-unreported-tool",
+          "patch": "tests/models/agentsession/faults/log-advances-over-unreported-tool.patch",
+          "violates": "NoToolLeftByDischargedGeneration",
+          "tests": ["dischargedPathRefusesUnreportedToolTest"]
+        },
+        {
+          "name": "reserve-reuses-retired-cgroup-id",
+          "patch": "tests/models/agentsession/faults/reserve-reuses-retired-cgroup-id.patch",
+          "violates": "NoStartInRetiredInstance",
+          "tests": ["replacementRejectsRetiredKernelCgroupIDTest"]
+        },
+        {
+          "name": "run-ignores-kept-proof",
+          "patch": "tests/models/agentsession/faults/run-ignores-kept-proof.patch",
+          "violates": "MayHaveRunOnlyWithoutRecord",
+          "tests": ["retryingRunSettlesOlderGateProofTest"]
+        },
+        {
+          "name": "reconcile-answers-missing-on-proof-error",
+          "patch": "tests/models/agentsession/faults/reconcile-answers-missing-on-proof-error.patch",
+          "violates": "MayHaveRunOnlyWithoutRecord",
+          "tests": ["reconcileRetriesProofSettlementErrorTest"]
+        },
+        {
+          "name": "proof-pass-requires-live-reaper",
+          "patch": "tests/models/agentsession/faults/proof-pass-requires-live-reaper.patch",
+          "violates": "NoLiveProcessAtStopComplete",
+          "tests": ["endProcessesSettlesProofWithNoDrainTest"]
+        },
+        {
+          "name": "closed-handoff-allows-retry",
+          "patch": "tests/models/agentsession/faults/closed-handoff-allows-retry.patch",
+          "violates": "NoSecondStart",
+          "tests": ["adoptedHandoffStillBlocksRetryTest"]
+        },
+        {
+          "name": "group-report-discharges-claimed-right",
+          "patch": "tests/models/agentsession/faults/group-report-discharges-claimed-right.patch",
+          "violates": "NoLiveProcessAtStopComplete",
+          "tests": ["challengedCgroupReportPreservesInsideRightTest"]
+        },
+        {
+          "name": "relayed-report-discharges-claimed-right",
+          "patch": "tests/models/agentsession/faults/relayed-report-discharges-claimed-right.patch",
+          "violates": "NoLiveProcessAtStopComplete",
+          "tests": ["relayedReaperReportPreservesInsideRightTest"]
+        },
+        {
+          "name": "helper-handoff-resurrects-reaper",
+          "patch": "tests/models/agentsession/faults/helper-handoff-resurrects-reaper.patch",
+          "violates": "NoLiveProcessAtStopComplete",
+          "tests": [
+            "helperCannotForkAfterGenerationReportedTest",
+            "helperCannotForkAfterCgroupKillTest"
+          ]
+        },
+        {
+          "name": "handoff-closes-unconsumed-right",
+          "patch": "tests/models/agentsession/faults/handoff-closes-unconsumed-right.patch",
+          "violates": "NoUnticketedFork",
+          "tests": ["handoffRefusesUnconsumedTicketTest"]
+        },
+        {
+          "name": "handoff-accepts-missing-child-tuple",
+          "patch": "tests/models/agentsession/faults/handoff-accepts-missing-child-tuple.patch",
+          "violates": "NoUnticketedFork",
+          "tests": ["handoffRequiresChildIdentityTest"]
+        },
+        {
+          "name": "ordinary-report-precedes-challenge",
+          "patch": "tests/models/agentsession/faults/ordinary-report-precedes-challenge.patch",
+          "violates": "NoUnchallengedDrain",
+          "tests": ["refusesLegacyBeforeChallengedDeliveryTest"]
+        },
+        {
+          "name": "crash-reserves-cancelled-call",
+          "patch": "tests/models/agentsession/faults/crash-reserves-cancelled-call.patch",
+          "violates": "NoStartAfterCancel",
+          "tests": [
+            "cancelledRunCrashWithOpenGenerationRefusesReservationTest",
+            "cancelledRunCrashWithoutOpenGenerationRefusesCallReservationTest",
+            "cancelledCallRefusesStandaloneReservationTest"
+          ]
+        },
+        {
+          "name": "crash-reserves-after-lease-expiry",
+          "patch": "tests/models/agentsession/faults/crash-reserves-after-lease-expiry.patch",
+          "violates": "FencedWrites",
+          "tests": ["expiredLeaseRefusesRunCrashReservationTest"]
         }
       ],
       "depths": {

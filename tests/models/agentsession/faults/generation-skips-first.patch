@@ -1,8 +1,8 @@
 # generation-skips-first refutes firstGenerationStartsAtOneTest.
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -14,7 +14,7 @@
-         cgroupAccepted.exists(r => r.inc == i and r.instance == t.instance))
+@@ -12,7 +12,7 @@
+     drainedGenerations.exists(g => g.inc == i and g.generation == gen.get(i))
  
    def nextGeneration(i: int): int =
 -    if (gen.get(i) == 0) 1

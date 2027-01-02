@@ -1,0 +1,14 @@
+--- a/tests/models/agentsession/protocol_reaper.qnt
++++ b/tests/models/agentsession/protocol_reaper.qnt
+@@ -346,7 +346,10 @@
+   }
+ 
+   // The cgroup observation does not cover a fork held by an outside reaper.
+-  def groupDischargeMarks(_r: CgroupReport): Set[TicketEvent] = Set()
++  def groupDischargeMarks(r: CgroupReport): Set[TicketEvent] = {
++    val tickets = reservedLaunch.filter(t => t.inc == r.inc and t.instance == r.instance)
++    dischargeMarks(tickets, coveredBy(tickets))
++  }
+ 
+   action deliverCgroupReport: bool = all {
+     cgroupSent != Set(),

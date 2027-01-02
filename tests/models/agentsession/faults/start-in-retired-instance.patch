@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -17,7 +17,7 @@
+@@ -15,7 +15,7 @@
      if (gen.get(i) == 0) 1
      else if (generationLost(i) or generationDrained(i)) gen.get(i) + 1
      else gen.get(i)

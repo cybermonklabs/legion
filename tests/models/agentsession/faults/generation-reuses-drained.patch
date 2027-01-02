@@ -1,7 +1,7 @@
 # generation-reuses-drained refutes drainedGenerationRetiresWithoutLossTest.
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -15,7 +15,7 @@
+@@ -13,7 +13,7 @@
  
    def nextGeneration(i: int): int =
      if (gen.get(i) == 0) 1

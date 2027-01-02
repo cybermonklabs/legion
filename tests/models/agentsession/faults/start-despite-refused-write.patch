@@ -5,7 +5,7 @@
 # staleRunStartsNothingTest.
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -67,7 +67,6 @@
+@@ -88,7 +88,6 @@
      all {
        not(stale(cmd)),
        records.get(c) == "none",
@@ -13,7 +13,7 @@
        not(cancelled(turnOf(c))),
        not(startedIn(c)),
        not(finished(c)),
-@@ -106,13 +105,13 @@
+@@ -133,12 +132,12 @@
        busyCall' = if (writes) c else busyCall,
        busyEpoch' = if (writes) cmd.epoch else busyEpoch,
        records' = if (writes) records.set(c, "starting") else records,
@@ -27,7 +27,6 @@
          else startCancelled,
 -      maxEpoch' = if (writes) max(maxEpoch, cmd.epoch) else maxEpoch,
 +      maxEpoch' = if (writes and fenceOk(cmd.epoch)) max(maxEpoch, cmd.epoch) else maxEpoch,
-       if (writes and not(reserves)) advanceLogStart(1, { inc: tkt.inc, generation: tkt.generation, instance: tkt.instance }) else
-       // Two rows: the reservation, then this generation's `tool_started`, whose sequence the
-       // generation keeps under its own identity.
-       if (writes) advanceLogStart(2, { inc: tkt.inc, generation: tkt.generation, instance: tkt.instance })
+       if (writes) all {
+         advanceLogStart(reservations.size() + 1, { inc: tkt.inc, generation: tkt.generation, instance: tkt.instance }),
+         ticketEvents' = ticketEvents.union(reservations),

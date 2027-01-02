@@ -1,11 +1,11 @@
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -469,7 +469,7 @@
+@@ -544,7 +544,7 @@
      busyCall == "",
      not(stale(cmd)),
      records.get(cmd.call) == "none",
 -    canSpawn(currentInc), not(stopPending),
 +    canSpawn(currentInc), not(stopPending and retired.contains(currentInc)),
-     dropped.subseteq(startingIn(runCrashRecords(cmd))),
-     inbox' = Set(), busyCall' = "", busyEpoch' = 0, newest' = newestWith(cmd),
-     records' = without(runCrashRecords(cmd), dropped),
+     runHasReaper(cmd),
+     val opens = runOpensGeneration(cmd)
+     val tkt = runTicket(cmd.call)
