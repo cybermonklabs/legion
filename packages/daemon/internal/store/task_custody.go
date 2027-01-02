@@ -1118,9 +1118,8 @@ func (s *Store) MarkTaskRecoveryNotice(ctx context.Context, saved SavedTaskLaunc
 			       and prior.process_locator->>'incarnation' = c.process_ended_incarnation
 			       and (prior.process_generation = c.generation
 			            or (prior.process_generation = 0 and prior.session = '' and prior.recovery_notice = $8
-			                and c.locator->>'claim' = c.token
-			                and (c.locator->>'runtime' = 'sandbox' and c.locator#>'{sandbox,generation}' = to_jsonb(c.generation)
-			                     or c.locator->>'runtime' = 'actors' and c.locator#>'{actor,roleGeneration}' = to_jsonb(c.generation))
+			                and c.locator->>'runtime' = 'sandbox' and c.locator->>'claim' = c.token
+			                and c.locator#>'{sandbox,generation}' = to_jsonb(c.generation)
 			                and c.ended_work->>'death' = $9 and c.ended_work->'generation' = to_jsonb(c.generation)))
 			       or prior.recovery_notice = $8 and prior.ended_at is not null and prior.process_generation = 0
 			       and prior.process_locator is null and prior.session = '')
