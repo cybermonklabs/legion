@@ -28,7 +28,7 @@ func TestZZRelatedOrder(t *testing.T) {
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: trace, Clock: clock.Real()})
 	zzSeed(t, ctx, database)
 	apitest.SeedExec(t, database, "comments on documents", `insert into comments (artifact_id, author, body, created_at, edited_at)
-		select a.id, jsonb_build_object('kind','user','id','alice'), 'On the sheet ' || case when n % 2 = 0 then ' zymurgy ' else ' harbour ' end || 'remark ' || a.slug, now() - (row_number() over (order by a.slug)) * interval '35 seconds', case when n % 3 = 0 then now() end
+		select a.id, jsonb_build_object('kind','user','id','alice'), 'On the sheet ' || case when n % 2 = 0 and split_part(a.slug, '-', 2)::int % 50 = 0 then ' zymurgy ' else ' harbour ' end || 'remark ' || a.slug, now() - (row_number() over (order by a.slug)) * interval '35 seconds', case when n % 3 = 0 then now() end
 		  from artifacts a cross join generate_series(1, 2) n where a.project_key = 'BIG' and a.slug like 'sheet-%' and split_part(a.slug, '-', 2)::int % 5 = 0`)
 	apitest.SeedExec(t, database, "asks on documents", `insert into asks (artifact_id, author, question, created_at, edited_at)
 		select a.id, jsonb_build_object('kind','user','id','alice'), 'Should the sheet ' || ' harbour ' || a.slug || ' stand?', now() - (row_number() over (order by a.slug)) * interval '45 seconds', case when split_part(a.slug, '-', 2)::int % 3 = 0 then now() end
