@@ -30,6 +30,7 @@ func mlflowSettingsMakeTheGradeClient(t *testing.T) {
 		"is not an http or https URL with a host alone")
 	refusedWith(t, map[string]string{"DISPATCH_MLFLOW_URL": "http://mlflow.example:5000", "DISPATCH_MLFLOW_GRADE_EXPERIMENT": "grades"},
 		"is not an MLflow experiment ID")
+	refusedWith(t, map[string]string{"DISPATCH_MLFLOW_URL": "mlflow.example"}, "DISPATCH_MLFLOW_URL is not an http or https URL with a host alone")
 }
 
 func activityExperimentsSettingReachesTheRoute(t *testing.T) {

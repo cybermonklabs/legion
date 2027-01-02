@@ -25,21 +25,29 @@ func experimentGrades(env settingValues, problems *settingProblems) *mlflowgrade
 	if base == "" && experiment == "" {
 		return nil
 	}
-	if base == "" {
+	valid := true
+	switch {
+	case base == "":
 		problems.invalid("DISPATCH_MLFLOW_URL", errors.New("DISPATCH_MLFLOW_URL is unset, and DISPATCH_MLFLOW_GRADE_EXPERIMENT goes with it: set both or neither"))
-		return nil
-	}
-	if experiment == "" {
-		problems.invalid("DISPATCH_MLFLOW_GRADE_EXPERIMENT", errors.New("DISPATCH_MLFLOW_GRADE_EXPERIMENT is unset, and DISPATCH_MLFLOW_URL goes with it: set both or neither"))
-		return nil
-	}
-	client, err := mlflowgrades.New(base, "1")
-	if err != nil {
+		valid = false
+	case mlflowgrades.CheckURL(base) != nil:
 		problems.invalid("DISPATCH_MLFLOW_URL", errors.New("DISPATCH_MLFLOW_URL is not an http or https URL with a host alone"))
+		valid = false
+	}
+	switch {
+	case experiment == "":
+		problems.invalid("DISPATCH_MLFLOW_GRADE_EXPERIMENT", errors.New("DISPATCH_MLFLOW_GRADE_EXPERIMENT is unset, and DISPATCH_MLFLOW_URL goes with it: set both or neither"))
+		valid = false
+	case mlflowgrades.CheckExperiment(experiment) != nil:
+		problems.invalid("DISPATCH_MLFLOW_GRADE_EXPERIMENT", errors.New("DISPATCH_MLFLOW_GRADE_EXPERIMENT is not an MLflow experiment ID"))
+		valid = false
+	}
+	if !valid {
 		return nil
 	}
-	if client, err = mlflowgrades.New(base, experiment); err != nil {
-		problems.invalid("DISPATCH_MLFLOW_GRADE_EXPERIMENT", errors.New("DISPATCH_MLFLOW_GRADE_EXPERIMENT is not an MLflow experiment ID"))
+	client, err := mlflowgrades.New(base, experiment)
+	if err != nil {
+		problems.invalid("DISPATCH_MLFLOW_URL", errors.New("DISPATCH_MLFLOW_URL and DISPATCH_MLFLOW_GRADE_EXPERIMENT do not make an MLflow client"))
 		return nil
 	}
 	return client

@@ -78,17 +78,40 @@ type kept struct {
 // fragment, whose grade experiment is the MLflow experiment ID experiment. It refuses any other
 // base or experiment.
 func New(base, experiment string) (*Client, error) {
+	parsed, err := serverURL(base)
+	if err != nil {
+		return nil, err
+	}
+	if err := CheckExperiment(experiment); err != nil {
+		return nil, err
+	}
+	parsed.Path = ""
+	return &Client{base: parsed, experiment: experiment, http: &http.Client{}, timeout: 4 * time.Second,
+		keep: 5 * time.Minute, now: time.Now, cache: map[string]kept{}}, nil
+}
+
+// CheckURL refuses a base that New refuses: anything but an http or https URL with a host and no
+// path, query, fragment or user.
+func CheckURL(base string) error {
+	_, err := serverURL(base)
+	return err
+}
+
+// CheckExperiment refuses an experiment that New refuses: anything but an MLflow experiment ID.
+func CheckExperiment(experiment string) error {
+	if !gradeExperiment.MatchString(experiment) {
+		return fmt.Errorf("the MLflow grade experiment %q is not an MLflow experiment ID", experiment)
+	}
+	return nil
+}
+
+func serverURL(base string) (*url.URL, error) {
 	parsed, err := url.Parse(base)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
 		strings.Trim(parsed.Path, "/") != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil {
 		return nil, fmt.Errorf("the MLflow URL %q is not an http or https URL with a host alone", base)
 	}
-	if !gradeExperiment.MatchString(experiment) {
-		return nil, fmt.Errorf("the MLflow grade experiment %q is not an MLflow experiment ID", experiment)
-	}
-	parsed.Path = ""
-	return &Client{base: parsed, experiment: experiment, http: &http.Client{}, timeout: 4 * time.Second,
-		keep: 5 * time.Minute, now: time.Now, cache: map[string]kept{}}, nil
+	return parsed, nil
 }
 
 // RunMissing is the error of an experiment that has no run in the grade experiment.
