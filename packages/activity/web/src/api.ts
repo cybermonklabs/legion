@@ -125,15 +125,21 @@ async function fetchAnswer(url: string, init: RequestInit & { signal: AbortSigna
  * Sends the request again while the service answers 503 for a reason that ends (see above). A GET
  * that gets no answer at all (the browser's "Failed to fetch") is sent again after 250 ms and after
  * 750 ms before its error goes to the page; an HTTP error, and a request other than GET, is not sent
- * again this way. A cancelled request ends with its cancel reason.
+ * again this way. A cancelled request ends with its cancel reason. With `onWarming`, the read's
+ * words while the service warms go to it, and null once they stop, instead of to the shell's notice,
+ * so a page that shows them itself does not show them twice.
  */
 export async function untilWarm(
   url: string,
-  init: RequestInit & { signal: AbortSignal }
+  {
+    onWarming,
+    ...init
+  }: RequestInit & { signal: AbortSignal; onWarming?: (words: string | null) => void }
 ): Promise<Response> {
   const { signal } = init;
   let unavailable = 0;
   const read = Symbol(url);
+  const report = onWarming ?? ((words: string | null) => setWaiting(read, words));
   try {
     while (true) {
       const response = await fetchAnswer(url, init);
@@ -154,12 +160,20 @@ export async function untilWarm(
           ++unavailable > unavailableTries)
       )
         return response;
-      setWaiting(read, warming && error.success ? error.data.error.message : null);
       const seconds = Math.min(30, Math.max(1, delay || 5));
+      // While warming, the server's own words say what it reads. A busy server has not started
+      // this read, so the page must not say that it reads.
+      report(
+        warming && error.success
+          ? error.data.error.message
+          : code === "busy"
+            ? `The server is busy, so this read has not started. This page asks again in ${seconds} s.`
+            : null
+      );
       await wait(seconds * 1000, signal);
     }
   } finally {
-    setWaiting(read, null);
+    report(null);
   }
 }
 

@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 import {
@@ -247,10 +248,6 @@ function Audit({ repositoryId, runKey }: { repositoryId: number; runKey: string 
   );
 }
 
-function timelineHref(issueKey: string, window: Selection["window"]) {
-  return `/timeline?${selectionParams({ scope: { kind: "roots", roots: [issueKey] }, window })}`;
-}
-
 function unmeasuredWorkNote(sessions: number | null): string | null {
   if (sessions === null)
     return "Sessions not measured: unknown for this data set, so some work may not be counted.";
@@ -260,11 +257,11 @@ function unmeasuredWorkNote(sessions: number | null): string | null {
 
 function RoleRows({
   role,
-  timelineWindow,
+  timelineHref,
   toolLimit,
 }: {
   role: Experiment["roles"][number];
-  timelineWindow: Selection["window"];
+  timelineHref: string;
   toolLimit: string | null;
 }) {
   const [open, setOpen] = useState(false);
@@ -312,21 +309,18 @@ function RoleRows({
       </tr>
       <tr hidden={!open}>
         <td colSpan={7} className={`px-2 pt-1 text-xs ${textMutedOnSurface}`}>
-          The {role.top.length} sessions of this role with the most agent work. Open an issue in the
-          Timeline, then a session, to see its tool calls.
+          Top {sessionCount(role.top.length)} for this role by agent work.{" "}
+          <a className={linkText} href={timelineHref}>
+            Open experiment Timeline
+          </a>
+          {" and choose a role and session to see its tool calls."}
         </td>
       </tr>
       {role.top.map((session) => (
         <tr key={`${session.host}/${session.sessionId}`} hidden={!open}>
           <td colSpan={2} className="px-2 py-1">
             <span className="flex flex-wrap gap-x-2">
-              {session.issueKey ? (
-                <a className={linkText} href={timelineHref(session.issueKey, timelineWindow)}>
-                  {session.issueKey}
-                </a>
-              ) : (
-                <span className={textMutedOnSurface}>No issue</span>
-              )}
+              <span className={textMutedOnSurface}>{session.issueKey ?? "No issue"}</span>
               <span className={textSecondaryOnSurface}>
                 {session.title ?? <span className="font-mono text-xs">{session.sessionId}</span>}
               </span>
@@ -526,8 +520,15 @@ function SessionCoverage({ coverage }: { coverage: readonly Coverage[] }) {
   );
 }
 
-export function ExperimentPage({ experiment }: { experiment: Experiment }) {
+export function ExperimentPage({
+  experiment,
+  timelineWindow = experiment.receipt.window,
+}: {
+  experiment: Experiment;
+  timelineWindow?: Selection["window"];
+}) {
   const { delivered, graded, record, total, roles, receipt, perProof, cost, tools } = experiment;
+  const timelineHref = `/timeline?${selectionParams({ scope: receipt.scope, window: timelineWindow })}`;
   const gradeMeasures = graded.measures;
   const scopedGrades = graded.scoped === true;
   const gradeSource = experiment.sources.grades;
@@ -701,7 +702,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
               <RoleRows
                 key={role.role}
                 role={role}
-                timelineWindow={receipt.window}
+                timelineHref={timelineHref}
                 toolLimit={toolLimit}
               />
             ))}
@@ -1052,7 +1053,7 @@ function ExperimentChooser({
                 onClick={() =>
                   setSelection({
                     scope: { kind: "experiments", ids: [experiment.experiment] },
-                    window: answered,
+                    window: listWindow,
                   })
                 }
               >
@@ -1113,7 +1114,24 @@ function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfacePro
   useEffect(() => {
     if (windowRead) onWindowRead({ selection, window: windowRead });
   }, [windowRead, onWindowRead, selection]);
-  if (!chosen)
+  if (selection.scope.kind === "project" || selection.scope.kind === "roots")
+    return (
+      <main className={panel}>
+        <p className={`mb-3 ${textSecondaryOnSurface}`}>
+          {selection.scope.kind === "project"
+            ? "Experiment results are unavailable under a project scope."
+            : "Experiment results are unavailable under an issue-tree scope."}{" "}
+          Switch to all projects to browse experiments, or choose one in the Scope menu.
+        </p>
+        <Button
+          variant="secondary-compact"
+          onClick={() => setSelection({ ...selection, scope: { kind: "all" } })}
+        >
+          Switch to all projects
+        </Button>
+      </main>
+    );
+  if (selection.scope.kind === "all")
     return (
       <ExperimentChooser
         key={JSON.stringify(selection.window)}
@@ -1133,7 +1151,7 @@ function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfacePro
         )}
       </main>
     );
-  return <ExperimentPage experiment={query.data} />;
+  return <ExperimentPage experiment={query.data} timelineWindow={selection.window} />;
 }
 
 const surface: SurfaceDescriptor = {

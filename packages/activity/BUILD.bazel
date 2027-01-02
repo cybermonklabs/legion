@@ -27,13 +27,26 @@ _WARMING_TESTS = [
 
 _SOURCE_NAMES_TESTS = ["scripts/source-names.test.ts"]
 
-# The store tests, which send SQL to the ClickHouse server that bun_test_clickhouse starts. A test
-# file that reads a test ClickHouse URL or uses storeTest carries this name; scripts/source-names
-# fails a file that does not.
-_CLICKHOUSE_TESTS = glob(["**/*.clickhouse.test.ts"])
+# The store test that checks that the reads naming sessions take events.session_batches through
+# the store's projection. It runs on both ClickHouse releases: 26.8.34.13, which the store runs,
+# and 26.12.7.8, which it moves to and where a DISTINCT read loses the projection.
+_PROJECTION_TESTS = ["server/sources/session-batches-projection.clickhouse.test.ts"]
+
+# The other store tests, which send SQL to the ClickHouse server that bun_test_clickhouse starts. A
+# test file that reads a test ClickHouse URL or uses storeTest carries this name;
+# scripts/source-names fails a file that does not.
+_CLICKHOUSE_TESTS = glob(
+    ["**/*.clickhouse.test.ts"],
+    exclude = _PROJECTION_TESTS,
+)
 
 # The HTTP URL of that server, which the target gives its tests.
 _CLICKHOUSE_URL = "http://127.0.0.1:" + named_port("//bazel/clickhouse:server", "http") + "/"
+
+_PROJECTION_SERVERS = [
+    ("26.8.34.13", "clickhouse", "//bazel/clickhouse:server"),
+    ("26.12.7.8", "clickhouse_26_12", "//bazel/clickhouse:server_26_12"),
+]
 
 _TEST_PATTERNS = [
     "**/*.test.ts",
@@ -91,7 +104,7 @@ _COLLIDING_SURFACE_LANES = [
 _TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS + _CLICKHOUSE_TESTS,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS + _CLICKHOUSE_TESTS + _PROJECTION_TESTS,
 )
 
 _UNASSIGNED_SURFACE_TESTS = [
@@ -191,6 +204,22 @@ bun_test(
     services = ["clickhouse"],
     tags = ["resources:memory:1500"],
 )
+
+# The test fails when the server's release is not the one its target names.
+[
+    bun_test(
+        name = "bun_test_projection_" + "_".join(release.split(".")[:2]),
+        size = "small",
+        srcs = _PROJECTION_TESTS,
+        data = _TEST_DATA,
+        env = {
+            "ACTIVITY_TEST_CLICKHOUSE_RELEASE": release,
+            "ACTIVITY_TEST_CLICKHOUSE_URL": "http://127.0.0.1:" + named_port(server, "http") + "/",
+        },
+        services = [service],
+    )
+    for release, service, server in _PROJECTION_SERVERS
+]
 
 bun_test(
     name = "bun_test_source_names",

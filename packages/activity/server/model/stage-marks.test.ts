@@ -109,9 +109,12 @@ const notes = (model: ReturnType<typeof openModel>) =>
     .query<{ detail: string }, []>("SELECT detail FROM coverage WHERE source = 'stage marks'")
     .all()
     .map(({ detail }) => detail);
+// The details of the issue-snapshot receipt when it is not complete; a complete one has none.
 const issuesWithoutSnapshot = (model: ReturnType<typeof openModel>) =>
   model.db
-    .query<{ detail: string }, []>("SELECT detail FROM coverage WHERE source = 'issue snapshots'")
+    .query<{ detail: string }, []>(
+      "SELECT detail FROM coverage WHERE source = 'issue snapshots' AND state <> 'complete'"
+    )
     .all()
     .map(({ detail }) => detail);
 

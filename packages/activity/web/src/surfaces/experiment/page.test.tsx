@@ -148,6 +148,32 @@ function besides(experiment: Experiment) {
   return shown;
 }
 
+test("the role drill-down opens Timeline with both selected experiments and the exact window", () => {
+  const experiment = fixture();
+  experiment.receipt.scope = { kind: "experiments", ids: ["wren-one", "wren-two"] };
+  experiment.receipt.window = {
+    from: "2026-12-20T10:35:00.123Z",
+    to: "2026-12-22T11:50:00.456Z",
+  };
+  const view = render(createElement(ExperimentPage, { experiment }));
+  try {
+    fireEvent.click(view.getByRole("button", { name: "prover" }));
+    const destinations = view
+      .getAllByRole("link")
+      .map((link) => new URL(link.getAttribute("href") ?? "", location.href))
+      .filter(({ pathname }) => pathname === "/timeline");
+    expect(destinations.length).toBeGreaterThan(0);
+    for (const { searchParams } of destinations) {
+      expect(searchParams.getAll("experiment")).toEqual(["wren-one", "wren-two"]);
+      expect(searchParams.has("root")).toBe(false);
+      expect(searchParams.get("from")).toBe("2026-12-20T10:35:00.123Z");
+      expect(searchParams.get("to")).toBe("2026-12-22T11:50:00.456Z");
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the summary shows the delivered proofs, and the work and cost for each, from the read", () => {
   const { figures } = page(fixture());
   expect(figures.get("Delivered proofs")?.value).toBe("9");
@@ -1862,7 +1888,7 @@ test("paging after a rolling first page keeps the exact window that the first an
   }
 });
 
-test("the chooser reads the current list on the next page and opens the item with the displayed bounds", async () => {
+test("the chooser reads the current list on the next page and opens the item with the requested rolling window", async () => {
   const window = { from: "2026-12-26T09:09:00.456Z", to: "2026-12-27T09:09:00.456Z" };
   const items = Array.from({ length: 51 }, (_, index) =>
     listItem(`exp-${String(index + 1).padStart(3, "0")}`, 90 - index)
@@ -1881,7 +1907,9 @@ test("the chooser reads the current list on the next page and opens the item wit
     fireEvent.click(within(view.container).getByRole("button", { name: "Next" }));
     await waitFor(() => expect(labelsOf(view.container)).toEqual(["exp-050", "exp-051"]));
     fireEvent.click(within(view.container).getByRole("button", { name: "exp-051" }));
-    expect(chosen).toEqual([{ scope: { kind: "experiments", ids: ["exp-051"] }, window }]);
+    expect(chosen).toEqual([
+      { scope: { kind: "experiments", ids: ["exp-051"] }, window: { hours: 24 } },
+    ]);
     expect(
       asked.map(({ searchParams }) => ({
         hours: searchParams.get("hours"),

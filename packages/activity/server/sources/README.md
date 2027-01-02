@@ -8,6 +8,7 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   Live session memberships in the retained window also supply issue keys.
   Only Dispatch snapshots supply titles, states, and ancestors.
   A missing snapshot gives unknown ancestors, not an empty list.
+  Dispatch names an issue's ancestors nearest first, and the read appends the snapshot's parent only when the chain lacks it, so the first ancestor is the issue's parent; the writer builds the ancestor links from these parents.
   The reader uses the recorded event project or, for membership alone, the issue key's project prefix.
 - Membership uses the latest live issue/session index row for each issue, host and session.
   Title, folder, parent and dated claim evidence can coexist on that row.
@@ -57,8 +58,10 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   They count stored interval tuples from the size subcolumn before loading full arrays.
   Each batch groups at most 64 session keys and 1,000,000 estimated tuples. A session larger than that budget is read alone.
   The reader returns each session's intervals together, because the store can interleave rows from the sessions in one batch.
-  `events.session_batches` is ordered by host and batch, so a read of a session's batches scans its host's batches, and ClickHouse evaluates a CTE again at each reference.
+  `events.session_batches` is ordered by host and batch. The store's projection `by_session` orders it by host, session and batch, so a read that names sessions takes only their granules; without it, the read scans its hosts' batches. ClickHouse evaluates a CTE again at each reference.
   The certification and recovery reads therefore name the session batches in one CTE that they read once, and join it to the hosts' loads, a small table.
+  That CTE never uses `DISTINCT`: from ClickHouse 26.12 a `DISTINCT` read is planned in the table's own order, which refuses the projection, so the recovery reads drop repeated rows with `GROUP BY`. `session-batches-projection.clickhouse.test.ts` checks in the server's query log that the certification and recovery reads take `by_session`.
+  CI runs it on the store's release, ClickHouse 26.8.34.13 (`bun_test_projection_26_8`), and on the next one, 26.12.7.8 (`bun_test_projection_26_12`), and each target checks that its server runs the release it names.
   If the store refuses a batch for memory before returning any rows, the reader splits the session keys and tries each half.
   The writer's reader repeats a read the store's door refused (502, 503 or 504) or whose connection closed, if no row came back, after 5, 15, 30 and 60 seconds.
   When the last try fails that way, the reader throws `StoreUnavailableError`, which a request answers with 503 `unavailable` and `Retry-After: 2`; the error's `cause` keeps the store's own failure.

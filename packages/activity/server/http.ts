@@ -60,7 +60,7 @@ export type Route<T = unknown> = {
   /** The handler waits on the transcript store. The read pool runs fewer of these at once than it
    * has workers, so a slow store cannot hold every worker. */
   readsStore?: true;
-  usesSelection?: false;
+  usesSelection?: false | "all-projects";
   fixedWindow?: (from: string, to: string) => Window;
   /** Error statuses this route returns beyond the ones every route can return, for OpenAPI. */
   failures?: Readonly<Record<number, string>>;
@@ -262,19 +262,24 @@ const genericFailures = {
   },
 };
 
+function routeSelectionParameters(route: Route) {
+  if (route.path === "/api/preview" || route.usesSelection === false) return [];
+  if (route.usesSelection === "all-projects")
+    return selectionParameters.filter(
+      ({ name }) => name === "scope" || name === "hours" || name === "from" || name === "to"
+    );
+  return selectionParameters.filter(({ name }) => name !== "experiment" || route.experiments);
+}
+
 function routeOperation(route: Route): RouteOperation {
+  const parameters = [...routeSelectionParameters(route), ...(route.parameters ?? [])];
   return {
     method: route.method ?? "GET",
     path: route.path,
     ...(route.readsStore && { readsStore: true }),
     operation: {
       ...(route.summary ? { summary: route.summary } : {}),
-      parameters: [
-        ...(route.path === "/api/preview" || route.usesSelection === false
-          ? []
-          : selectionParameters.filter(({ name }) => name !== "experiment" || route.experiments)),
-        ...(route.parameters ?? []),
-      ].map((parameter: Parameter) => ({
+      parameters: parameters.map((parameter: Parameter) => ({
         ...parameter,
         in: "query",
         schema:
@@ -345,9 +350,10 @@ export function routeRunner(routes: readonly Route[]): RouteRunner {
         if (!route.experiments && url.searchParams.has("experiment")) {
           throw new SelectionError("Remove the unsupported query parameter.", "experiment");
         }
-        if (route.usesSelection === false) {
+        if (route.usesSelection !== undefined) {
+          const allowed = [...routeSelectionParameters(route), ...(route.parameters ?? [])];
           for (const field of url.searchParams.keys()) {
-            if (!route.parameters?.some(({ name }) => name === field))
+            if (!allowed.some(({ name }) => name === field))
               throw new SelectionError("Remove the unsupported query parameter.", field);
           }
         }
