@@ -791,10 +791,15 @@ func callerKeyLaterPathsBase(t *testing.T) {
 					useDispatchPrincipal(d, rigDispatchPrincipal)
 					callerKeyAccepted(t, callerKeyPost(t, d, "publish", request, credential), http.StatusOK, i == 1)
 				}
-				expectFrames(t, frames, 2)
+				forwards := 1
+				if source == "dispatch" {
+					forwards = 2
+				}
+				expectFrames(t, frames, forwards)
 				stored := callerKeyStored(t, client, contracts.LegacyAgentSubject(holder))
 				if len(stored) != 1 {
-					t.Fatalf("two actual forwards stored %d copies, want one", len(stored))
+					t.Fatalf("%d forwards stored %d copies, want one: a caller's second send finds the holder's copy through the delivery ledger and forwards nothing, and Dispatch's message, which its key names, is sent again under one message id",
+						forwards, len(stored))
 				}
 				callerKeyAssertBase(t, stored[0], source)
 			})

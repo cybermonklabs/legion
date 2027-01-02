@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  A role's next holder gets one copy of a message that its former holder left unread when a sender's repeat of the same message, under the same key, reaches the role too, in either order. A takeover copy names the key of the copy it was taken from (`Envoy-Kept-From`), which the listener checks against the kept lane before it trusts it; a hand-over skips a takeover copy whose first key already reached the next holder after the frame it copied, and a role send skips its forward when the holder already has the takeover copy of it. The ledger question of a role send is bounded by 500 ms and is held through the forward, so a second listener that gets the same send answers it as a repeat. Limits: the link across more than one hand-over needs the first takeover copy to be in the stream, and for keys that name the message the hand-over forwards as before.
+time: 2027-01-02T12:05:37Z
