@@ -84,18 +84,6 @@ async function readVersion(id: string, version: number) {
   return versioned;
 }
 
-async function readSlug(id: string): Promise<string> {
-  const answer = await board.readRoute(`/api/v2/artifacts/${id}`);
-  if (!("payload" in answer)) throw new Error(`setup: ${id} did not answer a document`);
-  return z.object({ slug: z.string().min(1) }).parse(answer.payload).slug;
-}
-
-const [specSlug, childPlanSlug, rootPlanSlug] = await Promise.all([
-  readSlug(fixture.spec),
-  readSlug(fixture.childPlan),
-  defaultRoot ? undefined : readSlug(fixture.rootPlan),
-]);
-
 assert.ok(rootIssue?.goal, `setup: daemon did not serve an open goal for ${root}`);
 assert.equal(childIssue?.tree, root, `setup: daemon did not serve ${fixture.child} under ${root}`);
 assert.equal(childIssue?.plan?.document, fixture.childPlan, "setup: child plan was not selected");
@@ -116,6 +104,7 @@ assert.equal(
   60,
   "setup: wrong requirement count"
 );
+const childPlan = await readVersion(fixture.childPlan, 1);
 const draftPlan = defaultRoot ? undefined : await readVersion(fixture.rootPlan, 8);
 const draftTasks = draftPlan?.blocks.filter(({ type }) => type === "plan_task").map(({ id }) => id);
 if (!defaultRoot) {
@@ -303,15 +292,15 @@ if (defaultRoot) {
   assert.ok(head.includes("The root runs the default task: no plan document, no links."));
 } else {
   assert.ok(head.includes("60 requirements; 25 unlinked; 300 open tasks"));
-  assert.ok(head.includes(`dispatch://${root}/artifact/${rootPlanSlug}@v7`));
+  assert.ok(head.includes(`dispatch://${root}/artifact/${draftPlan?.slug}@v7`));
 }
 assert.ok(head.startsWith("Legion runtime: goal context\n"));
 assert.ok(
   head.includes("Deliver the approved spec as fast as possible without compromising its goals.")
 );
-assert.ok(head.includes(`dispatch://${root}/artifact/${specSlug}@v${fixture.approved}`));
+assert.ok(head.includes(`dispatch://${root}/artifact/${latest.slug}@v${fixture.approved}`));
 assert.ok(head.includes(`dispatch://${root}/artifact/goal-check-md`));
-assert.ok(head.includes(`dispatch://${fixture.child}/artifact/${childPlanSlug}@v1`));
+assert.ok(head.includes(`dispatch://${fixture.child}/artifact/${childPlan.slug}@v1`));
 assert.ok(!read.text.includes("PRIVATE-PLAN-BODY"), "goal context contains plan text");
 assert.doesNotMatch(read.text, /[\uD800-\uDFFF\uFFFD]/u, "goal context split a Unicode code point");
 assert.ok(count(read.text) <= 8000, `context is ${count(read.text)} characters, cap is 8000`);
@@ -326,7 +315,7 @@ for (const [label, text, cap] of [
 const summary = section("Summary");
 assert.ok(summary.startsWith(`## Summary\nSpec summary version ${fixture.approved}. 🧭`));
 assert.ok(
-  summary.endsWith(`\n… rest: dispatch://${root}/artifact/${specSlug}@v${fixture.approved}`)
+  summary.endsWith(`\n… rest: dispatch://${root}/artifact/${latest.slug}@v${fixture.approved}`)
 );
 assert.ok(!summary.includes("SUMMARY-TAIL"));
 const outcome = section("Last goal-check outcome");
