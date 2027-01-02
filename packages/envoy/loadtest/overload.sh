@@ -494,6 +494,17 @@ cmd_install() {
   wait_quiet "$build after the reset"
 }
 
+# cmd_restart: the servers and the worker of the installed build start again on the rows as they are.
+# Beside a run from a fresh copy it tells what an empty database cache costs from what a server's own
+# empty memory costs.
+cmd_restart() {
+  local build
+  build=$(state .installed) || die "no build is installed"
+  stop_servers
+  start_servers "$build"
+  wait_quiet "$build after the restart"
+}
+
 # own_mix: from here on the mix is the run's own copy, which names the large issues of the seed, where
 # it has any, and holds no entry of OVERLOAD_UNSENT.
 own_mix() {
@@ -879,6 +890,7 @@ mkdir -p "$OV" "$RUNS"
 case $1 in
   prepare) cmd_prepare ;;
   install) cmd_install "$(build_of "${2:-}")" ;;
+  restart) cmd_restart ;;
   run) [ $# -ge 4 ] || usage; shift; cmd_run "$@" ;;
   search) cmd_search ;;
   four) cmd_four ;;

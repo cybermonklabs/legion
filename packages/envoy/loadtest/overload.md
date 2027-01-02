@@ -24,6 +24,7 @@ The report is *overload/report.md* under `LOADTEST_ROOT`.
 | --- | --- |
 | `prepare` | Builds both servers, writes and copies the made-up rows with the rig's own build, takes them to the head's schema, waits until the background work is quiet and keeps the result as a template. A second `prepare` goes on at the stage at which the first one stopped. |
 | `install` | Makes the database again from the template, starts two servers of one build and waits until they are quiet. |
+| `restart` | Starts the servers and the worker of the installed build again, on the rows and the database cache as they are. |
 | `search` | Finds the highest load at which the limits hold for five minutes, on the base alone. Its last steps are of 5 %. |
 | `series` | The check itself, in one run of one build: the highest load for five minutes, twice it for three, that load again, and six minutes later the way to Postgres frozen for 90 s. On the base it comes first: where the base misses at the first load, that load drops by 5 % and the series starts again. Before it each build runs two thirds of the load for five minutes on its fresh copy. Without a search the first load is the one in `testdata/overload-load.txt`. |
 | `page` | `c-live`, on one build without load: a live page is open while the connections that requests use on its server are held for 20 s. Its person sends requests meanwhile, the page resumes from an earlier event, and the other server stores a new one. |
