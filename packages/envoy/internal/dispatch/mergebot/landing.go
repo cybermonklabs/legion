@@ -386,7 +386,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 				return unitOpen, "", nil, err
 			}
 		}
-		return unitStopped, "", nil, l.failFor(ctx, unit[0], pulls[0].Head, reason, nil)
+		return unitStopped, "", nil, l.failFor(ctx, unit[0], pulls[0].Head, reason, nil, nil)
 	}
 	run, commits, reason, err := l.ownMerge(ctx, unit, pulls, layers)
 	if err != nil {
@@ -399,7 +399,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 		}
 		for i, m := range unit {
 			if pulls[i].Merged {
-				return unitStopped, "", nil, l.failFor(ctx, m, pulls[i].Head, reason, slices.DeleteFunc(named, func(number int) bool { return number == m.Number }))
+				return unitStopped, "", nil, l.failFor(ctx, m, pulls[i].Head, reason, nil, slices.DeleteFunc(named, func(number int) bool { return number == m.Number }))
 			}
 		}
 	}
@@ -668,7 +668,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	var waits error
 	if absent := slices.IndexFunc(rest, func(m Member) bool { return prs[m.Number].Number == 0 }); absent >= 0 {
 		unready, unreadyNamed = rest[absent], []int{}
-		readinessErr = fmt.Errorf("member #%d is not among the open pull requests of the merge window's last read", unready.Number)
+		readinessErr = unreadyf("member #%d is not among the open pull requests of the merge window's last read", unready.Number)
 	} else {
 		var guardErr error
 		if guard, guardErr = l.captureLandingGuard(ctx, &seen, rest, prs); guardErr != nil {
@@ -705,7 +705,11 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	mainAt = head
 	if readinessErr != nil {
-		return false, "", l.leaveNotReady(ctx, unready, prs[unready.Number].Head, readinessErr.Error(), unreadyNamed)
+		fact, cause := unreadyFact(unready, readinessErr)
+		if cause != nil {
+			return false, "", cause
+		}
+		return false, "", l.leaveNotReady(ctx, unready, prs[unready.Number].Head, fact, unreadyNamed)
 	}
 	if waits != nil {
 		return false, "", waits
@@ -973,7 +977,7 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 		case state == unitStopped:
 			return false, "", nil
 		}
-		return false, "", l.fail(ctx, fmt.Sprintf("the stack merge of #%d has no recorded request: %v", top.Number, err))
+		return false, "", l.failFrom(ctx, fmt.Sprintf("the stack merge of #%d has no recorded request", top.Number), err)
 	}
 	found, err := l.settle(ctx)
 	switch {
@@ -1591,11 +1595,19 @@ func (l *landing) end(ctx context.Context, reason string) error {
 // fail stops the landing for reason and records lefts, the departures that end it, in one durable
 // write (LandStore.FailLanding), then settles what the landing posted.
 func (l *landing) fail(ctx context.Context, reason string, lefts ...StagingLeft) error {
+	return l.failFrom(ctx, reason, nil, lefts...)
+}
+
+func (l *landing) failFrom(ctx context.Context, reason string, cause error, lefts ...StagingLeft) error {
 	if err := l.store.FailLanding(ctx, l.s.Repo, l.s.ID, reason, lefts...); err != nil {
 		return err
 	}
 	l.failure = reason
-	l.b.log().Warn("dispatch: merge bot: landing failed; it merges nothing more", "repo", l.s.Repo, "staging", l.s.ID, "reason", reason)
+	attrs := []any{"repo", l.s.Repo, "staging", l.s.ID, "reason", reason}
+	if cause != nil {
+		attrs = append(attrs, "error", cause)
+	}
+	l.b.log().Warn("dispatch: merge bot: landing failed; it merges nothing more", attrs...)
 	found, err := l.settle(ctx)
 	if err != nil {
 		return err
@@ -1640,11 +1652,11 @@ func (l *landing) leaveNotReady(ctx context.Context, member Member, head, reason
 	return memberLeft(l.leave(ctx, member, head, LeftNotReady, reason, named))
 }
 
-func (l *landing) failFor(ctx context.Context, member Member, head, reason string, named []int) error {
+func (l *landing) failFor(ctx context.Context, member Member, head, reason string, cause error, named []int) error {
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, LeftNotReady, run, reason, named)
 	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
-	return l.fail(ctx, reason, l.withLayersAbove([]StagingLeft{left}, run)...)
+	return l.failFrom(ctx, reason, cause, l.withLayersAbove([]StagingLeft{left}, run)...)
 }
 
 func (l *landing) rollback(ctx context.Context, found settlement, reason string) error {

@@ -13,9 +13,35 @@ import (
 
 var errPeerReadPending = errors.New("the window is waiting for facts that decide admission")
 
+type memberUnready struct {
+	fact  string
+	cause error
+}
+
+func (e *memberUnready) Error() string {
+	if e.cause == nil {
+		return e.fact
+	}
+	return e.fact + ": " + e.cause.Error()
+}
+
+func (e *memberUnready) Unwrap() error { return e.cause }
+
+func unreadyf(format string, args ...any) error {
+	return &memberUnready{fact: fmt.Sprintf(format, args...)}
+}
+
+func unreadyFact(m Member, err error) (string, error) {
+	var unready *memberUnready
+	if errors.As(err, &unready) {
+		return unready.fact, unready.cause
+	}
+	return fmt.Sprintf("member #%d is not ready", m.Number), err
+}
+
 func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string) (checks []GroupTargetCheck, named []int, err error) {
 	if pr.Head != member.Head {
-		return nil, []int{}, fmt.Errorf("member #%d head changed", member.Number)
+		return nil, []int{}, unreadyf("member #%d head changed", member.Number)
 	}
 	r, checks, err := b.readStagedMember(ctx, s, &seen, pr, member, base, true)
 	switch {
@@ -40,7 +66,7 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return nil, others, wait
 	case !r.Ready:
 		fact, others := readinessFact(r)
-		return nil, others, fmt.Errorf("member #%d is not ready: %s", member.Number, fact)
+		return nil, others, unreadyf("member #%d is not ready: %s", member.Number, fact)
 	}
 	return checks, nil, nil
 }
