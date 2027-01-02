@@ -37,12 +37,9 @@ func childArchitectRetryHolds(ctx context.Context, st *store.Store, c supervise.
 		if err != nil {
 			return false, err
 		}
-		ending, stopped := workflow.ChildArchitectRetryStops(run, *root)
+		_, stopped := workflow.ChildArchitectRetryStops(run, *root)
 		if stopped {
 			return false, nil
-		}
-		if ending {
-			return false, wait.Routine(wait.New("the child architect's retry waits for its queued suspension"))
 		}
 		return true, nil
 	})
