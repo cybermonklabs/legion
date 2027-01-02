@@ -11,11 +11,11 @@ browser=(bun x playwright test --config e2e/playwright.config.ts --project=chrom
 no_model='without an answer model'
 case "${1:?name the models: fake or none}" in
 fake)
-  export DISPATCH_E2E_MODELS=fake
+  export DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake
   "${browser[@]}" e2e/going-agent-answer.e2e.ts e2e/going-answer.e2e.ts --grep-invert "$no_model" --output "$output"
   ;;
 none)
-  unset DISPATCH_E2E_MODELS
+  unset DISPATCH_E2E_MODELS DISPATCH_E2E_DECISIONS
   "${browser[@]}" e2e/going-answer.e2e.ts --grep "$no_model" --output "$output"
   ;;
 *)
