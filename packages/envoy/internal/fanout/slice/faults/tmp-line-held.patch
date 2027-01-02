@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
+--- a/packages/envoy/internal/fanout/slice/starting.go
++++ b/packages/envoy/internal/fanout/slice/starting.go
+@@ -291,7 +291,7 @@
+ }
+ 
+ func (st *starting) mayPass(o *openCopy) bool {
+-	return st == nil || o.own || o.stood || st.inLine && o.m.Seq < st.list.Entry.Seq
++	return st == nil || o.own || o.stood
+ }
+ 
+ func (s *session) inLine(seq uint64) bool {

@@ -168,16 +168,16 @@ func TestAReturnWithMailStillInLine(t *testing.T) {
 	for _, c := range []struct {
 		name              string
 		refused, newOwner bool
-		want              func(before, inLine, onTopic, away, after string) []string
+		want              func(before, first, second, onTopic, away, after string) []string
 	}{
-		{"refused", true, false, func(before, inLine, onTopic, away, after string) []string {
-			return []string{before, inLine, onTopic, away, native.FanoutGapListChainBroken, after}
+		{"refused", true, false, func(before, first, second, onTopic, away, after string) []string {
+			return []string{before, first, second, onTopic, away, native.FanoutGapListChainBroken, after}
 		}},
-		{"refused_and_a_new_owner", true, true, func(before, inLine, onTopic, away, after string) []string {
-			return []string{before, native.FanoutGapStoodStill, inLine, onTopic, away, native.FanoutGapListChainBroken, after}
+		{"refused_and_a_new_owner", true, true, func(before, first, second, onTopic, away, after string) []string {
+			return []string{before, native.FanoutGapStoodStill, first, second, onTopic, away, native.FanoutGapListChainBroken, after}
 		}},
-		{"on_its_way", false, false, func(before, inLine, _, away, after string) []string {
-			return []string{before, inLine, native.FanoutGapListChainBroken, away, after}
+		{"on_its_way", false, false, func(before, first, second, _, away, after string) []string {
+			return []string{before, first, second, native.FanoutGapListChainBroken, away, after}
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -198,15 +198,15 @@ func TestAReturnWithMailStillInLine(t *testing.T) {
 			} else {
 				slow.waits(true)
 			}
-			inLine := rig.publish(topic, "on a topic that the new list does not name")
+			first, second := rig.publish(topic, "on a topic that the new list does not name"), rig.publish(topic, "on it again")
 			if c.refused {
 				testwait.Until(t, "the mark of the refused copy", func() (bool, bool) { has := rig.hasMark(name); return has, has })
 			} else {
-				run.untilSession(name, "the copy to be on its way", func(s *session) bool { return s.inLine(inLine + 1) })
+				run.untilSession(name, "one copy to be on its way and one behind it", func(s *session) bool { return s.sent != nil && len(s.open) == 2 })
 			}
-			ended := time.Unix(0, rig.logTime(inLine)+1).Add(-look.Kept)
+			ended := time.Unix(0, rig.logTime(second)+1).Add(-look.Kept)
 			if c.newOwner {
-				rig.passed(inLine)
+				rig.passed(second)
 				run.stop()
 				rig.ageLists([]string{name}, ended)
 				run = rig.begins("second")
@@ -220,11 +220,11 @@ func TestAReturnWithMailStillInLine(t *testing.T) {
 				rig.passed(rig.mail(rig.foreign(), "the new list is in force"))
 				rig.capMailboxes(-1)
 			} else {
-				run.untilSession(name, "the first list to wait for the copy", func(s *session) bool { return s.starting() != nil && !s.starting().asked })
+				run.untilSession(name, "the first list to wait for the copies", func(s *session) bool { return s.starting() != nil && !s.starting().asked })
 				slow.waits(false)
 			}
 			after := rig.mail(name, "after the return")
-			rig.untilEntries(name, c.want(jsonNumber(before), jsonNumber(inLine), jsonNumber(onTopic), jsonNumber(away), jsonNumber(after))...)
+			rig.untilEntries(name, c.want(jsonNumber(before), jsonNumber(first), jsonNumber(second), jsonNumber(onTopic), jsonNumber(away), jsonNumber(after))...)
 		})
 	}
 }
