@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "all_files")
+load("//packages/daemon/internal/core/lean:cores.bzl", "lean_cores")
+load(":modules.bzl", "ENTRIES", "MODULES")
+
+all_files(exclude = [".lake/**"])
+
+_COMPARE_TEST = "//packages/daemon/internal/core/taskgraph/leancopy:leancopy_test_inner"
+
+lean_cores(
+    compare_test = _COMPARE_TEST,
+    entries = ENTRIES,
+    entry = "step-taskgraph",
+    go_tests = [_COMPARE_TEST],
+    modules = MODULES,
+)

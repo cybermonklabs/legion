@@ -33,7 +33,7 @@ func clearBuiltFirstTries(ctx context.Context, q *Pool) error {
 // holds. The rows of built indexes and of the graphs are each settled even where the other fails. It
 // changes no migration's declaration, and does nothing where the table does not stand.
 func (s *Store) SettleFirstTries(ctx context.Context) error {
-	if stands, err := runnerTableStands(ctx, s.Pool, declarationsTable); err != nil || !stands {
+	if stands, err := TableStands(ctx, s.Pool, declarationsTable); err != nil || !stands {
 		return err
 	}
 	return errors.Join(clearBuiltFirstTries(ctx, s.Pool), s.settleMeaningGraphFirstTries(ctx))

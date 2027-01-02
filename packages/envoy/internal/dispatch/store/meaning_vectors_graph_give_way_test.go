@@ -31,8 +31,9 @@ func TestAMigrationCancelsTheGraphInItsWayAndNoOther(t *testing.T) {
 	inTheWay := graphTestBuild(t, ctx, database, "gw_in_the_way", 20, 450, "")
 	beside := graphTestBuild(t, ctx, database, "gw_beside", 20, 400, "")
 	waiting := graphTestBuild(t, ctx, database, "gw_waiting", 20, 200, "")
+	budget := GraphBuildBudget{MemoryBytes: 1000 << 20, CPUs: 2, lockTimeout: time.Minute}
 	pass := func() ([]string, error) {
-		return database.runMeaningGraphBuilds(ctx, GraphBuildBudget{MemoryBytes: 1000 << 20, CPUs: 2, lockTimeout: time.Minute}, awaiting(inTheWay, beside, waiting))
+		return database.runMeaningGraphBuilds(ctx, budget, awaiting(inTheWay, beside, waiting))
 	}
 	release, _ := holdSnapshot(t, database)
 	type answer struct {
@@ -57,10 +58,29 @@ func TestAMigrationCancelsTheGraphInItsWayAndNoOther(t *testing.T) {
 	if oid, _ := graphIndex(t, ctx, database, waiting); oid != 0 {
 		t.Errorf("%s started after a graph of its pass gave way", waiting.Index.Index)
 	}
-	built, err := pass()
+	trace := &tracedStatements{}
+	retry := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = trace
+	})
+	want := []string{inTheWay.Index.Index, waiting.Index.Index}
+	built, err := retry.runMeaningGraphBuilds(ctx, budget, awaiting(inTheWay, beside, waiting))
 	slices.Sort(built)
-	if err != nil || !slices.Equal(built, []string{inTheWay.Index.Index, waiting.Index.Index}) {
+	if err != nil || !slices.Equal(built, want) {
 		t.Fatalf("the next pass built %v and answered %v, want %s and %s", built, err, inTheWay.Index.Index, waiting.Index.Index)
+	}
+	statements, _ := trace.take()
+	var started []string
+	for _, statement := range statements {
+		if strings.Contains(statement.SQL, "insert into public.index_build_declarations") && len(statement.Args) == 2 {
+			name, ok := statement.Args[1].(string)
+			if !ok {
+				t.Fatalf("the next pass's graph declaration name has type %T, want string", statement.Args[1])
+			}
+			started = append(started, name)
+		}
+	}
+	if !slices.Equal(started, want) {
+		t.Fatalf("the next pass started %v, want %v in that order", started, want)
 	}
 }
 
