@@ -172,7 +172,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.CancelCauseFunc, origin searchorigin.Origin, request GoingRequest, caller model.Actor, page string) {
-	if s.Deps.Answerer == nil || s.Deps.Decider == nil {
+	if !s.AnswersCard() {
 		if _, err := endGoingRun(ctx, s.Deps.Store.Pool, request.ID, going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
 			slog.Warn("dispatch going: store the no-model-configured frame", "request", request.ID, "error", err)
 		}
@@ -480,7 +480,7 @@ func (s *Server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 	if s.Deps.Decider != nil {
 		s.Deps.Decider.Warm()
 	}
-	configured := s.Deps.Answerer != nil
+	configured := s.AnswersCard()
 	routing.WriteJSON(w, http.StatusOK, goingCapability{
 		ModelConfigured: configured,
 		Answer:          goingAnswerCapability{Configured: configured, Model: s.Deps.AnswerModel},
