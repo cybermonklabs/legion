@@ -407,11 +407,7 @@ func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartRepl
 	if loadErr == nil && (loaded.FirstSeq != plan.LogFirst || loaded.LastSeq != plan.LogLast) {
 		return fmt.Errorf("the load took %d to %d of the log, want %d to %d", loaded.FirstSeq, loaded.LastSeq, plan.LogFirst, plan.LogLast)
 	}
-	r.Load = Load{Messages: loaded.Messages * int64(cfg.Arrangement.Sets), LeadMessages: w.LeadMessages * int64(cfg.Arrangement.Sets), Lists: loaded.Lists, Grown: loaded.Grown,
-		FirstSeq: loaded.FirstSeq, LastSeq: loaded.LastSeq, Seconds: loaded.Seconds, Refused: loaded.Refused, Repeated: loaded.Repeated}
-	if errors.Is(loadErr, fanouttest.ErrAnswer) {
-		r.Load.Failed = loadErr.Error()
-	}
+	r.noteLoad(w, loaded, loadErr)
 	if !cfg.Arrangement.Paced {
 		if err := requireNoCopies(ctx, mailboxes.URLs, startWithin); err != nil {
 			return err
@@ -477,6 +473,15 @@ func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartRepl
 	rec.Stored, err = fanouttest.ReadCopies(reading, mailboxes.URLs, filledTo)
 	rec.Read = err == nil
 	return errors.Join(err, r.Servers.endSlow(ctx, mailboxes, cfg.Steady))
+}
+
+func (r *Result) noteLoad(w *fanouttest.Window, loaded *fanouttest.Loaded, ended error) {
+	sets := int64(w.Arrangement.Sets)
+	r.Load = Load{Messages: loaded.Messages * sets, LeadMessages: w.LeadMessages * sets, Lists: loaded.Lists, Grown: loaded.Grown,
+		FirstSeq: loaded.FirstSeq, LastSeq: loaded.LastSeq, Seconds: loaded.Seconds, Refused: loaded.Refused, Repeated: loaded.Repeated}
+	if errors.Is(ended, fanouttest.ErrAnswer) {
+		r.Load.Failed = ended.Error()
+	}
 }
 
 func requireNoCopies(ctx context.Context, urls []string, within time.Duration) error {
