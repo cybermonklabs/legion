@@ -1094,8 +1094,10 @@ each, with the same seed files and entries. A request belongs to the set over wh
 **To go back**, prepare the role service first.
 A replica of it that starts without `NATIVE_NATS_URLS` looks for all nine stores on today's servers, and takes no request while one is missing.
 
-1. Move each group of roles that is on `service` back to `listener`, since its leases and its mail lie on the new servers alone.
+1. Move each group of roles that is on `service` back to `listener` with `envoy-role-service move`, since its leases and its mail lie on the new servers alone ([The way back](../../cmd/role-service/MOVE.md#the-way-back)).
+   Nothing copies a store from the new servers to today's.
 2. While both groups are on `listener`, make the seven stores on today's servers again.
+   A release of the role service from before the program that moves a group may run only from then on.
 
 Then take the second address off the programs. Empty both settings 16 minutes later, or
 run the older release then. If they go first, today's servers finish an end whose connection may still stand

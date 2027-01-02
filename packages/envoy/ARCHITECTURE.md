@@ -4757,13 +4757,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It stays after the move, since the log still holds those messages.
   The list of the small group takes 30 KiB at most, since the store takes 64 KiB and a longer list would leave no room for 500 such copies at the step that opens the new side.
 
-- The role service asks the functions of `rolelease` (`group.go` and `move.go`) what to do while a group of roles can move, and the listener asks none of them.
-  They take the side that asks as an argument, because with two rules both sides could serve a role, or both could leave a message to the other.
-  The service hands in what it has read: the record of the group and the last cutoff of the group in the store of the act.
+- The listener and the role service ask the same functions of `rolelease` (`group.go` and `move.go`) what to do while a group of roles can move: with two rules both could serve a role, or both could leave a message to the other.
+  A caller hands in what it has read: the record as `roles.Group.Note` gives it, and the last cutoff of the group in its own store.
   `NoteOf` alone says which side a record names, and whether the group is stopped or its move unfinished: the service asks it, and so does `roles.Group.Note`, which adds the place.
-  `MayGoOn` says whether the service may go on with an act, `Look` whether a claim, a renewal or a release counts once it is written, and `MayEndForAge` whether a message may end for its age.
+  `MayGoOn` says whether a side may go on with an act, `RouteCall` what it does with a call, and `Look` whether a claim, a renewal or a release counts once it is written.
+  `Place.Done` says which message of the listeners' log is done, `MayEndForAge` whether a message may end, `GiveUpStop` which record ends a stop that has lasted for a second, and `MoveDied` (`dead_move.go`) whether a start time belongs to a move that has died.
   What nobody can tell is an answer of its own and the zero value: a caller hears "try again" then, and an act without a caller holds still.
-  A copy in a mailbox that a mover wrote names the number of its move in `rolelease.CopyRecord`, and the service ends it for its age only while the service serves the group.
+  A side that does not serve a group gives a call that was passed on to it back as `unavailable`, with the header `native.RoleSideChangedHeader`: a release that does not know the header tries again, and could not read a new reason in the answer.
+  Each copy that a mover writes names the number of its move, by the header `native.RoleMoveHeader` in the listeners' log and in `rolelease.CopyRecord` in a mailbox.
+  Whoever stores a message for a caller drops that sign, since a message that carries it can be left out when its group goes back.
+  The service ends such a copy in a mailbox for its age only while it serves the group.
 
 - The stores of the role service can stand on two sets of NATS servers that have no link, and `topology.ServersOf` says on which set a store stands.
   `rolestore.OpenLog` and `rolestore.OpenNative` each open the stores of one set, and a test compares them with that table.
@@ -4811,6 +4814,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Each process reads the groups' records every five seconds also without a call, and every 200 milliseconds while a move is under way (`Engine.follow`).
   It gives up a stop that has had one number for a second, and the group goes back to the side that it was leaving.
   That write and the one with which a mover opens the other side replace the same revision in the first store, so only one of them counts.
+  A move that began an hour ago by the clock of the records' store, and that has not opened its goal, has died: a replica takes its start time and its goal out of the record under the next number.
+  Until then no message of the group ends by its age.
+  A move that has opened its goal keeps its start time at any age, because only a mover can finish it.
 
 - A call that a listener passed on goes to no listener again.
   If a listener serves the role by then, the answer is `unavailable` and names the number of the record in `Envoy-Role-Side-Changed`, and the listener reads the record again.
@@ -5048,6 +5054,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A compatible reader without the key still recognizes a keyed withdrawal mark and direct-send record.
   Sessions and programs that run beside them hold no key; independent random lane ids, independently keyed CI writers and nonce-backed publication protocols keep their own storage ids.
   On the broker's wake lane and the notice lane, `internal/bus` stores an id that `native.LaneMessageIDAllowed` accepts as it is, because their readers apply no other.
+  The role service wakes on a lane of its project under a hash of the wake's id and the lane's subject, because the server can show a stored id to a client that may not read the subject, and the subject can name a private project.
   The listener stores its own notice through `PublishOwnNotice`, which keeps the notice's random id on a session's agent subject too, so a repeat of a recorded notice after the notice lane starts storing is stored once across the two subjects.
   From any other writer, an id of that form on another subject is keyed.
   Predictable repair, backfill and lane-control ids use the normal storage codec.

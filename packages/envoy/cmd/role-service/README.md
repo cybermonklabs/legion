@@ -129,6 +129,8 @@ Move in this order, so that each program finds what it uses:
    The service is ready without a group's record, but then each send to a role of that group hears `unavailable`.
    `envoy_role_service_group_stores_differ` is 1 until both buckets have both records, because nobody serves a group without a record, and an empty bucket counts like a lost one.
    Wait until `/readyz` answers 200.
+   Move no group before each replica runs a release that gives up a stop whose mover has died, as this one does.
+   Under an older one such a stop ends only once somebody starts the mover again, and until then every send and every call about a role of the group hears `unavailable`.
 
 5. The programs that send to it.
 
@@ -142,7 +144,7 @@ Go back in the other order:
 2. The role service: stop it.
    A release that does not know unnamed senders cannot read a message that one of them left for a role, and counts it in `envoy_role_service_unreadable_copies`.
    A release that does not know the fields `words`, `event_id` and `sent` of an outcome cannot read an outcome that has one of them, and holds its message back for up to 72 hours.
-   So once a group has moved to the role service, move the group back before you start such a release.
+   So once a group has moved to the role service, move the group back before you start such a release, or any other from before the program that moves a group.
    Leave its stores where they are.
 
 3. The listeners.
@@ -276,6 +278,7 @@ Nobody deletes a cutoff: without one each late write would count again.
 A message that nobody confirmed for 72 hours ends, and its sender is told, also where a listener serves its role: what this service keeps for a role stays here when the group of the role goes back.
 While a group moves, has no record or still has `started_at`, no message of its roles ends by its age, because a copy can lie on the other side too.
 It ends with the first pass after that.
+If a move dies before it opens the other side, a replica takes its `started_at` out of the record after an hour, and the log says `a move has died before it opened the other side`.
 A pass reads the group's record at the leader before it ends the first message of a role for its age.
 A move that begins right after that read can still meet the end of such a message.
 A message whose end was written already, by its receipt, its refusal or its age, is still deleted while its group moves, and its sender is told of a refusal or an end by age.
