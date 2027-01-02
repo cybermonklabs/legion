@@ -20,6 +20,9 @@ func (p *Provider) person(token, actor map[string]any, session string, projects 
 	if err := refuseWorkloadCredential(p.config.RoleFront, machine.Account); err != nil {
 		return exchange.Claims{}, err
 	}
+	if err := refuseNoSubject(p.config.RoleFront, actor); err != nil {
+		return exchange.Claims{}, fmt.Errorf("%w: the actor token of the machine %s", err, machine.Account)
+	}
 	if err := refuseWorkloadCredential(p.config.RoleFront, ReadIdentity(token).Account); err != nil {
 		return exchange.Claims{}, err
 	}

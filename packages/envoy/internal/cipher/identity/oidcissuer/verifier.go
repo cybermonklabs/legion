@@ -113,7 +113,7 @@ func (v instanceVerifier) VerifyAccount(ctx context.Context, raw string) (identi
 	if !ok {
 		return identity.AccountClaims{}, fmt.Errorf("%w: the token's claim %s names no account of the issuer %s", oidc.ErrMalformed, entry.issuer.Account, entry.issuer.Name)
 	}
-	if err := refuseWorkloadPrincipal(v.front, entry.issuer, account); err != nil {
+	if err := refuseWorkloadPrincipal(v.front, entry.issuer, account, claims); err != nil {
 		return identity.AccountClaims{}, err
 	}
 	var issuedAt time.Time

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 const Kind identity.Kind = "github"
@@ -80,6 +81,10 @@ type Config struct {
 	Results      []ResultEntry
 	Deploys      []DeployEntry
 	ProfilesFile string
+	// RoleFront is the broker's role front (identity.Shared.RoleFront): while it enforces, a run's
+	// token that names no subject is refused (identity.RefuseNoSubject), though the trade reads
+	// the run from its other claims. It is no setting.
+	RoleFront rolefront.Front
 }
 
 type Provider struct {
@@ -289,6 +294,10 @@ func (p *Provider) Listings() []exchange.Listing {
 func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	if trade.TokenType != SubjectTokenType {
 		return exchange.Claims{}, fmt.Errorf("github: the %s token type is not one this provider decides", trade.TokenType)
+	}
+	subject, _ := trade.Subject["sub"].(string)
+	if err := identity.RefuseNoSubject(p.config.RoleFront, subject); err != nil {
+		return exchange.Claims{}, err
 	}
 	return p.workflow(trade.Subject, trade.Session, trade.Projects)
 }

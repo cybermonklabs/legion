@@ -40,6 +40,9 @@ const (
 
 	workloadPrincipalReason = "the Google identity token names a workload principal, which acts only through the role front's mapping of its projected Kubernetes token, never with a Google-issued credential"
 	workloadPrincipalCaller = "the Google identity token is a workload principal's, which acts only through the role front"
+
+	noSubjectReason = "the Google identity token names no subject (sub), and under an enforcing role front a caller is named by its subject, never by its email alone"
+	noSubjectCaller = "the Google identity token names no subject"
 )
 
 type callerVerifier struct {
@@ -70,6 +73,9 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 	}
 	if err := identity.RefuseWorkloadCredential(v.front, verified.Identity.Account); err != nil {
 		return identity.Caller{}, &identity.NoAccountError{Reason: workloadPrincipalReason, Brief: workloadPrincipalCaller}
+	}
+	if err := identity.RefuseNoSubject(v.front, verified.Subject); err != nil {
+		return identity.Caller{}, &identity.NoAccountError{Reason: noSubjectReason, Brief: noSubjectCaller}
 	}
 	return identity.Caller{
 		Account: identity.Account{Kind: Kind, Address: verified.Identity.Account}, Subject: verified.Subject,

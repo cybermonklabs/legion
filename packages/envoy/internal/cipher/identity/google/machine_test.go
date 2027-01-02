@@ -68,7 +68,7 @@ func signIn(p *google.Provider, token, actor map[string]any, session string, pro
 }
 
 func googleToken(account string, verified any, cloud, instance string) map[string]any {
-	token := map[string]any{"email": account, "email_verified": verified}
+	token := map[string]any{"sub": "1" + account, "email": account, "email_verified": verified}
 	if instance != "" {
 		token["google"] = map[string]any{"compute_engine": map[string]any{
 			"project_id":    cloud,

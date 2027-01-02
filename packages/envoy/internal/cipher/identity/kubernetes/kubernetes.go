@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 // Kind is this provider's kind.
@@ -226,6 +227,10 @@ type Config struct {
 	// (identity.RoleRegistrars): Registration reads no entry, since the registration route holds
 	// the pod's roles to the registrar's. It is no setting.
 	RegistrarsDecide bool
+	// RoleFront is the broker's role front (identity.Shared.RoleFront): while it enforces, a token
+	// that names no subject is refused whatever the families (identity.RefuseNoSubject), since the
+	// account is the subject. It is no setting.
+	RoleFront rolefront.Front
 }
 
 // WithShared is this configuration carrying the broker's decision of whom a person's pod acts
@@ -234,6 +239,7 @@ type Config struct {
 func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
 	c.PersonPods, c.RolesDecide = shared.PersonPods, shared.RoleFront.Decides(identity.RoleExchange)
 	c.RegistrarsDecide = shared.RoleFront.Decides(identity.RoleRegistrars)
+	c.RoleFront = shared.RoleFront.Front
 	return c
 }
 

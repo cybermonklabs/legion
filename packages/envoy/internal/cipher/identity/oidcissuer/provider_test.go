@@ -276,3 +276,95 @@ func TestUnderAnEnforcingFrontAWorkloadPrincipalsTokenOfAnyIssuerTradesNothing(t
 		t.Errorf("VerifyAccount(a workload principal's registration token), the front off = %v, want its account", err)
 	}
 }
+
+func TestUnderAnEnforcingFrontAnIssuersTokenNeedsItsSubjectAndAGoogleTokenItsVerifiedEmail(t *testing.T) {
+	front, err := rolefront.Enforce("access-broker-{role}@example.com", "wp-")
+	if err != nil {
+		t.Fatalf("rolefront.Enforce: %v", err)
+	}
+	provider := func(issuerURL string, enforce bool) *oidcissuer.Provider {
+		t.Helper()
+		cfg, err := oidcissuer.LoadConfig(env(map[string]string{
+			oidcissuer.IssuersSetting:  issuersValue(issuerURL),
+			oidcissuer.AccountsSetting: account + "=" + project + "=" + person,
+		}))
+		if err != nil {
+			t.Fatalf("LoadConfig(%s) = %v", issuerURL, err)
+		}
+		cfg.WaitArm = testwait.BoundArm(t)
+		if enforce {
+			cfg = cfg.WithRoleFront(front).(oidcissuer.Config)
+		}
+		p, err := oidcissuer.New(cfg)
+		if err != nil {
+			t.Fatalf("New = %v", err)
+		}
+		return p
+	}
+	decide := func(p *oidcissuer.Provider, claims map[string]any) error {
+		_, err := p.Decide(identity.Trade{TokenType: oidcissuer.SubjectTokenType, Subject: claims, Session: "actor-session-1"})
+		return err
+	}
+
+	local := newLocalIssuer(t)
+	enforced := provider(local.issuer.URL(), true)
+	nameless := local.claims(audience, "team-a", instanceA)
+	delete(nameless, "sub")
+	if err := decide(enforced, nameless); !errors.Is(err, identity.ErrNoSubject) {
+		t.Errorf("Decide(a token with no sub), the front enforcing = %v, want %v", err, identity.ErrNoSubject)
+	}
+	if err := decide(local.provider, nameless); err != nil {
+		t.Errorf("Decide(a token with no sub), the front off = %v, want a decision as today", err)
+	}
+	ctx := testwait.Context(t)
+	if _, err := enforced.PodVerifier(nil).VerifyAccount(ctx, local.issuer.Mint(t, local.key, nameless)); !errors.Is(err, identity.ErrNoSubject) {
+		t.Errorf("VerifyAccount(a registration token with no sub), the front enforcing = %v, want %v", err, identity.ErrNoSubject)
+	}
+	if _, err := local.provider.PodVerifier(nil).VerifyAccount(ctx, local.issuer.Mint(t, local.key, nameless)); err != nil {
+		t.Errorf("VerifyAccount(a registration token with no sub), the front off = %v, want its account", err)
+	}
+
+	googleToken := func(email, verified any) map[string]any {
+		claims := map[string]any{
+			"iss": oidc.GoogleIssuer, "aud": audience, "sub": "110000000000000000001",
+			"actor.example": map[string]any{"space": "team-a", "uid": instanceA},
+		}
+		if email != nil {
+			claims["email"] = email
+		}
+		if verified != nil {
+			claims["email_verified"] = verified
+		}
+		return claims
+	}
+	const workload = "wp-team-a@example-project.iam.gserviceaccount.com"
+	const ordinary = "team-a@example-project.iam.gserviceaccount.com"
+	googleEnforced := provider(oidc.GoogleIssuer, true)
+	for _, c := range []struct {
+		name  string
+		token map[string]any
+		want  error
+	}{
+		{name: "no email", token: googleToken(nil, nil), want: identity.ErrNoVerifiedEmail},
+		{name: "an email whose email_verified is false", token: googleToken(ordinary, false), want: identity.ErrNoVerifiedEmail},
+		{name: "an email whose email_verified is the text false", token: googleToken(ordinary, "false"), want: identity.ErrNoVerifiedEmail},
+		{name: "an email with no email_verified", token: googleToken(ordinary, nil), want: identity.ErrNoVerifiedEmail},
+		{name: "a workload principal's verified email", token: googleToken(workload, true), want: identity.ErrWorkloadPrincipal},
+		{name: "a workload principal's verified email in another case", token: googleToken("WP-team-a@example-project.iam.gserviceaccount.com", "true"), want: identity.ErrWorkloadPrincipal},
+	} {
+		if err := decide(googleEnforced, c.token); !errors.Is(err, c.want) {
+			t.Errorf("Decide(a Google-issued token with %s), the front enforcing = %v, want %v", c.name, err, c.want)
+		}
+	}
+	for _, verified := range []any{true, "true"} {
+		if err := decide(googleEnforced, googleToken(ordinary, verified)); err != nil {
+			t.Errorf("Decide(a Google-issued token with the verified email %s, email_verified %v), the front enforcing = %v, want a decision", ordinary, verified, err)
+		}
+	}
+	if err := decide(provider(oidc.GoogleIssuer, false), googleToken(nil, nil)); err != nil {
+		t.Errorf("Decide(a Google-issued token with no email), the front off = %v, want a decision as today", err)
+	}
+	if err := decide(enforced, local.claims(audience, "team-a", instanceA)); err != nil {
+		t.Errorf("Decide(another issuer's token with no email), the front enforcing = %v, want a decision: only Google's tokens need a verified email", err)
+	}
+}
