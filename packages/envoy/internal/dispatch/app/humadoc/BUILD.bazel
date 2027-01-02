@@ -18,6 +18,7 @@ go_library(
     ],
     deps = [
         "//packages/envoy/dispatchops/askcounts",
+        "//packages/envoy/dispatchops/knownsessions",
         "//packages/envoy/dispatchops/priorities",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/invocations",
