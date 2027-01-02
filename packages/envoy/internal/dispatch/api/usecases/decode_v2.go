@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
@@ -65,12 +66,12 @@ func NewV2Decoder(route core.ApiRoute) (*V2Decoder, error) {
 		BodyType: reflect.TypeOf(route.Body.Type), BodyKind: route.Body.Kind,
 		Optional: route.Body.Optional, TextChecked: route.Body.TextChecked,
 		List: route.List, BodyLimit: route.BodyLimitForAPI(),
-		NoSession: route.NoSession, Sensitive: route.Body.Sensitive, Case: route.Ref.Entry && requestkit.RouteWrites(route), SwitchReads: route.SwitchReads,
+		NoSession: route.NoSession, HumaReads: route.HumaReads, Sensitive: route.Body.Sensitive, Case: route.Ref.Entry && requestkit.RouteWrites(route), SwitchReads: route.SwitchReads,
 	}, route)
 }
 
 func buildV2Decoder(key requestkit.V2DecoderKey, route core.ApiRoute) (*V2Decoder, error) {
-	query, err := core.V2QuerySchemaFor(key.QueryType)
+	query, err := route.QuerySchema()
 	if err != nil {
 		return nil, fmt.Errorf("its Query: %w", err)
 	}
@@ -176,6 +177,9 @@ func (s *Server) ReadV2Upload(decoder *V2Decoder, handler http.HandlerFunc) http
 }
 
 func (d *V2Decoder) ReadQuery(r *http.Request) (*http.Request, error) {
+	if d.HumaReads {
+		return d.keepQuery(r), nil
+	}
 	given, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return r, core.Errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)
@@ -223,6 +227,19 @@ func (d *V2Decoder) ReadQuery(r *http.Request) (*http.Request, error) {
 	return read, nil
 }
 
+// keepQuery keeps the query for the layers that look at it, where Huma reads the request: its refusal
+// of the query comes last, so that a caller without the right learns nothing of what the route takes.
+func (d *V2Decoder) keepQuery(r *http.Request) *http.Request {
+	given := r.URL.Query()
+	d.noteListQuery(r, given)
+	for _, field := range d.query.Fields {
+		if values := given[field.Key]; field.Comma && len(values) > 0 {
+			given[field.Key] = strings.Split(strings.Join(values, ","), ",")
+		}
+	}
+	return requestkit.WithDecodedV2(r, &core.V2Request{Values: given})
+}
+
 func (d *V2Decoder) DecodeAgain(r *http.Request) (*http.Request, error) {
 	read, decoded := core.DecodedV2(r)
 	again, err := d.ReadQuery(r)
@@ -241,7 +258,16 @@ func (d *V2Decoder) DecodeAgain(r *http.Request) (*http.Request, error) {
 func (d *V2Decoder) ReadBody(r *http.Request) (*http.Request, error) {
 	decoded := requestkit.HeldV2Request(r)
 	if d.Sensitive {
-		return r, nil
+		if !d.HumaReads {
+			return r, nil
+		}
+		data, err := d.readJSONBytes(r)
+		if err != nil {
+			return r, err
+		}
+		r.Body = io.NopCloser(bytes.NewReader(data))
+		decoded.Raw, decoded.BodyRead = data, true
+		return requestkit.WithDecodedV2(r, decoded), nil
 	}
 	switch d.BodyKind {
 	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
@@ -294,9 +320,19 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 	if int64(len(data)) > d.BodyLimit.Bytes {
 		return nil, d.tooLarge
 	}
+	if d.HumaReads {
+		return d.keepBody(data)
+	}
 	typ, err := d.armOf(path, data)
 	if err != nil {
 		return nil, err
+	}
+	if typ == reflect.TypeFor[apiissues.PatchIssueV2Input]() {
+		if json.Unmarshal(data, &decoded.Members) == nil {
+			if err := apiissues.RefuseIssuePartSiblings(decoded.Members); err != nil {
+				return nil, err
+			}
+		}
 	}
 	value := reflect.New(typ)
 	read, err := core.DecodeJSONValue(bytes.NewReader(data), value.Interface(), d.tooLarge)
@@ -313,11 +349,29 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 		}
 		return nil, err
 	}
-	if err := json.Unmarshal(data, &decoded.Members); err != nil {
-		return nil, core.InvalidJSONBody(err)
+	if decoded.Members == nil {
+		if err := json.Unmarshal(data, &decoded.Members); err != nil {
+			return nil, core.InvalidJSONBody(err)
+		}
 	}
 	decoded.Raw = data
 	decoded.Body = value.Elem().Interface()
+	return decoded, nil
+}
+
+// keepBody reads data as Huma will read it, for the layers that look at the body.
+func (d *V2Decoder) keepBody(data []byte) (*core.V2Request, error) {
+	value := reflect.New(d.BodyType)
+	if len(data) == 0 {
+		return nil, core.Errorf(apicode.InvalidInput, "body: the request has none, and this operation takes one")
+	}
+	if err := routing.ReadJSON(data, value.Interface()); err != nil {
+		return nil, routing.RefuseBody(err)
+	}
+	decoded := &core.V2Request{BodyRead: true, Raw: data, Body: value.Elem().Interface()}
+	if err := json.Unmarshal(data, &decoded.Members); err != nil {
+		return nil, routing.RefuseBody(err)
+	}
 	return decoded, nil
 }
 

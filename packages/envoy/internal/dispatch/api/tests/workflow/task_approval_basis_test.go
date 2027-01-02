@@ -61,7 +61,7 @@ func TestTaskScopeRequestInvalidatesReadiness(t *testing.T) {
 	rig.SetPlan(t, map[string]any{"id": "take", "role": "implementer"}, map[string]any{"id": "confirm", "role": "implementer"},
 		map[string]any{"id": "review", "role": "reviewer"})
 	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{})
-	apitest.WantStatus(t, "publish the original source gate", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+	apitest.WantStatus(t, "publish the original source gate", rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{
 		"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document, "holds": true}},
 	}), http.StatusOK)
 	approved := apitest.ApproveAdviceDocument(t, rig.Handler, rig.Issue.Document)
@@ -130,7 +130,7 @@ func TestTaskApprovalIgnoresShadowedSourceDocument(t *testing.T) {
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
 	source := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "work-scope.md", "# Scope\n\nOriginal cited work.\n").Artifact.ID
-	apitest.WantStatus(t, "name the separate document governing this issue's work", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+	apitest.WantStatus(t, "name the separate document governing this issue's work", rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{
 		"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": source, "holds": true}},
 	}), http.StatusOK)
 	apitest.ApproveAdviceDocument(t, rig.Handler, source)

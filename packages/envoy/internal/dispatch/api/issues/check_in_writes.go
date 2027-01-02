@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -29,9 +30,17 @@ var (
 	issuePartNotAloneRefusal = apicode.Refusal{Condition: apicode.IssuePartNotAlone, Code: apicode.InvalidBody}
 )
 
-func checkInPartRefusals() []apicode.Refusal {
+func issuePartRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
 		issuePartNotAloneRefusal, core.ValueInvalidRefusal, core.ValuePastBoundRefusal, checkInNotOwnerRefusal,
+		core.JSONBodyInvalidRefusal,
+		{Condition: apicode.MilestoneMissing, Code: apicode.MilestoneNotFound},
+		{Condition: apicode.MilestoneInputInvalid, Code: apicode.MilestoneInput},
+		{Condition: apicode.MilestoneTaskAlreadyHeld, Code: apicode.MilestoneTaskConflict},
+		{Condition: apicode.MilestoneIssueAlreadyHeld, Code: apicode.MilestoneIssueConflict},
+		core.AskMissingRefusal,
+		legionkit.RunReportForbiddenRefusal,
+		legionkit.RunReportConflictRefusal,
 	}
 }
 
@@ -41,7 +50,7 @@ type CheckInInput struct {
 	ThreadID      *string `json:"thread_id,omitempty" description:"A comment of the issue: the check-in takes the thread that holds it. Required to turn a check-in on; a comment of another thread moves the check-in there."`
 	SessionID     *string `json:"session_id,omitempty" description:"The agent session that gets the prompt. Required to turn a check-in on; a change moves the check-in to another session."`
 	Prompt        *string `json:"prompt,omitempty" minLength:"1" maxLength:"4000" description:"The prompt, 1 to 4000 characters: an empty one is 400 INVALID_INPUT, a longer one 400 CAP_EXCEEDED. A check-in turned on without one takes the default prompt."`
-	IntervalHours *int    `json:"interval_hours,omitempty" enum:"[1,2,4,12,24]" description:"Hours between reminders: 1, 2, 4, 12 or 24. A check-in turned on without one comes every 2 hours."`
+	IntervalHours *int    `json:"interval_hours,omitempty" enum:"1,2,4,12,24" description:"Hours between reminders: 1, 2, 4, 12 or 24. A check-in turned on without one comes every 2 hours."`
 	State         *string `json:"state,omitempty" enum:"active,paused" description:"active or paused. A resume starts a new interval from now."`
 }
 
@@ -72,7 +81,8 @@ const checkInPatchText = " check_in writes a part of the issue and goes alone in
 	"session_id, prompt, interval_hours or state: a resume starts a new interval from now, and a change of the " +
 	"session, prompt or interval keeps the start of the interval, so the next due time moves with the interval. " +
 	"session_id names a session Dispatch knows from its roster or history, or one the Envoy listener lists now, else " +
-	"400 INVALID_INPUT; a session the caller may not see answers as one nobody knows. check_in null removes the " +
+	"400 INVALID_INPUT; a session the caller may not see answers as one nobody knows, and so does one " +
+	"that a limited member names and whose logins never named the issue's project. check_in null removes the " +
 	"check-in, its owner alone: the check-in keeps its row as removed, so its reminders stay in its thread, and a " +
 	"person may turn on a new one; where the issue has none, the write changes nothing and answers check_in null. " +
 	"Each change appends one check_in.changed (created, moved, agent, settings, paused, resumed or removed), and a " +
@@ -81,16 +91,30 @@ const checkInPatchText = " check_in writes a part of the issue and goes alone in
 	"is deleted, where no answer can be posted. A delete of the first comment of the check-in's thread removes the " +
 	"check-in. An Idempotency-Key's kept answer is given again only to a caller who may still read the issue."
 
-func (s *Server) keyedCheckIn() core.KeyedRoute {
+type issuePart struct {
+	member       string
+	caller       func(model.Actor) error
+	write        func(*Server, http.ResponseWriter, *http.Request, json.RawMessage)
+	judgeSuccess func(*Server, context.Context, []byte) ([]byte, error)
+}
+
+var issueParts = []issuePart{
+	{member: "milestones", write: (*Server).patchMilestones, judgeSuccess: (*Server).keptMilestonesSeen},
+	{member: "check_in", caller: checkInCaller, write: (*Server).patchCheckIn, judgeSuccess: (*Server).keptCheckInSeen},
+}
+
+func (s *Server) keyedIssuePart(part issuePart) core.KeyedRoute {
 	return core.KeyedRoute{ReadsRow: func(w http.ResponseWriter, r *http.Request) bool {
 		refused := &core.ReplayedRefusal{ResponseWriter: w}
 		caller, _, ok := s.AdmittedCaller(refused, r)
 		if !ok {
 			return false
 		}
-		if err := checkInCaller(caller); err != nil {
-			s.WriteHandlerError(refused, r, err)
-			return false
+		if part.caller != nil {
+			if err := part.caller(caller); err != nil {
+				s.WriteHandlerError(refused, r, err)
+				return false
+			}
 		}
 		ctx, _, err := core.SnapshotViewerOf(r.Context(), s.Deps.Store.Pool)
 		if err != nil && !errors.Is(err, core.ErrNoRequestViewer) {
@@ -99,26 +123,13 @@ func (s *Server) keyedCheckIn() core.KeyedRoute {
 		}
 		return s.RequireCallerReads(refused, r.WithContext(ctx), missingCheckInIssue(), core.ProjectPathIssueForAPI)
 	}}.JudgingKeptSuccess(func(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
-		judged, err := s.keptCheckInSeen(r.Context(), stored)
+		judged, err := part.judgeSuccess(s, r.Context(), stored)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return nil, false
 		}
 		return judged, true
 	})
-}
-
-func checkInPartOf(r *http.Request) (json.RawMessage, bool) {
-	decoded, ok := core.DecodedV2(r)
-	if !ok {
-		return nil, false
-	}
-	for _, member := range slices.Sorted(maps.Keys(decoded.Members)) {
-		if strings.EqualFold(member, "check_in") {
-			return decoded.Members[member], true
-		}
-	}
-	return nil, false
 }
 
 func (s *Server) keptCheckInSeen(ctx context.Context, stored []byte) ([]byte, error) {
@@ -163,6 +174,34 @@ func (s *Server) keptCheckInSeen(ctx context.Context, stored []byte) ([]byte, er
 
 func checkInCaller(caller model.Actor) error {
 	return core.RouteScopeRefusal(caller.Credential, core.RouteScopeSet{model.ScopePerson})
+}
+
+func issuePartIn(members map[string]json.RawMessage) (issuePart, json.RawMessage, bool) {
+	names := slices.Sorted(maps.Keys(members))
+	for _, part := range issueParts {
+		for _, member := range names {
+			if strings.EqualFold(member, part.member) {
+				return part, members[member], true
+			}
+		}
+	}
+	return issuePart{}, nil, false
+}
+
+func issuePartOf(r *http.Request) (issuePart, json.RawMessage, bool) {
+	decoded, ok := core.DecodedV2(r)
+	if !ok {
+		return issuePart{}, nil, false
+	}
+	return issuePartIn(decoded.Members)
+}
+
+// RefuseIssuePartSiblings checks a part that has no additional caller rule before decoding its siblings.
+func RefuseIssuePartSiblings(members map[string]json.RawMessage) error {
+	if part, _, ok := issuePartIn(members); ok && part.caller == nil {
+		return issuePartAlone(members, part.member)
+	}
+	return nil
 }
 
 func issuePartAlone(members map[string]json.RawMessage, part string) error {
@@ -222,7 +261,7 @@ func (input CheckInInput) validate() error {
 	return nil
 }
 
-func (s *Server) requireKnownSession(ctx context.Context, w http.ResponseWriter, input CheckInInput) error {
+func (s *Server) requireKnownSession(ctx context.Context, w http.ResponseWriter, issueKey string, input CheckInInput) error {
 	if input.SessionID == nil {
 		return nil
 	}
@@ -234,6 +273,19 @@ func (s *Server) requireKnownSession(ctx context.Context, w http.ResponseWriter,
 	unknown := checkInInputError("session_id %q names no session Dispatch knows", sessionID)
 	if !visibility.Seen[sessionID] {
 		return unknown
+	}
+	if viewer, limited := core.RestrictedPersonViewer(ctx); limited {
+		project, _, err := core.IssueProject(ctx, s.Deps.Store.Pool, issueKey)
+		if err != nil {
+			return fmt.Errorf("read the project of %s: %w", issueKey, err)
+		}
+		reaches, err := access.WriterReachesSession(ctx, s.Deps.Store.Pool, viewer, sessionID, project)
+		if err != nil {
+			return err
+		}
+		if !reaches {
+			return unknown
+		}
 	}
 	known, err := apiaccess.Of(s.Server).KnownSessions(ctx, []string{sessionID})
 	if err != nil {
@@ -325,7 +377,7 @@ func (s *Server) patchCheckIn(w http.ResponseWriter, r *http.Request, raw json.R
 		err = input.validate()
 	}
 	if err == nil && !removal {
-		err = s.requireKnownSession(ctx, w, input)
+		err = s.requireKnownSession(ctx, w, key, input)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

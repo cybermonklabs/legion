@@ -9,10 +9,11 @@ import (
 )
 
 type MetricFilter struct {
-	LogicalName     string `json:"logicalName"`
-	Pattern         string `json:"pattern"`
-	MetricName      string `json:"metricName"`
-	MetricNamespace string `json:"metricNamespace"`
+	LogicalName     string            `json:"logicalName"`
+	Pattern         string            `json:"pattern"`
+	MetricName      string            `json:"metricName"`
+	MetricNamespace string            `json:"metricNamespace"`
+	Dimensions      map[string]string `json:"dimensions,omitempty"`
 }
 
 var natsMetricFilters = []struct{ name, pattern, metric string }{
@@ -107,16 +108,16 @@ var listenerCloudWatchDescriptions = map[string]string{
 		"of the earlier build deletes the row at a deregistration, holding that session until its next " +
 		"registration, or until it is gone after an unclean stop. Read the session's registration " +
 		"errors and the interest bucket's health, and %s for the line's session_id, writer and cause.",
-	"handover-pending": "An Envoy listener held a role handover (`listener held a handover: the replaced session " +
-		"has no known-session record`): a role claim replaced a session with no envoy_known_sessions " +
-		"record while its subject holds unread mail, its mail check times out or it returns ErrUnreadableSubject. Nothing verifies " +
-		"that both sessions are one principal, so the mail waits until the handover record ends or " +
-		"the replaced session registers again as the successor's principal. The successor was told once. " +
-		"Each five-minute pass logs again on unread mail or either check failure while its parent context is active. " +
-		"Find why envoy_known_sessions lost the record. Write no known-session " +
-		"record by hand: nothing verifies that a written copy is the session's last registration. " +
-		"Read %s for the line's role, session ids, " +
-		"record_ends_at and mail_check.",
+	"handover-pending": "An Envoy listener held a role handover (`listener held a handover: the replaced session has no " +
+		"known-session record`): the replaced session has no envoy_known_sessions record, and holds " +
+		"unread mail or the mail check failed. The mail does not reach the successor while the handover " +
+		"waits. The successor's agent looks up in Dispatch what was sent to that session. An empty " +
+		"result does not mean that nothing waits: mail sent straight through Envoy and wakes from the " +
+		"secrets broker are not there, so it asks other agents again. A record also ends by age, 30 days " +
+		"after the session was last seen: no fault. It is lost only if that was within 30 days, or if " +
+		"many handovers wait at once. `GET /v1/interests/<previous_session_id>` gives about that time: " +
+		"as last_seen, or as updated_at where it has no last_seen; for 0 or a 404, take its newest " +
+		"`listener subscribe` line. Write no record by hand. Read %s for the role and session ids.",
 }
 
 var ListenerLogSignals = listenerCloudWatchSignals()
@@ -226,9 +227,15 @@ func ListenerMetricFilters(name, namespace string) []MetricFilter {
 	return filters
 }
 
+var (
+	byRepositoryText = map[string]string{"Repository": "$repo"}
+	byRepositoryJSON = map[string]string{"Repository": "$.repo"}
+)
+
 var dispatchMetricFilters = []struct {
 	name, pattern, metric string
 	broker                bool
+	dimensions            map[string]string
 }{
 	{
 		name:    "stream-subject-dropped-filter",
@@ -250,23 +257,50 @@ var dispatchMetricFilters = []struct {
 		pattern: `{ $.severity = "ERROR" && $.message = "dispatch: second pooled connection requested while one is held" }`,
 		metric:  "NestedPoolAcquire",
 	},
+	{
+		name:       "merge-bot-standstill-filter",
+		pattern:    "[t, l=%^level=WARN$%, m=%^msg=.dispatch:$%, w2=merge, w3=bot:, w4=landing, w5=stands, w6=still*, repo=repo*, ...]",
+		metric:     "MergeBotStandstill",
+		dimensions: byRepositoryText,
+	},
+	{
+		name:       "merge-bot-standstill-json-filter",
+		pattern:    `{ $.severity = "WARNING" && $.message = "dispatch: merge bot: landing stands still" }`,
+		metric:     "MergeBotStandstill",
+		dimensions: byRepositoryJSON,
+	},
+	{
+		name:       "merge-bot-untested-tree-filter",
+		pattern:    "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=merge, w3=bot:, w4=a, w5=merge, w6=gave, w7=an, w8=untested, w9=tree*, repo=repo*, ...]",
+		metric:     "MergeBotUntestedTree",
+		dimensions: byRepositoryText,
+	},
+	{
+		name:       "merge-bot-untested-tree-json-filter",
+		pattern:    `{ $.severity = "ERROR" && $.message = "dispatch: merge bot: a merge gave an untested tree" }`,
+		metric:     "MergeBotUntestedTree",
+		dimensions: byRepositoryJSON,
+	},
 	{name: "broker-caller-token-written-filter", pattern: `"dispatch-broker-caller: token written"`, metric: "BrokerCallerTokenWritten", broker: true},
 }
 
 // DispatchMetricFilters returns the log metric filters an aws:Dispatch named name, whose
 // metricNamespace is namespace, registers, in the order it registers them:
 // <name>-stream-subject-dropped-filter and <name>-stream-subject-dropped-json-filter,
-// <name>-nested-pool-acquire-filter and <name>-nested-pool-acquire-json-filter, and, when broker
+// <name>-nested-pool-acquire-filter and <name>-nested-pool-acquire-json-filter,
+// <name>-merge-bot-standstill-filter and <name>-merge-bot-standstill-json-filter,
+// <name>-merge-bot-untested-tree-filter and <name>-merge-bot-untested-tree-json-filter, and, when broker
 // (the component's broker input is set), <name>-broker-caller-token-written-filter. Each line of
 // Dispatch's server has a filter for its slog text form and one for the JSON form of a build
-// whose server writes through logging.NewCloudHandler, both counting into the same metric.
+// whose server writes through logging.NewCloudHandler, both counting into the same metric. The
+// merge bot's filters count under the dimension Repository, so that each repository pages alone.
 func DispatchMetricFilters(name, namespace string, broker bool) []MetricFilter {
 	var filters []MetricFilter
 	for _, f := range dispatchMetricFilters {
 		if f.broker && !broker {
 			continue
 		}
-		filters = append(filters, MetricFilter{LogicalName: name + "-" + f.name, Pattern: f.pattern, MetricName: f.metric, MetricNamespace: namespace})
+		filters = append(filters, MetricFilter{LogicalName: name + "-" + f.name, Pattern: f.pattern, MetricName: f.metric, MetricNamespace: namespace, Dimensions: f.dimensions})
 	}
 	return filters
 }

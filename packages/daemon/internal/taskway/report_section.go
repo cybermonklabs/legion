@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/steprecord"
 )
 
 // ReportCommand is the command that sends the report of an agent's task. It adds the task's launch
@@ -17,7 +18,10 @@ const ReportCommand = "dispatch report"
 // Task is a task of a plan, as far as its report depends on it.
 type Task struct {
 	Role string
-	Type string
+	// Type is the type of the task as Dispatch has it, and Dispatch decides by it. A task of a role that the
+	// repository defines can have none there. RoleType is then the type of its role.
+	Type     string
+	RoleType string
 	// Production is a check of a merge in production.
 	Production bool
 	// Revision, Repository and PullRequest are where the task's launch is placed.
@@ -70,21 +74,44 @@ func (t Task) ReportSection() string {
 
 // form follows the order of Dispatch's own rules: what the task is for decides before the role does.
 func (t Task) form() reportForm {
+	kind := cmp.Or(t.Type, t.RoleType)
 	switch {
+	case t.Role == "retro":
+		return t.retroForm()
 	case t.Production:
 		return t.productionForm()
+	case t.Role == "acceptance":
+		return t.acceptanceForm()
 	case t.Role == "merger" && t.Delivers && t.PullRequest != 0:
 		return t.mergerForm()
 	case t.Role == "tester" || t.Type == "testing":
 		return t.testForm()
-	case report.IsReviewTaskRole(t.Role, t.Type):
+	case report.IsReviewTaskRole(t.Role, kind), kind == "testing":
+		// Dispatch tests no task without that type of its own: the verdict decides it, as for a review.
 		return t.reviewForm()
-	case t.Role == "planner" && t.Type != "implementation" && t.Type != "joining":
-		return t.judgedForm(plannerForm())
 	case t.Role == "merger":
 		return t.judgedForm(t.otherMergerForm())
+	case t.Role == "planner" && t.Type != "implementation" && t.Type != "joining",
+		kind == "planning" && report.HandoffPhase(t.Role) == "":
+		return t.judgedForm(t.withoutHandoff(plannerForm()))
+	case len(t.Judges) != 0 && !t.producesWork():
+		return t.reviewForm()
 	}
-	return t.judgedForm(workForm())
+	return t.judgedForm(t.withoutHandoff(workForm()))
+}
+
+// producesWork is Dispatch's own rule. A check by any other task names the commit of its launch.
+func (t Task) producesWork() bool {
+	return t.Role == "implementer" || t.Role == "joiner" || t.Type == "implementation" || t.Type == "joining"
+}
+
+// withoutHandoff takes the handoff out of the report of a role that the plan or the repository defines.
+// Dispatch refuses one from such a role.
+func (t Task) withoutHandoff(form reportForm) reportForm {
+	if report.HandoffPhase(t.Role) == "" {
+		form.fields = slices.DeleteFunc(form.fields, func(f reportField) bool { return f.name == "body" })
+	}
+	return form
 }
 
 // judgedForm adds the verdict to the report of other work whose task also checks a task of the plan.
@@ -124,6 +151,28 @@ func plannerForm() reportForm {
 	}}
 }
 
+// retroForm adds the rating of the plan to what the task itself needs. Dispatch takes both fields of the
+// rating together or neither. The retro that Dispatch makes has no type of its own and checks no task, so
+// it needs no verdict and no commit, although its role has the type of a review.
+func (t Task) retroForm() reportForm {
+	form := reportForm{fields: []reportField{
+		{"summary", "Three lessons are in a comment on the issue. No defect is open.", "what you recorded, and where."},
+	}}
+	switch {
+	case t.producesWork():
+		form = t.judgedForm(t.withoutHandoff(workForm()))
+	case t.Type == "testing":
+		form = t.testForm()
+	case report.IsReviewTaskRole(t.Role, t.Type), len(t.Judges) != 0:
+		form = t.reviewForm()
+	}
+	form.fields = append(form.fields,
+		reportField{"rating", 4, fmt.Sprintf("a whole number from %d, the plan hindered the work, to %d, the plan fit the work.", steprecord.RatingLeast, steprecord.RatingMost)},
+		reportField{"rating_reason", "The tester's task found the missing case before the review, as the plan meant it to.",
+			fmt.Sprintf("one sentence of at most %d characters. Name the tasks or reports behind the rating.", steprecord.RatingReasonMax)})
+	return form
+}
+
 func (t Task) testForm() reportForm {
 	form := reportForm{fields: []reportField{
 		{"summary", "The retry loop stops after five tries, and a sixth try is an error. All three checks passed.", "what you tested and what you found."},
@@ -158,6 +207,17 @@ func (t Task) reviewForm() reportForm {
 	}
 	form.after = t.failedTasks()
 	return form
+}
+
+func (t Task) acceptanceForm() reportForm {
+	return reportForm{
+		fields: []reportField{
+			{"summary", "Both requirements are met at the accepted commit. The tester's and the reviewer's reports cover it.", "what you accept, and the evidence for it."},
+			{"verdict", "pass", "`pass` or `fail`. It decides the task."},
+			t.checkedCommit("accepted"),
+		},
+		after: t.failedTasks(),
+	}
 }
 
 func (t Task) productionForm() reportForm {

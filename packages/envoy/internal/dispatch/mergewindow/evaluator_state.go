@@ -495,7 +495,7 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 				row.confirmed = false
 			} else if latest.title != row.title || latest.summary != row.summary {
 				row.summary = ""
-				if !j.named() && latest.legacyGiveWay() {
+				if !j.named() && (latest.legacyGiveWay() || latest.gaveWay() || strings.HasPrefix(row.title, gaveWayPrefix)) {
 					row.title = latest.title
 				}
 			}
