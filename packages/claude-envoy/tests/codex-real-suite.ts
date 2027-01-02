@@ -98,7 +98,7 @@ function codexTests(group: "exec" | "terminal"): void {
   const toolSockets = temporaryDirectory("codex-real-tools", {
     root: socketRoot("the real Codex suite's tool socket", (parent) =>
       socketPathRefusal(
-        join(parent, "codex-real-tools-XXXXXXXX", "codex-envoy-tools-XXXXXX", "tools.sock"),
+        join(parent, "codex-real-tools-XXXXXXXX", "codex-envoy-tools-XXXXXX", "sock"),
       ),
     ),
   })

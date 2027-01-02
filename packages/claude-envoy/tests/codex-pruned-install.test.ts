@@ -41,9 +41,7 @@ afterEach(async () => {
 const makeDirectory = temporaryDirectories("codex-pruned")
 const makeToolSockets = temporaryDirectories("codex-pruned-tools-", {
   root: socketRoot("the Codex plugin server's tool socket", (root) =>
-    socketPathRefusal(
-      join(root, "codex-pruned-tools-XXXXXX", "codex-envoy-tools-XXXXXX", "tools.sock"),
-    ),
+    socketPathRefusal(join(root, "codex-pruned-tools-XXXXXX", "codex-envoy-tools-XXXXXX", "sock")),
   ),
 })
 

@@ -406,7 +406,7 @@ export function codexConversations() {
   const makeToolSockets = temporaryDirectories("codex-record-tools-", {
     root: socketRoot("the Codex plugin server's tool socket", (root) =>
       socketPathRefusal(
-        join(root, "codex-record-tools-XXXXXX", "codex-envoy-tools-XXXXXX", "tools.sock"),
+        join(root, "codex-record-tools-XXXXXX", "codex-envoy-tools-XXXXXX", "sock"),
       ),
     ),
   })

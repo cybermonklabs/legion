@@ -10,9 +10,7 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const makeToolSockets = temporaryDirectories("codex-server-tools-", {
   root: socketRoot("the Codex plugin server's tool socket", (root) =>
-    socketPathRefusal(
-      join(root, "codex-server-tools-XXXXXX", "codex-envoy-tools-XXXXXX", "tools.sock"),
-    ),
+    socketPathRefusal(join(root, "codex-server-tools-XXXXXX", "codex-envoy-tools-XXXXXX", "sock")),
   ),
 })
 

@@ -21,7 +21,8 @@ type ToolAnswer = { result: unknown } | { error: string }
 const SOCKET_DIRECTORY_PREFIX = "codex-envoy-tools-"
 const UNSWEPT_DIRECTORY_PREFIX = "codex-envoy-"
 const SOCKET_DIRECTORY = /^codex-envoy-tools-[A-Za-z0-9]{6}$/
-const SOCKET = "tools.sock"
+const SOCKET = "sock"
+const SOCKET_DIRECTORY_ATTEMPTS = 8
 const DIRECTORY =
   constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK
 const PARENT = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NONBLOCK
@@ -70,7 +71,7 @@ async function heldSocketDirectory(
   parent: string,
 ): Promise<{ path: string; lock: number | undefined }> {
   if (locksHold(parent)) {
-    for (;;) {
+    for (let attempt = 0; attempt < SOCKET_DIRECTORY_ATTEMPTS; attempt++) {
       const path = await mkdtemp(join(parent, SOCKET_DIRECTORY_PREFIX))
       let lock: number | "refused" | undefined
       try {
@@ -117,7 +118,6 @@ export async function serveSharedCodexTools(
   const close = (): Promise<void> => {
     closing ??= (async () => {
       try {
-        await swept
         await server?.stop(true)
         await rm(pointer, { force: true })
       } finally {
@@ -125,7 +125,7 @@ export async function serveSharedCodexTools(
           if (socketDirectory.lock !== undefined) closeSync(socketDirectory.lock)
         })
       }
-    })()
+    })().finally(() => swept)
     return closing
   }
   try {

@@ -235,7 +235,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
   const toolSockets = await mkdtemp(
     join(
       socketRoot("the Codex plugin server's tool socket", (root) =>
-        socketPathRefusal(join(root, "ce-tools-XXXXXX", "codex-envoy-tools-XXXXXX", "tools.sock")),
+        socketPathRefusal(join(root, "ce-tools-XXXXXX", "codex-envoy-tools-XXXXXX", "sock")),
       ),
       "ce-tools-",
     ),

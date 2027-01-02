@@ -72,9 +72,7 @@ const controlDirectory = temporaryDirectories(controlPrefix, {
 const toolsPrefix = "codex-shared-tools"
 const toolSockets = temporaryDirectories(toolsPrefix, {
   root: socketRoot("codex-shared-faults.test.ts's tool sockets", (parent) =>
-    socketPathRefusal(
-      join(parent, `${toolsPrefix}-XXXXXX`, "codex-envoy-tools-XXXXXX", "tools.sock"),
-    ),
+    socketPathRefusal(join(parent, `${toolsPrefix}-XXXXXX`, "codex-envoy-tools-XXXXXX", "sock")),
   ),
 })
 const readsAnything = process.getuid?.() === 0

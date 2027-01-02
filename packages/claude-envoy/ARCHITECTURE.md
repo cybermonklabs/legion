@@ -703,7 +703,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Two gVisor Gofer mounts that are set up independently for the same backing directory are separate lock domains, even in one gVisor sandbox, and so are sandboxes or hosts that share a directory through a mount that keeps `flock(2)` locks local to each of them, such as NFS mounted with `local_lock=flock`.
   The sweep is not supported on a temporary directory that spans lock domains: earlier versions leak directories there, and this sweep can remove a live owner's socket there.
   The sweep keeps a directory that it cannot open or lock, an entry that is not a directory, and each `codex-envoy-XXXXXX` directory, which holds no such lock; in a temporary directory that it cannot read, it removes nothing.
-  An owner whose new directory another owner's sweep took before it locked it makes another, and an owner that fails to start before it holds the lock leaves its new directory to a later sweep.
+  An owner whose new directory another owner's sweep took, or another process locked, before it locked it makes another; after eight such directories it serves from a new `codex-envoy-XXXXXX` directory, as below, and leaves the eight to later sweeps.
+  An owner that fails to start before it holds the lock leaves its new directory to a later sweep.
+  An owner that closes stops serving and removes its endpoint and its own directory before it waits for its sweep to end, so a slow removal elsewhere does not keep its socket open.
+  The socket is named `sock`, so its path is no longer than the `codex-envoy-XXXXXX/tools.sock` of earlier versions and fits wherever theirs fit.
   An owner never renames a socket directory, so the directory a sweep holds and removes is never one an owner serves from under another name.
   Before it makes its directory, an owner tries, without waiting, the exclusive lock on the temporary directory that owners and sweeps use, and lets it go at once when it gets it; a lock that another process holds does not stop it.
   Where the file system refuses that lock (`EOPNOTSUPP`, `ENOTSUP`, `ENOLCK`, `EINVAL` or `EBADF`), the owner makes no `codex-envoy-tools-XXXXXX` directory: it serves from a new `codex-envoy-XXXXXX` directory, which no sweep removes, even one that runs at the same time, and tries to remove it when it closes.

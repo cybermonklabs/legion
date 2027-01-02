@@ -10,6 +10,8 @@ const exclusive = process.env["CODEX_TOOL_LINK_REFUSE_EXCLUSIVE"] || ""
 const refusal = new Int32Array([Number(every || once || exclusive || 0)])
 let failOpen = process.env["CODEX_TOOL_LINK_OPEN_FAILS"] === "EMFILE"
 let forcedName = process.env["CODEX_TOOL_LINK_NAME"] || ""
+const holdSweep = process.env["CODEX_TOOL_LINK_HOLD_SWEEP"] === "1"
+let own = ""
 const opened = new Map<number, string>()
 let locks = 0
 let done = false
@@ -77,11 +79,22 @@ Bun.plugin({
             await fs.mkdir(made, { mode: 0o700 })
           } else made = String(await fs.mkdtemp(prefix, options))
           if (basename(prefix).startsWith("codex-envoy")) reached("made", String(made))
+          if (own === "" && basename(prefix) === "codex-envoy-tools-") own = made
           return made
         },
         async rename(from: string, to: string) {
           await fs.rename(from, to)
           if (to.endsWith(".socket")) reached("published", to)
+        },
+        async rm(path: string, options?: Parameters<typeof fs.rm>[1]) {
+          const other = basename(String(path)).startsWith("codex-envoy-tools-") && path !== own
+          if (holdSweep && other) {
+            fsSync.writeSync(1, `sweep-held ${path}\n`)
+            const { promise, resolve } = Promise.withResolvers<void>()
+            process.once("SIGUSR2", () => resolve())
+            await promise
+          }
+          await fs.rm(path, options)
         },
       },
     }))

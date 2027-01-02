@@ -56,9 +56,7 @@ const root = temporaryDirectory("codex-tool-link")
 const socketPrefix = "codex-tool-link"
 const makeSockets = temporaryDirectories(socketPrefix, {
   root: socketRoot("codex-tool-link.test.ts's tool sockets", (parent) =>
-    socketPathRefusal(
-      join(parent, `${socketPrefix}-XXXXXX`, "codex-envoy-tools-XXXXXX", "tools.sock"),
-    ),
+    socketPathRefusal(join(parent, `${socketPrefix}-XXXXXX`, "codex-envoy-tools-XXXXXX", "sock")),
   ),
 })
 const program = join(root, "owner.ts")
@@ -263,7 +261,7 @@ test("a killed owner's socket directory is gone once the next owner has served a
   await once(owner, "exit")
   const [left, ...more] = socketDirectories(sockets)
   expect(more).toEqual([])
-  expect(existsSync(join(sockets, `${left}`, "tools.sock"))).toBe(true)
+  expect(existsSync(join(sockets, `${left}`, "sock"))).toBe(true)
   await swept(sockets)
   expect(socketDirectories(sockets)).toEqual([])
 })
@@ -358,7 +356,7 @@ test.skipIf(!onLinux)(
     const directory = join(sockets, "codex-envoy-tools-starts")
     mkdirSync(directory, { mode: 0o700 })
     hold(directory)
-    const socket = join(directory, "tools.sock")
+    const socket = join(directory, "sock")
     const starting = bindOnly(socket)
     expect(await connects(socket)).toBe("ECONNREFUSED")
     await swept(sockets)
@@ -374,7 +372,7 @@ for (const owned of ["missing", "unreadable"] as const) {
       const sockets = makeSockets()
       const directory = join(sockets, "codex-envoy-starts")
       mkdirSync(directory, { mode: 0o700 })
-      const socket = join(directory, "tools.sock")
+      const socket = join(directory, "sock")
       const starting = bindOnly(socket)
       const record = join(directory, "owner.json")
       if (owned === "unreadable") {
@@ -437,6 +435,49 @@ test.skipIf(!onLinux)(
   },
 )
 
+test("an owner that finds each of eight new directories locked by another process serves from a directory no sweep removes", async () => {
+  const sockets = makeSockets()
+  const live = await servedBy(
+    start(sockets, {
+      faults: { CODEX_TOOL_LINK_REFUSE: String(osConstants.errno.EWOULDBLOCK) },
+    }),
+  )
+  const unswept = basename(dirname(live.socket))
+  expect(unswept).toMatch(/^codex-envoy-[A-Za-z0-9]{6}$/)
+  const held = socketDirectories(sockets).filter((name) => name !== unswept)
+  expect(held).toHaveLength(8)
+  for (const name of held) expect(name).toMatch(/^codex-envoy-tools-[A-Za-z0-9]{6}$/)
+  expect(await connects(live.socket)).toBe("connected")
+  expect(await closed(live.owner)).toBe(0)
+  expect(socketDirectories(sockets)).toEqual(held)
+  await swept(sockets)
+  expect(socketDirectories(sockets)).toEqual([])
+})
+
+test("an owner that closes while its sweep still removes another directory stops serving and removes its endpoint and its own directory first", async () => {
+  const sockets = makeSockets()
+  const stale = join(sockets, "codex-envoy-tools-stale0")
+  mkdirSync(stale, { mode: 0o700 })
+  const started = start(sockets, { faults: { CODEX_TOOL_LINK_HOLD_SWEEP: "1" } })
+  const live = await servedBy(started)
+  await until("the owner's sweep to hold its removal of the stale directory", () =>
+    live.output().includes(`sweep-held ${stale}\n`),
+  )
+  const pointer = join(started.state, `1.${live.report.pid}.socket`)
+  live.owner.stdin.end()
+  await until(
+    "the owner to remove its endpoint and its own directory",
+    () => !existsSync(pointer) && !existsSync(dirname(live.socket)),
+  )
+  expect(await connects(live.socket)).toBe("ENOENT")
+  expect(existsSync(stale)).toBe(true)
+  expect(live.owner.exitCode).toBeNull()
+  live.owner.kill("SIGUSR2")
+  const [code] = (await settled("the owner to close", once(live.owner, "exit"))) as [number | null]
+  expect(code).toBe(0)
+  expect(socketDirectories(sockets)).toEqual([])
+})
+
 test("an owner that cannot publish its endpoint removes its socket directory", async () => {
   const sockets = makeSockets()
   const state = join(root, `here-${crypto.randomUUID()}`)
@@ -464,7 +505,7 @@ for (const refusal of ["EOPNOTSUPP", "ENOTSUP", "ENOLCK", "EINVAL", "EBADF"] as 
     const [unswept, ...more] = socketDirectories(sockets)
     expect(more).toEqual([])
     expect(unswept).toMatch(/^codex-envoy-[A-Za-z0-9]{6}$/)
-    expect(live.socket).toBe(join(sockets, `${unswept}`, "tools.sock"))
+    expect(live.socket).toBe(join(sockets, `${unswept}`, "sock"))
     await swept(sockets)
     expect(socketDirectories(sockets)).toEqual([`${unswept}`])
     expect(await connects(live.socket)).toBe("connected")
@@ -550,7 +591,7 @@ test("an owner refused the lock on its new directory once keeps off the live dir
   await swept(sockets)
   expect(existsSync(join(sockets, `${made}`))).toBe(false)
   const other = await servedBy(start(sockets, { faults: { CODEX_TOOL_LINK_NAME: `${made}` } }))
-  expect(other.socket).toBe(join(sockets, `${made}`, "tools.sock"))
+  expect(other.socket).toBe(join(sockets, `${made}`, "sock"))
   racing.owner.stdin.write("\n")
   await until(
     "the refused owner to serve or end",
