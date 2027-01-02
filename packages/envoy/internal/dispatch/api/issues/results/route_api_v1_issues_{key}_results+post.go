@@ -7,14 +7,17 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var RoutePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
-	Method:  http.MethodPost,
-	Pattern: "/api/v1/issues/{key}/results",
-	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
-	Sight:   routing.SightPath,
+	OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree},
+	Method:     http.MethodPost,
+	Pattern:    "/api/v1/issues/{key}/results",
+	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:      routing.SightPath,
 	Description: fmt.Sprintf("Record one result of one check: {check, verdict, commit, surface?, run?, observed?, negative_control?, failed?, skipped?, excluded?, screenshots?, request_id?, ran?}. {key} is the issue the result is recorded on; check names a check block of its Verification document or of one of its ancestors', by block id or, when a block id is not unique in that set, by its canonical reference (409 CHECK_AMBIGUOUS); any other id is 400 UNKNOWN_CHECK. "+
 		"Dispatch accepts an agent's result only when it verifies that the named CI job had no runs or only skipped runs at the tested repository and commit. "+
 		checkkit.WholeCIJobAbsentText+

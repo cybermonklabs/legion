@@ -512,6 +512,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				insert into projects (key, name, default_assignee, default_repo) values ('APP', 'APP', 'alice', 'acme/web')`); err != nil {
 				t.Fatalf("seed the project whose default repository the check looks for: %v", err)
 			}
+			if _, err := coverageDatabase.Pool.Exec(t.Context(), `insert into repository_identity_cursor (repository) values (\'~\')`); err != nil {
+				t.Fatalf("leave the pass no repository name to ask GitHub for: %v", err)
+			}
 			coverageCallers, err := coverageDatabase.Pool.Leases()
 			if err != nil {
 				t.Fatalf("open the lease pool of the row's database: %v", err)

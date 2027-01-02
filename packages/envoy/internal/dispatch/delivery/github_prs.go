@@ -40,6 +40,7 @@ type pullRequestPayload struct {
 	MergedAt       *time.Time `json:"merged_at"`
 	MergeCommitSHA *string    `json:"merge_commit_sha"`
 	ChangedFiles   int        `json:"changed_files"`
+	Commits        int        `json:"commits"`
 	Locked         bool       `json:"locked"`
 	Head           struct {
 		Ref  string `json:"ref"`

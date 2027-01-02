@@ -720,6 +720,9 @@ func TestDefaultCheckerRecoversRepositoryProofAfterReadingARenamedPull(t *testin
 		t.Fatalf("the refused confirmation stored %d launches", n)
 	}
 
+	if _, err := pool.Exec(ctx, `insert into repository_identity_cursor (repository) values (\'~\')`); err != nil {
+		t.Fatalf("leave the pass no repository name to ask GitHub for: %v", err)
+	}
 	runLegacyPullReconcile(t, rig)
 	if current := read(); current.InRepository == nil || !*current.InRepository {
 		t.Fatalf("the recovery sweep did not restore proof to the original row: %+v", current)
