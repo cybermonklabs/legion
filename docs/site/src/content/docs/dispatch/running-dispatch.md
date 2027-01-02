@@ -2113,6 +2113,8 @@ This version does none of the work that they finish, and reads what that work wr
 
 4. Run `legion-envoy-v79.6.0` on every server until its one-time work is done.
 
+   If a later release last served the database, first run its `envoy-dispatch backfill-graph-store` as the last item below says, whatever the query below answers: this version has no such command.
+
    If a later release last served the database, run the query below first: where it answers `0`, this work is done, so go on with step 5.
 
    Before `legion-envoy-v79.6.0` migrates the database, stop every server of a release before `legion-envoy-v64.4.0`.
