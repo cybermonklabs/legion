@@ -57,6 +57,14 @@ func TestACommentInEachChangedItemOfAListAddsNoReadBackOfTheList(t *testing.T) {
 	}
 }
 
+func startOfAnEdit(valid pmdoc.ValidDocument) (*batchTree, error) {
+	return editTree(valid, func() (*pmdoc.Node, error) { return valid.Node(), nil })
+}
+
+func startOfTheCheckBeforeAnEdit(valid pmdoc.ValidDocument) (*batchTree, error) {
+	return newBatchTree(valid.Node()), nil
+}
+
 //nolint:paralleltest // The count is of the whole process's work.
 func TestALaterChangeOfACommentedRowReadsNoMoreOfItsTableThanTheSecond(t *testing.T) {
 	const rows, most = 2000, 96
@@ -87,7 +95,11 @@ func TestALaterChangeOfACommentedRowReadsNoMoreOfItsTableThanTheSecond(t *testin
 		name string
 		tree *pmdoc.Node
 		kept int
-	}{{"no comment", plain, 0}, {"a comment in another row", besides, 1}, {"a comment in each changed row", marked, most}} {
+		read func(valid pmdoc.ValidDocument) (*batchTree, error)
+	}{
+		{"no comment", plain, 0, startOfAnEdit}, {"a comment in another row", besides, 1, startOfAnEdit}, {"a comment in each changed row", marked, most, startOfAnEdit},
+		{"a comment in each changed row, in the check before a guarded edit", marked, most, startOfTheCheckBeforeAnEdit},
+	} {
 		t.Run(test.name, func(t *testing.T) {
 			valid, err := pmdoc.ValidateDocument(test.tree, "test")
 			if err != nil {
@@ -100,7 +112,7 @@ func TestALaterChangeOfACommentedRowReadsNoMoreOfItsTableThanTheSecond(t *testin
 				for at := range ops {
 					ops[at] = model.EditOp{Op: "replace", Find: fmt.Sprintf("Part %d says **what** it says.", row(at)), With: fmt.Sprintf("Now: Part %d says **what** it says, again.", row(at))}
 				}
-				start, err := editTree(valid, func() (*pmdoc.Node, error) { return test.tree, nil })
+				start, err := test.read(valid)
 				if err != nil {
 					t.Fatal(err)
 				}
