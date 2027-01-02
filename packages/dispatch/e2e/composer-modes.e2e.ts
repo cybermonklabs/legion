@@ -225,7 +225,7 @@ const DRIVERS: Record<Composer, Driver> = {
       await barAction(page, "Comment");
       const form = composer(page);
       await write(form.getByRole("textbox", { exact: true, name: "Comment" }), row, true);
-      return posted(page, `/api/v1/artifacts/${document.id}/comments`, row, () =>
+      return posted(page, `/api/v2/artifacts/${document.id}/comments`, row, () =>
         form.getByRole("button", { exact: true, name: "Send" }).click()
       );
     },
@@ -236,7 +236,7 @@ const DRIVERS: Record<Composer, Driver> = {
       await page.goto(`/issues/${world.issue.key}/conversation`);
       const form = composer(page);
       await write(form.getByLabel("Comment"), row, true);
-      return posted(page, `/api/v1/issues/${world.issue.key}/comments`, row, () =>
+      return posted(page, `/api/v2/issues/${world.issue.key}/comments`, row, () =>
         form.getByRole("button", { exact: true, name: "Send" }).click()
       );
     },
@@ -282,7 +282,7 @@ const DRIVERS: Record<Composer, Driver> = {
       await expect(openedRecord(page)).toHaveAttribute("data-thread-record", root);
       const box = recordBox(page, "foot");
       await box.getByRole("textbox", { exact: true, name: CONTROL_LABELS.reply }).fill(row.body);
-      return posted(page, `/api/v1/issues/${world.issue.key}/comments`, row, () =>
+      return posted(page, `/api/v2/issues/${world.issue.key}/comments`, row, () =>
         box.getByRole("button", { exact: true, name: CONTROL_LABELS.send }).click()
       );
     },

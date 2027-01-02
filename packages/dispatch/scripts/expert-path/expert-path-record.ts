@@ -261,32 +261,41 @@ function messageSteps(...threadReads: readonly string[]) {
   };
 }
 
-const BEFORE_FOCUSED_COMMENT: RecordFormat = {
-  ...CURRENT,
-  steps: { ...CURRENT.steps, ...messageSteps() },
-};
-const BEFORE_FOCUSED_MESSAGE: RecordFormat = {
-  ...CURRENT,
-  steps: { ...CURRENT.steps, ...messageSteps(V1_COMMENT_READS.comment) },
-};
-const BEFORE_DIRECT_POSTS: RecordFormat = {
+const V1_COMMENT_PARTS = ["Server POST /api/v1/issues/{key}/comments"];
+const BEFORE_V2_COMMENT_POSTS: RecordFormat = {
   ...CURRENT,
   steps: {
     ...CURRENT.steps,
+    "issue-a-comment": { ...currentRule("issue-a-comment"), serverParts: V1_COMMENT_PARTS },
+    "issue-b-comment": { ...currentRule("issue-b-comment"), serverParts: V1_COMMENT_PARTS },
+  },
+};
+const BEFORE_FOCUSED_COMMENT: RecordFormat = {
+  ...BEFORE_V2_COMMENT_POSTS,
+  steps: { ...BEFORE_V2_COMMENT_POSTS.steps, ...messageSteps() },
+};
+const BEFORE_FOCUSED_MESSAGE: RecordFormat = {
+  ...BEFORE_V2_COMMENT_POSTS,
+  steps: { ...BEFORE_V2_COMMENT_POSTS.steps, ...messageSteps(V1_COMMENT_READS.comment) },
+};
+const BEFORE_DIRECT_POSTS: RecordFormat = {
+  ...BEFORE_V2_COMMENT_POSTS,
+  steps: {
+    ...BEFORE_V2_COMMENT_POSTS.steps,
     ...messageSteps(V1_COMMENT_READS.comment, MESSAGE_ROUTES.issueThread),
   },
 };
 const BEFORE_V2_COMMENT_READ: RecordFormat = {
-  ...CURRENT,
+  ...BEFORE_V2_COMMENT_POSTS,
   steps: {
-    ...CURRENT.steps,
+    ...BEFORE_V2_COMMENT_POSTS.steps,
     ...inboxOpenReading([ASK_READ, ...Object.values(V1_COMMENT_READS), V2_COMMENT_READS.agent]),
   },
 };
 const BEFORE_V2_COMMENT_LISTS: RecordFormat = {
-  ...CURRENT,
+  ...BEFORE_V2_COMMENT_POSTS,
   steps: {
-    ...CURRENT.steps,
+    ...BEFORE_V2_COMMENT_POSTS.steps,
     ...inboxOpenReading([
       ASK_READ,
       V2_COMMENT_READS.comment,
@@ -332,10 +341,7 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
         ...SHARED_STEPS,
         ...messageSteps(),
         "issue-answer": earlierPress("Issue answer ask", currentRule("issue-a-answer").serverParts),
-        "issue-comment": earlierPress(
-          "Issue post comment",
-          currentRule("issue-a-comment").serverParts
-        ),
+        "issue-comment": earlierPress("Issue post comment", V1_COMMENT_PARTS),
       },
       deliverySplit: true,
     },
@@ -346,7 +352,8 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
   ["7", BEFORE_DIRECT_POSTS],
   ["8", BEFORE_V2_COMMENT_READ],
   ["9", BEFORE_V2_COMMENT_LISTS],
-  ["10", CURRENT],
+  ["10", BEFORE_V2_COMMENT_POSTS],
+  ["11", CURRENT],
 ]);
 
 function partAllowed({ kind, serverParts, requestParts }: StepRule, part: string): boolean {
@@ -606,7 +613,7 @@ export function validateRows(
 }
 
 const FORMAT_PREFIX = "Timing report format:";
-const FORMAT = `${FORMAT_PREFIX} 10.`;
+const FORMAT = `${FORMAT_PREFIX} 11.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";

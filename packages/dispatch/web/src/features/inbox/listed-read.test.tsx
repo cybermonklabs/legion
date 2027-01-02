@@ -529,7 +529,7 @@ test("a listed question whose read fails while the connection is down stays read
     expect(box).toHaveValue("Which region?");
     await user.click(page.getByRole("button", { name: "Ask back" }));
     await waitFor(() =>
-      expect(sent.map((request) => request.path)).toEqual(["/api/v1/issues/CORE-1/comments"])
+      expect(sent.map((request) => request.path)).toEqual(["/api/v2/issues/CORE-1/comments"])
     );
   } finally {
     pane.unmount();
@@ -671,7 +671,7 @@ test("Ask back on a card drawn from the list sends nothing and keeps the words u
     expect(box).toHaveValue("Which region?");
     await user.click(within(pane.container).getByRole("button", { name: "Ask back" }));
     await waitFor(() =>
-      expect(sent.map((request) => request.path)).toEqual(["/api/v1/issues/CORE-1/comments"])
+      expect(sent.map((request) => request.path)).toEqual(["/api/v2/issues/CORE-1/comments"])
     );
   } finally {
     pane.unmount();

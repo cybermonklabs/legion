@@ -45,7 +45,7 @@ async function askedBack(answer: () => Promise<unknown>): Promise<Writes> {
         bounds.sent?.({
           body: { ask_id: ASK, body: WORDS },
           method: "POST",
-          path: "/api/v1/issues/CORE-1/comments",
+          path: "/api/v2/issues/CORE-1/comments",
         });
         return answer();
       },

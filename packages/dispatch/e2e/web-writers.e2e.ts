@@ -2,7 +2,7 @@
  *  its attempts, with the page's own requests recorded */
 import { randomUUID } from "node:crypto";
 
-import { KEPT_SEND_RESUME_MS, type KeptWrite } from "../web/src/features/writes/write-storage";
+import type { KeptWrite } from "../web/src/features/writes/write-storage";
 import {
   agentRow,
   type FakeSession,
@@ -53,6 +53,7 @@ import {
   threadsList,
   threadsPath,
 } from "./issue-page-threads";
+import { keptAgentSend, plantKept } from "./kept-sends";
 import { keptWrites } from "./keyed-writes";
 import { isMessageRoute, messageRouteRequests } from "./message-routes";
 import { sql } from "./psql";
@@ -137,7 +138,7 @@ test("the search bar's new issue posts its first words as a comment of the new i
     const first = page.waitForRequest(
       (request) =>
         request.method() === "POST" &&
-        /^\/api\/v1\/issues\/[^/]+\/comments$/.test(new URL(request.url()).pathname)
+        /^\/api\/v2\/issues\/[^/]+\/comments$/.test(new URL(request.url()).pathname)
     );
     await bar.getByRole("option", { name: `Make a new issue from “${words}”` }).click();
     expect((await first).postDataJSON()).toEqual({
@@ -220,7 +221,7 @@ test("New thread in the Threads view is a comment that mentions its agent in the
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const messageRoutes = messageRouteRequests(page);
-    const commentsPath = `/api/v1/issues/${issue.key}/comments`;
+    const commentsPath = `/api/v2/issues/${issue.key}/comments`;
     await loadThreads(page, issue.key);
     await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
     const panel = newThreadPanel(page);
@@ -291,7 +292,7 @@ test("a reply in the thread of an old message whose mention only an edit gave na
     { body: `Is the rollout green? [Kestrel](dispatch://agent/${AGENT.session_id})` },
     { login: "alice" }
   );
-  const commentsPath = `/api/v1/issues/${issue.key}/comments`;
+  const commentsPath = `/api/v2/issues/${issue.key}/comments`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -461,7 +462,7 @@ async function expectRetried(
   const asked = page.waitForRequest(
     (request) =>
       request.method() === "POST" &&
-      new URL(request.url()).pathname === `/api/v1/comments/${id}/deliveries`
+      new URL(request.url()).pathname === `/api/v2/comments/${id}/deliveries`
   );
   await control.click();
   expect((await asked).postDataJSON()).toEqual({ delivery: mode, target: AGENT_TARGET });
@@ -586,63 +587,6 @@ test("Retry from the issue page's delivery facts makes a new attempt of the comm
   }
 });
 
-type KeptStanding = "went out" | "re-pressed" | "stale" | "never out";
-
-function keptAgentSend(key: string, body: string, standing: KeptStanding): KeptWrite {
-  const out = standing === "went out" || standing === "stale";
-  return {
-    carried: standing === "never out" ? null : "POST",
-    detail: {
-      draft: {
-        ask: { multiple: false, options: [], urgency: "med" },
-        draft: { body, replacement: "" },
-      },
-      mutationKey: ["agent-composer", AGENT.session_id],
-      request: {
-        ask: { multiple: false, options: [], urgency: "med" },
-        draft: { body, replacement: "" },
-        edit: null,
-        kind: "comment",
-        owner: { kind: "session", sessionId: AGENT.session_id },
-        plainDelivery: "steer",
-        replyTo: null,
-        sendKey: key,
-      },
-    },
-    key,
-    keyed: true,
-    kind: "composer",
-    label: `Message to ${AGENT.title}`,
-    login: "alice",
-    made: "Sent",
-    presentation: "composer",
-    pressedAt: Date.now() - (standing === "stale" ? KEPT_SEND_RESUME_MS + 60_000 : 1_000),
-    request:
-      standing === "re-pressed"
-        ? null
-        : {
-            body: { body, delivery: "steer" },
-            method: "POST",
-            path: `/api/v1/agents/${AGENT.session_id}/messages`,
-          },
-    sent: out,
-    state: out ? { status: "sending" } : { status: "queued" },
-    target: AGENT_TARGET,
-  };
-}
-
-async function plantKept(page: Page, kept: KeptWrite): Promise<void> {
-  await page.addInitScript(
-    ({ name, value }) => {
-      const planted = `e2e.planted:${name}`;
-      if (window.sessionStorage.getItem(planted) !== null) return;
-      window.sessionStorage.setItem(planted, "1");
-      window.sessionStorage.setItem(name, value);
-    },
-    { name: `dispatch.write:${kept.key}`, value: JSON.stringify({ ...kept, version: 1 }) }
-  );
-}
-
 async function agentPosts(): Promise<{ body: string; id: string }[]> {
   return (await listAgentComments(AGENT.session_id)).map(({ body, id }) => ({ body, id }));
 }
@@ -675,7 +619,7 @@ for (const standing of ["went out", "re-pressed"] as const) {
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
-      await plantKept(page, keptAgentSend(key, body, standing));
+      await plantKept(page, keptAgentSend(AGENT, key, body, standing));
       const messageRoutes = messageRouteRequests(page);
       const resumed = keyedAnswer(page, `/api/v1/agents/${AGENT.session_id}/messages`);
       await openAgents(page);
@@ -710,7 +654,7 @@ test("a send an old tab kept out past the resume window comes back for Retry, wh
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await plantKept(page, keptAgentSend(key, body, "stale"));
+    await plantKept(page, keptAgentSend(AGENT, key, body, "stale"));
     const messageRoutes = messageRouteRequests(page);
     await openAgents(page);
     const card = agentRow(page, AGENT.session_id);
@@ -743,7 +687,7 @@ test("a send an old tab kept under a key that carried nothing goes on the direct
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await plantKept(page, keptAgentSend(key, body, "never out"));
+    await plantKept(page, keptAgentSend(AGENT, key, body, "never out"));
     const messageRoutes = messageRouteRequests(page);
     const sent = keyedAnswer(page, `/api/v2/agents/${AGENT.session_id}/comments`);
     await openAgents(page);

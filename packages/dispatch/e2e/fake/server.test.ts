@@ -170,11 +170,11 @@ test("a write reaches its endpoint with the body the page sent", async () => {
         return { body: { ok: true }, status: 200 };
       },
       method: "POST",
-      path: "/api/v1/issues/{key}/comments",
+      path: "/api/v2/issues/{key}/comments",
     },
   ]);
 
-  await write(running, "/api/v1/issues/CORE-1/comments", {
+  await write(running, "/api/v2/issues/CORE-1/comments", {
     body: '{"body":"hello"}',
     method: "POST",
   });

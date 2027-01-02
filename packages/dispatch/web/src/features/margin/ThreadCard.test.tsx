@@ -1072,6 +1072,35 @@ test.each(["Escape, then the prompt's Discard", "Discard draft after a stopped s
   }
 );
 
+test("a comment edit past the size limit is refused in the server's own words", async () => {
+  const user = userEvent.setup();
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue({
+    answer: { blocks: [], body: root.body, id: root.id, indexed: false },
+    etag: '"0"',
+  });
+  const words = "the comment is too large to store";
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockRejectedValue(
+    new ApiError(413, { code: "REQUEST_TOO_LARGE", error: words })
+  );
+  const view = renderCard(undefined, { onEdit: (_id, save) => save() });
+  const card = screen.getByTestId(`margin-comment-${root.id}`);
+  try {
+    const [rootEdit] = within(card).getAllByRole("button", { name: "Edit" });
+    if (rootEdit === undefined) throw new Error("The root comment has no Edit button.");
+    await user.click(rootEdit);
+    const field = within(card).getByRole("textbox", { name: "Edit comment" });
+    await user.click(field);
+    await user.paste(" and a very long addition");
+    await user.click(within(card).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(saveCommentBody).toHaveBeenCalledTimes(1));
+    expect(await within(card).findByText(words)).toBeTruthy();
+  } finally {
+    view.unmount();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+  }
+});
+
 test("a comment editor closed by Escape and Discard from the keyboard once its issue closed in another session hands the focus to the card itself", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({

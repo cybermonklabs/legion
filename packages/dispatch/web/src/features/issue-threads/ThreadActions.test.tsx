@@ -492,7 +492,7 @@ test("a read that shows what a stopped Accept left open takes its line away, and
   const reread = Promise.withResolvers<CommentRead>();
   const read = spyOn(api, "getComment").mockReturnValue(reread.promise);
   spyOn(api, "acceptComment").mockRejectedValue(
-    new NetworkError(`/api/v1/comments/${ROOT.id}/accept`, new TypeError("Failed to fetch"))
+    new NetworkError(`/api/v2/comments/${ROOT.id}/state`, new TypeError("Failed to fetch"))
   );
   drawPane(client);
   const accept = await screen.findByRole("button", { name: "Accept suggestion" });

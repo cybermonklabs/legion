@@ -365,7 +365,7 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
       kind = "write";
     } else if (route === ROUTES.issueComment && status === 201) {
       issue = text(
-        /^\/api\/v1\/issues\/([^/]+)\/comments$/.exec(path)?.[1]?.toUpperCase(),
+        /^\/api\/v2\/issues\/([^/]+)\/comments$/.exec(path)?.[1]?.toUpperCase(),
         issuePattern
       );
       if (issue === undefined) return;

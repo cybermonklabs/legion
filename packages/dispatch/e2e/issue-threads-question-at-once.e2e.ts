@@ -126,8 +126,8 @@ function watchSends(page: Page): Sends {
     if (
       pinned ||
       /^\/api\/v[12]\/asks\//.test(path) ||
-      /^\/api\/v1\/issues\/[^/]+\/comments$/.test(path) ||
-      /^\/api\/v1\/artifacts\/[^/]+\/comments$/.test(path) ||
+      /^\/api\/v2\/issues\/[^/]+\/comments$/.test(path) ||
+      /^\/api\/v2\/artifacts\/[^/]+\/comments$/.test(path) ||
       /^\/api\/v2\/definitions$/.test(path) ||
       (method === "PATCH" && /^\/api\/v1\/issues\/[^/]+$/.test(path))
     ) {

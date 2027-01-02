@@ -1197,7 +1197,7 @@ function changePost(page: Page, key: string) {
   return page.waitForRequest(
     (request) =>
       request.method() === "POST" &&
-      new URL(request.url()).pathname === `/api/v1/issues/${key}/comments`
+      new URL(request.url()).pathname === `/api/v2/issues/${key}/comments`
   );
 }
 

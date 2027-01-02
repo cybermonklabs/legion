@@ -166,7 +166,7 @@ comment() {
     payload="$(jq -cn --arg b "$text" --arg m "$mention" \
       '{body: $b} + (if $m == "" then {} else {mentions: [{target: $m}]} end)')"
   fi
-  request "$as" POST "/api/v1/issues/$key/comments" "$payload"
+  request "$as" POST "/api/v2/issues/$key/comments" "$payload"
   want_status 201 "$section" "$what"
   comment="$(jq -er '.id' "$work/body")" || fail "$section" "$what" "no comment id: $(body)"
   comment_at="$(jq -er '.created_at' "$work/body")" || fail "$section" "$what" "no created_at: $(body)"
@@ -174,7 +174,7 @@ comment() {
 }
 
 token_comment() {
-  request "token:$3" POST "/api/v1/issues/$key/comments" \
+  request "token:$3" POST "/api/v2/issues/$key/comments" \
     "$(jq -cn --arg b "$5" --arg s "$4" '{body: $b, actor: {kind: "session", id: $s}}')"
   want_status 201 "$1" "$2"
   comment="$(jq -er '.id' "$work/body")" || fail "$1" "$2" "no comment id: $(body)"

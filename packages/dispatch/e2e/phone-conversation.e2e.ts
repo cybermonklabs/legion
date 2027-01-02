@@ -131,7 +131,7 @@ test("on a phone, a docked send keeps its composer through a thread and back, wh
     await page.goto(`/issues/${issue.key}/conversation`);
     const form = page.getByRole("form", { name: "Comment composer" });
     const field = form.getByLabel("Comment");
-    const send = await holdPosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const send = await holdPosts(page, `**/api/v2/issues/${issue.key}/comments`);
     await field.fill("First message");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(field).toBeDisabled();
@@ -165,7 +165,7 @@ test("on a phone, Expand thread while a send is out keeps the draft and its refu
     await page.goto(`/issues/${issue.key}/conversation`);
     const form = page.getByRole("form", { name: "Comment composer" });
     const field = form.getByLabel("Comment");
-    const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const refuse = await refusePosts(page, `**/api/v2/issues/${issue.key}/comments`);
     await field.fill("Keep this draft");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(field).toBeDisabled();
@@ -174,7 +174,7 @@ test("on a phone, Expand thread while a send is out keeps the draft and its refu
     const refused = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        response.url().endsWith(`/api/v1/issues/${issue.key}/comments`) &&
+        response.url().endsWith(`/api/v2/issues/${issue.key}/comments`) &&
         response.status() === WRITE_REFUSED.status
     );
     refuse();
@@ -206,7 +206,7 @@ test("on a phone, a thread reply keeps its composer through Back, and reopening 
     const form = thread.getByRole("form", { name: "Comment composer" });
     const field = form.getByLabel("Comment");
     await expect(form.getByRole("button", { name: "Cancel reply" })).toBeVisible();
-    const send = await holdPosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const send = await holdPosts(page, `**/api/v2/issues/${issue.key}/comments`);
     await field.fill("Thread reply");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(field).toBeDisabled();
@@ -249,7 +249,7 @@ test("on a phone, a thread reply leaves the docked composer's own draft where it
     const thread = threadView(page);
     const threadForm = thread.getByRole("form", { name: "Comment composer" });
     await expect(threadForm.getByText(/^Replying to .+ — Earlier comment$/)).toBeVisible();
-    const send = await holdPosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const send = await holdPosts(page, `**/api/v2/issues/${issue.key}/comments`);
     await threadForm.getByLabel("Comment").fill("Thread reply");
     await threadForm.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(threadForm.getByLabel("Comment")).toBeDisabled();
@@ -285,7 +285,7 @@ test("on a phone, a thread's own reply holds the thread's Reply while it is out 
     const form = thread.getByRole("form", { name: "Comment composer" });
     const field = form.getByRole("textbox", { name: "Reply" });
     const rootReply = thread.getByRole("button", { exact: true, name: "Reply" });
-    const send = await holdPosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const send = await holdPosts(page, `**/api/v2/issues/${issue.key}/comments`);
     await field.fill("Inline reply");
     const replyButton = await rootReply.elementHandle();
     await form.evaluate((node, reply) => {
@@ -326,7 +326,7 @@ test("on a phone, a thread's own reply holds Back and Escape while it is out, an
     const form = thread.getByRole("form", { name: "Comment composer" });
     const field = form.getByRole("textbox", { name: "Reply" });
     const back = thread.getByRole("button", { name: "Back" });
-    const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const refuse = await refusePosts(page, `**/api/v2/issues/${issue.key}/comments`);
     await field.fill("Inline reply");
     const backButton = await back.elementHandle();
     await form.evaluate((node, backControl) => {
@@ -368,7 +368,7 @@ test("on a phone, a thread's Reply over its card's refused reply keeps that draf
     const thread = await openThread(page, earlier.id);
     const form = thread.getByRole("form", { name: "Comment composer" });
     const field = form.getByRole("textbox", { name: "Reply" });
-    const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const refuse = await refusePosts(page, `**/api/v2/issues/${issue.key}/comments`);
     await field.fill("Card reply");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(field).toBeDisabled();
@@ -405,7 +405,7 @@ test("on a phone, Back and Escape from a thread reply's refusal keep its draft a
     const threadForm = thread.getByRole("form", { name: "Comment composer" });
     const field = threadForm.getByRole("textbox", { name: "Comment" });
     const refusal = thread.getByText(WRITE_REFUSED_TEXT);
-    const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const refuse = await refusePosts(page, `**/api/v2/issues/${issue.key}/comments`);
     refuse();
     const draft = "Refused, then Back";
     const expectHeld = async () => {
@@ -459,7 +459,7 @@ test("on a phone, the reader's own Resolve keeps a thread reply's refusal and it
       .getByRole("form", { name: "Comment composer" })
       .getByRole("textbox", { name: "Comment" });
     const refusal = thread.getByText(WRITE_REFUSED_TEXT);
-    const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const refuse = await refusePosts(page, `**/api/v2/issues/${issue.key}/comments`);
     refuse();
     await commentTurn(page, earlier.id).getByRole("button", { exact: true, name: "Reply" }).click();
     await field.fill("Refused, then resolved");
@@ -494,7 +494,7 @@ test("on a phone, a thread reply refused after Back comes back in its own thread
     const field = thread
       .getByRole("form", { name: "Comment composer" })
       .getByRole("textbox", { name: "Comment" });
-    const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const refuse = await refusePosts(page, `**/api/v2/issues/${issue.key}/comments`);
     await commentTurn(page, first.id).getByRole("button", { exact: true, name: "Reply" }).click();
     await field.fill("Meant for the first");
     await thread.getByRole("button", { exact: true, name: "Send" }).click();
@@ -502,7 +502,7 @@ test("on a phone, a thread reply refused after Back comes back in its own thread
     await leaveThread(page);
     const refused = answeredPost(
       page,
-      `/api/v1/issues/${issue.key}/comments`,
+      `/api/v2/issues/${issue.key}/comments`,
       WRITE_REFUSED.status
     );
     refuse();
@@ -534,7 +534,7 @@ test("on a phone, a thread's own reply out when the viewport widens keeps its th
     const form = thread.getByRole("form", { name: "Comment composer" });
     const field = form.getByRole("textbox", { name: "Reply" });
     const back = thread.getByRole("button", { name: "Back" });
-    const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const refuse = await refusePosts(page, `**/api/v2/issues/${issue.key}/comments`);
     await field.fill("Reply through a widening");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(field).toBeDisabled();
@@ -570,7 +570,7 @@ test("on a phone, a thread resolved while its own reply is out stays open with t
     const thread = await openThread(page, earlier.id);
     const form = thread.getByRole("form", { name: "Comment composer" });
     const field = form.getByRole("textbox", { name: "Reply" });
-    const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const refuse = await refusePosts(page, `**/api/v2/issues/${issue.key}/comments`);
     await field.fill("Reply under a resolve");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(field).toBeDisabled();
@@ -605,7 +605,7 @@ test("on a phone, a thread reply the server never answers lets Back go at the de
     const form = thread.getByRole("form", { name: "Comment composer" });
     const field = form.getByRole("textbox", { name: "Reply" });
     const back = thread.getByRole("button", { name: "Back" });
-    const send = await holdPosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const send = await holdPosts(page, `**/api/v2/issues/${issue.key}/comments`);
     await field.fill("Reply into the void");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(field).toBeDisabled();
@@ -625,7 +625,7 @@ test("on a phone, a thread reply the server never answers lets Back go at the de
     await back.click();
     await expect(threadView(page)).toHaveCount(0);
 
-    const landed = answeredPost(page, `/api/v1/issues/${issue.key}/comments`, 201);
+    const landed = answeredPost(page, `/api/v2/issues/${issue.key}/comments`, 201);
     send.release();
     await landed;
     await send.settled();
@@ -655,7 +655,7 @@ test("on a phone, Jump to latest covers none of the docked composer's Retry @pho
     const form = page.getByRole("form", { name: "Comment composer" });
     const field = form.getByLabel("Comment");
     const jump = page.getByTestId("jump-to-latest");
-    const comments = `**/api/v1/issues/${issue.key}/comments`;
+    const comments = `**/api/v2/issues/${issue.key}/comments`;
     const refuse = await refusePosts(page, comments);
     await field.fill("Kept through every refusal");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
@@ -673,7 +673,7 @@ test("on a phone, Jump to latest covers none of the docked composer's Retry @pho
     await patchIssue(issue.key, { status: "done" }, { login: "bob" });
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
     await expect(page.getByRole("button", { name: "Reopen" })).toBeVisible();
-    const posted = answeredPost(page, `/api/v1/issues/${issue.key}/comments`, 201);
+    const posted = answeredPost(page, `/api/v2/issues/${issue.key}/comments`, 201);
     send.release();
     await posted;
     await expect(form.getByText("Couldn't send — the server is down")).toHaveCount(0);
@@ -757,7 +757,7 @@ test("on a phone, Jump to latest covers none of the docked composer while the st
     await expect(jump).toBeVisible();
     await expectUncovered(jump, form);
 
-    const comments = `**/api/v1/issues/${issue.key}/comments`;
+    const comments = `**/api/v2/issues/${issue.key}/comments`;
     const refuse = await refusePosts(page, comments);
     await form.getByLabel("Comment").fill("Kept through every refusal");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
@@ -787,7 +787,7 @@ test("on a phone, the connection pill covers none of the docked composer @phone"
     await page.goto(`/issues/${issue.key}/conversation`);
     const form = page.getByRole("form", { name: "Comment composer" });
     const pill = page.getByTestId("connection-pill");
-    const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const refuse = await refusePosts(page, `**/api/v2/issues/${issue.key}/comments`);
     await form.getByLabel("Comment").fill("A draft\nover\nfour lines\nof text");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     refuse();
@@ -828,7 +828,7 @@ test("on a phone, the stuck live-updates pill covers none of the docked composer
     await page.goto(`/issues/${issue.key}/conversation`);
     const form = page.getByRole("form", { name: "Comment composer" });
     const pill = page.getByTestId("connection-pill");
-    const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const refuse = await refusePosts(page, `**/api/v2/issues/${issue.key}/comments`);
     await form.getByLabel("Comment").fill("A draft\nover\nfour lines\nof text");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     refuse();
@@ -868,7 +868,7 @@ test("on a phone, the connection pill covers none of a thread's composers @phone
     await page.goto(`/issues/${issue.key}/conversation`);
     const thread = await openThread(page, root.id);
     const pill = page.getByTestId("connection-pill");
-    const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const refuse = await refusePosts(page, `**/api/v2/issues/${issue.key}/comments`);
 
     await thread.getByRole("button", { exact: true, name: "Reply" }).click();
     const threadForm = thread
@@ -1287,7 +1287,7 @@ test("on a phone, a thread reply Dispatch refused keeps its typed text through C
     await page.goto(`/issues/${issue.key}/conversation`);
     await commentTurn(page, earlier.id).getByRole("button", { exact: true, name: "Reply" }).click();
     const form = threadView(page).getByRole("form", { name: "Comment composer" });
-    const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const refuse = await refusePosts(page, `**/api/v2/issues/${issue.key}/comments`);
     await form.getByLabel("Comment").fill(typed);
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     refuse();

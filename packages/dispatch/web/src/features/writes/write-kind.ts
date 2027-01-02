@@ -2,8 +2,8 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import type { ApiError, WriteMethod, WriteRequest } from "../../api/client";
 import { isConflict } from "./conflicts";
-import { adoptEarlierDocumentWrite } from "./earlier-document-write";
 import type { Attempt, RetryWords } from "./keyed-write";
+import { movedWrite } from "./moved-address";
 import type { Shape } from "./tab-storage";
 import type { Write, WriteOutcome } from "./write-rows";
 import type { KeptRefusal, KeptWrite } from "./write-storage";
@@ -87,7 +87,8 @@ export function defineWriteKind<D, K = D>(kind: WriteKind<D, K>): WriteKind<D, K
   return kind;
 }
 
-export function adoptedByItsKind(kept: KeptWrite): KeptWrite {
+export function adoptedByItsKind(loaded: KeptWrite): KeptWrite {
+  const kept = movedWrite(loaded);
   for (const kind of kinds.values()) {
     const adopted = kind.adopts?.(kept);
     if (adopted !== undefined) return adopted;
@@ -121,7 +122,6 @@ export function refusalNote(write: Write): string | undefined {
 }
 
 export const plainWrite = defineWriteKind<null>({
-  adopts: adoptEarlierDocumentWrite,
   kept: (value): value is null => value === null,
   name: "write",
 });

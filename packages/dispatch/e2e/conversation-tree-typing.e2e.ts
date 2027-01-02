@@ -502,7 +502,7 @@ for (const place of PLACES) {
       `Refused in the ${place}`
     );
     const saves =
-      place === "blank line" ? `/api/v2/issues/${key}/comments` : `/api/v1/comments/${own}`;
+      place === "blank line" ? `/api/v2/issues/${key}/comments` : `/api/v2/comments/${own}`;
     const refused = (url: URL) => url.pathname === saves;
     await page.route(refused, (route) =>
       route.request().method() === "GET"

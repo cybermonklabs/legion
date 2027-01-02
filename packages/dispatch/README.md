@@ -29,7 +29,7 @@ the fake's `/__fake/answer` address, which the command also prints:
 
 ```bash
 curl -X POST -H 'content-type: application/json' <fake>/__fake/answer \
-  -d '{"method": "POST", "path": "/api/v1/issues/{key}/comments", "delay_ms": 3000}'
+  -d '{"method": "POST", "path": "/api/v2/issues/{key}/comments", "delay_ms": 3000}'
 ```
 
 That rule makes each reply wait 3 s, and `"refuse": {"status": 409, "code": "CONFLICT", "error":

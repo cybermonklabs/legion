@@ -146,10 +146,10 @@ seed() {
     want_status 201 "$section" "$first asks the command bar one question"
     run_id="$(jq -er '.id' "$work/body")" || fail "$section" "ask the command bar" "no id: $(body)"
     pass "$section" "$first's run $run_id is live until $(jq -r '.ends_at' "$work/body")"
-    request "cookie:$first" POST "/api/v1/issues/$key/comments" "$comment_body" "$run_id"
+    request "cookie:$first" POST "/api/v2/issues/$key/comments" "$comment_body" "$run_id"
     want_status 201 "$section" "$first writes a public comment on $key under her run, named in the Dispatch-Going-Run header"
   else
-    request "cookie:$first" POST "/api/v1/issues/$key/comments" "$comment_body"
+    request "cookie:$first" POST "/api/v2/issues/$key/comments" "$comment_body"
     want_status 201 "$section" "$first writes the same public comment on $key under no run"
   fi
   comment_id="$(jq -er '.id' "$work/body")" || fail "$section" "write the comment" "no id: $(body)"

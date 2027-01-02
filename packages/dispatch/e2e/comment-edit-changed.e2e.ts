@@ -57,7 +57,7 @@ test("newer body: a save over a comment another session changed since the editor
     extraHTTPHeaders: await userHeaders("alice"),
   });
   try {
-    const changed = await otherSession.patch(`/api/v1/comments/${comment.id}`, {
+    const changed = await otherSession.patch(`/api/v2/comments/${comment.id}`, {
       data: { body: OTHER },
     });
     expect(changed.ok()).toBe(true);

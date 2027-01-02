@@ -1,5 +1,5 @@
 import type { ApiError } from "./client";
-import type { PathsOf } from "./paths";
+import { type PathsOf, routePattern } from "./paths";
 
 export const GONE_ANSWERS = {
   "/api/v1/artifacts/{id}": "ARTIFACT_NOT_FOUND",
@@ -24,7 +24,7 @@ export type DeleteRoute = keyof typeof GONE_ANSWERS;
 
 const goneAnswers = Object.entries(GONE_ANSWERS).map(([route, code]) => ({
   code,
-  spelled: new RegExp(`^${route.replaceAll(/\{[^}]+\}/gu, "[^/]+")}$`, "u"),
+  spelled: routePattern(route),
 }));
 
 export function repeatFoundItGone(path: string, refusal: ApiError): boolean {

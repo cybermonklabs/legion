@@ -13,7 +13,7 @@ const PACKAGE = fileURLToPath(new URL("../..", import.meta.url));
 const READY_WITHIN_MS = 60_000;
 const ATTEMPT_WITHIN_MS = 2_000;
 const STOP_WITHIN_MS = 5_000;
-const RULE_EXAMPLE = `{"method": "POST", "path": "/api/v1/issues/{key}/comments", "delay_ms": 3000}`;
+const RULE_EXAMPLE = `{"method": "POST", "path": "/api/v2/issues/{key}/comments", "delay_ms": 3000}`;
 
 const { values } = parseArgs({
   options: {

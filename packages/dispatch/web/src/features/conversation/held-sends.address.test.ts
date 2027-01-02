@@ -331,7 +331,7 @@ test("a stopped margin comment switched to a suggestion retries under a new key"
   await onFakeClock(async () => {
     const tab = keptTab();
     const { held, writes } = heldOf(tab);
-    const path = "/api/v1/issues/CORE-1/comments";
+    const path = "/api/v2/issues/CORE-1/comments";
     const sent: SentRequest = {
       ...request,
       anchor: { artifact: "core-1-spec", mark_id: "mark-1", quote: "original words" },

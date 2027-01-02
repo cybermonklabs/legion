@@ -59,6 +59,20 @@ test("expert-path reads a structured stderr line through the file scanner projec
   });
 });
 
+test("expert-path reads a comment's post at the address the page sends it to", () => {
+  const posted = {
+    ...request,
+    method: "POST",
+    path: "/api/v2/issues/core-1/comments",
+    route: "/api/v2/issues/{key}/comments",
+    status: 201,
+  };
+  expect(projectRequest(posted)).toMatchObject({ issue: "CORE-1", kind: "write" });
+  expect(
+    projectRequest({ ...posted, path: "/api/v2/issues/core-1/comments/extra" })
+  ).toBeUndefined();
+});
+
 test("expert-path rejects the previous-token warning in either encoding", () => {
   const warning = "dispatch: request authenticated with a previous shared agent token";
   expect(projectRequest({ ...request, message: warning })).toBeUndefined();

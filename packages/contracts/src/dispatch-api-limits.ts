@@ -60,7 +60,7 @@ export const DISPATCH_TIMING_GET_ROUTES = {
 export const DISPATCH_TIMING_POST_ROUTES = {
   live: DISPATCH_TIMING_GET_ROUTES.live,
   askAnswer: "/api/v1/asks/{id}/answer",
-  issueComments: "/api/v1/issues/{key}/comments",
+  issueComments: "/api/v2/issues/{key}/comments",
 } as const;
 
 export type AskTurn = (typeof ASK_TURNS)[number];

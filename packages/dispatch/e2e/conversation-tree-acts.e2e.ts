@@ -1330,7 +1330,7 @@ test("tree-failed-mention: a post whose mention failed says so on its row with R
   const retried = page.waitForRequest(
     (request) =>
       request.method() === "POST" &&
-      new URL(request.url()).pathname === `/api/v1/comments/${post}/deliveries`
+      new URL(request.url()).pathname === `/api/v2/comments/${post}/deliveries`
   );
   await line.getByRole("button", { name: "Retry" }).click();
   await retried;

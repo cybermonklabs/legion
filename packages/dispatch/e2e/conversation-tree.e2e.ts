@@ -904,7 +904,7 @@ for (const what of ["post", "requirement"] as const) {
     try {
       const page = await context.newPage();
       await page.setViewportSize(DESK);
-      await page.route(/\/api\/v1\/comments\/|\/node-operations/u, (route) =>
+      await page.route(/\/api\/v2\/comments\/|\/node-operations/u, (route) =>
         ["PATCH", "POST"].includes(route.request().method())
           ? route.abort("internetdisconnected")
           : route.fallback()
@@ -949,7 +949,7 @@ for (const what of ["saved", "new"] as const) {
       const page = await context.newPage();
       await page.setViewportSize(DESK);
       await page.route(
-        /\/api\/v1\/comments\/|\/api\/v2\/issues\/[^/]+\/comments$/u,
+        /\/api\/v2\/comments\/|\/api\/v2\/issues\/[^/]+\/comments$/u,
         async (route) => {
           if (!["PATCH", "POST"].includes(route.request().method())) return route.fallback();
           await new Promise((resolve) => setTimeout(resolve, 700));

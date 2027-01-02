@@ -217,7 +217,7 @@ test.each(commentCases)("a named comment joins in %s (%s)", async (_, order, suf
       expect.objectContaining({
         render_source: "frame_bound",
         request_id: timingId,
-        request_route: "/api/v1/issues/{key}/comments",
+        request_route: "/api/v2/issues/{key}/comments",
       })
     );
   } finally {

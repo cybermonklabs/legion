@@ -219,8 +219,8 @@ test("a phone thread trap keeps Tab inside the sheet while the composer holds a 
     const sheet = page.getByTestId("margin-sheet");
     const form = sheet.getByRole("form", { name: "Comment composer" });
     const body = form.getByLabel("Comment");
-    const refuse = await refusePosts(page, "**/api/v1/issues/*/comments");
-    const sends = watchWrites(page, "POST", `/api/v1/issues/${issue.key}/comments`);
+    const refuse = await refusePosts(page, "**/api/v2/issues/*/comments");
+    const sends = watchWrites(page, "POST", `/api/v2/issues/${issue.key}/comments`);
     await body.fill("Keep this draft");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     const send = form.getByRole("button", { exact: true, name: "Sending…" });
@@ -304,7 +304,7 @@ test("a phone sheet trap wraps Shift+Tab from its first control to its last whil
     const sheet = page.getByTestId("margin-sheet");
     const form = sheet.getByRole("form", { name: "Comment composer" });
     const body = form.getByLabel("Comment");
-    const refuse = await refusePosts(page, "**/api/v1/issues/*/comments");
+    const refuse = await refusePosts(page, "**/api/v2/issues/*/comments");
     await body.fill("Keep this draft");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(body).toBeDisabled();
@@ -675,7 +675,7 @@ test("on a phone, Resolve and Reopen in a document's thread keep the focus in it
     const resolve = thread.getByRole("button", { exact: true, name: "Resolve" });
     const reopen = thread.getByRole("button", { exact: true, name: "Reopen" });
     const focused = thread.locator("button:focus");
-    const saving = await holdRequests(page, (url) => url.pathname.endsWith("/resolve"));
+    const saving = await holdRequests(page, (url) => url.pathname.endsWith("/state"));
     await resolve.tap();
     await expect(reopen).toBeVisible();
     await expect(focused, "Resolve took the focus out of the thread").toHaveCount(1);

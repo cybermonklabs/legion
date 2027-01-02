@@ -229,7 +229,7 @@ test("a Conversation reply after an agent-authored reply targets the root withou
     page.on("request", (request) => {
       if (
         request.method() === "POST" &&
-        request.url().endsWith(`/api/v1/issues/${issue.key}/comments`)
+        request.url().endsWith(`/api/v2/issues/${issue.key}/comments`)
       ) {
         submittedReplies.push(request.postDataJSON() as Record<string, unknown>);
       }
@@ -920,7 +920,7 @@ test("a failed queued Conversation comment action keeps its thread and reply, cl
       resolveFirst = resolve;
     });
     let requests = 0;
-    await page.route("**/api/v1/comments/*/resolve", async (route) => {
+    await page.route("**/api/v2/comments/*/state", async (route) => {
       requests += 1;
       if (requests === 1) {
         await firstResponse;
@@ -966,7 +966,7 @@ async function seedSuggestion(
     suggestion: { replace_with: "cat" },
   });
   return {
-    comments: `**/api/v1/issues/${issue.key}/comments`,
+    comments: `**/api/v2/issues/${issue.key}/comments`,
     issueKey: issue.key,
     suggestionId: suggestion.id,
   };

@@ -141,10 +141,10 @@ async function written(server: Server, request: WriteRequest): Promise<unknown> 
     readonly ops?: readonly Op[];
     readonly words_revision?: string | null;
   };
-  const route = /^\/api\/(?:v1\/comments|v2\/asks)\/([^/]+)$/u.exec(request.path);
+  const route = /^\/api\/v2\/(?:comments|asks)\/([^/]+)$/u.exec(request.path);
   if (request.method === "PATCH" && route !== null) {
     const id = decodeURIComponent(route[1] ?? "");
-    const kind = request.path.startsWith("/api/v1/comments/") ? "comment" : "ask";
+    const kind = request.path.startsWith("/api/v2/comments/") ? "comment" : "ask";
     const node = server.nodes.find((each) => each.id === id && each.kind === kind);
     if (node === undefined) throw new ApiError(404, { code: "NOT_FOUND", error: "No such node." });
     if (typeof body.words_revision === "string" && body.words_revision !== node.words_revision) {

@@ -43,7 +43,7 @@ async function whoamiWithToken(token: string): Promise<Response> {
 }
 
 async function createCommentWithToken(issue: string, token: string): Promise<Response> {
-  return fetch(new URL(`/api/v1/issues/${issue}/comments`, baseUrl), {
+  return fetch(new URL(`/api/v2/issues/${issue}/comments`, baseUrl), {
     body: JSON.stringify({
       actor: { id: "reader-session", kind: "session" },
       body: "Written with a read-only token.",
@@ -210,7 +210,7 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
       scopes: [...scopes],
     });
     const comment = await createCommentWithToken(issue.key, token);
-    expect(comment.status, `POST /api/v1/issues/${issue.key}/comments with ${label}`).toBe(403);
+    expect(comment.status, `POST /api/v2/issues/${issue.key}/comments with ${label}`).toBe(403);
     expect(await comment.json()).toMatchObject({ code: DISPATCH_READ_ONLY_TOKEN });
   }
 });

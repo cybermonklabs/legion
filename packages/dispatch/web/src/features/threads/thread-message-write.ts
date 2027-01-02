@@ -20,4 +20,5 @@ export const threadMessageWrite = defineWriteKind<ThreadMessage>({
     void client.invalidateQueries({ queryKey: myRepliesKey });
   },
   name: "threads-message",
+  recoverInIndicator: () => true,
 });
