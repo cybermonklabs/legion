@@ -11,7 +11,7 @@ import (
 const (
 	capacityWindow         = time.Minute
 	capacityHoldTime       = 2 * time.Minute
-	capacityReceiptHistory = capacityWindow + capacityHoldTime
+	capacityReceiptHistory = capacityWindow
 )
 
 // RefusesCapacity reports whether a model provider's HTTP status refuses a request
