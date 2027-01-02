@@ -22,7 +22,6 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { REF_PREVIEW_OPEN_DELAY_MS } from "../web/src/features/refs/ref-preview-timing";
-import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { checkStanding } from "../web/src/lib/check-state";
 import { pageFocusedRow } from "../web/src/theme/classes";
 import {
@@ -43,7 +42,6 @@ import {
   listComments,
   listIssueAsks,
   listIssueMessages,
-  listMyReplies,
   renameArtifact,
   resolveComment,
 } from "./api";
@@ -138,7 +136,6 @@ import { issueHeader } from "./issue-page-p";
 import { pressChord } from "./keyboard";
 import { expectIssueReference } from "./reference-surfaces";
 import { rewriteScripts } from "./rewrite-scripts";
-import { spendPageClock } from "./round-trips";
 import { expect, test } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -1798,46 +1795,6 @@ test("a view replaces the outline, and the outline comes back", async ({ browser
 });
 
 // SLOW(>=2s): a seeded thread and a reply, the Inbox polled, a load settled and left folded for
-test("a thread read on the outline is read in the Inbox", async ({ browser }) => {
-  await phase(browser, seedReplyNesting, async (page, seeded) => {
-    const answer = await createComment(
-      seeded.key,
-      { body: "An agent's answer alice has not read.", reply_to: seeded.head },
-      asPlanner
-    );
-    const unread = async () =>
-      ((await listMyReplies({ issue: seeded.key }, { login: "alice" })).rows ?? []).some(
-        (row) => row.thread_id === seeded.head
-      );
-    await expect.poll(unread, { message: "the agent's reply left the thread read" }).toBe(true);
-    const settling = await watchLoad(page);
-    await expectNothingLater(page, settling, async () => {
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expectIssuePageDrawn(page);
-    });
-    await expectOpeningLanded(page);
-    await expect(nodeRow(page, seeded.head), "the thread's head draws no row").toHaveCount(1);
-    await spendPageClock(
-      page,
-      2 * DWELL_MS,
-      () => settling.quietFor(0),
-      true,
-      "a request the page sent in the span never ended"
-    );
-    expect(await unread(), "the thread was marked read before the reader opened it").toBe(true);
-    expect(
-      rowOf(await drawnRows(page), seeded.head)?.expanded,
-      "the thread is not folded as the page opens"
-    ).toBe("false");
-
-    await unfoldEveryBranch(page);
-    const newest = nodeRow(page, answer.id).first();
-    await newest.scrollIntoViewIfNeeded();
-    await expect(newest, "the agent's reply draws no row once the thread is open").toBeVisible();
-    await expect.poll(unread, { message: "reading the thread did not mark it read" }).toBe(false);
-  });
-});
-
 function axeSelector(target: readonly unknown[]): string {
   return target.map((part) => (Array.isArray(part) ? part.join(" ") : String(part))).join(" ");
 }

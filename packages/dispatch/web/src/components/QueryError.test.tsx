@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
@@ -66,6 +66,34 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
 
     await act(async () => held.resolve("Two references"));
     expect(await screen.findByText("Two references")).toBeTruthy();
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
+
+test("Retry says it is busy while the read it sent is out, and not once that read has failed again", async () => {
+  const held = Promise.withResolvers<string>();
+  let reads = 0;
+  const read = async (): Promise<string> => {
+    reads += 1;
+    if (reads === 1) return "One reference";
+    if (reads === 2) throw new Error("The read failed.");
+    return held.promise;
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = renderRead(client, read);
+  try {
+    await screen.findByText("One reference");
+    await act(() => client.refetchQueries());
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(retry).not.toHaveAttribute("aria-busy");
+    await pressHeld(userEvent.setup(), retry, { name: "Retry", sent: () => reads - 2 });
+    expect(retry).toHaveAttribute("aria-busy", "true");
+
+    await act(async () => held.reject(new Error("The read failed again.")));
+    await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
+    expect(retry).not.toHaveAttribute("aria-busy");
   } finally {
     view.unmount();
     client.clear();

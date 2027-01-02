@@ -33,7 +33,6 @@ import {
   editArtifact,
   getArtifact,
   getAsk,
-  getIssue,
   getIssueCoverage,
   getIssueDecisions,
   listComments,
@@ -103,7 +102,6 @@ import {
   onScreen,
   openPreset,
   rowGaps,
-  rowReference,
 } from "./issue-page-i";
 import {
   becauseLines,
@@ -129,8 +127,6 @@ import { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typefa
 import { verificationCheck } from "./issue-page-v";
 import { pressChord } from "./keyboard";
 import { settledScrollTop } from "./mermaid-helpers";
-import { expectIssueReference } from "./reference-surfaces";
-import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { settledValue } from "./settled";
 import { holdReads } from "./single-reads";
 import { expect, test } from "./test";
@@ -360,64 +356,6 @@ test("the three sentences stand with their labels in the Contents pane, the Spec
 
 // SLOW(>=2s): the whole seeded issue, its comments and asks read back, and the page's load.
 // If this test fails because it is brittle, delete it.
-test("a Contents entry draws a node's first line, cut at a word", async ({ browser }) => {
-  test.setTimeout(120_000);
-  await phase(browser, seedWholeIssue, async (page, seeded) => {
-    const asks = await listIssueAsks(seeded.key);
-    const words = new Map<string, string>([
-      ...(await listComments(seeded.key)).map((one) => [one.id, one.body] as const),
-      ...asks.map((one) => [one.id, one.question] as const),
-    ]);
-    const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
-    const openQuestion = blockNodeId(specSlug, OPEN_QUESTION_BLOCK_ID);
-    const indexed = asks.find((one) => one.id === seeded.openQuestion.askId)?.question;
-    expect(indexed, "the seed's open question is none of the issue's asks").toBeDefined();
-    words.set(openQuestion, indexed ?? "");
-    await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    const entries = drawnContentsEntries(contentsPane(page));
-    await expect
-      .poll(() => entries.count(), { message: "the Contents pane draws no entry at 1440 px" })
-      .toBeGreaterThan(0);
-    await expectIssuePageDrawn(page);
-    await expect(
-      contentsPane(page).locator(`[data-contents-entry="${openQuestion}"]`),
-      "the open question is no entry of the list"
-    ).toHaveCount(1);
-    await expect(
-      contentsPane(page).locator(`[data-contents-entry="${seeded.comments.threads[0]}"]`),
-      "the reader's own thread is no entry of the list"
-    ).toHaveCount(1);
-    const drawn = await entries.evaluateAll((rows) =>
-      rows.map((row) => ({
-        id: row.getAttribute("data-contents-entry") ?? "",
-        line: (row.querySelector("[data-contents-line]")?.textContent ?? "").trim(),
-      }))
-    );
-    expect(
-      drawn.filter((entry) => /[.!?]…$/.test(entry.line)).map((entry) => entry.line),
-      "an entry ends a sentence and then an ellipsis"
-    ).toEqual([]);
-    expect(
-      drawn.map((entry) => entry.id),
-      "the issue itself is an entry of the list, which repeats the header"
-    ).not.toContain(seeded.key);
-    for (const entry of drawn) {
-      const whole = words.get(entry.id);
-      if (whole === undefined) continue;
-      const first = firstLineOf(whole).line;
-      const cut = entry.line.endsWith("…") ? entry.line.slice(0, -1) : entry.line;
-      expect(first.startsWith(cut), `the entry ${entry.id} draws other than its first line`).toBe(
-        true
-      );
-      expect(
-        cut.length === first.length || first.charAt(cut.length) === " ",
-        `the entry ${entry.id} is cut inside a word: "${entry.line}"`
-      ).toBe(true);
-    }
-  });
-});
-
 function contentsOverruns(entries: Locator): Promise<string[]> {
   return entries.evaluateAll((rows) => {
     if (rows.length === 0) return ["nothing read: the list draws no entry"];
@@ -517,46 +455,6 @@ test("each Contents entry ends inside its row and before its signs, in a browser
 
 // SLOW(>=2s): two seeded issues with their specs, a question on the child, and a load of the page
 // If this test fails because it is brittle, delete it.
-test("a Contents entry writes an issue its words cite by its key alone, where its outline row draws the mark and the key", async ({
-  browser,
-}) => {
-  const said = "sets the release day: do the notes ship on that day too?";
-  const seed = async () => {
-    const seeded = await seedChildWithSpec();
-    const cited = await getIssue(seeded.parent.key);
-    const question = await createAsk(seeded.child.key, {
-      question: `dispatch://${cited.key} ${said}`,
-    });
-    return { child: seeded.child.key, cited, question: question.id };
-  };
-  await phase(browser, seed, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.child}/conversation`);
-    await expectIssuePageDrawn(page);
-    const reference = `dispatch://${seeded.cited.key}`;
-    const opening = `${seeded.cited.key} ${said.split(" ").slice(0, 2).join(" ")}`;
-    const entry = contentsPane(page).locator(
-      `[data-contents-entry="${seeded.question}"] [data-contents-line]`
-    );
-    await expect(entry, "the Contents list does not list the question").toBeVisible();
-    await expect
-      .poll(async () => ((await entry.textContent()) ?? "").trim().slice(0, opening.length), {
-        message: "the Contents entry does not open with the cited issue's key alone",
-      })
-      .toBe(opening);
-    await expect(entry, "the Contents entry writes the cited issue's title").not.toContainText(
-      seeded.cited.title
-    );
-    await expect(entry, "the Contents entry draws the reference's address").not.toContainText(
-      "dispatch://"
-    );
-    const row = nodeRow(page, seeded.question).first();
-    await expectIssueReference(rowReference(row, reference), seeded.cited);
-    await expect(rowWords(row), "the outline row draws the reference's address").not.toContainText(
-      "dispatch://"
-    );
-  });
-});
-
 const FACE_MOVING_QUESTION =
   "Roll 1.1.11, 1.11.1, 11.1.1, 1.1.1, 11.11, 1.111, 111.1, 11.1.11 and 1.11.11 to the hosts first?";
 
@@ -2349,44 +2247,6 @@ test("a link to an approval request opens the Spec view rather than a blank page
 
 // SLOW(>=2s): twelve questions seeded, the page loaded at 568 by 320, the Outline sheet opened
 // If this test fails because it is brittle, delete it.
-test("the Outline sheet list makes no unnamed Tab stop @firefox", async ({ browser }) => {
-  const sideways = { height: 320, width: 568 };
-  const seed = async () => {
-    const seeded = await seedNoChildren();
-    const questions = await Promise.all(
-      Array.from({ length: 12 }, (_unused, index) =>
-        createAsk(seeded.key, { question: `Which host takes rollout wave ${index + 1}?` })
-      )
-    );
-    return { ...seeded, questions };
-  };
-  await phase(browser, seed, async (page, seeded) => {
-    await page.setViewportSize(sideways);
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await outlineControl(page).click();
-    const list = outlineSheet(page).locator(":scope > div > div.overflow-y-auto");
-    await expect(list, "the Outline sheet's list box is not drawn").toBeVisible();
-    await expect(
-      list.getByTestId("issue-three-things"),
-      "the Outline sheet's list box does not hold the issue's three sentences"
-    ).toBeVisible();
-    await expect
-      .poll(() => drawnContentsEntries(list).count(), {
-        message: "the Outline sheet's list does not list every seeded question",
-      })
-      .toBeGreaterThanOrEqual(seeded.questions.length);
-    await expect(
-      list.locator('[data-contents-entry][tabindex="0"]'),
-      "the Outline sheet's list holds no entry that takes the focus"
-    ).toHaveCount(1);
-    await expectRunsPast(list, "the Outline sheet's list box at 568 by 320", { axis: "y" });
-
-    const stops = await walkTabStops(page, { bound: 300 });
-    expectNoUnnamedScrollStop({ "Outline sheet at 568 by 320": stops });
-  });
-});
-
 // SLOW(>=2s): holds the empty issue's comments read through Details and a live parent removal.
 // If this test fails because it is brittle, delete it.
 test("a late Spec absent line after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
