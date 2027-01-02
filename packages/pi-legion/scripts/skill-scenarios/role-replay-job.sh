@@ -34,7 +34,7 @@ export SKILL_SCENARIOS_OMP=${SKILL_SCENARIOS_OMP:-${LEGION_TEST_OMP:-}}
 export SKILL_SCENARIOS_NATS_URL=${SKILL_SCENARIOS_NATS_URL:-${LEGION_TEST_NATS_URL:-nats://127.0.0.1:4222}}
 export SKILL_SCENARIOS_PARALLEL=1
 export SKILL_SCENARIOS_ROLE_REPLAY_GROUP=$group
-export SKILL_SCENARIOS_ROLE_REPLAY_CASE=$case_id
+[ "${ROLE_REPLAY_PREP_ONLY:-}" = 1 ] || export SKILL_SCENARIOS_ROLE_REPLAY_CASE=$case_id
 unset SKILL_SCENARIOS_ROLE_REPLAY_CASES SKILL_SCENARIOS_POSTGRES_URL
 mkdir -p "$work"
 provider_file=$(dirname -- "$work")/models.yml
@@ -68,6 +68,10 @@ fi
 
 say "root $(git -C "$root" rev-parse HEAD), old $old, new $new, group $group, case $case_id, count $count, labels ${labels[*]}"
 for label in "${labels[@]}"; do
+  if [ -e "$work/maps/profiles/$label" ]; then
+    say "label $label: profile $(readlink -f -- "$work/maps/profiles/$label") given"
+    continue
+  fi
   case $label in
   old) commit=$old manifest=- ;;
   new) commit=$new manifest=- ;;
@@ -90,6 +94,10 @@ for label in "${labels[@]}"; do
   say "profile $label"
   bash "$here/rig.sh" profile "$label" "$tree"
 done
+if [ "${ROLE_REPLAY_PREP_ONLY:-}" = 1 ]; then
+  say "labels ready: ${labels[*]}"
+  exit 0
+fi
 
 say "batch"
 status=0
