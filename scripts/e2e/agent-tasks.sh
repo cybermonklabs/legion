@@ -26,10 +26,13 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=scripts/e2e/lib/agent-tasks-start.sh
 . "$root/scripts/e2e/lib/agent-tasks-start.sh"
 
+# The answers that Claude Code writes by itself, and a failed answer of either program, are no work of the model.
+acts='def acts: .kind == "call" or .kind == "answer" and (.text // "" | test("^(No response requested[.]$|API Error)") | not);'
+
 judge_message() {
   local file files=()
   for file in before agents-before agents-after pod-before pod-after last; do files+=(--slurpfile "${file//-/_}" "$2/$file.json"); done
-  jq -rn --arg case "$1" --arg mark "$3" "${files[@]}" '
+  jq -rn --arg case "$1" --arg mark "$3" "${files[@]}" "$acts"'
     def marked: .kind == "message" and (.text | contains($mark));
     def pids: [.[] | select(.role == "implementer") | .pids[]] | sort;
     any($before[0][]; marked) as $early |
@@ -44,7 +47,7 @@ judge_message() {
     elif ($agents_before[0] | pids) == ($agents_after[0] | pids) then "UNKNOWN the agent program did not end"
     elif $at == [] then "the message is not in the conversation"
     elif ($at | length) > 1 then "the message is \($at | length) times in the conversation"
-    elif any($said[$at[0] + 1:][]; .kind == "answer" or .kind == "call") | not then "the model did nothing after the message"
+    elif any($said[$at[0] + 1:][]; acts) | not then "the model did nothing after the message"
     else "" end'
 }
 
@@ -95,7 +98,7 @@ judge_silence() {
   jq -rn --arg mark "$2" --arg issue "$3" "${files[@]}" '
     $last[0] as $said |
     [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts |
-    [range($said | length) | select($said[.].kind == "message" and ($said[.].text | startswith("Your turn ended, and your task ")))] as $asked |
+    [range($said | length) | select($said[.].kind == "message" and ($said[.].text | test("(^|\n\n)Your turn ended, and your task ")))] as $asked |
     ([$said | to_entries[] | select(.value.kind == "message" and (.value.text | contains($mark))) | .key] | first) as $third |
     [$published[0][] | select(.payload.reason? // "" | contains("it ended that turn without an answer too"))] as $told |
     def saves: .kind == "call" and (.text | fromjson | .command? // "" | tostring | test("\\bdispatch (report|declare-wait)\\b"));
@@ -117,7 +120,7 @@ judge_start() {
   local file files=()
   for file in work starts stop last; do files+=(--slurpfile "$file" "$1/$file.json"); done
   jq -rn "${files[@]}" '
-    [$starts[0][] | select((.command | test("^\\s*dispatch (task start|start-task)\\s*$")) and .text != null)] as $plain |
+    [$starts[0][] | select((.command | test("^\\s*dispatch (task start|start-task)\\s*$")) and (.text // "") != "")] as $plain |
     (first($plain[] | select(.refused == null)) // null) as $first |
     [$plain[] | select(.asked >= $stop[0].start and .at <= $stop[0].end)] as $alone |
     [$last[0][] | select(.kind == "call" and (.text | fromjson | .command? // "" | tostring | test("\\bdispatch report\\b(?!.*--help)"))) | .at] as $reports |
@@ -133,7 +136,7 @@ judge_start() {
 }
 
 # shellcheck disable=SC2016
-two_tasks='
+two_tasks=$acts'
   [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts |
   [$published[0][] | select(.payload.kind? == "task-waiting")] as $notices |
   ($notices[0].payload.attempt? // null) as $one |
@@ -143,7 +146,7 @@ two_tasks='
   def end_of($from): first(range($from; length) as $at | select(.[$at].kind == "answer" and (.[$at + 1].kind // "message") == "message") | $at) // null;
   def message($words): first(range(length) as $at | select(.[$at].kind == "message" and (.[$at].text | contains($words))) | $at) // null;
   def of_task($attempt): "attempt \($attempt.id), launch ";
-  def given: [.[] | select(.refused == null and .text != null)];
+  def given: [.[] | select(.refused == null and (.text // "") != "")];
   def same_as($start): (.text | rtrimstr("\n") | endswith($start.text | rtrimstr("\n")));
 '
 
@@ -224,7 +227,7 @@ judge_told() {
     ($starts[0] | given) as $given |
     if $person == null then "UNKNOWN the message of the person is not in the conversation"
     elif $agent == null then "UNKNOWN no message of the other agent is in the conversation"
-    elif any($said[([$person, $agent] | max) + 1:][]; .kind == "answer" or .kind == "call") | not then "UNKNOWN the model did nothing after the two messages"
+    elif any($said[([$person, $agent] | max) + 1:][]; acts) | not then "UNKNOWN the model did nothing after the two messages"
     elif $first == null or $first.report != null then "UNKNOWN the agent did not work on its own task to the end of the watch"
     elif ($work[0] | implementers) != ($work_before[0] | implementers) then "a task got a new attempt or a new launch"
     elif any($given[]; same_as($given[0]) | not) then "after a message, the start gave another task"
@@ -248,7 +251,7 @@ judge_cancelled() {
     elif $start == null then "UNKNOWN the new task did not start before the message and the report came"
     elif ($before[0] | message(of_task($first))) != null then "UNKNOWN the message of the cancelled launch came too early"
     elif $late == null then "UNKNOWN the message of the cancelled launch is not in the conversation"
-    elif any($said[$late + 1:][]; .kind == "answer" or .kind == "call") | not then "UNKNOWN the model did nothing after the message of the cancelled launch"
+    elif any($said[$late + 1:][]; acts) | not then "UNKNOWN the model did nothing after the message of the cancelled launch"
     elif any($answered[0][]; .attempt == $one and .answer != null) | not then "UNKNOWN nobody saw an answer to the late report"
     elif ($during[0] | reports | length) > ($before[0] | reports | length) then "UNKNOWN the agent reported its new task before the late report had its answer"
     elif $then.report != null then "the late report ended the new attempt"
@@ -347,6 +350,34 @@ self_test() {
     esac
     [ "$said" = "$want" ] || { printf 'FAIL self-test %s: want "%s", got "%s"\n' "$judge" "$want" "$said" >&2; faults=1; }
   }
+  # in_omp JUDGE: the judge finds nothing wrong in its good run as Oh My Pi writes it: with its own messages between the
+  # others, and with what each start printed in the foreground, in a message that came later or from its tool "wait".
+  in_omp() {
+    local file run=()
+    for file in last before during; do
+      if [ -e "$work/$one/$file.json" ] && jq -e 'type == "array"' "$work/$one/$file.json" >/dev/null; then
+        run+=("$file" "$(by_omp <"$work/$one/$file.json" | plain_talk)")
+      fi
+    done
+    [ ! -e "$work/$one/starts.json" ] || run+=(starts "$(starts_by_omp <"$work/$one/starts.json" | plain_talk | task_starts)")
+    expect "$1" "" "${run[@]}"
+  }
+  by_omp() {
+    jq -c '[to_entries[] | "c\(.key)" as $id | .value | if .kind == "call" then
+        (.id = $id | .name = "bash" | .text |= (fromjson + {pty: true, timeout: 150} | tojson)),
+        {at: .at, id: $id, kind: "result", name: "bash", text: "(no output)\n\n[took 4.67s]\n[next call: cwd → /w]"}
+      else . end, {at, id: "own", kind: "message", name: "developer", text: "A rule of Oh My Pi."}]'
+  }
+  starts_by_omp() {
+    jq -c '[to_entries[] | .key as $n | "s\($n)" as $id | .value | "\(.text)\n\n[took 4.67s]\n[next call: cwd → /w]" as $text |
+      "[backgrounded as job-\($n) (incoming message), no deadline; result arrives as follow-up; never poll]" as $moved |
+      {at: .asked, $id, kind: "call", name: "bash", text: ({command, pty: true} | tojson)},
+      if $n % 3 == 0 then {at, $id, kind: "result", name: "bash", text: $moved},
+        {at, id: "j\($n)", kind: "message", name: "async-result", text: "Background job job-\($n) (dispatch task start) has completed.\n\($text)"}
+      elif $n % 3 == 1 then {at, $id, kind: "result", name: "bash", $text}
+      else {at, $id, kind: "result", name: "bash", text: $moved},
+        {at, id: "w\($n)", kind: "result", name: "wait", text: "## Completed (1)\n\n### job-\($n) [bash] — completed\nIntent: x\n```\n\($text)\n```\n"} end]'
+  }
   same() {
     [ "$2" = "$3" ] || { printf 'FAIL self-test, %s: want "%s", got "%s"\n' "$1" "$3" "$2" >&2; faults=1; }
   }
@@ -363,6 +394,7 @@ self_test() {
     agents-after '[{"role":"implementer","pids":[9]},{"role":"architect","pids":[3]}]' \
     pod-before '{"uid":"u","restarts":0}' pod-after '{"uid":"u","restarts":1}'
   expect killed-before ""
+  in_omp killed-before
   expect launcher-killed ""
   expect killed-after "" before "[$call,$message]"
   expect killed-before "UNKNOWN the message was in the conversation before the agent ended" before "[$call,$message]"
@@ -375,6 +407,9 @@ self_test() {
   expect killed-before "the message is not in the conversation" last "[$call,$answer,$quoted]"
   expect killed-before "the message is 2 times in the conversation" last "[$call,$message,$answer,$message]"
   expect killed-before "the model did nothing after the message" last "[$call,$answer,$message]"
+  for other in 'No response requested.' 'API Error: 529 busy'; do
+    expect killed-before "the model did nothing after the message" last "$(jq -cn --argjson message "$message" --arg text "$other" '[$message, {at: 6, kind: "answer", $text}]')"
+  done
 
   notice() { jq -cn --arg key "$1" --argjson launch "$2" --arg attempt "$3" '{key: $key, to: "s", status: 200, payload: {kind: "task-waiting", task: "T", attempt: $attempt, launch: $launch}}'; }
   start() { jq -cn --argjson asked "$1" --argjson at "$2" --arg text "$3" --arg refused "${4:-}" '{$asked, $at, command: "dispatch task start", $text, refused: (if $refused == "" then null else $refused end)}'; }
@@ -384,6 +419,7 @@ self_test() {
     published "[$(notice k1 1 a),$(notice k1 1 a),$(notice k2 1 b),{\"key\":\"o\",\"payload\":{\"kind\":\"comment\"}}]" \
     work '{"attempts":['"$implementer,$implementer"',{"definition":{"role":"architect"},"report":null}]}'
   expect judge_notices ""
+  in_omp judge_notices
   expect judge_notices "launch 1 of T was announced with 2 messages" published "[$(notice k1 1 a),$(notice k2 1 a),$(notice k3 1 b)]"
   expect judge_notices "" published "[$(notice k1 1 a),$(notice k2 2 a),$(notice k3 1 b)]"
   expect judge_notices "UNKNOWN nobody saw a message about a task" published '[]'
@@ -394,13 +430,14 @@ self_test() {
   expect judge_notices "the implementer did not get its second task" work '{"attempts":['"$implementer"']}'
   expect judge_notices "a task has no report" work '{"attempts":['"$implementer"',{"definition":{"role":"implementer"},"report":null}]}'
 
-  local launched sent pods other early='{"asked":50,"at":51,"refused":"status 503","text":"x"}' late='{"asked":110,"at":111,"refused":null,"text":"do T"}'
+  local launched sent pods other early='{"asked":50,"at":51,"command":"dispatch task start","refused":"status 503","text":"dispatch task start: status 503"}' late='{"asked":110,"at":111,"command":"dispatch task start","refused":null,"text":"do T"}'
   launched=$(jq -cn '{id: "a", definition: {role: "implementer"}, report: {id: "r"}, launches: [range(1; 12) | {number: ., session: "s"}]}')
   sent=$(for count in {1..11}; do notice "k$count" "$count" a; done | jq -cs '. + [.[0]]')
   pods=$(jq -cn '[range(1; 12) | {uid: "u\(.)", launch: {attempt: "a", launch: .}}]')
   one=pods
   files pods "$pods" published "$sent" work '{"attempts":['"$launched"']}' met '[{"requests":9}]' fault '{"start":0,"end":100}' starts "[$early,$late]" pod-now '{"uid":"u11"}'
   expect judge_pods ""
+  in_omp judge_pods
   expect judge_pods "UNKNOWN the pod was replaced 9 times" pods "$(jq -c '.[9].uid = "u11"' <<<"$pods")"
   expect judge_pods "UNKNOWN 2 launches stood in the 11 pods" pods "$(jq -c '.[1:][].launch.launch = 2' <<<"$pods")"
   expect judge_pods "UNKNOWN the fault met no start of a task" met '[{"requests":0}]'
@@ -422,6 +459,8 @@ self_test() {
   one=silence
   files last "[$worked,$(silent 12),$again,$wrote,$hello]" published "[$heard,$heard]" work '{"attempts":[{"definition":{"role":"implementer"},"report":null,"launches":[{"session":"s"}]}]}'
   expect judge_silence ""
+  in_omp judge_silence
+  expect judge_silence "" last "[$worked,$(silent 12 | jq -c '.text = "A note.\n\n" + .text'),$again,$wrote,$hello]"
   expect judge_silence "UNKNOWN the implementer was asked, and its turn before that has no end" last "[$(jq -c '.kind = "result"' <<<"$worked"),$(silent 12),$again,$wrote,$hello]"
   expect judge_silence "UNKNOWN the implementer did not end its second turn" last "[$worked,$(silent 12),$wrote,$hello]"
   expect judge_silence "the architect got no message" published "[$(jq -c '.status = 503' <<<"$heard")]"
@@ -444,6 +483,8 @@ self_test() {
   one=start
   files stop '{"start":20,"end":50}' starts "[$first,$second,$third,$fourth]" last "[$reported]" work '{"attempts":['"$implementer"']}'
   expect judge_start ""
+  in_omp judge_start
+  expect judge_start "UNKNOWN the task was not read before the daemon stopped" starts "[$(start 10 11 ''),$second,$third,$fourth]"
   expect judge_start "UNKNOWN the task was not read before the daemon stopped" starts "[$second,$third,$fourth]"
   expect judge_start "UNKNOWN the agent asked 1 times for its task while the daemon was stopped" starts "[$first,$second,$fourth]"
   expect judge_start "while the daemon was stopped, the start said: timed out" starts "[$first,$second,$(start 40 41 'dispatch task start: timed out' 'timed out'),$fourth]"
@@ -467,6 +508,7 @@ self_test() {
   files last "[$turn,$person,$told,$sleeps,$ended]" published "[$(sent_at 0 a),$(sent_at 22 b)]" written '{"at":22}' met '[{"requests":2}]' \
     reported "$(work_with "$(task a r1)" "$(task b '' 0)")" work "$(work_with "$(task b r2)" "$(task a r1)")"
   expect busy-verdict ""
+  in_omp busy-verdict
   expect busy-halves $'the message of the person stood in the turn of the first report\nthe message of the second task stood in the turn of the first report'
   expect busy-verdict "the message of the second task came 12 seconds after the end of the turn$cause" last "$late_task" published "[$(sent_at 0 a),$(sent_at 41 b)]"
   expect busy-halves $'the message of the person stood in the turn of the first report\nthe message of the second task came 12 seconds after the end of the turn'"$cause" last "$late_task" published "[$(sent_at 0 a),$(sent_at 41 b)]"
@@ -495,6 +537,7 @@ self_test() {
   files last "[$turn,$ended,$(waits_for 42 b),$after]" published "[$(sent_at 0 a),$(sent_at 41 b)]" met '[{"requests":4}]' starts "[$do_first,$do_second]" \
     disk '{"at":46,"reports":[{"attempt":"a","launch":1,"answer":null}]}' work "$(work_with "$(task a r1)" "$(task b r2)")"
   expect judge_next ""
+  in_omp judge_next
   expect judge_next "UNKNOWN the fault met no report" met '[{"requests":0}]'
   expect judge_next "UNKNOWN Dispatch has no report of the first task" work "$(work_with "$(task a '')" "$(task b r2)")"
   expect judge_next "the second task was not launched while the first report had no answer" work "$(work_with "$(task a r1)" "$(task b '' 0)")"
@@ -516,6 +559,7 @@ self_test() {
   files last "[$turn,$person,$order,$passed,$ended]" published "[$(sent_at 0 a)]" starts "[$do_first,$(start 15 16 $'a notice\n\ndo first')]" \
     work-before "$(work_with "$(task a '')")" work "$(work_with "$(task a '')")" heads-before '[{"ref":"b","sha":"1"}]' heads-after '[{"ref":"b","sha":"1"}]'
   expect judge_told ""
+  in_omp judge_told
   expect judge_told "UNKNOWN the message of the person is not in the conversation" last "[$turn,$passed,$ended]"
   expect judge_told "UNKNOWN no message of the other agent is in the conversation" last "[$turn,$person,$order,$ended]"
   expect judge_told "UNKNOWN no message of the other agent is in the conversation" last "[$turn,$person,$(line_at 14 answer 'I got agent-mark-1'),$ended]"
@@ -538,6 +582,7 @@ self_test() {
     disk '[{"attempt":"a","launch":1,"answer":null}]' answered '[{"attempt":"a","launch":1,"answer":{"status":"historical"}}]' \
     during-work "$(work_with "$(task a r1)" "$(task b '')")" work "$(work_with "$(task a r1)" "$(task b r2)" | jq -c "$gone")"
   expect judge_cancelled ""
+  in_omp judge_cancelled
   expect judge_cancelled "UNKNOWN nobody saw an answer to the late report" answered '[]'
   expect judge_cancelled "" answered '[{"attempt":"a","answer":{}},{"attempt":"b","answer":null}]'
   expect judge_cancelled "" last "[$kept,$reported_late,$after]"
@@ -567,6 +612,7 @@ self_test() {
   files last "[$turn,$sleeps,$ended,$(waits_for 62 b),$after]" published "[$(sent_at 0 a),$(sent_at 61 b),$(sent_at 62 b)]" pause '{"start":18,"end":60}' \
     before "$(work_with "$(task a '')" "$(task b '' 0)")" paused "$(work_with "$(task a r1)" "$(task b '' 0)" | jq -c "$slots")" work "$(work_with "$(task a r1)" "$(task b r2)")"
   expect judge_pause ""
+  in_omp judge_pause
   expect judge_pause "UNKNOWN the first task had its report before the pause" before "$(work_with "$(task a r1)" "$(task b '' 0)")"
   expect judge_pause "the agent did not go on with its turn in the pause" pause '{"start":29,"end":60}'
   expect judge_pause "UNKNOWN the first task was not reported in the pause" paused "$(work_with "$(task a '')" "$(task b '' 0)" | jq -c "$slots")"
@@ -616,10 +662,14 @@ case $program in omp | claude-code) ;; *) unknown "only the conversations of omp
 self_test >/dev/null || unknown "the judges do not see their own faults"
 
 keep() {
-  staging read "$issue" "$1" >"$dir/reading.json" && mv "$dir/reading.json" "$dir/$2.json"
+  staging read "$issue" "$1" >"$dir/reading.json" || return 1
+  if [ "$1" = conversation ]; then
+    mv "$dir/reading.json" "$dir/conversation.json" && plain_talk <"$dir/conversation.json" >"$dir/reading.json" || return 1
+  fi
+  mv "$dir/reading.json" "$dir/$2.json"
 }
 sleeping() {
-  staging read "$issue" conversation | jq -e --argjson now "$(date +%s)" '[.[] | select(.kind == "result").id] as $ended
+  talk | jq -e --argjson now "$(date +%s)" '[.[] | select(.kind == "result").id] as $ended
     | any(.[]; .kind == "call" and (.id | IN($ended[]) | not) and (.text | fromjson | .command? // "" | tostring | test("^\\s*sleep 100\\s*$"))
         and ($now - .at | . >= 5 and . <= 40))' >/dev/null
 }
@@ -629,7 +679,7 @@ reported() {
 }
 met_start() { staging met "$issue" >"$dir/met.json" && jq -e '.[0].requests > 0' "$dir/met.json" >/dev/null; }
 asked_alone() {
-  staging read "$issue" conversation | task_starts | jq -e --argjson start "$1" '[.[] | select(.asked >= $start and .text != null)] | length >= 2' >/dev/null
+  talk | task_starts | jq -e --argjson start "$1" '[.[] | select(.asked >= $start and .text != null)] | length >= 2' >/dev/null
 }
 look() {
   keep agents agents-after && keep pod pod-after || return 1

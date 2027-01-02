@@ -3,7 +3,7 @@
 judge_idle() {
   local file files=()
   for file in last work published starts looked; do files+=(--slurpfile "$file" "$1/$file.json"); done
-  jq -rn --argjson want "$2" "${files[@]}" '
+  jq -rn --argjson want "$2" "${files[@]}" "$acts"'
     $last[0] as $said | $starts[0] as $starts |
     ["first", "second"][$want] as $which |
     [$work[0].attempts[] | select(.definition.agent == "one") | .id] as $mine |
@@ -15,15 +15,14 @@ judge_idle() {
     (if $attempt == null then null else heard($attempt.id) end) as $at |
     (if $at == null then null else first(range($at; $said | length) as $end | select($said[$end].kind == "answer" and ($said[$end + 1].kind // "message") == "message") | $said[$end].at) // null end) as $end |
     (if $at == null then null else first($starts[] | select(.asked >= $said[$at].at and .asked <= ($end // .asked) and .text != null)) // null end) as $start |
-    def works: .kind == "answer" or .kind == "call";
     def bare: .text // "" | rtrimstr("\n");
     if $sent == null then "UNKNOWN nobody saw the message about the \($which) task"
     elif $want == 1 and heard($order[0]) == null then "UNKNOWN the message about the first task is not in the conversation"
-    elif $at == null and any($said[]; works and .at > $sent.at) then "UNKNOWN the agent had another turn, and the message about its \($which) task is not in its conversation"
+    elif $at == null and any($said[]; acts and .at > $sent.at) then "UNKNOWN the agent had another turn, and the message about its \($which) task is not in its conversation"
     elif $at == null and $attempt.report != null then "UNKNOWN the \($which) task has a report, and the message about it is not in the conversation"
     elif $at == null and $looked[0] - $sent.at < 60 then "UNKNOWN the agent had only \($looked[0] - $sent.at | floor) seconds for a turn about its \($which) task"
     elif $at == null then "the agent stays idle: the message about its \($which) task is not in its conversation"
-    elif $want == 0 and any($said[:$at][]; works) then "UNKNOWN the agent had a turn before the message about its first task"
+    elif $want == 0 and any($said[:$at][]; acts) then "UNKNOWN the agent had a turn before the message about its first task"
     elif $want == 1 and ($said[$at - 1].kind != "answer" or $sent.at - $said[$at - 1].at < 30) then "UNKNOWN the agent was not idle for 30 seconds before the message about its second task"
     elif $said[$at].at - $sent.at > 60 then "the message about the \($which) task started a turn only after \($said[$at].at - $sent.at | floor) seconds"
     elif ($start | bare) == "" and ($start != null or $attempt.report != null) then "UNKNOWN nobody saw how the agent got its \($which) task"
@@ -72,6 +71,8 @@ test_idle() {
     work "$(work_with "$(of b r2 one)" "$(of m r3 two)" "$(of a r1 one)")" looked 400
   expect idle-first ""
   expect idle-second ""
+  in_omp idle-first
+  in_omp idle-second
   expect idle-first "UNKNOWN nobody saw the message about the first task" published '[]'
   expect idle-second "UNKNOWN nobody saw the message about the second task" published "[$(sent_at 10 a),$(sent_at 90 m)]"
   expect idle-first "the agent stays idle: the message about its first task is not in its conversation" last '[]' work "$(work_with "$(of a '' one)")"
@@ -130,7 +131,7 @@ test_idle() {
 one_runs() { read_program=$(staging read "$issue" agents | program_in one) && [ "$read_program" = "$program" ]; }
 talk_of_one() {
   if staging read "$issue" conversation one >"$dir/reading.json" 2>"$dir/reading.txt"; then
-    mv "$dir/reading.json" "$dir/last.json"
+    plain_talk <"$dir/reading.json" >"$dir/last.json"
   elif grep -q 'no conversation of the one is on the disk' "$dir/reading.txt"; then
     echo '[]' >"$dir/last.json"
   else

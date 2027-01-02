@@ -50,16 +50,25 @@ with_late_results() {
       end]'
 }
 
+# plain_talk: gives a conversation in one form for both programs: with the late results, and without the messages that
+# Oh My Pi writes into it by itself, which have a name.
+plain_talk() { with_late_results | jq -c 'map(select(.kind != "message" or (.name // "") == ""))'; }
+
 program_in() {
   jq -r --arg agents "$1" '[.[] | select(.agent | IN($agents / " " | .[])) | .program]
     | if index("claude-code") then "claude-code" else unique | join(", ") end'
 }
 
+# task_starts: gives each start of a task with what it printed, without the lines that the shell tool of Oh My Pi puts
+# before and behind it.
 task_starts() {
-  jq -c '[.[] | select(.kind == "call" and (.text | fromjson | .command? // "" | tostring | test("\\bdispatch (task start|start-task)\\b")))] as $calls
+  jq -c 'def printed: sub("^(?:<system-notice>\n)?Background job [^\n]*\n+"; "") | sub("^[A-Za-z0-9_-]+ [(][^\n]*[)] ─+\n"; "")
+      | sub("^[A-Za-z0-9_-]+ \\[[^\n]*\n(?:(?:Intent|Label|Delivery): [^\n]*\n)*(?:`{3}[^\n]*\n)?"; "") | . / "\n"
+      | until(length == 0 or (last | test("^\\s*(?:\\[.*\\]|Wall time: .*|`{3}|</system-notice>|[(]no output[)])?\\s*$") | not); .[:-1]) | join("\n");
+    [.[] | select(.kind == "call" and (.text | fromjson | .command? // "" | tostring | test("\\bdispatch (task start|start-task)\\b")))] as $calls
     | [.[] | select(.kind == "result")] as $results
     | [$calls[] | .id as $id | first($results[] | select(.id == $id)) as $result
-        | {asked: .at, at: $result.at, command: (.text | fromjson | .command), text: $result.text,
+        | {asked: .at, at: $result.at, command: (.text | fromjson | .command), text: ($result.text | if . == null then null else printed end),
            refused: ([$result.text // "" | match("(?:^|\n)dispatch (?:task start|start-task): (?!cannot read earlier notices)([^\n]*)") | .captures[0].string] | first)}]'
 }
 got_task() { task_starts | jq -e 'any(.[]; .text != null and .refused == null)' >/dev/null; }
