@@ -5,6 +5,7 @@ package records_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -295,6 +296,16 @@ func TestLiveASessionThatIsNotComparedYetStillLeadsToItsReader(t *testing.T) {
 	r.compared(at.StoreID, replaced)
 	if got := r.copiedAfterATakeover(replaced, place); !slices.Equal(got, []string{reader}) {
 		t.Errorf("the eight slices copy the mail of %s for %v, want %s alone", replaced, got, reader)
+	}
+	names, _, err := r.store.ReadReplaced(r.ctx, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.js.Publish("$KV."+topology.SessionRecordsBucket+"."+names.Key, []byte("no such value"), nats.Context(r.ctx)); err != nil {
+		t.Fatal(err)
+	}
+	if led, err := r.reader.Leads(r.ctx, reader); !errors.Is(err, oldlog.ErrListUnreadable) || !slices.Equal(led, []string{replaced}) {
+		t.Errorf("with the record of its names unreadable, %s replaced %v (%v), want %s, which the log names, and the record that cannot be read", reader, led, err, replaced)
 	}
 }
 
