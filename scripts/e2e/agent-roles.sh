@@ -1009,14 +1009,14 @@ EOF
 
 cluster_of "${AGENT_ROLES_CONTEXT:-}"
 hurry=''
-cluster() { timeout --foreground "${hurry:-300}" kubectl "${reach[@]}" --namespace "$AGENT_ROLES_NAMESPACE" "$@"; }
+cluster() { timeout --foreground -- "${hurry:-300}" kubectl "${reach[@]}" --namespace "$AGENT_ROLES_NAMESPACE" "$@"; }
 daemon() { cluster exec -i "deployment/$AGENT_ROLES_DAEMON" -- "$@"; }
 operator() { daemon legion "$@" --config "$config_path" --operator-token-file "$token_file" </dev/null; }
 runner() {
   local run=("$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$at/run" "${@:2}")
   if [ -n "$kill_after" ]; then timeout --signal=KILL "$kill_after" bun "${run[@]}" </dev/null; else bun "${run[@]}" </dev/null; fi
 }
-model() { timeout --foreground "${hurry:-300}" "$AGENT_ROLES_MODEL" "$@" </dev/null; }
+model() { timeout --foreground -- "${hurry:-300}" "$AGENT_ROLES_MODEL" "$@" </dev/null; }
 store() {
   daemon bash -c 'export PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=60000"
     exec psql -XqAt -v ON_ERROR_STOP=1 -c "$1" "${LEGION_POSTGRES_DSN%%\?*}"' bash "$1" </dev/null
