@@ -654,6 +654,7 @@ func TestAnOrderIsPublishedWithinTenSecondsOfItsSave(t *testing.T) {
 		select 'CORE-' || n, 'CORE', n, 'In the order', 'todo', '{"kind":"user","id":"alice"}', 'm' || lpad(n::text, 5, '0')
 		  from generate_series(1001, 1000 + $1::int) n`, ordered)
 	apitest.SeedExec(t, tour.Database, "the issues to close", `update issues set status = 'in_progress' where key = any($1)`, keys)
+	apitest.SeedExec(t, tour.Database, "the tables' statistics", `analyze issues, issue_links, events`)
 	testserver.RunTaskDependencyOutbox(t, tour)
 	answers := make(chan error, len(keys))
 	closes := func(key string) {
