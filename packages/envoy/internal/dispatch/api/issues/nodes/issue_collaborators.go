@@ -10,9 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -61,6 +64,13 @@ type issueCollaborators struct {
 	LegionRegistry string               `json:"legion_registry" enum:"ok,unavailable"`
 }
 
+// The rows of the collaborators are the kit's, since the read of an issue answers them too.
+type (
+	CollaboratorPerson = issuekit.CollaboratorPerson
+	CollaboratorAgent  = issuekit.CollaboratorAgent
+	CollaboratorLegion = issuekit.CollaboratorLegion
+)
+
 type collaboratorLegionAgent struct {
 	sessionID string
 	collaboratorRoleHolderRecord
@@ -108,47 +118,72 @@ func (s *Server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCollaborators, error) {
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+	var tallies collaboratorTallies
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		var err error
+		tallies, err = readCollaboratorTallies(ctx, tx, key)
+		return err
+	})
 	if err != nil {
 		return issueCollaborators{}, err
 	}
-	defer tx.Rollback(ctx)
-	var assignee *string
-	if err := tx.QueryRow(ctx, issuekit.AssigneeQuery, key).Scan(&assignee); err != nil {
-		return issueCollaborators{}, err
-	}
-	people := map[string]*collaboratorTally{}
-	sessions := map[string]*collaboratorTally{}
-	held := collaboratorRoleHolders{}
-	if assignee != nil {
-		if login := model.CanonicalLogin(*assignee); login != "" {
-			tallyOf(people, login).add(reasonAssignee, nil)
-		}
-	}
-	if err := tallyCollaboratorEvents(ctx, tx, key, people, sessions, held); err != nil {
-		return issueCollaborators{}, err
-	}
-	stored, _, err := legionkit.ReadIssueRoleHolderSet(ctx, tx, key)
-	if err != nil {
-		return issueCollaborators{}, fmt.Errorf("read issue role holders by session: %w", err)
-	}
-	held.addStored(stored.Holders...)
-	if err := tx.Commit(ctx); err != nil {
-		return issueCollaborators{}, err
-	}
-	if err := s.leaveOutHiddenHolders(ctx, held); err != nil {
-		return issueCollaborators{}, err
-	}
-	agents, err := s.collaboratorAgents(ctx, sessions, roleHolderAgentsOf(key, held))
+	agents, err := s.collaboratorAgents(ctx, s.Deps.Store.Pool, key, tallies)
 	if err != nil {
 		return issueCollaborators{}, err
 	}
 	return issueCollaborators{
 		IssueKey:       key,
-		People:         collaboratorPeople(people),
+		People:         collaboratorPeople(tallies.people),
 		Agents:         agents,
 		LegionRegistry: legionRegistryOK,
 	}, nil
+}
+
+// CollaboratorsPart reads the collaborators of an issue on q, for the read of the issue. At a past time it
+// gives no agent, since no record says who held a role then.
+func (s *Server) CollaboratorsPart(ctx context.Context, q core.Queryer, key string) (issuekit.IssueCollaboratorsPart, error) {
+	tallies, err := readCollaboratorTallies(ctx, q, key)
+	if err != nil {
+		return issuekit.IssueCollaboratorsPart{}, err
+	}
+	part := issuekit.IssueCollaboratorsPart{People: collaboratorPeople(tallies.people), Agents: []CollaboratorAgent{}, LegionRegistry: legionRegistryOK}
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return part, nil
+	}
+	part.Agents, err = s.collaboratorAgents(ctx, q, key, tallies)
+	return part, err
+}
+
+type collaboratorTallies struct {
+	people, sessions map[string]*collaboratorTally
+	held             collaboratorRoleHolders
+}
+
+func readCollaboratorTallies(ctx context.Context, q core.Queryer, key string) (collaboratorTallies, error) {
+	var assignee *string
+	if err := q.QueryRow(ctx, issuekit.AssigneeQuery, key).Scan(&assignee); err != nil {
+		return collaboratorTallies{}, err
+	}
+	tallies := collaboratorTallies{
+		people: map[string]*collaboratorTally{}, sessions: map[string]*collaboratorTally{}, held: collaboratorRoleHolders{},
+	}
+	if assignee != nil {
+		if login := model.CanonicalLogin(*assignee); login != "" {
+			tallyOf(tallies.people, login).add(reasonAssignee, nil)
+		}
+	}
+	if err := tallyCollaboratorEvents(ctx, q, key, tallies.people, tallies.sessions, tallies.held); err != nil {
+		return collaboratorTallies{}, err
+	}
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return tallies, nil
+	}
+	stored, _, err := legionkit.ReadIssueRoleHolderSet(ctx, q, key)
+	if err != nil {
+		return collaboratorTallies{}, fmt.Errorf("read issue role holders by session: %w", err)
+	}
+	tallies.held.addStored(stored.Holders...)
+	return tallies, nil
 }
 
 func tallyCollaboratorEvents(
@@ -244,12 +279,12 @@ func (held collaboratorRoleHolders) keep(pair issuekit.IssueRoleHolder, at time.
 	held[pair] = record
 }
 
-func (s *Server) leaveOutHiddenHolders(ctx context.Context, held collaboratorRoleHolders) error {
+func (s *Server) leaveOutHiddenHolders(ctx context.Context, q core.Queryer, held collaboratorRoleHolders) error {
 	sessions := make([]string, 0, len(held))
 	for pair := range held {
 		sessions = append(sessions, pair.Session)
 	}
-	hidden, err := s.SessionHidden(ctx, s.Deps.Store.Pool, sessions)
+	hidden, err := s.SessionHidden(ctx, q, sessions)
 	if err != nil {
 		return fmt.Errorf("read which role holders the caller sees: %w", err)
 	}
@@ -300,9 +335,11 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 	return agents
 }
 
-func (s *Server) collaboratorAgents(
-	ctx context.Context, sessions map[string]*collaboratorTally, roleHolderAgents []collaboratorLegionAgent,
-) ([]CollaboratorAgent, error) {
+func (s *Server) collaboratorAgents(ctx context.Context, q core.Queryer, key string, tallies collaboratorTallies) ([]CollaboratorAgent, error) {
+	if err := s.leaveOutHiddenHolders(ctx, q, tallies.held); err != nil {
+		return nil, err
+	}
+	sessions, roleHolderAgents := tallies.sessions, roleHolderAgentsOf(key, tallies.held)
 	chosen := make(map[string]int, len(roleHolderAgents))
 	for index, entry := range roleHolderAgents {
 		prev, seen := chosen[entry.sessionID]
@@ -340,7 +377,7 @@ func (s *Server) collaboratorAgents(
 	for index, agent := range agents {
 		ids[index] = agent.SessionID
 	}
-	titles, err := s.SeenSessionTitles(ctx, s.Deps.Store.Pool, ids)
+	titles, err := s.SeenSessionTitles(ctx, q, ids)
 	if err != nil {
 		return nil, fmt.Errorf("resolve collaborator titles: %w", err)
 	}
@@ -389,28 +426,4 @@ func collaboratorPeople(people map[string]*collaboratorTally) []CollaboratorPers
 		})
 	}
 	return rows
-}
-
-type CollaboratorPerson struct {
-	Kind    string   `json:"kind" enum:"user"`
-	Login   string   `json:"login"`
-	Reasons []string `json:"reasons" enum:"assignee,claimed,posted,answered"`
-	LastAt  *string  `json:"last_at"`
-}
-
-type CollaboratorAgent struct {
-	Kind      string              `json:"kind" enum:"session"`
-	SessionID string              `json:"session_id"`
-	Title     *string             `json:"title"`
-	Reasons   []string            `json:"reasons" enum:"assignee,claimed,posted,answered"`
-	LastAt    *string             `json:"last_at"`
-	Legion    *CollaboratorLegion `json:"legion"`
-}
-
-type CollaboratorLegion struct {
-	Role       string  `json:"role"`
-	RoleToken  string  `json:"role_token"`
-	StartedAt  string  `json:"started_at"`
-	ReplacedBy *string `json:"replaced_by"`
-	ReplacedAt *string `json:"replaced_at"`
 }

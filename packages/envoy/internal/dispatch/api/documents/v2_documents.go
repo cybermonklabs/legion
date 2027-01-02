@@ -745,8 +745,9 @@ func (s *Server) ArtifactRowV2(ctx context.Context, r *http.Request, artifact mo
 	return rows[0], nil
 }
 
-// WriteArtifactRowsError answers err, a failure of ArtifactRowsV2. A document outside the Proof
-// schema is answered with its count of deletes, which the upload that repairs it names.
+// WriteArtifactRowsError answers err, a failure of ArtifactRowsV2 or of a read that names a document by
+// core.UnreadDocument. A document outside the Proof schema is answered with its count of deletes, which the
+// upload that repairs it names.
 func (s *Server) WriteArtifactRowsError(w http.ResponseWriter, r *http.Request, err error) {
 	if unread, ok := errors.AsType[*core.OutsideSchemaDocument](err); ok {
 		s.writeOutsideSchemaText(w, r, unread, func(err error) error { return err })

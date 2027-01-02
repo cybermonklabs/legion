@@ -67,6 +67,12 @@ func StoredVersionRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more, DocumentNewerContentRefusal, documentOutsideSchemaRefusal, DocumentPointerBrokenRefusal)
 }
 
+// FinalDocumentRefusals is DocumentRefusals for a read that answers a block pointer that breaks a rule as any
+// other text outside the schema.
+func FinalDocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(more, DocumentServiceDownRefusal, documentUnloadableRefusal, DocumentNewerContentRefusal, documentOutsideSchemaRefusal)
+}
+
 var FormNotServedAtACutRefusal = apicode.Refusal{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed}
 
 func DocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {

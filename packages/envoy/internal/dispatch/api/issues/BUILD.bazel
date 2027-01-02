@@ -56,6 +56,7 @@ go_library(
         "issue_queries.go",
         "issue_rank.go",
         "issue_read.go",
+        "issue_read_snapshot.go",
         "issue_read_v2_as_of.go",
         "issue_refs.go",
         "issue_relations.go",

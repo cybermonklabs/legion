@@ -1935,6 +1935,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The row declares those places in `AbsentFields`, and the `/api/v2` document then requires none of these members in any answer that holds them, except a member whose field says in `StillRequired` which client needs it.
   The document states one requirement for each schema, so where two rows answer the same schema, each of them marks the member.
   A form of the read that the row does not answer at a past time, a parameter or one value of it, is refused `400 AS_OF_NOT_SERVED`.
+  `include=pull_requests` and `include=verification` of `GET /api/v2/issues/{key}` are not refused: the answer leaves each out and names it.
 
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/usecases/route_callers.go`).
   The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.

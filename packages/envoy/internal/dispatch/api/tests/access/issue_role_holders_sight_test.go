@@ -96,12 +96,23 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 						t.Errorf("%s answers the holders %v, want %v", path, got.Holders, want[login])
 					}
 				}
-				for path, list := range map[string]string{"/api/v1/issues/%/collaborators": "agents", "/api/v2/issues/%/collaborators?limit=200": "items"} {
-					var answer map[string]json.RawMessage
+				for path, members := range map[string][]string{
+					"/api/v1/issues/%/collaborators":                           {"agents"},
+					"/api/v2/issues/%/collaborators?limit=200":                 {"items"},
+					"/api/v2/issues/%?exclude=artifacts&include=collaborators": {"collaborators", "agents"},
+				} {
+					var answer json.RawMessage
 					read(t, login, path, &answer)
+					for _, member := range members {
+						var held map[string]json.RawMessage
+						if err := json.Unmarshal(answer, &held); err != nil {
+							t.Fatalf("read %s of %s: %v", member, path, err)
+						}
+						answer = held[member]
+					}
 					var agents []agent
-					if err := json.Unmarshal(answer[list], &agents); err != nil {
-						t.Fatalf("read %s of %s: %v", list, path, err)
+					if err := json.Unmarshal(answer, &agents); err != nil {
+						t.Fatalf("read the agents of %s: %v", path, err)
 					}
 					got := []string{}
 					for _, agent := range agents {

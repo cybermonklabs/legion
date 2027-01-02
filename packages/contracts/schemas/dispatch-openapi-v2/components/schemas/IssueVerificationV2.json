@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "number": {
+      "type": "integer"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "sha": {
+      "type": "string"
+    },
+    "verified_rev": {
+      "type": "string"
+    },
+    "verified_stream": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "number",
+    "sha"
+  ],
+  "type": "object"
+}

@@ -18,8 +18,9 @@ The route roster and the Envoy listener keep no past state.
 The reference graph combines present projections with tuple history, so it cannot supply past backlink counts or past block links at a cut.
 Imports replace the component rows, so those rows cannot supply a past component model.
 Events do not record design-gate lists, snooze deadlines, block tokens or embeddings, so replay cannot recover those values.
-`pull_request_heads` keeps only the present state, so it cannot supply an issue's pull request at a cut.
-`issue_role_session_holders` keeps only the present sessions, so it cannot supply the holders of an issue's roles at a cut.
+`pull_request_heads` keeps only the present state, so it cannot supply an issue's pull request or pull requests at a cut, and the listener's CI record keeps only the present stamps of a head, so neither can supply their CI verification.
+`issue_role_session_holders` and `issue_role_holder_revisions` keep only the present holders of an issue's roles, so they cannot supply the holders of an issue's roles at a cut, and an issue's `collaborators` at a cut name its people and not its agents.
+A repeat of a refused close request replaces its record in `issue_close_requests`, so `close` at a cut leaves out the newest request.
 A result's `not_counted` can depend on the live deploy, or on the issue's present workflow steps, selected plan or role holders, so a read at a cut leaves it out there.
 An ask's events do not give a complete history of its revision or part ids, so unchanged text cannot prove those values at a cut.
 The block index can be rewritten after a version is saved with no record of when, so it cannot date a check's version, digest or moved words.

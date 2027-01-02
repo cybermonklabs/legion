@@ -357,6 +357,10 @@ func Errorf(code apicode.Code, format string, args ...any) *apicode.Refused {
 	return wirekit.Errorf(code, format, args...)
 }
 
+func FinalDocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return wirekit.FinalDocumentRefusals(more...)
+}
+
 func FirstAnswer[T any](ctx context.Context, key any, read func() (T, error)) (T, error) {
 	return wirekit.FirstAnswer[T](ctx, key, read)
 }

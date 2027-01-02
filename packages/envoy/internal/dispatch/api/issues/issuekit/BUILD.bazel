@@ -32,6 +32,7 @@ go_library(
         "issue_assignee.go",
         "issue_claim.go",
         "issue_close.go",
+        "issue_collaborators.go",
         "issue_components.go",
         "issue_create.go",
         "issue_create_read.go",

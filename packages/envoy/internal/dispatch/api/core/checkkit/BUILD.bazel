@@ -41,6 +41,7 @@ go_library(
         "results_visibility.go",
         "server_embedding.go",
         "server_results_state.go",
+        "stored_plan_words.go",
         "task_dependent_notices.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit",

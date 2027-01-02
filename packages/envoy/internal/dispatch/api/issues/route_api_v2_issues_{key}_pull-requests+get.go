@@ -39,10 +39,13 @@ type pageOfIssuePullRequestV2 struct {
 	Revision                      string `json:"revision"`
 }
 
+const creditedPullRequests = `
+		from pull_request_heads h
+		where h.issue_key = $1 and ` + delivery.HeadWinsItsSpellings
+
 const issuePullRequestsPage = `
 	with credited as materialized (
-		select h.repo, h.number, h.state from pull_request_heads h
-		where h.issue_key = $1 and ` + delivery.HeadWinsItsSpellings + `
+		select h.repo, h.number, h.state` + creditedPullRequests + `
 	), selected as (
 		select repo, number, state from credited
 		order by lower(repo), number limit $2 offset $3

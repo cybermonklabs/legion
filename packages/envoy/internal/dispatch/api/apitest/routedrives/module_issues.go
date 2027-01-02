@@ -40,7 +40,7 @@ var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/issues/{key}/subscribers":   {From: "GET /api/v1/issues/{key}/subscribers"},
 	"GET /api/v2/settings/new-issue":         {From: "GET /api/v1/settings/new-issue"},
 	"GET /api/v2/issues/{key}": {
-		From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion,timeline,milestones",
+		From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion,timeline,milestones,verification,coverage,collaborators,pull_requests,close",
 		Change: issueReadWithTimelineAndMilestones,
 	},
 	"GET /api/v2/issues/{key}/events":            {From: "GET /api/v1/issues/{key}/events"},
