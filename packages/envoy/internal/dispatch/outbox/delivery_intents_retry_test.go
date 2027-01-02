@@ -290,9 +290,9 @@ func TestADeliveredRetryLeavesTheLaterPostsFree(t *testing.T) {
 
 // TestADeliveredRetryFreesTheFormerHoldersCopy: a role moves to another session after the answer to the
 // first attempt of its mention was lost, and a Retry reaches the new holder. The former
-// holder is owed the comment as the issue's claimant, and no attempt will bring it: its copy goes
-// out with the event's next try, under the first attempt's key, which its host holds if that
-// attempt landed. The event is then published, and the first attempt settles with no send.
+// holder is owed the comment as the issue's claimant, and no attempt is on its way to it: its copy goes
+// out with the event's next try. It goes under the event's own key, since the first attempt goes out
+// again where the Retry ends unread. The event is then published, and the first attempt settles with no send.
 func TestADeliveredRetryFreesTheFormerHoldersCopy(t *testing.T) {
 	t.Parallel()
 	const role, former, holder = "r-moved", "s-former-holder", "s-new-holder"
@@ -330,8 +330,8 @@ func TestADeliveredRetryFreesTheFormerHoldersCopy(t *testing.T) {
 	if copies := countOfCopies(lane, envelopeKey(created)); copies != 1 {
 		t.Fatalf("%s's subject holds %d copies of the comment's event (%+v), want 1", former, copies, lane)
 	}
-	if key, want := lane[indexOf(lane, envelopeKey(created))].key, roleMentionKey(first.DedupeID); key != want {
-		t.Errorf("%s's copy goes under %q, want attempt 1's key %q", former, key, want)
+	if key, want := lane[indexOf(lane, envelopeKey(created))].key, envelopeKey(created); key != want {
+		t.Errorf("%s's copy goes under %q, want its event's own key %q", former, key, want)
 	}
 	awaitFiring(t, timers, "attempt 1's intent settled", func() bool {
 		return intentByID(t, rig.database, first.ID).State != model.IntentPending

@@ -40,8 +40,8 @@ import (
 //     s1's mention key (contracts.Envelope.MentionDedupeKeys), and s1, claiming the role next,
 //     drops the copy.
 //   - "a Retry delivered the mention of another role": attempt 1 is still pending for s1, and a
-//     later attempt reached that role's next holder. The keep carries both keys, since attempt 1
-//     may have landed at s1.
+//     later attempt reached that role's next holder. The keep carries the later one's key alone, since
+//     attempt 1 goes out again where the later one ends unread.
 //   - "a Retry delivered a mention that an edit added": attempt 1 is of the edit's event, whose
 //     own keep carries its key, so this event's keep leaves it out: s1's host would drop the
 //     second of two copies under one key.
@@ -76,8 +76,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			intentState: "pending", retriedTo: "s2", wantState: unsent,
 			wantKeys: func(comment string) map[string]string {
 				return map[string]string{
-					session: roleMentionKey(model.CommentMentionIdempotencyKey(comment, "role:r-moved", "steer", 1)),
-					"s2":    roleMentionKey(model.CommentMentionIdempotencyKey(comment, "role:r-moved", "steer", 2)),
+					"s2": roleMentionKey(model.CommentMentionIdempotencyKey(comment, "role:r-moved", "steer", 2)),
 				}
 			},
 		},
