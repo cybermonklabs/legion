@@ -31,6 +31,7 @@ func RouteIndexV2Entries(routes []core.ApiRoute) []core.RouteIndexV2Entry {
 			Resource:     route.Resource,
 			Kind:         string(route.Kind),
 			Key:          route.Key,
+			Query:        core.RouteIndexQueryOf(route),
 			TimeFields:   append([]string{}, route.TimeFields...),
 			Position:     core.RouteIndexPositionOf(route),
 			List:         core.RouteIndexListOf(route),

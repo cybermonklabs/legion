@@ -8,6 +8,9 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 const (
@@ -179,4 +182,36 @@ func blockPlace(value any) (from, to int, ok bool) {
 	begins, beginErr := first.Int64()
 	ends, endErr := last.Int64()
 	return int(begins), int(ends), beginErr == nil && endErr == nil
+}
+
+var idText = regexp.MustCompile(`[0-9A-Za-z_-]{8,}`)
+
+// SetPathValues gives the value of a path form (sidebyside.PathForm) that each side was sent, until the next
+// SetRequest. The ids in the two values are a pair for the rest of the run. Of the other text only the long
+// runs of an id's characters are paired: a short one stands in other texts too, and an answer may write the
+// character between two runs as it is, as %2F, as \x00 or as U+FFFD.
+func (c *Context) SetPathValues(left, right string) {
+	if ids, heads := Segments(left), Segments(right); len(ids) == len(heads) {
+		for k := range ids {
+			if ids[k].Kind == idKind && heads[k].Kind == idKind && ids[k].SameForm(heads[k]) {
+				c.match(ids[k].Text, heads[k].Text)
+			}
+		}
+	}
+	l, r := idText.FindAllString(left, -1), idText.FindAllString(right, -1)
+	if len(l) != len(r) {
+		return
+	}
+	for k := range l {
+		if l[k] != r[k] && !sidebyside.Generated.MatchString(l[k]) {
+			c.pathValues = append(c.pathValues, l[k], r[k])
+		}
+	}
+}
+
+func (c *Context) withHeadsPathValue(left string) string {
+	if len(c.pathValues) == 0 {
+		return left
+	}
+	return strings.NewReplacer(c.pathValues...).Replace(left)
 }

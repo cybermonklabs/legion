@@ -390,6 +390,11 @@ func (m *mover) hasTheListenerAsk(t testing.TB) {
 	}
 }
 
+func (m *mover) awaitRelayEnd(t testing.TB) {
+	t.Helper()
+	m.listener.WaitForOutput(t, fmt.Sprintf(`"session_id":%q,"relay_machine_id":%q,"reason":"path_elsewhere"`, m.ID, livetest.Machine))
+}
+
 func (m *mover) mail(t testing.TB, topic, text string) uint64 {
 	t.Helper()
 	eventID := "evt-" + id.New()

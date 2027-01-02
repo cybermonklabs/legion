@@ -429,7 +429,7 @@ issue's spec describes.
 Use `dispatch parent-approve` as the parent issue's architect when a child's spec or test plan is ready for approval.
 You can approve requirements that divide work already approved for the parent.
 You can approve a test plan that keeps every agreed check at least as strong.
-The test plan can add checks or add a missing subject or program mark to an agreed check.
+The test plan can add checks and edit agreed ones: you decide whether an edited check is still as strong.
 Give the child's issue key and the current version of its spec, its test plan (Verification), or both.
 Use `dispatch parent-approve --help` for the maps that link child requirements and checks to approved parent blocks.
 
@@ -501,9 +501,10 @@ to open it for search alone.
 
 Search covers issue titles, the latest text of every document, comments, asks and their answers, and
 messages. Where the deployment turns it on, it also covers the text files uploaded to an issue or a
-project, by the first 1 MiB of their latest version. A query needs at least two characters and can be
-up to 1,000. You can use quotes for a phrase, `OR` between words, and `-` before a word to leave it
-out: `"merge queue" -draft`.
+project, by the first 64 KiB of their latest version. The palette then says so below the results and
+`dispatch search` above them, and both say it at each hit in a longer file. A query needs at least
+two characters and can be up to 1,000. You can use quotes for a phrase, `OR` between words, and `-`
+before a word to leave it out: `"merge queue" -draft`.
 
 A search of more than 150 different words uses 150 of them to find and count matches by keyword:
 words with a digit first, then longer words. The palette and `dispatch search` then say how many

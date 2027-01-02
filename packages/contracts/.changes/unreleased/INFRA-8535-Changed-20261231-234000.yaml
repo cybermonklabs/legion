@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The `unavailable` answer to the question who holds a role can carry `holder_epoch`. It does if the role has a holder
+  that the asking session may see, and only the state of that holder is unknown. The session can then claim the role hard
+  at that epoch and need not wait. `decodeRoleLeaseRead` and `native.DecodeRoleLeaseRead` read an answer with the
+  field and one without it. An earlier release of the two refuses an answer with it, so a daemon and Dispatch do not get it.
+time: 2026-12-31T23:40:00Z
+custom:
+  Issue: INFRA-8535

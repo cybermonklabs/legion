@@ -415,7 +415,7 @@ func (w *followWorld) hears(n followNews) {
 		w.fails("the host is to save a list without a place")
 	}
 	for t, reason := range n.takenOff {
-		if heard := w.reasons[t]; reason == changedElsewhere && heard != "" {
+		if heard := w.reasons[t]; reason == ChangedElsewhere && heard != "" {
 			w.fails("the host hears that %s is gone without the reason %s, which a heartbeat has named", t, heard)
 		}
 		delete(w.reasons, t)
@@ -547,7 +547,7 @@ func (w *followWorld) derives(n followNews) {
 	}
 	for t, reason := range n.takenOff {
 		c := w.disk.pending[t]
-		if reason == changedElsewhere && (!has[t] && !c.provesFollow() && !(w.toldOn[t] && w.timeOf(n, t).isLost) || explains(t, true)) {
+		if reason == ChangedElsewhere && (!has[t] && !c.provesFollow() && !(w.toldOn[t] && w.timeOf(n, t).isLost) || explains(t, true)) {
 			w.fails("the host hears that %s is gone, and it did not have it", t)
 		}
 		has[t] = false
@@ -577,7 +577,7 @@ func (w *followWorld) derives(n followNews) {
 	}
 	for i, a := range n.answered {
 		isNewest := !slices.ContainsFunc(n.answered[i+1:], func(later followAnswer) bool { return later.topic == a.topic })
-		if isNewest && a.refused == nil && !a.ends && !w.stored[a.number] && !(a.number&madeHere != 0 && w.storedHere[a.topic]) && (n.takenOff[a.topic] == "" || n.takenOff[a.topic] == changedElsewhere) {
+		if isNewest && a.refused == nil && !a.ends && !w.stored[a.number] && !(a.number&madeHere != 0 && w.storedHere[a.topic]) && (n.takenOff[a.topic] == "" || n.takenOff[a.topic] == ChangedElsewhere) {
 			w.fails("the host hears that it follows %s, and no stored list carried it", a.topic)
 		}
 	}
@@ -617,7 +617,7 @@ func (w *followWorld) hearsOfTheMove(n followNews) {
 			w.knownGaps++
 		case isNew && !waits && !hears(t, false) && n.takenOn[t] == "":
 			w.fails("a move has added %s, and the host does not hear of it", t)
-		case len(lists) == 1 && n.takenOn[t] == changedElsewhere:
+		case len(lists) == 1 && n.takenOn[t] == ChangedElsewhere:
 			w.fails("a move has added %s, and the host hears that another program did", t)
 		}
 	}
@@ -780,7 +780,7 @@ func (w *followWorld) sends(r native.SessionListRequest) {
 		if slices.Contains(r.Add, t) || slices.Contains(r.Remove, t) {
 			w.fails("%s is named as saved, and changed in the same list", t)
 		}
-		if reason := w.disk.saved.takenOff[t]; (reason == "" && w.toldRemovals[t] == 0 || reason == changedElsewhere) && (!slices.Contains(w.added, t) || !slices.Contains(w.disk.saved.topics, t) || w.namedOff[t] != "" || w.beatOff[t]) {
+		if reason := w.disk.saved.takenOff[t]; (reason == "" && w.toldRemovals[t] == 0 || reason == ChangedElsewhere) && (!slices.Contains(w.added, t) || !slices.Contains(w.disk.saved.topics, t) || w.namedOff[t] != "" || w.beatOff[t]) {
 			w.fails("%s is named as saved, and the host has not saved it", t)
 		}
 	}
@@ -1439,7 +1439,7 @@ func (w *followWorld) saves() {
 			w.forgetsRefusals(t, 0)
 		}
 		for t, reason := range n.takenOff {
-			if reason != changedElsewhere {
+			if reason != ChangedElsewhere {
 				w.isTakenOff(t, n.list.at)
 			} else if w.disk.saved.takenOff[t] != reason {
 				w.told["taken off: "+t+": "+reason]++
