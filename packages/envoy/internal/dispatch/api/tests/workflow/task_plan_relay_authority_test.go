@@ -3,6 +3,7 @@
 package workflow_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,7 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const relayParentArchitect, relayChildArchitect = "session-parent-architect", "session-child-architect"
@@ -125,4 +129,46 @@ func TestSuppliedPlanRelayCreditsTheParentsArchitectOnlyForAChildThatRunsNoArchi
 			tree.requireChildSelector(t, response, before, tc.selector)
 		})
 	}
+}
+
+func TestSuppliedPlanRelayReadsTheParentsArchitectUnderTheParentsOwnerLock(t *testing.T) {
+	t.Parallel()
+	const replacement = "session-parent-replacement"
+	tree := newRelayTree(t)
+	publishRelayArchitect(t, tree.parent, relayParentArchitect)
+	ctx := t.Context()
+	replacing, err := tree.child.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacing.Rollback(context.Background())
+	if err := store.LockOwner(ctx, replacing, store.IssueOwner(tree.parent.Issue.Key)); err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- tree.relayChildPlan(t, relayParentArchitect) }()
+	var early *httptest.ResponseRecorder
+	testwait.Until(t, "the relayed plan write to wait behind the parent's owner lock, or to answer", func() (int, bool) {
+		select {
+		case early = <-answered:
+			return 0, true
+		default:
+		}
+		waiting, err := storetest.LockWaiters(ctx, replacing)
+		return waiting, err == nil && waiting > 0
+	})
+	if _, err := replacing.Exec(ctx, `update issue_role_session_holders set session = $3
+		where issue_key = $1 and role = 'architect' and session = $2`, tree.parent.Issue.Key, relayParentArchitect, replacement); err != nil {
+		t.Fatal(err)
+	}
+	if err := replacing.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if early != nil {
+		t.Fatalf("the relayed plan write answered HTTP %d with selection receipts %v while the replacement of the parent's architect held the parent's owner lock, so it can commit a receipt for the replaced architect %s",
+			early.Code, tree.childReceipts(t), relayParentArchitect)
+	}
+	tree.requireNoChildSelection(t, apitest.AwaitResponse(t, answered), relayParentArchitect)
+	before := apitest.EventHead(t, tree.child.Database)
+	tree.requireChildSelector(t, tree.relayChildPlan(t, replacement), before, replacement)
 }
