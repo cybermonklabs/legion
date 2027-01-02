@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/deploys` and `GET /api/v2/deploys` answer a repository that only projects hidden from
+  the caller name as one with no deploys.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: deploys-of-closed-repositories
