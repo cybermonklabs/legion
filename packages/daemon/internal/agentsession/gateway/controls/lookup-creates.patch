@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/agentsession/gateway/creation_attempt.go b/packages/daemon/internal/agentsession/gateway/creation_attempt.go
+--- a/packages/daemon/internal/agentsession/gateway/creation_attempt.go
++++ b/packages/daemon/internal/agentsession/gateway/creation_attempt.go
+@@ -46,7 +46,7 @@
+ func lookupOnly(meta acp.Meta) (bool, error) {
+ 	var lookup bool
+ 	err := metaValue(meta, legionacp.KeyLookupOnly, &lookup)
+-	return lookup, err
++	return false, err
+ }
+ 
+ // lookupRoot answers the lookup form of session/new: the root that actor created under the

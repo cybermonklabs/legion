@@ -327,12 +327,21 @@ func (c *conn) Authenticate(_ context.Context, params acp.AuthenticateRequest) (
 // (legionacp.KeyAgent) or by its text (legionacp.KeyAgentDefinition, stored by digest), never
 // both; a workspace (legionacp.KeyWorkspace, where null means none, else the cwd on the gateway's
 // executor, else none); the tools; and a delivery id, the session's key, under which a repeated
-// session/new answers the first session.
+// session/new answers the first session. From service:dispatch alone it takes a creation attempt
+// (legionacp.KeyCreationAttempt), stored with the root and named in the answer; with
+// legionacp.KeyLookupOnly it only finds the caller's root under the key (lookupRoot).
 func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ acp.NewSessionResponse, err error) {
 	defer c.asRefusal(&err)
 	actor, err := c.actorOf(params.Meta)
 	if err != nil {
 		return acp.NewSessionResponse{}, actorError("", actor, err)
+	}
+	lookup, err := lookupOnly(params.Meta)
+	if err != nil {
+		return acp.NewSessionResponse{}, err
+	}
+	if lookup {
+		return c.lookupRoot(ctx, actor, params.Meta)
 	}
 	if len(params.McpServers) > 0 {
 		return acp.NewSessionResponse{}, invalidParams("this harness takes no MCP servers from the client yet")
@@ -346,6 +355,9 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 		if err := metaValue(params.Meta, key, v); err != nil {
 			return acp.NewSessionResponse{}, err
 		}
+	}
+	if spec.CreationAttempt, err = creationAttempt(actor, params.Meta, spec.Key); err != nil {
+		return acp.NewSessionResponse{}, err
 	}
 	switch {
 	case spec.Agent != "" && definition != nil:
@@ -382,7 +394,7 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 		return acp.NewSessionResponse{}, logError(sid, err)
 	}
 	c.stream(sid, snap.Head.HeadSeq+1)
-	return acp.NewSessionResponse{SessionId: acp.SessionId(sid.String())}, nil
+	return c.createdAnswer(ctx, actor, sid, spec.Key)
 }
 
 // LoadSession replays the session to the client from its newest checkpoint, never its whole

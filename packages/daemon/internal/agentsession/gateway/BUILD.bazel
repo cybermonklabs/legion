@@ -1,4 +1,4 @@
-load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -7,6 +7,7 @@ go_library(
         "admission.go",
         "conn.go",
         "convert.go",
+        "creation_attempt.go",
         "errors.go",
         "gateway.go",
         "image.go",
@@ -37,6 +38,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "actors_test.go",
+        "creation_attempt_test.go",
         "gateway_test.go",
         "image_test.go",
         "notices_test.go",
@@ -75,4 +77,52 @@ go_control_test(
     driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
     library = ":gateway",
     patch = "//packages/daemon/internal/agentsession/sim:controls/ack-before-commit.patch",
+)
+
+# Each control runs a test against a mutant and passes only when the test fails with its named
+# message: the creation attempt and lookup-only tests can fail for the reason each names.
+_CREATION_ATTEMPT_CONTROLS = [
+    (
+        "creation_attempt_last_wins",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "TestCreationAttemptEcho",
+        "a repeat answered creation attempt",
+    ),
+    (
+        "creation_attempt_from_anyone",
+        ":gateway",
+        "TestCreationAttemptOnlyFromDispatch",
+        "set a creation attempt and session/new took it",
+    ),
+    (
+        "lookup_creates",
+        ":gateway",
+        "TestLookupOnlyNeverCreates",
+        "a lookup creates nothing",
+    ),
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + name,
+        size = "small",
+        deadline = 60,
+        filter = test,
+        library = library,
+        message = message,
+        patch = "controls/" + name.replace("_", "-") + ".patch",
+        services = ["postgres"],
+        test = ":gateway_test",
+    )
+    for name, library, test, message in _CREATION_ATTEMPT_CONTROLS
+]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    patches = glob(["controls/*.patch"]),
+    roots = ["packages/daemon/internal/agentsession/gateway/controls/"],
+    runs = [":control_" + name for name, _, _, _ in _CREATION_ATTEMPT_CONTROLS],
 )

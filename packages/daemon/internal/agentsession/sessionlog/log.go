@@ -82,6 +82,10 @@ type SessionSpec struct {
 	Depth       int
 	Tools       []string
 	Env         map[string]string
+	// CreationAttempt is the attempt a root's creator named, uuid.Nil for none. Only a root with a
+	// Key takes one: it is written with the root's row, and a Create that finds the key taken
+	// leaves the stored attempt as it is (RootByKey reads it).
+	CreationAttempt uuid.UUID
 }
 
 // Executor is an executor's record: where it serves, and the bearer token it accepts. Only the
