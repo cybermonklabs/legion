@@ -178,3 +178,4 @@ func StartFresh(build func() *exec.Cmd, start Starter, retrying func(error)) (*e
 		retrying(fmt.Errorf("%w: %s; "+retrySuffix, err, groupRefusal, try, freshTries))
 	}
 }
+// INFRA-759 port-16694 verify: a planted comment line, so that the synthetic head changes procgroup alone.
