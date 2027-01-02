@@ -270,6 +270,27 @@ func TestACopyIsGivenOutWhileItsHolderHoldsTheRoleAndItStands(t *testing.T) {
 	})
 }
 
+func TestACopyWaitsWhileTheRecordOfItsSessionCannotBeRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		keep(service, 1, "a", bodyOf("a", ""))
+		r := startReader(t, service, h)
+		r.Push(push(7))
+		synctest.Wait()
+		for _, row := range []struct {
+			readable bool
+			want     Verdict
+		}{{true, Give}, {false, Wait}, {true, Give}} {
+			h.mu.Lock()
+			if delete(h.sessions, holder); row.readable {
+				h.sessions[holder] = nil
+			}
+			h.mu.Unlock()
+			require.Equal(t, row.want, r.Judge(t.Context(), holder, reviewer, "a"), "the record can be read: %t", row.readable)
+		}
+	})
+}
+
 func TestACopyWhosePlaceIsKnownIsAskedForAlone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		service, h := newService(), newHost(holder)

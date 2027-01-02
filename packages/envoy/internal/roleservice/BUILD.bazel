@@ -58,6 +58,7 @@ go_test(
         "faults_test.go",
         "holders_test.go",
         "links_test.go",
+        "listener_mail_rights_test.go",
         "listener_mail_test.go",
         "message_test.go",
         "nudge_test.go",

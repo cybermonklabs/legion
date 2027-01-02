@@ -449,6 +449,15 @@ func TestAStoredCopyNamesItsRoleAndItsCopy(t *testing.T) {
 		require.True(t, ours)
 		require.Equal(t, roleCopy{held: held, id: message.Copy.Copy, place: 1}, copied)
 
+		for epoch, want := range map[int64]uint64{native.JSONSequenceMax: native.JSONSequenceMax, native.JSONSequenceMax + 1: 0} {
+			made := item
+			made.HolderEpoch = &epoch
+			frame, refusal := copyrules.ReadStoredFrame(stored.Subject, marshalListenerEnvelope(t, made))
+			require.Empty(t, refusal)
+			copied, _ := roleCopyOf(bus.SessionMessage{Subject: stored.Subject, Header: stored.Header}, frame)
+			require.Equal(t, want, copied.held.HolderEpoch, "a made message keeps the real ones of its role back")
+		}
+
 		message.Held.HolderEpoch++
 		require.NoError(t, host.Store(testwait.Context(t), message))
 		require.Greater(t, rig.lastOn(t, stored.Subject).Sequence, stored.Sequence, "a session that takes the role again gets the copy again")
