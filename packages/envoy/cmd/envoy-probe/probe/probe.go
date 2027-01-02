@@ -3,12 +3,13 @@
 // interval as a second session of its own, and serves on /metrics, for each path, the time of its
 // last accepted send, the send time of its oldest message with no receipt, the count of messages
 // with no receipt the receipt bound after their send, and a send-to-receipt histogram, all on its
-// own clock (series.go). Where its settings name one more session, the first session sends that one a
-// direct message too. The probe holds it on the mail path that the broker names for it: on the
-// listener as the first one, or on the native path with nativeclient, as an agent's session with no
-// role, and then serves since when the read service has not said that its presence stands (native.go,
-// nativemail.go). cmd/envoy-probe runs it; README.md there has its settings, its standard output and
-// the observation build's control routes, whose operations are control.go's.
+// own clock (series.go). Its settings can name a third session beside these two or in their place. The
+// probe holds it on the mail path that the broker names for it: on the listener as the first one, or on
+// the native path with nativeclient, and then serves since when the read service has not said that its
+// presence stands (native.go, nativemail.go). That session sends itself a direct message, and a message to
+// a role of its own while it holds that role at the role service (nativerole.go). cmd/envoy-probe runs it;
+// README.md there has its settings, its standard output and the observation build's control routes, whose
+// operations are control.go's.
 package probe
 
 import (
@@ -116,9 +117,10 @@ type Probe struct {
 }
 
 // New is a probe of settings: it registers its series and readies each session's credential, the
-// token file's bearer or, with none, a broker session credential traded for each session, whose
-// first trade it makes here. The session on the native path makes its first trade in Run, so that
-// none of its refusals keeps the probe from starting. New dials nothing and serves nothing until Run.
+// token file's bearer or, with none, a broker session credential traded for each session. For the
+// sessions of SessionSetting and SenderSetting it makes the first trade here. That of
+// NativeSessionSetting makes its own in Run, so that none of its refusals keeps the probe from starting.
+// New dials nothing and serves nothing until Run.
 func New(settings Settings, deps Deps) (*Probe, error) {
 	heartbeat := contracts.SessionHeartbeat
 	if heartbeatBuild != "" {
@@ -242,8 +244,9 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return b.base.RoundTrip(presented)
 }
 
-// Run serves /metrics, dials the hub and subscribes the session's relay subject, registers both
-// sessions and claims the role, then sends each path every interval until ctx ends. The
+// Run serves /metrics and then sends each path every interval until ctx ends. With the sessions of
+// SessionSetting and SenderSetting it first dials the hub, subscribes the first one's relay subject,
+// registers both and claims the role. The
 // registrations go on every heartbeat on the real clock, and a heartbeat that registers the
 // session reads its landed claim back and claims the role again at once where the listener lost
 // the claim (readBackClaim). A session whose registration the listener refuses or does not answer
@@ -252,7 +255,7 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // is made again the same way, at the session's retry, until one lands. Once ctx ends no retry
 // registers or claims. A hub it cannot dial or an address it cannot serve on ends it with the
 // error, and so does a server of NativeNATSURLsSetting that bus.Dial would refuse, before anything
-// else. The session of NativeSessionSetting runs beside all this from the subscription on. On the
+// else. The session of NativeSessionSetting runs beside all this, from that subscription on where there is one. On the
 // native path it says its goodbye once ctx ends, for requestTimeout at most; what becomes of it ends
 // nothing here.
 func (p *Probe) Run(ctx context.Context) error {

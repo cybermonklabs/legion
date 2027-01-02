@@ -9,14 +9,14 @@ import (
 
 // The series the probe serves on /metrics, each by path (pathLabel) and, for the sends, by result
 // (resultLabel). Every series of the fixed lists is written from the probe's start, at 0 but for
-// LastSendMetric of PathNativeSession, so the overdue counter is an increase from its first overdue
-// message on and the rules read a path that never sent as 0 rather than as absent. PathNativeSession,
-// and the three series of that session's heartbeats, which take no path, are served only by a probe
-// with that session.
+// LastSendMetric of PathNativeSession and PathNativeRole, so the overdue counter is an increase from its
+// first overdue message on and the rules read a path that never sent as 0 rather than as absent. A probe
+// serves only the paths that its settings name, and the three series of the heartbeats of the session of
+// NativeSessionSetting, which take no path, only with that session.
 const (
 	// LastSendMetric is the probe-clock time of the path's last send the listener accepted, in
-	// Unix seconds. Before the first it is 0, and for PathNativeSession the time at which the probe
-	// started, so that a probe that gets that session has time for its first send.
+	// Unix seconds. Before the first it is 0, and for PathNativeSession and PathNativeRole the time at
+	// which the probe started, so that a probe that gets that session or its role has time for the first send.
 	LastSendMetric = "envoy_probe_last_send_timestamp_seconds"
 	// OldestUnreceivedMetric is the send time of the path's oldest accepted message with no
 	// receipt, in Unix seconds, 0 when every accepted message has its receipt.
@@ -29,8 +29,8 @@ const (
 	// lowers it.
 	OverdueMetric = "envoy_probe_overdue_messages"
 	// SendToReceiptMetric is the time from each accepted message's send to its receipt on the
-	// probe's clock, beside its maximum gauge SendToReceiptMetric + "_max". For PathNativeSession it
-	// holds the messages alone that came over the native path.
+	// probe's clock, beside its maximum gauge SendToReceiptMetric + "_max". For PathNativeSession and
+	// PathNativeRole it holds the messages alone that came over the native path.
 	SendToReceiptMetric = "envoy_probe_send_to_receipt_seconds"
 	// SendsMetric counts each send by its path and what the listener answered (results).
 	SendsMetric = "envoy_probe_sends_total"

@@ -159,12 +159,15 @@ type brokerStack struct {
 	listener *listenertest.Listener
 }
 
-func startBrokerStack(t *testing.T, machine string, broker *ciphertokentest.TradeBroker, admits natscallout.Deps) *brokerStack {
+func startBrokerStack(t *testing.T, machine string, broker *ciphertokentest.TradeBroker, admits natscallout.Deps, before ...func(hub brokerHub)) *brokerStack {
 	t.Helper()
 	listenerSeed, listenerKey := testnats.User(t)
 	grant := natsgrant.Listener(machine, natslayout.StoreAccountWords())
 	hub := startBrokerHub(t, machine, admits, testnats.StaticUser{NKey: listenerKey, Publish: grant.Publish, Subscribe: grant.Subscribe})
 	bustest.ProvisionURL(t, hub.natsURL, 1, bus.WithEnvironment(testnats.SeedOnly(hub.adminSeed)))
+	for _, prepare := range before {
+		prepare(hub)
+	}
 	listener := listenertest.Start(t, listenertest.Options{NATSURL: hub.natsURL, MachineID: machine, Token: id.New(), PublicURL: true, Unprovisioned: true, Env: []string{
 		bus.NkeySeedEnvVar + "=" + listenerSeed,
 		"ENVOY_AGENT_SECRETS_URL=" + broker.Server.URL,

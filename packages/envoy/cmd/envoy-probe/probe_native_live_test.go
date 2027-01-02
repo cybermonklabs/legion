@@ -145,29 +145,6 @@ func startReadService(t *testing.T, hub brokerHub, session, context string) *rea
 	return s
 }
 
-func mailGrant(session, context string) (natsgrant.Permissions, error) {
-	var calls []string
-	for _, verb := range sessionCalls {
-		call, err := native.SessionServiceSubject(verb, session, context)
-		if err != nil {
-			return natsgrant.Permissions{}, err
-		}
-		calls = append(calls, call)
-	}
-	live, err := native.SessionLiveSubject(session, context)
-	if err != nil {
-		return natsgrant.Permissions{}, err
-	}
-	replies, err := native.SessionReplyPrefix(session, context)
-	if err != nil {
-		return natsgrant.Permissions{}, err
-	}
-	return natsgrant.Permissions{
-		Publish:   calls,
-		Subscribe: []string{live, replies + "." + native.RoleReplyToken + ".>", replies + "." + native.CatchupReplyToken + ".>"},
-	}, nil
-}
-
 func nativeContext(t *testing.T, session string) string {
 	t.Helper()
 	var authority native.TokenAnswer
@@ -201,7 +178,7 @@ func admitsOn(broker *ciphertokentest.TradeBroker, nativeSession string, path fu
 			}
 			return admission, nil, nil
 		},
-		NativeGrant: mailGrant,
+		NativeGrant: natsgrant.NativeSession,
 		Lists: func(context.Context, string, sessionlist.List, time.Duration) (string, []string, error) {
 			return strings.Repeat("b", 64), nil, nil
 		},
@@ -215,9 +192,7 @@ func namesNative(w http.ResponseWriter, traded map[string]any) {
 
 // The built probe holds its third session on the native path at a hub that admits each session by the
 // auth service: its trade asks for the path, and a stand-in for the read service answers its heartbeat
-// there. The login's rights are this test's own (mailGrant), not those that the auth service gives
-// a session of the native path: its own heartbeat, its own answers and its own live subject. A read
-// service that falls silent shows in the gauge from the send of the first heartbeat with no answer. A
+// there. A read service that falls silent shows in the gauge from the send of the first heartbeat with no answer. A
 // message of each of today's paths that the probe sends after it has said so still arrives. A read
 // service that answers again takes the gauge back to 0. At SIGTERM the probe says goodbye as the
 // process it is and exits 0.
