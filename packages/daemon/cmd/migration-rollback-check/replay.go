@@ -291,12 +291,6 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	return replaySchemas(out, release, tree, base, binary, migrationsDir, pending, added, ifTableNew)
 }
 
-// replaySchemas runs the previous daemon's test binaries in buildDir on the untouched schema, then on
-// the candidate-migrated one, and compares the runs. added holds each column that a CREATE TABLE or an
-// ADD COLUMN of the candidate migrations names, as <table>.<column>, and counts when no untouched test
-// template has it; ifTableNew holds each column of a CREATE TABLE IF NOT EXISTS, and counts when no
-// template has its table. It refuses as UNKNOWN when it read no template's columns. On the
-// candidate-migrated schema it leaves out each subtest that newColumnSubtests names, and says so.
 func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir string, pending int, added, ifTableNew []string) error {
 	fmt.Fprintln(out, "Run previous daemon database tests on the untouched release schema")
 	baseline, baselineErr := runReplayTests(out, tree, buildDir, binary, "", pending, nil)
@@ -329,13 +323,6 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 	return errors.Join(baselineErr, catalogErr, migratedErr, compareReplay(out, release, baseline, migrated))
 }
 
-// newColumnSubtests returns, for each column of added, the name that go test gives a subtest named for
-// it (rewrite in go/src/testing/match.go), with the sorted Go-quoted columns that have that name,
-// unless the name stays in the run: it holds /, or it or its nonempty part before a # is the first
-// element below a test of an untouched subtest's name, or an element, from a / to the next /, white
-// space or non-printing rune, of an untouched line that go tool test2json split. A previous daemon
-// test such as 49.0.0's TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement runs a subtest
-// for each column of a table, which for a new column has no untouched result to compare.
 func newColumnSubtests(baseline replaySuite, added []string) map[string][]string {
 	untouched := map[string]bool{}
 	var long []string
@@ -390,11 +377,6 @@ func rewriteSubtestName(name string) string {
 	return b.String()
 }
 
-// addedColumns returns each column that sql adds to a table, as <table>.<column> with no schema: the
-// columns of each CREATE TABLE and of each ADD COLUMN of an ALTER TABLE, and apart in ifTableNew those
-// of each CREATE TABLE IF NOT EXISTS, which adds none to a table that exists. An attribute that ALTER
-// TYPE adds is not a table's column. It returns nil for SQL the parser refuses, which the static check
-// refuses before any replay.
 func addedColumns(sql string) (columns, ifTableNew []string) {
 	tree, err := pgquery.Parse(sql)
 	if err != nil {
@@ -430,8 +412,6 @@ func addedColumns(sql string) (columns, ifTableNew []string) {
 	return columns, ifTableNew
 }
 
-// runReplayTests runs each replayed package's test binary and merges the results. It leaves out each
-// subtest one level below a test whose name is in skip, with every subtest below it.
 func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string, pending int, skip []string) (replaySuite, error) {
 	type result struct {
 		suite replaySuite
@@ -487,13 +467,6 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 	if err := columns.Close(); err != nil {
 		return replaySuite{}, err
 	}
-	// go test splits a -test.skip pattern at each | and / outside parentheses, brackets and backslash
-	// escapes, and skips a test when the first alternative that matches its name matches all of it. An
-	// alternative that starts with / must come after replayTestSkip, or the two old catalog assertions
-	// would run; it skips each subtest one level down whose own name its second element matches, with
-	// every subtest below it. go test rewrites each element as it rewrites a subtest name, so skip holds
-	// go test's names: a raw non-printing rune would become an escape such as \a, which matches the rune
-	// and not the text \a in the name, or \u00ad, which regexp refuses, so the test binary exits.
 	pattern := replayTestSkip
 	if len(skip) > 0 {
 		pattern += "|/^(" + strings.Join(replayQuoted(skip), "|") + ")$"

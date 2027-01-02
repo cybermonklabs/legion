@@ -2358,17 +2358,6 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 	}
 }
 
-// replayStandIn is the source of a test binary that stands in for each previous daemon package. Its
-// TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement reads the integer columns of the
-// schema it runs on and runs one subtest named <table>.<column> for each, as 49.0.0's test reads them
-// from information_schema. It fails the subtest of a column it has no write for, one that the untouched
-// schema lacks, as that test fails on a column that a newer migration adds, and the subtest of a column
-// whose write the schema refuses. Each file it reads holds one name on each line, quoted as a Go
-// string, for the untouched schema or for the candidate-migrated one, which LEGION_ROLLBACK_MIGRATIONS
-// tells apart. On the untouched schema its TestOldRead prints each line of lines.untouched, and appends
-// catalog.untouched, the columns of the untouched test template, to the file that
-// LEGION_ROLLBACK_COLUMNS names, as the overlay's template hook does for each template. The two old
-// catalog assertions fail if they run.
 var replayStandIn = `package standin
 
 import (
@@ -2527,12 +2516,7 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	const ifNotExists = "alter table public.claims add column if not exists tree_left integer;"
 	const noCatalog = "UNKNOWN: the replay read the columns of no test template on the untouched v49.0.0 schema, so it cannot tell which columns the candidate migrations add"
 	for _, tc := range []struct {
-		name string
-		// untouched and migrated are the store package's integer columns on each schema; refused names
-		// each column whose write the candidate-migrated schema refuses. catalog holds the columns of the
-		// untouched test template, untouched when nil, lines the lines that TestOldRead prints on the
-		// untouched schema, migration the SQL whose columns the replay takes in place of added,
-		// wantRefused each refusal that names no subtest, and wantLines lines that the output must hold.
+		name                         string
 		untouched, migrated, refused []string
 		catalog                      []string
 		lines                        []string
