@@ -47,11 +47,15 @@ func TestAPendingCheckInChangeStillReachesTheSessionItOwes(t *testing.T) {
 		t.Errorf("the outbox sent to %v, want only the former session it still owed %s", sent, previous)
 	}
 	event := readEventRow(t, database, checkIn.ID)
-	if reached := []string{current, unrecorded, previous}; event.publishedAt == nil || !slices.Equal(event.destinations, reached) {
+	if reached := []string{current, previous}; event.publishedAt == nil || !slices.Equal(event.destinations, reached) {
 		t.Errorf("the check-in change has published_at %v and reached %v, want it published to %v", event.publishedAt, event.destinations, reached)
 	}
+	want := []storetest.RecipientRow{
+		{Kind: "session", Addressee: "session-new", Reason: "check-in-change", Place: 1, AtCommit: true},
+		{Kind: "session", Addressee: "session-old", Reason: "check-in-change", Place: 2, AtCommit: true},
+	}
 	if got := storetest.ReadRecipientRows(t, database, []int64{checkIn.ID})[checkIn.ID]; !slices.Equal(got, want) {
-		t.Errorf("the check-in change has rows %+v, want ordered delivery rows %+v", got, want)
+		t.Errorf("the published check-in change has rows %+v, want its write's alone, %+v", got, want)
 	}
 }
 

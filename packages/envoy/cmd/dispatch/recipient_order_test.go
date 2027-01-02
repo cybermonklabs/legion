@@ -40,9 +40,8 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	holder := pair.startProcess(t, nil)
 	holder.waitHealthy(t)
 	run.process("first-head-holder", holder)
-	recipientOrderSetting(t, holder, "")
 	instance := recipientOrderPublisher(t, pair.database, holder)
-	writer := pair.startProcess(t, map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_RECIPIENTS_AT_COMMIT": "on"})
+	writer := pair.startProcess(t, map[string]string{"DISPATCH_ROLES": "api"})
 	writer.waitHealthy(t)
 	run.process("head-writer", writer)
 	const session = "recipient-order-live-party"
@@ -196,7 +195,6 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	successor := pair.startProcess(t, nil)
 	successor.waitHealthy(t)
 	run.process("head-successor", successor)
-	recipientOrderSetting(t, successor, "")
 	recipientOrderPublisher(t, pair.database, successor)
 	waitForEveryEventPublished(t, pair.database)
 	stop(t, writer, successor)

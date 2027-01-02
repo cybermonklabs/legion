@@ -246,12 +246,9 @@ func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
 	}
 }
 
-// A former holder's late record adds no recipient row to an event another holder has published
-// (recordBatch): the current holder publishes the event with one lookup-path row, then the former
-// holder records outcomes of the same event that carry others - one that reached every
-// destination, as a send the former holder made before it lost the hold, and one held back - and
-// only the publishing batch's row is written. A row written more than a minute after the event was
-// published would be listed by the session's full read and never by its after read.
+// A row written more than a minute after its event was published would be listed by the addressee's
+// full read and never by its after read. So a former holder's late record adds none to an event that
+// another holder has published, whether it reached every destination or was held back.
 func TestAFormerHoldersLateRecordAddsNoRowToAPublishedEvent(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
