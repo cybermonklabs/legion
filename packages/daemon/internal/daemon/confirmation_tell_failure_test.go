@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -212,6 +215,77 @@ func TestAnInvokedPromptResultCorrectsTheApprovalInTheOriginalSendAfterItsRetryC
 			deliver(result)
 			r.wantCorrections("after the original prompt's invoked result reaches the supervisor", r.asker.Session)
 		})
+	}
+}
+
+func TestKeptPromptSnapshotStoresALargeImmutablePayload(t *testing.T) {
+	t.Parallel()
+	r := newHeldTaskRig(t)
+	machine, found := r.sup.Machine(r.token)
+	if !found {
+		t.Fatal("the architect is missing")
+	}
+	original := machine.Claim()
+	send := runtime.NewSend("outbox:317")
+	at := time.Now()
+	ids := rand.New(rand.NewPCG(317, 1))
+	var kept record.KeptDecisions
+	for range 512 {
+		kept.Decisions = append(kept.Decisions, record.DecisionMark{
+			Ref:   fmt.Sprintf("dispatch://%s/ask/%016x%016x", r.root.Key, ids.Uint64(), ids.Uint64()),
+			Issue: r.root.Key, At: at, Decision: record.DecisionAskAnswered, Actor: "user:alice",
+		})
+	}
+	payload, err := json.Marshal(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipts := recordingOwnerTold(r.trees, r.records)
+	if err := receipts.SaveKeptPrompt(r.ctx, original, send, payload, true); err != nil {
+		t.Fatalf("save %d bytes of kept decisions before sending: %v", len(payload), err)
+	}
+	other := original
+	other.Session = "ses-replacement"
+	if err := receipts.SaveKeptPrompt(r.ctx, other, send, []byte(`{}`), false); err != nil {
+		t.Fatalf("repeat the same send with a different session and payload: %v", err)
+	}
+	var rows int
+	var intact bool
+	if err := r.pool.QueryRow(r.ctx, `select count(*),
+		coalesce(bool_and(kept = $4::jsonb and session = $5 and first_send), false) from kept_prompt_sends
+		where claim_token = $1 and generation = $2 and send_id = $3`,
+		original.Token, original.Generation, send.ID, string(payload), original.Session).Scan(&rows, &intact); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 || !intact {
+		t.Fatalf("the repeated save left %d rows with original payload and reader intact = %t", rows, intact)
+	}
+
+	if err := receipts.ReadKeptPrompt(r.ctx, other, original.Generation, send, true, at); err != nil {
+		t.Fatalf("record the late receipt for the original session: %v", err)
+	}
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		key := fmt.Sprintf("kept-start:%s:%s:%s", original.Token, send.Delivery, original.Session)
+		session, err := record.KeptToldSession(ctx, tx, key)
+		if err == nil && session != original.Session {
+			t.Errorf("the late receipt records %q, want %q", session, original.Session)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := receipts.SaveKeptPrompt(r.ctx, other, send, []byte(`{}`), false); err != nil {
+		t.Fatalf("repeat the save after the receipt: %v", err)
+	}
+	var pending int
+	if err := r.pool.QueryRow(r.ctx, `select count(*), count(kept) from kept_prompt_sends
+		where claim_token = $1 and generation = $2 and send_id = $3`,
+		original.Token, original.Generation, send.ID).Scan(&rows, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 || pending != 0 {
+		t.Fatalf("repeating a received send left %d rows with %d payloads, want one send identity with the payload released", rows, pending)
 	}
 }
 
