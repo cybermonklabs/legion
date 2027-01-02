@@ -555,7 +555,7 @@ func exemptWake(ev Event) bool {
 	case RequestFreshSession:
 		return ev.By == AskedByOperator
 	case RequestAskedRetry:
-		return ev.By == AskedByOperator
+		return false
 	}
 	return false
 }
