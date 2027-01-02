@@ -323,11 +323,14 @@ func TestAGapReachesItsHolderOnceAlsoAfterARestart(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, stored.Header.Get(bus.RoleCopyHeader))
 
-	restarted := rig.reads(t, rig.relays)
-	restarted.reader.Push(rig.word(7))
-	testwait.Eventually(t, "the restarted listener to read the mailbox", func() bool { return len(rig.service.Asked()) > 2 })
+	rig.awaitReceipts(t, "copy-a")
+	awaitAcked(t, rig.consumers, mailHolder, frames[1].seq)
+
+	rig.restarts(t)
+	rig.relays.setOwned(endlessTerm())
+	rig.readsTheMailbox(t)
 	later := rig.keeps(t, 6, "b", "")
-	restarted.reader.Push(rig.word(7))
+	rig.mail.reader.Push(rig.word(7))
 	require.Equal(t, later.EventID, standIn.receive(t, 1)[0].item.EventID)
 }
 

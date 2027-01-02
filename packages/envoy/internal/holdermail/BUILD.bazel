@@ -19,6 +19,7 @@ go_test(
     srcs = [
         "reader_refusal_test.go",
         "reader_restore_test.go",
+        "reader_return_test.go",
         "reader_test.go",
     ],
     embed = [":holdermail"],
