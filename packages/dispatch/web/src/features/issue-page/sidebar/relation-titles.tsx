@@ -1,11 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { type RefObject, useEffect, useState } from "react";
 
 import { referenceTargetsQuery } from "../../../api/queries";
 import { EVENT_FRESH } from "../../../api/query-client";
 import type { IssueDetails } from "../../../api/types";
 import { buildDispatchReference } from "../../refs/routes";
 import { neededIssues } from "../needed-issues";
+import { scrollingAncestor } from "../scroll-box";
 
 export interface RelationTitles {
   readonly statusOf: (key: string) => string | undefined;
@@ -45,7 +46,11 @@ export function relationKeys(issue: IssueDetails): readonly string[] {
 
 export const RELATION_TITLES_WAIT_MS = 2_250;
 
-export function useRelationTitlesSettled(issue: IssueDetails, reading: boolean): boolean {
+export function useRelationTitlesSettled(
+  issue: IssueDetails,
+  reading: boolean,
+  rows: RefObject<HTMLElement | null>
+): boolean {
   const references = [...new Set(relationKeys(issue))].map((key) =>
     buildDispatchReference({ key, kind: "issue" })
   );
@@ -54,9 +59,21 @@ export function useRelationTitlesSettled(issue: IssueDetails, reading: boolean):
   const waiting = reading && references.length > 0 && settledFor !== issue.key;
   useEffect(() => {
     if (!waiting) return;
-    const timer = window.setTimeout(() => setSettledFor(issue.key), RELATION_TITLES_WAIT_MS);
-    return () => window.clearTimeout(timer);
-  }, [issue.key, waiting]);
+    const settle = () => setSettledFor(issue.key);
+    const timer = window.setTimeout(settle, RELATION_TITLES_WAIT_MS);
+    const box = scrollingAncestor(rows.current);
+    const above = () => {
+      const place = rows.current?.getBoundingClientRect();
+      if (box !== null && place !== undefined && place.bottom <= box.getBoundingClientRect().top)
+        settle();
+    };
+    above();
+    box?.addEventListener("scroll", above, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      box?.removeEventListener("scroll", above);
+    };
+  }, [issue.key, rows, waiting]);
   const ended = titles.data !== undefined || titles.isError || titles.fetchStatus === "paused";
   if (waiting && ended) setSettledFor(issue.key);
   return !waiting || ended;
