@@ -9,6 +9,7 @@ go_library(
         "answer_testhooks.go",
         "answer_writer.go",
         "binding.go",
+        "body_arms.go",
         "body_checks.go",
         "call_testhooks.go",
         "cli.go",
@@ -78,6 +79,7 @@ go_test(
     srcs = [
         "answers_test.go",
         "binding_test.go",
+        "body_arms_test.go",
         "client_shape_test.go",
         "composition_facts_test.go",
         "events_huma_test.go",
