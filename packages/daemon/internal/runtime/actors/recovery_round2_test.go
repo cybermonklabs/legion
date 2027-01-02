@@ -359,8 +359,10 @@ func TestADrainSaveCutBeforeItsResumeResumesAtTheNextStart(t *testing.T) {
 }
 
 // A drain resume that Agent Substrate refuses leaves the record owing it, and the owner sends it
-// again. The control is an owner that records the refused resume as a plain sleep: nothing sends
-// the resume, and the test fails at the resume.
+// again. The refusal does not show that the attempt placed no worker, so the save does not settle
+// the attempt: the resume sent again starts the actor cold, on its twin template. The control is an
+// owner that records the refused resume as a plain sleep: nothing sends the resume, and the test
+// fails at the resume.
 func TestARefusedDrainResumeIsSentAgain(t *testing.T) {
 	g, owners, _ := newRecoveryRig(t, func(o *Options) { o.ProvisionBound = 5 * time.Second })
 	actor := spawnTester(t, g, owners)
@@ -377,7 +379,13 @@ func TestARefusedDrainResumeIsSentAgain(t *testing.T) {
 		sleep := owners.sleepOf(actor.UID)
 		return !sleep.Suspended && sleep.Transition == "" && countCalls(g.callLog()[from:], "ResumeActor") == 2
 	})
-	untilBoots(t, g, 1)
+	calls := lifecycleCalls(g, from)
+	refused, again := slices.Index(calls, "ResumeActor"), slices.Index(calls, "RevertActor")
+	if refused < 0 || again < refused {
+		t.Fatalf("the owner's calls after the drain were %q, want the refused resume and then a cold start", calls)
+	}
+	untilBoots(t, g, 2)
+	untilBootedOn(t, g, issueColdTemplate)
 	noReads(t, g, actor, "the drain and its resumes")
 }
 
