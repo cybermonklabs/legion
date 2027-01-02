@@ -653,6 +653,61 @@ func pagedIssues(t *testing.T) pagedList {
 	}
 }
 
+// TestThePeopleAreReadWholeByTheirNextPages holds GET /api/v2/people to pageFaults by itself, because declaredLists
+// reads the rows of the API alone, and that list is an operation of a module.
+func TestThePeopleAreReadWholeByTheirNextPages(t *testing.T) {
+	t.Parallel()
+	for _, fault := range pageFaults(pagedPeople(t), "", true) {
+		t.Errorf("GET /api/v2/people: %s", fault)
+	}
+}
+
+// pagedPeople gives its people emails that sort before those of the server's own people, so that only its people
+// leave and change.
+func pagedPeople(t *testing.T) pagedList {
+	t.Helper()
+	handler, database, _, _ := testserver.NewInteractionServer(t, nil)
+	email := func(number int) string { return fmt.Sprintf("a-%d@example.com", number) }
+	put := func(number int) {
+		t.Helper()
+		apitest.SeedExec(t, database, email(number)+" joins", `
+			insert into people (email, name) values ($1, 'Mona') on conflict (email) do update set name = excluded.name`, email(number))
+	}
+	leave := func(person string) {
+		t.Helper()
+		apitest.SeedExec(t, database, person+" leaves", `delete from people where email = $1`, person)
+	}
+	const first, last = 1, 9
+	return pagedList{
+		target: "/api/v2/people", id: "email", leave: leave,
+		noHidden: "a caller reads everyone who has signed in, or is refused the list",
+		send: func(target string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "bob")
+		},
+		seed: func() {
+			for number := first + 1; number < last; number++ {
+				put(number)
+			}
+			leave(email(first))
+			leave(email(last))
+		},
+		join: func(atStart bool) {
+			if atStart {
+				put(first)
+			} else {
+				put(last)
+			}
+		},
+		change: map[string]func(string, bool){"name": func(person string, toStart bool) {
+			name := "Zoe"
+			if toStart {
+				name = "Ada"
+			}
+			apitest.SeedExec(t, database, "the name of "+person, `update people set name = $2 where email = $1`, person, name)
+		}},
+	}
+}
+
 type madeUp struct{ byPlace, refusesSort bool }
 
 func madeUpList(t *testing.T, kind madeUp) pagedList {
