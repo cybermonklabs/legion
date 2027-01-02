@@ -31,8 +31,8 @@
 -- setting dispatch.text_links_queued names those texts. CASE keeps the order there: a text is looked up before
 -- it is added. text_links_follow_row takes its texts off the setting before it follows them, so a later write
 -- of the transaction queues a call again. A savepoint that is rolled back takes the calls and the names back
--- together. Each changed row reads the setting, so it keeps no more than its last 1,000 characters, about 20
--- texts. A text that fell out of it gets a second call when another of its rows changes.
+-- together. Each changed row reads the setting, so it keeps no more than its last 1,000 characters, about 10 to
+-- 20 texts. A text that fell out of it gets a second call when another of its rows changes.
 --
 -- All texts of one commit share half a second, since a save of a document can change the links of each question
 -- in it. Once their follows took longer, text_links_follow_row only marks each further text as to_build. The
