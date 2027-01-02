@@ -384,7 +384,10 @@ test("a requirement outside its tree reads as its first line and opens its row o
   );
   const written = `dispatch://requirement/${REQUIREMENT_NODE}`;
   const view = render(
-    withQueries(freshClient(), <MarkdownBody taskComments={WHOLE_TEXT} markdown={`see ${written}`} />)
+    withQueries(
+      freshClient(),
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`see ${written}`} />
+    )
   );
 
   try {
@@ -411,7 +414,10 @@ test("a requirement the reader cannot see reads as the words its author wrote, w
   );
   const written = `dispatch://requirement/${REQUIREMENT_NODE}`;
   const view = render(
-    withQueries(freshClient(), <MarkdownBody taskComments={WHOLE_TEXT} markdown={`see ${written}`} />)
+    withQueries(
+      freshClient(),
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`see ${written}`} />
+    )
   );
 
   try {
