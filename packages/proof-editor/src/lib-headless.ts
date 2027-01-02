@@ -12,6 +12,7 @@ import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { hardBreakHandlers } from "./hard-break-before-html.js";
+import { lineFeedText } from "./line-feeds.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
@@ -109,7 +110,9 @@ export async function createHeadlessProof(
       parsers.set(policy, parse);
     }
     try {
-      return withoutLeafMarks(withoutRefusedMarks(withBlockIds(parse(markdown), mint)));
+      return withoutLeafMarks(
+        withoutRefusedMarks(withBlockIds(parse(lineFeedText(markdown).text), mint))
+      );
     } catch (error) {
       parsers.delete(policy);
       throw error;
