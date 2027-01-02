@@ -179,3 +179,10 @@ create trigger attempt_to_kept_delivery_forwards
   after insert or update of send_ended_envelopes
   on public.comment_deliveries for each row when (new.send_ended_envelopes is not null)
   execute function public.attempt_to_kept_delivery_forwards();
+create function public.planted_forward_gone() returns trigger language plpgsql as $$
+begin
+  update public.comment_deliveries set send_ended_envelopes = send_ended_envelopes #- array[old.envelope_id, 'session_id'] where comment_id = old.post_id;
+  return null;
+end;
+$$;
+create trigger planted_forward_gone after delete on public.kept_delivery_forwards for each row execute function public.planted_forward_gone();
