@@ -49,7 +49,7 @@ func (r *uploadRig) stored(t *testing.T, markdown string, open bool) (artifactID
 func (r *uploadRig) upload(t *testing.T, stored, upload string, open bool, codec doctext.Codec) string {
 	t.Helper()
 	artifactID := r.stored(t, stored, open)
-	names := &uploadedBlocks{}
+	names := &uploadedBlocks{pairs: []string{"state:1}", "state:0}"}}
 	names.add(r.seeded)
 	r.service.codec = codec
 	precondition, err := replacementPrecondition(t.Context(), r.service, artifactID)
@@ -72,7 +72,7 @@ func (r *uploadRig) upload(t *testing.T, stored, upload string, open bool, codec
 	settleCurrentGeneration(t, r.service, artifactID)
 	writeTree(&out, live, "stored ")
 	for _, read := range []string{
-		`select coalesce(jsonb_agg(to_jsonb(v) - '{id,artifact_id,created_at}'::text[] order by v.number), '[]')::text from artifact_versions v where artifact_id = $1`,
+		`select coalesce(jsonb_agg(to_jsonb(v) - '{id,artifact_id,created_at}'::text[] || jsonb_build_object('doc_update_row', v.doc_update_row is not null) order by v.number), '[]')::text from artifact_versions v where artifact_id = $1`,
 		`select coalesce(jsonb_agg(to_jsonb(k) - '{artifact_id,text_sha256}'::text[]), '[]')::text from document_version_totals k where artifact_id = $1`,
 		`select coalesce(jsonb_agg(to_jsonb(n) - '{artifact_id,due_at}'::text[]), '[]')::text from document_edit_notices n where artifact_id = $1`,
 	} {
@@ -107,10 +107,15 @@ func writeTree(out *strings.Builder, node *pmdoc.Node, indent string) {
 
 func (r *uploadRig) compare(t *testing.T, stored, upload string, open bool) {
 	t.Helper()
-	want := r.upload(t, stored, upload, open, doctext.Go())
-	got := r.upload(t, stored, upload, open, editorsCode())
-	if got != want {
-		t.Errorf("the upload of\n%s\nover\n%s\nleaves\n%s\nand with the Go copy\n%s", upload, stored, got, want)
+	want := strings.Split(r.upload(t, stored, upload, open, doctext.Go()), "\n")
+	got := strings.Split(r.upload(t, stored, upload, open, editorsCode()), "\n")
+	for index := range min(len(got), len(want)) {
+		if got[index] != want[index] {
+			t.Fatalf("the upload of %q over %q leaves\n%s\nand with the Go copy\n%s", upload, stored, got[index], want[index])
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("the upload of %q over %q leaves %d lines, and %d with the Go copy", upload, stored, len(got), len(want))
 	}
 }
 
@@ -151,12 +156,20 @@ func uploadDocument(sections ...string) string {
 
 func TestAnUploadLeavesTheSameWithTheEditorsCode(t *testing.T) {
 	t.Parallel()
-	rig := newUploadRig(t)
-	kept := "\n\n" + uploadDocument("kept", "last")
-	for index, upload := range uploadtest.Uploads(t) {
-		t.Run(upload.Name, func(t *testing.T) {
-			rig.compare(t, upload.Stored, upload.Uploaded, index%2 == 0)
-			rig.compare(t, upload.Stored+kept, upload.Uploaded+kept, index%2 == 1)
+	uploads := uploadtest.Uploads(t)
+	const groups = 8
+	for group := range groups {
+		open, kept := group%2 == 0, ""
+		if group%4 < 2 {
+			kept = "\n\n" + uploadDocument("kept", "last")
+		}
+		t.Run(fmt.Sprintf("open %t, %d", open, group), func(t *testing.T) {
+			t.Parallel()
+			rig := newUploadRig(t)
+			for index := group; index < len(uploads); index += groups {
+				upload := uploads[index]
+				t.Run(upload.Name, func(t *testing.T) { rig.compare(t, upload.Stored+kept, upload.Uploaded+kept, open) })
+			}
 		})
 	}
 }

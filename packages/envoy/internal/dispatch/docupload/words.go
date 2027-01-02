@@ -5,56 +5,42 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/blockcut"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	textunits "github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textparts"
 )
 
 type wordsRequest struct {
-	Op     string       `json:"op"`
-	Blocks []wordsBlock `json:"blocks"`
+	Op         string        `json:"op"`
+	Paragraphs [][]sentWords `json:"paragraphs"`
 }
 
-type wordsBlock struct {
-	Block     json.RawMessage `json:"block"`
+type sentWords struct {
+	Line      json.RawMessage `json:"line"`
 	Markdown  string          `json:"markdown"`
-	Changes   []wordsChange   `json:"changes"`
+	Inside    insideParagraph `json:"inside"`
 	Footnotes []string        `json:"footnotes,omitempty"`
-	PieceOnly bool            `json:"pieceOnly"`
-	Inside    insideBlock     `json:"inside"`
+	Sent      string          `json:"sent"`
 }
 
-type insideBlock struct {
-	Starts bool `json:"starts"`
-	Ends   bool `json:"ends"`
-	Nested bool `json:"nested"`
-}
-
-type wordsChange struct {
-	From int    `json:"from"`
-	To   int    `json:"to"`
-	With string `json:"with"`
+type insideParagraph struct {
+	Starts bool     `json:"starts"`
+	Ends   bool     `json:"ends"`
+	Nested bool     `json:"nested"`
+	Cell   bool     `json:"cell"`
+	Signs  []string `json:"signs"`
+	Marks  []string `json:"marks"`
 }
 
 type wordsAnswer struct {
-	Parts []wordsPart `json:"parts"`
+	Paragraphs [][]writtenWords `json:"paragraphs"`
 }
 
-type wordsPart struct {
-	Same   bool         `json:"same"`
-	Pieces []wordsPiece `json:"pieces"`
-}
-
-type wordsPiece struct {
-	Start    int               `json:"start"`
-	Inner    pmdoc.Range       `json:"inner"`
-	Written  pmdoc.Range       `json:"written"`
-	Markdown string            `json:"markdown"`
-	Content  []json.RawMessage `json:"content"`
+type writtenWords struct {
+	Line     json.RawMessage `json:"line"`
+	Markdown string          `json:"markdown"`
 	Counts   struct {
 		Before doctext.Counts `json:"before"`
 		After  doctext.Counts `json:"after"`
@@ -67,20 +53,20 @@ func (r reader) readWords(ctx context.Context, stretches []*stretch) error {
 		return nil
 	}
 	var asked []wordsAsked
-	request := wordsRequest{Op: "upload blocks"}
+	request := wordsRequest{Op: "upload stretches"}
 	for _, top := range stretches {
 		top.leaves(func(s *stretch) {
 			stored, next, ok := s.withinOneBlock()
 			if !ok {
 				return
 			}
-			a := wordsAsked{s: s, stored: stored, block: bare(s.in.blocks[s.from]), first: len(request.Blocks)}
-			blocks, ok := a.blocks(next, definedOutside(next, r.notes))
+			a := wordsAsked{s: s, stored: stored, block: bare(s.in.blocks[s.from]), first: len(request.Paragraphs)}
+			paragraphs, ok := a.paragraphs(next, definedOutside(next, r.notes))
 			if !ok {
 				return
 			}
 			asked = append(asked, a)
-			request.Blocks = append(request.Blocks, blocks...)
+			request.Paragraphs = append(request.Paragraphs, paragraphs...)
 		})
 	}
 	if len(asked) == 0 {
@@ -99,22 +85,22 @@ func (r reader) readWords(ctx context.Context, stretches []*stretch) error {
 		return err
 	}
 	for _, a := range asked {
-		if last := a.first + len(a.cuts); last <= len(answer.Parts) {
-			a.take(answer.Parts[a.first:last])
+		if a.first <= len(answer.Paragraphs) {
+			a.take(slices.Concat(answer.Paragraphs[a.first:min(a.last, len(answer.Paragraphs))]...))
 		}
 	}
 	return nil
 }
 
 type wordsAsked struct {
-	s      *stretch
-	stored string
-	block  *pmdoc.Node
-	cuts   []blockcut.Cut
-	first  int
+	s           *stretch
+	stored      string
+	block       *pmdoc.Node
+	cuts        []blockcut.Cut
+	first, last int
 }
 
-func (a *wordsAsked) blocks(next string, notes []string) ([]wordsBlock, bool) {
+func (a *wordsAsked) paragraphs(next string, notes []string) ([][]sentWords, bool) {
 	parts := textparts.Words(a.stored, next)
 	changed := make([]textparts.Range, len(parts))
 	for index, part := range parts {
@@ -125,40 +111,36 @@ func (a *wordsAsked) blocks(next string, notes []string) ([]wordsBlock, bool) {
 		return nil, false
 	}
 	a.cuts = cuts
-	out := make([]wordsBlock, len(cuts))
+	var out [][]sentWords
 	for index, cut := range cuts {
-		block, err := pmdoc.ValidDocument{}.BlockJSON(cut.Content)
+		line, err := pmdoc.ValidDocument{}.BlockJSON(cut.Content)
 		if err != nil {
 			return nil, false
 		}
-		own := slices.Clone(parts[cut.First:cut.Last])
-		for at := range own {
-			own[at].Stored.Start -= cut.Text.Start
-			own[at].Stored.End -= cut.Text.Start
+		if index == 0 || cuts[index-1].Start != cut.Start {
+			out = append(out, nil)
 		}
-		markdown := a.stored[cut.Text.Start:cut.Text.End]
-		out[index] = wordsBlock{
-			Block: block, Markdown: markdown, Changes: inUnits(markdown, next, own), Footnotes: notes, PieceOnly: true,
-			Inside: insideBlock{Starts: cut.Starts, Ends: cut.Ends, Nested: cut.Nested},
-		}
+		last := len(out) - 1
+		out[last] = append(out[last], sentWords{
+			Line: line, Markdown: a.stored[cut.Text.Start:cut.Text.End], Footnotes: notes,
+			Sent:   withParts(a.stored, next, cut.Text, parts[cut.First:cut.Last]),
+			Inside: insideParagraph{Starts: cut.Starts, Ends: cut.Ends, Nested: cut.Nested, Cell: cut.Cell, Signs: cut.Signs, Marks: cut.Marks},
+		})
 	}
+	a.last = a.first + len(out)
 	return out, true
 }
 
-func (a *wordsAsked) take(answers []wordsPart) {
-	pieces := make([]wordsPiece, len(answers))
-	for index, answer := range answers {
-		if !answer.Same || len(answer.Pieces) != 1 {
-			return
-		}
-		cut, piece := a.cuts[index], answer.Pieces[0]
-		within := bytesOf(a.stored[cut.Text.Start:cut.Text.End])
-		piece.Start = cut.Start
-		piece.Inner = pmdoc.Range{From: cut.Inner.From + piece.Inner.From, To: cut.Inner.From + piece.Inner.To}
-		piece.Written = pmdoc.Range{From: cut.Text.Start + within(piece.Written.From), To: cut.Text.Start + within(piece.Written.To)}
-		pieces[index] = piece
+func withParts(stored, next string, within textparts.Range, parts []textparts.Part) string {
+	var out strings.Builder
+	at := within.Start
+	for _, part := range parts {
+		out.WriteString(stored[at:part.Stored.Start])
+		out.WriteString(next[part.New.Start:part.New.End])
+		at = part.Stored.End
 	}
-	a.s.takeWords(a.block, pieces)
+	out.WriteString(stored[at:within.End])
+	return out.String()
 }
 
 func (s *stretch) withinOneBlock() (stored, next string, ok bool) {
@@ -172,79 +154,42 @@ func (s *stretch) withinOneBlock() (stored, next string, ok bool) {
 	return stored, next, ok && place.Start == l.start(s.from) && strings.Trim(next, "\n") == next && next != ""
 }
 
-func (s *stretch) takeWords(block *pmdoc.Node, pieces []wordsPiece) {
-	words := make([]doctext.Change, len(pieces))
+func (a *wordsAsked) take(written []writtenWords) {
+	if len(written) != len(a.cuts) {
+		return
+	}
+	s, block := a.s, a.block
 	base := 0
 	if s.outer != nil {
 		base = s.in.base + s.in.places[s.from].Start
 	}
-	for index := len(pieces) - 1; index >= 0; index-- {
-		piece := pieces[index]
-		content, err := inlineOf(piece.Content)
+	words := make([]doctext.Change, len(written))
+	for index := len(written) - 1; index >= 0; index-- {
+		cut, one := a.cuts[index], written[index]
+		line, err := lineOf(one.Line)
 		if err != nil {
 			return
 		}
-		if block, err = pmdoc.WithInline(block, piece.Start, piece.Inner, content); err != nil {
+		if block, err = pmdoc.WithInline(block, cut.Start, cut.Inner, line.Children); err != nil {
 			return
 		}
-		within := doctext.Within{From: base + piece.Written.From, To: base + piece.Written.To}
-		words[index] = doctext.Change{Inside: &within, Written: doctext.Writing{Markdown: piece.Markdown, Same: true}, Grew: grewBy(piece.Counts.Before, piece.Counts.After)}
+		within := doctext.Within{From: base + cut.Text.Start, To: base + cut.Text.End}
+		words[index] = doctext.Change{Inside: &within, Written: doctext.Writing{Markdown: one.Markdown, Same: true}, Grew: grewBy(one.Counts.Before, one.Counts.After)}
 	}
-	if len(words) > 0 {
-		s.read, s.words, s.blocks, s.written = true, words, []*pmdoc.Node{block}, doctext.Writing{Same: true}
-	}
+	s.read, s.words, s.blocks, s.written = true, words, []*pmdoc.Node{block}, doctext.Writing{Same: true}
 }
 
-func inlineOf(content []json.RawMessage) ([]*pmdoc.Node, error) {
-	if len(content) == 0 {
-		return nil, nil
-	}
-	type node struct {
+func lineOf(encoded json.RawMessage) (*pmdoc.Node, error) {
+	doc, err := json.Marshal(struct {
 		Type    string            `json:"type"`
 		Content []json.RawMessage `json:"content"`
-	}
-	paragraph, err := json.Marshal(node{"paragraph", content})
+	}{"doc", []json.RawMessage{encoded}})
 	if err != nil {
 		return nil, err
 	}
-	encoded, err := json.Marshal(node{"doc", []json.RawMessage{paragraph}})
+	tree, err := pmdoc.JSONTreeDecoder{}.FromJSON(doc)
 	if err != nil {
 		return nil, err
 	}
-	doc, err := pmdoc.JSONTreeDecoder{}.FromJSON(encoded)
-	if err != nil {
-		return nil, err
-	}
-	return doc.Children[0].Children, nil
-}
-
-func inUnits(stored, next string, parts []textparts.Part) []wordsChange {
-	out := make([]wordsChange, len(parts))
-	at, unit := 0, 0
-	units := func(place int) int {
-		unit += textunits.Units16(stored[at:place])
-		at = place
-		return unit
-	}
-	for index, part := range parts {
-		out[index].From = units(part.Stored.Start)
-		out[index].To = units(part.Stored.End)
-		out[index].With = next[part.New.Start:part.New.End]
-	}
-	return out
-}
-
-func bytesOf(text string) func(units int) int {
-	if textunits.Units16(text) == len(text) {
-		return func(units int) int { return units }
-	}
-	return func(units int) int {
-		at := 0
-		for units > 0 && at < len(text) {
-			_, size := utf8.DecodeRuneInString(text[at:])
-			units -= textunits.Units16(text[at : at+size])
-			at += size
-		}
-		return at
-	}
+	return tree.Children[0], nil
 }

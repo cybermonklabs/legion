@@ -124,13 +124,13 @@ func (form PieceForm) read(markdown string) PieceReading {
 	}
 	doc, err := parseMarkdown(reader, given, fromStart, form.leading(), form.atDocumentStart(), form.Parent, budget,
 		func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
-			at := storedOffsets(markdown, given, 0, offsets)
-			read.Starts = sourceStarts(doc, root, rest)
-			for index, start := range read.Starts {
-				read.Starts[index] = at(start)
-			}
 			text := sourceText{markdown: markdown, root: root, source: source, rest: rest, stored: storedOffsets(markdown, given, rest, offsets)}
 			read.Source, read.Broken = sourceBlocks(doc, text), text.brokenBlocks()
+			for _, block := range read.Source {
+				if !strings.Contains(block.Path, ".") {
+					read.Starts = append(read.Starts, block.From)
+				}
+			}
 			read.Open = form.reachesPast(root, rest == 0 && form.opensFrontmatter(source))
 		})
 	if err == nil && !form.Stored {

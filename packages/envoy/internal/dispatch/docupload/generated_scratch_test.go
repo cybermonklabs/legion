@@ -217,15 +217,17 @@ func respelled(t *testing.T, codec doctext.Codec, markdown string) (*pmdoc.Rende
 		}
 		tree := &pmdoc.Node{Type: "doc", Children: r.Blocks}
 		pmdoc.EnsureBlockIDs(tree)
-		stored := &pmdoc.RenderedDocument{Tree: tree, Markdown: markdown}
-		for index, block := range r.Blocks {
-			end := len(markdown)
-			if index+1 < len(r.Written.Starts) {
-				end = r.Written.Starts[index+1]
-			}
-			stored.Offsets = codec.(*bunCodec).offsets(block, markdown, r.Written.Starts[index], end, stored.Offsets)
+		written, err := codec.Write(t.Context(), []doctext.Run{{Blocks: tree.Children, Place: doctext.Whole}})
+		if err != nil {
+			t.Fatal(err)
 		}
-		return stored, true
+		if !written[0].Same || strings.TrimRight(written[0].Markdown, "\n")+"\n" != markdown {
+			return nil, false
+		}
+		if again, err := doctext.Go().Read(t.Context(), []doctext.Piece{{Markdown: markdown, Source: doctext.Sent, Place: doctext.Whole}}); err != nil || again[0].Refused != nil {
+			return nil, false
+		}
+		return &pmdoc.RenderedDocument{Tree: tree, Markdown: markdown, Offsets: written[0].Offsets}, true
 	}
 	return nil, false
 }
@@ -280,7 +282,17 @@ func compared(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument,
 			kind += ", with another list marker"
 		}
 	} else {
-		return kind, fmt.Sprintf("the whole text stores\n%q\nthe parts store\n%q", want, parts)
+		if strings.ReplaceAll(oneMarker(want), "\\", "") != strings.ReplaceAll(oneMarker(parts), "\\", "") {
+			return kind, "the whole text stores the first\n" + apart(want, parts)
+		}
+		again, err := codec.Read(t.Context(), []doctext.Piece{{Markdown: want, Source: doctext.Stored, Place: doctext.Whole}, {Markdown: parts, Source: doctext.Stored, Place: doctext.Whole}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again[0].Refused != nil || again[1].Refused != nil || !(&pmdoc.Node{Type: "doc", Children: again[0].Blocks}).Equal(&pmdoc.Node{Type: "doc", Children: again[1].Blocks}) {
+			return kind, "the whole text stores the first, and the two read differently\n" + apart(want, parts)
+		}
+		kind += ", with other escapes"
 	}
 	if !(&pmdoc.Node{Type: "doc", Children: filled(wantTree.Children)}).Equal(&pmdoc.Node{Type: "doc", Children: filled(tree.Children)}) {
 		return kind, "the blocks differ"
@@ -387,9 +399,25 @@ func TestGeneratedLargeBlocks(t *testing.T) {
 		kind, problem := compared(t, codec, stored, text)
 		if counts[kind]++; problem != "" {
 			if counts["different"]++; counts["different"] <= 4 {
-				t.Errorf("pair %d, read in %s: %s\nstored %q\nnew    %q", pair, kind, problem, stored.Markdown, text)
+				t.Errorf("pair %d, read in %s: %s\n%s", pair, kind, problem, apart(stored.Markdown, text))
 			}
 		}
 	}
-	t.Logf("%v %v", counts, tally)
+	t.Logf("%v %v %v", counts, tally, refusedByGoAlone)
+}
+
+func apart(was, is string) string {
+	from := 0
+	for from < min(len(was), len(is)) && was[from] == is[from] {
+		from++
+	}
+	to := 0
+	for to < min(len(was), len(is))-from && was[len(was)-1-to] == is[len(is)-1-to] {
+		to++
+	}
+	short := func(text string) string {
+		words := text[max(0, from-120):min(len(text), len(text)-to+120)]
+		return words[:min(len(words), 1200)]
+	}
+	return fmt.Sprintf("  one %q\n  two %q", short(was), short(is))
 }

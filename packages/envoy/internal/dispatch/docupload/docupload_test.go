@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
-	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/docupload"
@@ -197,83 +197,54 @@ type wordsEditor struct {
 
 func (e wordsEditor) Editor() (doctext.Editor, bool) { return e, true }
 
-// Edit answers each stretch of a paragraph without marks as the changed words alone.
+// Edit answers each stretch of a paragraph without marks as it was sent.
 func (e wordsEditor) Edit(_ context.Context, encoded []byte) ([]byte, error) {
-	type span struct {
-		From int `json:"from"`
-		To   int `json:"to"`
+	type node struct {
+		Type    string `json:"type"`
+		Text    string `json:"text,omitempty"`
+		Content []node `json:"content,omitempty"`
 	}
-	type change struct {
-		span
-		With string `json:"with"`
-	}
-	type block struct {
-		Markdown  string   `json:"markdown"`
-		Changes   []change `json:"changes"`
-		PieceOnly bool     `json:"pieceOnly"`
-		Inside    *struct {
-			Starts bool `json:"starts"`
-			Ends   bool `json:"ends"`
+	type stretch struct {
+		Markdown string `json:"markdown"`
+		Sent     string `json:"sent"`
+		Inside   struct {
+			Signs []string `json:"signs"`
+			Marks []string `json:"marks"`
 		} `json:"inside"`
 	}
-	type node struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	type piece struct {
-		Start    int    `json:"start"`
-		Inner    span   `json:"inner"`
-		Written  span   `json:"written"`
+	type written struct {
+		Line     node   `json:"line"`
 		Markdown string `json:"markdown"`
-		Content  []node `json:"content"`
 		Counts   struct {
 			Before doctext.Counts `json:"before"`
 			After  doctext.Counts `json:"after"`
 		} `json:"counts"`
 	}
-	type part struct {
-		Same   bool    `json:"same"`
-		Pieces []piece `json:"pieces"`
-	}
 	var request struct {
-		Op     string  `json:"op"`
-		Blocks []block `json:"blocks"`
+		Op         string      `json:"op"`
+		Paragraphs [][]stretch `json:"paragraphs"`
 	}
 	if err := json.Unmarshal(encoded, &request); err != nil {
 		return nil, err
 	}
-	if request.Op != "upload blocks" {
+	if request.Op != "upload stretches" {
 		e.t.Errorf("the request is %s", encoded)
 	}
-	parts := make([]part, len(request.Blocks))
-	for index, one := range request.Blocks {
-		if !one.PieceOnly || one.Inside == nil || len(one.Markdown) > 200 {
-			e.t.Errorf("the request hands over %+v", one)
-			continue
-		}
+	paragraphs := make([][]written, len(request.Paragraphs))
+	for index, stretches := range request.Paragraphs {
 		if e.declines {
 			continue
 		}
-		units := utf16.Encode([]rune(one.Markdown))
-		words := func(from, to int) string { return string(utf16.Decode(units[from:to])) }
-		own := span{To: len(units)}
-		if !one.Inside.Starts {
-			own.From++
+		for _, one := range stretches {
+			if len(one.Markdown) > 200 || len(one.Sent) > 200 || !slices.Equal(one.Inside.Signs, []string{"a. ", "a.."}) || len(one.Inside.Marks) > 0 {
+				e.t.Errorf("the request hands over %+v", one)
+			}
+			answer := written{Line: node{Type: "paragraph", Content: []node{{Type: "text", Text: one.Sent}}}, Markdown: one.Sent}
+			answer.Counts.Before, answer.Counts.After = doctext.Counts{Nodes: 5}, doctext.Counts{Nodes: 3}
+			paragraphs[index] = append(paragraphs[index], answer)
 		}
-		if !one.Inside.Ends {
-			own.To--
-		}
-		text, at := "", own.From
-		for _, change := range one.Changes {
-			text += words(at, change.From) + change.With
-			at = change.To
-		}
-		text += words(at, own.To)
-		answer := piece{Start: 1, Inner: own, Written: own, Markdown: text, Content: []node{{"text", text}}}
-		answer.Counts.Before, answer.Counts.After = doctext.Counts{Nodes: 5}, doctext.Counts{Nodes: 3}
-		parts[index] = part{Same: true, Pieces: []piece{answer}}
 	}
-	return json.Marshal(map[string]any{"parts": parts})
+	return json.Marshal(map[string]any{"paragraphs": paragraphs})
 }
 
 func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {

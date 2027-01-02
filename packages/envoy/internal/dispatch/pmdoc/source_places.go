@@ -99,6 +99,8 @@ func (l *sourceList) start(block ast.Node) int {
 	switch block := block.(type) {
 	case *typedDirective:
 		return block.opener
+	case *extensionast.Table:
+		return l.pastSpaces(block.FirstChild().Pos())
 	case *extensionast.TableCell:
 		if lines := block.Lines(); lines.Len() > 0 && lines.At(0).Start < lines.At(0).Stop {
 			return lines.At(0).Start
@@ -110,11 +112,14 @@ func (l *sourceList) start(block ast.Node) int {
 	if start < 0 || !inItem || !isParagraph(block) || item.FirstChild() != block || taskCheckbox(item) == nil {
 		return start
 	}
-	start += len("[x]")
-	for start < len(l.source) && (l.source[start] == ' ' || l.source[start] == '\t') {
-		start++
+	return l.pastSpaces(start + len("[x]"))
+}
+
+func (l *sourceList) pastSpaces(at int) int {
+	for at < len(l.source) && (l.source[at] == ' ' || l.source[at] == '\t') {
+		at++
 	}
-	return start
+	return at
 }
 
 func (l *sourceList) lineEnd(at int) int {

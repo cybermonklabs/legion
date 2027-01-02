@@ -51,6 +51,8 @@ func TestAChangeIsCutAtWordsThatStandOnce(t *testing.T) {
 		{"at the start of a paragraph", "One two three. Four **five** six.", []string{"One"}, `"One " starts true, ends false, nested false, changes 0 to 1`},
 		{"at the end of a paragraph", "One two three. Four five six.", []string{"six"}, `" six." starts false, ends true, nested false, changes 0 to 1`},
 		{"words that stand twice", "so it goes on and so it goes on and so it goes *off* and so it goes on and so it goes on", []string{"off"}, `" so it goes *off* and so it goes " starts false, ends false, nested false, changes 0 to 1`},
+		{"beside words that an attribute holds too", "Say aa bb **cc** and then a [link](https://example.com/x \"aa bb cc\")!", []string{"!"}, `" a [link](https://example.com/x \"aa bb cc\")!" starts false, ends true, nested false, changes 0 to 1`},
+		{"at the start of a list item that begins with a mark", "- one plain item\n- **another** item with words in it", []string{"another"}, ""},
 		{"two changes far apart", "Alpha beta gamma. Delta epsilon zeta. Eta theta iota. Kappa lambda mu.", []string{"beta", "theta"}, "\" beta \" starts false, ends false, nested false, changes 0 to 1\n\" theta \" starts false, ends false, nested false, changes 1 to 2"},
 		{"two changes side by side", "Alpha beta gamma delta epsilon zeta.", []string{"gamma", "delta"}, `" gamma delta " starts false, ends false, nested false, changes 0 to 2`},
 		{"in a list item", "- one plain item\n- another item with words in it\n- the last item", []string{"with"}, `" with " starts false, ends false, nested true, changes 0 to 1`},
@@ -129,6 +131,18 @@ func TestACutHoldsTheNodesOfItsText(t *testing.T) {
 	}
 	if without > 4 {
 		t.Errorf("%d of 400 changes are in no cut", without)
+	}
+}
+
+func TestACutSaysWhatStandsInTheRestOfItsParagraph(t *testing.T) {
+	t.Parallel()
+	block, text := storedBlock(t, "A \\*b c. Words of it, and more. **Bold** and `a_b` 1.5 end.")
+	cuts, ok := blockcut.OfUpload(block, text, []textparts.Range{rangeIn(t, text, "it,")})
+	if !ok || text[cuts[0].Text.Start:cuts[0].Text.End] != " it, " {
+		t.Fatalf("the change is cut at %+v", cuts)
+	}
+	if got, want := fmt.Sprintf("%q %q", cuts[0].Signs, cuts[0].Marks), `[" *a" "a. " "a.." "0.0"] ["strong" "inlineCode"]`; got != want {
+		t.Errorf("around it stand %s, want %s", got, want)
 	}
 }
 
