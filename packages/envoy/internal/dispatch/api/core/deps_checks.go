@@ -29,7 +29,8 @@ type ChecksDeps struct {
 	DispatchChecks cievents.DispatchChecks
 	// RepositorySettings are the repositories' settings (cmd/dispatch:
 	// DISPATCH_REPOSITORY_SETTINGS): the GitHub ID, default branch, publisher and producers that
-	// Dispatch holds a test report's token to. A repository that they do not name sends no report.
+	// POST /api/v2/projects/{key}/test-reports holds a report's token to. A repository that they do
+	// not name sends no report.
 	RepositorySettings reposettings.Settings
 	// ForwardMergeManualResults is DISPATCH_FORWARD_MERGE_MANUAL_RESULTS. On, the merge bot gate
 	// counts no pass at an earlier head of a before_merge check that CI does not prove after a merge

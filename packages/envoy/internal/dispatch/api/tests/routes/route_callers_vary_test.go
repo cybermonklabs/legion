@@ -509,6 +509,26 @@ var callerHandlerChecks = []callerHandlerCheck{
 				v.mount.PathValue(built.Send.Target, "{key}"), v.credentialActor(t, built).ID)
 			return v.Send(t, built.Send, built.Target)
 		}},
+	{code: apicode.ReportNotTheRuns, check: "the test report's hold of its repository, run, attempt and event to the claims of the results token that sends it (testReportClaims)",
+		why:     "the results-token rule admits every CI job's results token for the project, and only the handler compares the report's run with the token's claims, before it reads the repository's settings",
+		mounts:  []string{"POST /api/v2/projects/{key}/test-reports"},
+		witness: callerMounted{mount: "POST /api/v2/projects/{key}/test-reports"},
+		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			// The world's report is the tour's: a push of apitest.SpecResultsCommit to the default
+			// branch of the project's default repository, apitest.SpecResultsRepository. Its
+			// publisher job's token is the results token whose claims the report names, and the
+			// server holds the repository's settings, as the tour's server does.
+			deps := api.ServerDepsForTest(v.w.Served)
+			prior := deps.RepositorySettings
+			deps.RepositorySettings = apitest.TestReportSettings()
+			defer func() { deps.RepositorySettings = prior }()
+			publisher := v.kind
+			publisher.Present = callerfixture.CallerBrokered(func(_ *testing.T, w *callerfixture.CallerWorld, target callerfixture.CallerTarget) string {
+				return w.Says(apitest.TestReportToken(w.Key.Jkt, target.Project, apitest.SpecResultsCommit))
+			})
+			v.kind = publisher
+			return v.Send(t, v.built.Send, v.built.Target)
+		}},
 }
 
 func admitAsIssueDaemon(t *testing.T, v callerVary) callerfixture.CallerReply {

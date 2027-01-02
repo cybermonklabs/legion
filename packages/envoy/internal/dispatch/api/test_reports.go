@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchops/testreports"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reposettings"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
@@ -73,67 +74,62 @@ type testReportSource struct {
 	pullRequest int64
 }
 
-// postTestReport takes one test report of the path's project from the publisher job of a CI run: a
+// recordTestReport takes one test report of the path's project from the publisher job of a CI run: a
 // report sent with a results token, whose run's own identity decides what the report may say. It
 // reads the report's identity from the results token's GitHub claims and from Dispatch's own
 // records alone, refuses a report whose words differ from those claims, and stores nothing for any
 // refusal.
-func (s *server) postTestReport(w http.ResponseWriter, r *http.Request) {
-	actor, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
-	}
-	if !core.ProvesResultsToken(actor.Credential) {
-		s.RefuseCaller(w, r, core.CallerRule{Kind: core.CallerResultsTokenForAPI})
-		return
-	}
-	project := r.PathValue("key")
-	run := *actor.Credential.CI
-	input, err := readTestReportInput(core.V2BodyBytes(r))
+func (s *server) recordTestReport(ctx context.Context, in *testreports.RecordInput) (cireportwire.TestReportReceipt, error) {
+	var none cireportwire.TestReportReceipt
+	admitted, _, err := in.Callers().Admitted()
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
+	}
+	actor, _ := admitted.(model.Actor)
+	// The caller gate refuses any other credential before the handler runs
+	// (routing.CallerResultsToken); the handler reads the token's run, so it holds to that too.
+	if !core.ProvesResultsToken(actor.Credential) {
+		rule := routing.Caller{Kind: routing.CallerResultsToken}
+		return none, core.Errorf(core.CallerRuleRefusalCode(rule), "%s", core.CallerKindFactsOf(rule.Kind).Message)
+	}
+	run := *actor.Credential.CI
+	request, ok := routing.RequestOf(ctx)
+	if !ok {
+		return none, errors.New("the chain put no request on the context of a test report")
+	}
+	// Huma read the body by its type, which admits a member that the schema does not declare: the
+	// handler reads the same bytes again, strictly.
+	input, err := readTestReportInput(request.Raw)
+	if err != nil {
+		return none, err
 	}
 	tests, err := input.Tests()
 	if err != nil {
-		core.WriteError(w, r, apicode.ReportDeclarationsIncomplete, fmt.Sprintf(
-			"the report's declaration list is incomplete or unreadable, so Dispatch stored nothing from it: %v", err))
-		return
+		return none, core.Errorf(apicode.ReportDeclarationsIncomplete,
+			"the report's declaration list is incomplete or unreadable, so Dispatch stored nothing from it: %v", err)
 	}
 	if err := testReportClaims(input, run); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
-	ctx := r.Context()
-	source, err := s.testReportSource(r, project, run, input)
+	source, err := s.testReportSource(ctx, in.Key, run, input)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
 	// The same report sent again answers its first receipt before Dispatch reads its records of
 	// the run's commit, which can change or be pruned after the first delivery.
 	receipt, replayed, err := s.replayedTestReport(ctx, source, input)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if err != nil || replayed {
+		return receipt, err
 	}
-	if !replayed {
-		if err := s.bindTestReport(r, &source, input); err != nil {
-			// A concurrent delivery of the same report can store it, and its head can be pruned,
-			// between the first lookup and the binding: its receipt still answers.
-			if stored, again, replayErr := s.replayedTestReport(ctx, source, input); replayErr == nil && again {
-				core.WriteJSON(w, http.StatusCreated, stored)
-				return
-			}
-			s.WriteHandlerError(w, r, err)
-			return
+	if err := s.bindTestReport(ctx, &source, input); err != nil {
+		// A concurrent delivery of the same report can store it, and its head can be pruned,
+		// between the first lookup and the binding: its receipt still answers.
+		if stored, again, replayErr := s.replayedTestReport(ctx, source, input); replayErr == nil && again {
+			return stored, nil
 		}
-		if receipt, err = s.storeTestReport(ctx, actor, source, input, tests); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+		return none, err
 	}
-	core.WriteJSON(w, http.StatusCreated, receipt)
+	return s.storeTestReport(ctx, actor, source, input, tests)
 }
 
 // readTestReportInput decodes the body strictly: a member that the report's schema does not
@@ -197,8 +193,7 @@ func reportSourceRefused(format string, args ...any) error {
 // testReportSource holds the run to project, the project of the path, and to the repository's
 // settings, and answers the kind of run it is. It reads none of Dispatch's records of the run's
 // commit: bindTestReport does.
-func (s *server) testReportSource(r *http.Request, project string, run cipheroauth.Run, input cireportwire.TestReportInput) (testReportSource, error) {
-	ctx := r.Context()
+func (s *server) testReportSource(ctx context.Context, project string, run cipheroauth.Run, input cireportwire.TestReportInput) (testReportSource, error) {
 	if err := reportRepositoryIsTheProjects(ctx, s.Deps.Store.Pool, project, run.Repository); err != nil {
 		return testReportSource{}, err
 	}
@@ -250,11 +245,11 @@ func (s *server) testReportSource(r *http.Request, project string, run cipheroau
 
 // bindTestReport holds the run to Dispatch's records of its commit and answers, in source, the
 // commit and branch the report is bound to.
-func (s *server) bindTestReport(r *http.Request, source *testReportSource, input cireportwire.TestReportInput) error {
-	ctx, run, pool := r.Context(), source.run, s.Deps.Store.Pool
+func (s *server) bindTestReport(ctx context.Context, source *testReportSource, input cireportwire.TestReportInput) error {
+	run, pool := source.run, s.Deps.Store.Pool
 	switch {
 	case source.kind == testReportPullRequest:
-		return s.bindPullRequestReport(r, source, int(source.pullRequest), input.Parents[1])
+		return s.bindPullRequestReport(ctx, source, int(source.pullRequest), input.Parents[1])
 	case run.EventName == "merge_group":
 		return bindMergeGroupReport(ctx, pool, run)
 	case source.kind == testReportGroup:
@@ -266,8 +261,8 @@ func (s *server) bindTestReport(r *http.Request, source *testReportSource, input
 // bindPullRequestReport binds a pull_request run's report to the head H of pull request number:
 // the tested merge commit's second parent, which must be the commit of the token's check run in
 // Dispatch's CI record and a head, current or former, of that pull request.
-func (s *server) bindPullRequestReport(r *http.Request, source *testReportSource, number int, head string) error {
-	ctx, run := r.Context(), source.run
+func (s *server) bindPullRequestReport(ctx context.Context, source *testReportSource, number int, head string) error {
+	run := source.run
 	_, recorded, err := cievents.ReadCheckRunIdentity(ctx, s.Deps.Store.Pool, run.Repository, run.CheckRun)
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {

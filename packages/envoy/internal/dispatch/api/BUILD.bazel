@@ -49,6 +49,7 @@ go_library(
         "//packages/envoy/cipherwire",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchops/testreports",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/invocations",
         "//packages/envoy/dispatchwire/issues",

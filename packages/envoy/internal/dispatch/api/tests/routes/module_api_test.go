@@ -11,6 +11,17 @@ import (
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
 	// A credential that holds no scope, and a session's own token, are held to what the request names.
 	"PATCH /api/v2/me/marks",
+	// It admits a token that reports results, and no other caller.
+	"POST /api/v2/projects/{key}/test-reports",
+})
+
+var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
+	"POST /api/v2/projects/{key}/test-reports": {postCall: noObject},
+})
+
+var _ = apitest.AddRows(callerUnadmitted, "callerUnadmitted", map[string]string{
+	"POST /api/v2/projects/{key}/test-reports": "a test report is taken only from the results token of the publisher job that the repository's settings name, " +
+		"and the worlds' one results token is of a job that records results at /results; tests/checks/test_reports_test.go makes the admitted call",
 })
 
 var _ = apitest.AddRows(routeCacheControls, "routeCacheControls", map[string]string{

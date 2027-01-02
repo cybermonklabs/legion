@@ -779,6 +779,23 @@ const SCOPED_BODY = [
     match: routes([["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"]]),
     fields: exclusions(["held", "state or routing tags (held or none)"]),
   },
+  {
+    match: routes([["POST", "/api/v2/projects/{key}/test-reports"]]),
+    fields: exclusions(
+      [
+        "repository parents.[] inventory.tree inventory.files.[].path inventory.files.[].blob inventory.declarations.[].file",
+        "references to code, deployments or attachments",
+      ],
+      [
+        "event run_kind outcomes.[].outcome",
+        "state or routing tags (the CI run's event and kind, and a test's outcome)",
+      ],
+      [
+        "inventory.declarations.[].test_id outcomes.[].test_id inventory.declarations.[].checks.[].issue inventory.declarations.[].checks.[].block",
+        "the test, issue and check identifiers of a CI test report that a results token sends, not person-written prose",
+      ]
+    ),
+  },
 ];
 
 const SESSION_QUERY = exclusions(["session", "caller session routing"]);

@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reposettings"
 )
 
-// The repository settings and token claims of the fixtures of a CI run's test report:
+// The repository settings and token claims of the fixtures of POST /api/v2/projects/{key}/test-reports:
 // SpecResultsRepository, under its GitHub IDs, whose ci.yaml calls its publisher test-report.yaml
 // at main, and whose merge-queue.yaml also reports merge group runs.
 const (
