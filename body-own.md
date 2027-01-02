@@ -6,6 +6,8 @@
 
 - **`SessionMail.sends.send`** stores a message to an agent or a team's topic in the log, and asks the role service to store one to a role. It answers within ten seconds: `stored`, `refused` with a reason, or `kept`.
 - **A kept message** is sent again by the library until an answer says what became of it, each time with the same id, so the log takes it once. `later` gives the last word.
+- **A message that is refused or given up** says whether a try of it had no answer (`may_be_stored`), so that its agent isn't told "nobody gets it" about a message that may have arrived.
+- **A second call with the same `key`** is the same message: it has the first call's id, and where the first still waits, its answer. The library remembers the last 1,000 keys of a session's process.
 - **After a break** kept messages go out in the order in which they were said. A message to a role is formed anew with its id where the session's rights have changed.
 - **`sends.close`** takes the time that the host can wait, and returns the messages that it gave up, each with its id. The connection stays until nothing is kept, for eleven minutes at most.
 - **`sends.isAllowed`** is the word of the session's present token: the new field `envoy_sends` of the auth service's answer, with the value `own`. `cipher-client` reads it from an answer and from a token file. Without it the programs keep sending through the listener, and no machine needs a setting.

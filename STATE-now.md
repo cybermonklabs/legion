@@ -54,3 +54,9 @@ Order: last change -> TS half of sends -> role half. (session tests in between w
 02.04:51 br4: 1008 1023 1075 PASS. 1068 counts: hook decoded records without json names (fixed); 1045 fresh + 1068 roster: claim line takes newer last_seen, stand-in cannot age -> read message author instead (say in PR: changed assertion). Next: br5 = 1045 1068
 02.04:54 red2: build fault in testserver/subscribers.go fixed; also repaired conversations agents_test(stays at listener: URL token), agent_pods, answers golden ids, role_send_turn. red4 = scr/go-red4.txt + vet-w2 at 98ca7c042a
 02.04:57 own-prog pushed to scratch/INFRA-9025-own-prog (helper commit-prog.sh, own-prog.commit); wiring of Oh My Pi, Claude Code, Codex half done
+02.05:01 comment on the harness limits posted on INFRA-7055; own-prog 53d46aa56b: run prog1 (pkg-ts.sh) at 8156ac8448; docs+fragments written
+02.05:03 vet-w3 clean at 98ca7c042a. api1 timed out (447 without a row); all 450 rest run as api2a/b/c (scr/go-api-p0..2.txt) at 98ca7c042a. removal_request_test was repaired after 807df292e9. Now: role half, reading
+02.05:05 again3: browser 1045, 1068 PASS
+2027-01-02T05:11Z own-sends 3f3afef1 (form+keys+may_be_stored) check own3 bg_118; own-prog 79a006b6 prog2 bg_120; body-own.md updated; role half begins. NEVER list legion/INFRA-9354* branches
+2027-01-02T05:16Z #22321 head 09d1764a63 (format only after check own3 at 3f3afef1: 7532/0); orders ownf3 run at it; prog2 all pass at 79a006b6, rebase own-prog onto 09d1764a63
+30 * * NOTE 2027-01-02T05:24:56Z red of listener_sends_test: removePresence decoded native.Presence with json.Unmarshal (no tags), nothing deleted; fixed with native.DecodePresence; Retry answer golden mapped
