@@ -138,6 +138,7 @@ func TestTheWholeFillFindsTheSourceOfEveryOldRow(t *testing.T) {
 			t.Errorf("after the whole fill the rows of %s are closed=%t and complete=%t, want them open and complete: %s", name, rows.closed, rows.complete, rows.keys)
 		}
 	}
+	changeRow(t, catalog.database, `update public.key_fills set unsourced = 1 where table_name = 'embeddings' and done_at is not null`)
 	if counted, err := catalog.database.UnsourcedRows(t.Context()); err != nil || len(counted) != 0 {
 		t.Errorf("the fill counts %q without their source (%v), want none", counted, err)
 	}
