@@ -16,6 +16,9 @@ import (
 )
 
 func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
+	if compareOracleBases(t) {
+		return
+	}
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
 	ctx := context.Background()

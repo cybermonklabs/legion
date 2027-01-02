@@ -264,7 +264,7 @@ func scratchRead(t *testing.T, name string, database *store.Store) scratchBase {
 	}
 	base := scratchBase{name: name, rows: map[string]map[string][]string{}, n: map[string]int{}}
 	for _, table := range tables {
-		read, err := database.Pool.Query(ctx, `select e.key, e.value, x.at from (select row_number() over () as at, to_jsonb(r) as r from `+table+` r) x cross join lateral jsonb_each_text(x.r) e`)
+		read, err := database.Pool.Query(ctx, `select e.key, case when length(e.value) > 2000 and left(e.value, 1) = '[' and e.value !~ '[a-z]{3}' then 'hash ' || md5(e.value) else e.value end, x.at from (select row_number() over () as at, to_jsonb(r) as r from `+table+` r) x cross join lateral jsonb_each_text(x.r) e`)
 		if err != nil {
 			t.Fatalf("%s: %v", table, err)
 		}
