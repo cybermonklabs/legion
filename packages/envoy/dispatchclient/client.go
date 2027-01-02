@@ -241,21 +241,30 @@ func unreadOutcome(method string, status int) Outcome {
 }
 
 func problemOf(answer Answer, method string) *Error {
-	if answer.Status >= 200 && answer.Status < 300 {
-		if answer.Status == http.StatusAccepted {
-			var kept struct {
-				Kept bool   `json:"kept"`
-				Code string `json:"code"`
-			}
-			if jsonv2.Unmarshal(answer.Body, &kept) == nil && (kept.Kept || kept.Code == "KEPT") {
-				return localError("KEPT", answer.Status, Applied, true, "Dispatch kept the write without delivering it")
-			}
+	success := answer.Status >= 200 && answer.Status < 300
+	if success && answer.Status != http.StatusAccepted && answer.Header.Get(contracts.IdempotencyReplayedHeader) != "?1" {
+		mediaType, _, _ := mime.ParseMediaType(answer.Header.Get("Content-Type"))
+		if mediaType != "application/problem+json" {
+			return nil
 		}
-		return nil
 	}
-	var problem dispatchwire.Problem
-	if err := jsonv2.Unmarshal(answer.Body, &problem); err != nil {
-		problem = dispatchwire.Problem{}
+	var decoded struct {
+		dispatchwire.Problem
+		Kept bool `json:"kept"`
+	}
+	if err := jsonv2.Unmarshal(answer.Body, &decoded); err != nil {
+		decoded.Problem = dispatchwire.Problem{}
+		decoded.Kept = false
+	}
+	problem := decoded.Problem
+	if success && problem.Code != contracts.IdempotencyAnswerNotKept {
+		if answer.Status != http.StatusAccepted || (!decoded.Kept && problem.Code != "KEPT") {
+			return nil
+		}
+		problem.Code = "KEPT"
+		if problem.Detail == "" && problem.Error == "" {
+			problem.Detail = "Dispatch kept the write without delivering it"
+		}
 	}
 	if problem.Code == "" {
 		problem.Code = "HTTP_ERROR"
@@ -287,6 +296,10 @@ func problemOutcome(p dispatchwire.Problem, status int, method string) Outcome {
 		return Conflict
 	case status == http.StatusConflict && p.Code == contracts.IdempotencyKeyCommitted:
 		return AnswerLost
+	case status >= 200 && status < 300 && p.Code == contracts.IdempotencyAnswerNotKept:
+		return AnswerLost
+	case status == http.StatusAccepted && p.Code == "KEPT":
+		return Applied
 	}
 	switch outcome := Outcome(p.Applied); outcome {
 	case Applied, AnswerLost, NotApplied, Unknown, Conflict:
