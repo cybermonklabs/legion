@@ -592,7 +592,8 @@ func TestTheOwnersListDecidesWhoReadsAPrivateProject(t *testing.T) {
 }
 
 // A removal takes nothing of the lock that an earlier release takes for the same removal, so each release's removal
-// stands while a transaction of the other is open. Both end the person's access at once.
+// stands while a transaction of the other is open. Both end the person's access at once. Delete this test once no
+// release that can still run takes that lock.
 func TestARemovalWaitsForNoRemovalOfAnEarlierRelease(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

@@ -18,9 +18,8 @@ import (
 // several takes in one statement (TryKeys, WaitKeys). Text names the key, the same for every take
 // of it: its row's name and the take's input, as the take spells it. SQL is the key as the
 // arguments of an advisory lock function, one bigint or two int4s, with at most one placeholder,
-// $1, which Args binds: the take's own argument where the row's key form transforms it in
-// Postgres, so Postgres folds it as the row's statements do, and else the input as the take spells
-// it. Its key is the one each of its row's statements takes for the same input
+// $1, which Args binds to the input as the take spells it. Its key is the one each of its row's
+// statements takes for the same input
 // (TestEveryTakeKeyTakesItsRowsKey).
 type TakeKey struct {
 	Text string
