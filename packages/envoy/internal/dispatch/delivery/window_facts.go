@@ -225,13 +225,22 @@ func holdWindowFacts(ctx context.Context, tx pgx.Tx, repo string, number int, he
 	return err == nil && tag.RowsAffected() == 1, err
 }
 
-func writeWindowFacts(ctx context.Context, db windowDB, repo string, number int, head string, touch bool, write func(pgx.Tx) (bool, error)) (bool, error) {
+type windowFactWrite struct {
+	touch, holdsRepositoryProof bool
+}
+
+func writeWindowFacts(ctx context.Context, db windowDB, repo string, number int, head string, options windowFactWrite, write func(pgx.Tx) (bool, error)) (bool, error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := holdWindowFacts(ctx, tx, repo, number, head, touch); err != nil {
+	if options.holdsRepositoryProof {
+		if err := LockRepositoryHeadWrites(ctx, tx, []string{repo}); err != nil {
+			return false, err
+		}
+	}
+	if _, err := holdWindowFacts(ctx, tx, repo, number, head, options.touch); err != nil {
 		return false, err
 	}
 	wrote, err := write(tx)
@@ -279,7 +288,7 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 	}
 	head := e.p["head_sha"]
 	changedFiles, additions, deletions := windowCount(e.p["changed_files"]), windowCount(e.p["additions"]), windowCount(e.p["deletions"])
-	return writeWindowFacts(ctx, db, e.repo, number, head, false, func(tx pgx.Tx) (bool, error) {
+	return writeWindowFacts(ctx, db, e.repo, number, head, windowFactWrite{holdsRepositoryProof: true}, func(tx pgx.Tx) (bool, error) {
 		requested := false
 		if move || push || canObserveBase {
 			tag, err := tx.Exec(ctx, `
@@ -357,6 +366,16 @@ func recordWindowRepositoryObservation(ctx context.Context, tx pgx.Tx, repo stri
 	if head == "" || ids.repositoryID <= 0 || ids.pullID <= 0 {
 		return nil
 	}
+	var previous store.PullRequestObservationID
+	if err := tx.QueryRow(ctx, `select coalesce(verified_pull_repository_id, 0), coalesce(verified_pull_request_id, 0)
+		from pull_request_window_facts where repo = $1 and number = $2`, repo, number).
+		Scan(&previous.Repository, &previous.PullRequest); err != nil {
+		return err
+	}
+	incoming := store.PullRequestObservationID{Repository: ids.repositoryID, PullRequest: ids.pullID}
+	if err := store.LockPullRequestObservations(ctx, tx, previous, incoming); err != nil {
+		return err
+	}
 	var stamp *time.Time
 	if !observed.IsZero() {
 		stamp = &observed
@@ -401,7 +420,7 @@ func recordWindowReview(ctx context.Context, db windowDB, e windowEnvelope) (boo
 	}
 	keyed := e.p["author"] != "" && parseErr == nil
 	dismissal := action == "dismissed"
-	return writeWindowFacts(ctx, db, e.repo, number, e.p["head_sha"], dismissal, func(tx pgx.Tx) (bool, error) {
+	return writeWindowFacts(ctx, db, e.repo, number, e.p["head_sha"], windowFactWrite{touch: dismissal}, func(tx pgx.Tx) (bool, error) {
 		if !dismissal {
 			if _, err := tx.Exec(ctx, `
 				with stamp as materialized (select clock_timestamp() as written_at)

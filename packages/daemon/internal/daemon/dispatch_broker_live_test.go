@@ -930,6 +930,10 @@ type proxyRecord struct {
 	Status      int
 	Code        string
 	HeldAttempt string
+	CloseRead   *dispatch.CloseState
+	CloseReply  []byte
+	IssueStatus string
+	Fixture     bool
 }
 
 type recordingProxy struct {
@@ -970,21 +974,25 @@ func (p *recordingProxy) at(address string) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		record := proxyRecord{At: time.Now(), Address: address, Method: request.Method, Route: request.URL.RequestURI()}
+		record.Fixture = request.Header.Get("X-Legion-Test-Fixture") == "1"
+		request.Header.Del("X-Legion-Test-Fixture")
 		record.Scheme, record.Token = p.credential(request.Header.Get("Authorization"))
-		if request.Method == http.MethodPost && strings.HasPrefix(request.URL.Path, "/api/v2/issues/") &&
-			strings.HasSuffix(request.URL.Path, "/take") && request.Body != nil {
+		issueRoute := strings.HasPrefix(request.URL.Path, "/api/v2/issues/") || strings.HasPrefix(request.URL.Path, "/api/v1/issues/")
+		take := request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/take")
+		if issueRoute && (take || request.Method == http.MethodPatch) && request.Body != nil {
 			body, err := io.ReadAll(request.Body)
 			_ = request.Body.Close()
 			if err != nil {
-				http.Error(w, "read the fixture's task take", http.StatusBadGateway)
+				http.Error(w, "read the issue write in the test proxy", http.StatusBadGateway)
 				return
 			}
 			request.Body = io.NopCloser(bytes.NewReader(body))
-			var take struct {
+			var write struct {
 				HeldAttempt string `json:"held_attempt"`
+				Status      string `json:"status"`
 			}
-			if json.Unmarshal(body, &take) == nil {
-				record.HeldAttempt = take.HeldAttempt
+			if json.Unmarshal(body, &write) == nil {
+				record.HeldAttempt, record.IssueStatus = write.HeldAttempt, write.Status
 			}
 		}
 		p.mu.Lock()
@@ -1010,6 +1018,15 @@ func (p *recordingProxy) at(address string) http.Handler {
 				if json.Unmarshal(answer.plain(), &refusal) == nil {
 					record.Code = refusal.Code
 				}
+			}
+			if request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/close") && record.Status == http.StatusOK {
+				var state dispatch.CloseState
+				if json.Unmarshal(answer.plain(), &state) == nil && state.Issue != "" {
+					record.CloseRead = &state
+				}
+			}
+			if issueRoute && request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/close") && record.Status == http.StatusOK {
+				record.CloseReply = bytes.Clone(answer.plain())
 			}
 			p.mu.Lock()
 			p.records[index] = record
@@ -1077,6 +1094,18 @@ func (p *recordingProxy) landedSince(mark int) []proxyRecord {
 		p.landed.Wait()
 	}
 	return append([]proxyRecord(nil), p.records[mark:]...)
+}
+
+func (p *recordingProxy) completedCloseRead(mark int, issue string, revision int64) *dispatch.CloseState {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, call := range p.records[mark:] {
+		if !call.Fixture && call.Scheme == "DPoP" && call.Route == "/api/v2/issues/"+issue+"/close" && call.CloseRead != nil &&
+			call.CloseRead.Issue == issue && call.CloseRead.Revision == revision {
+			return call.CloseRead
+		}
+	}
+	return nil
 }
 
 func (p *recordingProxy) inFlightFrom(mark int) bool {

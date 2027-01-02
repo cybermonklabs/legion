@@ -48,7 +48,7 @@ func Of(issue, id string, generation int64) string {
 
 // ProducesWork reports whether a task pushes work that a pull request delivers.
 func ProducesWork(task dispatch.WorkflowTask) bool {
-	return report.IsProducerTask(task.Role, task.Type, task.Attests)
+	return task.Check == nil && report.IsProducerTask(task.Role, task.Type, task.Attests)
 }
 
 // Choose names the branch of attempt from the launches recorded for the tasks of its issue, in

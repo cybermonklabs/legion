@@ -41,6 +41,7 @@ type taskAttemptState struct {
 	pullRequestID    int64
 	identityChecked  bool
 	custodyPrevious  *string
+	mergeSource      string
 	custodyReleased  bool
 	launchBindings   map[int64]string
 	launchRoleTypes  map[int64]string
@@ -80,6 +81,7 @@ type TaskWorkflow struct {
 	openingInIssueRepo    bool
 	closeOpenPulls        []TaskPull
 	dependencies          map[string]resolvedTaskDependencies
+	retainedDependencies  map[string]resolvedTaskDependencies
 	blockedBy             []string
 	verificationArtifact  string
 	verificationVersion   int
@@ -164,6 +166,7 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
 		if err := w.readSelectedDeliveryReadiness(ctx, q); err != nil {
 			return nil, err
 		}
+		w.deriveTaskSlots()
 		w.applyNextChangeHold()
 	}
 	if held := w.Attempt(w.PlanCustody.Attempt); held != nil {
@@ -184,7 +187,7 @@ func (w *TaskWorkflow) deriveSelectedTaskStanding(ctx context.Context, q store.Q
 	if w.dependencies == nil {
 		w.dependencies = make(map[string]resolvedTaskDependencies)
 	}
-	w.derive()
+	w.deriveSelectedAttempts()
 	return nil
 }
 
@@ -430,7 +433,7 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		a.Definition, a.Authority, a.TeamIssue = report.AttemptPlanTask(stored.PlanTask), stored.TaskAuthority, stored.TeamIssue
 		w.byAttempt[a.ID] = taskAttemptState{round: round, testedFailure: stored.TestedFailure, launchRoleTypes: stored.LaunchRoleTypes,
 			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold,
-			imported: imported && taskForm}
+			imported: imported && taskForm, mergeSource: stored.MergeSource}
 		w.addAttempt(a)
 		return nil
 	}); err != nil {

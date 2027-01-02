@@ -136,6 +136,8 @@ type composedOutside struct {
 	origin           string
 }
 
+const composedPersonAccount = "system:serviceaccount:example-ns:person-fixture"
+
 func newComposedOutside(t *testing.T, name string) *composedOutside {
 	t.Helper()
 	return newComposedOutsideWithGitHub(t, name, nil)
@@ -162,7 +164,8 @@ func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.
 		}
 		t.Setenv("BROKER_TEST_DATABASE_URL", dsn)
 	}
-	broker := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts())
+	broker := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts(),
+		ciphertest.WithExchangePersonPod(composedPersonAccount, ciphertest.DelegationDaemonPerson))
 	brokerRig := &dispatchBrokerRig{t: t, broker: broker, dir: t.TempDir()}
 	homeGit := githubtest.GitRepository(t, "example-org", "source", "main")
 	otherGit := githubtest.GitRepository(t, "example-org", "contributor", "main")
@@ -288,6 +291,7 @@ func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.
 	})
 	if activate {
 		activateFreshComposedDispatch(t, board)
+		activateComposedNamedMerges(t, board, []string{})
 	}
 	proxy.forward(board.base)
 	home := newProjectRigOn(t, board, nats, ciphertest.DelegationProject, "example-org/source", 8)
@@ -380,6 +384,27 @@ func activateFreshComposedDispatch(t *testing.T, d *scratchDispatch) {
 	var activated bool
 	if err := conn.QueryRow(t.Context(), `select public.finish_qualified_need_activation($1, array[]::uuid[])`, token).Scan(&activated); err != nil || !activated {
 		t.Fatalf("activate the isolated database with its one compatible serving process: %t, %v", activated, err)
+	}
+}
+
+func activateComposedNamedMerges(t *testing.T, d *scratchDispatch, departed []string) {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, d.database)
+	if err != nil {
+		t.Fatalf("connect the launcher to its isolated Dispatch database: %v", err)
+	}
+	defer conn.Close(ctx)
+	fence := uuid.NewString()
+	var known []string
+	if err := conn.QueryRow(ctx, `select public.begin_named_merge_activation($1)::text[]`, fence).Scan(&known); err != nil ||
+		known == nil || !slices.Equal(known, departed) {
+		t.Fatalf("the named-merge fence returned %v, want the verified predecessor instances %v: %v", known, departed, err)
+	}
+	var activated bool
+	if err := conn.QueryRow(ctx, `select public.finish_named_merge_activation($1, $2::text[]::uuid[])`,
+		fence, departed).Scan(&activated); err != nil || !activated {
+		t.Fatalf("activate named merges on the isolated database: %t, %v", activated, err)
 	}
 }
 
@@ -487,6 +512,7 @@ func (f *composedOutside) callKeyedWith(client *http.Client, label, method, path
 		f.t.Fatal(err)
 	}
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Legion-Test-Fixture", "1")
 	if key != "" {
 		request.Header.Set("Idempotency-Key", key)
 	}

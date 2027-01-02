@@ -65,7 +65,7 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
   return { creatable: element.creatable_since ?? 1, since: element.since ?? 1 };
 }
 
-test("the compiled manifest creates the image's link and link title from 26, which its creatable version leaves out, and the task's size and issue, plan_role, ci_repo and branches from 19", () => {
+test("the compiled manifest enables named merges and linked images", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -80,7 +80,7 @@ test("the compiled manifest creates the image's link and link title from 26, whi
     "conclusion",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(26);
+  expect(version).toBe(28);
   const image = compiledBlockSchema.nodes?.find(({ name }) => name === "image");
   if (image === undefined) {
     throw new Error("the compiled manifest declares the image node");
@@ -90,7 +90,8 @@ test("the compiled manifest creates the image's link and link title from 26, whi
     link: { creatable_since: 26, since: 26 },
     linkTitle: { creatable_since: 26, since: 26 },
   });
-  expect(schemaCreatable(compiledBlockSchema)).toBe(18);
+  expect(schemaCreatable(compiledBlockSchema)).toBe(27);
+  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, undefined))).toBe(27);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -153,7 +154,7 @@ test("the compiled manifest creates the image's link and link title from 26, whi
     ]),
   ].map((element) => versionsOf(element).creatable);
   expect(creatableVersions.filter((creates) => creates > version)).toEqual(
-    Array.from({ length: 32 }, () => 27)
+    Array.from({ length: 27 }, () => 29)
   );
   const beforeDefectWriting = { ...compiledBlockSchema, version: 23 };
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
@@ -262,27 +263,27 @@ test("the compiled manifest creates the image's link and link title from 26, whi
   ).toBe(13);
   expect(schemaCreatable(withoutTaskMetadata(withoutCreatedFrom19(beforeDefectWriting)))).toBe(12);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 19 })).toBe(18);
-  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(25);
+  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(28);
 });
 
-test("the creatable version of each manifest pmdoc holds SchemaCreatable to is Go's", () => {
-  const version = compiledBlockSchema.version;
-  const held = imageAttributes(compiledBlockSchema);
+test("the image link and title leave the creatable version unchanged", () => {
+  const schema = { ...compiledBlockSchema, version: 26 };
+  const held = imageAttributes(schema);
   if (held === undefined) {
     throw new Error("the compiled manifest declares the image's attributes");
   }
   expect(Object.keys(held).sort()).toEqual(["link", "linkTitle"]);
   const staged = Object.fromEntries(
-    Object.keys(held).map((name) => [name, { creatable_since: version + 1, since: version }])
+    Object.keys(held).map((name) => [name, { creatable_since: schema.version + 1, since: schema.version }])
   );
   for (const attributes of [held, staged, undefined]) {
-    expect(schemaCreatable(withImageAttributes(compiledBlockSchema, attributes))).toBe(18);
+    expect(schemaCreatable(withImageAttributes(schema, attributes))).toBe(18);
   }
-  const widened = { ...held, width: { creatable_since: version, since: version } };
-  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, widened))).toBe(version);
+  const widened = { ...held, width: { creatable_since: schema.version, since: schema.version } };
+  expect(schemaCreatable(withImageAttributes(schema, widened))).toBe(26);
 });
 
-test("the writer release keeps the task's attestations, defect reference and form staged", () => {
+test("the writer release enables task-form fields and keeps the defect reference staged", () => {
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   expect(task?.attributes.pull_request).toMatchObject({
     kind: "string",
@@ -305,7 +306,7 @@ test("the writer release keeps the task's attestations, defect reference and for
   expect(task?.attributes.fixes_defect).toEqual({
     kind: "string",
     since: 24,
-    creatable_since: 27,
+    creatable_since: 29,
   });
   for (const field of ["role", "agent", "model"]) {
     expect(task?.attributes[field]).toEqual({ kind: "string", since: 25, creatable_since: 27 });
@@ -313,7 +314,9 @@ test("the writer release keeps the task's attestations, defect reference and for
   expect(schemaCreatable({ ...compiledBlockSchema, version: 20 })).toBe(18);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 23 })).toBe(18);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 25 })).toBe(18);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(18);
+  expect(task?.attributes.merge_of).toEqual({ kind: "string", since: 27, creatable_since: 27 });
+  expect(task?.attributes.check).toMatchObject({ since: 28, creatable_since: 29 });
+  expect(schemaCreatable(compiledBlockSchema)).toBe(27);
 });
 
 test("the writer release keeps the change request types and attributes staged", () => {
@@ -326,10 +329,10 @@ test("the writer release keeps the change request types and attributes staged", 
   for (const [name, attributes] of Object.entries(changeRequest)) {
     const type = compiledBlockSchema.types.find(({ name: candidate }) => candidate === name);
     if (name === "component" || name === "conclusion") {
-      expect(type).toMatchObject({ since: 23, creatable_since: 27 });
+      expect(type).toMatchObject({ since: 23, creatable_since: 29 });
     }
     for (const attribute of attributes) {
-      expect(type?.attributes[attribute]).toMatchObject({ since: 23, creatable_since: 27 });
+      expect(type?.attributes[attribute]).toMatchObject({ since: 23, creatable_since: 29 });
     }
   }
 });

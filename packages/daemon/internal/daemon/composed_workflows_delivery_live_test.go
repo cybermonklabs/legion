@@ -224,20 +224,26 @@ func (f *composedOutside) verifiedCloseEvent(issue, requestID string, actor scra
 }
 
 type composedFinalization struct {
-	Repository string `json:"repository"`
-	Number     int    `json:"number"`
-	Head       string `json:"head"`
-	Merge      string `json:"merge"`
-	State      string `json:"state"`
-	Base       string `json:"base"`
-	Protected  bool   `json:"protected"`
-	Evidence   string `json:"-"`
+	Repository string                  `json:"repository"`
+	Number     int                     `json:"number"`
+	Head       string                  `json:"head"`
+	Merge      string                  `json:"merge"`
+	State      string                  `json:"state"`
+	Base       string                  `json:"base"`
+	Protected  bool                    `json:"protected"`
+	Evidence   string                  `json:"-"`
+	Webhook    composedDeliveryWebhook `json:"-"`
 }
 
 type composedPull struct {
 	issue, branch, head, base string
 	number                    int
 	object                    map[string]any
+}
+
+type composedDeliveryWebhook struct {
+	id   string
+	body string
 }
 
 func (f *composedOutside) deliveryListener() *statesListener {
@@ -294,7 +300,7 @@ func (f *composedOutside) openDeliveryPullAt(listener *statesListener, issue, br
 	return pull
 }
 
-func (f *composedOutside) deliveryObservation(listener *statesListener, action string, pull composedPull, object map[string]any) {
+func (f *composedOutside) deliveryObservation(listener *statesListener, action string, pull composedPull, object map[string]any) composedDeliveryWebhook {
 	f.t.Helper()
 	base, _ := object["base"].(map[string]any)
 	revision, _ := base["sha"].(string)
@@ -304,11 +310,17 @@ func (f *composedOutside) deliveryObservation(listener *statesListener, action s
 	}
 	f.pullObservations.Store(pull.path()+"/commits", commits)
 	f.pullObservations.Store(pull.path(), maps.Clone(object))
-	listener.post("pull_request", map[string]any{
+	body, err := json.Marshal(map[string]any{
 		"action": action, "number": pull.number, "pull_request": object,
 		"repository":   map[string]any{"id": 81, "full_name": composedSourceRepo, "name": "source", "default_branch": "main", "owner": map[string]string{"login": "example-org"}},
 		"installation": map[string]int{"id": 1}, "sender": map[string]string{"login": "composed-worker", "type": "User"},
 	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	notice := composedDeliveryWebhook{id: uuid.NewString(), body: string(body)}
+	listener.postEncoded("pull_request", notice.id, body)
+	return notice
 }
 
 func (p composedPull) path() string {
@@ -338,7 +350,7 @@ func (f *composedOutside) landDeliveryPull(listener *statesListener, label strin
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	object["state"], object["merged"], object["merge_commit_sha"] = "closed", true, landed.SHA
 	object["merged_at"], object["closed_at"], object["updated_at"] = now, now, now
-	f.deliveryObservation(listener, "closed", pull, object)
+	webhook := f.deliveryObservation(listener, "closed", pull, object)
 	want := composedFinalization{Repository: composedSourceRepo, Number: pull.number, Head: pull.head, Merge: landed.SHA,
 		State: "merged", Base: pull.base, Protected: protected}
 	var event scratchEvent
@@ -366,6 +378,7 @@ func (f *composedOutside) landDeliveryPull(listener *statesListener, label strin
 	}
 	composedCapture(f.t, f.name+"-"+label+"-finalization.json", event)
 	want.Evidence = strconv.FormatInt(event.ID, 10)
+	want.Webhook = webhook
 	return want
 }
 

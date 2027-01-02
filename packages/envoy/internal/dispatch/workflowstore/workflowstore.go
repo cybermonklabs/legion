@@ -324,6 +324,10 @@ type PlanAttester = model.PlanAttester
 type Plan struct {
 	ID, Issue, Project, Source string
 	Group                      string
+	MergeMode                  string
+	explicitMergeVersion       int
+	LegacyMergeSlots           map[string]string
+	LegacyMergeWaits           map[string]map[string]string
 	Generation                 int64
 	Document                   *PlanDocument
 	TextEditBaseVersion        *int
@@ -348,6 +352,7 @@ type PlanDocument struct {
 type PlanWrite struct {
 	ID, Issue           string
 	Group               string
+	MergeMode           string
 	Project, Source     *string
 	Generation          *int64
 	Document            PlanDocument

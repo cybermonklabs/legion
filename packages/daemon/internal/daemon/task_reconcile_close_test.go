@@ -374,7 +374,7 @@ func TestARefusedSettledCloseOfATreeWithNoArchitectLeftGoesToItsOwnArchitect(t *
 	work := &workflowRuntime{pool: pool, records: records, log: quietLogger()}
 	work.outboxWake.Store(runner)
 	refusal := &dispatch.Error{Status: http.StatusConflict, Code: "CLOSE_DELIVERY_MISSING", Message: notJoined}
-	if err := work.tellSettledCloseRefused(t.Context(), issue, refusal); err != nil {
+	if err := work.tellSettledCloseRefused(t.Context(), dispatch.WorkflowSnapshot{Issue: issue, Plan: &dispatch.WorkflowPlan{}}, refusal); err != nil {
 		t.Fatalf("tell the refusal: %v", err)
 	}
 	rows, err := pool.Query(t.Context(), `select issue, kind, coalesce(payload->>'kind', ''), coalesce(payload->>'role', ''),

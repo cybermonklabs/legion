@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -34,6 +35,16 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		AttributionRuleVersion); err != nil {
 		t.Fatalf("seed the head row whose read is kept: %v", err)
 	}
+	const alias = "example/prior-name"
+	issue := seedHeadIssue(t, t.Context(), database.Pool, 19)
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
+			issue_key, attribution_source, attribution_complete, event_at)
+		values ($1, 19, 'head-19', 'work', 'main', 'closed', $2, 'branch', true, clock_timestamp())`, alias, issue); err != nil {
+		t.Fatalf("seed the issue's closed pull in another repository: %v", err)
+	}
+	observed := time.Now()
+	broker := events.NewBroker()
 	deploys := func(ctx context.Context, tx pgx.Tx) error {
 		return lockDeployProgram(ctx, tx, "example/wait", "renderer")
 	}
@@ -59,8 +70,51 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	repositoryHeadWrites := func(ctx context.Context, tx pgx.Tx) error {
 		return LockRepositoryHeadWrites(ctx, tx, []string{repo})
 	}
-	exclusiveRepositoryLock := func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: repo})
+	closeDelivery := func(ctx context.Context, tx pgx.Tx) error {
+		return LockRepositoryDeliveryReads(ctx, tx, []string{repo})
+	}
+	windowAdvance := func(ctx context.Context, tx pgx.Tx) error {
+		wrote, err := recordWindowPullRequestEvent(ctx, tx, windowEnvelope{
+			repo: repo,
+			p: map[string]string{
+				"kind": "pr", "repo": repo, "number": "7", "head_sha": "head-7",
+				"state": "open", "updated_at": observed.Format(time.RFC3339Nano),
+			},
+		})
+		if err != nil {
+			return err
+		}
+		if !wrote {
+			return fmt.Errorf("the window did not advance the pull observation")
+		}
+		return nil
+	}
+	proofID := store.PullRequestObservationID{Repository: 71, PullRequest: 72}
+	closeObservation := func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockPullRequestObservations(ctx, tx, proofID)
+	}
+	renamedVeto := func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := holdWindowFacts(ctx, tx, alias, 7, "head-7", false); err != nil {
+			return err
+		}
+		return recordWindowRepositoryObservation(ctx, tx, alias, 7, "head-7",
+			pullIdentity{repositoryID: proofID.Repository, pullID: proofID.PullRequest}, &observed, observed, true)
+	}
+	closeOwner := func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner(issue))
+	}
+	reopenAttributed := func(ctx context.Context, tx pgx.Tx) error {
+		written, err := upsertPullRequestHeadInTx(ctx, tx, broker, PullRequestHead{
+			Repo: alias, Number: 19, HeadSHA: "head-19", HeadRef: "work", BaseRef: "main", State: "open",
+			IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true, EventAt: &observed, FromEvent: true, Reopened: true,
+		})
+		if err != nil {
+			return err
+		}
+		if !written.applied || len(written.moved) != 0 {
+			return fmt.Errorf("reopen must apply without an attribution or finalization event: %+v", written)
+		}
+		return nil
 	}
 	parks := func(ctx context.Context, tx pgx.Tx) error {
 		return store.LockPullRequestHeads(ctx, tx, "example/wait", []int64{7, 8})
@@ -94,8 +148,11 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "the session groups (lockSessionGroups)", Hold: lockSessionGroups, Wait: lockSessionGroups},
 		{Name: "the change log (queueLockChanges)", Hold: changes, Wait: changes},
 		{Name: "a pull request's link read (lockHeadLinkReadOf)", Hold: headLinkRead, Wait: headLinkRead},
-		{Name: "a pull request's head upsert (upsertPullRequestHeadInTx)", Hold: exclusiveRepositoryLock, Wait: headUpsert},
-		{Name: "a repository's head writers (LockRepositoryHeadWrites)", Hold: exclusiveRepositoryLock, Wait: repositoryHeadWrites},
+		{Name: "a pull request outside the known join chain behind the close's delivery read", Hold: closeDelivery, Wait: headUpsert},
+		{Name: "a close's delivery read behind a repository's head writer", Hold: repositoryHeadWrites, Wait: closeDelivery},
+		{Name: "a renamed pull observation behind the close proof", Hold: closeObservation, Wait: renamedVeto},
+		{Name: "a pull reopening without an event behind its issue closing", Hold: closeOwner, Wait: reopenAttributed},
+		{Name: "a window timestamp advance with no repository identity behind the close proof", Hold: closeDelivery, Wait: windowAdvance},
 		{Name: "the park's link reads behind a head write (store.LockPullRequestHeads)", Hold: headUpsert, Wait: parks},
 		{Name: "the stored pull requests' heads (lockStoredPullRequestHeads)", Hold: storedHeads, Wait: storedHeads},
 		{Name: "a pull request's facts row behind a settlement (lockWindowFacts)", Hold: facts, Wait: facts},

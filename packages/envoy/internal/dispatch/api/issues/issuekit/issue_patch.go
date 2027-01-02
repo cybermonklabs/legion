@@ -384,13 +384,15 @@ func (s *Server) readChecksOfVerifiedClose(ctx context.Context, call *core.Issue
 	if err == nil && read != nil {
 		checkkit.Of(s.Server).SettleCheckDefectsOfForAPI(ctx, call.Key, read.checks)
 	}
-	if err != nil || !read.readsExactBranches() {
+	if err != nil || read == nil {
 		return read, err
 	}
-	if err := s.confirmVerifiedCloseExactBranches(ctx, read); err != nil {
-		return nil, err
+	if read.readsExactBranches() {
+		if err := s.confirmVerifiedCloseExactBranches(ctx, read); err != nil {
+			return nil, err
+		}
 	}
-	if call.CloseRetry.Ctx == nil {
+	if (read.readsExactBranches() || len(read.heldChildProofs) != 0) && call.CloseRetry.Ctx == nil {
 		call.CloseRetry.Ctx, call.CloseRetry.Stop = s.Clock().WithTimeout(ctx, closeLockRetryWindow)
 	}
 	return read, nil
@@ -399,19 +401,15 @@ func (s *Server) readChecksOfVerifiedClose(ctx context.Context, call *core.Issue
 func (s *Server) writeIssueTransaction(
 	ctx context.Context, call core.IssueWriteCall, read core.IssueWriteRead, verifiedRead *verifiedCloseCheckRead, readingClose *bool,
 ) (_ IssueWriteResult, attemptErr error) {
-	requestCtx := ctx
-	if call.CloseRetry != nil && call.CloseRetry.Ctx != nil {
-		ctx = call.CloseRetry.Ctx
-	}
+	bounded := call.CloseRetry != nil && call.CloseRetry.Ctx != nil
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
 	options := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
 	var tx pgx.Tx
-	exact := verifiedRead.readsExactBranches()
-	if exact {
-		tx, err = pool.BeginTxWithAcquireBound(requestCtx, call.CloseRetry.Ctx, options)
+	if bounded {
+		tx, err = pool.BeginTxWithAcquireBound(ctx, call.CloseRetry.Ctx, options)
 		if errors.Is(err, store.ErrAcquireWait) {
 			return IssueWriteResult{}, errCloseLocksContended
 		}
@@ -422,12 +420,11 @@ func (s *Server) writeIssueTransaction(
 		return IssueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
 	*readingClose = false
-	ctx = requestCtx
 	defer tx.Rollback(ctx)
 	tx = docs.FenceTransactionSchema(ctx, tx)
 	var oldLockTimeout string
-	takingCloseLocks := exact
-	if exact {
+	takingCloseLocks := bounded
+	if bounded {
 		if err := tx.QueryRow(ctx, `select current_setting('lock_timeout')`).Scan(&oldLockTimeout); err != nil {
 			return IssueWriteResult{}, fmt.Errorf("read the lock timeout for verified close: %w", err)
 		}
@@ -457,7 +454,7 @@ func (s *Server) writeIssueTransaction(
 	opened := OpenedIssueWrite{
 		Tx: tx, Ledger: ledger, DocumentCtx: documentCtx, verified: verifiedRead,
 		ownersLocked: func() error {
-			if !exact {
+			if !bounded {
 				return nil
 			}
 			if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, oldLockTimeout); err != nil {
@@ -570,6 +567,11 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 		if trees, err = scope.lockDependencies(ctx, tx, key, write); err != nil {
+			return IssueWriteResult{}, err
+		}
+	}
+	if verifiedRead != nil {
+		if err := lockHeldChildCloseProofs(ctx, tx, verifiedRead.heldChildProofs); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}

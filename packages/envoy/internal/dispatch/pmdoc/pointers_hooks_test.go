@@ -29,13 +29,12 @@ func useTestBlockSchema(t testing.TB, value BlockSchema) {
 	t.Cleanup(restore)
 }
 
-// A block[] attribute's name is the kind of the links it makes, so it is one `?kind=` can name, and
-// a structural edge kind only where that kind declares the other pairs of ends it joins; its
-// targets are types whose blocks the link graph holds; only it carries targets. The shipped
-// schema declares five: a plan task's serves, needs, attests and parent, the first of which a check
-// shares, and the shaped a decision and an ask share.
+// A block[] attribute names the kind of link it makes and the types of blocks it targets.
+// That kind can also name a structural edge only if it declares which other endpoints it joins.
+// A plan task declares serves, needs, attests, parent and check. A check shares serves, and a
+// decision and an ask share shaped.
 func TestABlockPointerSchemaDeclaresANameAndTargets(t *testing.T) {
-	wantKinds := []string{"attests", "needs", "parent", "serves", "shaped"}
+	wantKinds := []string{"attests", "check", "needs", "parent", "serves", "shaped"}
 	if kinds := LinkKinds(); !slices.Equal(kinds, wantKinds) {
 		t.Fatalf("the shipped schema's link kinds = %v, want %v", kinds, wantKinds)
 	}

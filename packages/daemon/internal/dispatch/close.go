@@ -46,7 +46,8 @@ type CloseState struct {
 	Request     *CloseRecord   `json:"request"`
 	Blockers    []CloseBlocker `json:"blockers"`
 
-	Verification *CloseVerification `json:"verification"`
+	HeldChildReady bool               `json:"held_child_ready"`
+	Verification   *CloseVerification `json:"verification"`
 }
 
 type CloseBlocker struct {
@@ -67,11 +68,12 @@ type CloseVerification struct {
 }
 
 type CloseVerificationDelivery struct {
-	Repository  string                  `json:"repository"`
-	PullRequest int                     `json:"pull_request"`
-	MergeCommit string                  `json:"merge_commit"`
-	HasResult   *bool                   `json:"has_result"`
-	Checks      []CloseOutstandingCheck `json:"checks"`
+	Repository            string                  `json:"repository"`
+	PullRequest           int                     `json:"pull_request"`
+	MergeCommit           string                  `json:"merge_commit"`
+	HasResult             *bool                   `json:"has_result"`
+	AssignedChecksPending bool                    `json:"assigned_checks_pending"`
+	Checks                []CloseOutstandingCheck `json:"checks"`
 }
 
 type CloseOutstandingCheck struct {

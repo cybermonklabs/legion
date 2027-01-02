@@ -63,9 +63,9 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	var blockedBy []string
 	if err := tx.QueryRow(ctx, `
 		select i.status, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`), nullif(i.rank, ''), i.parent_key,
-		       `+store.IssueUnmetBlockersOf("i.key")+`
+		       `+store.IssueUnmetBlockersOf("i.key")+`, `+workflowstore.NamedMergesActiveSQL+`
 		from issues i where i.key = $1`, workflow.Issue).
-		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &blockedBy); err != nil {
+		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &blockedBy, &facts.NamedMergesActive); err != nil {
 		return report.WorkflowIssueFacts{}, err
 	}
 	facts.Admission.Eligible = WorkflowAdmissionEligible(workflow.Open, facts.Labeled, facts.Status, blockedBy)

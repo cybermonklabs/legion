@@ -1,6 +1,11 @@
 package report
 
-import "time"
+import (
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
 
 // PlanTask describes a selected role task or a list of positional steps. A nil
 // Needs or Attesters means the old plan did not state that list, not that it
@@ -18,6 +23,8 @@ type PlanTask struct {
 	Attests          []string               `json:"attests,omitempty"`
 	Workspace        *string                `json:"workspace,omitempty" enum:"issue,worktree,pod"`
 	Merges           *bool                  `json:"merges,omitempty"`
+	MergeOf          string                 `json:"merge_of,omitempty"`
+	Check            *PlanCheck             `json:"check,omitempty"`
 	Repository       string                 `json:"repository,omitempty"`
 	PullRequest      int                    `json:"pull_request,omitempty"`
 	ChildIssue       string                 `json:"child_issue,omitempty"`
@@ -45,12 +52,55 @@ type TaskNeed struct {
 
 // TaskDependencyResult is the exact Dispatch evidence used to grant an attempt.
 type TaskDependencyResult struct {
-	Issue      string `json:"issue"`
-	TaskKey    string `json:"task_key,omitempty"`
-	Attempt    string `json:"attempt,omitempty"`
-	Repository string `json:"repository,omitempty"`
-	Revision   string `json:"revision,omitempty"`
-	Evidence   string `json:"evidence,omitempty"`
+	Issue        string `json:"issue"`
+	TaskKey      string `json:"task_key,omitempty"`
+	Attempt      string `json:"attempt,omitempty"`
+	Repository   string `json:"repository,omitempty"`
+	Revision     string `json:"revision,omitempty"`
+	Evidence     string `json:"evidence,omitempty"`
+	RepositoryID int64  `json:"repository_id,omitempty"`
+	PullRequest  int    `json:"pull_request,omitempty"`
+	PullID       int64  `json:"pull_id,omitempty"`
+}
+
+// DependencyCheckoutRevision returns the one valid, nonzero revision named
+// by inputs in repository, or an empty string if none agree on one.
+func DependencyCheckoutRevision(inputs []TaskDependencyResult, repository string) string {
+	var revision string
+	for i := range inputs {
+		input := &inputs[i]
+		if !strings.EqualFold(input.Repository, repository) || !contracts.ValidCommitID(input.Revision) || contracts.ZeroCommitID(input.Revision) {
+			continue
+		}
+		if revision != "" && revision != input.Revision {
+			return ""
+		}
+		revision = input.Revision
+	}
+	return revision
+}
+
+// CheckDelivery finds the protected delivery bound to an authored check attempt.
+func CheckDelivery(inputs []TaskDependencyResult) *TaskDependencyResult {
+	for i := range inputs {
+		if inputs[i].PullID > 0 {
+			return &inputs[i]
+		}
+	}
+	return nil
+}
+
+// PlanCheck identifies an approved Verification check and its named delivery task.
+type PlanCheck struct {
+	Reference       string `json:"reference"`
+	Issue           string `json:"issue"`
+	Artifact        string `json:"artifact"`
+	Block           string `json:"block"`
+	ApprovedVersion int    `json:"approved_version"`
+	BlockVersion    int    `json:"block_version"`
+	Words           string `json:"words"`
+	Repository      string `json:"repository,omitempty"`
+	Merger          string `json:"merger"`
 }
 
 // AttemptPlanTask is the definition saved with an attempt. Unlike a selected
@@ -70,6 +120,8 @@ type AttemptPlanTask struct {
 	Attests          []string               `json:"attests,omitempty"`
 	Workspace        *string                `json:"workspace,omitempty" enum:"issue,worktree,pod"`
 	Merges           *bool                  `json:"merges,omitempty"`
+	MergeOf          string                 `json:"merge_of,omitempty"`
+	Check            *PlanCheck             `json:"check,omitempty"`
 	Repository       string                 `json:"repository,omitempty"`
 	PullRequest      int                    `json:"pull_request,omitempty"`
 	ChildIssue       string                 `json:"child_issue,omitempty"`
@@ -98,6 +150,7 @@ type PlanRecord struct {
 	Generation          int64                `json:"generation"`
 	Source              string               `json:"source" enum:"default,owner"`
 	PlanGroup           string               `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
+	MergeMode           string               `json:"merge_mode,omitempty" enum:"explicit"`
 	ArtifactID          *string              `json:"artifact_id"`
 	Version             *int                 `json:"version"`
 	TextEditBaseVersion *int                 `json:"text_edit_base_version,omitempty"`

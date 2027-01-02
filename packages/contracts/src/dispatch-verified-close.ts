@@ -143,6 +143,7 @@ export const VerifiedCloseStateSchema = /* @__PURE__ */ lazySchema("VerifiedClos
     close_sequence: revision.optional(),
     folded_into: key.optional(),
     reason: z.string().optional(),
+    held_child_ready: z.boolean().optional(),
     request: VerifiedCloseRecordSchema.nullable(),
   })
 );

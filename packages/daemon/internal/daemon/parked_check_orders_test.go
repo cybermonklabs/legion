@@ -315,17 +315,20 @@ func (r *parkOrderRig) readFailedResult() {
 		s.Checks[0].Repository, s.Checks[0].Head = check.Repo, check.MergeSHA
 		s.Checks[0].Checks[0] = dispatch.WorkflowCheck{ID: "c-after", State: "no", Cursor: s.Revision}
 	})
-	snapshot.Checks[0].Checks[0].State = "yes"
-	if !closesDelivered(snapshot) {
-		r.t.Fatal("the same snapshot with a passing check does not qualify for a close request")
-	}
-	snapshot.Checks[0].Checks[0].State = "no"
-	work := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
+	consulted := false
+	work := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine, closeState: func(_ context.Context, key string) (dispatch.CloseState, error) {
+		consulted = true
+		if key != issue.Key {
+			r.t.Fatalf("read Close for %s, want %s", key, issue.Key)
+		}
+		return dispatch.CloseState{Issue: key, State: "open", Revision: snapshot.Revision,
+			Blockers: []dispatch.CloseBlocker{{Rule: "CLOSE_CHECK_FAILED"}}}, nil
+	}}
 	if err := work.closeDelivered(r.t.Context(), snapshot); err != nil {
 		r.t.Fatalf("apply the failed check in Dispatch's snapshot: %v", err)
 	}
-	if rows := statusRowsOf(r.t, r.pool, issue.Key); rows != 0 {
-		r.t.Fatalf("status rows after Dispatch's failed check = %d, want none", rows)
+	if rows := statusRowsOf(r.t, r.pool, issue.Key); !consulted || rows != 0 {
+		r.t.Fatalf("Dispatch's failed check: consulted=%t, status rows=%d, want an authoritative read and no status rows", consulted, rows)
 	}
 }
 

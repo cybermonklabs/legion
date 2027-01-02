@@ -73,6 +73,7 @@ type overrides struct {
 	retainedRelistAfter     time.Duration
 	readRetry               *bootprobe.Retry
 	owedPasses              func(*owedPassTimer)
+	taskQueueReady          func(*taskIssueQueue)
 	gate                    func(ctx context.Context) error
 	probe                   func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
 	storeOpenRetry          *bootprobe.Retry

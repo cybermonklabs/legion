@@ -42,6 +42,83 @@ func deliveredSnapshot(issue string, edit func(*dispatch.WorkflowSnapshot)) disp
 	return snapshot
 }
 
+func TestUnplannedChildCloseRequiresPositiveProofAtTheReadRevision(t *testing.T) {
+	t.Parallel()
+	const key, rev = "LEGION-7", 19
+	parent := &dispatch.WorkflowTaskReference{Issue: "LEGION-3"}
+	pull := dispatch.WorkflowPull{Repository: "acme/widgets", Number: 42, State: "merged", Protected: true,
+		Head: strings.Repeat("a", 40), Merge: strings.Repeat("b", 40), Base: "main"}
+	for _, name := range []string{"proved", "old server without decision", "unread pull",
+		"open pull", "unfinished child", "missing check", "wrong issue", "wrong revision", "work already assigned"} {
+		t.Run(name, func(t *testing.T) {
+			snapshot := dispatch.WorkflowSnapshot{Issue: key, Revision: rev, Parent: parent, Open: true,
+				Status: "backlog", PullRequests: []dispatch.WorkflowPull{pull}}
+			close := dispatch.CloseState{Issue: key, Revision: rev, State: "open", HeldChildReady: name == "proved" ||
+				name == "wrong issue" || name == "wrong revision" || name == "work already assigned" || name == "unread pull"}
+			switch name {
+			case "unread pull":
+				snapshot.PullRequests = nil
+			case "open pull":
+				close.Blockers = []dispatch.CloseBlocker{{Rule: "CLOSE_PULL_REQUEST_OPEN"}}
+			case "unfinished child":
+				close.Blockers = []dispatch.CloseBlocker{{Rule: "CLOSE_CHILD_OPEN"}}
+			case "missing check":
+				close.Blockers = []dispatch.CloseBlocker{{Rule: "CLOSE_CHECK_PENDING"}}
+			case "wrong issue":
+				close.Issue = "LEGION-8"
+			case "wrong revision":
+				close.Revision++
+			case "work already assigned":
+				snapshot.PlanTask = &dispatch.WorkflowTaskSlot{Attempt: "previous"}
+			}
+			var mu sync.Mutex
+			var requests []dispatch.CloseRequest
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.RequestURI() == "/api/v2/issues/"+key+"/close":
+					_ = json.NewEncoder(w).Encode(close)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v2/issues/"+key+"/close":
+					var request dispatch.CloseRequest
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+						http.Error(w, "invalid body", http.StatusBadRequest)
+						return
+					}
+					mu.Lock()
+					requests = append(requests, request)
+					mu.Unlock()
+					_ = json.NewEncoder(w).Encode(dispatch.CloseRecord{RequestID: request.RequestID, Outcome: "closed"})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+			client := dispatch.New(server.URL, 1, server.Client().Transport)
+			w := &workflowRuntime{engine: &workflow.Engine{}, dispatch: client, closeState: client.ReadCloseState, requestClose: client.RequestClose}
+			for range 2 {
+				if err := w.closeDelivered(t.Context(), snapshot); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			want := 0
+			if name == "proved" {
+				want = 2
+			}
+			if len(requests) != want {
+				t.Fatalf("Close requests = %d, want %d", len(requests), want)
+			}
+			if want != 0 {
+				first, replay := requests[0], requests[1]
+				if first.RequestID == "" || first.RequestID != replay.RequestID || first.ExpectedRevision != rev || replay.ExpectedRevision != rev {
+					t.Fatalf("the same revision must retain one request identity: first %+v, replay %+v", first, replay)
+				}
+			}
+		})
+	}
+}
+
 func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 	t.Parallel()
 	pending := func(s *dispatch.WorkflowSnapshot) {
@@ -86,14 +163,16 @@ func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		snapshots []func(*dispatch.WorkflowSnapshot)
+		blockers  []string
 		refused   int
 		rows      []int
 		status    string
 	}{
 		{name: "a protected delivery whose checks passed, read twice", snapshots: []func(*dispatch.WorkflowSnapshot){nil, nil}, refused: -1, rows: []int{1, 1}},
-		{name: "an unprotected delivery", snapshots: []func(*dispatch.WorkflowSnapshot){unprotected}, refused: -1, rows: []int{0}},
+		{name: "an unprotected delivery", snapshots: []func(*dispatch.WorkflowSnapshot){unprotected},
+			blockers: []string{"CLOSE_DELIVERY_MISSING"}, refused: -1, rows: []int{0}},
 		{name: "Backlog waits for the joined terminal's delivery", snapshots: []func(*dispatch.WorkflowSnapshot){joined(false), joined(true), joined(true)},
-			refused: -1, rows: []int{0, 1, 1}, status: "backlog"},
+			blockers: []string{"CLOSE_DELIVERY_MISSING"}, refused: -1, rows: []int{0, 1, 1}, status: "backlog"},
 		{name: "Backlog waits for the authored retro while the generated retro stays ready on replay",
 			snapshots: []func(*dispatch.WorkflowSnapshot){withRetros(false), withRetros(true), withRetros(true)},
 			refused:   -1, rows: []int{0, 1, 1}, status: "backlog"},
@@ -117,9 +196,15 @@ func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 				joined(true)(s)
 				s.Attempts[0].Report.PullRequest.Number++
 			},
-		}, refused: -1, rows: []int{0}, status: "backlog"},
-		{name: "a failed check", snapshots: []func(*dispatch.WorkflowSnapshot){failed}, refused: -1, rows: []int{0}},
-		{name: "a pending check, then its pass", snapshots: []func(*dispatch.WorkflowSnapshot){pending, nil}, refused: -1, rows: []int{0, 1}},
+		}, blockers: []string{"CLOSE_DELIVERY_MISSING"}, refused: -1, rows: []int{0}, status: "backlog"},
+		{name: "a failed check", snapshots: []func(*dispatch.WorkflowSnapshot){failed},
+			blockers: []string{"CLOSE_CHECK_FAILED"}, refused: -1, rows: []int{0}},
+		{name: "a pending check, then its pass", snapshots: []func(*dispatch.WorkflowSnapshot){pending, nil},
+			blockers: []string{"CLOSE_CHECK_PENDING"}, refused: -1, rows: []int{0, 1}},
+		{name: "Dispatch allows Close despite an older workflow check state", snapshots: []func(*dispatch.WorkflowSnapshot){failed},
+			refused: -1, rows: []int{1}},
+		{name: "Dispatch blocks Close despite a passing workflow check state", snapshots: []func(*dispatch.WorkflowSnapshot){nil},
+			blockers: []string{"CLOSE_ASK_OPEN"}, refused: -1, rows: []int{0}},
 		{name: "a refused close, then the next passing read", snapshots: []func(*dispatch.WorkflowSnapshot){nil, nil}, refused: 0, rows: []int{1, 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,22 +214,31 @@ func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 			issue := "LEGION-7"
 			var mu sync.Mutex
 			current := deliveredSnapshot(issue, nil)
+			var blocker string
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+issue+"/workflow" {
-					http.NotFound(w, r)
-					return
-				}
 				mu.Lock()
 				defer mu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(current)
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+issue+"/workflow":
+					_ = json.NewEncoder(w).Encode(current)
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+issue+"/close":
+					state := dispatch.CloseState{Issue: issue, Revision: 9, State: "open", Blockers: []dispatch.CloseBlocker{}}
+					if blocker != "" {
+						state.Blockers = append(state.Blockers, dispatch.CloseBlocker{Rule: blocker})
+					}
+					_ = json.NewEncoder(w).Encode(state)
+				default:
+					http.NotFound(w, r)
+				}
 			}))
 			t.Cleanup(s.Close)
 			client := dispatch.New(s.URL, 1, s.Client().Transport)
 			records := record.NewStore()
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			w := &workflowRuntime{bootStore: st, pool: pool, records: records, engine: engine, dispatch: client, dispatchProject: "LEGION",
-				projectID: "legion", log: quietLogger(), now: time.Now, issueReconcileWake: make(chan struct{}, 1)}
+				projectID: "legion", log: quietLogger(), now: time.Now, issueReconcileWake: make(chan struct{}, 1),
+				closeState: client.ReadCloseState}
 			queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 				return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 			})
@@ -155,6 +249,10 @@ func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 			for at, edit := range tc.snapshots {
 				mu.Lock()
 				current = deliveredSnapshot(issue, edit)
+				blocker = ""
+				if at < len(tc.blockers) {
+					blocker = tc.blockers[at]
+				}
 				mu.Unlock()
 				done := make(chan error, 1)
 				if !queue.offer(t.Context(), intake.IssueHint{Issue: issue, Revision: 9, Reload: true}, func(err error) { done <- err }) {

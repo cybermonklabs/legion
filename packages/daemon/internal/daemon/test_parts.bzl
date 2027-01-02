@@ -156,6 +156,7 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
         "unplanned-takeover",
         "subset",
         "outside-verified-close",
+        "unplanned-child-close",
         "review-pass-first",
         "review-pass-merge-only",
         "review-pass-ci-ok",

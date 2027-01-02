@@ -34,7 +34,8 @@ type issueCloseState struct {
 	Reason         string                       `json:"reason,omitempty"`
 	Request        *core.IssueCloseRecord       `json:"request"`
 
-	Verification *issuekit.IssueCloseVerification `json:"verification,omitempty"`
+	HeldChildReady bool                             `json:"held_child_ready,omitempty" description:"A held child with no plan can close on its verified protected delivery and standing results."`
+	Verification   *issuekit.IssueCloseVerification `json:"verification,omitempty"`
 }
 
 var (

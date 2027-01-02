@@ -2,6 +2,7 @@ package taskgraph
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -66,6 +67,7 @@ func TestDefaultGraphLeavesAcceptanceBehindBothChecks(t *testing.T) {
 		{Name: "tester", Type: "testing"}, {Name: "reviewer", Type: "review", Together: true},
 		{Name: "acceptance", Agent: "owner"},
 	}, false, false)
+	tasks = requireDefaultMerge(t, tasks, "implementer", "acceptance")
 	want := []Task{
 		{ID: "planner", Role: Role{Name: "planner"}},
 		{ID: "implementer", Role: Role{Name: "implementer", Type: "implementation"}, Needs: []string{"planner"}},
@@ -78,9 +80,24 @@ func TestDefaultGraphLeavesAcceptanceBehindBothChecks(t *testing.T) {
 	}
 }
 
+func requireDefaultMerge(t *testing.T, tasks []Task, source, prerequisite string) []Task {
+	t.Helper()
+	at := slices.IndexFunc(tasks, func(task Task) bool { return task.Role.Name == "merger" })
+	if at < 0 {
+		t.Fatalf("default graph has no merge task: %+v", tasks)
+	}
+	merge := tasks[at]
+	if merge.ID == source || merge.MergeOf != source ||
+		prerequisite != "" && !slices.Contains(merge.Needs, prerequisite) {
+		t.Fatalf("merge task = %+v, want its own identity, work %q, and prerequisite %q", merge, source, prerequisite)
+	}
+	return slices.Delete(tasks, at, at+1)
+}
+
 func TestAnOwnerAloneDefaultAssignsBothTasksToTheArchitect(t *testing.T) {
 	t.Parallel()
 	got := DefaultGraph([]Role{{Name: "reviewer", Type: "review"}}, true, false)
+	got = requireDefaultMerge(t, got, "implementer", "acceptance")
 	want := []Task{
 		{ID: "implementer", Role: Role{Name: "implementer", Type: "implementation", Agent: "owner"}},
 		{ID: "acceptance", Role: Role{Name: "acceptance", Agent: "owner"}, Needs: []string{"implementer"}},
@@ -93,9 +110,10 @@ func TestAnOwnerAloneDefaultAssignsBothTasksToTheArchitect(t *testing.T) {
 func TestAnOwnerAloneDefaultForAnOpeningPullRequestIsTheArchitectsAcceptanceOfIt(t *testing.T) {
 	t.Parallel()
 	got := DefaultGraph([]Role{{Name: "reviewer", Type: "review"}}, true, true)
+	got = requireDefaultMerge(t, got, "acceptance", "")
 	want := []Task{{ID: "acceptance", Role: Role{Name: "acceptance", Agent: "owner"}, MergeOpeningPull: true}}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("owner-alone tasks for an opening pull request = %+v, want the architect's acceptance, which merges it", got)
+		t.Fatalf("owner-alone tasks for an opening pull request = %+v, want the architect to accept that pull before it merges", got)
 	}
 }
 
@@ -177,6 +195,7 @@ func TestAnOpeningPullRequestDefaultOmitsImplementation(t *testing.T) {
 	reviewer := Role{Name: "reviewer", Type: "review", Together: true}
 	defaults := []Role{{Name: "planner", Type: "planning"}, {Name: "code", Type: "implementation"}, tester, reviewer}
 	got := DefaultGraph(defaults, false, true)
+	got = requireDefaultMerge(t, got, "reviewer", "")
 	want := []Task{{ID: "tester", Role: tester}, {ID: "reviewer", Role: reviewer, MergeOpeningPull: true}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("default for an opening pull request = %+v, want both checks on the existing work", got)
@@ -189,6 +208,7 @@ func TestAnOpeningPullRequestDefaultBindsAcceptanceOnce(t *testing.T) {
 	reviewer := Role{Name: "reviewer", Type: "review", Together: true}
 	acceptance := Role{Name: "acceptance", Agent: "owner"}
 	got := DefaultGraph([]Role{tester, reviewer, acceptance}, false, true)
+	got = requireDefaultMerge(t, got, "acceptance", "")
 	want := []Task{
 		{ID: "tester", Role: tester},
 		{ID: "reviewer", Role: reviewer},

@@ -68,6 +68,12 @@ func (w *TaskWorkflow) AttemptDeliveryMerge(attempt *TaskAttempt) string {
 // TaskCloseMerge returns the selected task's delivering merge for verified close.
 // An attributed join uses the terminal issue's finalization as judged by DeliveryReady.
 func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {
+	if slot != nil && w.Plan != nil && w.Plan.MergeMode == ExplicitMerges {
+		task := w.Plan.TaskByKey(slot.Key)
+		if task != nil && w.SeparatelyMerges(*task) && (slot.DeliveryReady == nil || !*slot.DeliveryReady) {
+			return ""
+		}
+	}
 	attempt := w.TaskResultAttempt(slot)
 	pull := w.DeliveryPull(attempt)
 	if pull == nil {
@@ -237,7 +243,7 @@ func (w *TaskWorkflow) UnheldJoinedInputs(source *TaskAttempt, pull *TaskPull) [
 }
 
 func reviewsExistingPull(task PlanTask) bool {
-	return task.Role == "reviewer" || task.Role == "acceptance"
+	return task.Check == nil && (task.Role == "reviewer" || task.Role == "acceptance")
 }
 
 func (w *TaskWorkflow) assignedReviewDelivery(a *TaskAttempt) (*TaskPull, *PlanTask) {
@@ -246,7 +252,7 @@ func (w *TaskWorkflow) assignedReviewDelivery(a *TaskAttempt) (*TaskPull, *PlanT
 	}
 	task := w.Plan.TaskByKey(a.TaskKey)
 	if task == nil || task.ChildIssue != "" || !reviewsExistingPull(*task) ||
-		task.Merges == nil || !*task.Merges || task.PullRequest <= 0 {
+		!w.SeparatelyMerges(*task) || task.PullRequest <= 0 {
 		return nil, nil
 	}
 	pull := w.ReportedPull(a)
@@ -269,7 +275,7 @@ func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
 	}
 	basis := []*TaskAttempt{a}
 	for _, other := range w.Plan.Tasks {
-		if other.TaskKey() == task.TaskKey() {
+		if other.Check != nil || other.TaskKey() == task.TaskKey() {
 			continue
 		}
 		slot := w.Slot(other.TaskKey())

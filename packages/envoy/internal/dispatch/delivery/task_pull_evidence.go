@@ -195,7 +195,7 @@ func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 		repo, number, issue, head.AttributionSource).Scan(&head.URL, &head.State); err != nil {
 		return nil, err
 	}
-	appended, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, false, broker != nil && left == nil, locked)
+	appended, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, false, broker != nil && left == nil, locked, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -370,6 +370,12 @@ func (r *Reconcile) refreshBoundPullRepository(ctx context.Context, row PullRequ
 		}
 		if err := lockHeadLinkReadOf(ctx, tx, row.Repo, row.Number); err != nil {
 			return err
+		}
+		if repositoryObservation != nil && *repositoryObservation == "" {
+			id := store.PullRequestObservationID{Repository: repositoryID, PullRequest: pullID}
+			if err := store.LockPullRequestObservations(ctx, tx, id); err != nil {
+				return err
+			}
 		}
 		_, err := tx.Exec(ctx, `
 			update pull_request_heads as stored set

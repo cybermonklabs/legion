@@ -99,26 +99,27 @@ const (
 )
 
 type Rig struct {
-	URL             string
-	EdgeURL         string
-	Operator        string
-	OperatorFile    string
-	UIToken         string
-	ListenerToken   string
-	Store           *store.Store
-	Secrets         *memory.Store
-	Registry        *metrics.Registry
-	Policy          *policy.Current
-	podIssuer       *oidctest.Issuer
-	podKey          *oidctest.Key
-	secondIssuer    *oidctest.Issuer
-	secondKey       *oidctest.Key
-	oidcIssuer      *oidctest.Issuer
-	oidcKey         *oidctest.Key
-	serviceLogins   map[string]enroll.ServiceLogin
-	podOperators    map[string]string
-	deps            api.Deps
-	providerOptions []ProviderOption
+	URL                string
+	EdgeURL            string
+	Operator           string
+	OperatorFile       string
+	UIToken            string
+	ListenerToken      string
+	Store              *store.Store
+	Secrets            *memory.Store
+	Registry           *metrics.Registry
+	Policy             *policy.Current
+	podIssuer          *oidctest.Issuer
+	podKey             *oidctest.Key
+	secondIssuer       *oidctest.Issuer
+	secondKey          *oidctest.Key
+	oidcIssuer         *oidctest.Issuer
+	oidcKey            *oidctest.Key
+	serviceLogins      map[string]enroll.ServiceLogin
+	podOperators       map[string]string
+	exchangePersonPods exchangePersonPods
+	deps               api.Deps
+	providerOptions    []ProviderOption
 }
 
 type Option func(*rigConfig)
@@ -130,6 +131,7 @@ type rigConfig struct {
 	accessLifetime      time.Duration
 	accessClock         clock.Clock
 	personPods          []personPod
+	exchangePersonPods  exchangePersonPods
 	exchangeAccounts    string
 	exchangeJobAccounts string
 	podRegistrars       api.PodRegistrars
@@ -314,6 +316,23 @@ func WithPersonPod(account, service, person string) Option {
 	return func(c *rigConfig) { c.personPods = append(c.personPods, personPod{account, service, person}) }
 }
 
+type exchangePersonPods map[string]string
+
+func (p exchangePersonPods) Rostered(_, subject string) bool { return p[subject] != "" }
+
+func (p exchangePersonPods) PersonOfPodForExchange(_ context.Context, _ string, claims identity.PodClaims) (string, identity.SandboxAssignment, error) {
+	return p[claims.Subject], identity.SandboxAssignment{}, nil
+}
+
+func WithExchangePersonPod(account, person string) Option {
+	return func(c *rigConfig) {
+		if c.exchangePersonPods == nil {
+			c.exchangePersonPods = exchangePersonPods{}
+		}
+		c.exchangePersonPods[account] = person
+	}
+}
+
 func WithSecretStore(name string, store secretstore.Store, fields map[string]string) Option {
 	return func(c *rigConfig) { c.secretStore, c.storeName, c.storeFields = store, name, fields }
 }
@@ -468,7 +487,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		serviceLogins[pair.Registrar] = enroll.ServiceLogin{Service: "legion-daemon", Issuers: loginIssuers}
 	}
 	arm := testwait.BoundArm(t)
-	booted := newIdentities(t, issuer, nil, second, arm, map[string]string{
+	booted := newIdentities(t, issuer, nil, second, arm, config.exchangePersonPods, map[string]string{
 		"BROKER_EXCHANGE_ACCOUNTS":     config.exchangeAccounts,
 		"BROKER_EXCHANGE_JOB_ACCOUNTS": config.exchangeJobAccounts,
 	}, oidcListing)
@@ -579,7 +598,8 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Policy:    cur,
 		podIssuer: issuer, podKey: podKey, secondIssuer: second, secondKey: secondKey, oidcIssuer: oidcIssuer, oidcKey: oidcKey,
 		serviceLogins: serviceLogins, podOperators: podOperators,
-		deps: deps, providerOptions: providerOptions,
+		exchangePersonPods: config.exchangePersonPods,
+		deps:               deps, providerOptions: providerOptions,
 	}
 	rig.UIToken = rig.MintAccountToken(t, APIAccount, time.Hour)
 	rig.ListenerToken = rig.MintAccountToken(t, ListenerAccount, time.Hour)
@@ -630,7 +650,7 @@ const exchangeAccounts = ExchangeAccount + "=" + ExchangeProject + "=" + Exchang
 	" " + DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession +
 	" " + OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession
 
-func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, arm oidc.WaitArm, listings ...map[string]string) identityboot.Boot {
+func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, arm oidc.WaitArm, persons identity.PersonPods, listings ...map[string]string) identityboot.Boot {
 	t.Helper()
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
@@ -657,12 +677,12 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 		env["BROKER_SIGNIN_DEVICE_AUDIENCE"] = GooglePersonAudience
 		env["BROKER_VM_SERVICES"] = googleFleet + "=" + GoogleMachineAccount
 	}
-	return bootIdentities(t, env, arm)
+	return bootIdentities(t, env, arm, persons)
 }
 
-func bootIdentities(t testing.TB, env map[string]string, arm oidc.WaitArm) identityboot.Boot {
+func bootIdentities(t testing.TB, env map[string]string, arm oidc.WaitArm, persons identity.PersonPods) identityboot.Boot {
 	t.Helper()
-	b, err := identityboot.Open(t.Context(), identitySettings(t, env).WithWaitArm(arm),
+	b, err := identityboot.Open(t.Context(), identitySettings(t, env).WithWaitArm(arm).WithPersonPods(persons),
 		func(ctx context.Context, url string) (*oidc.Keys, error) {
 			return oidc.NewKeys(ctx, url, oidc.WithWaitArm(arm))
 		})
@@ -674,7 +694,7 @@ func bootIdentities(t testing.TB, env map[string]string, arm oidc.WaitArm) ident
 
 func Identities(t testing.TB) *identity.Registry {
 	t.Helper()
-	return bootIdentities(t, nil, testwait.BoundArm(t)).Registry
+	return bootIdentities(t, nil, testwait.BoundArm(t), nil).Registry
 }
 
 func ClusterCallers(t testing.TB, issuer, audience string) []identity.CallerVerifier {
@@ -689,7 +709,7 @@ func ClusterPods(t testing.TB, issuer, audience string) identity.PodVerifier {
 
 func clusterBoot(t testing.TB, issuer, audience string) identityboot.Boot {
 	t.Helper()
-	return bootIdentities(t, map[string]string{"BROKER_K8S_OIDC_ISSUER": issuer, "BROKER_K8S_OIDC_AUDIENCE": audience}, testwait.BoundArm(t))
+	return bootIdentities(t, map[string]string{"BROKER_K8S_OIDC_ISSUER": issuer, "BROKER_K8S_OIDC_AUDIENCE": audience}, testwait.BoundArm(t), nil)
 }
 
 func identitySettings(t testing.TB, env map[string]string) identityboot.Settings {
@@ -734,7 +754,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		if len(config.paneEntries) > 0 {
 			panes = map[string]string{"BROKER_EXCHANGE_ACCOUNTS": exchangeAccounts + " " + strings.Join(config.paneEntries, " ")}
 		}
-		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, panes,
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, nil, panes,
 			map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": config.jobAccounts}).Registry
 	}
 	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})

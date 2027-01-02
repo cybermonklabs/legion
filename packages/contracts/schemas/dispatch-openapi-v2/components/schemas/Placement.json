@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "checkout_revision": {
+      "type": "string"
+    },
     "place_key": {
       "type": "string"
     },

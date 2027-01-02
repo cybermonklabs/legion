@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -80,12 +81,29 @@ func TestTheMigrationsAfterTheReleaseBeforeAnnounceNoChangedType(t *testing.T) {
 			"Let the new migration leave alone each number that a running release serves, and name it in quietTypeMigrations if it writes a block type at all", announced)
 	}
 	for _, migration := range shippedMigrations(t) {
-		if slices.Contains(quietTypeMigrations, migration.Version) {
-			execFixture(t, ctx, announcing, "run the text of "+migration.Name, migration.SQL, pgx.QueryExecModeSimpleProtocol)
-			if heardFromTheTexts() == 0 {
-				t.Errorf("the text of %s announces no change by itself, so it needs no place in quietTypeMigrations", migration.Name)
-			}
+		if !slices.Contains(quietTypeMigrations, migration.Version) {
+			continue
 		}
+		if err := announcing.MigrateThrough(ctx, migrationBefore(t, migration.Version)); err != nil {
+			t.Fatalf("apply the prerequisites of %s: %v", migration.Name, err)
+		}
+		if announced := heardFromTheTexts(); announced != 0 {
+			t.Errorf("the prerequisites of %s announced %d schema changes, want none", migration.Name, announced)
+		}
+		if err := pgx.BeginFunc(ctx, announcing.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, migration.SQL, pgx.QueryExecModeSimpleProtocol); err != nil {
+				return err
+			}
+			return pgmigrate.Record(ctx, tx, versionTable, migration)
+		}); err != nil {
+			t.Fatalf("run and record the text of %s: %v", migration.Name, err)
+		}
+		if heardFromTheTexts() == 0 {
+			t.Errorf("the text of %s announces no change by itself, so it needs no place in quietTypeMigrations", migration.Name)
+		}
+	}
+	if err := announcing.Migrate(ctx); err != nil {
+		t.Fatalf("apply the migrations after the raw control: %v", err)
 	}
 	if got, want := readStored(t, database, "the migrated types", types), readStored(t, announcing, "the texts' types", types); got != want {
 		t.Errorf("the migrated store holds the types\n%s\nwant those that the texts write\n%s", got, want)

@@ -31,6 +31,9 @@
     "id": {
       "type": "string"
     },
+    "merge_of": {
+      "type": "string"
+    },
     "merges": {
       "type": "boolean"
     },

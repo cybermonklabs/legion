@@ -114,11 +114,17 @@ func (r *WindowReconcile) keepReadAtWhileCaughtUp(ctx context.Context, full stri
 	if !r.caughtUp(ctx, through) {
 		return readErr
 	}
-	_, err := duty.ExecFenced(ctx, r.pool, `
-		update merge_window_repositories w set read_at = $2
-		where w.repo = $1 and w.read_at < $2 and w.complete_read_at is not null
-			and not exists (select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo) and g.recorded_at >= w.complete_read_at)`,
-		full, through.at)
+	err := duty.WriteFenced(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := LockRepositoryHeadWrites(ctx, tx, []string{full}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			update merge_window_repositories w set read_at = $2
+			where w.repo = $1 and w.read_at < $2 and w.complete_read_at is not null
+				and not exists (select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo) and g.recorded_at >= w.complete_read_at)`,
+			full, through.at)
+		return err
+	})
 	return errors.Join(readErr, err)
 }
 

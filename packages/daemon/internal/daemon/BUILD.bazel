@@ -487,6 +487,30 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "named_default_verified_close_test",
+    size = "small",
+    timeout = "short",
+    of = "step_records_writer_live_test",
+    args = [
+        "-test.run",
+        anchored(["TestUnplannedIssueRunsNamedDefaultTasksThroughVerifiedClose"]),
+        "-test.v",
+    ],
+    deadline = 120,
+    images = [],
+    services = [
+        "nats_jetstream",
+        "postgres_dispatch",
+    ],
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
     name = "step_records_read_live_test",
     size = "small",
     timeout = "short",

@@ -51,7 +51,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			subject.Repository = attempt.Definition.Repository
 			addSubject(subject, false)
 		}
-		if slot != nil && !slot.Cancelled && w.TaskForAttempt(attempt).ProducesWork() {
+		if slot != nil && !slot.Cancelled && w.readsTaskResultPull(attempt, slot) {
 			if pull := ResultPullRequest(attempt); pull != nil {
 				subject := *pull
 				state := w.byAttempt[attempt.ID]
@@ -139,6 +139,23 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	}
 	rows.Close()
 	return w.readOtherPullObservations(ctx, q)
+}
+
+func (w *TaskWorkflow) readsTaskResultPull(attempt *TaskAttempt, slot *TaskSlot) bool {
+	if w.TaskForAttempt(attempt).ProducesWork() {
+		return true
+	}
+	if w.TaskResultAttempt(slot) != attempt {
+		return false
+	}
+	task := w.Plan.TaskByKey(attempt.TaskKey)
+	if task == nil {
+		return false
+	}
+	if w.Plan.MergeMode == ExplicitMerges {
+		return w.SeparatelyMerges(*task) && (task.PullRequest > 0 || attesterReportedPull(attempt))
+	}
+	return w.Plan.LegacyMergeSlots != nil && w.migratedAttesterMergeStands(attempt, w.resultMergeTask(attempt, task))
 }
 
 // readOtherPullObservations reads the issue's attributed occurrences of its pulls that

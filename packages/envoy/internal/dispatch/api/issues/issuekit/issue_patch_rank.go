@@ -23,7 +23,7 @@ const closeLockRetryWindow = 2 * time.Second
 
 const closeLockRetryDelay = 100 * time.Millisecond
 
-var errCloseLocksContended = errors.New("close locks contended after sampling an exact branch")
+var errCloseLocksContended = errors.New("verified close input locks are contended")
 
 func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (IssueWriteResult, error) {
 	ctx, ended := core.CountTreesOfIssue(ctx, call.Key)

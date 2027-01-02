@@ -645,6 +645,12 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		return headWritten{}, err
 	}
 	if applied {
+		if head.headRepositoryDeleted && head.VerifiedHeadRepository == "" {
+			id := store.PullRequestObservationID{Repository: head.PullRepositoryID, PullRequest: head.PullRequestID}
+			if err := store.LockPullRequestObservations(ctx, tx, id); err != nil {
+				return headWritten{}, err
+			}
+		}
 		if head.windowClaimRead {
 			if _, err := tx.Exec(ctx, storeWindowClaim, head.Repo, head.Number, head.windowClaimKey,
 				head.windowClaimInRepo, head.HeadSHA, head.EventAt, mergewindow.MergeWindowChannel,
@@ -656,7 +662,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.readInputs = nil
 		}
 		recordMove := records && !sameText(left, head.IssueKey)
-		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, true, recordMove, nil); err != nil {
+		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, true, recordMove, nil, issue); err != nil {
 			return headWritten{}, err
 		}
 	}
@@ -855,7 +861,7 @@ func attributionMoveEvents(repo string, number int, url string, from, to *string
 }
 
 func writeHeadAttributionAndLinkRead(
-	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, upsert, recordMove bool, locked []string,
+	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, upsert, recordMove bool, locked []string, currentOwner *string,
 ) ([]model.Event, error) {
 	var changes []model.Event
 	var joined []string
@@ -890,6 +896,9 @@ func writeHeadAttributionAndLinkRead(
 			if err := broker.QueueLockOwners(batch, fmt.Sprintf("record the attribution of %s#%d", head.Repo, head.Number), changes...); err != nil {
 				return fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
 			}
+		} else if currentOwner != nil {
+			// Some pull updates change the issue's Close inputs without appending an event.
+			store.QueueLockOwners(batch, "record the issue's pull observation", store.IssueOwner(*currentOwner))
 		}
 		for i, event := range changes {
 			if err := broker.QueueAppend(batch, event, func(written model.Event) {
@@ -2266,7 +2275,7 @@ func stampPullRequestHeadCheckedAs(digest string) string {
 // unreadMarks is the number of the newest mark when the read began, 0 where none had been made. A
 // row with a later mark is left unread (UpsertPullRequestHead).
 func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull string, number int, unreadMarks int64, now time.Time) error {
-	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadChecked, repoFull, number, now, AttributionRuleVersion, unreadMarks); err != nil {
+	if err := writeHeadDiscovery(ctx, pool, repoFull, stampPullRequestHeadChecked, repoFull, number, now, AttributionRuleVersion, unreadMarks); err != nil {
 		return fmt.Errorf("stamp the head of %s#%d: %w", repoFull, number, err)
 	}
 	return nil
@@ -2275,7 +2284,7 @@ func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull 
 const lateCopyLimit = time.Hour
 
 func settleRefusedAnswer(ctx context.Context, pool *store.Pool, answer PullRequestHead, now time.Time) error {
-	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadCheckedAs(refusedAnswerDigest)+`
+	if err := writeHeadDiscovery(ctx, pool, answer.Repo, stampPullRequestHeadCheckedAs(refusedAnswerDigest)+`
 		and coalesce(event_at < $3::timestamptz - $6::interval, true)`,
 		answer.Repo, answer.Number, now, AttributionRuleVersion, answer.unreadMarks, lateCopyLimit); err != nil {
 		return fmt.Errorf("settle the head of %s#%d, which refuses GitHub's answer: %w", answer.Repo, answer.Number, err)
@@ -2284,7 +2293,7 @@ func settleRefusedAnswer(ctx context.Context, pool *store.Pool, answer PullReque
 }
 
 func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull string, number int, unreadMarks int64, now time.Time) error {
-	err := execDiscoveryWrite(ctx, pool, `
+	err := writeHeadDiscovery(ctx, pool, repoFull, `
 		with stamped as (`+stampPullRequestHeadChecked+`
 			returning number, state, issue_key
 		), owed as (
@@ -2300,6 +2309,17 @@ func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull stri
 		return fmt.Errorf("stamp the unread head of %s#%d: %w", repoFull, number, err)
 	}
 	return nil
+}
+
+func writeHeadDiscovery(ctx context.Context, pool *store.Pool, repo string, sql string, args ...any) error {
+	ctx = store.AsideFromRequest(ctx)
+	return duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := LockRepositoryHeadWrites(ctx, tx, []string{repo}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, sql, args...)
+		return err
+	})
 }
 
 var pullRequestLink = regexp.MustCompile(pullRequestURLPattern)

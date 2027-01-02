@@ -183,11 +183,20 @@ const repositoryBranchLockKey = `hashtextextended('dispatch.repository-default-b
 // The default branch's write then takes owner locks, so a transaction that takes this lock and owner
 // locks takes this lock first, and before LockPullRequestHead's.
 func LockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {
+	return store.LockAdvisoriesShared(ctx, tx, repositoryBranchLockKey, repositoryBranchLockArgs(repositories))
+}
+
+// LockRepositoryDeliveryReads keeps the set of possible joiners fixed until a verified close commits.
+func LockRepositoryDeliveryReads(ctx context.Context, tx pgx.Tx, repositories []string) error {
+	return store.LockAdvisories(ctx, tx, repositoryBranchLockKey, repositoryBranchLockArgs(repositories))
+}
+
+func repositoryBranchLockArgs(repositories []string) []string {
 	names := make([]string, len(repositories))
-	for index, repository := range repositories {
-		names[index] = strings.ToLower(repository)
+	for i, repository := range repositories {
+		names[i] = strings.ToLower(repository)
 	}
-	return store.LockAdvisoriesShared(ctx, tx, repositoryBranchLockKey, names)
+	return names
 }
 
 const recordRepositoryBranchQuery = `

@@ -22,14 +22,24 @@ import (
 func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, slot *workflowstore.TaskSlot, placement *report.Placement, facts report.Facts) error {
 	submitted := facts.PullRequest
 	recordedMerge := submitted != nil && submitted.MergeCommit != ""
-	generated := attempt.Definition.Role == "merger" && slot != nil && slot.Serves != nil
-	converted := workflow.ConvertedMerger(attempt)
-	if facts.Verdict == "fail" && (converted || generated && placement.PullRequest != 0) {
+	named := attempt.Definition.MergeOf != ""
+	generated := !named && attempt.Definition.Role == "merger" && slot != nil && slot.Serves != nil
+	converted := !named && workflow.ConvertedMerger(attempt)
+	var source *workflowstore.TaskAttempt
+	if named {
+		source = workflow.MergerSource(attempt)
+	}
+	merging := generated || named && source != nil
+	if facts.Verdict == "fail" && (converted || merging && placement.PullRequest != 0) {
 		return legionkit.ValidateMergerReturn(workflow, attempt, placement, facts)
 	}
-	if !generated && !converted || placement.PullRequest == 0 {
+	if !merging && !converted || placement.PullRequest == 0 {
 		if recordedMerge {
 			return core.Errorf(apicode.RunReportInput, "only a merger reporting its assigned pull request may send merge_commit")
+		}
+		if named && source != nil && (submitted != nil || facts.Commit != "" ||
+			source.Report == nil || source.Report.Commit != "" || workflowstore.ResultPullRequest(source) != nil) {
+			return core.Errorf(apicode.RunReportInput, "an unchanged merge requires a current unchanged source and no pull request")
 		}
 		return nil
 	}
@@ -48,22 +58,32 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	if !pull.Protected || pull.Head != facts.Commit || pull.Merge != submitted.MergeCommit {
 		return core.Errorf(apicode.RunReportInput, "the merger report must match the assigned pull request's protected merge")
 	}
-	source := workflow.MergedWork(attempt)
+	if !named {
+		source = workflow.MergedWork(attempt)
+	}
 	if source != nil && workflow.JoinedDeliveryOwed(pull, source.Report) {
 		return core.Errorf(apicode.RunReportConflict, "Dispatch has not verified the reviewed component content in the assigned protected merge")
 	}
-	if !workflow.MergerMergeDelivers(attempt, source, pull) {
+	if !workflow.MergerMergeDelivers(attempt, source, pull) ||
+		named && (!source.Delivered || workflow.TaskResultAttempt(workflow.Slot(source.TaskKey)) != source) {
 		return core.ErrReportStale
 	}
 	var attributed bool
-	err := q.QueryRow(ctx, `
-		select exists(
-			select 1 from events where issue_key = $1 and type = $2
-			and lower(payload->>'repository') = lower($3)
-			and payload @> jsonb_build_object(
-				'number', $4::int, 'head', $5::text, 'merge', $6::text,
-				'state', 'merged', 'base', $7::text, 'protected', true)
-		)`, workflow.Issue, delivery.FinalizedEventType, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base).Scan(&attributed)
+	var err error
+	if !named {
+		err = q.QueryRow(ctx, `
+			select exists(
+				select 1 from events where issue_key = $1 and type = $2
+				and lower(payload->>'repository') = lower($3)
+				and payload @> jsonb_build_object(
+					'number', $4::int, 'head', $5::text, 'merge', $6::text,
+					'state', 'merged', 'base', $7::text, 'protected', true)
+			)`, workflow.Issue, delivery.FinalizedEventType, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base).Scan(&attributed)
+	} else {
+		var revision string
+		revision, err = workflow.MergerFinalization(ctx, q, attempt)
+		attributed = revision == submitted.MergeCommit
+	}
 	if err != nil {
 		return err
 	}
@@ -122,7 +142,10 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 				return nil, err
 			}
 		}
-		if err := requireTaskArchitect(ctx, write.tx, write.Issue, launch.Session, a); err != nil {
+		if err := requireTaskArchitect(ctx, write.tx, workflow, launch.Session, a); err != nil {
+			return nil, err
+		}
+		if err := requireBoundNamedMergerPlacement(workflow, a, launch.Placement); err != nil {
 			return nil, err
 		}
 	}
@@ -237,10 +260,14 @@ func (s *Server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *w
 	return err
 }
 
-func requireTaskArchitect(ctx context.Context, q store.Queryer, issue, session string, attempt *workflowstore.TaskAttempt) error {
-	if attempt.Definition.Role != workflowstore.RoleAcceptance && attempt.Definition.Agent != "owner" {
-		return nil
+func requireTaskArchitect(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, session string, attempt *workflowstore.TaskAttempt) error {
+	if attempt.Definition.Role != workflowstore.RoleAcceptance {
+		if attempt.Definition.Agent != "owner" ||
+			attempt.Definition.Check != nil && !workflow.AuthoredCheckAgentIndependent(attempt, "", "architect") {
+			return nil
+		}
 	}
+	issue := workflow.Issue
 	if attempt.TeamIssue != "" {
 		issue = attempt.TeamIssue
 	}

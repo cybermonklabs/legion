@@ -51,6 +51,10 @@ func WithDelegationAccounts() Option {
 	return internal.WithDelegationAccounts()
 }
 
+func WithExchangePersonPod(account, person string) Option {
+	return internal.WithExchangePersonPod(account, person)
+}
+
 func NewRig(t *testing.T, opts ...Option) *Rig {
 	return internal.NewRig(t, opts...)
 }

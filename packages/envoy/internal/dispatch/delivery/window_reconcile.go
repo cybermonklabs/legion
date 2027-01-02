@@ -1254,6 +1254,9 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := LockRepositoryHeadWrites(ctx, tx, []string{repo.full}); err != nil {
+		return false, err
+	}
 	inserted, err := tx.Exec(ctx, windowFactsInsert, repo.full, p.Number, p.Head)
 	if err != nil {
 		return false, err

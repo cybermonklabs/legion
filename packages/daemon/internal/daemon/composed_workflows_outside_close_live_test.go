@@ -3,22 +3,30 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -28,6 +36,437 @@ func TestComposedOutsideGrantDeliversVerifiedClose(t *testing.T) {
 		t.Skip("the composed driver supplies the real services")
 	}
 	composedOutsideGrantDeliversVerifiedClose(t)
+}
+
+//nolint:paralleltest // The composed driver owns the NATS server and evidence directory.
+func TestComposedExternallyDeliveredChildClosesWithoutWork(t *testing.T) {
+	if os.Getenv(liveNATSURLEnv) == "" {
+		t.Skip("the composed driver supplies the real services")
+	}
+	composedExternallyDeliveredChildClosesWithoutWork(t)
+}
+
+func composedExternallyDeliveredChildClosesWithoutWork(t *testing.T) {
+	t.Helper()
+	f := newComposedOutside(t, "unplanned-child-close")
+	f.sourceApp(f.home, f.other)
+	queues := make(chan *taskIssueQueue, 1)
+	tune := f.home.tune
+	f.home.tune = func(o *overrides) {
+		if tune != nil {
+			tune(o)
+		}
+		o.taskQueueReady = func(queue *taskIssueQueue) { queues <- queue }
+	}
+	f.home.boot()
+	queue := testwait.Receive(t, "the owning daemon's task issue queue", queues)
+	owner := f.team(f.home, "Architect of the held child")
+	architect, architectSession := f.architectClient(owner)
+	f.home.setStatus(owner.issue, "backlog")
+	requireHeldParent := func() {
+		t.Helper()
+		settled(t, f.home.d, "the parent to stay in Backlog with its original architect", func(state api.State) bool {
+			parent, ok := state.Issues[owner.issue]
+			return ok && parent.Status == "backlog" && parent.Architect != nil && parent.Architect.Session == architectSession
+		})
+	}
+	requireHeldParent()
+	child := f.issue(f.home, "Child whose change came from another issue", "backlog", owner.issue)
+	outside := f.issue(f.other, "Issue that delivered the change", "backlog", "")
+	assertNoWork := func(label string) {
+		t.Helper()
+		view := f.workflow(label, child.Key)
+		if view.Plan != nil || len(view.Tasks) != 0 || len(view.Attempts) != 0 {
+			t.Fatalf("%s: the child acquired a plan, task or attempt: %+v", label, view)
+		}
+		for _, call := range f.home.rt.Calls() {
+			if key, ok := call.Spec.Claim.IssueKey(); ok && key == child.Key && (call.Method == "Spawn" || call.Method == "Resume") {
+				t.Fatalf("%s: closing the child started a worker: %s", label, call.Spec.Claim)
+			}
+		}
+	}
+	assertNoWork("unplanned-child-before-delivery")
+	requireOpen := func(label, rule string) composedCloseState {
+		t.Helper()
+		current := f.readClose(label, child.Key)
+		if current.State != "open" || current.Disposition != nil ||
+			(rule != "" && !slices.ContainsFunc(current.Blockers, func(b composedCloseBlocker) bool { return b.Rule == rule })) {
+			t.Fatalf("%s: expected the child to stay open (%s), got %+v", label, rule, current)
+		}
+		assertNoWork(label + "-work")
+		return current
+	}
+	requireOpen("before-any-attribution", "CLOSE_DELIVERY_MISSING")
+	listener := f.deliveryListener()
+	pull := f.openDeliveryPull(listener, outside.Key, claim.IssueBranch(outside.Key), "main")
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the outside issue to hold the original pull", func() bool {
+		return slices.ContainsFunc(f.workflow("outside-owns-open-pull", outside.Key).PullRequests, func(known composedOutsidePull) bool {
+			return known.Repository == composedSourceRepo && known.Number == pull.number && known.Head == pull.head
+		})
+	})
+	requireOpen("pull-attributed-only-to-the-other-issue", "CLOSE_DELIVERY_MISSING")
+	link := fmt.Sprintf("https://github.com/%s/pull/%d", composedSourceRepo, pull.number)
+	openMark := f.proxy.count()
+	f.home.patch(child.Key, asPerson, map[string]any{"external_links": []map[string]string{{"url": link}}})
+	closePath := "/api/v2/issues/" + child.Key + "/close"
+	reconcile := func(label string, basis composedCloseState) {
+		t.Helper()
+		if basis.Revision == nil {
+			t.Fatalf("%s has no issue revision to reconcile", label)
+		}
+		done := make(chan error, 1)
+		testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "queue a read after "+label, func() bool {
+			return queue.offer(t.Context(), intake.IssueHint{Issue: child.Key, Revision: *basis.Revision, Reload: true}, func(err error) { done <- err })
+		})
+		if err := testwait.Receive(t, "the owning daemon to finish reconciling "+label, done); err != nil {
+			t.Fatalf("reconcile %s at revision %d: %v", label, *basis.Revision, err)
+		}
+	}
+	closeWrites := func(label string, want int) []byte {
+		t.Helper()
+		var queued bool
+		if err := f.home.pool.QueryRow(t.Context(), `select exists (
+			select from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'status' = 'done')`, child.Key).Scan(&queued); err != nil || queued {
+			t.Fatalf("%s: a Done write may still be queued: present=%t (%v)", label, queued, err)
+		}
+		var writes int
+		var original []byte
+		for _, hit := range f.proxy.since(t, 0) {
+			if hit.Fixture {
+				continue
+			}
+			path, _, _ := strings.Cut(hit.Route, "?")
+			if hit.Method == http.MethodPatch && hit.IssueStatus == "done" &&
+				(path == "/api/v2/issues/"+child.Key || path == "/api/v1/issues/"+child.Key) {
+				t.Fatalf("%s: the daemon attempted an ordinary Done (HTTP %d)", label, hit.Status)
+			}
+			if hit.Method == http.MethodPost && path == closePath {
+				if hit.Scheme != "DPoP" || hit.Status != http.StatusOK || len(hit.CloseReply) == 0 {
+					t.Fatalf("%s: the daemon submitted an unexpected Close (%s, HTTP %d)", label, hit.Scheme, hit.Status)
+				}
+				writes++
+				original = hit.CloseReply
+			}
+		}
+		if writes != want {
+			t.Fatalf("%s: the daemon submitted %d Close requests, want %d", label, writes, want)
+		}
+		return original
+	}
+	requireRefused := func(label string, state composedCloseState, code string) {
+		t.Helper()
+		refused := f.closeRequest(label, owner, state, uuid.NewString(), http.StatusConflict)
+		if refused.Outcome != "refused" || refused.Code == nil || *refused.Code != code {
+			t.Fatalf("%s: signed Close got %+v, want %s", label, refused, code)
+		}
+	}
+	requireDaemonRefusal := func(label string, mark int, basis composedCloseState, rule string) {
+		t.Helper()
+		testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the owning daemon to read "+label, func() bool {
+			read := f.proxy.completedCloseRead(mark, child.Key, *basis.Revision)
+			return read != nil && !read.HeldChildReady && slices.ContainsFunc(read.Blockers, func(b dispatch.CloseBlocker) bool {
+				return b.Rule == rule
+			})
+		})
+		reconcile(label, basis)
+		closeWrites(label, 0)
+	}
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "an open pull from another issue to be attributed to the child", func() bool {
+		state := f.readClose("open-attributed-pull", child.Key)
+		return state.State == "open" && slices.ContainsFunc(state.Blockers, func(b composedCloseBlocker) bool { return b.Rule == "CLOSE_PULL_REQUEST_OPEN" })
+	})
+	openPull := requireOpen("attributed-pull-still-open", "CLOSE_PULL_REQUEST_OPEN")
+	requireDaemonRefusal("the open pull", openMark, openPull, "CLOSE_PULL_REQUEST_OPEN")
+	requireRefused("open-pull-refused", openPull, "CLOSE_PULL_REQUEST_OPEN")
+
+	const first, second = "delivery-proof", "deployment-proof"
+	verification := f.home.uploadDocument(child.Key, "verification.md",
+		":::check{#"+first+" when=\"after_merge\"}\nVerify the delivered change.\n:::\n\n"+
+			":::check{#"+second+" when=\"after_merge\"}\nVerify the deployment for that change.\n:::\n")
+	f.home.approve(verification)
+	pull.issue = child.Key
+	landed := f.landDeliveryPull(listener, "external-child-protected-merge", pull, true)
+	before := requireOpen("protected-merge-without-required-results", "CLOSE_CHECK_PENDING")
+	readProof := func(label string) dispatch.CloseState {
+		t.Helper()
+		body := f.callWith(f.clients[f.home], label, http.MethodGet, "/api/v2/issues/"+child.Key+"/close?verification=all", nil, http.StatusOK)
+		var state dispatch.CloseState
+		if err := json.Unmarshal(body, &state); err != nil || state.Issue != child.Key {
+			t.Fatalf("%s read the wrong Close proof: %s (%v)", label, body, err)
+		}
+		return state
+	}
+	proved := readProof("signed-child-delivery")
+	if proved.Verification == nil || len(proved.Verification.Deliveries) != 1 ||
+		proved.Verification.Deliveries[0].PullRequest != pull.number || proved.Verification.Deliveries[0].MergeCommit != landed.Merge {
+		t.Fatalf("the signed pull was not a delivery of the child: %+v", proved.Verification)
+	}
+	pool, err := pgxpool.New(t.Context(), f.board.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	setFinalizationProof := func(protected bool) {
+		t.Helper()
+		tag, err := pool.Exec(t.Context(), `update events set payload = jsonb_set(payload, '{protected}', to_jsonb($3::boolean))
+			where issue_key = $1 and id::text = $2 and type = 'pull_request.finalized'`, child.Key, landed.Evidence, protected)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("change exactly the observed protected outcome %s: %s (%v)", landed.Evidence, tag, err)
+		}
+	}
+	postResult := func(check, commit string) {
+		t.Helper()
+		status, body := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v1/issues/"+child.Key+"/results", map[string]any{
+			"check": check, "verdict": "pass", "commit": commit,
+			"observed": "Verified the recorded change.", "negative_control": "Remove the delivered change and the check fails.",
+		}, asPerson)
+		if status != http.StatusCreated || !json.Valid(body) {
+			t.Fatalf("record %s for the child: HTTP %d %s", check, status, body)
+		}
+		composedCapture(t, f.name+"-"+check+"-"+commit+".json", json.RawMessage(body))
+	}
+	postResult(first, landed.Merge)
+	wrongHeadMark := f.proxy.count()
+	postResult(second, pull.head)
+	ready := requireOpen("second-result-at-the-wrong-revision", "CLOSE_CHECK_PENDING")
+	pending := readProof("wrong-head-check-basis")
+	if !slices.ContainsFunc(pending.Blockers, func(blocker dispatch.CloseBlocker) bool {
+		return blocker.Rule == "CLOSE_CHECK_PENDING" && len(blocker.Checks) == 1 &&
+			blocker.Checks[0].Check == second && blocker.Checks[0].MergeCommit == landed.Merge &&
+			blocker.Checks[0].PullRequest == pull.number
+	}) {
+		t.Fatalf("only %s must be pending at the exact protected delivery, got %+v", second, pending.Blockers)
+	}
+	requireDaemonRefusal("the wrong-head result", wrongHeadMark, ready, "CLOSE_CHECK_PENDING")
+	requireRefused("wrong-revision-result-refused", ready, "CLOSE_CHECK_PENDING")
+	requestBody := func() map[string]any {
+		return map[string]any{"request_id": uuid.NewString(), "expected_revision": *ready.Revision}
+	}
+
+	requireForbidden := func(body []byte) {
+		t.Helper()
+		var reply struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(body, &reply); err != nil || reply.Code != "CLOSE_CALLER_FORBIDDEN" {
+			t.Fatalf("a non-owner session was refused for the wrong reason: %s (%v)", body, err)
+		}
+	}
+	requireForbidden(f.callWith(f.clients[f.other], "different-project-cannot-close", http.MethodPost, closePath, requestBody(), http.StatusForbidden))
+	requireForbidden(f.callWith(architect, "architect-session-cannot-close", http.MethodPost, closePath, requestBody(), http.StatusForbidden))
+	personSession := "held-close-person-" + uuid.NewString()
+	personKey := ciphertest.NewSigningKey(t)
+	subject := f.broker.MintSubjectToken(t, composedPersonAccount, uuid.NewString())
+	traded := ciphertest.TokenForm(t, f.broker.URL, personKey, ciphertest.PodExchangeForm(subject, personSession))
+	if traded.Status != http.StatusOK || traded.AccessToken == "" || traded.TokenType != "DPoP" {
+		t.Fatalf("the broker did not issue a signed person-pod token: HTTP %d", traded.Status)
+	}
+	person := &http.Client{Timeout: 30 * time.Second, Transport: &signedNoticeTransport{
+		token: traded.AccessToken, next: cipherclient.NewDPoPTransport(personKey, http.DefaultTransport),
+	}}
+	identity := f.callWith(person, "broker-person-session-identity", http.MethodGet, "/api/v1/whoami", nil, http.StatusOK)
+	var caller struct {
+		Kind, Owner, Session string
+		Scopes               []string
+	}
+	if err := json.Unmarshal(identity, &caller); err != nil || caller.Kind != "agent" || caller.Session != personSession ||
+		caller.Owner != ciphertest.DelegationDaemonPerson || !slices.Equal(caller.Scopes, []string{"person"}) {
+		t.Fatal("Dispatch did not confirm an agent with the exact session and person scope")
+	}
+	requireForbidden(f.callWith(person, "person-scoped-session-cannot-close", http.MethodPost, closePath, requestBody(), http.StatusForbidden))
+	stale := f.closeRequest("stale-child-close", owner, before, uuid.NewString(), http.StatusConflict)
+	if stale.Code == nil || *stale.Code != "CLOSE_REVISION_STALE" {
+		t.Fatalf("a stale child close must be refused at the signed route: %+v", stale)
+	}
+	requireOpen("after-refusals", "CLOSE_CHECK_PENDING")
+	setFinalizationProof(false)
+	unprovedMark := f.proxy.count()
+	postResult(second, landed.Merge)
+	unproved := requireOpen("both-results-cannot-replace-finalization-proof", "CLOSE_DELIVERY_MISSING")
+	requireDaemonRefusal("the unverified finalization", unprovedMark, unproved, "CLOSE_DELIVERY_MISSING")
+	requireRefused("unverified-finalization-refused", unproved, "CLOSE_DELIVERY_MISSING")
+	var pullID int64
+	if err := pool.QueryRow(t.Context(), `select pull_request_id from pull_request_heads
+		where issue_key = $1 and repo = $2 and number = $3 and head_sha = $4`,
+		child.Key, composedSourceRepo, pull.number, pull.head).Scan(&pullID); err != nil || pullID <= 0 {
+		t.Fatalf("read the immutable identity of the child's pull: %d (%v)", pullID, err)
+	}
+	setPullID := func(id *int64) {
+		t.Helper()
+		tag, err := pool.Exec(t.Context(), `update pull_request_heads set pull_request_id = $5
+			where issue_key = $1 and repo = $2 and number = $3 and head_sha = $4 and pull_request_id is distinct from $5`,
+			child.Key, composedSourceRepo, pull.number, pull.head, id)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("change the immutable identity of the child's one pull: %s (%v)", tag, err)
+		}
+	}
+	setPullID(nil)
+	setFinalizationProof(true)
+	unreadMark := f.proxy.count()
+	f.home.patch(child.Key, asPerson, map[string]any{"title": "Externally delivered child with an unread pull"})
+	unread := requireOpen("link-without-a-complete-pull-read", "CLOSE_DELIVERY_MISSING")
+	requireDaemonRefusal("the pull without confirmed identity", unreadMark, unread, "CLOSE_DELIVERY_MISSING")
+	requireRefused("unread-pull-refused", unread, "CLOSE_DELIVERY_MISSING")
+	unfinished := f.issue(f.home, "Unfinished work below the child", "backlog", child.Key)
+	setPullID(&pullID)
+	unfinishedMark := f.proxy.count()
+	f.home.patch(child.Key, asPerson, map[string]any{"title": "Externally delivered child with unfinished work"})
+	blocked := requireOpen("verified-delivery-does-not-close-unfinished-work", "CLOSE_CHILD_OPEN")
+	if len(blocked.Blockers) != 1 || blocked.Blockers[0].Rule != "CLOSE_CHILD_OPEN" ||
+		!slices.Equal(blocked.Blockers[0].Keys, []string{unfinished.Key}) {
+		t.Fatalf("Close did not name the unfinished child %s: %+v", unfinished.Key, blocked.Blockers)
+	}
+	requireDaemonRefusal("the unfinished descendant", unfinishedMark, blocked, "CLOSE_CHILD_OPEN")
+	requireRefused("open-descendant-refused", blocked, "CLOSE_CHILD_OPEN")
+	mark := f.proxy.count()
+	f.home.patch(unfinished.Key, asPerson, map[string]any{"parent": nil})
+	f.home.patch(child.Key, asPerson, map[string]any{"title": "Externally delivered child with no unfinished work"})
+	var closed composedCloseState
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the owning daemon to close the child without a plan or launch", func() bool {
+		closed = f.readClose("child-with-exact-approved-results", child.Key)
+		return closed.State == "closed"
+	})
+	actor := scratchActor{Kind: "session", ID: dispatch.DaemonSession(f.home.cfg.Project)}
+	if closed.Disposition == nil || *closed.Disposition != "verified" || closed.Request == nil || closed.Request.Actor != actor ||
+		closed.Request.Outcome != "closed" || closed.Request.Code != nil || closed.Request.ExpectedRevision == nil ||
+		closed.Request.Revision == nil || closed.Request.RequestID == "" {
+		t.Fatalf("the child did not retain the owning daemon's verified Close: %+v", closed)
+	}
+	if read := f.proxy.completedCloseRead(mark, child.Key, *closed.Request.ExpectedRevision); read == nil ||
+		!read.HeldChildReady || len(read.Blockers) != 0 {
+		t.Fatalf("the owning daemon did not read a ready decision at Close revision %d: %+v", *closed.Request.ExpectedRevision, read)
+	}
+	reconcile("the verified Close", closed)
+	original := closeWrites("the verified Close", 1)
+	request := *closed.Request
+	evidence := f.verifiedCloseEvent(child.Key, request.RequestID, actor)
+	receiptBody := map[string]any{"request_id": request.RequestID, "expected_revision": *request.ExpectedRevision}
+	readReceipt := func(label string) []byte {
+		t.Helper()
+		return f.callWith(f.clients[f.home], label, http.MethodPost, closePath, receiptBody, http.StatusOK)
+	}
+	if body := readReceipt("child-close-saved-answer"); !bytes.Equal(body, original) {
+		t.Fatal("the stored Close answer differs from the daemon's original response")
+	}
+	requireReplayUnchanged := func(label string) {
+		t.Helper()
+		reconcile(label, f.readClose(label+"-close-state", child.Key))
+		closeWrites(label, 1)
+		var closedEvents, finalizations int
+		for _, event := range scratchEventsOf(t, f.board.base, child.Key) {
+			switch event.Type {
+			case "issue.closed":
+				closedEvents++
+			case "pull_request.finalized":
+				var delivery composedFinalization
+				if err := json.Unmarshal(event.Payload, &delivery); err != nil {
+					t.Fatal(err)
+				}
+				if delivery.Repository == landed.Repository && delivery.Number == landed.Number {
+					finalizations++
+					delivery.Evidence, delivery.Webhook = fmt.Sprint(event.ID), landed.Webhook
+					if delivery != landed {
+						t.Fatalf("%s changed the protected finalization: %+v", label, delivery)
+					}
+				}
+			}
+		}
+		if finalizations != 1 || closedEvents != 1 || f.home.issue(child.Key).Status != "done" || f.home.issue(owner.issue).Status != "backlog" {
+			t.Fatalf("%s left %d matching protected finalizations and %d Close events, or changed issue status", label, finalizations, closedEvents)
+		}
+		if got := f.verifiedCloseEvent(child.Key, request.RequestID, actor); got != evidence {
+			t.Fatalf("%s changed the verified Close event from %s to %s", label, evidence, got)
+		}
+		if body := readReceipt(label + "-saved-answer"); !bytes.Equal(body, original) {
+			t.Fatalf("%s changed the stored Close answer", label)
+		}
+		requireHeldParent()
+		assertNoWork(label)
+	}
+	f.replayChildDelivery(listener, pool, landed, requireReplayUnchanged)
+	composedCapture(t, f.name+"-complete.json", map[string]any{
+		"case": f.name, "complete": true, "child": child.Key, "parent": owner.issue,
+		"delivery": landed, "close": request, "close_event": evidence,
+	})
+	t.Logf("external child %s: protected merge %s, one signed Close %s at event %s, no task launch; replay unchanged",
+		child.Key, landed.Merge, request.RequestID, evidence)
+}
+
+func (f *composedOutside) replayChildDelivery(listener *statesListener, pool *pgxpool.Pool, landed composedFinalization, compare func(string)) {
+	t := f.t
+	t.Helper()
+	js, err := testnats.Connect(t, f.board.natsURL).JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.StreamInfo(statesNotificationStream)
+	if err != nil || stream.Config.Retention != nats.LimitsPolicy || stream.Config.Duplicates <= 0 {
+		t.Fatalf("read the notification stream with a deduplication window: %v", err)
+	}
+	subject := fmt.Sprintf("notifications.github.example-org.source.pr.%d", landed.Number)
+	read := func(delivery string) *nats.RawStreamMsg {
+		t.Helper()
+		message, err := js.GetLastMsg(statesNotificationStream, subject)
+		if err != nil {
+			t.Fatalf("read the close delivery on %s: %v", subject, err)
+		}
+		var envelope struct {
+			Source   string `json:"source"`
+			Delivery string `json:"source_event_id"`
+			Dedupe   string `json:"dedupe_key"`
+		}
+		if err := json.Unmarshal(message.Data, &envelope); err != nil || envelope.Source != "github" ||
+			envelope.Delivery != delivery || envelope.Dedupe != "github."+delivery || message.Sequence == 0 ||
+			message.Header.Get(nats.MsgIdHdr) != envelope.Dedupe+":"+subject {
+			t.Fatalf("the notification at %s did not identify the delivery %s", subject, delivery)
+		}
+		return message
+	}
+	var consumerCreated time.Time
+	settled := func(message *nats.RawStreamMsg, delivery string) {
+		t.Helper()
+		testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "Dispatch to acknowledge "+delivery, func() bool {
+			info, err := js.ConsumerInfo(statesNotificationStream, consumernames.DispatchDeliveryDurable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if consumerCreated.IsZero() {
+				consumerCreated = info.Created
+			}
+			if !info.Created.Equal(consumerCreated) {
+				t.Fatal("the Dispatch delivery consumer changed during replay")
+			}
+			return info.AckFloor.Stream >= message.Sequence
+		})
+		var applied bool
+		if err := pool.QueryRow(t.Context(), `select exists (
+			select 1 from applied_deliveries where delivery_id = $1 and effect in ('pull_request_head', 'pull_request_event'))`,
+			delivery).Scan(&applied); err != nil || !applied {
+			t.Fatalf("the acknowledged delivery %s did not record a pull request effect: %v", delivery, err)
+		}
+	}
+	notice := landed.Webhook
+	original := read(notice.id)
+	settled(original, notice.id)
+	compare("before-delivery-replay")
+	if time.Since(original.Time) >= stream.Config.Duplicates {
+		t.Fatal("the original delivery left the notification stream's deduplication window")
+	}
+	listener.postEncoded("pull_request", notice.id, []byte(notice.body))
+	replay := read(notice.id)
+	if replay.Sequence != original.Sequence || !bytes.Equal(replay.Data, original.Data) {
+		t.Fatalf("the exact replay stored a new copy at stream sequence %d rather than %d", replay.Sequence, original.Sequence)
+	}
+	settled(replay, notice.id)
+	compare("after-exact-delivery-replay")
+	redelivery := uuid.NewString()
+	listener.postEncoded("pull_request", redelivery, []byte(notice.body))
+	newCopy := read(redelivery)
+	if newCopy.Sequence <= original.Sequence {
+		t.Fatal("the stream check cannot see a newly stored delivery")
+	}
+	settled(newCopy, redelivery)
+	compare("after-new-delivery-reaches-dispatch")
 }
 
 func composedOutsideGrantDeliversVerifiedClose(t *testing.T) {

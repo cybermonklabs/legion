@@ -40,18 +40,43 @@ func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer)
 		where h.issue_key = $1 and h.attribution_complete order by h.repo, h.number`, func(row pgx.Rows) error {
 		var p TaskPull
 		var facts taskPullState
-		var confirmed bool
 		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
-			&facts.joinedMerge, &facts.pendingJoiner, &confirmed, &facts.carriedReceipts,
+			&facts.joinedMerge, &facts.pendingJoiner, &facts.repositoryConfirmed, &facts.carriedReceipts,
 			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt); err != nil {
 			return err
 		}
 		if w.Plan != nil {
-			p.Protected = p.Protected && confirmed && commitid.Valid(p.Head) && !commitid.Zero(p.Head)
+			p.Protected = p.Protected && facts.repositoryConfirmed && commitid.Valid(p.Head) && !commitid.Zero(p.Head)
 		}
 		w.addPull(p, facts)
 		return nil
 	})
+}
+
+type UnplannedDelivery struct {
+	Repository, Branch, Merge, Finalization      string
+	PullRequest                                  int
+	RepositoryID, PullID, SourceRepoID, SourceID int64
+}
+
+// UnplannedCloseDelivery verifies the current attribution and finalization without a task receipt.
+func (w *TaskWorkflow) UnplannedCloseDelivery(ctx context.Context, q store.Queryer, pull *TaskPull) (*UnplannedDelivery, error) {
+	facts := w.pullFacts(pull)
+	if pull.State != "merged" || !facts.repositoryConfirmed || facts.repositoryID <= 0 || facts.pullRequestID <= 0 ||
+		!commitid.Valid(pull.Head) || commitid.Zero(pull.Head) || w.DeliveryMerge(pull) == "" {
+		return nil, nil
+	}
+	reader := dependencyResultsReader{q: q}
+	delivery, err := reader.protectedPullFinalization(ctx, w, pull)
+	if err != nil || delivery == nil {
+		return nil, err
+	}
+	return &UnplannedDelivery{
+		Repository: delivery.result.Repository, Branch: delivery.base, Merge: delivery.result.Revision,
+		Finalization: delivery.result.Evidence, PullRequest: delivery.pull,
+		RepositoryID: delivery.repositoryID, PullID: delivery.pullID,
+		SourceRepoID: facts.repositoryID, SourceID: facts.pullRequestID,
+	}, nil
 }
 
 // UndeliveredPositionalMerges reports selected tasks with a pull but no merge

@@ -28,6 +28,7 @@ type taskPullState struct {
 	joinedMerge, pendingJoiner                      string
 	repositoryID, pullRequestID                     int64
 	stateAt                                         *time.Time
+	repositoryConfirmed                             bool
 	unownedJoin                                     bool
 	currentConflict                                 bool
 	namedObservationOnly                            bool

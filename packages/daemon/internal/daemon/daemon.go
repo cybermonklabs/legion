@@ -351,6 +351,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if o.owedPasses != nil {
 			o.owedPasses(workflow.owedPasses)
 		}
+		if o.taskQueueReady != nil {
+			o.taskQueueReady(workflow.taskIssues)
+		}
 		workflow.catchUpRetryDelay, workflow.catchUpRootTimeout = o.catchUpRetry, o.catchUpRootTimeout
 		workflow.refreshClock = o.refreshClock
 		workflow.controllerTicks = o.controllerTicks

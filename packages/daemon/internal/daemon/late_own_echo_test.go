@@ -218,7 +218,12 @@ func (r *ownerMoveRig) closesDelivered() {
 			Head: merge.Head, Merge: merge.SHA, State: "merged", Base: merge.Base, Protected: true}}
 		snapshot.Checks = nil
 	})
-	w := workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
+	w := workflowRuntime{pool: r.pool, records: r.records, engine: r.engine, closeState: func(_ context.Context, issue string) (dispatch.CloseState, error) {
+		if issue != ownerMoveChild {
+			return dispatch.CloseState{}, fmt.Errorf("unexpected Close read of %s", issue)
+		}
+		return dispatch.CloseState{Issue: ownerMoveChild, State: "open", Revision: shown.seq}, nil
+	}}
 	if err := w.closeDelivered(r.t.Context(), snapshot); err != nil {
 		r.t.Fatalf("request the child's verified close: %v", err)
 	}

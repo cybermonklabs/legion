@@ -385,6 +385,9 @@ type parentRowMove struct {
 }
 
 func (r *Reconcile) moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parentRowCandidate) (parentRowMove, error) {
+	if err := LockRepositoryHeadWrites(ctx, tx, []string{row.repo, row.urlRepo}); err != nil {
+		return parentRowMove{}, err
+	}
 	for _, key := range []string{row.repo, row.urlRepo} {
 		if err := lockHeadLinkReadOf(ctx, tx, key, row.number); err != nil {
 			return parentRowMove{}, err

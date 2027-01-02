@@ -209,7 +209,8 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, preview)
 			_ = current.TransferTaskSlotKeys(preview, input.Transfers)
 		})
-		graphWrite = len(input.Transfers) != 0 || changesTaskPlanGraph(current, planID, tasks)
+		graphWrite = len(input.Transfers) != 0 || changesTaskPlanGraph(current, planID, tasks) ||
+			current != nil && current.MergeMode != input.MergeMode
 	} else if !textEdit {
 		var ok bool
 		actor, ok = s.RequireActor(w, r, input.Actor)
@@ -232,7 +233,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		if graphWrite {
 			dependencies, err = issuekit.Of(s.Server).LockPlanDependencies(ctx, tx, issuekit.PlanLock{
 				Caller: writer.CallerProject,
-				Plan:   workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks},
+				Plan:   workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks, MergeMode: input.MergeMode},
 				Carry: func(held *workflowstore.Plan, tasks []workflowstore.PlanTask) {
 					held.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
 					_ = held.TransferTaskSlotKeys(tasks, input.Transfers)
@@ -316,6 +317,11 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	var reasons map[string]string
 	var passesOver bool
 	if taskForm {
+		if input.MergeMode == workflowstore.ExplicitMerges && previous != nil && previous.ID == planID &&
+			previous.Document != nil && document.Version < previous.Document.Version {
+			s.WriteHandlerError(w, r, core.ErrReportStale)
+			return
+		}
 		if err := s.bindPlanTaskIdentities(ctx, tx, key, document, tasks); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -346,6 +352,26 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			core.WriteError(w, r, apicode.PlanInput, err.Error())
 			return
 		}
+		if previous != nil && previous.MergeMode == workflowstore.ExplicitMerges && input.MergeMode == "" {
+			core.WriteError(w, r, apicode.PlanInput, "a legacy write cannot replace the explicit merge graph")
+			return
+		}
+		if input.MergeMode == "" && (!previous.TaskForm() || previous.ID != planID) {
+			// A new legacy selection must commit before activation can take the exclusive lock.
+			if _, err := tx.Exec(ctx, `select pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtext('dispatch-named-merge-activation'), 0)`); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			var active bool
+			if err := tx.QueryRow(ctx, `select `+workflowstore.NamedMergesActiveSQL).Scan(&active); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			if active {
+				core.WriteError(w, r, apicode.PlanInput, `a new task plan requires merge_mode "explicit" after named merge activation`)
+				return
+			}
+		}
 		previous.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
 		if err := previous.TransferTaskSlotKeys(tasks, input.Transfers); err != nil {
 			core.WriteError(w, r, apicode.PlanInput, err.Error())
@@ -359,7 +385,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if !graphWrite && changesTaskPlanGraph(previous, planID, tasks) {
+		if !graphWrite && (changesTaskPlanGraph(previous, planID, tasks) || previous != nil && previous.MergeMode != input.MergeMode) {
 			s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportConflict, "the plan's dependencies changed while it was being selected"))
 			return
 		}
@@ -367,8 +393,12 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			s.WriteHandlerError(w, r, dependencies.Refusal)
 			return
 		}
-		candidate := &workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks}
+		candidate := &workflowstore.Plan{ID: planID, Issue: key, Project: project, Document: &document, Tasks: tasks, MergeMode: input.MergeMode}
 		if err := issuekit.PreparePlanDependencies(ctx, tx, writer.CallerProject, previous, candidate); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if err := s.bindApprovedTaskChecks(ctx, tx, writer.CallerProject, previous, candidate); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -419,6 +449,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
 		ID: planID, Issue: key, Project: &project, Source: input.Source,
 		Generation: input.Generation, Document: document, Tasks: tasks, Group: input.PlanGroup,
+		MergeMode:       input.MergeMode,
 		CancelAll:       len(tasks) == 0 && len(reasons) != 0,
 		PassesOverOwner: passesOver,
 	}, actor, time.Now())
@@ -443,6 +474,9 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		return
 	case errors.Is(err, workflowstore.ErrPlanOtherIssue):
 		core.WriteError(w, r, apicode.PlanOtherIssue, otherIssueText(ctx, err))
+		return
+	case errors.Is(err, workflowstore.ErrTaskStale):
+		s.WriteHandlerError(w, r, core.ErrReportStale)
 		return
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
@@ -648,7 +682,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 			return nil, nil, err
 		}
 	}
-	if changesTaskPlanGraph(write.previous, selected.ID, selected.Tasks) {
+	if changesTaskPlanGraph(write.previous, selected.ID, selected.Tasks) || write.previous != nil && write.previous.MergeMode != selected.MergeMode {
 		if _, err := tx.Exec(ctx, `select check_states_owe($1) where exists (
 			select from workflow_task_attempt_inputs where issue_key = $1)`, write.issue); err != nil {
 			return nil, nil, err
@@ -695,7 +729,8 @@ func changesTaskPlanGraph(previous *workflowstore.Plan, planID string, tasks []w
 		if !found || prior.TaskKey() != task.TaskKey() || prior.ChildIssue != task.ChildIssue ||
 			prior.Checking() != task.Checking() || (prior.Role == workflowstore.RoleAcceptance) != (task.Role == workflowstore.RoleAcceptance) ||
 			prior.Joins() != task.Joins() || prior.HasProducerRole() != task.HasProducerRole() ||
-			!reflect.DeepEqual(prior.Merges, task.Merges) ||
+			prior.MergeOf != task.MergeOf || !reflect.DeepEqual(prior.Merges, task.Merges) ||
+			!reflect.DeepEqual(prior.Check, task.Check) ||
 			!stringSlicePointersEqual(prior.Needs, task.Needs) || !slices.Equal(prior.Attests, task.Attests) {
 			return true
 		}

@@ -37,6 +37,7 @@ type (
 type storedTaskDefinition struct {
 	PlanTask
 	TaskAuthority
+	MergeSource     string             `json:"merge_source,omitempty"`
 	CustodyPrevious *string            `json:"custody_previous,omitempty"`
 	LaunchRoleTypes map[int64]string   `json:"launch_role_types,omitempty"`
 	RevokedByFold   bool               `json:"revoked_by_fold,omitempty"`
@@ -389,6 +390,9 @@ func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *T
 		}
 	}
 	stored := storedTaskDefinition{PlanTask: task, TaskAuthority: authority}
+	if duty, merge := w.explicitMergeDuty(task); merge {
+		stored.MergeSource = duty.serves
+	}
 	if authority.TeamIssue != "" && authority.TeamIssue != w.Issue {
 		if slot.Attempt == "" {
 			stored.CustodyPrevious = new("")

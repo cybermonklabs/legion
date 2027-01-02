@@ -144,6 +144,12 @@ func (l *statesListener) postAs(event, delivery string, body map[string]any, tar
 	if err != nil {
 		t.Fatalf("encode the %s delivery: %v", event, err)
 	}
+	l.postEncoded(event, delivery, encoded, target...)
+}
+
+func (l *statesListener) postEncoded(event, delivery string, encoded []byte, target ...statesHookTarget) {
+	t := l.t
+	t.Helper()
 	mac := hmac.New(sha256.New, []byte(statesWebhookSecret))
 	mac.Write(encoded)
 	request, err := http.NewRequest(http.MethodPost, l.base+"/webhook/github", bytes.NewReader(encoded))

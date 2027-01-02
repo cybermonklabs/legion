@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -221,7 +222,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	task, exact := taskLaunchFrom(ctx)
 	spec := runtime.SpawnSpec{Env: map[string]string{}, Secrets: maps.Clone(s.secrets)}
 	var resolved claimRole
+	authoredCheck := exact && task.Definition.Check != nil
 	attests := exact && len(task.Definition.Attests) != 0
+	checksWork := authoredCheck || attests
 	if !exact {
 		var err error
 		resolved, err = s.resolveRole(ctx, c)
@@ -247,6 +250,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		}
 		if task.usesTaskWorktree() {
 			worktree := task.taskWorktree(c.Issue)
+			worktree.Revision = cmp.Or(task.Placement.CheckoutRevision, worktree.Revision)
 			spec.TaskWorktree = &worktree
 		}
 		if task.Placement.Workspace == "pod" && task.PodUID == "" {
@@ -263,7 +267,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err != nil {
 			return runtime.SpawnSpec{}, err
 		}
-		if attests || !claim.IsBuiltin(c.Role) && task.Definition.RolePrompt == nil {
+		if checksWork || !claim.IsBuiltin(c.Role) && task.Definition.RolePrompt == nil {
 			spec.RoleType = string(resolved.def.Type)
 		}
 		if task.PreparePod != nil {
@@ -287,7 +291,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			spec.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: string(resolved.app), Profile: profile}
 		}
 	}
-	commits := resolved.commits && !attests
+	commits := resolved.commits && !checksWork
 	reviews := stepplan.ReviewWorker(c.Role, commits)
 	spec.Model, spec.Backend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
 	spec.PlanRole = resolved.source == stepplan.SourcePlan
@@ -296,7 +300,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	attestingProducerRole := attests && resolved.commits
+	attestingProducerRole := checksWork && resolved.commits
 	promptPaths, err := s.rolePromptPaths(c, resolved, repositoryRole.Mode, attestingProducerRole)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
@@ -343,6 +347,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			spec.ReviewBase = baseCommit
 			spec.ReviewCheckoutOnly = !reviewTask
 		}
+		if authoredCheck {
+			spec.ReviewCheckoutOnly = true
+		}
 	}
 	var reviewerEnv map[string]string
 	if s.hostWorkspaces && s.ensureWorkspace != nil && !spec.Repository.IsZero() {
@@ -367,13 +374,18 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	addressing := addressingFragment(s.project, c, architect, retro, spec.Repository, spec.DefaultBranch, reach, corrected)
 	if attestingProducerRole {
 		addressing += " Check the assigned work at the revision in your task. Report the full revision and a pass or fail verdict."
-		if !attestsWithImplementationRole(task.Definition, task.Definition.Type) &&
+		if !authoredCheck && !attestsWithImplementationRole(task.Definition, task.Definition.Type) &&
 			attestsWithImplementationRole(task.Definition, string(resolved.def.Type)) &&
 			task.Definition.Merges != nil && *task.Definition.Merges && !s.runsAgentProgram(c, spec.Backend) {
 			addressing += " " + nativeResultPullInstruction
 		}
 	}
-	if attests {
+	if authoredCheck {
+		addressing += " Run the approved check at the assigned revision. Do not push changes as part of this check."
+		if task.Definition.Role != "acceptance" {
+			addressing += " Do not pass work you wrote."
+		}
+	} else if attests {
 		addressing += " Run the applicable manual checks at the assigned revision. Do not pass work you wrote. For text-only cleanup that leaves behavior unchanged, get an independent subagent review of the edit before approval. If you rerun a check solely for cleanup, keep the tested revision. Return behavior changes or uncertain or disputed edits to the implementer."
 	}
 	if OwnsPlan(c) {

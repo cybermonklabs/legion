@@ -607,7 +607,7 @@ func TestAStateMarkWaitingOnAnEventHonorsTheFence(t *testing.T) {
 				releaseEvent := sync.OnceFunc(func() { close(release) })
 				defer releaseEvent()
 				go func() {
-					_, err := writeWindowFacts(ctx, events, repo.full, 7, "head-7", row.touch, func(tx pgx.Tx) (bool, error) {
+					_, err := writeWindowFacts(ctx, events, repo.full, 7, "head-7", windowFactWrite{touch: row.touch}, func(tx pgx.Tx) (bool, error) {
 						if !row.touch {
 							if _, err := tx.Exec(ctx, `update pull_request_window_facts set updated_at = clock_timestamp()
 								where repo = $1 and number = 7`, repo.full); err != nil {

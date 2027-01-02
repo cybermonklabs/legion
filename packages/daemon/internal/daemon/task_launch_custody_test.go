@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -30,6 +31,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const custodyTestIssue = "LEGION-209"
@@ -43,6 +46,104 @@ func taskCustodyTestStore(t *testing.T) *store.Store {
 		t.Fatal(err)
 	}
 	return st
+}
+
+func TestDefaultPlanKeepsTheAdoptedPullAcrossNamedMergeActivation(t *testing.T) {
+	t.Parallel()
+	st := taskCustodyTestStore(t)
+	records := record.NewStore()
+	w := &workflowRuntime{
+		pool: st.Pool(), bootStore: st, records: records,
+		dispatchProject: "LEGION", projectID: "legion",
+		engine: workflow.New(records, workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core),
+	}
+	const repo, number = "acme/widgets", 41
+	roles := []taskgraph.Role{
+		{Name: "tester", Type: "testing"}, {Name: "reviewer", Type: "review", Together: true},
+		{Name: "acceptance", Agent: "owner"},
+	}
+	for _, tc := range []struct {
+		name   string
+		active bool
+	}{
+		{name: "earlier Dispatch omits activation"},
+		{name: "activated Dispatch receives a named merge", active: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writes := make(chan dispatch.TaskPlanWrite, 1)
+			const issuePath = "/api/v2/issues/" + custodyTestIssue
+			planID := workflow.PlanID(custodyTestIssue, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, in *http.Request) {
+				out.Header().Set("Content-Type", "application/json")
+				switch in.Method + " " + in.URL.Path {
+				case http.MethodGet + " " + issuePath + "/workflow":
+					facts := map[string]any{"issue": custodyTestIssue, "project": "LEGION", "open": true,
+						"opening_pull_request": report.ResultPullRequest{Repository: repo, Number: number}}
+					if tc.active {
+						facts["named_merges_active"] = true
+					}
+					_ = json.NewEncoder(out).Encode(facts)
+				case http.MethodPut + " " + issuePath + "/plans/" + planID:
+					var plan dispatch.TaskPlanWrite
+					if err := json.NewDecoder(in.Body).Decode(&plan); err != nil {
+						http.Error(out, err.Error(), http.StatusBadRequest)
+						return
+					}
+					select {
+					case writes <- plan:
+					default:
+						http.Error(out, "the daemon already wrote a plan", http.StatusConflict)
+						return
+					}
+					_ = json.NewEncoder(out).Encode(dispatch.WorkflowPlan{
+						ID: planID, Source: plan.Source, Generation: int64(plan.Generation), MergeMode: plan.MergeMode, Tasks: plan.Tasks,
+					})
+				default:
+					http.NotFound(out, in)
+				}
+			}))
+			t.Cleanup(server.Close)
+			client := dispatch.New(server.URL, 1, server.Client().Transport)
+			snapshot, err := client.WorkflowSnapshot(t.Context(), custodyTestIssue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := w.selectDefaultTaskPlan(t.Context(), client, snapshot, 1, roles, false); err != nil {
+				t.Fatal(err)
+			}
+			var write dispatch.TaskPlanWrite
+			select {
+			case write = <-writes:
+			default:
+				t.Fatal("Dispatch received no plan")
+			}
+			var acceptance *dispatch.WorkflowTask
+			var mergers []dispatch.WorkflowTask
+			for i := range write.Tasks {
+				task := &write.Tasks[i]
+				if task.PullRequest != 0 {
+					if acceptance != nil || task.Role != "acceptance" || task.Repository != repo || task.PullRequest != number {
+						t.Fatalf("the opening pull was bound to a second or incorrect task: %+v", task)
+					}
+					acceptance = task
+				}
+				if task.Role == "merger" {
+					mergers = append(mergers, *task)
+				}
+			}
+			if acceptance == nil {
+				t.Fatal("no task accepted the original pull")
+			}
+			if tc.active {
+				if write.MergeMode != dispatch.ExplicitMerges || acceptance.Merges != nil || len(mergers) != 1 ||
+					mergers[0].ID == acceptance.ID || mergers[0].MergeOf != acceptance.ID {
+					t.Fatalf("activated Dispatch received %+v; want a named merge of the accepted pull", write)
+				}
+			} else if write.MergeMode != "" || len(mergers) != 0 || acceptance.Merges == nil || !*acceptance.Merges {
+				t.Fatalf("earlier Dispatch received %+v; want the original pull binding and no named merge", write)
+			}
+		})
+	}
 }
 
 func TestFoldCleanupWaitsForALiveTaskAndAccountsForTheGoneLocator(t *testing.T) {

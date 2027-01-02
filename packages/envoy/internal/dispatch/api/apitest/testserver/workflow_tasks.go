@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type TaskWorkflowRig struct {
@@ -41,6 +42,13 @@ func NewTaskWorkflowRig(t *testing.T) TaskWorkflowRig {
 		issue = tour.Issue(t)
 	}
 	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+}
+
+func NewActivatedTaskWorkflowRig(t *testing.T) TaskWorkflowRig {
+	t.Helper()
+	rig := NewTaskWorkflowRig(t)
+	storetest.ActivateNamedMergeFixture(t, rig.Database)
+	return rig
 }
 
 // NewTaskWorkflowRigOnStore serves task workflow routes on the supplied database.

@@ -37,6 +37,12 @@
         "integer"
       ]
     },
+    "merge_mode": {
+      "enum": [
+        "explicit"
+      ],
+      "type": "string"
+    },
     "passes_over_version": {
       "type": "integer"
     },

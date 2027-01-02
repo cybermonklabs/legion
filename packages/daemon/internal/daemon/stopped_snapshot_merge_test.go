@@ -65,24 +65,31 @@ func serveQuietHistory(w http.ResponseWriter, r *http.Request, key string, revis
 // readDeliveredSnapshotOf has the task queue read Dispatch's snapshot of key as edit leaves it: by
 // default, its attempt delivered, its pull request merged into protected main and its check passed.
 // It is the read a pull_request.finalized asks for.
-func readDeliveredSnapshotOf(t *testing.T, st *store.Store, records record.Store, engine *workflow.Engine, key string, edit func(*dispatch.WorkflowSnapshot)) {
+func readDeliveredSnapshotOf(t *testing.T, st *store.Store, records record.Store, engine *workflow.Engine, key, closeBlocker string, edit func(*dispatch.WorkflowSnapshot)) {
 	t.Helper()
 	snapshot := deliveredSnapshot(key, edit)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveQuietHistory(w, r, key, snapshot.Revision) {
 			return
 		}
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+key+"/workflow" {
-			http.NotFound(w, r)
-			return
-		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(snapshot)
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/workflow":
+			_ = json.NewEncoder(w).Encode(snapshot)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/close":
+			state := dispatch.CloseState{Issue: key, Revision: snapshot.Revision, State: "open", Blockers: []dispatch.CloseBlocker{}}
+			if closeBlocker != "" {
+				state.Blockers = append(state.Blockers, dispatch.CloseBlocker{Rule: closeBlocker})
+			}
+			_ = json.NewEncoder(w).Encode(state)
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	t.Cleanup(server.Close)
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	w := &workflowRuntime{bootStore: st, pool: st.Pool(), records: records, engine: engine, dispatch: client, dispatchProject: "LEGION",
-		projectID: "legion", log: quietLogger(), now: time.Now, issueReconcileWake: make(chan struct{}, 1)}
+		projectID: "legion", log: quietLogger(), now: time.Now, issueReconcileWake: make(chan struct{}, 1), closeState: client.ReadCloseState}
 	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 	})
@@ -155,7 +162,7 @@ func TestASnapshotMergeDuringAStopRecordsNoDeliveryAndStartsNoAgent(t *testing.T
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			status := seedStoppedMergeIssue(t, pool, records, engine, key, stopped)
 			before := readStoppedMergeRows(t, pool, key)
-			readDeliveredSnapshotOf(t, st, records, engine, key, func(s *dispatch.WorkflowSnapshot) { s.Status = status })
+			readDeliveredSnapshotOf(t, st, records, engine, key, "", func(s *dispatch.WorkflowSnapshot) { s.Status = status })
 			after := readStoppedMergeRows(t, pool, key)
 			if !stopped {
 				if after.deliveredRuns != 1 {
@@ -176,12 +183,7 @@ func TestASnapshotMergeDuringAStopRecordsNoDeliveryAndStartsNoAgent(t *testing.T
 	}
 }
 
-// TestAnUnrelatedMergeIntoAnotherBranchGivesTheRunNoDelivery is the snapshot route's refusal of the
-// unrelated pull request flow_membership_test.go lost with the retired GitHub consumer (#42 on
-// unrelated-work there). The snapshot names no head branch: only the base each pull request merged
-// into, and whether that base is protected. A merge into an unprotected branch beside the run's own
-// makes closesDelivered refuse the whole read, so no pull request of it is credited. The run's own
-// merge alone is the control that the same read records the delivery.
+// Only Dispatch decides whether the merged pulls satisfy delivery before the daemon credits the run.
 func TestAnUnrelatedMergeIntoAnotherBranchGivesTheRunNoDelivery(t *testing.T) {
 	t.Parallel()
 	for _, unrelated := range []bool{true, false} {
@@ -192,7 +194,11 @@ func TestAnUnrelatedMergeIntoAnotherBranchGivesTheRunNoDelivery(t *testing.T) {
 			pool, records := st.Pool(), record.NewStore()
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			seedStoppedMergeIssue(t, pool, records, engine, key, false)
-			readDeliveredSnapshotOf(t, st, records, engine, key, func(s *dispatch.WorkflowSnapshot) {
+			blocker := ""
+			if unrelated {
+				blocker = "CLOSE_DELIVERY_MISSING"
+			}
+			readDeliveredSnapshotOf(t, st, records, engine, key, blocker, func(s *dispatch.WorkflowSnapshot) {
 				if unrelated {
 					s.PullRequests = append(s.PullRequests, dispatch.WorkflowPull{Repository: "acme/widgets", Number: 43,
 						Head: strings.Repeat("c", 40), Merge: strings.Repeat("d", 40), State: "merged", Base: "unrelated-work"})

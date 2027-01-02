@@ -1,0 +1,4 @@
+kind: Changed
+body: The plan registration tool shows the task that each named merger delivers.
+custom:
+  Issue: INFRA-3570

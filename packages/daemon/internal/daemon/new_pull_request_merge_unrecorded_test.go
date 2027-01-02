@@ -24,12 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A pull request opened after the upgrade has no pull_requests row: the GitHub intake consumer
-// that wrote one was deleted (4e533335). Dispatch records the pull request and its merge, and its
-// pull_request.finalized makes the daemon read the workflow snapshot again. That snapshot is enough
-// to ask the issue's verified close. It does not record the merge as the run's delivery:
-// flow_runs.delivered_at has one writer, workflow.Engine.deliveryOfRun, reached only through
-// Engine.TakeMerge, which the workflow core calls only for a pull request whose row is merged.
+// Dispatch's recorded merge can deliver a run without a pull_requests row in the daemon.
 func TestANewPullRequestsMergeIsRecordedAsTheRunsDelivery(t *testing.T) {
 	t.Parallel()
 	st := openOutboxStore(t, isolatedOutboxPool(t))
@@ -59,18 +54,21 @@ func TestANewPullRequestsMergeIsRecordedAsTheRunsDelivery(t *testing.T) {
 		if serveQuietHistory(w, r, key, snapshot.Revision) {
 			return
 		}
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+key+"/workflow" {
-			http.NotFound(w, r)
-			return
-		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(snapshot)
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/workflow":
+			_ = json.NewEncoder(w).Encode(snapshot)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/close":
+			_ = json.NewEncoder(w).Encode(dispatch.CloseState{Issue: key, Revision: snapshot.Revision, State: "open", Blockers: []dispatch.CloseBlocker{}})
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	t.Cleanup(s.Close)
 	client := dispatch.New(s.URL, 1, s.Client().Transport)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	w := &workflowRuntime{bootStore: st, pool: pool, records: records, engine: engine, dispatch: client, dispatchProject: "LEGION",
-		projectID: "legion", log: quietLogger(), now: time.Now, issueReconcileWake: make(chan struct{}, 1)}
+		projectID: "legion", log: quietLogger(), now: time.Now, issueReconcileWake: make(chan struct{}, 1), closeState: client.ReadCloseState}
 	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 	})

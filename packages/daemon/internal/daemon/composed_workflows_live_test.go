@@ -51,6 +51,7 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		"handover":                      composedHandover,
 		"subset":                        composedSubset,
 		"outside-verified-close":        composedOutsideGrantDeliversVerifiedClose,
+		"unplanned-child-close":         composedExternallyDeliveredChildClosesWithoutWork,
 		"outside-backlog":               composedOutsideBacklog,
 		"launch-identity":               composedLaunchIdentity,
 		"review-pass-first":             composedReviewPassFirst,

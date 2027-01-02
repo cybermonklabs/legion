@@ -78,8 +78,8 @@ func (s *Server) verifiedCloseState(ctx context.Context, key, verification strin
 		answer := issueCloseState{Issue: key, Blockers: []issuekit.IssueCloseBlocker{}}
 		err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			issue := model.Issue{Key: key}
-			if err := tx.QueryRow(ctx, `select project_key, status, last_seq from issues where key = $1`, key).
-				Scan(&issue.Project, &issue.Status, &issue.LastSeq); err != nil {
+			if err := tx.QueryRow(ctx, `select project_key, status, last_seq, parent_key from issues where key = $1`, key).
+				Scan(&issue.Project, &issue.Status, &issue.LastSeq, &issue.Parent); err != nil {
 				return err
 			}
 			answer.Revision = int64(issue.LastSeq)
@@ -101,10 +101,12 @@ func (s *Server) verifiedCloseState(ctx context.Context, key, verification strin
 				if verification != "" {
 					answer.Verification = &issuekit.IssueCloseVerification{Selection: verification}
 				}
-				blocks, err := issuekit.Of(s.Server).VerifiedCloseBlockers(ctx, tx, issue, read, sees, nil, answer.Verification)
+				details := issuekit.CloseDecisionDetails{Verification: answer.Verification}
+				blocks, err := issuekit.Of(s.Server).VerifiedCloseBlockers(ctx, tx, issue, read, sees, nil, false, &details)
 				if err != nil {
 					return err
 				}
+				answer.HeldChildReady = details.HeldChildReady
 				if answer.Verification != nil && answer.Verification.Deliveries == nil {
 					answer.Verification = nil
 				}

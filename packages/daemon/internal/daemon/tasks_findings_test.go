@@ -389,12 +389,16 @@ func finishFindingMerge(r *tasksRig, client *dispatch.HTTPClient, listener *idle
 		}
 		return false
 	})
-	receipt := merger.submit(t, client, report.Facts{Summary: "Merged the change.", Commit: head,
-		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: number, MergeCommit: merged}})
+	receipt := merger.submit(t, client, protectedMergeReport("Merged the change.", head,
+		report.ResultPullRequest{Repository: liveRepo, Number: number, MergeCommit: merged}))
 	merger.worker.endTurn()
 	t.Logf("the same merger finished attempt %s launch %d with receipt %s at protected head %s",
 		merger.start.Run, merger.start.Launch, receipt.ID, merged)
 	return merged, finalizationSeq
+}
+
+func protectedMergeReport(summary, head string, pull report.ResultPullRequest) report.Facts {
+	return report.Facts{Summary: summary, Commit: head, PullRequest: &pull}
 }
 
 func findingInbox(t *testing.T, listener *idleRigListener, bus *nats.Conn, worker *stepClaimant) (<-chan idleRigEnvelope, *nats.Subscription) {

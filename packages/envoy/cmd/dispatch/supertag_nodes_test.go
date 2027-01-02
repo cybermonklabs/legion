@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -44,6 +45,56 @@ var closedSupertags = []string{
 	"plan_task", "plan_role", "check", "result", "decision", "reading", "criterion",
 	"constraint", "lens", "lens_kind", "risk", "comment", "message", "person", "session", "role",
 	"page", "interaction", "delivery_attempt", "component", "conclusion", "supersession", "supertag", "attribute",
+}
+
+func TestNamedMergeMigrationsKeepThePreviousSchema(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.OpenThroughMigration(t, 20270101221737)
+	pool := database.Pool
+	read := func(version int) pmdoc.BlockSchema {
+		t.Helper()
+		requireEveryBlockTypeCarriesVersion(t, ctx, pool, version)
+		schema, err := schemanodes.Read(ctx, pool)
+		if err != nil {
+			t.Fatalf("build schema %d from the store: %v", version, err)
+		}
+		return schema
+	}
+	want := read(26)
+	planAt := slices.IndexFunc(want.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "plan_task" })
+	if planAt < 0 {
+		t.Fatal("the version 26 store has no plan_task type")
+	}
+	for _, step := range []struct {
+		migration, version int
+		name               string
+		kind               pmdoc.BlockAttributeKind
+		targets            []string
+	}{
+		{20270101221744, 27, "merge_of", pmdoc.BlockAttributeString, nil},
+		{20270101221746, 28, "check", pmdoc.BlockAttributeBlockList, []string{"check"}},
+	} {
+		if err := storetest.MigrateThrough(ctx, database, step.migration); err != nil {
+			t.Fatalf("apply schema migration %d: %v", step.migration, err)
+		}
+		got := read(step.version)
+		want.Version = step.version
+		plan := &want.Types[planAt]
+		plan.Attributes = append(plan.Attributes, pmdoc.BlockAttribute{Name: step.name, BlockAttributeSchema: pmdoc.BlockAttributeSchema{
+			Kind: step.kind, Since: step.version, CreatableSince: step.version, Targets: step.targets,
+		}})
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("migration %d leaves the schema\n%s\nwant the prior schema with only its version and plan_task.%s added\n%s",
+				step.migration, mustMarshal(t, got), step.name, mustMarshal(t, want))
+		}
+		if step.name == "check" {
+			served := pmdoc.AsServed(got).Types[planAt].Attributes.Get("check")
+			if served.CreatableSince != 29 {
+				t.Errorf("check creation opens from schema %d, want 29 so this build only reads it", served.CreatableSince)
+			}
+		}
+	}
 }
 
 func requireClosedSupertagList(t *testing.T, ctx context.Context, pool *store.Pool) {

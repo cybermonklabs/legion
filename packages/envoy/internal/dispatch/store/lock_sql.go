@@ -36,6 +36,22 @@ func LockPullRequestHeads(ctx context.Context, tx pgx.Tx, repo string, numbers [
 	return LockAdvisories(ctx, tx, PullRequestHeadAdvisoryKey, args)
 }
 
+type PullRequestObservationID struct {
+	Repository, PullRequest int64
+}
+
+// LockPullRequestObservations keeps a pull's exact repository proof stable across repository renames.
+func LockPullRequestObservations(ctx context.Context, tx pgx.Tx, identities ...PullRequestObservationID) error {
+	var args []string
+	for _, id := range identities {
+		if id.Repository > 0 && id.PullRequest > 0 {
+			// A GitHub owner/name always contains a slash; IDs cannot take a name's key.
+			args = append(args, fmt.Sprintf("github-id:%d#%d", id.Repository, id.PullRequest))
+		}
+	}
+	return LockAdvisories(ctx, tx, PullRequestHeadAdvisoryKey, args)
+}
+
 // SessionOwnerLock is the namespace for changes to a person's session ownership.
 const SessionOwnerLock = "dispatch-session-owner"
 

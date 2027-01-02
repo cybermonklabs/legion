@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -96,6 +97,39 @@ func TestTaskLaunchReportsCheckoutMismatchWithoutStartingAProcess(t *testing.T) 
 	launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "review", custodyTestAttempt)
 	if err != nil || !found || launch.EndedAt == nil || launch.ProcessGeneration != 0 || launch.ProcessLocator != nil {
 		t.Fatalf("local custody has no durable no-process end: %+v, %t, %v", launch, found, err)
+	}
+}
+
+func TestCheckerLaunchUsesTheProtectedRevisionOfItsNamedDependency(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const reported = "1111111111111111111111111111111111111111"
+	const protected = "2222222222222222222222222222222222222222"
+	snapshot := dispatch.WorkflowSnapshot{
+		Repository: new(repo),
+		Plan:       &dispatch.WorkflowPlan{MergeMode: dispatch.ExplicitMerges},
+		Attempts: []dispatch.WorkflowAttempt{
+			{ID: "producer", Report: &report.Receipt{Facts: report.Facts{Commit: reported}}},
+		},
+	}
+	check := dispatch.WorkflowAttempt{
+		Definition: dispatch.WorkflowTask{
+			ID: "check", Role: "tester", Type: "testing",
+			DependencyInputs: []dispatch.WorkflowDependencyInput{
+				{TaskKey: "deliver", Repository: repo, Revision: protected},
+			},
+		},
+		Inputs: []dispatch.WorkflowInput{{Attempt: "producer", Attests: true}},
+	}
+	slot := dispatch.WorkflowTaskSlot{Key: "check"}
+	binding, err := taskLaunchBinding(snapshot, check, slot, store.SavedTaskLaunch{}, "tester")
+	if err != nil || binding.Repository != repo || binding.PullRequest != 0 || binding.Revision != protected {
+		t.Fatalf("first confirmation requests %+v (%v), want protected dependency %s in %s without a pull request", binding, err, protected, repo)
+	}
+	snapshot.Plan.MergeMode = ""
+	binding, err = taskLaunchBinding(snapshot, check, slot, store.SavedTaskLaunch{}, "tester")
+	if err != nil || binding.Revision != reported {
+		t.Fatalf("legacy confirmation requests revision %s (%v), want the attested report %s", binding.Revision, err, reported)
 	}
 }
 
