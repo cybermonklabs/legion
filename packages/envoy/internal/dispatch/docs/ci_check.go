@@ -357,7 +357,7 @@ func rewordedCIChecks(nodes []*pmdoc.Node, prior *pmdoc.Node) []introducedCIChec
 			held = heldCheckNodes(prior)
 		}
 		before, ok := held[node.ID()]
-		if !ok || CheckAttributesOf(before).ruled() != check.ruled() || sameWordsButBranches(before, node) {
+		if !ok || CheckAttributesOf(before).ruled() != check.ruled() || sameWrittenWordsButBranches(before, node) {
 			continue
 		}
 		reworded = append(reworded, introducedCICheck{blockID: node.ID(), check: check})

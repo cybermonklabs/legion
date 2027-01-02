@@ -353,6 +353,12 @@ func sameWordsButBranches(judged, live *pmdoc.Node) bool {
 	return live != nil && withoutBranches(judged).Equal(withoutBranches(live))
 }
 
+func sameWrittenWordsButBranches(before, after *pmdoc.Node) bool {
+	beforeText, beforeErr := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{withoutBranches(before)}})
+	afterText, afterErr := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{withoutBranches(after)}})
+	return beforeErr == nil && afterErr == nil && beforeText == afterText
+}
+
 func withoutBranches(node *pmdoc.Node) *pmdoc.Node {
 	copied := *node
 	copied.Attrs.Block = maps.Clone(node.Attrs.Block)

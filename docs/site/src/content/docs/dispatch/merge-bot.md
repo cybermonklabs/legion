@@ -315,13 +315,13 @@ record's reader sends: one listing of the keys of each of the issue's pull reque
 one get of each key the listings find. What the reader asks again where such a get finds no message
 is not counted.
 
-A check that carries `ci_check` is ordinary, and CI does not prove it, while it holds a result recorded by hand against its words.
-Its words are its body and every attribute but `branches`: a change of `branches` alone, or another Markdown spelling of the same body, keeps them.
+A check whose `ci_check` names a CI job is ordinary, and CI does not prove it, while it holds a result recorded by hand against its words.
+Its words are its body and every attribute but `branches`: a change of `branches` alone keeps them, and so does another Markdown spelling of a body that holds no `[`.
 A write that gives such a check `ci_check`, or that keeps its `ci_check` and gives it back the words of a hand result, is refused with `400 INVALID_CI_CHECK`.
 Where a browser edit leaves such a check with `ci_check`, settlement takes the `ci_check` off and records a `block.invalid` event that names the rule.
-For a check whose `ci_check` names a CI job, a hand result is refused as CI's to prove (`409 CHECK_PROVED_BY_CI`) only where the check holds no result recorded by hand against its words.
-A check whose `ci_check` names a build-service staging target takes no hand result at all: it needs the staging report (below).
+A hand result on a check whose `ci_check` names a CI job is refused as CI's to prove (`409 CHECK_PROVED_BY_CI`) only where the check holds no result recorded by hand against its words.
 To make such a check CI's, change its words: the results recorded before stay as its history.
+A check whose `ci_check` names a build-service staging target takes no hand result at all: it needs the staging report (below).
 
 For a check that the build-service staging run must prove, set
 `ci_check="bazel://package:target"`. Add `#TestCase` for a specific case, as in

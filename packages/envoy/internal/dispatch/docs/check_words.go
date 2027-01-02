@@ -210,7 +210,8 @@ func CheckTexts(markdown string, offsets []pmdoc.BlockOffset) map[string]string 
 }
 
 // EqualCheckWords reports whether two texts of a check block hold the same words: the same body,
-// however Markdown spells it, and the same attributes, branches aside.
+// however Markdown spells it where neither body holds a bracket that could open a reference to
+// another part of its document, and the same attributes, branches aside.
 func EqualCheckWords(before, after string) bool {
 	beforeOpen, beforeBody, beforeLine := strings.Cut(before, "\n")
 	afterOpen, afterBody, afterLine := strings.Cut(after, "\n")
@@ -227,7 +228,7 @@ func EqualCheckWords(before, after string) bool {
 	if !maps.Equal(beforeAttrs, afterAttrs) {
 		return false
 	}
-	return beforeBody == afterBody || equalCheckBodies(before, after)
+	return beforeBody == afterBody || !strings.ContainsRune(beforeBody+afterBody, '[') && equalCheckBodies(before, after)
 }
 
 func equalCheckBodies(before, after string) bool {
