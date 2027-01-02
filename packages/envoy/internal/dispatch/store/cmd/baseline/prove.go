@@ -75,21 +75,12 @@ func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, err
 		_, _ = fmt.Fprintf(stderr, "prove: no answer: %v\n", err)
 		return exitNoAnswer
 	}
-	var findings []finding
-	for _, baseline := range baselines {
-		found, err := p.history(ctx, baseline)
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "prove: no answer: the history of %s: %v\n", baseline.Name, err)
-			return exitNoAnswer
-		}
-		findings = append(findings, found...)
-	}
-	found, err := p.upgrade(ctx, baselines[len(baselines)-1])
+	findings, err := p.prove(ctx, baselines)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "prove: no answer: the upgrade: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "prove: no answer: %v\n", err)
 		return exitNoAnswer
 	}
-	if findings = append(findings, found...); len(findings) > 0 {
+	if len(findings) > 0 {
 		_, _ = fmt.Fprintln(stdout, "prove: FAILED")
 		return exitFinding
 	}
@@ -105,6 +96,22 @@ type proof struct {
 	scratch string
 	sources *sourceBuilds
 	drivers string
+}
+
+func (p *proof) prove(ctx context.Context, baselines []pgmigrate.Migration) ([]finding, error) {
+	var findings []finding
+	for _, baseline := range baselines {
+		found, err := p.history(ctx, baseline)
+		if err != nil {
+			return nil, fmt.Errorf("the history of %s: %w", baseline.Name, err)
+		}
+		findings = append(findings, found...)
+	}
+	found, err := p.upgrade(ctx, baselines[len(baselines)-1])
+	if err != nil {
+		return nil, fmt.Errorf("the upgrade: %w", err)
+	}
+	return append(findings, found...), nil
 }
 
 func (p *proof) baselines(ctx context.Context) ([]pgmigrate.Migration, error) {
@@ -195,11 +202,6 @@ func (p *proof) migrate(ctx context.Context, database testdb.Scratch, label stri
 	return nil, nil
 }
 
-// history is the history half of baseline: A1 and A2, empty databases its source commit's runner
-// migrated, against B, an empty database this binary's runner migrated over that commit's files
-// and the baseline with the source driver's explicit texts (store.Store.MigrateSetWithAppliedTexts),
-// compared by compareHistory. Its error is a proof it could not make, a read that failed among
-// them; its findings, a proof that fails.
 func (p *proof) history(ctx context.Context, baseline pgmigrate.Migration) ([]finding, error) {
 	from := baseline.Baseline.From
 	_, _ = fmt.Fprintf(p.log, "prove: the history of %s, cut from %s\n", baseline.Name, from)
@@ -296,8 +298,8 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 }
 
 var (
-	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "versions"}
-	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "pending"}
+	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "versions"}
+	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "pending"}
 )
 
 func (p *proof) report(half string, checks []string, o outcome, err error) {

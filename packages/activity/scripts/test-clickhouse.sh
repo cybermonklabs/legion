@@ -13,8 +13,10 @@
 # server's limit in bytes (4 GB by default). The server runs in a session of its own, so the
 # terminal's Ctrl-C reaches this script and COMMAND and not the server. A keeper process starts the
 # server and stays its parent: when this script ends by any signal, SIGKILL too, the keeper kills the
-# server and removes its directory (setpriv from util-linux, on PATH). While the script stops a server
-# that ignores SIGTERM, its next SIGTERM, SIGINT or SIGHUP kills the server.
+# server and removes its directory, and a keeper whose script has already ended starts no server
+# (setpriv from util-linux, on PATH). Only a SIGKILL before the script starts the keeper leaves the
+# directory, with no server in it. While the script stops a server that ignores SIGTERM, its next
+# SIGTERM, SIGINT or SIGHUP kills the server.
 # Example: scripts/test-clickhouse.sh bun test server/surfaces/experiment/grades.clickhouse.test.ts
 set -euo pipefail
 if (($# == 0)); then
@@ -80,15 +82,16 @@ cat > "$dir/config.d/local.xml" <<XML
     </logger>
 </clickhouse>
 XML
-# The keeper's arguments are the server's directory and then the server's command. The
-# kernel sends the server SIGKILL when the keeper ends (setpriv). On SIGTERM, which stop sends, the
-# keeper passes SIGTERM on; on SIGUSR1, which the kernel sends it when this script's shell ends,
-# however it ends, it kills the server. Once the server has exited on either, the keeper removes the
-# directory; a server that exits on its own leaves it, and its error log, to this script. The keeper
-# exits with the server's status.
+# The keeper's arguments are this script's pid, the server's directory and then the server's
+# command. The kernel sends the server SIGKILL when the keeper ends (setpriv). On SIGTERM, which stop
+# sends, the keeper passes SIGTERM on; on SIGWINCH, which the kernel sends it when this script's
+# shell ends, however it ends, it kills the server. Once the server has exited on either, the keeper
+# removes the directory; a server that exits on its own leaves it, and its error log, to this script.
+# The keeper exits with the server's status.
 read -r -d '' keeper_code <<'SH' || true
-dir=$1
-shift
+script=$1
+dir=$2
+shift 2
 asked=
 server=
 ask() {
@@ -96,7 +99,18 @@ ask() {
   [[ -z $server ]] || kill "-$1" "$server" 2>/dev/null || true
 }
 trap 'ask TERM' TERM
-trap 'ask KILL' USR1
+trap 'ask KILL' WINCH
+# The script may have ended before setpriv set the keeper's SIGWINCH, and then the kernel never sends
+# it, or before the trap above, and then the keeper ignored it (SIGWINCH's default). Either way the
+# keeper's parent is no longer the script, so the keeper removes the directory and starts no server.
+read -r stat <"/proc/$$/stat"
+stat=${stat##*) }
+read -r _ parent _ <<<"$stat"
+[[ $parent == "$script" ]] || asked=KILL
+if [[ -n $asked ]]; then
+  rm -rf -- "$dir"
+  exit 0
+fi
 setpriv --pdeathsig KILL -- "$@" &
 server=$!
 # A signal that came before the line above set $server reaches the server here.
@@ -110,8 +124,8 @@ SH
 # setsid makes the keeper the leader of a new session and process group, which the server joins. It
 # does not fork here: a background job of a script without job control is in the script's group, and
 # not its leader. No kill to the script's group reaches a process in another group, so setpriv has the
-# kernel send the keeper SIGUSR1 when this script's shell ends.
-(cd "$dir" && exec setsid -- setpriv --pdeathsig USR1 -- bash -c "$keeper_code" keeper "$dir" \
+# kernel send the keeper SIGWINCH when this script's shell ends.
+(cd "$dir" && exec setsid -- setpriv --pdeathsig WINCH -- bash -c "$keeper_code" keeper "$$" "$dir" \
   "$clickhouse" server --config-file=config.xml) &
 keeper=$!
 url=http://127.0.0.1:$http/

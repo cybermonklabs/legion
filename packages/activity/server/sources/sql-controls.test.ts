@@ -5,54 +5,50 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { processRowWithSetup } from "../process-row";
-import { at } from "./sql-workload";
+import { NativeReads } from "./native-reads";
 
 const temporary = temporaryDirectories("activity-sql-controls", { root: bunModuleRoot() });
-const controls = join(import.meta.dir, "sql-controls.ts");
 const fixture = join(import.meta.dir, "testdata", "sql-controls-tq.ts");
+const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
+// The reads run in this process. Starting sql-controls.ts as a command (Bun, then its import
+// graph) is not what the row checks, and on a loaded host it was up to half of the setup's time.
 processRowWithSetup(
-  "the native SQL command reaps a child that ignores SIGTERM after an engine error",
+  "the native SQL reads reap a child that ignores SIGTERM after an engine error",
   async () => {
     const cwd = temporary();
     const tq = join(cwd, "tq");
-    await writeFile(tq, '#!/bin/sh\nexec "$FIXTURE_BUN" "$FIXTURE_ENTRY" "$@"\n');
+    // The reads' children start in this process's directory; the stand-in works in the row's.
+    await writeFile(
+      tq,
+      `#!/bin/sh\ncd ${quoted(cwd)} && exec ${quoted(process.execPath)} ${quoted(fixture)} "$@"\n`
+    );
     await chmod(tq, 0o755);
-    const command = Bun.spawn([process.execPath, controls], {
-      cwd,
-      detached: true,
-      env: {
-        PATH: cwd,
-        FIXTURE_BUN: process.execPath,
-        FIXTURE_ENTRY: fixture,
-        FIXTURE_CERTIFICATION_CUT: String(at + 140_000),
-      },
-      stderr: "pipe",
-      stdout: "ignore",
+    const reads = new NativeReads(tq);
+    // As in the controls' workload, an error ends the `await using` scope, which stops each read
+    // still running.
+    let ended = false;
+    const finished = (async () => {
+      await using scope = reads;
+      await Promise.all([
+        scope.read("SELECT 'resists SIGTERM'"),
+        scope.read("SELECT 'engine error'"),
+      ]);
+    })().then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    void finished.then(() => {
+      ended = true;
     });
-    const finished = Promise.all([command.exited, new Response(command.stderr).text()]);
-    const signalGroup = (signal: "SIGKILL" | 0) => {
-      try {
-        return process.kill(-command.pid, signal);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-        return false;
-      }
-    };
-    let stopping: Promise<boolean> | undefined;
     const stop = async () => {
-      if (!stopping) {
-        const signalled = signalGroup("SIGKILL");
-        stopping = finished.then(() => signalled);
-      }
-      if (await stopping) {
-        await until("the SQL fixture process group to exit", () => !signalGroup(0));
-      }
+      await reads.close();
+      await finished;
     };
     const ready = join(cwd, "ready");
     try {
       await until("the resistant SQL child to arm", async () => {
-        if (command.exitCode !== null) throw new Error((await finished)[1]);
+        if (ended) throw new Error(`The reads ended before the child armed: ${await finished}`);
         return Bun.file(ready).exists();
       });
       const pid = await readFile(ready, "utf8");
@@ -62,23 +58,16 @@ processRowWithSetup(
       throw error;
     }
   },
-  async ({ cwd, finished, pid, stop }) => {
-    try {
-      await writeFile(join(cwd, "fail"), "");
-      const [code, stderr] = await settled(
-        "the native SQL command to exit after the engine error",
-        finished
-      );
-      expect(code).toBe(1);
-      expect(stderr).toContain("Synthetic ClickHouse read failed (46): fixture engine error");
-      expect(await readFile(join(cwd, "term"), "utf8")).toBe(pid);
-      expect(() => process.kill(Number(pid), 0)).toThrow(
-        expect.objectContaining({ code: "ESRCH" })
-      );
-      expect(await Bun.file(join(cwd, "emergency-exit")).exists()).toBe(false);
-    } finally {
-      await stop();
-    }
+  async ({ cwd, finished, pid }) => {
+    await writeFile(join(cwd, "fail"), "");
+    const error = await settled("the native SQL reads to end after the engine error", finished);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(
+      "Synthetic ClickHouse read failed (46): fixture engine error"
+    );
+    expect(await readFile(join(cwd, "term"), "utf8")).toBe(pid);
+    expect(() => process.kill(Number(pid), 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    expect(await Bun.file(join(cwd, "emergency-exit")).exists()).toBe(false);
   },
   ({ stop }) => stop(),
   { useDefaultTimeout: true }

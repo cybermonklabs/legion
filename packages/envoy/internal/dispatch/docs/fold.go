@@ -24,8 +24,8 @@ func parksOrGuards(doc *crdt.Doc) bool {
 	return pending.Items > 0 || pending.DeleteRanges > 0 || pending.Guarded > 0
 }
 
-func stateThrough(logger *slog.Logger, room string, version persistence.Version, updates updateSource, maxPending int) ([]byte, error) {
-	state, _, misread, err := fold(updates, maxPending)
+func stateThrough(ctx context.Context, logger *slog.Logger, room string, version persistence.Version, updates updateSource, maxPending int) ([]byte, error) {
+	state, _, misread, err := fold(ctx, updates, maxPending)
 	if err != nil {
 		return nil, err
 	}
@@ -34,18 +34,18 @@ func stateThrough(logger *slog.Logger, room string, version persistence.Version,
 	}
 	logTo(logger).Warn(misreadWarning+"; serving them merged",
 		"room", room, "version", int64(version), "error", misread)
-	return mergedThrough(updates)
+	return mergedThrough(ctx, updates)
 }
 
-func documentThrough(logger *slog.Logger, room string, version persistence.Version, updates updateSource, maxPending int) (*crdt.Doc, error) {
-	state, readBack, misread, err := fold(updates, maxPending)
+func documentThrough(ctx context.Context, logger *slog.Logger, room string, version persistence.Version, updates updateSource, maxPending int) (*crdt.Doc, error) {
+	state, readBack, misread, err := fold(ctx, updates, maxPending)
 	switch {
 	case err != nil:
 		return nil, err
 	case misread != nil:
 		logTo(logger).Warn(misreadWarning+"; serving them merged",
 			"room", room, "version", int64(version), "error", misread)
-		if state, err = mergedThrough(updates); err != nil {
+		if state, err = mergedThrough(ctx, updates); err != nil {
 			return nil, err
 		}
 	case readBack != nil:
@@ -54,6 +54,9 @@ func documentThrough(logger *slog.Logger, room string, version persistence.Versi
 	if len(state) == 0 {
 		return nil, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	doc := newCappedDocumentCopy(maxPending)
 	if err := decodeStoredState(doc, state); err != nil {
 		return nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
@@ -61,9 +64,9 @@ func documentThrough(logger *slog.Logger, room string, version persistence.Versi
 	return doc, nil
 }
 
-func mergedThrough(updates updateSource) ([]byte, error) {
+func mergedThrough(ctx context.Context, updates updateSource) ([]byte, error) {
 	var stored [][]byte
-	if err := updates(func(update []byte) error {
+	if err := updates(ctx, func(update []byte) error {
 		stored = append(stored, update)
 		return nil
 	}); err != nil {
@@ -82,16 +85,14 @@ const bufferedFolds = store.RoomsPoolSize
 
 func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, version persistence.Version, rows int, bytes int64, what string, cuts *guardedCuts, use func(updateSource) error) error {
 	commit := func() error {
-		if err := tx.Commit(ctx); err != nil {
+		if err := store.Commit(ctx, tx); err != nil {
 			return fmt.Errorf("commit %s: %w", what, err)
 		}
 		return nil
 	}
 	if bytes > p.foldBuffer() {
-		if p.beforeFold != nil {
-			p.beforeFold(room)
-		}
-		if err := use(storedUpdates(ctx, tx, room, version, cuts)); err != nil {
+		p.persistenceSeams.onFold(room)
+		if err := use(storedUpdates(tx, room, version, cuts)); err != nil {
 			return err
 		}
 		return commit()
@@ -112,10 +113,8 @@ func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, vers
 	if err := commit(); err != nil {
 		return err
 	}
-	if p.beforeFold != nil {
-		p.beforeFold(room)
-	}
-	return use(memoryUpdates(ctx, updates))
+	p.persistenceSeams.onFold(room)
+	return use(memoryUpdates(updates))
 }
 
 func (p *PgVersioned) foldBuffer() int64 {
@@ -153,16 +152,16 @@ func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, erro
 
 var errUnfoldable = errors.New("apply a stored document update")
 
-type updateSource func(use func([]byte) error) error
+type updateSource func(ctx context.Context, use func([]byte) error) error
 
-func storedUpdates(ctx context.Context, q store.Queryer, room string, version persistence.Version, cuts *guardedCuts) updateSource {
-	return func(use func([]byte) error) error {
+func storedUpdates(q store.Queryer, room string, version persistence.Version, cuts *guardedCuts) updateSource {
+	return func(ctx context.Context, use func([]byte) error) error {
 		return eachUpdateThrough(ctx, q, room, version, cuts, use)
 	}
 }
 
-func memoryUpdates(ctx context.Context, updates [][]byte) updateSource {
-	return func(use func([]byte) error) error {
+func memoryUpdates(updates [][]byte) updateSource {
+	return func(ctx context.Context, use func([]byte) error) error {
 		for _, update := range updates {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -171,13 +170,16 @@ func memoryUpdates(ctx context.Context, updates [][]byte) updateSource {
 				return err
 			}
 		}
-		return nil
+		return ctx.Err()
 	}
 }
 
-func fold(updates updateSource, maxPending int) (state []byte, readBack *crdt.Doc, misread error, err error) {
+func fold(ctx context.Context, updates updateSource, maxPending int) (state []byte, readBack *crdt.Doc, misread error, err error) {
 	var doc *crdt.Doc
 	apply := func(update []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if doc == nil {
 			doc = newCappedDocumentCopy(maxPending)
 		}
@@ -188,7 +190,7 @@ func fold(updates updateSource, maxPending int) (state []byte, readBack *crdt.Do
 	}
 	var first []byte
 	seen := 0
-	err = updates(func(update []byte) error {
+	err = updates(ctx, func(update []byte) error {
 		seen++
 		switch seen {
 		case 1:
@@ -214,7 +216,7 @@ func fold(updates updateSource, maxPending int) (state []byte, readBack *crdt.Do
 	made := doc.StateVector()
 	if parks(doc) {
 		parts := [][]byte{state}
-		if err := updates(func(update []byte) error {
+		if err := updates(ctx, func(update []byte) error {
 			rest, err := crdt.DiffUpdateV1(update, made)
 			if err != nil {
 				return fmt.Errorf("read parked document update: %w", err)
@@ -225,10 +227,13 @@ func fold(updates updateSource, maxPending int) (state []byte, readBack *crdt.Do
 			return nil, nil, nil, err
 		}
 		if state, err = crdt.MergeUpdatesV1(parts...); err != nil {
-			return nil, nil, nil, fmt.Errorf("keep parked document updates: %w", err)
+			return nil, nil, fmt.Errorf("keep parked document updates: %w", err), nil
 		}
 	}
 	doc = nil
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
 	readBack, misread = readsBackOtherwise(state, made, maxPending)
 	return state, readBack, misread, nil
 }
@@ -266,6 +271,9 @@ func eachUpdateThrough(ctx context.Context, q store.Queryer, room string, versio
 	}
 	defer rows.Close()
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var rowVersion int64
 		var update []byte
 		if err := rows.Scan(&rowVersion, &update); err != nil {
@@ -282,7 +290,7 @@ func eachUpdateThrough(ctx context.Context, q store.Queryer, room string, versio
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read document updates: %w", err)
 	}
-	return nil
+	return ctx.Err()
 }
 
 type LoadedDocument struct {
@@ -293,19 +301,57 @@ type LoadedDocument struct {
 
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stamp, generation, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
-		doc, err = documentThrough(p.logger, room, head, updates, p.maxPendingItems)
+	stamp, generation, err := p.loadStored(ctx, room, refuseUncutRows, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+		doc, err = documentThrough(ctx, p.logger, room, head, updates, p.maxPendingItems)
 		if err != nil || doc == nil {
 			return err
 		}
-		guarded, err := cuts.guarded()
-		if err != nil {
-			return err
-		}
-		return restoreGuardedScratch(doc, guarded)
+		return cuts.restore(ctx, doc)
 	})
 	if err != nil {
 		return LoadedDocument{}, err
 	}
 	return LoadedDocument{Doc: doc, Stamp: stamp, Generation: generation}, nil
+}
+
+// LoadForEdit decodes the stored history into the document an edit can own, with the head and
+// history generation of the same read. A nil document asks the caller to use LoadRoom instead.
+// The document can retain run boundaries between rows; a write that crosses the decode-cap
+// bound must be judged on the folded history with its operation updates replayed.
+func (p *PgVersioned) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	var doc *crdt.Doc
+	stamp, generation, err := p.loadStored(ctx, room, refuseUncutRows, func(ctx context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+		if cuts != nil {
+			return nil
+		}
+		doc, err = editDocument(ctx, updates, client, min(p.maxPendingItems, maxUpdateItems))
+		return err
+	})
+	if err != nil {
+		return LoadedDocument{}, err
+	}
+	return LoadedDocument{Doc: doc, Stamp: stamp, Generation: generation}, nil
+}
+
+func editDocument(ctx context.Context, updates updateSource, client crdt.ClientID, maxItems int) (*crdt.Doc, error) {
+	doc := crdt.New(forkOptions(client)...)
+	err := updates(ctx, func(update []byte) error {
+		if err := decodeStoredState(doc, update); err != nil {
+			return fmt.Errorf("%w: %w", errUnfoldable, err)
+		}
+		return nil
+	})
+	switch {
+	case errors.Is(err, errUnfoldable):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case !eligibleEditDocument(doc, maxItems):
+		return nil, nil
+	}
+	return doc, nil
+}
+
+func eligibleEditDocument(doc *crdt.Doc, maxItems int) bool {
+	return !parks(doc) && doc.StructCount() <= maxItems
 }

@@ -308,7 +308,7 @@ function render(parts: {
     lines.push("", `Numbers the page shows that no rule reads: ${comparison.unread.length}`);
     for (const shape of comparison.unread) lines.push(`  UNREAD       ${shape}`);
   }
-  lines.push("", "Rules of INFRA-2946");
+  lines.push("", "Rules of Dispatch's /api/v2");
   for (const check of rules)
     lines.push(
       `  ${check.result === "pass" ? "pass" : check.result === "fail" ? "FAIL" : "UNKNOWN"}  ${check.rule} [${check.route}]: ${check.detail}`
@@ -332,7 +332,7 @@ function declares(document: Json, path: string, key: string): boolean {
 }
 
 /**
- * The claim T5b's parity driver rests on: the page's own selection and the route's selection hold
+ * The claim the Dispatch parity driver rests on: the page's own selection and the route's selection hold
  * the same sessions. It is a check of its own, not something the member comparison implies.
  */
 function selectionCheck(experiment: string, item: string, comparison: Comparison): RuleCheck {
@@ -484,7 +484,7 @@ const usage = `Read the Experiment page's numbers and the version 2 route's numb
                         caught the change or the member is not compared.
 
 It exits 0 when every member the page shows equals the API's, every member of the answer is
-compared or named as not compared, and each rule of INFRA-2946 that the API design lists holds.`;
+compared or named as not compared, and each rule of Dispatch's /api/v2 that the API design lists holds.`;
 
 export async function main(argv: readonly string[]): Promise<number> {
   const given: Record<string, string> = {};

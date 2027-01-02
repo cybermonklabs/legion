@@ -341,7 +341,7 @@ function createdID(created: unknown, what: string): string {
 }
 
 console.log("== setup");
-await asPerson("POST", "/api/v1/projects", { key: project, name: "Answers cursor" }).catch(
+await asPerson("POST", "/api/v2/projects", { key: project, name: "Answers cursor" }).catch(
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
 {

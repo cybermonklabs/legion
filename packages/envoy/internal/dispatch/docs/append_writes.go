@@ -12,16 +12,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool, kind appendKind, owes bool) (persistence.Version, error) {
-	version, _, err := p.appendUpdatesTx(ctx, tx, room, []BrowserUpdate{{Update: update, ContentChanged: contentChanged}}, kind, nil, false, owes)
+func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool, kind appendKind) (persistence.Version, error) {
+	version, _, err := p.appendUpdatesTx(ctx, tx, room, []BrowserUpdate{{Update: update, ContentChanged: contentChanged}}, kind, nil, false)
 	return version, err
 }
 
 func (p *PgVersioned) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (persistence.Version, int, error) {
-	return p.appendUpdatesTx(ctx, tx, room, updates, appendBrowser, flush, true, true)
+	return p.appendUpdatesTx(ctx, tx, room, updates, appendBrowser, flush, true)
 }
 
-func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room string, updates []BrowserUpdate, kind appendKind, flush *RoomFlush, roomLocked, owes bool) (persistence.Version, int, error) {
+func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room string, updates []BrowserUpdate, kind appendKind, flush *RoomFlush, roomLocked bool) (persistence.Version, int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, 0, err
 	}
@@ -81,7 +81,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
 		return 0, 0, err
 	}
-	plan, err := p.appendWrites(ctx, tx, tx, room, head, updates, owes)
+	plan, err := p.appendWrites(ctx, tx, tx, room, head, updates, true)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -89,7 +89,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 		return 0, 0, err
 	}
 	if plan.announces {
-		noteDocumentChanges(ctx, tx, 1)
+		handRoomSignals(ctx, tx, headSignal(room, read.generation, int64(plan.last)))
 	}
 	if pending != nil {
 		pending.head = int64(plan.last)
@@ -108,9 +108,7 @@ func (p *PgVersioned) markRunReplaced(room string, cursor *roomCursor, flush *Ro
 	if cursor != nil {
 		cursor.markReplaced()
 	}
-	if p.storedHistoryHeld != nil {
-		p.storedHistoryHeld(room)
-	}
+	p.persistenceSeams.onHistoryHeld(room)
 }
 
 var appendUpdatesStatement = `
@@ -227,7 +225,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 		if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
 			return appendPlan{}, err
 		}
-		if err := queueAskAuthors(ctx, tx, &plan, room, askAuthors); err != nil {
+		if err := queueAskAuthors(ctx, tx, &plan, askAuthorsStatement, room, askAuthors); err != nil {
 			return appendPlan{}, err
 		}
 	}
@@ -248,10 +246,6 @@ func (s writeStatement) exec(ctx context.Context, tx pgx.Tx) error {
 		return fmt.Errorf("%s: %w", s.what, err)
 	}
 	return nil
-}
-
-func (s writeStatement) write(ctx context.Context, tx pgx.Tx) error {
-	return writeExec(ctx, tx, s.what, s.sql, s.args...)
 }
 
 func (s writeStatement) queueWrite(b *store.WriteBatch) {

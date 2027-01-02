@@ -16,7 +16,7 @@ import {
 
 const legionReason = "no Legion launch event for this worker session";
 
-test("a session the experiment's issue ties found by a Legion title is a worker, and with no launch event its waits take T1's Legion reason", async () => {
+test("a session the experiment's issue ties found by a Legion title is a worker, and with no launch event its waits take the time split's Legion reason", async () => {
   using model = experimentModel();
   const { db } = model;
   db.run("DELETE FROM experiment_memberships WHERE session_id NOT IN ('measured', 'no-coverage')");
@@ -193,7 +193,7 @@ test("an admission snapshot that names an issue refuses the project's admission 
     {
       asked: ["ACME"],
       refused:
-        "A Legion admission snapshot of project ACME names an issue. T1 reads only admission snapshots with no issue, so this project's admission is unknown.",
+        "A Legion admission snapshot of project ACME names an issue. The time split reads only admission snapshots with no issue, so this project's admission is unknown.",
     },
   ]);
   expect(

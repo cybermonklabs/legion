@@ -393,7 +393,7 @@ func provisionAsOperator(t *testing.T, uri, seed string) {
 		_, err := js.AccountInfo()
 		return err, err == nil
 	})
-	require.NoError(t, bustest.Provision(conn, 1), "provision %s with the buckets a listener copies", uri)
+	require.NoError(t, bustest.Provision(conn, 1), "provision %s with the operator-managed buckets", uri)
 }
 
 func startListener(t *testing.T, binary, uri, seed string) (*cmdtest.Process, int) {
@@ -672,7 +672,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, requeued.Requeued)
 	require.False(t, requeued.Created)
-	pull, err = consumers.Pull(ctx, liveSession, requeued.Name)
+	pull, err = consumers.Pull(ctx, liveSession, requeued.Name, bus.PullRequeued(requeued.Requeued+1))
 	require.NoError(t, err)
 	t.Cleanup(pull.Stop)
 	held, err = pull.Next(ctx)

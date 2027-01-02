@@ -272,9 +272,57 @@ func admitSchemaSocket(t *testing.T, service *Service, room, token string, prese
 		page:     presented,
 		writable: writable,
 		cancel:   cancel,
+		end:      newSocketEnd(ctx, context.Background()),
 	}
 	service.schemaAdmissions.admit(admission)
 	return context.WithValue(ctx, connectionContextKey{}, &connectionState{admission: admission}), admission
+}
+
+// A pass closes each socket whose page the live servers answer otherwise than the socket was
+// answered, in either direction. It leaves out a page that is read-only for a reason of its own,
+// and a connection that has ended in another way, which the pass neither closes nor counts.
+func TestAPassClosesTheSocketsThatTheLiveServersAnswerOtherwise(t *testing.T) {
+	t.Parallel()
+	older, newer := schemaPage{version: 1, creatable: 1, valid: true}, schemaPage{version: 2, creatable: 2, valid: true}
+	fleet := schemaFleet{minVersion: 2, maxCreatable: 2}
+	otherEnd := errors.New("the issue closed")
+	for _, row := range []struct {
+		name           string
+		page           schemaPage
+		writable, held bool
+		ended          error
+		closes         bool
+	}{
+		{name: "a writable page that they no longer admit", page: older, writable: true, closes: true},
+		{name: "a writable page that they still admit", page: newer, writable: true},
+		{name: "a page that they alone held read-only and now admit", page: newer, held: true, closes: true},
+		{name: "a page that they alone hold read-only", page: older, held: true},
+		{name: "a page that is read-only for a reason of its own", page: newer},
+		{name: "a writable page whose connection has just ended in another way", page: older, writable: true, ended: otherEnd},
+		{name: "a held page whose connection has just ended in another way", page: newer, held: true, ended: otherEnd},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancelCause(context.Background())
+			t.Cleanup(func() { cancel(nil) })
+			var admissions schemaAdmissions
+			admissions.admit(&schemaAdmission{page: row.page, writable: row.writable, held: row.held, cancel: cancel, end: newSocketEnd(ctx, context.Background())})
+			want := row.ended
+			if row.ended != nil {
+				cancel(row.ended)
+			}
+			closed := admissions.revokeUnless(fleet)
+			if row.closes {
+				want = errSchemaRevoked
+			}
+			if (len(closed) == 1) != row.closes || !errors.Is(context.Cause(ctx), want) {
+				t.Errorf("the pass closed %d sockets and the socket ended with %v, want closed=%t and %v", len(closed), context.Cause(ctx), row.closes, want)
+			}
+			if again := admissions.revokeUnless(fleet); len(again) != 0 {
+				t.Errorf("the next pass closed %d sockets, want none", len(again))
+			}
+		})
+	}
 }
 
 // Two sockets of one room can present one token - the page's token is its schema_version alone -

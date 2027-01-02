@@ -19,6 +19,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
@@ -30,7 +32,7 @@ import (
 
 func privateExpiryRig(t *testing.T) (*privateRig, *expiryRig) {
 	t.Helper()
-	access := newPrivateRigWith(t, privateRigOptions{clock: newAheadClock()})
+	access := newPrivateRigWith(t, privateRigOptions{url: expiryURL(t), clock: newAheadClock()})
 	access.relays.setOwned(false)
 	rig := expiryRigOn(t, access.relayRig)
 	token := access.namedToken(privIntruder, "INFRA")
@@ -50,12 +52,13 @@ func (r *expiryRig) loseUnseen(t *testing.T) uint64 {
 	return gone
 }
 
-func (r *expiryRig) awaitReport(t *testing.T) {
+func (r *expiryRig) awaitReport(t *testing.T, sessions int) {
 	t.Helper()
 	testwait.Eventually(t, "the relay's run to judge the session's notice", func() bool {
 		record, held := r.deps.known.Get(r.sessionID)
 		return held && record.Expiry != nil && len(record.Expiry.Reports) > 0
 	})
+	r.awaitStartsJudged(t, sessions)
 }
 
 // awaitNoticeFrame stores mail until a frame carries a notice: no frame waits for the judgement at the relay's start.
@@ -181,7 +184,8 @@ func TestARegistrationThatConfirmsTheFrontsGapIsNotToldItAgain(t *testing.T) {
 		rig := newExpiryRig(t)
 		back := expiryReturn{resume: &rig.resume}
 		rig.attach(t, answerDone)
-		rig.requireNoLoss(t, "before any mail left", back)
+		rig.requireNoLoss(t, "at the first registration under the term, before any mail left", back)
+		rig.requireNoLoss(t, "at the one that the listener keeps, before any mail left", back)
 		_, generation := rig.deps.consumers.registrations.get(rig.sessionID)
 		gone, streamID := rig.loseUnseen(t), rig.streamID(t)
 		told := lossKey{StreamID: "a-frame's-report", Sequence: 1}
@@ -204,14 +208,14 @@ func TestAFrontGapFoundByTheConsumersCreateIsNamedByThatRead(t *testing.T) {
 	t.Parallel()
 	var reads atomic.Int64
 	var expire atomic.Pointer[func()]
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	streamReads := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream, func(request []byte) ([]byte, error) {
 		if between := expire.Load(); between != nil && reads.Add(1) == 2 {
 			(*between)()
 		}
 		return request, nil
 	})
-	relay := newRelayRigUnownedOn(t, relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld)), streamReads.URL(), relayPauseFirst, relayPauseMax)
+	relay := newRelayRigUnownedOn(t, relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld)), before(t, url, streamReads.URL()), relayPauseFirst, relayPauseMax)
 	relay.url = url
 	rig := expiryRigOn(t, relay)
 	rig.join(t, expirySession)
@@ -250,7 +254,8 @@ func TestAFrontGapWhoseNoticeCouldNotBeKeptIsToldByTheNextAnswer(t *testing.T) {
 			back := expiryReturn{resume: &rig.resume}
 			if unchanged {
 				rig.attach(t, answerDone)
-				rig.requireNoLoss(t, "before any mail left", back)
+				rig.requireNoLoss(t, "at the first registration under the term, before any mail left", back)
+				rig.requireNoLoss(t, "at the one that the listener keeps, before any mail left", back)
 			}
 			_, generation := rig.deps.consumers.registrations.get(rig.sessionID)
 			gone := rig.loseUnseen(t)
@@ -379,7 +384,7 @@ func TestAFrameCarriesNoNoticeOfALossItsSessionMayNoLongerRead(t *testing.T) {
 	rig.pass(t, walkedAge)
 	rig.ageOut(t, lost)
 	standIn := rig.attach(t, answerDone)
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	access.makePrivate(t, "PRIV")
 	rig.storeProjectMail(t, "INFRA")
 	requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
@@ -405,7 +410,7 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
 		}},
 		{"before a first frame", func(t *testing.T, access *privateRig, rig *expiryRig, _ []session.ExpiryKey) {
 			standIn := rig.attach(t, answerDone)
-			rig.awaitReport(t)
+			rig.awaitReport(t, 1)
 			access.makePrivate(t, "PRIV")
 			rig.storeProjectMail(t, "INFRA")
 			frame := standIn.receive(t, 1)[0]
@@ -415,10 +420,10 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
 			rig.relays.setOwned(false)
 		}},
 		{"before a frame that is sent again", func(t *testing.T, access *privateRig, rig *expiryRig, lost []session.ExpiryKey) {
-			fake := clocktest.New(time.Now())
+			fake := clocktest.New(rig.now())
 			rig.relays.clock = fake
 			standIn := rig.attach(t, func(relayedFrame) []string { return nil })
-			rig.awaitReport(t)
+			rig.awaitReport(t, 1)
 			rig.storeProjectMail(t, "INFRA")
 			frame := standIn.receive(t, 1)[0]
 			rig.requireFrameNames(t, frame, lost...)
@@ -474,7 +479,7 @@ func TestAFrameTellsNoFrontGapItsSessionHasConfirmed(t *testing.T) {
 		t.Fatalf("remove the message at %d from the stream's front: %v", gone, err)
 	}
 	standIn := rig.attach(t, answerDone)
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	told := rig.requireFront(t, "at a registration before the first frame", back, gone)
 	rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
 	rig.store(t, rig.inbox())
@@ -503,13 +508,15 @@ func TestAResentFrameCarriesNoNoticeItsSessionHasConfirmed(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			relay, fake := newRelayRigUnownedOnFakeClock(t)
+			relay, fake := expiryRelay(t), clocktest.New(time.Now().Truncate(time.Millisecond))
+			relay.relays.clock = fake
+			holdRouteBounds(relay.deps)
 			rig := expiryRigOn(t, relay)
 			rig.join(t, expirySession)
 			rig.requireNoLoss(t, "before the loss", expiryReturn{})
 			lost := row.lose(t, rig)
 			standIn := rig.attach(t, func(relayedFrame) []string { return nil })
-			rig.awaitReport(t)
+			rig.awaitReport(t, 1)
 			rig.store(t, rig.inbox())
 			frame := standIn.receive(t, 1)[0]
 			told := rig.requireFrameNames(t, frame, lost)
@@ -567,7 +574,7 @@ func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
 			header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, streamID, msg.Delivered, msg.StoredAt, true, kept)
 			msg.Data = bytes.Repeat([]byte("x"), int(rig.harness.client.Conn.MaxPayload())-bus.MessageBytes(&natsgo.Msg{Header: header}))
 			notice := &expiryNotice{key: session.ExpiryKey{StreamID: streamID, Sequence: 7}, confirms: true, front: row.front}
-			if err := rig.relays.publishFrame(ctx, &relayRun{sessionID: sessionID}, msg, streamID, true, row.reason, row.owed, notice); err != nil {
+			if err := rig.relays.publishFrame(ctx, &relayRun{sessionID: sessionID}, msg, frameSource{streamID: streamID}, true, row.reason, row.owed, notice); err != nil {
 				t.Fatalf("publish the frame: %v", err)
 			}
 			frame, err := frames.NextMsgWithContext(ctx)
@@ -584,14 +591,37 @@ func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
 	}
 }
 
+// A notice of mail that expired unread writes one gap line, of the session it is told to, and none
+// when a later registration repeats it.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestANoticeOfExpiredMailWritesOneGapLineOfItsSession(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "expiry-notice", time.Hour)
+	rig := newExpiryRig(t)
+	lost := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, lost)
+	rig.requireLoss(t, "at the first registration after the loss", expiryReturn{}, lost)
+	rig.requireLoss(t, "at a registration that repeats the notice", expiryReturn{}, lost)
+	var told []any
+	for _, line := range lines.Entries(t) {
+		if line["event"] == "envoy.delivery" && line["outcome"] == "gap" {
+			told = append(told, line["recipient"], line["messages"])
+		}
+	}
+	if want := []any{expirySession, float64(1)}; !slices.Equal(told, want) {
+		t.Fatalf("the notice's gap lines name the sessions and messages %v, want %v", told, want)
+	}
+}
+
 func TestARecordTheWalkCouldNotReadTellsItsSessionOnce(t *testing.T) {
 	t.Parallel()
-	client, url := recordSizeBus(t, 0)
-	rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax))
+	_, url := recordSizeBus(t, 0)
+	rig := expiryRigOn(t, expiryRelayOn(t, timedURL(t, url)))
 	wide := wideTopics(recordTestTopicCount, recordTestLongToken, "legion-controller")
 	wide = wide[:len(wide)-1]
 	rig.join(t, expirySession, wide...)
-	kv, err := client.JS().KeyValue(bus.KnownSessionBucket)
+	kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
 	if err != nil {
 		t.Fatalf("open the known-session bucket: %v", err)
 	}
@@ -663,6 +693,7 @@ func TestARelayThatStartsBeforeTheAnswerKnowsItsNewHostsWord(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, for a host that confirms: %t", row.name, confirms), func(t *testing.T) {
 				t.Parallel()
 				rig := newExpiryRig(t)
+				rig.relays.receiptWait = time.Hour
 				if !confirms {
 					rig.requireNoLoss(t, "from the old host, which confirms", expiryReturn{})
 				}
@@ -676,7 +707,7 @@ func TestARelayThatStartsBeforeTheAnswerKnowsItsNewHostsWord(t *testing.T) {
 				rig.requireOwed(t, "before the loss", lost)
 				if !row.away {
 					standIn = rig.attach(t, silent)
-					standIn.receive(t, 1)
+					standIn.reply(standIn.receive(t, 1)[0], bus.RelayReplyReceived)
 					rig.awaitStartJudged(t)
 				}
 				rig.ageOut(t, lost)
@@ -719,6 +750,7 @@ func TestARelayThatStartsBeforeTheAnswerKnowsItsNewHostsWord(t *testing.T) {
 					t.Fatalf("UNKNOWN: the frame before the answer is of %d, want %d", frame.seq, next)
 				}
 				if frame.msg.Header.Get(bus.RelayHeaderGap) == "" {
+					standIn.reply(frame, bus.RelayReplyReceived)
 					frame = rig.awaitNoticeFrame(t, standIn)
 				}
 				var told lossKey
@@ -781,7 +813,7 @@ func TestARoleClaimKeepsTheWordOfTheSessionsHost(t *testing.T) {
 		t.Errorf("the claim's rewrite of the entry says that the host does not confirm")
 	}
 	standIn := rig.attach(t, answerDone)
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	rig.store(t, rig.inbox())
 	rig.requireFrameNames(t, standIn.receive(t, 1)[0], rig.lossKeys(t, lost)...)
 }
@@ -823,20 +855,21 @@ func TestAListenerWhoseCopyOfTheEntryIsOldClearsNoLossOfAHostThatConfirms(t *tes
 	}
 
 	standIn := rig.attach(t, func(relayedFrame) []string { return nil })
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	rig.store(t, rig.inbox())
-	rig.store(t, rig.inbox())
-	frames := standIn.receive(t, 2)
-	if header := frames[0].msg.Header; header.Get(bus.RelayHeaderGap) != "true" || header.Get(bus.RelayHeaderGapStreamSeq) != "" {
+	first := standIn.receive(t, 1)[0]
+	if header := first.msg.Header; header.Get(bus.RelayHeaderGap) != "true" || header.Get(bus.RelayHeaderGapStreamSeq) != "" {
 		t.Fatalf("UNKNOWN: the first frame carries the headers %v, want a gap without a key", header)
 	}
-	requireFrameWithoutGap(t, frames[1])
+	standIn.reply(first, bus.RelayReplyReceived)
+	rig.store(t, rig.inbox())
+	requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
 	rig.requireLoss(t, "to the host that follows one that showed nothing", expiryReturn{epoch: "epoch-2"}, lost)
 }
 
 func TestATellingClearsNothingWhereTheLeaderHasNoAnswer(t *testing.T) {
 	t.Parallel()
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	leader := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
 	client := relayRigClient(t, leader.URL(), bus.WithKeepInterval(backgroundReadsHeld))
 	rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax))
@@ -900,7 +933,7 @@ func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {
 	for _, before := range []int32{1, 2} {
 		t.Run(fmt.Sprintf("replaced before read %d of the stream", before), func(t *testing.T) {
 			t.Parallel()
-			url := testnats.URL(t)
+			url := expiryURL(t)
 			js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("open JetStream beside the listener's connections: %v", err)
@@ -925,7 +958,7 @@ func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {
 			awaitSessionConsumerStored(t, testnats.Connect(t, url), rig.sessionID)
 			old := rig.streamID(t)
 			armed.Store(true)
-			rig.deps.consumers.keepSettledPosition(testwait.Context(t), rig.sessionID)
+			rig.judgeStop(t)
 			armed.Store(false)
 			if rig.streamID(t) == old {
 				t.Fatalf("UNKNOWN: the stream was read %d times, and never replaced", reads.Load())

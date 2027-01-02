@@ -127,10 +127,10 @@ func (r *stepRecordsRig) todoAgain() {
 func (r *stepRecordsRig) waitStands(issue string, generation uint64, want phase.Phase) {
 	r.t.Helper()
 	var last api.Issue
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		last = r.d.state().Issues[issue]
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, r.d.stateMeets(func(s api.State) bool {
+		last = s.Issues[issue]
 		return last.Generation == generation && last.Phase == want
-	}) {
+	})) {
 		r.t.Fatalf("%s stands in %q at generation %d, want %s at %d", issue, last.Phase, last.Generation, want, generation)
 	}
 }

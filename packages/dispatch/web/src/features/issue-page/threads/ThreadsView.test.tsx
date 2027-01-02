@@ -8,13 +8,14 @@ import { http } from "msw";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
+import { threadEventsQuery } from "../../issue-threads/thread-events";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import { commentThreadsQuery, messageThreadsQuery, threadEventsQuery } from "./thread-reads";
+import { commentThreadsQuery, messageThreadsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 const FIRST = (commentsInBody as unknown as CommentThreadPage).threads?.[0]?.comment.id ?? "";
@@ -84,6 +85,64 @@ describe("the widths (R2)", () => {
       await waitFor(() => expect(rows().length, "the list did not return").toBe(20));
       expect(drawn.address()).toBe(listPath);
       expect(record(), "the record stays open once the list returns").toBeNull();
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("at 390 px the control back to the list gives the focus to the entry of the thread it leaves", async () => {
+    const window = stubWindow(PHONE_WIDTH);
+    answerThreads();
+    const drawn = drawThreads(recordPath);
+    try {
+      await waitFor(() => expect(record(), "no record opened at 390 px").not.toBeNull());
+      const back = backToList();
+      if (back !== null) await userEvent.setup().click(back);
+      await waitFor(() => expect(rows().length, "the list did not return").toBe(20));
+      expect(
+        document.activeElement?.closest("[data-thread-row]")?.getAttribute("data-thread-row")
+      ).toBe(FIRST);
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("at 390 px the control back to the list gives the focus to New thread after a new thread left unsent", async () => {
+    const user = userEvent.setup();
+    const window = stubWindow(PHONE_WIDTH);
+    answerThreads();
+    const drawn = drawThreads(listPath);
+    const newThread = () => screen.getByRole("button", { name: THREADS_WORDS.new_thread });
+    try {
+      await waitFor(() => expect(rows().length, "the list draws no row at 390 px").toBe(20));
+      await user.click(newThread());
+      const back = backToList();
+      expect(back, "a new thread draws no control back to the list").not.toBeNull();
+      if (back !== null) await user.click(back);
+      expect(newThread()).toHaveFocus();
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("Escape on an opened record gives the focus to its entry in the list", async () => {
+    const user = userEvent.setup();
+    const window = stubWindow(DESKTOP_WIDTH);
+    answerThreads();
+    const drawn = drawThreads(recordPath);
+    try {
+      await waitFor(() => expect(record(), "no record opened at 1440 px").not.toBeNull());
+      const reply = document.querySelector<HTMLElement>("[data-thread-record] [data-entry-reply]");
+      await act(async () => reply?.focus());
+      expect(reply).toHaveFocus();
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(record(), "Escape does not close the record").toBeNull());
+      expect(
+        document.activeElement?.closest("[data-thread-row]")?.getAttribute("data-thread-row")
+      ).toBe(FIRST);
     } finally {
       drawn.done();
       window.restore();

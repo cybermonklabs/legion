@@ -1,6 +1,6 @@
 /**
- * The issue contributions of one window, by the rule of T3's calibration study, so that a verdict
- * reads the same contributions the calibration was fitted on (INFRA-9398, task T3,
+ * The issue contributions of one window, by the rule of the comparison's calibration study, so that a verdict
+ * reads the same contributions the calibration was fitted on (INFRA-9398,
  * plan v7.5 section 3; the archive's `data75.ts` `buildWindow`, `issues75.ts` `loadIssueData`,
  * `lib6.ts` `sharesOf`, and `measureOf` in `scripts/prepare-comparison-calibration.ts`).
  */

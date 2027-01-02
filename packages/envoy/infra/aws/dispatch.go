@@ -16,15 +16,18 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/providers"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const dispatchType = "envoy-infra:aws:Dispatch"
 
 type DispatchArgs struct {
-	Image   string `pulumi:"image"`
-	WebDist string `pulumi:"webDist,optional"`
+	Image                string `pulumi:"image"`
+	WebDist              string `pulumi:"webDist,optional"`
+	ProjectOwnerFallback string `pulumi:"projectOwnerFallback,optional"`
 
 	NatsUrl                pulumi.StringInput `pulumi:"natsUrl"`
+	NatsSeedSecretArn      pulumi.StringInput `pulumi:"natsSeedSecretArn,optional"`
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
 	OwnReplyInbox          bool               `pulumi:"ownReplyInbox,optional"`
@@ -269,7 +272,14 @@ func officialPostgresBelow17(image string) bool {
 }
 
 func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) {
+	if args.OwnReplyInbox && !natsgrant.DispatchMachineID(name) {
+		return dispatchSettings{}, core.InputErrorf("name", "name %q holds a wildcard, a space, a percent sign, a double quote, a character that does not print or a byte that is not UTF-8, makes a durable name over NATS's 255-byte limit, or is empty: "+
+			"with ownReplyInbox, Dispatch runs as the machine id <name> (ENVOY_MACHINE_ID), and a Dispatch that reads the setting refuses such an id at startup", name)
+	}
 	if err := seededPlainInput(*args); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := core.RefuseDispatchProjectOwnerFallback(args.ProjectOwnerFallback); err != nil {
 		return dispatchSettings{}, err
 	}
 	if args.DatabaseTls != "" && args.DatabaseTls != "verify" && args.DatabaseTls != "require" {
@@ -462,6 +472,9 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	if s.databaseUser == master {
 		return dispatchSettings{}, core.InputErrorf("databaseUser", "databaseUser %q is the database server's master login, whose password the bootstrap would replace: give Dispatch a login of its own", s.databaseUser)
 	}
+	if err := core.RefuseDispatchRoleAsLogin("databaseUser", s.databaseUser); err != nil {
+		return dispatchSettings{}, err
+	}
 	if len(args.SecretAdministrators) > 0 && len(args.SecretDeployers) == 0 {
 		return dispatchSettings{}, core.InputErrorf("secretDeployers", "secretAdministrators is given without secretDeployers: each secret's policy then lets no principal that runs pulumi up read the value it writes, and the apply stops there; name that principal in secretDeployers")
 	}
@@ -524,6 +537,14 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	}
 	checked := *args
 	refuseSeedInputs(&checked, dispatchType+" "+name)
+	if checked.NatsSeedSecretArn != nil {
+		checked.NatsSeedSecretArn = checked.NatsSeedSecretArn.ToStringOutput().ApplyT(func(arn string) (string, error) {
+			if !natsSeedSecretArnShape.MatchString(arn) {
+				return "", core.InputErrorf("natsSeedSecretArn", "natsSeedSecretArn must be the full Secrets Manager ARN of Dispatch's NATS seed secret")
+			}
+			return arn, nil
+		}).(pulumi.StringOutput)
+	}
 	args = &checked
 
 	comp := &Dispatch{}

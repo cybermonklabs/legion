@@ -46,28 +46,16 @@ import (
 // after rate-limited answers in a row (CauseOwnBackoff).
 type Cause = githubrate.Cause
 
-// Store reads and writes github_rate_limits on a pool.
+// Store reads and writes github_rate_limits on a pool. SetBy is the process each row it writes names
+// as the one that set its hold (set_by), githubrate.ProcessName from New.
 type Store struct {
-	pool *store.Pool
-	// setBy is the process each row this Store writes names as the one that set its hold.
-	setBy string
+	SetBy string
+	pool  *store.Pool
 }
 
-// Option configures a Store New builds.
-type Option func(*Store)
-
-// SetBy names the process a Store's writes record as the one that set each hold (set_by), in
-// place of githubrate.ProcessName, for a test that runs two Dispatch processes in one binary.
-func SetBy(name string) Option { return func(s *Store) { s.setBy = name } }
-
-// New returns the store on pool, naming this process (githubrate.ProcessName) in each row it
-// writes unless SetBy names another.
-func New(pool *store.Pool, options ...Option) *Store {
-	s := &Store{pool: pool, setBy: githubrate.ProcessName()}
-	for _, option := range options {
-		option(s)
-	}
-	return s
+// New returns the store on pool, naming this process (githubrate.ProcessName) in each row it writes.
+func New(pool *store.Pool) *Store {
+	return &Store{SetBy: githubrate.ProcessName(), pool: pool}
 }
 
 // Held is where a hold on one scope goes in the github_rate messages, and what it stops: the
@@ -294,11 +282,11 @@ func heldByREST(newUntil string) string {
 // Record records that GitHub asked for wait before the next request under scope, from every
 // transport, for cause. The limit ends at the later of now() plus wait and a limit already
 // recorded: two processes meeting one limit moments apart never shorten it. It writes in a
-// transaction of its own, as every write a keyed request makes is: a request whose GitHub call
-// meets a limit is one, and the transaction's commit step marks that request's Idempotency-Key
-// committed with the write. It returns the hold that holds every transport, the one it set or
-// extended, with the write's cause, process and start where it sets that end (heldBy), whose hold
-// its caller reports (HoldOf).
+// transaction of its own that takes none of the checks and before-commit steps of the request
+// whose GitHub call met the limit: that request can still be refused and store nothing, and its
+// Idempotency-Key must then stay free for a repeat. It returns the hold that holds every
+// transport, the one it set or extended, with the write's cause, process and start where it sets
+// that end (heldBy), whose hold its caller reports (HoldOf).
 //
 // Record, RecordRESTPrimary and Strike each add one to shared_until_writes. Migration
 // 20261222194400's trigger makes a write that does not, one of an earlier release that knows
@@ -334,17 +322,17 @@ func (s *Store) RecordRESTPrimary(ctx context.Context, scope string, wait time.D
 }
 
 // record runs statement, one write of a limit that returns its row, for Record and
-// RecordRESTPrimary. The rate limit is independent of the settings write, so the controller
-// binding's request-write check does not apply to it; the ordinary keyed-write commit step still
-// does.
+// RecordRESTPrimary. The rate limit is no part of the request's own change, so its transaction
+// takes neither the controller binding's check nor the step that marks the request's key committed:
+// a repeat under a marked key is told that the write landed, though the limit stopped it.
 func (s *Store) record(ctx context.Context, scope string, wait time.Duration, cause Cause, statement string) (Limit, error) {
-	ctx = store.WithoutRequestWriteCommit(ctx)
+	ctx = store.WithoutBeforeCommit(ctx)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
 	defer tx.Rollback(ctx)
-	limit, err := scan(tx.QueryRow(ctx, statement, scope, wait.Seconds(), cause, s.setBy))
+	limit, err := scan(tx.QueryRow(ctx, statement, scope, wait.Seconds(), cause, s.SetBy))
 	if err != nil {
 		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
@@ -415,7 +403,7 @@ const strikeEnd = `now() + greatest(make_interval(secs => $2),
 // keeps failing on a secondary limit. It returns the row it wrote, with the end that holds every
 // transport, whose hold its caller reports (HoldOf, with the row's Strikes).
 func (s *Store) Strike(ctx context.Context, scope string, wait time.Duration, cause Cause) (Limit, error) {
-	limit, err := scan(s.pool.QueryRow(ctx, strike, scope, wait.Seconds(), StrikeReset.Seconds(), cause, s.setBy))
+	limit, err := scan(s.pool.QueryRow(ctx, strike, scope, wait.Seconds(), StrikeReset.Seconds(), cause, s.SetBy))
 	if err != nil {
 		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
@@ -430,7 +418,7 @@ func (s *Store) PreviewStrike(ctx context.Context, scope string, wait time.Durat
 		return Limit{}, fmt.Errorf("preview the GitHub rate limit of %s: %w", scope, err)
 	}
 	defer tx.Rollback(ctx)
-	limit, err := scan(tx.QueryRow(ctx, strike, scope, wait.Seconds(), StrikeReset.Seconds(), cause, s.setBy))
+	limit, err := scan(tx.QueryRow(ctx, strike, scope, wait.Seconds(), StrikeReset.Seconds(), cause, s.SetBy))
 	if err != nil {
 		return Limit{}, fmt.Errorf("preview the GitHub rate limit of %s: %w", scope, err)
 	}

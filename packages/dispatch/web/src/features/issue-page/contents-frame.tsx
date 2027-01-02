@@ -1,3 +1,4 @@
+import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
@@ -18,7 +19,7 @@ import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
 import { ContentsSlot } from "./slots/contents";
 
-export const PAGE_INSET = "px-3.5 md:px-6";
+export const PAGE_INSET = "px-3 md:px-6";
 
 export function computeContentsPaneFit({
   frameWidth,
@@ -44,9 +45,7 @@ export function useContentsPaneWidth(body: HTMLDivElement | null): number | unde
     const measure = () => {
       const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
       const rail =
-        main === null
-          ? 0
-          : Number.parseFloat(getComputedStyle(main).paddingInlineStart) || 0;
+        main === null ? 0 : Number.parseFloat(getComputedStyle(main).paddingInlineStart) || 0;
       const { stands, width: pane } = computeContentsPaneFit({
         frameWidth: body.clientWidth + rail,
         insetPx: 1.5 * rem,
@@ -95,7 +94,10 @@ function useContentsPaneHeight(ref: RefObject<HTMLElement | null>, shown: boolea
   }, [ref, shown]);
 }
 
-export function IssueContentsPane({ width, ...props }: SlotProps & { width: number | undefined }): ReactNode {
+export function IssueContentsPane({
+  width,
+  ...props
+}: SlotProps & { width: number | undefined }): ReactNode {
   const pane = useRef<HTMLElement>(null);
   const { hash, search } = useLocation();
   const outline = issueAddress(props.route, search, hash, undefined).preset === "conversation";
@@ -109,7 +111,8 @@ export function IssueContentsPane({ width, ...props }: SlotProps & { width: numb
       data-testid="issue-contents"
       ref={pane}
       style={{
-        height: "max(0px, calc(100dvh - max(var(--issue-identity-height, 0px), var(--issue-contents-top, 0px))))",
+        height:
+          "max(0px, calc(100dvh - max(var(--issue-identity-height, 0px), var(--issue-contents-top, 0px))))",
         width,
       }}
     >
@@ -118,7 +121,7 @@ export function IssueContentsPane({ width, ...props }: SlotProps & { width: numb
   );
 }
 
-export function OutlineSheet({ slot, tools }: { slot: SlotProps; tools?: ReactNode }): ReactNode {
+export function OutlineSheet({ slot }: { slot: SlotProps }): ReactNode {
   const [open, setOpen] = useState(false);
   const closeButton = useRef<HTMLButtonElement>(null);
   const dialog = useDialog<HTMLDivElement>({
@@ -129,19 +132,19 @@ export function OutlineSheet({ slot, tools }: { slot: SlotProps; tools?: ReactNo
   return (
     <>
       {}
-      <button
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        className={`shrink-0 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
-        onClick={(event) => {
-          event.currentTarget.focus();
-          setOpen(true);
-        }}
-        type="button"
-        {...pageChrome}
-      >
-        {CONTROL_LABELS.outline}
-      </button>
+      <PaletteScope name="page">
+        <Button
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          onClick={(event) => {
+            event.currentTarget.focus();
+            setOpen(true);
+          }}
+          {...pageChrome}
+        >
+          {CONTROL_LABELS.outline}
+        </Button>
+      </PaletteScope>
       {}
       {open
         ? createPortal(
@@ -154,8 +157,7 @@ export function OutlineSheet({ slot, tools }: { slot: SlotProps; tools?: ReactNo
               role="dialog"
               {...{ [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
             >
-              <div className="flex shrink-0 items-start gap-2 px-3.5 pt-2.5">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">{tools}</div>
+              <div className="flex shrink-0 items-start justify-end px-3 pt-2">
                 <button
                   className={`rounded-[7px] border px-3 py-[3px] text-sm font-medium ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`}
                   onClick={() => setOpen(false)}

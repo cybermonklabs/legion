@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { openModel, surfacePreparation } from "../../model";
 import { cutHostsSql } from "../../sources/cut-guard";
@@ -277,7 +278,10 @@ test.each(["before", "after", "core"] as const)(
   }
 );
 
-const directories = temporaryDirectories("experiment-history-scope");
+// A busy shared disk must not set the time of a row that writes SQLite files.
+const directories = temporaryDirectories("experiment-history-scope", {
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
+});
 
 test.each([false, true])(
   "an earlier Experiment history refusal keeps newer served values (after progress: %s)",

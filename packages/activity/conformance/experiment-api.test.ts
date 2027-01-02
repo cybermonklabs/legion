@@ -318,7 +318,7 @@ test("the schema reader refuses a keyword it does not read instead of passing th
 });
 
 test("a dollar amount is rounded on each side from its own number, never divided from the other", () => {
-  // T2's case: $0.12345674 over two proofs. Each side rounds its own amount to six places.
+  // An amount of $0.12345674 over two proofs. Each side rounds its own amount to six places.
   expect(sameValue("usd", 0.06172837, 0.061728)).toBe(true);
   expect(sameValue("usd", 0.061728, 0.061729)).toBe(false);
   expect(sameValue("usd", 12.5, 12.5000004)).toBe(true);
@@ -1010,21 +1010,26 @@ test("a publication time or a record version written as an instant's key is a te
   );
 });
 
-test("a day past its month's end or hour 24 is no RFC 3339 time, though Date.parse rolls it over; nor is any other field out of its range", () => {
-  // Date.parse rolls these over into the next day or month.
+test("a day from 29 to 31 past its month's end or 24:00:00 is no RFC 3339 time, though Date.parse rolls it over; nor is any other field out of its range", () => {
+  // Date.parse rolls these over into the next day, month or year.
   for (const text of [
     "2026-02-30T00:00:00Z",
     "2026-02-29T00:00:00Z",
     "2026-04-31T00:00:00Z",
     "2026-12-25T24:00:00Z",
+    "2026-12-31T24:00:00.000Z",
   ])
     expect([text, Number.isFinite(Date.parse(text)), canonicalInstant(text)]).toEqual([
       text,
       true,
       null,
     ]);
-  // Date.parse refuses these too.
+  // Date.parse refuses these too: a day past 31, and hour 24 with a later minute, second or fraction.
   for (const text of [
+    "2026-01-32T00:00:00Z",
+    "2026-12-25T24:30:00Z",
+    "2026-12-25T24:00:01Z",
+    "2026-12-25T24:00:00.5Z",
     "2026-13-01T00:00:00Z",
     "2026-12-00T00:00:00Z",
     "2026-12-26T00:60:00Z",

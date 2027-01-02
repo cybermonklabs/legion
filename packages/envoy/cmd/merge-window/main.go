@@ -10,7 +10,9 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,14 +38,31 @@ func run() error {
 		}
 	}
 	addr := cmp.Or(os.Getenv("MERGE_WINDOW_LISTEN"), ":8780")
-	gitDir := cmp.Or(os.Getenv("MERGE_WINDOW_GIT_DIR"), "/var/lib/merge-window")
+	gitDir, err := filepath.Abs(cmp.Or(os.Getenv("MERGE_WINDOW_GIT_DIR"), "/var/lib/merge-window"))
+	if err != nil {
+		return errors.New("read MERGE_WINDOW_GIT_DIR: " + err.Error())
+	}
+	if strings.Contains(gitDir, ":") {
+		return errors.New("MERGE_WINDOW_GIT_DIR must name a directory whose absolute path holds no colon, where git splits a list of directories, got " + strconv.Quote(gitDir))
+	}
 	origin := cmp.Or(os.Getenv("MERGE_WINDOW_ORIGIN"), "https://github.com")
 	if parsed, err := url.Parse(origin); err == nil && parsed.Scheme == "http" {
 		if ip := net.ParseIP(parsed.Hostname()); parsed.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
 			return errors.New("MERGE_WINDOW_ORIGIN may use plain http only on a loopback host, got " + strconv.Quote(origin))
 		}
 	}
-	server := &http.Server{Addr: addr, Handler: conflicts.NewDiskGuardedHandler(gitDir, origin, parallel), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
+	handler := conflicts.NewDiskGuardedHandler(gitDir, origin, parallel)
+	if strings.HasPrefix(origin, "https://") {
+		relay, err := conflicts.StartRelay(origin)
+		if err != nil {
+			return err
+		}
+		defer relay.Close()
+		if err := conflicts.ReachOriginThrough(handler, relay.URL); err != nil {
+			return err
+		}
+	}
+	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err

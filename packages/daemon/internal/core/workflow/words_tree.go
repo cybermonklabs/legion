@@ -24,8 +24,8 @@ const (
 		"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
 		"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
 		"Do this before done, or at once after a done that you wrote first. " +
-		"Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-		"A restart is backlog, then rerun_child. " +
+		"Use your managing architect session to move an active child to backlog. " +
+		"To resume a child you parked, move it to todo in Dispatch when it can run. " +
 		"Say why in a dispatch comment. " +
 		"Write no status on a child that is already done, because a move out of done ends an open production check. " +
 		"After each move, read the child back (dispatch read --issue <KEY>)."
@@ -90,7 +90,7 @@ func awaitingChildrenWords(parent string, t Task, cause string, open []OpenChild
 	}
 	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open. A child leaves the workflow when it closes, or when an authorized person or the project controller moves it to icebox, moves it outside this tree or removes its parent in Dispatch: ask them for such a move, and do not write it yourself. "+StartChildWords+
 		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
-		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%[2]s)."+
+		" It holds no admission slot while it waits, and request_backward_move and sign_off on it are refused (%[2]s)."+
 		" %[3]s",
 		parent, waitingOnChildren, childrenLeave, back)
 }

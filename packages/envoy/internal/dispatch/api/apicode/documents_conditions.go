@@ -51,8 +51,8 @@ var (
 	// the document's, from a caller that is no earlier page: the document was deleted after the
 	// caller read it, so the write can carry text the delete took away.
 	DeletedSinceRead = Condition{"document deleted since its read"}
-	// NoSettledVersion is a review or an approval request of a document that has no settled
-	// version yet.
+	// NoSettledVersion is a review, an approval request or a spec-form read of a document that has
+	// no settled version yet.
 	NoSettledVersion = Condition{"no settled version"}
 	// VerificationDocumentMissing is an approval request with include_verification on an issue that
 	// has no Verification document.
@@ -68,7 +68,7 @@ var (
 )
 
 var (
-	// DocumentOpenInRoom is the rebuild of a document a room holds open.
+	// DocumentOpenInRoom is a rebuild whose document may be held open by a room.
 	DocumentOpenInRoom = Condition{"document open in a room"}
 	// DocumentHistoryLoads is the rebuild of a document whose history loads.
 	DocumentHistoryLoads = Condition{"document history loads"}
@@ -78,8 +78,8 @@ var (
 )
 
 var (
-	// AnchorInvalid is an anchor that names no document or neither a quote nor a mark, or a
-	// document of another owner.
+	// AnchorInvalid is an anchor that names no document or neither a quote nor a mark, a document
+	// of another owner, or a quote of text where its mark cannot stand.
 	AnchorInvalid = Condition{"anchor invalid"}
 )
 
@@ -140,7 +140,7 @@ var (
 	// it ends.
 	AnchorMarkMissing = Condition{"anchor mark missing"}
 	// AnchorDocumentMissing is an anchor whose artifact names, by id or slug, no document of the
-	// issue the write is on.
+	// issue the write is on, or the stored anchor of a comment whose document has no row left.
 	AnchorDocumentMissing = Condition{"anchor document missing"}
 )
 
@@ -175,8 +175,6 @@ var (
 	// and blocks, a block without its id or token or twice, or no token for a block or a quote
 	// spanning blocks that its operations resolve.
 	EditPreconditionMalformed = Condition{"edit precondition malformed"}
-	// ConditionalEditsQueued is a conditional edit while the document's queue of them is full.
-	ConditionalEditsQueued = Condition{"conditional edits queued"}
 )
 
 var (

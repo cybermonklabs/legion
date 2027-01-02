@@ -70,6 +70,11 @@ async function openWork(snapshots: Snapshot[]) {
     model.db.run("INSERT INTO issues VALUES (?, 'TEST', ?, 'todo')", [key, `Title for ${key}`]);
     for (const ancestor of ancestors)
       model.db.run("INSERT INTO issue_ancestors VALUES (?, ?)", [ancestor, key]);
+    model.db.run("INSERT INTO issue_tree_nodes VALUES (?, 'TEST', ?, 'todo', ?, 1)", [
+      key,
+      `Title for ${key}`,
+      ancestors[0] ?? null,
+    ]);
   }
   model.db.run(
     "UPDATE generation SET id = 'sample', start_at = ?, end_at = ?, observed_at = ?, published_at = ?",

@@ -1,0 +1,3 @@
+v1 v2 ISSUE_CYCLE 409, v1 DEPENDENCY_CYCLE 409	409	application/json	{}	{"code":"DEPENDENCY_CYCLE","error":"m"}
+v2 problem v2 ISSUE_CYCLE 409, v1 DEPENDENCY_CYCLE 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issue_cycle","title":"Conflict","status":409,"detail":"m","code":"ISSUE_CYCLE","error":"m"}
+v2 v2 ISSUE_CYCLE 409, v1 DEPENDENCY_CYCLE 409	409	application/json	{}	{"code":"ISSUE_CYCLE","error":"m"}

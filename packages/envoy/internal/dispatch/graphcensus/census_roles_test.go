@@ -53,7 +53,7 @@ func (censusRoles) LastSeen(string) int64 { return 0 }
 // censusStream is the outbox's NATS client as a stream that acknowledges every send at once, and
 // the window of each batch is that same stream: what this file reads is what the outbox records
 // once its sends are answered, not the sends.
-type censusStream struct{}
+type censusStream struct{ envoybustest.NoBatches }
 
 func (censusStream) WindowUntil(func() time.Time) envoybustest.Sender { return censusStream{} }
 
@@ -63,7 +63,7 @@ func (censusStream) ConnectionChanged() <-chan struct{} { return nil }
 
 func (censusStream) PublishAsync(contracts.Envelope) <-chan error { return acknowledged() }
 
-func (censusStream) PublishStoredAsync(string, contracts.Envelope, string) <-chan error {
+func (censusStream) PublishStoredAsync(string, contracts.Envelope, string, *envoybustest.KeptCopyIdentity) <-chan error {
 	return acknowledged()
 }
 

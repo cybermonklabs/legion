@@ -133,6 +133,10 @@ type bridge struct {
 	heldBack                   bool
 }
 
+// SessionVariable tells Claude Code which session this bridge started, so that claude-envoy knows whose input only the bridge
+// writes (packages/claude-envoy/hooks/session-hook.ts). A claude that an agent starts inherits it, and compares it with its own id.
+const SessionVariable = "LEGION_CLAUDE_BRIDGE_SESSION"
+
 func Run(ctx context.Context, cfg Config) (int, error) {
 	logOut := cfg.Log
 	if logOut == nil {
@@ -157,7 +161,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	defer closeInbox()
 
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
-	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path)
+	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path, SessionVariable+"="+cfg.SessionID)
 	cmd.Stderr = logOut
 	setParentDeathSignal(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -661,6 +665,10 @@ type resultLine struct {
 	numTurns       int
 }
 
+func (res resultLine) names(uuid string) bool {
+	return uuid != "" && (res.user == uuid || slices.Contains(res.users, uuid))
+}
+
 func (res resultLine) takes(uuid string) bool {
 	return uuid != "" && res.numTurns > 0 && len(res.users) == 1 && res.users[0] == uuid
 }
@@ -908,12 +916,12 @@ func answerAll(deliveries []delivery, err error) {
 	}
 }
 
-func (b *bridge) endTaking(dropped, completed, echoed bool) {
+func (b *bridge) endTaking(dropped, completed bool) {
 	for _, d := range b.taking {
 		switch {
 		case dropped || !d.correlated:
 			d.respond(errNotTaken)
-		case echoed:
+		case completed && d.echoed:
 			d.respond(nil)
 		default:
 			b.log.Printf("Envoy delivery %s stays open: Claude Code ended its step without saying whether it took it", d.id)
@@ -936,13 +944,10 @@ func (b *bridge) result(res resultLine) {
 		b.releaseStartup()
 		return
 	}
-	for i := len(b.unsettled) - 1; i >= 0; i-- {
-		d := b.unsettled[i]
-		if res.takes(d.uuid) || d.echoed && res.numTurns > 0 && (res.user == d.uuid || slices.Contains(res.users, d.uuid)) {
-			b.confirmOpen(i)
-		}
+	if res.numTurns > 0 {
+		b.ran(res)
 	}
-	matches := b.native.uuid != "" && (res.user == b.native.uuid || slices.Contains(res.users, b.native.uuid))
+	matches := res.names(b.native.uuid)
 	if b.commandResult && !matches {
 		b.commandResult = false
 		b.log.Printf("ignoring the %s result of the command Claude Code is running", res.subtype)
@@ -963,6 +968,23 @@ func (b *bridge) result(res resultLine) {
 		b.echoed(b.native.uuid)
 	}
 	b.finishStep(res, false)
+}
+
+func (b *bridge) ran(res resultLine) {
+	b.noteLifecycle(res.user, "started")
+	for _, input := range res.users {
+		b.noteLifecycle(input, "started")
+	}
+	for i := len(b.unsettled) - 1; i >= 0; i-- {
+		d := &b.unsettled[i]
+		if !res.names(d.uuid) {
+			continue
+		}
+		d.started = true
+		if d.echoed || res.takes(d.uuid) {
+			b.confirmOpen(i)
+		}
+	}
 }
 
 func (b *bridge) anotherTurnsResult(res resultLine) {
@@ -1011,7 +1033,7 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 	pending := b.pendingStop != nil
 	aborted := pending && res.interrupted()
 	stopOutcome, withdrawn := b.settleStop(dropped, aborted, stepped)
-	b.endTaking(dropped, completed, echoed)
+	b.endTaking(dropped, completed)
 	if !reported {
 		own := ownResult{res: res}
 		if aborted {

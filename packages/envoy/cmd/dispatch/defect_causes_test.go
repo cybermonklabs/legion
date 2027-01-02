@@ -288,9 +288,10 @@ func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 		built := defectsServerCommit(t, process)
 		t.Logf("the build %s that %s names is stamped with the commit %q (its /healthz), and this checkout stands on %s", base, defectsServerBinaryEnv, built, checkout)
 		if built != checkout {
+			options.EarlierBuild, process.earlierBuild = true, true
 			defer func() {
 				t.Errorf("the commit rule: the run checked the build %s, a build of the commit %q, and not of %s, the commit this checkout's HEAD stands on: "+
-					"it records no pass. Build this checkout with -ldflags \"-X main.buildCommit=%s\" and name that build in %s",
+					"it records no pass. Build this checkout with -tags testhooks -ldflags \"-X main.buildCommit=%s\" and name that build in %s",
 					base, built, checkout, checkout, defectsServerBinaryEnv)
 			}()
 		}

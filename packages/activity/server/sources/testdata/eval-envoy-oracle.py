@@ -82,18 +82,18 @@ NULL = {"call": None}
 
 PY = "await tool.envoy_subscribe({'topics': ['a.b']})"
 JS = "await tool.envoy_subscribe({ topics: ['a.b'] });"
-T1 = "dispatch.issue.EXA.EXA-1.>"
+TOPIC = "dispatch.issue.EXA.EXA-1.>"
 CONTROL = PY
 FAULT = "if False: pass; " + PY
 
 TESTS = [
-    ("test-string-1", "py", "print(\"await tool.envoy_subscribe({'topics': ['" + T1 + "']})\")", "bridge-string"),
-    ("test-string-2", "py", "# await tool.envoy_subscribe({'topics': ['" + T1 + "']})\nprint(1)", NULL),
-    ("test-string-3", "py", '"""\nawait tool.envoy_subscribe({\'topics\': [\'' + T1 + "']})\n\"\"\"\nprint(1)", "bridge-string"),
+    ("test-string-1", "py", "print(\"await tool.envoy_subscribe({'topics': ['" + TOPIC + "']})\")", "bridge-string"),
+    ("test-string-2", "py", "# await tool.envoy_subscribe({'topics': ['" + TOPIC + "']})\nprint(1)", NULL),
+    ("test-string-3", "py", '"""\nawait tool.envoy_subscribe({\'topics\': [\'' + TOPIC + "']})\n\"\"\"\nprint(1)", "bridge-string"),
     ("test-string-4", "py", "x = '''envoy_unsubscribe()'''", "name"),
     ("test-string-5", "py", 's = """\\""" envoy_unsubscribe()"""', "gate-backslash"),
     ("test-string-6", "py", "s = '''\\''' envoy_unsubscribe()'''", "gate-backslash"),
-    ("test-string-7", "py", "s = '''a \\''' await tool.envoy_subscribe({'topics': ['" + T1 + "']}) '''\nprint(s)", "gate-backslash"),
+    ("test-string-7", "py", "s = '''a \\''' await tool.envoy_subscribe({'topics': ['" + TOPIC + "']}) '''\nprint(s)", "gate-backslash"),
     ("test-string-8", "py", '""" envoy_unsubscribe() """', "name"),
     ("test-string-9", "py", "# envoy_unsubscribe({})\nawait tool.envoy_subscribe({'topics': ['a.#']})", sub("a.#")),
     ("test-string-10", "py", PY + "  # envoy_unsubscribe()", sub("a.b")),
@@ -175,10 +175,10 @@ TESTS = [
     ("test-call-name-6", "py", "await tool . envoy_subscribe({'topics': ['a.b']})", "bridge-tool"),
     ("test-call-name-7", "py", "(tool.envoy_subscribe  # c\n ({'topics': ['a.b']}))", "bridge-tool"),
     ("test-call-name-8", "py", "t.envoy_subscribe \t({'topics': ['a.b']})", "name"),
-    ("test-fstring-1", "py", 'print(f"{await tool.envoy_subscribe({\'topics\': [\'' + T1 + '\']})}")', "string"),
+    ("test-fstring-1", "py", 'print(f"{await tool.envoy_subscribe({\'topics\': [\'' + TOPIC + '\']})}")', "string"),
     ("test-fstring-2", "py", "print(rf'''x {await tool.envoy_unsubscribe({})}''')", "bridge-string"),
-    ("test-fstring-3", "py", 'print(t"{await tool.envoy_subscribe({\'topics\': [\'' + T1 + '\']})}")', "string"),
-    ("test-fstring-4", "py", "await tool.write({'path': 'xd://envoy_subscribe', 'content': {'topics': ['" + T1 + "']}})", "bridge-tool-list"),
+    ("test-fstring-3", "py", 'print(t"{await tool.envoy_subscribe({\'topics\': [\'' + TOPIC + '\']})}")', "string"),
+    ("test-fstring-4", "py", "await tool.write({'path': 'xd://envoy_subscribe', 'content': {'topics': ['" + TOPIC + "']}})", "bridge-tool-list"),
     ("test-fstring-5", "py", 'print(f"envoy_subscribe {x}")', "name"),
     ("test-fstring-6", "py", 'print(f"{{envoy_subscribe({x})}}")', "name"),
     ("test-fstring-7", "py", 'print(f"{n}"); ' + PY, "order"),
@@ -329,7 +329,7 @@ REVIEW_PROBES = [
     ('rev8-gateholes-C1', 'py', "out = !echo hi\nawait tool.envoy_subscribe({'topics': ['a.b']})", 'gate-percent-bang'),
     ('rev8-gateholes-C2', 'py', "await tool.envoy_subscribe({'topics': ['a.b']})", sub('a.b')),
     ('rev8-gateholes-C3', 'py', "!echo await tool.envoy_subscribe({'topics': ['a.b']})", 'gate-percent-bang'),
-    ('rev8-gateholes-T1', 'js', 'const s: string = "x";\nconst x: any = 1;\nconst y = x!/\'/; await tool.envoy_subscribe({ topics: ["a.b"] }); //\'/1;', 'not-python'),
+    ('rev8-gateholes-U1', 'js', 'const s: string = "x";\nconst x: any = 1;\nconst y = x!/\'/; await tool.envoy_subscribe({ topics: ["a.b"] }); //\'/1;', 'not-python'),
     ('t8-gate-r7-A1', 'py', "x = !echo await tool.envoy_subscribe({'topics': ['a.b']})", 'gate-percent-bang'),
     ('t8-gate-r7-A2', 'py', 'out = !echo envoy_unsubscribe({})', 'gate-percent-bang'),
     ('t8-gate-r7-A3', 'py', 't = %env envoy_unsubscribe({})', 'gate-percent-bang'),

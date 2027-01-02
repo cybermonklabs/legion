@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { ID_AMBIGUOUS } from "@legion/contracts";
+import { armListTabExit } from "@legion/proof-editor/list-tab-exit";
 import { bindRemoteMarks } from "@legion/proof-editor/roots";
 import {
   EditorState,
@@ -16,7 +17,7 @@ import {
   QueryClientProvider,
   type QueryKey,
 } from "@tanstack/react-query";
-import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import {
@@ -36,6 +37,7 @@ import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
@@ -48,6 +50,7 @@ import {
   issueAsksQuery,
   issueCoverageQuery,
   issueResultsQuery,
+  issueStepsQuery,
   referenceTargetsQuery,
 } from "../../api/queries";
 import type {
@@ -81,6 +84,12 @@ import { useKeymapScope } from "../shell/keymap";
 import { focusPageMain } from "../shell/roving";
 import { writesOf } from "../writes/write-store";
 import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
+import {
+  DetailsDrawerPane,
+  DetailsDrawerShell,
+  detailsDrawerClient,
+} from "./details-drawer-fixture";
+import { DetailsHistory } from "./details-more";
 import { DocumentAdmissionProvider } from "./document-admission";
 import { DocumentStage, DocumentStages } from "./document-stage";
 import { type FocusedNode, FocusedNodeProvider, useFocusedNode } from "./focused-node";
@@ -1237,6 +1246,21 @@ test("f steps through a row's chips, links and then the controls no key presses"
     await user.keyboard("{Enter}");
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(reference));
     expect(await stop()).toBe("The spec block");
+
+    const change = [...container.querySelectorAll("button")].find(
+      ({ textContent }) => textContent === CONTROL_LABELS.change_answer
+    );
+    change?.setAttribute("aria-disabled", "true");
+    expect(await stop()).toBe(" CORE-7");
+    expect(await stop(), "f stopped on a refused control").toBe(CONTROL_LABELS.copy_reference);
+    change?.removeAttribute("aria-disabled");
+    expect(await stop()).toBe("The spec block");
+    await stop();
+    expect(await stop()).toBe(CONTROL_LABELS.change_answer);
+    change?.setAttribute("aria-disabled", "true");
+    expect(await stop(), "f lost the place of the control it stood on").toBe(
+      CONTROL_LABELS.copy_reference
+    );
   } finally {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: original });
     summary.mockRestore();
@@ -2659,6 +2683,9 @@ test("a later act that takes the focus out of the outline ends the editing of a 
   await user.tab();
   expect(document.activeElement, "Tab from the row did not stop in its editor").toBe(editable);
   await user.tab();
+  expect(document.activeElement, "Tab alone left the row's editor").toBe(editable);
+  armListTabExit(editable);
+  await user.tab();
   expect(document.activeElement, "Tab did not leave the outline").toBe(control);
   await waitFor(() => expect(view.edited.at(-1), "the editing went on").toBeUndefined());
   expect(document.activeElement, "the focus left the control Tab moved it to").toBe(control);
@@ -2796,6 +2823,17 @@ function pressIn(editable: HTMLElement, key: string, modifiers: KeyboardEventIni
   return editable.dispatchEvent(
     new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...modifiers })
   );
+}
+
+async function leaveByTab(user: UserEvent, editable: HTMLElement, shift = false): Promise<void> {
+  pressIn(editable, "m", { ctrlKey: true });
+  await user.tab({ shift });
+}
+
+const WAY_OUT_LINE = "To leave the text, press Control+M, then Tab.";
+
+function wayOutLine(): string | null | undefined {
+  return document.querySelector(".proof-tab-stays")?.textContent;
 }
 
 interface LiveBlock {
@@ -3472,6 +3510,9 @@ test("Tab and Shift+Tab in a list item leave the node's block in its list item",
       pressIn(editable, key, modifiers);
     });
     expect(blocksOf(view), `${name} moved the list item`).toEqual(before);
+    if (key === "Tab") {
+      expect(wayOutLine(), `${name} did not name the way out`).toBe(WAY_OUT_LINE);
+    }
   }
 });
 
@@ -3588,7 +3629,7 @@ function rowLetGo(row: HTMLElement): boolean {
   );
 }
 
-test("Tab from the row's editor goes past a control another block draws to the first tab stop after its box, and ends the editing", async () => {
+test("Tab alone stays in the row's editor, and after Control+M it goes past a control another block draws to the first tab stop after its box, and ends the editing", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const { editable, view } = await editLive(user, [
@@ -3602,6 +3643,9 @@ test("Tab from the row's editor goes past a control another block draws to the f
   if (row === null) throw new Error("the statement's row does not hold the editor");
   const before = blocksOf(view);
   await user.tab();
+  expect(document.activeElement === editable, "Tab alone left the row's editor").toBe(true);
+  expect(wayOutLine(), "Tab alone did not name the way out").toBe(WAY_OUT_LINE);
+  await leaveByTab(user, editable);
   expect(document.activeElement === link, "Tab stopped on the link the next block draws").toBe(
     false
   );
@@ -3615,7 +3659,7 @@ test("Tab from the row's editor goes past a control another block draws to the f
   );
 });
 
-test("Shift+Tab from the row's editor goes to the row past a control another block draws, and ends the editing", async () => {
+test("Shift+Tab alone stays in the row's editor, and after Control+M it goes to the row past a control another block draws, and ends the editing", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const { editable, view } = await editLive(user);
@@ -3632,6 +3676,8 @@ test("Shift+Tab from the row's editor goes to the row past a control another blo
   box.prepend(aside);
   const before = blocksOf(view);
   await user.tab({ shift: true });
+  expect(document.activeElement === editable, "Shift+Tab alone left the row's editor").toBe(true);
+  await leaveByTab(user, editable, true);
   expect(
     document.activeElement === above,
     "Shift+Tab stopped on the references button of the block above"
@@ -3654,7 +3700,7 @@ test.each([
   ["isComposing", COMPOSING],
   ["keyCode 229", KEY_CODE_229],
 ] as const)(
-  "a Tab pressed in an input-method composition in the row's editor, marked by %s, leaves the editing and the focus as they were, and a plain Tab ends the editing",
+  "a Tab pressed in an input-method composition in the row's editor, marked by %s, leaves the editing and the focus as they were, and a Tab that the editor lets go ends the editing",
   async (_mark, modifiers) => {
     setViewport(1440);
     const user = userEvent.setup();
@@ -3676,10 +3722,13 @@ test.each([
     });
     expect(
       document.activeElement === outside.control,
-      "a plain Tab did not leave the row's editor for the first tab stop after its box"
+      "a Tab that the editor let go did not leave the row for the first tab stop after its box"
     ).toBe(true);
     await waitFor(() =>
-      expect(view.edited.at(-1), "a plain Tab did not end the editing").toBeUndefined()
+      expect(
+        view.edited.at(-1),
+        "a Tab that the editor let go did not end the editing"
+      ).toBeUndefined()
     );
   }
 );
@@ -3695,7 +3744,7 @@ test("Tab from the row's editor stops at a link the node's own block draws, and 
   const outside = controlOutside();
   const row = editable.closest<HTMLElement>("[data-node-row]");
   if (row === null) throw new Error("the statement's row does not hold the editor");
-  await user.tab();
+  await leaveByTab(user, editable);
   expect(
     document.activeElement === linkOf(editable, "r1"),
     "Tab did not stop at the link the node's block draws"
@@ -3741,6 +3790,7 @@ test("Tab from the row's editor stops at each control of the action bar its sele
       ).toBe("flex"),
     { timeout: 2_000 }
   );
+  pressIn(editable, "m", { ctrlKey: true });
   for (const name of ["Comment", "Suggest", "Ask"]) {
     await user.tab();
     const focused = document.activeElement;
@@ -3791,7 +3841,7 @@ test("Tab from the row's editor stops at the references button of the node's own
     return active?.getAttribute("data-block-references") ?? "elsewhere";
   };
 
-  await user.tab();
+  await leaveByTab(user, editable);
   expect(focused(), "Tab did not stop at the node's block's references button").toBe("r1");
   await nextFrame();
   expect(
@@ -3803,7 +3853,7 @@ test("Tab from the row's editor stops at the references button of the node's own
     focused(),
     "Shift+Tab from the node's references button did not go back to the editable"
   ).toBe("the editable");
-  await user.tab();
+  await leaveByTab(user, editable);
   expect(focused(), "Tab did not stop at the node's block's references button again").toBe("r1");
   await user.tab();
   expect(
@@ -4077,11 +4127,15 @@ test("no key edits the document while the node's block of the row's editor is no
     ["l", { metaKey: true }, false],
     ["F5", {}, false],
     ["Shift", {}, false],
-    ["Tab", {}, false],
+    ["Tab", {}, true],
+    ["Tab", { shiftKey: true }, true],
   ] as const) {
     const name = `${Object.keys(modifiers).join("+")} ${key}`;
     expect(!pressIn(editable, key, modifiers), `${name} refused: ${!refused}`).toBe(refused);
   }
+  const control = document.createElement("button");
+  editable.append(control);
+  expect(pressIn(control, "Tab"), "a control inside the editor keeps its own Tab").toBe(true);
 });
 
 test("the caret goes into the row's editor only once the editor holds its edits to the node's block", async () => {
@@ -4340,7 +4394,7 @@ for (const [name, modifiers] of [
   ["Tab", {}],
   ["Shift+Tab", { shiftKey: true }],
 ] as const) {
-  test(`${name} in the row's editor before its hold is on moves no list item, and is left to the browser`, async () => {
+  test(`${name} in the row's editor before its hold is on moves no list item and stays, and Control+M lets it go`, async () => {
     setViewport(1440);
     const user = userEvent.setup();
     const held = Promise.withResolvers<nodeCaret.EditsHold>();
@@ -4385,9 +4439,10 @@ for (const [name, modifiers] of [
         "the editor's own caret is not in the sublist's second item"
       ).toBe("The second item above the statement.");
       const before = blocksOf(view);
-      const leftToBrowser = pressIn(editable, "Tab", modifiers);
+      expect(pressIn(editable, "Tab", modifiers), `${name} was left to the browser`).toBe(false);
+      pressIn(editable, "m", { ctrlKey: true });
+      expect(pressIn(editable, "Tab", modifiers), `${name} after Control+M was kept`).toBe(true);
       expect(blocksOf(view), `${name} moved the list item`).toEqual(before);
-      expect(leftToBrowser, `${name} was not left to the browser`).toBe(true);
     } finally {
       load.mockRestore();
     }
@@ -5908,6 +5963,45 @@ test("on a phone a branch's counted line opens its nodes in place", async () => 
   expect(view.container.querySelector("[data-crumb]")).toBeNull();
 });
 
+test.each(["pointer", "key"] as const)(
+  "a branch's counted line opened by %s gives its focus to the first row it opens, not to a control in that row",
+  async (by) => {
+    setViewport(390);
+    const user = userEvent.setup();
+    const turn = (id: string, children: TreeNode[] = []) =>
+      node({
+        children,
+        held: children.reduce((total, child) => total + child.held + 1, 0),
+        id,
+        reference: buildDispatchReference({ id, key: KEY, kind: "comment" }),
+        text: `Turn ${id}.`,
+        type: "comment",
+      });
+    const view = renderTree(
+      node({
+        children: [turn("head", [turn("first", [turn("second", [turn("third")])])])],
+        id: KEY,
+        type: "issue",
+      })
+    );
+    await user.click(
+      within(rowsFor(view.container, "head")[0] as HTMLElement).getByRole("button", {
+        name: "Unfold",
+      })
+    );
+    const open = await waitFor(() => view.getByRole("button", { name: /more rows below$/ }));
+    if (by === "pointer") await user.click(open);
+    else {
+      await act(async () => open.focus());
+      await user.keyboard("{Enter}");
+    }
+    await afterFrameAndTasks();
+    expect(open.isConnected).toBe(false);
+    expect(rowsFor(view.container, "first")).toHaveLength(1);
+    expect(document.activeElement).toBe(rowsFor(view.container, "first")[0] ?? null);
+  }
+);
+
 test("a row keeps its key, and its pin, through a zoom in and back out", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -6049,6 +6143,157 @@ test("the open question the page opens on is held on screen as the page grows, u
     scrolled.mockRestore();
   }
 });
+
+for (const { from, key, to } of [
+  { from: "comment-1", key: "j", to: "ask-other" },
+  { from: "ask-other", key: "k", to: "comment-1" },
+  { from: "comment-1", key: "{End}", to: "ask-other" },
+  { from: "ask-other", key: "{End}", to: "ask-other" },
+  { from: "comment-1", key: "q", to: "ask-other" },
+]) {
+  test(`the row ${key} moves to from ${from} is held on screen as the page grows, until the reader acts`, async () => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const sizes = sizesByHand();
+    const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+    try {
+      const { container } = renderTree(
+        node({
+          children: [
+            node({ id: "comment-1", text: "The first words.", type: "comment" }),
+            node({ id: "ask-other", question: true, text: "Theirs?", type: "ask" }),
+          ],
+          id: KEY,
+          type: "issue",
+        })
+      );
+      await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+      if (from !== "comment-1") await user.keyboard("j");
+      await waitFor(() => expect(focusedRow(container)).toBe(from));
+      await user.keyboard(key);
+      await waitFor(() => expect(focusedRow(container)).toBe(to));
+      const [row] = rowsFor(container, to);
+      if (row === undefined) throw new Error(`the tree draws no row for ${to}`);
+      spyOn(row, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, window.innerHeight + 400, 600, 28)
+      );
+      scrolled.mockClear();
+      await sizes.resized(document.body);
+      expect(scrolled, `the row ${key} moved to was pushed off screen`).toHaveBeenCalledWith(
+        0,
+        436
+      );
+
+      await act(async () => window.dispatchEvent(new Event("wheel")));
+      scrolled.mockClear();
+      await sizes.resized(document.body);
+      expect(scrolled, "the page took back a scroll of the reader's").not.toHaveBeenCalled();
+    } finally {
+      sizes.restore();
+      scrolled.mockRestore();
+    }
+  });
+}
+
+for (const key of ["j", "q"]) {
+  test(`the hold of the row ${key} moves to ends at a scroll that leaves no part of the row on screen, and at no other scroll`, async () => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const sizes = sizesByHand();
+    const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+    let bodyHeight = 2000;
+    const bodyBox = spyOn(document.body, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 0, 1440, bodyHeight)
+    );
+    try {
+      const { container } = renderTree(
+        node({
+          children: [
+            node({ id: "comment-1", text: "The first words.", type: "comment" }),
+            node({ id: "ask-other", question: true, text: "Theirs?", type: "ask" }),
+          ],
+          id: KEY,
+          type: "issue",
+        })
+      );
+      await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+      await user.keyboard(key);
+      await waitFor(() => expect(focusedRow(container)).toBe("ask-other"));
+      const [row] = rowsFor(container, "ask-other");
+      if (row === undefined) throw new Error("the tree draws no row for ask-other");
+      const stands = spyOn(row, "getBoundingClientRect");
+      const scrollTakesTheRowTo = async (top: number) => {
+        stands.mockReturnValue(new DOMRect(0, top, 600, 28));
+        await act(async () => window.dispatchEvent(new Event("scroll")));
+      };
+      const bodyGrows = async () => {
+        scrolled.mockClear();
+        await sizes.resized(document.body);
+      };
+
+      await scrollTakesTheRowTo(window.innerHeight - 10);
+      await bodyGrows();
+      expect(
+        scrolled,
+        "a scroll that left part of the row on screen ended the hold"
+      ).toHaveBeenCalledWith(0, 26);
+
+      bodyHeight += 0.25;
+      await scrollTakesTheRowTo(window.innerHeight + 400);
+      await bodyGrows();
+      expect(
+        scrolled,
+        "a scroll event between the growth of the rows above and the page's answer to it ended the hold"
+      ).toHaveBeenCalledWith(0, 436);
+
+      await scrollTakesTheRowTo(-400);
+      bodyHeight += 100;
+      await bodyGrows();
+      expect(scrolled, "the page took back a scroll no key or press made").not.toHaveBeenCalled();
+    } finally {
+      bodyBox.mockRestore();
+      sizes.restore();
+      scrolled.mockRestore();
+    }
+  });
+}
+
+for (const branch of [false, true]) {
+  test(`a request from elsewhere on the page ${branch ? "for a branch" : "for a row"} focuses its row and holds it nowhere as the page grows`, async () => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const sizes = sizesByHand();
+    const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+    try {
+      const page = renderPageTree(
+        node({
+          children: [
+            node({ id: "comment-1", text: "The first words.", type: "comment" }),
+            node({ id: "comment-2", text: "The second words.", type: "comment" }),
+          ],
+          id: KEY,
+          type: "issue",
+        })
+      );
+      const { container } = page.view;
+      await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+      await user.keyboard("{Shift}");
+      await page.ask("comment-2", branch);
+      await waitFor(() => expect(focusedRow(container)).toBe("comment-2"));
+      const [row] = rowsFor(container, "comment-2");
+      if (row === undefined) throw new Error("the tree draws no row for comment-2");
+      spyOn(row, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, window.innerHeight + 400, 600, 28)
+      );
+      scrolled.mockClear();
+      await sizes.resized(document.body);
+      expect(scrolled, "the page scrolled to a row no key moved to").not.toHaveBeenCalled();
+    } finally {
+      sizes.restore();
+      scrolled.mockRestore();
+    }
+  });
+}
 
 async function framesPass(count = 3): Promise<void> {
   for (let frame = 0; frame < count; frame += 1) {
@@ -8488,10 +8733,12 @@ test("an outline drawn after the reader acted since following its address opens 
 });
 
 function AddressedBody({
+  details = false,
   held,
   issue,
   Slot,
 }: {
+  details?: boolean;
   held: { navigate?: NavigateFunction };
   issue: IssueDetails;
   Slot: (props: SlotProps) => ReactNode;
@@ -8504,6 +8751,11 @@ function AddressedBody({
       <ProvidersSlot issue={issue} route={route}>
         <IssueScope />
         <Slot issue={issue} route={route} />
+        {details ? (
+          <DetailsDrawerPane>
+            <DetailsHistory issue={issue} state={undefined} />
+          </DetailsDrawerPane>
+        ) : null}
       </ProvidersSlot>
     </FollowingReaderActsProvider>
   );
@@ -8521,8 +8773,6 @@ function renderAddressedBody(
   });
   seedBodyReads(client, { comments });
   for (const queryKey of unread) client.removeQueries({ queryKey });
-  // The issue's steps read the Plan view sends as it is drawn (`slots/view-plan.tsx`), answered
-  // with no Legion task.
   answerRequests(
     http.get("/api/v1/issues/:key/steps", ({ params }) =>
       Response.json({ issue: params.key, tasks: [] })
@@ -8696,14 +8946,21 @@ function ShellMain({
   landing,
 }: {
   children: ReactNode;
-  landing: { land?: () => void };
+  landing: { land?: (blurAfterFocus?: boolean) => void };
 }): ReactNode {
   const main = useRef<HTMLElement>(null);
-  const [lands, setLands] = useState(0);
-  landing.land = () => setLands((count) => count + 1);
+  const [arrival, setArrival] = useState<{ readonly blurAfterFocus: boolean }>();
+  landing.land = (blurAfterFocus = false) => setArrival({ blurAfterFocus });
   useEffect(() => {
-    if (lands > 0) focusPageMain(main.current);
-  }, [lands]);
+    const page = main.current;
+    if (arrival === undefined || page === null) return;
+    focusPageMain(page);
+    if (arrival.blurAfterFocus) {
+      expect(document.activeElement).toBe(page);
+      page.blur();
+      expect(document.activeElement).toBe(document.body);
+    }
+  }, [arrival]);
   return (
     <main data-testid="page-main" ref={main} tabIndex={-1}>
       {children}
@@ -8711,10 +8968,20 @@ function ShellMain({
   );
 }
 
-function renderBodyUnderFallback(path: string, comments: readonly Comment[] | undefined) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
+function renderBodyUnderFallback(
+  path: string,
+  comments: readonly Comment[] | undefined,
+  { details = false } = {}
+) {
+  const client = details
+    ? detailsDrawerClient()
+    : new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+      });
+  if (details) {
+    if (comments === undefined) client.removeQueries({ exact: true, queryKey: ["comments", KEY] });
+    client.setQueryData(issueStepsQuery(KEY).queryKey, { issue: KEY, tasks: [] });
+  }
   seedBodyReads(client, { comments });
   answerRequests(
     http.get("/api/v1/issues/:key/steps", ({ params }) =>
@@ -8726,18 +8993,19 @@ function renderBodyUnderFallback(path: string, comments: readonly Comment[] | un
   const landing: { land?: () => void } = {};
   let release: (() => void) | undefined;
   const issue = { ...issueDetails(), artifacts: [] };
+  const MarginShell = details ? DetailsDrawerShell : MarginProvider;
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
-          <MarginProvider>
+          <MarginShell>
             <ShellMain landing={landing}>
               <Suspense fallback={<p data-testid="fallback">Loading</p>}>
-                <AddressedBody held={held} issue={issue} Slot={BodySlot} />
+                <AddressedBody details={details} held={held} issue={issue} Slot={BodySlot} />
                 <Suspending hold={hold} />
               </Suspense>
             </ShellMain>
-          </MarginProvider>
+          </MarginShell>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -8863,6 +9131,568 @@ test("the shell's landing on main for a page drawn again gives way to a blur, no
     frames?.restore();
     page.view.unmount();
     names.mockRestore();
+  }
+});
+
+test.each([
+  ["leaves focus on the fallback heading while the visit is open", false],
+  ["leaves focus on the body after main blurred", true],
+] as const)("a missing comment after Back %s", async (_name, blur) => {
+  setViewport(1440);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const answer = Promise.withResolvers<Comment[]>();
+  const listed = spyOn(api, "listComments").mockReturnValue(answer.promise as never);
+  const missing = spyOn(api, "getComment").mockRejectedValue(noSuchComment());
+  const page = renderBodyUnderFallback(
+    buildIssuePath({ id: GONE_COMMENT, key: KEY, kind: "comment" }),
+    undefined
+  );
+  const { main } = page;
+  try {
+    await waitFor(() => expect(listed).toHaveBeenCalled());
+    await page.hide();
+    expect(page.view.queryByTestId("fallback")).not.toBeNull();
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.reveal({ arrival: true });
+    expect(document.activeElement, "the shell did not land on main").toBe(main);
+    expect(page.view.queryByRole("heading", { name: "Comment not found" })).toBeNull();
+    if (blur) {
+      act(() => main.blur());
+      expect(document.activeElement).toBe(document.body);
+    }
+    await act(async () => answer.resolve([...TWO_THREADS]));
+    const heading = await page.view.findByRole("heading", { name: "Comment not found" });
+    expect(missing).toHaveBeenCalledWith(GONE_COMMENT);
+    await framesPass();
+    expect(document.activeElement, "the missing-comment heading changed the visit's focus").toBe(
+      blur ? document.body : heading
+    );
+  } finally {
+    page.view.unmount();
+    missing.mockRestore();
+    listed.mockRestore();
+    names.mockRestore();
+  }
+});
+
+type MainBlurLanding =
+  | "the first row"
+  | "the waiting question"
+  | "the failed read's Retry"
+  | "the addressed comment";
+
+function MainBlurOutline({
+  landing,
+  navigation,
+  targetPending,
+}: {
+  readonly landing: MainBlurLanding;
+  readonly navigation: { navigate?: NavigateFunction };
+  readonly targetPending: boolean;
+}): ReactNode {
+  const acts = useFollowingReaderActs();
+  const { key, pathname, search } = useLocation();
+  navigation.navigate = useNavigate();
+  const route = parseIssuePath(pathname, search);
+  const first = node({ id: "head-a", type: "comment" });
+  const addressed = node({ id: "head-b", type: "comment" });
+  const question = node({ id: "ask-1", question: true, type: "ask", waiting: true });
+  const children = [first];
+  if (landing === "the waiting question") children.push(question);
+  if (!targetPending) children.push(addressed);
+  const root = node({ children, id: KEY, type: "issue" });
+  const target =
+    landing === "the addressed comment" && route?.kind === "comment"
+      ? children.find((child) => child.id === route.id)
+      : undefined;
+  return (
+    <IssueTree
+      addressActs={acts}
+      addressKey={key}
+      artifacts={new Map()}
+      context={new Set()}
+      failedReads={
+        landing === "the failed read's Retry"
+          ? [
+              {
+                bringsQuestions: true,
+                failure: 1,
+                key: "asks",
+                message: STATE_LINES.asks_unreadable,
+                placesRows: true,
+                retry: () => {},
+                retrying: false,
+                speaks: true,
+              },
+            ]
+          : []
+      }
+      filtering={false}
+      focusReveal
+      holdsEscape={false}
+      isClosed={false}
+      onEditing={() => {}}
+      published={publishedTree(root)}
+      readsSettled={!targetPending}
+      reveal={target === undefined ? undefined : [root, target]}
+      root={root}
+      rootRow
+    />
+  );
+}
+
+function renderMainBlurOutline(landing: MainBlurLanding, startsPending = false) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  seedBodyReads(client, { comments: TWO_THREADS });
+  const path =
+    landing === "the addressed comment"
+      ? buildIssuePath({ id: "head-b", key: KEY, kind: "comment" })
+      : `/issues/${KEY}/conversation`;
+  const hold: { pending?: Promise<void>; set?: () => void } = {};
+  const shell: { land?: (blurAfterFocus?: boolean) => void } = {};
+  const navigation: { navigate?: NavigateFunction } = {};
+  const draw = (targetPending = false) => (
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <MarginProvider>
+            <ReferenceNamesProvider>
+              <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
+                <OutlineRequestProvider>
+                  <IssueScope />
+                  <ShellMain landing={shell}>
+                    <Suspense fallback={<p data-testid="fallback">Loading</p>}>
+                      <FollowingReaderActsProvider>
+                        <MainBlurOutline
+                          landing={landing}
+                          navigation={navigation}
+                          targetPending={targetPending}
+                        />
+                      </FollowingReaderActsProvider>
+                      <Suspending hold={hold} />
+                    </Suspense>
+                  </ShellMain>
+                </OutlineRequestProvider>
+              </OutlineWriterProvider>
+            </ReferenceNamesProvider>
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(draw(startsPending));
+  const main = view.getByTestId("page-main");
+  return {
+    back: () =>
+      act(async () => {
+        await navigation.navigate?.(-1);
+      }),
+    async comeBack(heldOn?: HTMLElement, { blurInShell = false, targetPending = false } = {}) {
+      const pending = Promise.withResolvers<void>();
+      await act(async () => {
+        hold.pending = pending.promise;
+        hold.set?.();
+      });
+      expect(view.queryByTestId("fallback")).not.toBeNull();
+      act(() =>
+        heldOn === undefined
+          ? (document.activeElement as HTMLElement | null)?.blur()
+          : heldOn.focus()
+      );
+      const focus =
+        heldOn === undefined ? undefined : spyOn(main, "focus").mockImplementation(() => {});
+      try {
+        await act(async () => {
+          hold.pending = undefined;
+          pending.resolve();
+          hold.set?.();
+          if (targetPending) view.rerender(draw(true));
+          shell.land?.(blurInShell);
+        });
+      } finally {
+        focus?.mockRestore();
+      }
+      expect(view.queryByTestId("fallback")).toBeNull();
+      expect(document.activeElement).toBe(blurInShell ? document.body : (heldOn ?? main));
+    },
+    drawTarget: () => act(async () => view.rerender(draw())),
+    follow: (to: string) =>
+      act(async () => {
+        await navigation.navigate?.(to);
+      }),
+    main,
+    unmount() {
+      view.unmount();
+      client.clear();
+    },
+  };
+}
+
+const mainBlurLandings = [
+  ["the first row", '[data-node-row][data-node-id="head-a"]'],
+  ["the waiting question", '[data-node-row][data-node-id="ask-1"]'],
+  ["the failed read's Retry", FAILED_READ_RETRY],
+  ["the addressed comment", '[data-node-row][data-node-id="head-b"]'],
+] as const;
+
+test.each(mainBlurLandings)(
+  "the shell's landing on main gives way to a blur before %s takes focus",
+  async (landing, selector) => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+    const frames = framesByHand();
+    const page = renderMainBlurOutline(landing);
+    const { main } = page;
+    try {
+      const tree = main.querySelector('[role="tree"]');
+      expect(tree).not.toBeNull();
+      const expectLanding = () => {
+        const target = main.querySelector(selector);
+        expect(target, `${landing} was not drawn`).not.toBeNull();
+        expect(document.activeElement, `${landing} did not take focus`).toBe(target);
+      };
+      await frames.run();
+      await frames.run();
+      expectLanding();
+
+      await user.keyboard("{Shift}");
+      await page.comeBack();
+      expect(main.querySelector('[role="tree"]')).toBe(tree);
+      await frames.run();
+      await frames.run();
+      expectLanding();
+
+      await user.keyboard("{Shift}");
+      await page.comeBack();
+      expect(main.querySelector('[role="tree"]')).toBe(tree);
+      act(() => main.blur());
+      expect(document.activeElement).toBe(document.body);
+      await frames.run();
+      await frames.run();
+      expect(document.activeElement, `${landing} took focus after the blur`).toBe(document.body);
+    } finally {
+      page.unmount();
+      frames.restore();
+      names.mockRestore();
+    }
+  }
+);
+
+test.each(mainBlurLandings)(
+  "a shell landing whose focus on main did not hold leaves %s to the focus it found",
+  async (landing, selector) => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+    const frames = framesByHand();
+    const page = renderMainBlurOutline(landing);
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    try {
+      await frames.run();
+      await frames.run();
+      expect(document.activeElement, `${landing} did not take focus`).toBe(
+        page.main.querySelector(selector)
+      );
+
+      await user.keyboard("{Shift}");
+      await page.comeBack(outside);
+      await frames.run();
+      await frames.run();
+      expect(
+        document.activeElement,
+        `${landing} took the focus from the control the reader was on`
+      ).toBe(outside);
+    } finally {
+      outside.remove();
+      page.unmount();
+      frames.restore();
+      names.mockRestore();
+    }
+  }
+);
+
+test.each(["in the shell effect", "before the addressed row is drawn"] as const)(
+  "Back leaves focus on the body after a blur %s",
+  async (when) => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+    const frames = framesByHand();
+    const page = renderMainBlurOutline("the addressed comment");
+    const { main } = page;
+    const targetPending = when === "before the addressed row is drawn";
+    const targetSelector = '[data-node-row][data-node-id="head-b"]';
+    try {
+      const tree = main.querySelector('[role="tree"]');
+      expect(tree).not.toBeNull();
+      const expectTargetFocused = () => {
+        const target = main.querySelector(targetSelector);
+        expect(target, "the addressed row was not drawn").not.toBeNull();
+        expect(document.activeElement, "the addressed row did not take focus").toBe(target);
+      };
+      await frames.run();
+      await frames.run();
+      expectTargetFocused();
+
+      for (const blur of [false, true]) {
+        await user.keyboard("{Shift}");
+        await page.comeBack(undefined, { blurInShell: blur && !targetPending, targetPending });
+        expect(main.querySelector('[role="tree"]')).toBe(tree);
+        if (targetPending) {
+          expect(main.querySelector(targetSelector)).toBeNull();
+          if (blur) {
+            act(() => main.blur());
+            expect(document.activeElement).toBe(document.body);
+          }
+          await page.drawTarget();
+          expect(main.querySelector('[role="tree"]')).toBe(tree);
+          expect(
+            main.querySelector(targetSelector),
+            "the pending addressed row was not drawn"
+          ).not.toBeNull();
+        }
+        await frames.run();
+        await frames.run();
+        if (blur) {
+          expect(document.activeElement, "the addressed row took focus after the blur").toBe(
+            document.body
+          );
+        } else {
+          expectTargetFocused();
+        }
+      }
+    } finally {
+      page.unmount();
+      frames.restore();
+      names.mockRestore();
+    }
+  }
+);
+
+test.each([
+  [
+    "a blur on the return to the addressed comment ends only that following: following B lands, and Back to A lands again",
+    false,
+  ],
+  [
+    "a blur while the addressed comment is pending does not stop a following to another drawn comment",
+    true,
+  ],
+] as const)("%s", async (_name, targetPending) => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const frames = framesByHand();
+  const page = renderMainBlurOutline("the addressed comment");
+  const { main } = page;
+  const addressA = "head-b";
+  const addressB = "head-a";
+  try {
+    const tree = main.querySelector('[role="tree"]');
+    expect(tree).not.toBeNull();
+    await frames.run();
+    await frames.run();
+    expect(focusedRow(main), "the initial address A did not land").toBe(addressA);
+
+    for (const blur of [false, true]) {
+      await user.keyboard("{Shift}");
+      await page.comeBack(undefined, { targetPending });
+      expect(main.querySelector('[role="tree"]')).toBe(tree);
+      if (targetPending) {
+        expect(rowsFor(main, addressA), "address A was already drawn").toHaveLength(0);
+        expect(rowsFor(main, addressB), "address B was also pending").toHaveLength(1);
+      }
+      if (blur) {
+        act(() => main.blur());
+        expect(document.activeElement).toBe(document.body);
+      }
+      await frames.run();
+      await frames.run();
+      if (blur) {
+        expect(document.activeElement).toBe(document.body);
+      } else if (targetPending) {
+        expect(document.activeElement).toBe(main);
+      } else {
+        expect(focusedRow(main), "returning without blur did not land on A").toBe(addressA);
+      }
+
+      await page.follow(buildIssuePath({ id: addressB, key: KEY, kind: "comment" }));
+      await frames.run();
+      await frames.run();
+      expect(main.querySelector('[role="tree"]')).toBe(tree);
+      expect(focusedRow(main), `following address B did not land (blur: ${blur})`).toBe(addressB);
+
+      if (targetPending) await page.drawTarget();
+      await page.back();
+      await frames.run();
+      await frames.run();
+      expect(main.querySelector('[role="tree"]')).toBe(tree);
+      expect(focusedRow(main), `Back from B did not land on A (blur: ${blur})`).toBe(addressA);
+    }
+  } finally {
+    page.unmount();
+    frames.restore();
+    names.mockRestore();
+  }
+});
+
+test.each([
+  ["after an uninterrupted return", false],
+  ["after main blurred before the row could take focus", true],
+] as const)("Back from an undrawn comment restores the earlier comment %s", async (_name, blur) => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const frames = framesByHand();
+  const page = renderMainBlurOutline("the addressed comment");
+  const { main } = page;
+  try {
+    await frames.run();
+    await frames.run();
+    expect(focusedRow(main), "the first visit to comment A did not land").toBe("head-b");
+
+    await user.keyboard("{Shift}");
+    await page.comeBack();
+    if (blur) {
+      act(() => main.blur());
+      expect(document.activeElement).toBe(document.body);
+    }
+    await frames.run();
+    await frames.run();
+    if (!blur) {
+      expect(focusedRow(main)).toBe("head-b");
+      act(() => (document.activeElement as HTMLElement | null)?.blur());
+    }
+
+    await page.follow(buildIssuePath({ id: "head-z", key: KEY, kind: "comment" }));
+    await frames.run();
+    await frames.run();
+    expect(rowsFor(main, "head-z"), "comment B must stay undrawn").toHaveLength(0);
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(document.activeElement, "Back must start with no focused control").toBe(document.body);
+    await page.back();
+    await frames.run();
+    await frames.run();
+    expect(focusedRow(main), "Back from undrawn B did not land on comment A").toBe("head-b");
+  } finally {
+    page.unmount();
+    frames.restore();
+    names.mockRestore();
+  }
+});
+
+test.each([
+  ["already drawn", false],
+  ["drawn after the first read answers", true],
+] as const)("outside focus survives Back with the comment %s", async (_name, pending) => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const frames = framesByHand();
+  const page = renderMainBlurOutline("the addressed comment", pending);
+  const { control } = controlOutside();
+  try {
+    await frames.run();
+    await frames.run();
+    if (pending) {
+      expect(
+        rowsFor(page.main, "head-b"),
+        "the first read must leave the comment undrawn"
+      ).toHaveLength(0);
+    } else {
+      expect(focusedRow(page.main)).toBe("head-b");
+      await user.keyboard("{Shift}");
+    }
+    await page.comeBack(control, { targetPending: pending });
+    if (pending) {
+      expect(rowsFor(page.main, "head-b")).toHaveLength(0);
+      await page.drawTarget();
+    }
+    await frames.run();
+    await frames.run();
+    expect(rowsFor(page.main, "head-b"), "the addressed comment did not draw").toHaveLength(1);
+    expect(document.activeElement, "the comment took focus from the outside control").toBe(control);
+  } finally {
+    page.unmount();
+    frames.restore();
+    names.mockRestore();
+  }
+});
+
+test.each([
+  ["lands on main", false],
+  ["leaves focus outside", true],
+] as const)("late phone Details after a shell landing that %s", async (_name, outside) => {
+  setViewport(390);
+  const id = "agents-1";
+  const answer = Promise.withResolvers<Comment[]>();
+  const reads = [
+    spyOn(api, "listComments").mockReturnValue(answer.promise),
+    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+  ];
+  const { control } = controlOutside();
+  const page = renderBodyUnderFallback(
+    buildIssuePath({ id, key: KEY, kind: "comment" }),
+    undefined,
+    { details: true }
+  );
+  try {
+    await waitFor(() =>
+      expect(page.client.isFetching({ exact: true, queryKey: ["comments", KEY] })).toBe(1)
+    );
+    const drawer = page.view.getByTestId("desktop-margin-shell");
+    const markedTurn = `[data-history-item="${id}"][aria-current="true"]`;
+    const tree = page.view.getByRole("tree");
+    expect(drawer).toHaveAttribute("hidden");
+    expect(drawer.querySelector(markedTurn)).toBeNull();
+    await page.hide();
+    expect(page.view.getByTestId("fallback")).toBeVisible();
+    act(() => control.focus());
+    const focus = outside ? spyOn(page.main, "focus").mockImplementation(() => {}) : undefined;
+    try {
+      await page.reveal({ arrival: true });
+      expect(document.activeElement, "the shell landing missed its fixture precondition").toBe(
+        outside ? control : page.main
+      );
+    } finally {
+      focus?.mockRestore();
+    }
+    expect(page.view.getByRole("tree")).toBe(tree);
+    expect(drawer).toHaveAttribute("hidden");
+    expect(drawer.querySelector(markedTurn)).toBeNull();
+
+    const agent = { id: "session-1", kind: "session" } as const;
+    await act(async () => answer.resolve([...TWO_THREADS, readComment(id, 5, null, agent)]));
+    await waitFor(() => {
+      expect(
+        drawer.querySelector(markedTurn),
+        "the read did not resolve to a turn in History"
+      ).not.toBeNull();
+    });
+    await framesPass();
+    if (outside) {
+      expect(
+        drawer,
+        "the late History turn opened a phone modal over the outside control"
+      ).toHaveAttribute("hidden");
+      expect(drawer).not.toHaveAttribute("aria-modal");
+      expect(document.activeElement).toBe(control);
+      await userEvent.keyboard("tv");
+      expect(await page.view.findByRole("dialog", { name: "Details" })).toBeVisible();
+    } else {
+      expect(page.view.getByRole("dialog", { name: "Details" })).toBeVisible();
+      expect(drawer).toHaveAttribute("aria-modal", "true");
+    }
+  } finally {
+    page.view.unmount();
+    page.client.clear();
+    for (const read of reads) read.mockRestore();
   }
 });
 

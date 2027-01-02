@@ -13,6 +13,15 @@ alias(
     visibility = ["//visibility:public"],
 )
 
+# The release the store moves to next. Only server_26_12 runs it.
+alias(
+    name = "clickhouse_26_12",
+    actual = select({
+        "@platforms//cpu:aarch64": "@clickhouse_26_12_linux_arm64//:usr/bin/clickhouse",
+        "@platforms//cpu:x86_64": "@clickhouse_26_12_linux_amd64//:usr/bin/clickhouse",
+    }),
+)
+
 alias(
     name = "wget",
     actual = select({
@@ -29,7 +38,6 @@ _STATE_TOOL = "//packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/st
 _SERVER_DATA = [
     "config.xml",
     "users.xml",
-    ":clickhouse",
     _FIXTURE + "legion.xml",
     _FIXTURE + "replica.xml",
     _FIXTURE + "users.xml",
@@ -101,11 +109,24 @@ itest_service(
 clickhouse_state(
     name = "state_migrated",
     memory = "858993459",
+    visibility = ["//packages/envoy/internal/dispatch/telemetry:__pkg__"],
+)
+
+clickhouse_state(
+    name = "state_change_base",
+    base = "@envoy_migrations_base//:base",
+    memory = "858993459",
 )
 
 clickhouse_state(
     name = "state_before_starting_state",
     before = "20261224013000",
+    memory = "858993459",
+)
+
+clickhouse_state(
+    name = "state_before_public_views_events_quota",
+    before = "20261230113000",
     memory = "858993459",
 )
 
@@ -122,6 +143,12 @@ clickhouse_state(
 )
 
 clickhouse_state(
+    name = "state_before_phase_session_end",
+    before = "20261227063300",
+    memory = "858993459",
+)
+
+clickhouse_state(
     name = "state_ci_wait_volume",
     fill = "//packages/envoy/internal/dispatch/telemetry:testdata/ci-wait-volume/fill.sql",
     memory = "1717986918",
@@ -133,15 +160,22 @@ clickhouse_state(
     memory = "858993459",
 )
 
+# Servers that hold every refreshable view from their start, through each restore of their state
+# (run-clickhouse.sh, CLICKHOUSE_HOLD_VIEWS): a test starts each view it refreshes.
+_HOLDS_VIEWS = ["server_volume_timeline_held"]
+
+# Servers that run another ClickHouse release than :clickhouse, with that release's program.
+_RELEASES = {"server_26_12": ":clickhouse_26_12"}
+
 [
     itest_service(
         name = name,
-        data = _SERVER_DATA + ([
+        data = _SERVER_DATA + [_RELEASES.get(name, ":clickhouse")] + ([
             state,
             _STATE_TOOL,
         ] if state else []),
         env = {
-            "CLICKHOUSE": "$(rlocationpath :clickhouse)",
+            "CLICKHOUSE": "$(rlocationpath %s)" % _RELEASES.get(name, ":clickhouse"),
             "CLICKHOUSE_CONFIG": "$(rlocationpath :config.xml)",
             "CLICKHOUSE_BASE_USERS": "$(rlocationpath :users.xml)",
             "CLICKHOUSE_FIXTURE_CONFIG": "$(rlocationpath %slegion.xml)" % _FIXTURE,
@@ -172,7 +206,7 @@ clickhouse_state(
             "CLICKHOUSE_STATE_TOOL": "$(rlocationpath %s)" % _STATE_TOOL if state else "",
             "LEGION_REPLICA": replica,
             "MALLOC_CONF": "dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
-        } | ({"CLICKHOUSE_SHM_MIB": shm_mib} if shm_mib else {}),
+        } | ({"CLICKHOUSE_SHM_MIB": shm_mib} if shm_mib else {}) | ({"CLICKHOUSE_HOLD_VIEWS": "1"} if name in _HOLDS_VIEWS else {}),
         exe = ":run_clickhouse_in_memory" if shm_mib else ":run_clickhouse",
         health_check = ":clickhouse_ready",
         health_check_args = [named_port(
@@ -197,19 +231,24 @@ clickhouse_state(
     )
     for name, memory, replica, state, shm_mib in [
         ("server", "858993459", "", "", ""),
+        ("server_26_12", "858993459", "", "", ""),
         ("server_volume", "1717986918", "", "", ""),
-        ("server_claims", "3435973836", "", "", ""),
+        ("server_claims", "3435973836", "", ":state_migrated", ""),
         ("server_migrated", "858993459", "", ":state_migrated", "24"),
-        ("server_migrated_in_memory", "858993459", "", ":state_migrated", "24"),
+        ("server_migrated_in_memory", "858993459", "", ":state_change_base", "24"),
         ("server_volume_migrated", "1717986918", "", ":state_migrated", "48"),
         ("server_volume_ci_wait_volume", "1717986918", "", ":state_ci_wait_volume", ""),
         ("server_volume_github_use", "1717986918", "", ":state_github_use_volume", ""),
         ("server_before_starting_state", "858993459", "", ":state_before_starting_state", "24"),
+        ("server_before_public_views_events_quota", "858993459", "", ":state_before_public_views_events_quota", "24"),
         ("server_before_unknown_intervals", "858993459", "", ":state_before_unknown_intervals", "24"),
         ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts", "24"),
+        ("server_before_phase_session_end", "858993459", "", ":state_before_phase_session_end", "24"),
         ("replica_1", "858993459", "clickhouse-1", "", ""),
         ("replica_2", "858993459", "clickhouse-2", "", ""),
+        ("replica_1_migrated", "858993459", "clickhouse-1", ":state_migrated", "24"),
         ("server_volume_timeline", "1717986918", "", ":state_migrated", "512"),
+        ("server_volume_timeline_held", "1717986918", "", ":state_migrated", "512"),
     ]
 ]
 
@@ -218,6 +257,16 @@ itest_service_group(
     hygienic = False,
     services = [
         ":replica_1",
+        ":replica_2",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+itest_service_group(
+    name = "replicas_first_migrated",
+    hygienic = False,
+    services = [
+        ":replica_1_migrated",
         ":replica_2",
     ],
     visibility = ["//visibility:public"],

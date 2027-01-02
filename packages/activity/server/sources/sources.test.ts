@@ -897,7 +897,7 @@ test("refuses an interval revision without a certification decision", async () =
   );
 });
 
-test("T15 prior interval reads bind an exact revision for each host-qualified session", async () => {
+test("prior interval reads bind an exact revision for each host-qualified session", async () => {
   const pairs = [
     { host, sessionId, revision: "19000000000000000" },
     { host: "other-host", sessionId, revision: "19000000000000001" },
@@ -926,7 +926,7 @@ test("T15 prior interval reads bind an exact revision for each host-qualified se
   expect(match?.intervals.map(({ revision }) => revision)).toEqual(["19000000000000001"]);
 });
 
-test("T15 replacement reads take a change the store stamped before the prior cut and showed after it, and refuse reversed cuts", async () => {
+test("replacement reads take a change the store stamped before the prior cut and showed after it, and refuse reversed cuts", async () => {
   const changes = [
     { host, sessionId, stamp: cut.from - 60_000 },
     { host: "other-host", sessionId, stamp: cut.from + 1 - 60_000 },

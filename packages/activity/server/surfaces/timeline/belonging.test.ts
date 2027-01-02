@@ -931,7 +931,7 @@ async function readWorkSession(model: Model, sources: Sources, from: number, to:
 }
 
 test.each([true, false])(
-  "T15 append retains work and the old frontier (incremental = %s)",
+  "append retains work and the old frontier (incremental = %s)",
   async (incremental) => {
     const model = openModel(":memory:", migrations);
     try {
@@ -996,7 +996,7 @@ test.each([true, false])(
   }
 );
 
-test("T15 reset keeps old work and reports its amount only in affected receipts", async () => {
+test("reset keeps old work and reports its amount only in affected receipts", async () => {
   const model = openModel(":memory:", migrations);
   try {
     const unaffected = { ...priorWork, id: "other", links: ["OTHER-1"] };
@@ -1044,7 +1044,7 @@ test("T15 reset keeps old work and reports its amount only in affected receipts"
   }
 });
 
-test("T15 never-certified control stays uncounted after a load and reset", async () => {
+test("never-certified control stays uncounted after a load and reset", async () => {
   const model = openModel(":memory:", migrations);
   try {
     const pending = {
@@ -1109,7 +1109,7 @@ test.each([
   "moved project",
   "day outside overlap",
   "stale previous spans",
-] as const)("T15 closed UTC day comparison publishes with %s", async (scenario) => {
+] as const)("closed UTC day comparison publishes with %s", async (scenario) => {
   const model = openModel(":memory:", migrations);
   try {
     const shared: WorkSession = {
@@ -1215,7 +1215,7 @@ test.each([
 });
 
 test.each([false, true])(
-  "T15 reports a complete day loss below the threshold (offset: %s)",
+  "reports a complete day loss below the threshold (offset: %s)",
   async (offset) => {
     const model = openModel(":memory:", migrations);
     try {
@@ -1265,7 +1265,7 @@ test.each([false, true])(
 );
 
 test.each([false, true])(
-  "T15 reports the earlier hours of waiting sessions separately from other losses (dropped saved work: %s)",
+  "reports the earlier hours of waiting sessions separately from other losses (dropped saved work: %s)",
   async (dropSavedWork) => {
     const model = openModel(":memory:", migrations);
     try {
@@ -1323,7 +1323,7 @@ test.each([false, true])(
 );
 
 test.each(["failed", "empty", "retry"] as const)(
-  "T15 exact recovery publishes saved hours after a %s read",
+  "exact recovery publishes saved hours after a %s read",
   async (outcome) => {
     const model = openModel(":memory:", migrations);
     let historicalReads = 0;
@@ -1415,7 +1415,7 @@ test.each(["failed", "empty", "retry"] as const)(
 );
 
 test.each(["visible", "retained raw", "wrong revision"] as const)(
-  "T15 expanding the window reads certified history only when its prior revision matches (%s)",
+  "expanding the window reads certified history only when its prior revision matches (%s)",
   async (scenario) => {
     const model = openModel(":memory:", migrations);
     try {
@@ -1468,7 +1468,7 @@ test.each(["visible", "retained raw", "wrong revision"] as const)(
   }
 );
 
-test("T15 restores the classifier gap across the previous end of a rolling window", async () => {
+test("restores the classifier gap across the previous end of a rolling window", async () => {
   const model = openModel(":memory:", migrations);
   try {
     const original: WorkSession = {
@@ -1503,7 +1503,7 @@ test("T15 restores the classifier gap across the previous end of a rolling windo
   }
 });
 
-test("T15 project warning sums its fallen days without adding another project's shared work", async () => {
+test("project warning sums its fallen days without adding another project's shared work", async () => {
   const model = openModel(":memory:", migrations);
   try {
     const before = [
@@ -1534,7 +1534,7 @@ test("T15 project warning sums its fallen days without adding another project's 
   }
 });
 
-test("T15 migration keeps a saved proof and a rollback stamp hides an earlier reset notice", async () => {
+test("migration keeps a saved proof and a rollback stamp hides an earlier reset notice", async () => {
   const model = openModel(":memory:", migrations);
   try {
     const prior = workSource([priorWork], cut.to);
@@ -1568,7 +1568,7 @@ test("T15 migration keeps a saved proof and a rollback stamp hides an earlier re
   }
 });
 
-test("T15 recovery anchors the effective revision through missing raw work and remeasurement", async () => {
+test("recovery anchors the effective revision through missing raw work and remeasurement", async () => {
   const model = openModel(":memory:", migrations);
   const frontier = W + 5 * H + 30 * M;
   const saved = { ...priorWork, revision: "7" };
@@ -1693,7 +1693,7 @@ test("T15 recovery anchors the effective revision through missing raw work and r
 });
 
 test.each(["revision", "frontier"] as const)(
-  "T15 keeps the saved frontier when the latest certified %s retreats",
+  "keeps the saved frontier when the latest certified %s retreats",
   async (retreat) => {
     const model = openModel(":memory:", migrations);
     try {
@@ -1727,7 +1727,7 @@ test.each(["revision", "frontier"] as const)(
   }
 );
 
-test("T15 does not substitute a 180-second proof for the saved 240-second frontier of a 150-second window", async () => {
+test("does not substitute a 180-second proof for the saved 240-second frontier of a 150-second window", async () => {
   const model = openModel(":memory:", migrations);
   const previousCut = { from: W, to: W + 150_000, observedAt: W + 250_000 };
   const first = {

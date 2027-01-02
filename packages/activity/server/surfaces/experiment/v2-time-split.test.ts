@@ -135,7 +135,7 @@ function hoursOf(model: Model, [host, session]: Key, { intervals, calls }: Recor
   }
 }
 
-/** T1's input for `records` over the day. */
+/** The time split's input for `records` over the day. */
 function inputOf(
   { intervals, calls, failures }: Records,
   over: Partial<SessionInput> = {}
@@ -179,7 +179,7 @@ function inputOf(
 
 const dayNs = { fromNs: BigInt(day.from) * nsPerMs, toNs: BigInt(day.to) * nsPerMs };
 
-/** T1's split of `input` over the day, kept as the refresh keeps it. */
+/** The time split of `input` over the day, kept as the refresh keeps it. */
 function keepSplit(model: Model, [host, session]: Key, input: SessionInput) {
   const read = { from: day.from, to: day.to, spanTo: day.to, retry: false };
   writeStoredSession(model.db, host, session, storedSession(read, splitSession(input, dayNs)));
@@ -203,7 +203,7 @@ const firstHours: Records = {
   failures: [at(15)],
 };
 
-/** The members of an answer row that T1's split fills. */
+/** The members of an answer row that the time split fills. */
 type Row = {
   session_id?: string;
   parts: { work: number | null; model_work: number | null; failed_request_in_model: number | null };
@@ -234,7 +234,7 @@ const members = (row: Row): Members => ({
   tools_work_unknown: row.tools_work_unknown,
 });
 
-test("T1's model work, failed requests in model and tool work by class reach the session, its role, its top row and the total", async () => {
+test("the time split's model work, failed requests in model and tool work by class reach the session, its role, its top row and the total", async () => {
   using model = provedSplitModel();
   hoursOf(model, measured, firstHours);
   keepSplit(model, measured, inputOf(firstHours));
@@ -299,7 +299,7 @@ test("T1's model work, failed requests in model and tool work by class reach the
     expect([level, members(value)]).toEqual([level, known]);
 });
 
-test("where T1's module cannot split a member, the member is null with the module's own reason", async () => {
+test("where the time-split module cannot split a member, the member is null with the module's own reason", async () => {
   using model = provedSplitModel();
   hoursOf(model, measured, firstHours);
   const input = inputOf(firstHours, {
@@ -363,7 +363,7 @@ test("each nanosecond of tool work goes to the class at its epoch position, by n
   ).toEqual({ bash: 0.333333, edit: 0.333334, python: 0.333333 });
 });
 
-test("a window bound inside a session hour cuts T1's split at the bound's nanosecond", async () => {
+test("a window bound inside a session hour cuts the time split at the bound's nanosecond", async () => {
   using model = provedSplitModel();
   hoursOf(model, measured, firstHours);
   keepSplit(model, measured, inputOf(firstHours));
@@ -390,7 +390,7 @@ test("a window bound inside a session hour cuts T1's split at the bound's nanose
   expect(row.states.model).toBe(1_199_999.999999);
 });
 
-test("where T1's split and the session hours disagree, each known member is null with both numbers", async () => {
+test("where the time split and the session hours disagree, each known member is null with both numbers", async () => {
   const window = { from: "2026-12-26T00:00:00Z", to: "2026-12-26T02:00:00Z", include: "sessions" };
   const cases: [string, Records, string | null, string | null][] = [
     [
@@ -504,7 +504,7 @@ function guardedStore(cut: CutAnswer, sent: string[]): StoreReader {
   };
 }
 
-test("where the store does not prove T1's reads at their cut, the split is null with the guard's words and is read again", async () => {
+test("where the store does not prove the time split's reads at their cut, the split is null with the guard's words and is read again", async () => {
   const open = "The transcript store did not prove 1 host at the cut: box-1 (open_load).";
   const reset = "The transcript store changed this session after the cut (reset).";
   const refused = (reason: string): Members => ({
@@ -525,7 +525,7 @@ test("where the store does not prove T1's reads at their cut, the split is null 
     tools: [],
     tools_work_unknown: null,
   };
-  // Each case: whether T1's span read was sent, then each kept read: the session, whether it is
+  // Each case: whether the time split's span read was sent, then each kept read: the session, whether it is
   // read again, the span end it keeps and the module's reason for it. The route shows
   // `no-coverage`, which has no published hour, as a tie with no split.
   type Read = [string, number, number | null, string | null];
@@ -712,7 +712,7 @@ const shares = (body: { measures: Measure[] }) =>
       ])
   );
 
-test("the comparison's model work, failed time and tool shares are known from T1's split, each over the open time", async () => {
+test("the comparison's model work, failed time and tool shares are known from the time split, each over the open time", async () => {
   using model = provedComparisonModel();
   const served = await get(model, comparisonPath, comparison);
   expect(served.status).toBe(200);
@@ -759,7 +759,7 @@ test("a tool share turns unknown, with the reason, when the compared selection's
   }
 });
 
-test("the native comparison reader carries T1's model parts and tool work in nanoseconds", async () => {
+test("the native comparison reader carries the time split's model parts and tool work in nanoseconds", async () => {
   using model = provedComparisonModel();
   const read = verifiedComparisonReader(
     model as unknown as Parameters<typeof verifiedComparisonReader>[0]
@@ -776,7 +776,7 @@ test("the native comparison reader carries T1's model parts and tool work in nan
 
 const lanesUnready =
   "the store does not yet show whether its records of asks to people and of lost time are complete, and a missing record would move time from one wait cause to another";
-// The causes T1 decides after its check for a refused call, which lost time feeds, or from an open
+// The causes the time split decides after its check for a refused call, which lost time feeds, or from an open
 // ask; listed here, not imported, so that a change to the module's list shows in this test.
 const laneFed = [
   "refused_model_call",
@@ -793,12 +793,12 @@ const laneFed = [
 ];
 
 test("until the store shows whether its records of asks and lost time are complete, each wait cause they feed is null with that reason, and each other part stays known", async () => {
-  // The last 20 minutes of each hour wait on a message; T1's input has no ask and no lost time.
+  // The last 20 minutes of each hour wait on a message; the time split's input has no ask and no lost time.
   const waits = Array.from({ length: 8 }, (_, index) =>
     interval("message_wait", at(40, day.from + index * hour), at(60, day.from + index * hour))
   );
   using model = provedComparisonModel({ intervals: waits });
-  // Control: with no ask and no lost time, T1's module splits the 80 minutes of waiting in the
+  // Control: with no ask and no lost time, the time-split module splits the 80 minutes of waiting in the
   // first four hours among these causes, and gives a refused call and a person wait 0.
   const first = { fromNs: dayNs.fromNs, toNs: dayNs.fromNs + BigInt(4 * hour) * nsPerMs };
   const module = partsOf(

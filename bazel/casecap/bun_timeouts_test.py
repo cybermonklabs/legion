@@ -16,6 +16,7 @@ from casecap.bun_timeouts import (
     command_timeout,
     compare_sources,
     config_values,
+    files_run,
     graph_commands,
     inherited_default,
     literal_rows,
@@ -383,6 +384,78 @@ class BunTimeoutTest(TestCase):
             self.assertIn("timeout must be a positive integer literal, got bound", errors)
             self.assertIn("timeout rose from 50000 to 55000 ms", errors)
 
+    def test_a_new_target_keeps_the_limit_that_the_base_gave_a_row(self):
+        compiler = (
+            Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
+            if "BUN_TIMEOUT_TYPESCRIPT_RUNFILE" in os.environ
+            else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
+        ).resolve()
+        row = 'import {test} from "bun:test";\ntest("a row", () => {});\n'
+
+        def graph(**limits):
+            return RuleGraph([json.dumps({"type": "RULE", "rule": {
+                "name": f"//test:{name}", "ruleClass": "sh_test", "ruleInput": [f"//test:{file}.test.ts"],
+                "attribute": [{"name": "args", "stringListValue": [
+                    "$(rlocationpath @bun//:bun)", "members", "test", "--junit", "--", "bun", "test",
+                    f"--timeout={limit}", f"{file}.test.ts",
+                ]}],
+            }}) for name, (file, limit) in limits.items()])
+
+        def found(base, head):
+            problems = []
+            with contextlib.redirect_stdout(io.StringIO()):
+                check(head, "HEAD", base, problems)
+            return problems
+
+        def refused(file, before):
+            return [f'test/{file}.test.ts:2: Bun row ["a row",1]: timeout rose from {before} to 55000 ms or is not listed']
+
+        with (
+            TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory,
+            contextlib.chdir(directory),
+            mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
+        ):
+            local_compiler = Path("node_modules/typescript/lib/typescript.js")
+            local_compiler.parent.mkdir(parents=True)
+            local_compiler.symlink_to(compiler)
+            files = {
+                "bazel/casecap/bun_timeouts.py": "", "bazel/test-case-exceptions.tsv": "",
+                "test/BUILD.bazel": "", "test/old.test.ts": row,
+            }
+            for name, contents in files.items():
+                Path(name).parent.mkdir(parents=True, exist_ok=True)
+                Path(name).write_text(contents)
+            subprocess.run(["git", "init", "-q", "--template="], check=True)
+            subprocess.run(["git", "add", "--", *files], check=True)
+            subprocess.run([
+                "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "core.hooksPath=/dev/null", "commit", "-qm", "comparison base", "--no-gpg-sign",
+            ], check=True)
+            Path("test/BUILD.bazel").write_text("# a changed target\n")
+            Path("test/new.test.ts").write_text(row)
+            subprocess.run(["git", "add", "-A", "--", "test"], check=True)
+            for case, base, head, expected in (
+                ("a target of the base gave the row this limit",
+                 graph(first=("old", 55_000)), graph(first=("old", 55_000), second=("old", 55_000)), []),
+                ("the highest limit of the base counts",
+                 graph(first=("old", 20_000), other=("old", 55_000)),
+                 graph(first=("old", 20_000), other=("old", 55_000), second=("old", 55_000)), []),
+                ("the target of the base has a new name",
+                 graph(first=("old", 55_000)), graph(second=("old", 55_000)), []),
+                ("each target of the base gave the row less",
+                 graph(first=("old", 20_000)), graph(first=("old", 20_000), second=("old", 55_000)), refused("old", 20_000)),
+                ("no target of the base ran the file",
+                 graph(), graph(second=("old", 55_000)), refused("old", 5_000)),
+            ):
+                with self.subTest(case=case):
+                    self.assertEqual(found(base, head), expected)
+            Path("test/new.test.ts").write_text(row.replace("{});", "{}, 55000);"))
+            with self.subTest(case="a limit in a new file starts at Bun's default"):
+                self.assertEqual(
+                    found(graph(first=("old", 55_000)), graph(first=("old", 55_000), second=("new", 5_000))),
+                    refused("new", 5_000),
+                )
+
     def test_only_static_census_rejects_stale_rows(self):
         path = "web/sample.test.ts"
         imports = 'import {describe, test} from "bun:test";'
@@ -436,6 +509,75 @@ class BunTimeoutTest(TestCase):
         for launch in ("web/BUILD.bazel", "web/run.bzl", "web/bunfig.toml", "web/package.json", "bun.lock", "bazel/test-case-exceptions.tsv"):
             with self.subTest(launch=launch):
                 self.assertIsNone(registration_scope({*changed, launch}, introduced=True))
+
+
+BUN = "$(rlocationpath @bun//:bun)"
+
+
+def rule_graph(records):
+    return RuleGraph(json.dumps({"type": "RULE", "rule": {
+        "name": name, "ruleClass": kind, "attribute": [
+            {"name": key, "stringListValue": list(values)} for key, values in attributes.items()
+        ],
+    }}) for name, kind, attributes in records)
+
+
+class FilesRunTest(TestCase):
+    """The test files a Bun runner runs, as bazel/test-inventory.sh counts them."""
+
+    TRACKED = {"pkg/package.json", "pkg/a.test.ts", "pkg/b.test.ts", "pkg/e2e/c.test.ts", "pkg/src/main.ts",
+               "pkg/tsconfig.json", "pkg/check.sh", "other/d.test.ts"}
+    MANIFEST = json.dumps({"scripts": {"test": "bun test --path-ignore-patterns=e2e/**", "lint": "biome check ."}})
+    CAPPED = ("bun-runner", "bun-case-cap")
+
+    def graph(self, command, data, tags=CAPPED, service=False):
+        args = [BUN, "members", "pkg", "--junit", "--", *command]
+        held = {"srcs": ["//bazel/bun:runner.sh"], "data": data, "tags": tags}
+        if service:
+            return rule_graph([("//pkg:t", "service_test", {"args": args, "test": ["//pkg:t_inner"]}),
+                               ("//pkg:t_inner", "sh_binary", held)]), "//pkg:t_inner", ["//pkg:t"]
+        return rule_graph([("//pkg:t", "sh_test", {**held, "args": args})]), "//pkg:t", []
+
+    def runs(self, command, data, **kwargs):
+        graph, name, wrappers = self.graph(command, data, **kwargs)
+        return files_run(graph, name, {"pkg/package.json": self.MANIFEST}.get, self.TRACKED, wrappers)
+
+    def test_a_run_that_names_its_files_runs_only_those(self):
+        data = ["//pkg:a.test.ts", "//pkg:b.test.ts", "//pkg:src/main.ts"]
+        self.assertEqual(self.runs(["bun", "test", "a.test.ts"], data), {"pkg/a.test.ts"})
+        self.assertEqual(self.runs(["bun", "test", "./a.test.ts", "--timeout", "9000"], data), {"pkg/a.test.ts"})
+
+    def test_a_named_file_the_target_does_not_declare_runs_nowhere(self):
+        """Bun skips a filter that matches no file of its sandbox when another one matches, so a
+        file named in bun_args and missing from srcs and data never runs."""
+        self.assertEqual(self.runs(["bun", "test", "a.test.ts", "e2e/c.test.ts"], ["//pkg:a.test.ts"]),
+                         {"pkg/a.test.ts"})
+
+    def test_a_script_run_finds_test_files_in_its_directory_less_its_ignore_patterns(self):
+        data = ["//pkg:a.test.ts", "//pkg:b.test.ts", "//pkg:e2e/c.test.ts", "//pkg:src/main.ts", "//other:d.test.ts"]
+        self.assertEqual(self.runs(["bun", "run", "test"], data), {"pkg/a.test.ts", "pkg/b.test.ts"})
+
+    def test_a_service_wrapper_gives_the_command_of_its_runner(self):
+        data = ["//pkg:a.test.ts", "//pkg:b.test.ts"]
+        self.assertEqual(self.runs(["bun", "test", "b.test.ts"], data, service=True), {"pkg/b.test.ts"})
+
+    def test_a_step_runs_only_the_declared_files_its_command_names(self):
+        data = ["//pkg:a.test.ts", "//pkg:tsconfig.json"]
+        step = ("bun-runner",)
+        self.assertEqual(self.runs(["bun", "x", "--no-install", "tsgo", "-p", "tsconfig.json"], data, tags=step),
+                         {"pkg/tsconfig.json"})
+        self.assertEqual(self.runs(["bun", "run", "lint"], data, tags=step), set())
+        self.assertEqual(self.runs(["bun", "a.test.ts"], ["//pkg:tsconfig.json"], tags=step), set())
+
+    def test_its_data_counts_where_the_command_cannot_say(self):
+        data = ["//pkg:a.test.ts", "//pkg:check.sh"]
+        self.assertIsNone(self.runs(["bash", "check.sh"], data, tags=("bun-runner",)))
+        self.assertIsNone(self.runs(["bun", "test", "a.test.ts"], data, tags=("other",)))
+        graph, name, _ = self.graph(["bun", "run", "missing"], data)
+        self.assertIsNone(files_run(graph, name, {"pkg/package.json": self.MANIFEST}.get, self.TRACKED))
+        problems = []
+        list(graph_commands(graph, {"pkg/package.json": self.MANIFEST}, problems))
+        self.assertEqual(problems, ["//pkg:t: 'missing' is not one literal bun test command"])
 
 
 if __name__ == "__main__":

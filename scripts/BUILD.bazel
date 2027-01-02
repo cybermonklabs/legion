@@ -1,14 +1,14 @@
 load("//bazel:controls.bzl", "control_run_inventory_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS", "built_image_tag")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
-load("//scripts/e2e/lib:proofs.bzl", "daemon_proof_test", "live_proofs")
+load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
 load(":agentsession_controls.bzl", "agentsession_controls")
 load(":architecture-guides.bzl", "architecture_guide_files")
+load(":broker-runfiles.bzl", "broker_links_fixture", "broker_runfiles")
 
 live_proofs()
 
@@ -17,6 +17,17 @@ delivery_rank_tests()
 
 # gazelle:exclude nats-census
 # gazelle:exclude red-at-base
+
+[
+    fail("Design plugins must stay in //scripts, not //scripts/%s" % child)
+    for child in subpackages(
+        include = [
+            "biome-design",
+            "biome-design/**",
+        ],
+        allow_empty = True,
+    )
+]
 
 bun_script_test(
     name = "check_biome_design",
@@ -32,7 +43,7 @@ bun_script_test(
         "//packages/dispatch:design_lint_sources",
         "//packages/proof-editor:design_lint_sources",
         "@design_lint_base//:base",
-    ] + glob(["biome-design/*.grit"]),
+    ] + glob(["biome-design/**/*.grit"]),
     directory = "",
     env = {"DESIGN_LINT_BASE_STATE": "$(rlocationpath @design_lint_base//:base)"},
     tools = [
@@ -51,8 +62,10 @@ bun_script_test(
     data = [
         "check-biome-design.sh",
         "check-biome-design.test.sh",
+        "//:.gitignore",
+        "//:biome.design.jsonc",
         "//bazel/sh:test-lib.sh",
-    ],
+    ] + glob(["biome-design/**/*.grit"]),
     directory = "",
     tools = [
         "git",
@@ -138,6 +151,17 @@ tool_harness_test(
     ],
 )
 
+harness_test(
+    name = "leak_guard_image_job_test",
+    size = "small",
+    timeout = "short",
+    src = "e2e/leak-guard-image-job.test.sh",
+    data = [
+        "e2e/leak-guard-image-job.sh",
+        "e2e/leak-guard-image-probe.sh",
+    ],
+)
+
 tool_harness_test(
     name = "dispatch_compose_credential_render_test",
     size = "small",
@@ -158,6 +182,24 @@ tool_harness_test(
         "jq",
         "postgresql",
     ],
+)
+
+harness_test(
+    name = "actions_refusal_collector_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/actions-refusal-reader",
+        "test_collector",
+    ],
+    data = [
+        "actions-refusal-reader/actions_refusal_collector.py",
+        "actions-refusal-reader/actions_refusal_inputs.py",
+        "actions-refusal-reader/test_collector.py",
+        "//packages/envoy/cmd/event-jobs",
+    ],
+    env = {"ACTIONS_TEST_SCANNER_RUNFILE": "$(rlocationpath //packages/envoy/cmd/event-jobs)"},
 )
 
 harness_test(
@@ -187,7 +229,10 @@ harness_test(
         "test_probe",
     ],
     data = [
+        "e2e/merger-role/cases.json",
         "e2e/merger-role/probe.py",
+        "e2e/merger-role/rules/bot.json",
+        "e2e/merger-role/rules/train.json",
         "e2e/merger-role/test_probe.py",
     ],
 )
@@ -212,7 +257,7 @@ tool_harness_test(
         "//bazel/images:ci_busybox",
         "//packages/envoy:dispatch_proof_image_built_load",
     ],
-    services = ["postgres"],
+    services = ["postgres_dispatch_client"],
     shard_count = 1,
     tags = [
         "cpu:4",
@@ -388,6 +433,68 @@ _BROKER_PROOFS = {
     for part, test_name in _BROKER_PROOFS.items()
 ]
 
+broker_runfiles(
+    name = "broker_role_runfiles",
+    testonly = True,
+    broker = ":dispatch_broker_role_test",
+)
+
+broker_links_fixture(
+    name = "broker_links_fixture",
+    testonly = True,
+    srcs = [
+        "broker-runfiles.bzl",
+        "broker_role_inputs_test.py",
+        "e2e/dispatch-broker.sh",
+        "e2e/dispatch-broker-clients.ts",
+    ],
+)
+
+broker_runfiles(
+    name = "broker_link_runfiles",
+    testonly = True,
+    broker = ":broker_links_fixture",
+)
+
+harness_test(
+    name = "broker_role_inputs_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts",
+        "broker_role_inputs_test",
+    ],
+    data = [
+        "broker_role_inputs_test.py",
+        ":broker_link_runfiles",
+        ":broker_role_runfiles",
+        "//:.github/scripts/ci-required.py",
+    ],
+)
+
+harness_test(
+    name = "proof_selection_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts",
+        "proof_selection_test",
+    ],
+    data = [
+        "BUILD.bazel",
+        "proof-selection.tsv",
+        "proof_selection_test.py",
+        ":e2e_files",
+        "//packages/daemon/internal/daemon:all_files",
+        "//packages/daemon/internal/runtime/sandbox:all_files",
+        "//packages/daemon/internal/runtime/tmux:all_files",
+        "//packages/envoy/cmd/dispatch:all_files",
+        "//scripts/e2e/lib:all_files",
+    ],
+)
+
 test_suite(
     name = "dispatch_broker_test",
     tests = [":dispatch_broker_" + part + "_test" for part in _BROKER_PROOFS],
@@ -414,6 +521,7 @@ bun_build(
     name = "delivery_intents_driver_bundle",
     srcs = [
         "e2e/dispatch-delivery-intents.ts",
+        "//scripts/e2e/lib:dispatch-log-line.ts",
         "//scripts/e2e/lib:dispatch-request-line.ts",
     ],
     command = [
@@ -527,6 +635,18 @@ bun_test(
     ],
     directory = "",
     install = False,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_host_records_controls",
+    size = "small",
+    srcs = ["e2e/host-records-controls.test.ts"],
+    bun_args = ["scripts/e2e/host-records-controls.test.ts"],
+    data = glob(["e2e/controls/host-records/*.patch"]) + [
+        "//packages/pi-envoy:callout_clients",
+    ],
+    directory = "",
     script = None,
 )
 
@@ -707,6 +827,33 @@ bun_script_test(
     tools = ["node"],
 )
 
+bun_test(
+    name = "bun_test_generate_role_files",
+    size = "small",
+    timeout = "short",
+    srcs = ["generate-role-files.test.ts"],
+    bun_args = ["scripts/generate-role-files.test.ts"],
+    data = [
+        "activate-role.sh",
+        "codex-skill-transform.ts",
+        "generate-role-files.ts",
+        "install-role-files.sh",
+        "//:.legion/roles/architect.md",
+        "//:.legion/roles/implementer.md",
+        "//:.legion/roles/merger.md",
+        "//:.legion/roles/planner.md",
+        "//:.legion/roles/reviewer.md",
+        "//:.legion/roles/tester.md",
+        "//packages/daemon:docker/worker.Dockerfile",
+        "//packages/pi-legion:extensions/legion.ts",
+        "//packages/pi-legion:package.json",
+        "//packages/pi-shared:srcs",
+        "//skills:tree",
+    ],
+    directory = "",
+    script = None,
+)
+
 filegroup(
     name = "e2e_files",
     srcs = glob(["e2e/**"]),
@@ -748,6 +895,8 @@ tool_harness_test(
 exports_files(
     [
         "bundled-dependencies.ts",
+        "codex-skill-transform.ts",
+        "fronted-pack-skills.sh",
         "daemon-contract.sh",
         "pi-plugin-prepack.sh",
         "plugin-skills.ts",
@@ -763,6 +912,9 @@ exports_files(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
+        "//plugins/claude-code-cipher:__pkg__",
+        "//plugins/codex-cipher:__pkg__",
+        "//plugins/pi-cipher:__pkg__",
         "//plugins/pi-dispatch:__pkg__",
         "//scripts/e2e/lib:__pkg__",
     ],
@@ -822,7 +974,7 @@ exports_files(
         "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
         "//packages/envoy/internal/dispatch/workflowstore:__pkg__",
@@ -870,8 +1022,6 @@ control_run_inventory_test(
 )
 
 all_files()
-
-workspace_sources(name = "tree")
 
 # keep
 exports_files(

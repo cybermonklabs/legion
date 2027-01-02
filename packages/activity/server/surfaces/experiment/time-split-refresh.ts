@@ -47,7 +47,7 @@ const hourMs = 3_600_000;
 const nsPerMs = 1_000_000n;
 const executionSeconds = 60;
 /**
- * Member sessions in one batch of T1's reads. T1's statements name each session in their text,
+ * Member sessions in one batch of the time split's reads. The statements name each session in their text,
  * and the store takes a statement as a form field of at most 128 KiB.
  */
 export const timeSplitReadKeys = 64;
@@ -225,7 +225,7 @@ async function readRows<S extends z.ZodType>(
 }
 
 /**
- * One read's answer for T1's assembly: the rows of the keys asked, or the store's refusal in plain
+ * One read's answer for the time split's assembly: the rows of the keys asked, or the store's refusal in plain
  * words, the cut guard's among them. A read with no key to ask is not sent. Any other failure fails
  * the step.
  */
@@ -351,10 +351,10 @@ function readCensus(db: Database): Map<string, CensusRow> {
 type Plan = { member: Member; from: number; changed: boolean };
 
 /**
- * T1's reads for one batch of members over `window`, and their assembly, one assembly for each
+ * The time split's reads for one batch of members over `window`, and their assembly, one assembly for each
  * Legion project of the batch's workers: the admission snapshots of one project are one sequence.
  * A session whose transcript rows the cut guard does not prove at `observedAt` gets the guard's
- * words as its span: T1 then splits none of its time. `retry` names the sessions to read again.
+ * words as its span, and none of its time is split. `retry` names the sessions to read again.
  */
 async function readBatch(
   store: StoreReader,
@@ -588,7 +588,7 @@ async function readBatch(
 }
 
 /**
- * The refresh step of T1's time split (`server/model/time-split.ts`) of the experiment members.
+ * The refresh step of the time split (`server/model/time-split.ts`) of the experiment members.
  * Its reads go by session key, so their cost grows with the members read, not with the store.
  *
  * With a kept read of its own, a member is read again only where its split can have changed: a
@@ -602,7 +602,7 @@ async function readBatch(
  * `fillReserveMs` before the budget ends; a changed member left unread leaves the census, so the
  * seam sends it as a session with no kept split rather than send a stale split.
  *
- * T1's reads of the transcript store give a session's rows at the cut only where the cut guard
+ * The time split's reads of the transcript store give a session's rows at the cut only where the cut guard
  * (`server/sources/cut-guard.ts`) proves them, so an unproven session's split is unknown with the
  * guard's words and is read again. A guard check that finds only open loads waits for them to
  * commit as `openLoadWait` says (`null`: refuse at once).
@@ -698,7 +698,7 @@ export function experimentTimeSplitRefresh(
             const key = keyOf(plan.member.host, plan.member.sessionId);
             const input = inputs.get(key);
             if (input === undefined)
-              throw new Error("T1's assembly left out a session it was given.");
+              throw new Error("The time split's assembly left out a session it was given.");
             const split = splitSession(input, { fromNs: BigInt(plan.from) * nsPerMs, toNs });
             const range = {
               from: plan.from,
