@@ -425,6 +425,13 @@ func TestAnIdleReleaseWaitsForACloseBeingTried(t *testing.T) {
 			if err := r.e.releaseGeneration(r.sid, gen, false, false); !errors.Is(err, errGenerationBusy) || !strings.Contains(err.Error(), "being tried") {
 				t.Fatalf("a release while the close was being tried answered %v; want errGenerationBusy naming the close being tried", err)
 			}
+			if err := r.e.releaseGeneration(r.sid, gen, false, true); !errors.Is(err, errGenerationBusy) || !strings.Contains(err.Error(), "being tried") {
+				t.Fatalf("a draining release while the close was being tried answered %v; want errGenerationBusy naming the close being tried", err)
+			}
+			r.e.retireDrained(r.sid, gen)
+			if !reaperAlive(gen) || r.e.heldState(r.sid) == nil {
+				t.Fatalf("a stop retired generation %d while a close of it was being tried", gen.number)
+			}
 			close(answer)
 			select {
 			case <-tried:
@@ -670,12 +677,11 @@ func (r *idleRig) drained(t *testing.T, sid uuid.UUID, gen *generation, dir stri
 
 func (r *idleRig) runIdle(t *testing.T, call, command string) *generation {
 	t.Helper()
-	ctx := testwait.Context(t)
-	r.run(call, command)
-	gen, err := r.e.holdGeneration(ctx, r.sid)
-	if err != nil || gen == nil || gen.scope != scopeDelegated || gen.instance == nil {
-		t.Fatalf("hold call %s's generation: %+v, %v; want a delegated one with its instance", call, gen, err)
+	gen := r.hold(t, r.sid)
+	if gen == nil || gen.scope != scopeDelegated || gen.instance == nil {
+		t.Fatalf("hold call %s's generation: %+v; want a delegated one with its instance", call, gen)
 	}
+	r.run(call, command)
 	if res := r.result(call); res.Status != event.StatusOK {
 		t.Fatalf("call %s did not run: %+v", call, res)
 	}
@@ -760,6 +766,47 @@ func leafRemoved(t *testing.T, gen *generation) {
 	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond,
 		fmt.Sprintf("drained generation %d's cgroup leaf %s to be removed", gen.number, leaf),
 		func() bool { return !fileExists(leaf) })
+}
+
+func idleDrainOutlivesItsReaper(t *testing.T, root string) {
+	t.Helper()
+	var doomed atomic.Pointer[generation]
+	r := newDelegatedIdleRig(t, root, func(p *pgLog) Log {
+		return &reaperKillingLog{pgLog: p, doomed: &doomed}
+	})
+	first := r.runIdle(t, "one", "true")
+	doomed.Store(first)
+	r.releaseRun(t, "one", first)
+	testwait.Eventually(t, "generation 1 to be recorded lost once its reaper died after the challenge", func() bool {
+		return slices.Contains(r.recorded(t, r.sid).Lost, first.number) && r.e.heldState(r.sid) == nil
+	})
+	if doomed.Load() != nil {
+		t.Fatal("the log never committed an idle challenge; this case shows nothing")
+	}
+	if reaperAlive(first) {
+		t.Fatalf("generation 1's reaper %d is alive; the test killed it after the challenge", first.forker.PID)
+	}
+	second := r.hold(t, r.sid)
+	t.Cleanup(func() { _ = endReaper(second) })
+	if second.number != 2 || second.cgroupID == first.cgroupID {
+		t.Fatalf("the generation after the lost drain is %d in instance %d; want 2 in a new instance", second.number, second.cgroupID)
+	}
+}
+
+type reaperKillingLog struct {
+	*pgLog
+	doomed *atomic.Pointer[generation]
+}
+
+func (l *reaperKillingLog) ConfirmIdle(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, number int64) (sessionlog.Drain, error) {
+	drain, err := l.pgLog.ConfirmIdle(ctx, sid, reporter, number)
+	if gen := l.doomed.Load(); err == nil && gen != nil && gen.number == number && l.doomed.CompareAndSwap(gen, nil) {
+		_ = gen.reaper.Process.Kill()
+		for deadline := time.Now().Add(5 * time.Second); reaperAlive(gen) && time.Now().Before(deadline); {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	return drain, err
 }
 
 type refusedIdleAnswer struct {

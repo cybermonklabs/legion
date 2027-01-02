@@ -289,6 +289,10 @@ func TestLostIncarnationRecovery(t *testing.T) {
 		t.Parallel()
 		sweepFinishesADrainACancelledCallFailed(t, root)
 	})
+	t.Run("a_reaper_that_dies_after_the_idle_challenge_is_recorded_lost_and_the_next_call_opens_the_next", func(t *testing.T) {
+		t.Parallel()
+		idleDrainOutlivesItsReaper(t, root)
+	})
 	t.Run("a_sealed_generation_is_hidden_after_a_failed_stop_report", func(t *testing.T) {
 		t.Parallel()
 		sealedGenerationIsHiddenAfterAFailedStopReport(t, root)

@@ -99,6 +99,10 @@ func survivingProcessKeepsItsLeaf(t *testing.T) {
 	if got := cgroupOf(t, survivor); !strings.Contains(got, "/call-") {
 		t.Fatalf("the survivor is in %q, not the call's leaf; the leaf was dropped", got)
 	}
+	callLeaf := filepath.Join(leaf, filepath.Base(cgroupOf(t, survivor)))
+	if _, err := os.Stat(callLeaf); err != nil {
+		t.Fatalf("the survivor's call leaf is not %s under the generation's directory: %v", callLeaf, err)
+	}
 
 	// The drain must NOT report ended while that process runs.
 	if err := client.Seal(); err != nil {
@@ -143,6 +147,14 @@ func survivingProcessKeepsItsLeaf(t *testing.T) {
 	}
 	if syscall.Kill(survivor, 0) == nil {
 		t.Fatalf("the survivor %d outlived the kill of its leaf", survivor)
+	}
+	if _, err := os.Stat(callLeaf); !os.IsNotExist(err) {
+		t.Fatalf("the call leaf %s is still there after the drain read its calls ended: %v", callLeaf, err)
+	}
+	_ = reaperCmd.Process.Signal(syscall.SIGTERM)
+	<-gone
+	if err := os.Remove(leaf); err != nil {
+		t.Fatalf("the generation's directory %s could not be removed once its reaper ended: %v", leaf, err)
 	}
 	t.Logf("tool %d returned leaving %d in its leaf; drain refused ended until the leaf was killed", child.PID, survivor)
 }

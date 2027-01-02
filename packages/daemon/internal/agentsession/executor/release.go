@@ -454,6 +454,9 @@ func (e *Executor) idleCheck(work idleWork) {
 
 func (e *Executor) releaseGeneration(session uuid.UUID, gen *generation, owed, draining bool) error {
 	if draining {
+		if err := e.closesHold(session, gen); err != nil {
+			return err
+		}
 		return e.finishDrain(session, gen)
 	}
 	reason := lossRetried
@@ -473,9 +476,8 @@ func (e *Executor) releaseGeneration(session uuid.UUID, gen *generation, owed, d
 		}
 		// A close the log took whose answer was lost is still kept, and it holds this generation.
 		// The log holds none of the generation's rights open, so the prune drops every such close.
-		e.pruneCloses(e.ctx, session)
-		if e.closes.holds(session, gen) {
-			return fmt.Errorf("%w: a close of a launch right of generation %d is kept or being tried", errGenerationBusy, gen.number)
+		if err := e.closesHold(session, gen); err != nil {
+			return err
 		}
 		if gen.idleDrainable() {
 			return e.drainGeneration(session, gen)
@@ -488,6 +490,33 @@ func (e *Executor) releaseGeneration(session uuid.UUID, gen *generation, owed, d
 	}
 	if err := e.recordLoss(e.ctx, session, gen.number, reason); err != nil {
 		return fmt.Errorf("%w: %w", errLossOwed, err)
+	}
+	e.removeReaperState(session, gen)
+	return nil
+}
+
+func (e *Executor) closesHold(session uuid.UUID, gen *generation) error {
+	e.pruneCloses(e.ctx, session)
+	if e.closes.holds(session, gen) {
+		return fmt.Errorf("%w: a close of a launch right of generation %d is kept or being tried", errGenerationBusy, gen.number)
+	}
+	return nil
+}
+
+func reaperGone(gen *generation) bool {
+	return gen.forker.PID > 0 && gen.forker.StartTicks != 0 && !toolwrap.Alive(gen.forker.PID, uint64(gen.forker.StartTicks))
+}
+
+func (e *Executor) loseDrained(session uuid.UUID, gen *generation, cause error) error {
+	if err := e.recordLoss(e.ctx, session, gen.number, fmt.Sprintf("%s: %v", lossUnanswered, cause)); err != nil {
+		return fmt.Errorf("%w: %w", errLossOwed, err)
+	}
+	if gen.reaper != nil {
+		if err := endReaper(gen); err != nil {
+			e.cfg.Logf("executor: reap session %s's dead reaper of generation %d: %v", session, gen.number, err)
+		}
+	} else {
+		_ = gen.launcher.Close()
 	}
 	e.removeReaperState(session, gen)
 	return nil
@@ -535,7 +564,10 @@ func (e *Executor) finishDrain(session uuid.UUID, gen *generation) error {
 	default:
 		e.markDraining(session, gen)
 		if err := e.answerIdle(session, reporter, gen, drain); err != nil {
-			return err
+			if errors.Is(err, errGenerationBusy) || !reaperGone(gen) {
+				return err
+			}
+			return e.loseDrained(session, gen, err)
 		}
 	}
 	e.retireReaper(session, gen, true)
@@ -553,7 +585,10 @@ func (e *Executor) settleDrain(session uuid.UUID, s *sessionState) {
 	s.closing = closing
 	s.mu.Unlock()
 
-	err := e.finishDrain(session, gen)
+	err := e.closesHold(session, gen)
+	if err == nil {
+		err = e.finishDrain(session, gen)
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -609,6 +644,14 @@ func (e *Executor) retireDrained(session uuid.UUID, gen *generation) {
 	s.closing = closing
 	s.mu.Unlock()
 
+	if err := e.closesHold(session, gen); err != nil {
+		s.mu.Lock()
+		s.closing = nil
+		close(closing)
+		s.mu.Unlock()
+		e.retryDrain(session, err)
+		return
+	}
 	e.retireReaper(session, gen, true)
 
 	s.mu.Lock()
@@ -717,8 +760,9 @@ func endReaper(gen *generation) error {
 }
 
 const (
-	lossEnded   = "the executor ended this idle generation's reaper after its last child had exited"
-	lossRetried = "the executor stopped using this idle generation's reaper, and records its loss on a retry"
+	lossEnded      = "the executor ended this idle generation's reaper after its last child had exited"
+	lossRetried    = "the executor stopped using this idle generation's reaper, and records its loss on a retry"
+	lossUnanswered = "the reaper of this draining generation exited before it answered the drain"
 )
 
 func (e *Executor) recordLoss(ctx context.Context, session uuid.UUID, number int64, reason string) error {
