@@ -51,9 +51,11 @@
 -- milliseconds. The triggers of text_links add to the same setting, since a save waits for both.
 --
 -- text_editions_comment_parts finds the places of the parts from the last one to the first: each ends
--- where the one behind it begins, less the white space between them. It reads the body in pieces, since
--- PostgreSQL counts the characters of a text from its start each time. A piece is no longer than it has to
--- be, since each part looks at all that is left of it. A question has no such places.
+-- where the one behind it begins, less the white space between them. It looks for them in the bytes of the
+-- body, since PostgreSQL counts the characters of a text from its start each time, and a byte has its place.
+-- So each part costs as much as its own words, however long the body is. Most parts stand in the edition
+-- before in the same order, so it looks for each one there beside the last one that it found, and in the
+-- whole list only where it is not there. A question has no such places.
 -- A connection keeps the plan that it made for a statement, and can have made it while a table was empty.
 -- Each part would then read the whole table, so text_editions_follow and what it calls read by an index.
 -- That can still be the index of another column, which max(correction_id) would read from its end up to a
@@ -142,13 +144,19 @@ as $$
 declare
   part record;
   words text;
+  bare text;
   feeds_only boolean := position(E'\r' in body) = 0;
-  tail text := '';
-  tail_from integer := length(body);
-  bare integer;
+  whole bytea := convert_to(body, 'UTF8');
+  ends integer := octet_length(whole);
+  place integer := length(body);
+  piece integer;
   kept integer;
-  step integer;
+  starts integer;
+  found bytea;
+  before_ids text[] := before.part_ids;
+  before_made integer[] := before.part_made;
   stood integer;
+  next_stood integer := cardinality(before.part_ids);
 begin
   ids := '{}'; types := '{}'; made := '{}'; changed := '{}'; places_from := '{}'; places_to := '{}';
   for part in
@@ -167,31 +175,38 @@ begin
       return;
     end if;
     words := case when feeds_only then replace(part.text, E'\r\n', E'\n') else part.text end;
-    bare := length(rtrim(words, E' \t\r\n'));
+    bare := rtrim(words, E' \t\r\n');
+    piece := 64;
     loop
-      kept := length(rtrim(tail, E' \t\r\n'));
-      tail := left(tail, kept + length(words) - bare);
-      exit when kept >= bare or tail_from = 0;
-      step := least(tail_from, greatest(8192, length(words) - length(tail)));
-      tail_from := tail_from - step;
-      tail := substr(body, tail_from + 1, step) || tail;
+      piece := least(piece, ends);
+      kept := octet_length(rtrim(substr(whole, ends - piece + 1, piece), '\x20090d0a'::bytea));
+      exit when kept > 0 or piece = ends;
+      piece := piece * 16;
     end loop;
-    if kept < bare or public.text_edition_sum(replace(substr(tail, kept - bare + 1), E'\r\n', E'\n')) <> part.text_sha256 then
+    starts := ends - piece + kept - octet_length(bare);
+    if starts < 0 or not feeds_only and starts < octet_length(whole) and get_byte(whole, starts) & 192 = 128 then
       refused := 'text_sha256';
       return;
     end if;
-    tail := left(tail, kept - bare);
-    places_from := (tail_from + length(tail)) || places_from;
-    places_to := (tail_from + length(tail) + length(words)) || places_to;
+    found := substr(whole, starts + 1, least(ends - starts, octet_length(words)));
+    if encode(sha256(case when feeds_only then found else convert_to(replace(convert_from(found, 'UTF8'), E'\r\n', E'\n'), 'UTF8') end), 'hex') <> part.text_sha256 then
+      refused := 'text_sha256';
+      return;
+    end if;
+    ends := starts;
+    place := place - piece + kept - length(bare);
+    places_from := place || places_from;
+    places_to := (place + length(words)) || places_to;
     ids := part.block_id || ids;
     types := part.type || types;
     changed := part.changed_revision || changed;
-    stood := array_position(before.part_ids, part.block_id);
+    stood := case when before_ids[next_stood] = part.block_id then next_stood else array_position(before_ids, part.block_id) end;
+    next_stood := coalesce(stood - 1, next_stood);
     if stood is null and part.first_revision < revision then
       refused := 'part_made';
       return;
     end if;
-    made := coalesce(before.part_made[stood],
+    made := coalesce(before_made[stood],
       case when part.came_without then 1 when part.made_at is null then 0 else part.first_revision end) || made;
     if part.changed_revision = revision then
       changed_at := greatest(changed_at, part.changed_at);

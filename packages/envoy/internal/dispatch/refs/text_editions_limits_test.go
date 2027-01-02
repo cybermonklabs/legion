@@ -165,11 +165,16 @@ func TestTextEditionsReadsFewWordsForEachPart(t *testing.T) {
 				perform setval('counted.characters', nextval('counted.characters') + length(words));
 				return pg_catalog.rtrim(words, signs);
 			end $$`,
+		`create function counted.rtrim(words bytea, signs bytea) returns bytea language plpgsql as $$
+			begin
+				perform setval('counted.characters', nextval('counted.characters') + octet_length(words));
+				return pg_catalog.rtrim(words, signs);
+			end $$`,
 		`alter function text_editions_comment_parts(uuid, text, integer, text_editions) set search_path = counted, pg_catalog, public, pg_temp`,
 	} {
 		w.exec(statement)
 	}
-	const long, short, piece = 32_000, 200, 8192
+	const long, short, piece = 32_000, 200, 64
 	for what, ends := range map[string][2]string{
 		"with a line break at its end":          {"", strings.Repeat("b", long) + "\n"},
 		"without one":                           {"", strings.Repeat("b", long)},

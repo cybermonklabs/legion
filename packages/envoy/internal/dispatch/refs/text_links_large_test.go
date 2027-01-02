@@ -3,9 +3,11 @@ package refs
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -348,6 +350,65 @@ func TestTheJobGoesOnWithoutATextThatIsTooSlow(t *testing.T) {
 	}
 	w.save(t, `drop trigger slow_link on text_links`)
 	w.requireEqualAfterTheJob(t, "once both texts are fast")
+}
+
+// The texts before were cheap, so the next batch is a large one, and each of its texts takes 0.3 seconds or more.
+//
+// Control: with the limit of a single text, the step copies all three at once and holds them for that long.
+func TestABatchOfSeveralTextsHoldsThemForHalfASecond(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		place func(w *linkWorld) string
+		texts func(w *linkWorld) []linkedText
+	}{
+		{"of an issue", func(w *linkWorld) string {
+			return `{"walk": "issues", "owner": "LNK-1", "kind": "artifact", "id": "` + w.texts[0].ID + `", "size": 500}`
+		}, func(w *linkWorld) []linkedText { return []linkedText{w.texts[2], w.texts[4], w.texts[6]} }},
+		{"without an owner", func(*linkWorld) string {
+			return `{"walk": "texts", "kind": "comment", "size": 500}`
+		}, func(w *linkWorld) []linkedText {
+			texts := []linkedText{w.texts[7]}
+			for range 2 {
+				texts = append(texts, linkedText{"comment", w.lines(t, `insert into comments (direct_session_id, author, body) values ('s1', '{"kind":"user","id":"alice"}', 'cites') returning id::text`)[0]})
+			}
+			return texts
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			w := newLinkWorld(t)
+			texts := test.texts(w)
+			w.withoutTriggers(t, func() {
+				for _, text := range texts {
+					w.linkWholeText(t, text, "LNK", 1, 1)
+				}
+			})
+			w.save(t, `create or replace function public.text_links_large(of_kind text, of_id uuid) returns boolean language plpgsql
+				as $$ begin perform pg_sleep(0.3); return false; end $$`)
+			step := w.begin(t)
+			next, copied, _, err := w.links.Fill(t.Context(), step, []byte(test.place(w)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var before, after textLinksFillPlace
+			if err := errors.Join(json.Unmarshal([]byte(test.place(w)), &before), json.Unmarshal(next, &after)); err != nil {
+				t.Fatal(err)
+			}
+			if before.Size = 1; copied != 0 || !reflect.DeepEqual(after, before) {
+				t.Errorf("the step copied %d texts and goes on at %+v, want none and %+v", copied, after, before)
+			}
+			w.commit(t, step)
+			w.save(t, `update table_copies set copied_at = null, place = jsonb_build_object('fill', $2::jsonb) where copy = $1`, TextLinksCopy, string(next))
+			w.mustRun(t)
+			w.requireEqual(t, "after the steps behind it")
+			for _, text := range texts {
+				if rows := w.copiedRows(t, text, "LNK"); rows != 1 {
+					t.Errorf("text_links holds %d rows of %s %s, want 1", rows, text.Kind, text.ID)
+				}
+			}
+		})
+	}
 }
 
 // A direct comment has no owner, so the limit of a whole step does not count how long the fill holds it while an edit

@@ -24,6 +24,7 @@ const (
 
 	textLinksMostTexts   = 500
 	textLinksBatchTarget = 200 * time.Millisecond
+	textLinksBatchAtMost = 500 * time.Millisecond
 )
 
 // TextLinks copies the links that stood in refs, block_refs, comment_block_refs and ask_block_refs
@@ -94,7 +95,8 @@ type textLinksFillPlace struct {
 // waits for them meanwhile. Then they leave the text to a later try.
 //
 // A save waits for the whole step that holds its text. So a step stops a statement that runs for longer
-// than textCopyAtMost. Fill then takes a single text, and leaves one that is still too slow to Again.
+// than textCopyAtMost, or than textLinksBatchAtMost for a batch of several texts: its size comes from the texts
+// before, and those can have been cheap. Fill then takes a single text, and leaves one that is still too slow to Again.
 // It copies no large text at all (text_links_large): Again does, a part in each step. The statements for a
 // document have that time together, and so do those that hold texts without an owner, because the limit of a
 // whole step counts only the lock of an owner (store.BackgroundStep).
@@ -182,12 +184,14 @@ func (c *TextLinks) fillOwner(ctx context.Context, tx pgx.Tx, at textLinksFillPl
 	if document {
 		batch = batch[:1]
 	}
-	stopped, err := copyInTime(ctx, tx, c.hold, func(tx pgx.Tx) error {
+	stopped, err := copyInTime(ctx, tx, c.holdAtMost(len(batch)), func(tx pgx.Tx) error {
 		if document {
 			return c.followDocument(ctx, tx, batch[0])
 		}
-		_, err := followTextLinks(ctx, tx, batch, false)
-		return err
+		if _, err := followTextLinks(ctx, tx, batch, false); err != nil {
+			return err
+		}
+		return limitEachStatement(ctx, tx, c.hold)
 	})
 	if err != nil {
 		return at, 0, err
@@ -216,6 +220,13 @@ func (c *TextLinks) fillOwner(ctx context.Context, tx pgx.Tx, at textLinksFillPl
 		return textLinksFillPlace{Walk: afterWalk(at.Walk), Left: at.Left}, copied, nil
 	}
 	return textLinksFillPlace{Walk: at.Walk, Owner: nextOwner, Size: at.Size, Left: at.Left}, copied, nil
+}
+
+func (c *TextLinks) holdAtMost(texts int) time.Duration {
+	if texts > 1 {
+		return min(c.hold, textLinksBatchAtMost)
+	}
+	return c.hold
 }
 
 func leftToAgain(text linkedText, detail string) store.OpenTableCopyItem {
@@ -302,8 +313,9 @@ func (c *TextLinks) fillTexts(ctx context.Context, tx pgx.Tx, at textLinksFillPl
 		}
 	}
 	var left map[string]string
-	stopped, err := copyInTime(ctx, tx, c.hold, func(tx pgx.Tx) (err error) {
-		if left, err = source.followUnowned(ctx, tx, unowned, c.hold); err != nil {
+	atMost := c.holdAtMost(len(unowned))
+	stopped, err := copyInTime(ctx, tx, atMost, func(tx pgx.Tx) (err error) {
+		if left, err = source.followUnowned(ctx, tx, unowned, atMost); err != nil {
 			return err
 		}
 		return limitEachStatement(ctx, tx, c.hold)
