@@ -15,7 +15,7 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Before deploying this version, deploy `legion-envoy-v102.0.0` to every serving Dispatch process, and check each process's commit through `/healthz`.
+Before deploying this version, deploy `legion-envoy-v102.0.0` or a later release to every serving Dispatch process, and check each process's commit through `/healthz`.
 A process of an older release can write no event beside this version.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
@@ -259,6 +259,7 @@ A write that has waited for 10 s keeps its place only at what is busy, in its pr
 Where it needs alone a lock that is none of an issue, a document, a project or a board, it keeps no place in Postgres at all, and tries again until nobody has that lock.
 A write that waits in Postgres's line checks each second that its client is still connected, where its session has no check of its own (`client_connection_check_interval`).
 So a write that ends while it waits, and whose cancel does not reach Postgres, gives back the locks that it already took once its connection closes, at most about 16 seconds later: pgx waits up to 15 seconds for the server's answer before it closes the connection.
+Each lock wait that lifts the session's default statement timeout checks its client in the same way: those of the store's lock-wait helpers, and each take of the advisory-lock registry that waits.
 
 `maxConnAge` retires reused HTTP connections so new processes receive traffic.
 `maxConnAge` redistributes load rather than draining shutdown: Go's HTTP server disables keepalive reuse when `Shutdown` begins.

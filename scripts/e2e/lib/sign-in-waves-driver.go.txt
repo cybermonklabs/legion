@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const (
@@ -52,7 +53,8 @@ type wavesSession struct {
 }
 
 // wavesSide is one build of the auth service with a hub and databases of its own: two processes of it in the
-// hub's one queue group. A legacy side offers the old path alone and has no database for the login.
+// hub's one queue group, which cut the connections of ended rights. A legacy side offers the old path alone
+// and has no database for the login.
 type wavesSide struct {
 	name, hub         string
 	mainURL, loginURL string
@@ -90,7 +92,23 @@ func wavesEmit(t *testing.T, row map[string]any) {
 	}
 }
 
-func newWavesSide(t *testing.T, name, binary string, count int) *wavesSide {
+func wavesHubName(t *testing.T, hub string) string {
+	t.Helper()
+	conn, _, line, err := wavesDial(t.Context(), hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	var info struct {
+		Name string `json:"server_name"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(strings.TrimSpace(line), "INFO ")), &info); err != nil || info.Name == "" {
+		t.Fatalf("the hub names itself %q: %v", info.Name, err)
+	}
+	return info.Name
+}
+
+func newWavesSide(t *testing.T, name, binary string, count, endedRows int) *wavesSide {
 	t.Helper()
 	cluster, github := oidctest.New(t), oidctest.New(t)
 	key := cluster.PublishKey(t, "cluster-key")
@@ -112,9 +130,19 @@ func newWavesSide(t *testing.T, name, binary string, count int) *wavesSide {
 		accounts[i], registrars[i], kinds[human] = owners[i]+"="+project+"="+human, registrarAccount+"="+owners[i], projectaccess.MemberFull
 	}
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "public"}}, kinds)
+	cutToken := filepath.Join(t.TempDir(), "nats-token")
+	writeCutToken := func() {
+		claims := cluster.Claims(cutBroker, "envoy-nats")
+		claims["iat"], claims["exp"] = time.Now().Add(-5*time.Second).Unix(), time.Now().Add(wavesTokenLasts-time.Minute).Unix()
+		if err := os.WriteFile(cutToken, []byte(cluster.Mint(t, key, claims)+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCutToken()
 	env := append(append(exchangeEnv(t, s.mainURL, cluster, github, int(wavesTokenLasts.Seconds())), calloutSeedEnv(t, keys)...), giveUpLine(t),
 		"BROKER_NATS_URLS="+hub, "BROKER_NATS_K8S_AUDIENCE=envoy-nats", "BROKER_TRUSTED_PROXY_HEADER=X-Forwarded-For",
-		"BROKER_NATS_SERVICES=operator/-/*=system:serviceaccount:envoy-operator:envoy-operator",
+		"BROKER_NATS_SERVICES=operator/-/*=system:serviceaccount:envoy-operator:envoy-operator connection-cut/-/*="+cutBroker,
+		"BROKER_NATS_SERVER_NAMES="+wavesHubName(t, s.hub), natscred.ServiceTokenFileEnvVar+"="+cutToken,
 		"BROKER_EXCHANGE_ACCOUNTS="+strings.Join(accounts, " "), "BROKER_POD_REGISTRARS="+strings.Join(registrars, " "),
 		"BROKER_PROJECT_ACCESS_URL="+dispatch.URL, "BROKER_PROJECT_ACCESS_TOKEN_FILE="+writeTempFile(t, "dispatch-access-token", []byte(dispatch.Token+"\n")))
 	path := "legacy"
@@ -128,7 +156,9 @@ func newWavesSide(t *testing.T, name, binary string, count int) *wavesSide {
 	s.logged = make([]int, len(s.brokers))
 	for _, broker := range s.brokers {
 		broker.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
+		broker.AwaitRecord(t, wavesCutTold, map[string]any{"state": "on"})
 	}
+	s.storeEndedRows(t, endedRows)
 
 	base := brokerTransport.Clone()
 	base.MaxIdleConnsPerHost = 64
@@ -155,6 +185,7 @@ func newWavesSide(t *testing.T, name, binary string, count int) *wavesSide {
 		s.sessions[i] = p
 	}
 	s.renew = func() {
+		writeCutToken()
 		var next atomic.Int64
 		var workers sync.WaitGroup
 		for range 48 {
@@ -260,6 +291,10 @@ func TestSignInWaves(t *testing.T) {
 	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
 		t.Fatal(err)
 	}
+	endedRows, err := strconv.Atoi(os.Getenv("LEGION_WAVES_ENDED_ROWS"))
+	if err != nil || endedRows < 0 {
+		t.Fatal("LEGION_WAVES_ENDED_ROWS must be a whole number")
+	}
 	count, rounds, binaries := wavesInt(t, "LEGION_WAVES_SESSIONS"), wavesInt(t, "LEGION_WAVES_ROUNDS"), os.Getenv("LEGION_WAVES_BINARIES")
 	var hangs []time.Duration
 	for text := range strings.SplitSeq(os.Getenv("LEGION_WAVES_HANGS"), ",") {
@@ -270,18 +305,18 @@ func TestSignInWaves(t *testing.T) {
 		hangs = append(hangs, time.Duration(n)*time.Millisecond)
 	}
 	server := newWavesServer(t)
-	sides := []*wavesSide{newWavesSide(t, "legacy", filepath.Join(binaries, "main"), count), newWavesSide(t, "main", filepath.Join(binaries, "main"), count)}
+	sides := []*wavesSide{newWavesSide(t, "legacy", filepath.Join(binaries, "main"), count, endedRows), newWavesSide(t, "main", filepath.Join(binaries, "main"), count, endedRows)}
 	for more := range strings.FieldsSeq(os.Getenv("LEGION_WAVES_MORE")) {
 		name, _, _ := strings.Cut(more, "=")
-		sides = append(sides, newWavesSide(t, name, filepath.Join(binaries, name), count))
+		sides = append(sides, newWavesSide(t, name, filepath.Join(binaries, name), count, endedRows))
 	}
-	sides = append(sides, newWavesSide(t, "candidate", filepath.Join(binaries, "candidate"), count))
+	sides = append(sides, newWavesSide(t, "candidate", filepath.Join(binaries, "candidate"), count, endedRows))
 	names := []string{}
 	for _, s := range sides {
 		names = append(names, s.name)
 	}
 	plan := os.Getenv("LEGION_WAVES_PLAN")
-	wavesEmit(t, map[string]any{"kind": "configuration", "plan": plan, "sides": names, "sessions": count, "rounds": rounds, "hangs_ms": wavesMilliseconds(hangs)})
+	wavesEmit(t, map[string]any{"kind": "configuration", "plan": plan, "sides": names, "sessions": count, "rounds": rounds, "hangs_ms": wavesMilliseconds(hangs), "ended_rows": endedRows})
 	defer func() {
 		for _, s := range sides {
 			for i, broker := range s.brokers {
