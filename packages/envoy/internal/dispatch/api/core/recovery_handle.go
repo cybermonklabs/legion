@@ -44,18 +44,31 @@ func (route RecoverableWrite[T]) On(s *Server) RecoveryRoute {
 	if route.Refuse != nil {
 		keyed.Refuse = route.refuseKeyed
 	}
-	keyed.Replay = func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte) {
-		if held.Recovery == nil || route.KeepsAnswer && stored != nil {
-			s.ReplayStoredAnswer(w, r, KeyedRoute{}, held, false)
-			return
-		}
-		point, err := handle.decode(held.Recovery)
+	keyed.Replay = s.ReplayFromPoint(route.KeepsAnswer, func(w http.ResponseWriter, r *http.Request, recovery json.RawMessage, stored []byte) {
+		point, err := handle.decode(recovery)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+		route.Replay(w, r, point, stored)
+	})
+	return RecoveryRoute{
+		Handler: func(w http.ResponseWriter, r *http.Request) { route.Write(w, r, handle) },
+		Keyed:   keyed,
+	}
+}
+
+// ReplayFromPoint is the replay of a write that keeps a recovery point. replay answers a repeat from the
+// point, with the recipients that stored, the answer that the key still holds, names. A repeat gets that
+// answer as it was kept where the key holds no point and, if keepsAnswer, wherever it holds the answer.
+func (s *Server) ReplayFromPoint(keepsAnswer bool, replay func(w http.ResponseWriter, r *http.Request, point json.RawMessage, stored []byte)) KeyedReplay {
+	return func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte) {
+		if held.Recovery == nil || keepsAnswer && stored != nil {
+			s.ReplayStoredAnswer(w, r, KeyedRoute{}, held, false)
+			return
+		}
 		if mounted, ok := MountedRoute(r.Context()); ok && mounted.NoWriteRecipients {
-			route.Replay(w, r, point, stored)
+			replay(w, r, held.Recovery, stored)
 			return
 		}
 		var previous struct {
@@ -63,12 +76,8 @@ func (route RecoverableWrite[T]) On(s *Server) RecoveryRoute {
 		}
 		_ = json.Unmarshal(stored, &previous)
 		s.NameWriteRecipients(func(w http.ResponseWriter, r *http.Request) {
-			route.Replay(w, r, point, stored)
+			replay(w, r, held.Recovery, stored)
 		}, previous.Recipients)(w, r)
-	}
-	return RecoveryRoute{
-		Handler: func(w http.ResponseWriter, r *http.Request) { route.Write(w, r, handle) },
-		Keyed:   keyed,
 	}
 }
 

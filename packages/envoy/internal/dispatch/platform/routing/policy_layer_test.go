@@ -130,6 +130,10 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 		{"a policy that reads the project with no Project hook", Bind(scoped, handler, Hooks{DocumentOwner: lookup, ID: all.ID}), every, "the Project hook"},
 		{"a policy that reads the document's owner with no DocumentOwner hook", Bind(scoped, handler, Hooks{Project: lookup, ID: all.ID}), every, "the DocumentOwner hook"},
 		{"a policy that resolves an ID with no ID hook", Bind(scoped, handler, Hooks{Project: lookup, DocumentOwner: lookup}), every, "the ID hook"},
+		{"a Recovery beside a judge of the kept answer", Bind(scoped, handler, Hooks{
+			Recovery:               Recover(func(context.Context, *Request, struct{}) (any, error) { return nil, nil }, ReplaysEach),
+			AuthorizeStoredSuccess: func(context.Context, *Request, []byte) ([]byte, error) { return nil, nil },
+		}), nil, "a Recovery and AuthorizeStoredSuccess"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
