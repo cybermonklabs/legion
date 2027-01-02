@@ -52,7 +52,7 @@ func TestEachDecoderTellsAWrongKindOfValueWithNoGoName(t *testing.T) {
 			"INVALID_JSON", "invalid JSON body: ops.0.attributes takes an object, not a string"},
 		{"a whole v1 body", person, http.MethodPost, "/api/v1/issues", `[]`,
 			"INVALID_JSON", "invalid JSON body: the value takes an object, not a list"},
-		{"a whole v2 body", person, http.MethodPost, "/api/v2/issues", `[]`,
+		{"a whole v2 body", person, http.MethodPatch, v2Issue, `[]`,
 			"INVALID_JSON", "invalid JSON body: the value takes an object, not a list"},
 		{"a body that names an earlier fault, v1", person, http.MethodPost, "/api/v1/issues", `{"blocked_by":7,"title":8}`,
 			"INVALID_JSON", "invalid JSON body: blocked_by takes a list, not a number"},

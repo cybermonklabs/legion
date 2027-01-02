@@ -107,7 +107,7 @@ func TestAgentTokensAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
+		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, apptest.RegisterModules),
 	})
 	testserver.SeedMember(t, rig.Database, rig.Deps, limited, "full", apitest.BrokerTestProject)
 	mint := func(person, name, project string) string {

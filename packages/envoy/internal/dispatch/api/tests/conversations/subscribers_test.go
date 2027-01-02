@@ -445,7 +445,7 @@ func TestASubscribersListIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 			testcleanup.Add(t, release)
 			var logs logtest.Buffer
 			mux := http.NewServeMux()
-			api.RegisterForTest(mux, t.Context(), core.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Envoy: envoy.New(listener.URL),
+			apptest.RegisterModules(mux, t.Context(), core.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Envoy: envoy.New(listener.URL),
 				Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))})
 			ctx, leave := context.WithCancel(t.Context())
 			defer leave()

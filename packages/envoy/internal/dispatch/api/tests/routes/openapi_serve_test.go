@@ -162,7 +162,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 	for i := range mounts {
 		mounted := &mounts[i]
 		mounted.mux = http.NewServeMux()
-		server := api.RegisterForTest(mounted.mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: mounted.hooks}})
+		server := apptest.RegisterModules(mounted.mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: mounted.hooks}})
 		mounted.rows = api.ServerServedOpenAPIRoutesForTest(server, requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(server)))
 	}
 	hooked := mounts[1].mux

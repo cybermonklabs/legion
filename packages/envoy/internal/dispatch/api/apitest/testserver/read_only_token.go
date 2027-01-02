@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -112,7 +113,7 @@ func RegisterRefusalOf(t *testing.T, registries core.RouteRegistriesForTest) (re
 			}
 		}
 	}()
-	api.RegisterWithForTest(http.NewServeMux(), t.Context(), core.Deps{AgentTokens: apitest.SharedAgentTokens(t, "agent-token")}, registries)
+	app.MountTableForTest(registries)(http.NewServeMux(), t.Context(), core.Deps{AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
 	return ""
 }
 

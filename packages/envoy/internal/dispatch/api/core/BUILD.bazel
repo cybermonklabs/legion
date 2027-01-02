@@ -392,6 +392,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchops/issues",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/legion",

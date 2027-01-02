@@ -604,7 +604,7 @@ func secondRouteStatusServer(t *testing.T, served *api.ServerForTest) (http.Hand
 	deps.Store = storetest.SecondProcess(t, api.ServerDepsForTest(served).Store)
 	deps.Notices = nil
 	mux := http.NewServeMux()
-	other := api.RegisterForTest(mux, (*api.ServerLifetimeForTest(served)), deps)
+	other := apptest.RegisterModules(mux, (*api.ServerLifetimeForTest(served)), deps)
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, other) })
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(other))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(other))) = (*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served)))
 	(*core.RosterCacheTimeoutForTest(api.ServerRostersForTest(other))) = (*core.RosterCacheTimeoutForTest(api.ServerRostersForTest(served)))

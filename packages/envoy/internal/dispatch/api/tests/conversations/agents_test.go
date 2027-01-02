@@ -596,7 +596,7 @@ func TestAnAgentsListDuringAShutdownDrainListsAHealthyListenersSessions(t *testi
 	mux := http.NewServeMux()
 	lifetime, shutdown := context.WithCancel(context.Background())
 	shutdown()
-	api.RegisterForTest(mux, lifetime, core.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Envoy: envoy.New(listenerURL)})
+	apptest.RegisterModules(mux, lifetime, core.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Envoy: envoy.New(listenerURL)})
 
 	for read := 1; read <= 2; read++ {
 		if got := agentIDs(t, mux); !reflect.DeepEqual(got, []string{"ses-live"}) {

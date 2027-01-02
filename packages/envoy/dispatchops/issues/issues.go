@@ -91,6 +91,7 @@ var Create = routing.Declare(Operations, routing.Operation[CreateInput, CreateAn
 		KeptAnswer: routing.KeptIssue,
 		Refusals: slices.Concat(FieldRefusals, []apicode.Refusal{
 			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
+			{Condition: apicode.JSONBodyInvalid, Code: apicode.InvalidJSON},
 			{Condition: apicode.DependencyLoop, Code: apicode.DependencyCycle},
 			{Condition: apicode.DependencyTreesPastBound, Code: apicode.DependencyCycle},
 			{Condition: apicode.DependencyGraphMoved, Code: apicode.WriteConflict},

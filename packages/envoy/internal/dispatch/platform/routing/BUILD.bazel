@@ -19,6 +19,7 @@ go_library(
         "input_decoder.go",
         "input_huma.go",
         "internal_address.go",
+        "json_fault.go",
         "list_page.go",
         "mount.go",
         "mount_nohooks.go",

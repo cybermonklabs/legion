@@ -205,6 +205,18 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		requireDependencyIssueUnchanged(t, handler, row.method+" "+row.path, before)
 	}
 
+	refusedByTheOperation := map[string]string{
+		"trailing bytes": "after top-level value",
+		"a malformed needs before trailing bytes":        "after top-level value",
+		"blocked_by before trailing bytes":               "after top-level value",
+		"an element of blocked_by before trailing bytes": "after top-level value",
+		"blocked_by before labels":                       "body.labels: expected array",
+		"labels before blocked_by":                       "body.labels: expected array",
+		"blocked_by beside a NUL":                        "NUL character",
+		"a NUL beside a sound needs":                     "NUL character",
+		"malformed duplicate before labels":              "body.blocked_by: duplicate object member name",
+		"labels before malformed duplicate":              "body.blocked_by: duplicate object member name",
+	}
 	for _, route := range []struct{ method, path string }{
 		{http.MethodPost, "/api/v1/issues"},
 		{http.MethodPatch, "/api/v1/issues/" + keys[0]},
@@ -229,6 +241,9 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 			{"malformed duplicate before labels", head + `","blocked_by":"bad","labels":42,"blocked_by":[]}`, "INVALID_JSON", "blocked_by takes a list, not a string"},
 			{"labels before malformed duplicate", head + `","blocked_by":[],"labels":42,"blocked_by":"bad"}`, "INVALID_JSON", "labels takes a list, not a number"},
 		} {
+			if text := refusedByTheOperation[row.name]; text != "" && route.path == "/api/v2/issues" {
+				row.code, row.text = "INVALID_INPUT", text
+			}
 			before := apitest.ReadIssue(t, handler, keys[0], "alice")
 			request := apitest.RawJSONRequest(route.method, route.path, row.raw)
 			request.Header.Set("X-Dispatch-User", "alice")
@@ -576,16 +591,21 @@ func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 		{http.MethodPost, "/api/v2/issues"},
 		{http.MethodPatch, "/api/v2/issues/" + keys[0]},
 	} {
+		onTheCore := route.path == "/api/v2/issues"
 		for _, sent := range []struct{ body, named string }{
 			{`{"blocked_by":5,"title":7}`, "blocked_by takes a list, not a number"},
 			{`{"title":7,"blocked_by":5}`, "title takes a string, not a number"},
 		} {
+			code := "INVALID_JSON"
+			if onTheCore {
+				code, sent.named = "INVALID_INPUT", "body.title: expected string"
+			}
 			request := apitest.RawJSONRequest(route.method, route.path, sent.body)
 			request.Header.Set("X-Dispatch-User", "alice")
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
-			if got := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusBadRequest || got.Code != "INVALID_JSON" || !strings.Contains(got.Error, sent.named) {
-				t.Errorf("%s %s of %s: answered %d %+v, want 400 INVALID_JSON for its first mistyped member, %q", route.method, route.path, sent.body, response.Code, got, sent.named)
+			if got := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusBadRequest || got.Code != code || !strings.Contains(got.Error, sent.named) {
+				t.Errorf("%s %s of %s: answered %d %+v, want 400 %s naming %q", route.method, route.path, sent.body, response.Code, got, code, sent.named)
 			}
 		}
 		for _, row := range []struct {
@@ -613,8 +633,15 @@ func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 				request.Header.Set("X-Dispatch-User", "alice")
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, request)
-				if row.refusal != "" {
-					apitest.RequireRefusal(t, row.name, response, "INVALID_JSON", `"invalid JSON body: `+row.refusal+`"`)
+				code, refusal := "INVALID_JSON", row.refusal
+				if refusal != "" {
+					refusal = `"invalid JSON body: ` + refusal + `"`
+				}
+				if onTheCore && strings.Count(row.members, `"blocked_by":`) > 1 {
+					code, refusal = "INVALID_INPUT", "body.blocked_by: duplicate object member name"
+				}
+				if refusal != "" {
+					apitest.RequireRefusal(t, row.name, response, code, refusal)
 					requireDependencyIssueUnchanged(t, handler, row.name, before)
 					if after := apitest.CountRows(t, database, `select count(*) from issues where project_key = 'DUPDEC'`); after != count {
 						t.Fatalf("refused write changed the issue count from %d to %d", count, after)
