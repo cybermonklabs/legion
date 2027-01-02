@@ -45,12 +45,12 @@ async function whileStopping(
 ): Promise<void> {
   const library = libraryOf(session);
   const held = Promise.withResolvers<void>();
-  library.endsAfter = held.promise;
+  library.closesAfter = held.promise;
   const stopping = Promise.resolve(fixture.handlers.get("session_shutdown")?.({}, context));
   try {
     await until(
-      "the stop to end the session's mail",
-      rowProbe(() => library.hasEnded)
+      "the stop to close the session's mail",
+      rowProbe(() => library.isClosed)
     );
     await body();
   } finally {
@@ -88,6 +88,7 @@ test(
     const session = "ses_unsubscribe_while_stopping";
     const run = await followingSession("unsubscribe-while-stopping", session, FOLLOWED);
     await whileStopping(run, session, async () => {
+      const changes = [...run.changes()];
       const saved = run.savedChanges();
 
       const refused = await run.unsubscribe();
@@ -196,7 +197,7 @@ async function failure(call: Promise<void>): Promise<unknown> {
 }
 
 const CONTROLLER_ROLE = "legion-acme-controller";
-const CONTROLLER_NOTICE = "notifications.legion.ACME.controller";
+const CONTROLLER_NOTICE = "notifications.legion.acme.controller";
 
 async function controllerSession(query: string, session: string) {
   const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);

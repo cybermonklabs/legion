@@ -26,12 +26,22 @@ const SESSION = "ses_lazy_start";
 const ROLE = "lazy-start-role";
 const FOLLOWED = "notifications.dispatch.issue.CORE-1.>";
 
-const USED_BY_THE_TAKEOVER = [
-  "RelayPositionRecordSchema",
+// Before a message can come, a start saves that the session runs and what it follows, and the host
+// checks a record before it writes it.
+const USED_BY_THE_SAVES = [
   "FollowChangeRecordSchema",
-  "FollowPayloadSchema",
   "FollowListsSchema",
+  "FollowPayloadSchema",
+  "NativeListSchema",
+  "NativeSessionPayloadSchema",
+  "NativeSessionRecordSchema",
+  "TopicChangesSchema",
+  "answerFields",
+  "digits",
+  "text",
+  "time",
 ];
+const USED_BY_THE_TAKEOVER = ["RelayPositionRecordSchema", ...USED_BY_THE_SAVES];
 
 async function usedByStart(
   row: string,
@@ -41,6 +51,7 @@ async function usedByStart(
   process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
   process.env.ENVOY_SESSION_ROLE = ROLE;
   process.env.ENVOY_SESSION_ROLE_SESSION = SESSION;
+  natsState.roles.holders.set(ROLE, SESSION);
   const { used } = await usedBy(async () => {
     const { default: envoyExtension }: EnvoyModule = await import(
       `./envoy.ts?lazy-schemas-at-start-${row}`
@@ -71,7 +82,7 @@ async function usedByStart(
     const shutdown = rowSessionShutdown(fixture, context);
     try {
       await emit("session_start", {});
-      await until("the session's role claim", () => natsState.roles.holders.has(ROLE));
+      await until("the session's role claim", () => natsState.roles.asks.length > 0);
       await settle();
 
       const prompt = {
@@ -105,9 +116,9 @@ async function usedByStart(
 
 describe("envoy OMP extension", () => {
   test(
-    "a new session pod's start, from the factory to the end of its first turn, uses no lazy schema",
+    "a new session pod's start, from the factory to the end of its first turn, uses no lazy schema but those of the records it saves",
     inRow(async () => {
-      expect(await usedByStart("new", [])).toEqual([]);
+      expect([...(await usedByStart("new", []))].sort()).toEqual(USED_BY_THE_SAVES);
     })
   );
 

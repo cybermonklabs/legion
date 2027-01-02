@@ -18,8 +18,9 @@ import { type RoleAnswer, StandInLibrary } from "@legion/envoy-client/test/stand
 import { natsState, publish } from "./listener-stand-in";
 import type { RoleStore } from "./role-store";
 
-class PublishingLibrary extends StandInLibrary {
+export class PublishingLibrary extends StandInLibrary {
   readonly #early: Parameters<TakeOrder>[] = [];
+  closesAfter: Promise<void> | undefined;
   #takesOrders = false;
 
   constructor(
@@ -86,6 +87,11 @@ class PublishingLibrary extends StandInLibrary {
 
   override followed(): ReadonlySet<string> {
     return this.list;
+  }
+
+  override async close(): Promise<void> {
+    await super.close();
+    await this.closesAfter;
   }
 
   override sendFrame(frame: Uint8Array): boolean {

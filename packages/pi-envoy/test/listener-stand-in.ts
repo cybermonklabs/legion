@@ -5,7 +5,7 @@ import {
   BUS_UNANSWERED_PREFIX,
   legacyAgentSubject,
 } from "@legion/contracts";
-import type { HostWord, TakeOrder } from "@legion/envoy-client/host/session-transport";
+import type { HostWord } from "@legion/envoy-client/host/session-transport";
 import { subjectsOverlap } from "@legion/envoy-client/stream-topics";
 import { callOf } from "@legion/envoy-client/test/fake-dispatch";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
@@ -21,6 +21,7 @@ import {
 import { connect as realConnect } from "@nats-io/transport-node";
 import { RoleStore } from "./role-store";
 import { fromEndedRow, rowCheck } from "./row-scope";
+import type { PublishingLibrary } from "./stand-in-envoy";
 
 export * from "./row-scope";
 
@@ -123,7 +124,7 @@ function libraryControls(subject: string): SubscriptionControls | undefined {
 }
 
 export const natsState = {
-  libraries: [] as (StandInLibrary & { readonly takeOrder: TakeOrder })[],
+  libraries: [] as PublishingLibrary[],
   roles: new RoleStore(),
   controls: {
     get: libraryControls,
