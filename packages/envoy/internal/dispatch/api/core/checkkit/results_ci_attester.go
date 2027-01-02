@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -27,7 +28,7 @@ type ciAttesterPlan struct {
 	readPlan  bool
 	roleTypes map[string]string
 	runs      []workflowstore.StepRead
-	holders   []legionkit.IssueRoleHolderSetRecord
+	holders   []model.IssueRoleHolderSetRecord
 }
 
 func ciResultRoleRefused(result *displaymodel.CheckResult) bool {

@@ -35,7 +35,7 @@ func TestV2RoleHolderSessionSetCarriesClaimAndWorksStep(t *testing.T) {
 		{Role: "tester", Session: "ses-keyed", Claim: testserver.ClaimTokenOf(issue, "implementer"), WorksStep: true},
 	}
 	published := testserver.PublishRoleHolderSessionSet(t, handler, issue, set)
-	want := []legionkit.IssueRoleHolderSetRecordForTest{
+	want := []model.IssueRoleHolderSetRecord{
 		{Role: "architect", Session: "ses-arch", Claim: testserver.ClaimTokenOf(issue, "architect"), WorksStep: true},
 		{Role: "tester", Session: "ses-keyed", Claim: testserver.ClaimTokenOf(issue, "implementer"), WorksStep: true},
 		{Role: "tester", Session: "ses-own", Claim: testserver.ClaimTokenOf(issue, "tester"), WorksStep: false},
@@ -236,7 +236,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 		if read := testserver.ReadRoleHolders(t, handler, issue); !testserver.SameRoleHolderAnswer(read, after) {
 			t.Errorf("the changed publication reads back as %+v, want %+v", read, after)
 		}
-		wantSession := legionkit.IssueRoleHolderSetForTest{Issue: issue, Holders: []legionkit.IssueRoleHolderSetRecordForTest{
+		wantSession := legionkit.IssueRoleHolderSetForTest{Issue: issue, Holders: []model.IssueRoleHolderSetRecord{
 			{Role: "tester", Session: "ses-next", RecordedAt: after.Holders[0].RecordedAt},
 		}}
 		if set := readHeldRoleHolderSessionSet(t, testserver.NewTourContract(t), handler, issue); !testserver.SameRoleHolderSetAnswer(set, wantSession) {

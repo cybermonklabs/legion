@@ -15,8 +15,6 @@ type IssueRoleHolderSetEntryForTest = IssueRoleHolderSetEntry
 
 type IssueRoleHolderSetForTest = IssueRoleHolderSet
 
-type IssueRoleHolderSetRecordForTest = IssueRoleHolderSetRecord
-
 var ReadIssueActorRoleForTest = ReadIssueActorRole
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it

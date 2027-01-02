@@ -229,7 +229,7 @@ func (held collaboratorRoleHolders) add(pairs ...model.IssueRoleHolderRecord) {
 	}
 }
 
-func (held collaboratorRoleHolders) addStored(holders ...legionkit.IssueRoleHolderSetRecord) {
+func (held collaboratorRoleHolders) addStored(holders ...model.IssueRoleHolderSetRecord) {
 	for _, holder := range holders {
 		held.keep(issuekit.IssueRoleHolder{Role: holder.Role, Session: holder.Session}, holder.RecordedAt, true)
 	}

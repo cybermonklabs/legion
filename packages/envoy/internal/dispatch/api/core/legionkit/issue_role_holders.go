@@ -26,11 +26,9 @@ type IssueRoleHolderSetEntry struct {
 	WorksStep bool   `json:"works_step,omitempty"`
 }
 
-type IssueRoleHolderSetRecord = model.IssueRoleHolderSetRecord
-
 type IssueRoleHolderSet struct {
-	Issue   string                     `json:"issue"`
-	Holders []IssueRoleHolderSetRecord `json:"holders"`
+	Issue   string                           `json:"issue"`
+	Holders []model.IssueRoleHolderSetRecord `json:"holders"`
 }
 
 type IssueRoleHolderSetInput struct {
@@ -121,7 +119,7 @@ func ReadIssueRoleHolderSetRevised(ctx context.Context, q store.Queryer, issueKe
 		return IssueRoleHolderSet{}, 0, false, err
 	}
 	defer rows.Close()
-	read := IssueRoleHolderSet{Holders: []IssueRoleHolderSetRecord{}}
+	read := IssueRoleHolderSet{Holders: []model.IssueRoleHolderSetRecord{}}
 	var revision int64
 	found := false
 	for rows.Next() {
@@ -134,7 +132,7 @@ func ReadIssueRoleHolderSetRevised(ctx context.Context, q store.Queryer, issueKe
 		}
 		found = true
 		if role != nil {
-			read.Holders = append(read.Holders, IssueRoleHolderSetRecord{
+			read.Holders = append(read.Holders, model.IssueRoleHolderSetRecord{
 				Role: *role, Session: *session, Claim: *claim, WorksStep: *worksStep, RecordedAt: *recordedAt,
 				DaemonProven: daemonProven,
 			})

@@ -51,7 +51,6 @@ go_library(
         "issue_list_stream.go",
         "issue_list_v2.go",
         "issue_map_layout.go",
-        "issue_operation_types.go",
         "issue_patch.go",
         "issue_plan_needs.go",
         "issue_queries.go",

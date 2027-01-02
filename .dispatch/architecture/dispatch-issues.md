@@ -8,6 +8,7 @@ depends_on:
   dispatch-graph: build
   dispatch-identity: build
   dispatch-lib: build
+  dispatch-model: build
   dispatch-platform: build
   dispatch-projects: build
   dispatch-store: build
