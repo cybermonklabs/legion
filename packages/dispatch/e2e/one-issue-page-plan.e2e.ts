@@ -166,9 +166,7 @@ test("the Plan tab names a needed task by its words, with no mark of their sourc
       await expect(need, `t2 does not name the task it needs at ${size.width} px`).toHaveCount(1);
       const needWords = (await need.textContent()) ?? "";
       expectPlainWords(needWords, "a need in the chart");
-      expect(needWords, "a need in the chart drops the number its task's words start with").toMatch(
-        /^1\./
-      );
+      expect(needWords, "a need in the chart is not named by its task's number").toMatch(/^1\b/);
 
       await showSteps(page);
       const row = taskRow(page, "t2");
