@@ -20,6 +20,15 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# keep
+go_binary(
+    name = "envoy-login_test_retry",
+    testonly = True,
+    embed = [":envoy-login_lib"],
+    visibility = ["//packages/envoy/cmd/cipherd:__pkg__"],
+    x_defs = {"github.com/sjawhar/envoy/internal/envoylogin.retryBuild": "1s"},
+)
+
 go_test(
     name = "envoy-login_test",
     size = "small",

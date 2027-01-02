@@ -42,6 +42,7 @@ type judgeStand struct {
 	*pathStand
 	servers  *testnats.Cluster
 	loginURL string
+	id       string // of the login's database, once a program has started
 	settings []string
 	programs []*brokerProcess
 	joined   time.Time
@@ -54,32 +55,43 @@ type judgeStand struct {
 // hubSignIn is one try to sign in at the server with this address.
 type hubSignIn func(url string) (*nats.Conn, error)
 
+// withBothQueues is a hub's file whose login may stand in its own queue and in the judge's.
+func withBothQueues(t *testing.T, file string) string {
+	t.Helper()
+	const question, anyQueue = "$SYS.REQ.USER.AUTH", `"$SYS.REQ.USER.AUTH"`
+	if found := strings.Count(file, anyQueue); found != 1 {
+		t.Fatalf("the hub's file names the login's subject %d times, want once:\n%s", found, file)
+	}
+	return strings.Replace(file, anyQueue, fmt.Sprintf("%q, %q", question+" "+natslevel.Queue(0), question+" "+natslevel.JudgeQueue), 1)
+}
+
 // newJudgeStand gives each server of the hub serverSettings beside those of the login.
 func newJudgeStand(t *testing.T, serverSettings ...string) *judgeStand {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	readySeed, readyKey := testnats.User(t)
 	file := testnats.CalloutAuthorization(keys, testnats.StaticUser{NKey: readyKey, Publish: []string{"$JS.API.INFO"}, Subscribe: []string{"_INBOX.>"}})
-	const question, anyQueue = "$SYS.REQ.USER.AUTH", `"$SYS.REQ.USER.AUTH"`
-	if found := strings.Count(file, anyQueue); found != 1 {
-		t.Fatalf("the hub's file names the login's subject %d times, want once:\n%s", found, file)
-	}
-	bothQueues := fmt.Sprintf("%q, %q", question+" "+natslevel.Queue(0), question+" "+natslevel.JudgeQueue)
-	file = strings.Join(append(serverSettings, strings.Replace(file, anyQueue, bothQueues, 1)), "\n")
+	file = strings.Join(append(serverSettings, withBothQueues(t, file)), "\n")
 	servers := testnats.StartClusterConfigWithSeed(t, 3, file, readySeed)
 	var urls, names []string
 	for i, server := range servers.Servers {
 		urls, names = append(urls, server.URL()), append(names, servers.Name(i))
 	}
-	s := &judgeStand{servers: servers, loginURL: storetest.DatabaseURL(t), secrets: []string{keys.ServiceSeed, keys.IssuerSeed, keys.XKeySeed}}
+	s := newLoginBeside(t, newPathStandAt(t, storetest.DatabaseURL(t), deployedTimesBuild(), keys, strings.Join(urls, ",")))
+	s.servers = servers
+	s.settings = append(s.settings,
+		"BROKER_NATS_SERVICES="+everyProgram()+" connection-cut/-/*="+cutBroker+" connection-cut/-/*="+judgeAccount, config.NATSWakeReadersVariable+"="+natsgrant.SessionWatchDurable,
+		config.NATSServerNamesVariable+"="+strings.Join(names, ","),
+		natscred.ServiceTokenFileEnvVar+"="+writeTempFile(t, "nats-token", []byte(s.kept(s.platformToken(t, cutBroker))+"\n")))
+	return s
+}
+
+// newLoginBeside is a judgeStand at the hub of another stand, without the cut.
+func newLoginBeside(t *testing.T, beside *pathStand, settings ...string) *judgeStand {
+	t.Helper()
+	s := &judgeStand{pathStand: beside, loginURL: storetest.DatabaseURL(t), secrets: []string{beside.keys.ServiceSeed, beside.keys.IssuerSeed, beside.keys.XKeySeed}}
 	t.Cleanup(func() { s.requireNoSecretLogged(t) })
-	s.pathStand = newPathStandAt(t, storetest.DatabaseURL(t), deployedTimesBuild(), keys, strings.Join(urls, ","))
-	s.settings = []string{
-		offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + s.loginURL, "BROKER_NATS_LOGIN_ACCOUNT=" + judgeAccount,
-		"BROKER_NATS_SERVICES=" + everyProgram() + " connection-cut/-/*=" + cutBroker, config.NATSWakeReadersVariable + "=" + natsgrant.SessionWatchDurable,
-		config.NATSServerNamesVariable + "=" + strings.Join(names, ","),
-		natscred.ServiceTokenFileEnvVar + "=" + writeTempFile(t, "nats-token", []byte(s.kept(s.platformToken(t, cutBroker))+"\n")),
-	}
+	s.settings = append([]string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + s.loginURL, "BROKER_NATS_LOGIN_ACCOUNT=" + judgeAccount}, settings...)
 	return s
 }
 
@@ -113,31 +125,54 @@ func (s *judgeStand) startBroker(t *testing.T) {
 	}
 }
 
-// startJudge starts envoy-login with the broker's settings and those of its own, and waits until it listens at the hub.
+const judgeListens = "the judge listens in the hub's second queue, and answers nobody"
+
+// startJudge starts envoy-login as the judge, and waits until it listens at today's servers.
 func (s *judgeStand) startJudge(t *testing.T, settings ...string) *brokerProcess {
 	t.Helper()
-	broker := s.brokers[0]
-	id := testwait.Until(t, "the broker to log the id of the login's database", func() (string, bool) {
-		for _, record := range recordsWith(broker.Log(), "the NATS login's database", nil) {
+	judge := s.startProgram(t, append([]string{"ENVOY_LOGIN_MODE=judge"}, settings...)...)
+	judge.AwaitRecord(t, judgeListens, nil)
+	s.joined = time.Now()
+	return judge
+}
+
+// databaseID is the id of the login's database, which the broker logs.
+func (s *judgeStand) databaseID(t *testing.T) string {
+	t.Helper()
+	return testwait.Until(t, "the broker to log the id of the login's database", func() (string, bool) {
+		for _, record := range recordsWith(s.brokers[0].Log(), "the NATS login's database", nil) {
 			if id, _ := record["id"].(string); id != "" {
 				return id, true
 			}
 		}
 		return "", false
 	})
+}
+
+// envoyLogin runs envoy-login with the broker's settings and those of its own. Its build looks again every second.
+func (s *judgeStand) envoyLogin(t *testing.T, settings ...string) *exec.Cmd {
+	t.Helper()
+	if s.id == "" {
+		s.id = s.databaseID(t)
+	}
 	token := s.kept(accountToken(t, s.cluster, s.key, judgeAccount))
-	command := exec.Command(cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-login", Target: "../envoy-login"}))
+	command := exec.Command(cmdtest.BuildCommand(t, cmdtest.Command{
+		Name: "envoy-login", Target: "../envoy-login", Flags: []string{"-ldflags", "-X github.com/sjawhar/envoy/internal/envoylogin.retryBuild=1s"},
+	}))
 	command.Env = slices.Concat(os.Environ(), s.env, s.settings, []string{
-		"ENVOY_LOGIN_MODE=judge", "ENVOY_LOGIN_CIPHER_URL=http://" + broker.Addr, "ENVOY_LOGIN_DATABASE_ID=" + id,
+		"ENVOY_LOGIN_CIPHER_URL=http://" + s.brokers[0].Addr, "ENVOY_LOGIN_DATABASE_ID=" + s.id,
 		"ENVOY_LOGIN_CIPHER_TOKEN_FILE=" + writeTempFile(t, "cipher-token", []byte(token+"\n")),
 		fmt.Sprintf("ENVOY_LOGIN_HUB_KEYS=user=%s,issuer=%s,xkey=%s", s.keys.ServicePublic, s.keys.IssuerPublic, s.keys.XKeyPublic),
 		"ENVOY_LOGIN_METRICS_LISTEN_ADDR=127.0.0.1:0",
 	}, settings)
-	judge := &brokerProcess{Process: cmdtest.Start(t, "envoy-login", command)}
-	s.programs = append(s.programs, judge)
-	judge.AwaitRecord(t, "the judge listens in the hub's second queue, and answers nobody", nil)
-	s.joined = time.Now()
-	return judge
+	return command
+}
+
+func (s *judgeStand) startProgram(t *testing.T, settings ...string) *brokerProcess {
+	t.Helper()
+	program := &brokerProcess{Process: cmdtest.Start(t, "envoy-login", s.envoyLogin(t, settings...))}
+	s.programs = append(s.programs, program)
+	return program
 }
 
 func (s *judgeStand) program(t *testing.T, user, account string) hubSignIn {
@@ -265,52 +300,78 @@ func (s *judgeStand) judged(t *testing.T, judge *brokerProcess) []judged {
 	})
 }
 
+// attempt is one sign-in at the hub, and whether it gets in.
+type attempt struct {
+	who    string
+	in     bool
+	signIn hubSignIn
+}
+
+func (s *judgeStand) tryAll(t *testing.T, attempts []attempt) {
+	t.Helper()
+	for _, made := range attempts {
+		s.try(t, made.who, made.in, made.signIn)
+	}
+}
+
+// tokenOn is a token of p that names the path want.
+func (p pathSession) tokenOn(t *testing.T, want string) string {
+	t.Helper()
+	token, told, problem := p.token(t, p.brokers[0])
+	if told != want || problem != "" {
+		t.Fatalf("the token of %s names the path %q and the problem %q, want %q and none", p.name, told, problem, want)
+	}
+	return token
+}
+
+// everySignIn are sign-ins of every kind that the hub lets in, and those that it refuses for what they present. Each
+// session has been in once.
+func (s *judgeStand) everySignIn(t *testing.T) []attempt {
+	t.Helper()
+	var attempts []attempt
+	programs := s.everyKind(t)
+	for _, kind := range slices.Sorted(maps.Keys(programs)) {
+		attempts = append(attempts, attempt{kind, true, programs[kind]})
+	}
+	native, legacy, older, moved := s.session(t, "ses_native"), s.session(t, "ses_legacy"), s.session(t, "ses_older_program"), s.session(t, "ses_moved")
+	if status, answer := s.ask(t, legacy.name, pathAsked{From: "none", To: "legacy"}); status != http.StatusOK {
+		t.Fatalf("the operator's step = %d %v, want 200", status, answer)
+	}
+	onNative, onLegacy, left := native.tokenOn(t, "native"), legacy.tokenOn(t, "legacy"), moved.tokenOn(t, "native")
+	attempts = append(attempts,
+		attempt{native.name, true, s.sessionWith(native, onNative)},
+		attempt{legacy.name, true, s.sessionWith(legacy, onLegacy)},
+		attempt{older.name, true, s.sessionWith(older, older.releasedToken(t, s.brokers[0]))})
+	s.tryAll(t, attempts)
+	s.try(t, moved.name, true, s.sessionWith(moved, left))
+	s.move(t, moved.name, pathAsked{Transfer: moveID(1), From: "native", To: "legacy"})
+
+	thief := native
+	thief.proof = legacy.proof
+	daemon := programAccount(config.NATSDaemon)
+	for who, signIn := range map[string]hubSignIn{
+		"a session's token with the proof of another":     s.sessionWith(thief, onNative),
+		"a session with a token of the path that it left": s.sessionWith(moved, left),
+		"an account that no entry lists":                  s.program(t, natscred.ServiceUser, podAccount),
+		"a program under a user of no kind":               s.program(t, "example-user", daemon),
+		"a program under another kind's":                  s.program(t, string(config.NATSConnectionCut), daemon),
+		"a token for another audience":                    s.withToken(natscred.ServiceUser, s.kept(accountToken(t, s.cluster, s.key, daemon))),
+		"a password that is no token":                     s.withToken(natscred.ServiceUser, "example-password"),
+		"a client that presents no token":                 s.withToken("", ""),
+		"a session's token from a program":                s.withToken(natscred.ServiceUser, onLegacy),
+		"a program's token without its user":              s.withToken("", s.kept(s.platformToken(t, daemon))),
+	} {
+		attempts = append(attempts, attempt{who, false, signIn})
+	}
+	return attempts
+}
+
 func TestTheJudgeDecidesAsCipherDoes(t *testing.T) {
 	t.Parallel()
 	s := newJudgeStand(t)
 	s.startBroker(t)
 	judge := s.startJudge(t)
-
-	programs := s.everyKind(t)
-	for _, kind := range slices.Sorted(maps.Keys(programs)) {
-		s.try(t, kind, true, programs[kind])
-	}
-	native, legacy, older := s.session(t, "ses_native"), s.session(t, "ses_legacy"), s.session(t, "ses_older_program")
-	if status, answer := s.ask(t, legacy.name, pathAsked{From: "none", To: "legacy"}); status != http.StatusOK {
-		t.Fatalf("the operator's step = %d %v, want 200", status, answer)
-	}
-	tokenOf := func(p pathSession, want string) string {
-		token, told, problem := p.token(t, s.brokers[0])
-		if told != want || problem != "" {
-			t.Fatalf("the token of %s names the path %q and the problem %q, want %q and none", p.name, told, problem, want)
-		}
-		return token
-	}
-	onNative, onLegacy := tokenOf(native, "native"), tokenOf(legacy, "legacy")
-	for range 2 {
-		s.try(t, native.name, true, s.sessionWith(native, onNative))
-		s.try(t, legacy.name, true, s.sessionWith(legacy, onLegacy))
-		s.try(t, older.name, true, s.sessionWith(older, older.releasedToken(t, s.brokers[0])))
-	}
-
-	thief := native
-	thief.proof = legacy.proof
-	s.try(t, "a session's token with the proof of another", false, s.sessionWith(thief, onNative))
-	s.move(t, native.name, pathAsked{Transfer: moveID(1), From: "native", To: "legacy"})
-	s.try(t, "a session with a token of the path that it left", false, s.sessionWith(native, onNative))
-	daemon := programAccount(config.NATSDaemon)
-	for who, signIn := range map[string]hubSignIn{
-		"an account that no entry lists":     s.program(t, natscred.ServiceUser, podAccount),
-		"a program under a user of no kind":  s.program(t, "example-user", daemon),
-		"a program under another kind's":     s.program(t, string(config.NATSConnectionCut), daemon),
-		"a token for another audience":       s.withToken(natscred.ServiceUser, s.kept(accountToken(t, s.cluster, s.key, daemon))),
-		"a password that is no token":        s.withToken(natscred.ServiceUser, "example-password"),
-		"a client that presents no token":    s.withToken("", ""),
-		"a session's token from a program":   s.withToken(natscred.ServiceUser, onLegacy),
-		"a program's token without its user": s.withToken("", s.kept(s.platformToken(t, daemon))),
-	} {
-		s.try(t, who, false, signIn)
-	}
+	s.tryAll(t, s.everySignIn(t))
 
 	compared := map[string]bool{}
 	for _, pair := range s.judged(t, judge) {
@@ -320,7 +381,7 @@ func TestTheJudgeDecidesAsCipherDoes(t *testing.T) {
 			compared[pair.kind()] = true
 		}
 	}
-	for _, kind := range append(slices.Sorted(maps.Keys(programs)), "session on native", "session on legacy") {
+	for _, kind := range append(slices.Sorted(maps.Keys(s.everyKind(t))), "session on native", "session on legacy") {
 		if !compared[kind] {
 			t.Errorf("no sign-in of the kind %s was compared with a yes of both", kind)
 		}
@@ -346,6 +407,50 @@ func TestTheJudgeTakesTheRulesOfTheServersLayout(t *testing.T) {
 		if pair.differ() {
 			t.Errorf("the two decide differently:\n%+v\n%+v", pair.broker, pair.judge)
 		}
+	}
+}
+
+func TestTheJudgeSeesBothSets(t *testing.T) {
+	t.Parallel()
+	sets := newSetsStand(t)
+	sets.native.startOn(t, withBothQueues(t, sets.native.file))
+	s := newLoginBeside(t, sets.pathStand, sets.onBothSets()...)
+	s.start(t, s.settings)
+	s.brokers[0].AwaitRecord(t, loginAnswers, map[string]any{"hub": "native"})
+	judge := s.startJudge(t)
+	judge.AwaitRecord(t, judgeListens, map[string]any{"hub": "native"})
+	s.joined = time.Now()
+
+	native, legacy := s.session(t, "ses_native"), s.session(t, "ses_legacy")
+	if status, answer := s.ask(t, legacy.name, pathAsked{From: "none", To: "legacy"}); status != http.StatusOK {
+		t.Fatalf("the operator's step = %d %v, want 200", status, answer)
+	}
+	service := s.program(t, natscred.ServiceUser, programAccount(config.NATSDispatch))
+	for _, made := range []struct {
+		who, at string
+		signIn  hubSignIn
+	}{
+		{native.name, sets.native.url(), s.sessionWith(native, native.tokenOn(t, "native"))},
+		{legacy.name, s.hub, s.sessionWith(legacy, legacy.tokenOn(t, "legacy"))},
+		{"a service at the new servers", sets.native.url(), service},
+		{"a service at today's", s.hub, service},
+	} {
+		conn, err := made.signIn(made.at)
+		if err != nil {
+			t.Fatalf("the hub refuses %s: %v", made.who, err)
+		}
+		conn.Close()
+		s.tries++
+	}
+	seen := map[string]int{}
+	for _, pair := range s.judged(t, judge) {
+		if pair.differ() {
+			t.Errorf("the two decide differently:\n%+v\n%+v", pair.broker, pair.judge)
+		}
+		seen[pair.judge.Hub+" "+pair.kind()]++
+	}
+	if want := map[string]int{"native session on native": 1, " session on legacy": 1, "native dispatch": 1, " dispatch": 1}; !maps.Equal(seen, want) {
+		t.Errorf("the judge saw %v, want %v", seen, want)
 	}
 }
 
@@ -436,10 +541,10 @@ func TestAJudgeStoresNothing(t *testing.T) {
 	}
 }
 
-// pace has a hundred clients a second sign in for three seconds, and is the time in which 99 of 100 were in.
-func (s *judgeStand) pace(t *testing.T, signIns []hubSignIn) time.Duration {
+// pace has clients sign in, a hundred a second, and is the time in which 99 of 100 were in.
+func (s *judgeStand) pace(t *testing.T, signIns []hubSignIn, clients int) time.Duration {
 	t.Helper()
-	const every, clients = 10 * time.Millisecond, 300
+	const every = 10 * time.Millisecond
 	took := make([]time.Duration, clients)
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
@@ -462,22 +567,29 @@ func (s *judgeStand) pace(t *testing.T, signIns []hubSignIn) time.Duration {
 	return took[clients*99/100-1]
 }
 
-// requireNobodyHeldUp compares sign-ins without a judge with those beside the one that start gives it. Where that judge
-// can log, its log has to show that questions reached it.
-func (s *judgeStand) requireNobodyHeldUp(t *testing.T, logs bool, start func() *brokerProcess) {
+// inAHurry are the sign-ins of two services and eight sessions on native.
+func (s *judgeStand) inAHurry(t *testing.T) []hubSignIn {
 	t.Helper()
 	signIns := []hubSignIn{s.program(t, natscred.ServiceUser, programAccount(config.NATSDaemon)), s.program(t, natscred.ServiceUser, pathOperator)}
 	for i := range 8 {
 		p := s.session(t, fmt.Sprintf("ses_in_a_hurry_%d", i))
-		token, _, _ := p.token(t, s.brokers[0])
-		signIns = append(signIns, s.sessionWith(p, token))
+		signIns = append(signIns, s.sessionWith(p, p.tokenOn(t, "native")))
 	}
-	s.pace(t, signIns)
+	return signIns
+}
+
+// requireNobodyHeldUp compares sign-ins without a judge with those beside the one that start gives it. Where that judge
+// can log, its log has to show that questions reached it.
+func (s *judgeStand) requireNobodyHeldUp(t *testing.T, logs bool, start func() *brokerProcess) {
+	t.Helper()
+	const clients = 300
+	signIns := s.inAHurry(t)
+	s.pace(t, signIns, clients)
 	inTime, rounds := false, []string{}
 	for range 3 {
-		alone := s.pace(t, signIns)
+		alone := s.pace(t, signIns, clients)
 		judge := start()
-		beside := s.pace(t, signIns)
+		beside := s.pace(t, signIns, clients)
 		if logs {
 			testwait.Until(t, "a line of the judge about one of the sign-ins", func() (int, bool) {
 				lines := len(linesOf(t, judge))
