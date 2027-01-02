@@ -3964,11 +3964,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The entry's revision is that time in microseconds, so Dispatch must never write a plain counter there.
   An entry that names no switch counts from the time at which NATS stored it.
   A listener that can no longer read the list still goes by the switches it has read.
-  For mail, a list counts only on the connection it was read on, and only while that connection is up: session mail comes over a connection of its own, the messages that waited come as soon as the listener is connected again, and a project can have turned private in the meantime.
-  Each reconnect has the list read at once, and until a read is answered every frame waits that needs the list or needs a project that the session's last check allowed.
-  The same holds from a start until its first read is answered.
-  A missing bucket, a list without its completion marker and a refused grant are answers: they end that wait, though not the wait of the frames that need the list.
-  A request still goes by the list for its 30 seconds.
   An entry recorded without a broker token names no project and needs no check, so its private frames are dropped.
   A cache hit, heartbeat, preliminary role refresh or renewal starts no new project-check age, and a refusal keeps its own time.
   Wildcard interests remain accepted, and each frame is judged at delivery, so public mail continues while private mail waits.
@@ -3976,6 +3971,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A stopped session whose last credential was no broker token, or of which nothing is recorded, is woken as a running one without a token is given its mail: by public projects alone.
   An unknown private list or unreadable stopped-session scope postpones an undecidable wake until redelivery; the original message remains in the session's consumer.
   The listener beside Dispatch raises no followed-topic wake; shared listeners see the stopped rows and judge them with their private lists.
+
+- For mail, a list counts only on the connection it was read on, and only while that connection is up: session mail comes over a connection of its own, the messages that waited come as soon as the listener is connected again, and a project can have turned private in the meantime.
+  Each reconnect has the list read at once, and until a read is answered every frame waits that needs the list or needs a project that the session's last check allowed.
+  The same holds from a start until its first read is answered.
+  A missing bucket, a list without its completion marker and a refused grant are answers: they end that wait, though not the wait of the frames that need the list.
+  A request still goes by the list for its 30 seconds.
 
 - A listener that is neither an edge nor a host's (`ENVOY_LISTENER_ROLE=host`) writes a takeover record before it frees a role that it serves and that nobody then holds: in a release, in a registration that releases a role, and in a pass of the role claim reaper (`recordFreedRoles`, `cmd/listener/role_release_record.go`, and `store.Registry.BeforeRolesAreFreed`).
   The sweep then copies to the role's kept lane what the former holder had not read, as it does after a claim that takes a role from another session.
