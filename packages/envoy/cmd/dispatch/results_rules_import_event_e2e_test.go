@@ -263,6 +263,13 @@ func TestResultsRulesImportTheMapInEventMode(t *testing.T) {
 			held <- ended{run, err}
 		}()
 		testwait.Receive(t, "the first sync's read of the blob of "+staleCommit, hold.reached)
+		expired, err := server.database.Pool.Exec(testwait.Context(t), `
+			update architecture_sources set read_claim_until = clock_timestamp()
+			where project_key = 'RRI' and repo = $1 and read_claim_until > clock_timestamp()
+		`, rulesRepoEvent)
+		if err != nil || expired.RowsAffected() != 1 {
+			t.Fatalf("expire the held sync's claim before the second sync: %v, %d rows", err, expired.RowsAffected())
+		}
 		server.github.setMain(freshCommit, fresh)
 		run := server.dispatchAt(t, second, "architecture-sync", "--project", "RRI")
 		if want := fmt.Sprintf("Synced RRI architecture from %s@main: commit %s", rulesRepoEvent, freshCommit); run.code != 0 || !strings.Contains(run.stdout, want) {
