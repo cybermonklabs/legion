@@ -4535,14 +4535,18 @@ func (w *workflowRuntime) replayTaskReturns(ctx context.Context, client dispatch
 	}
 	for _, saved := range pending {
 		if err := w.submitTaskReturn(ctx, client, saved); err != nil {
-			var refusal *dispatch.Error
-			if !errors.As(err, &refusal) || refusal.Code != "QUERY_KEY_UNKNOWN" {
+			if !earlierDispatchRefusal(err) {
 				return nil, err
 			}
 			retry = errors.Join(retry, err)
 		}
 	}
 	return retry, nil
+}
+
+func earlierDispatchRefusal(err error) bool {
+	var refusal *dispatch.Error
+	return errors.As(err, &refusal) && refusal.Code == "QUERY_KEY_UNKNOWN" || dispatch.NoRouteAtV2(err)
 }
 
 func (w *workflowRuntime) submitTaskReturn(ctx context.Context, client dispatch.TaskWorkflowClient, saved store.SavedTaskTake) error {
@@ -4583,7 +4587,7 @@ func (w *workflowRuntime) submitTaskReturn(ctx context.Context, client dispatch.
 			}
 			return err
 		}
-		if refusal.Code == "QUERY_KEY_UNKNOWN" {
+		if earlierDispatchRefusal(err) {
 			return err
 		}
 		if refusal.Status != http.StatusConflict && refusal.Status != http.StatusForbidden &&
