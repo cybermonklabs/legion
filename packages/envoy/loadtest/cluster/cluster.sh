@@ -11916,7 +11916,7 @@ replay_mix_run() {
   stub_legion_start "$name" "$rate"
   [ -z "$fake_latency" ] || replay_pr_subscribers_start "$name"
   [ -z "${OPT[background-multiple]:-}" ] || replay_prewindow "$name" "$phase_mix" "$phase_hour" "$copy_source"
-  if [ -n "$REPLAY_NO_WORKER" ]; then
+  if [ -n "$REPLAY_NO_WORKER" ] || [ "$name" = tf ]; then
     note "replay-mix $name: --worker-replicas 0: scaling $DISPATCH_WORKER to 0 before the load, so no worker runs in this window"
     scale_to "$DISPATCH_WORKER" 0
   fi
