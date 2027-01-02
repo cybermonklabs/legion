@@ -2,9 +2,9 @@
 -- both or neither. A report is a comment of the check-in's thread that the check-in's session wrote,
 -- and its body is the text of the report's fields. No release before this one names the columns.
 --
---   check_in_id       the check-in, check_ins.id. Its foreign key comes in 20270102042548.
+--   check_in_id       the check-in, check_ins.id. Its foreign key comes in 20270102054627.
 --   check_in_due_at   the due time the report counts for. One comment that is not deleted holds the
---                     report of each check-in and due time (20270102042549).
+--                     report of each check-in and due time (20270102054628).
 --
 -- Each column is nullable with no default and rewrites no row. The check is added `not valid`, so
 -- it reads no stored row, and every stored row has neither column. The statements take ACCESS

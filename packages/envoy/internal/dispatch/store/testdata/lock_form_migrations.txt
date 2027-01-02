@@ -81,5 +81,5 @@
 20270101230001_request_key_steps_closed.up.sql
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
-20270102042547_comments_check_in_report.up.sql
-20270102042548_comments_check_in_report_check_in.up.sql
+20270102054626_comments_check_in_report.up.sql
+20270102054627_comments_check_in_report_check_in.up.sql

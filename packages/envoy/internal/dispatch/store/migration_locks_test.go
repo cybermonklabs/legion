@@ -124,13 +124,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"events": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 		},
 		"20270101230813_drop_event_delivery_rollout": {},
-		"20270102042547_comments_check_in_report": {
+		"20270102054626_comments_check_in_report": {
 			"comments": {"AccessExclusiveLock"},
 		},
-		"20270102042548_comments_check_in_report_check_in": {
+		"20270102054627_comments_check_in_report_check_in": {
 			"comments": {"ShareRowExclusiveLock"},
 		},
-		"20270102042549_comments_check_in_report_due": {
+		"20270102054628_comments_check_in_report_due": {
 			"comments": {"ShareUpdateExclusiveLock"},
 		},
 	}
