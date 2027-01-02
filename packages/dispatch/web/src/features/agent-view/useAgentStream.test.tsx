@@ -639,7 +639,7 @@ test.each(["an unsupported answer", "an older Dispatch's refusal", "a page with 
       act(() => socket.open());
       await act(async () => replay(socket, PLANNER, { frames: [turn("kept", 1, 1)] }));
       expect(requested).toEqual([
-        [`/api/v1/agents/${PLANNER}/stream/history?before=probe`, "true"],
+        [`/api/v2/agents/${PLANNER}/stream/history?before=probe`, "true"],
       ]);
       expect(result.current.history).toEqual({
         control:

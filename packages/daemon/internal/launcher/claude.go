@@ -127,7 +127,7 @@ type claudeKeeper struct {
 	log                   io.Writer
 	program               keptProgram
 	sessions              sessionDial
-	configDir             string
+	configDir, root       string
 	session               string
 	conn                  *ompsessions.Conn
 	tablesOff             bool
@@ -476,6 +476,10 @@ func newKeeper(program keptProgram, env []string, resume, clientURL string, log 
 		return nil, refuse("CLAUDE_CONFIG_DIR %q is no absolute directory", configDir)
 	}
 	configDir = filepath.Clean(configDir)
+	root := configDir
+	if state := filepath.Clean(shimwire.EnvValue(env, "XDG_STATE_HOME")); filepath.IsAbs(state) && state != "/" && inside(state, configDir) {
+		root = state
+	}
 	if !claudelaunch.IsSessionID(session) {
 		return nil, refuse("%s is no session id", claudelaunch.SessionVariable)
 	}
@@ -483,7 +487,7 @@ func newKeeper(program keptProgram, env []string, resume, clientURL string, log 
 	if err != nil {
 		return nil, refuse("%v", err)
 	}
-	k := &claudeKeeper{log: log, program: program, sessions: sessions, configDir: configDir, heard: session, resumes: resume != "",
+	k := &claudeKeeper{log: log, program: program, sessions: sessions, configDir: configDir, root: root, heard: session, resumes: resume != "",
 		tablesOff: !ompsessions.CreatesTables(shimwire.EnvValue(env, ompsessions.CreateTableVariable)),
 		appendRow: ompsessions.Append, replaceRow: ompsessions.Replace, quit: make(chan struct{}), done: make(chan struct{}),
 		requests: make(chan keeperCall, keeperRequestQueue)}
@@ -536,6 +540,10 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 	if k == nil {
 		closeSessions(conn)
 		return nil
+	}
+	if k.syncRoot() == "/" {
+		closeSessions(conn)
+		return fmt.Errorf("keep %s session %s: CLAUDE_CONFIG_DIR is /, and a start without a claim syncs the directory that holds its root, which / does not have", k.program.name, k.session)
 	}
 	if err := k.readLocals(); err != nil {
 		closeSessions(conn)
@@ -698,9 +706,9 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 				f.path, len(local), stamp(written), len(row.Content), stamp(row.Written), taken)
 			if localWins {
 				if whole := f.complete(local); len(whole) < len(local) {
-					return writeRestored(f.path, whole, nil)
+					return writeRestored(f.path, whole, nil, k.syncRoot())
 				}
-				return nil
+				return syncPathOf(f.path, k.syncRoot())
 			}
 		}
 		if !f.grows {
@@ -711,7 +719,11 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 				return err
 			}
 		}
-		if err := writeRestored(f.path, row.Content, rest); err != nil {
+		if err := writeRestored(f.path, row.Content, rest, k.syncRoot()); err != nil {
+			return err
+		}
+	default:
+		if err := syncPathOf(f.path, k.syncRoot()); err != nil {
 			return err
 		}
 	}
@@ -1244,8 +1256,9 @@ func writeMarker(transcript string) error {
 	return marker.Close()
 }
 
-func writeRestored(path string, row, rest []byte) error {
-	if err := rolefile.MakeDirectories(filepath.Dir(path), 0o700); err != nil {
+func writeRestored(path string, row, rest []byte, root string) error {
+	dir := filepath.Dir(path)
+	if err := makeRestoredDirectory(dir, root); err != nil {
 		return err
 	}
 	dirfd, name, err := rolefile.Walk(path)
@@ -1253,7 +1266,14 @@ func writeRestored(path string, row, rest []byte) error {
 		return err
 	}
 	defer rolefile.CloseWalked(dirfd)
-	staged, err := rolefile.CreateTemp(dirfd, filepath.Dir(path), ".legion-restore-")
+	var directory *os.File
+	if root != "" {
+		if directory, err = openDirectoryAt(dirfd, ".", dir); err != nil {
+			return err
+		}
+		defer directory.Close()
+	}
+	staged, err := rolefile.CreateTemp(dirfd, dir, ".legion-restore-")
 	if err != nil {
 		return err
 	}
@@ -1268,14 +1288,118 @@ func writeRestored(path string, row, rest []byte) error {
 		err = closeErr
 	}
 	if err == nil {
-		if err = unix.Renameat(dirfd, temporary, dirfd, name); err != nil {
-			err = &os.LinkError{Op: "rename", Old: staged.Name(), New: path, Err: err}
+		if err = unix.Renameat(dirfd, temporary, dirfd, name); err == nil {
+			if directory == nil {
+				return nil
+			}
+			return syncDirectory(directory)
+		}
+		err = &os.LinkError{Op: "rename", Old: staged.Name(), New: path, Err: err}
+	}
+	_ = rolefile.Unlinkat(dirfd, temporary, 0)
+	return err
+}
+
+func makeRestoredDirectory(dir, root string) error {
+	if root == "" {
+		return rolefile.MakeDirectories(dir, 0o700)
+	}
+	if err := below(root, dir); err != nil {
+		return err
+	}
+	made, err := highestMissing(root)
+	if err != nil {
+		return err
+	}
+	if err := rolefile.MakeDirectories(dir, 0o700); err != nil {
+		return err
+	}
+	if made != "" {
+		if err := syncBelow(filepath.Dir(made), root); err != nil {
+			return err
 		}
 	}
+	return syncBelow(root, dir)
+}
+
+var syncDirectory = (*os.File).Sync
+
+func openDirectoryAt(dirfd int, name, path string) (*os.File, error) {
+	fd, err := rolefile.OpenDirectory(dirfd, name, path)
 	if err != nil {
-		_ = rolefile.Unlinkat(dirfd, temporary, 0)
+		return nil, err
 	}
-	return err
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+func openDir(path string) (*os.File, error) {
+	if path == "/" {
+		return openDirectoryAt(unix.AT_FDCWD, "/", "/")
+	}
+	return rolefile.OpenDir(path)
+}
+
+func syncDir(path string) error {
+	directory, err := openDir(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(syncDirectory(directory), directory.Close())
+}
+
+func syncPathOf(path, root string) error {
+	if root == "" {
+		return nil
+	}
+	if err := syncBelow(root, filepath.Dir(path)); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+func syncBelow(root, dir string) error {
+	if err := below(root, dir); err != nil {
+		return err
+	}
+	for ; dir != root; dir = filepath.Dir(dir) {
+		if err := syncDir(filepath.Dir(dir)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func inside(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+func below(root, dir string) error {
+	if inside(root, dir) {
+		return nil
+	}
+	return fmt.Errorf("%s is not below %s, the directory that holds the session's files", dir, root)
+}
+
+func highestMissing(root string) (string, error) {
+	var missing string
+	for dir := root; ; dir = filepath.Dir(dir) {
+		_, err := os.Lstat(dir)
+		switch {
+		case err == nil:
+			return missing, nil
+		case !errors.Is(err, os.ErrNotExist) || dir == filepath.Dir(dir):
+			return "", err
+		}
+		missing = dir
+	}
+}
+
+func (k *claudeKeeper) syncRoot() string {
+	if k.fence != nil {
+		return ""
+	}
+	return k.root
 }
 
 func readHead(path string, limit int64) (head []byte, written time.Time, err error) {

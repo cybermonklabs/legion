@@ -6,7 +6,7 @@ export function dispatch_delivery_rank() {
     order: 4700,
     example: { body: { issues: ["CORE-1", "OPS-2"] } },
     description:
-      "Read delivery rank from one snapshot as JSON. " +
+      "Read the delivery rank of the issues that you name, from one snapshot, as JSON. " +
       'With --project, pass a body such as {"returned":["CORE-1"],"starting":["CORE-2"]}. ' +
       "Add holding and waiting if needed. " +
       'Without --project, pass only issues, as in {"issues":["CORE-1","OPS-2"]}. ' +
