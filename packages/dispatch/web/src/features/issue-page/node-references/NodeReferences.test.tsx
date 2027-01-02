@@ -19,6 +19,7 @@ import { refreshQueries } from "../../../api/query-refresh";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { MarginSlotProvider } from "../margin-slot";
+import { NoTooltips } from "../NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
 import { failRefreshOverHeld } from "../refresh-over-held-fixture";
 import { SHOW_MORE, showMoreName } from "../show-more-fixture";
@@ -167,7 +168,8 @@ function draw(
           <NodeReferences node={drawn.node} reference={drawn.reference} />
         </MarginSlotProvider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: NoTooltips }
   );
   restore = () => {
     getReferences.mockRestore();

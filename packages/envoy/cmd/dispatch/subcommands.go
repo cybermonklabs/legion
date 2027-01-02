@@ -81,7 +81,7 @@ var subcommands = []subcommand{
 		return deployPointerCommand(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "project-owner", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+		return giveProject(ctx, args, env, stdout, stderr)
 	}},
 	{name: "key-fill", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return keyFill(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
@@ -335,6 +335,20 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 		return nil, false
 	}
 	return database, true
+}
+
+const recipientsAtCommitSetting = "DISPATCH_RECIPIENTS_AT_COMMIT"
+
+func recipientsByLookup(env settingValues) (bool, error) {
+	return fillOff(env, recipientsAtCommitSetting)
+}
+
+func commandBroker(env settingValues) (*events.Broker, error) {
+	byLookup, err := recipientsByLookup(env)
+	if err != nil {
+		return nil, err
+	}
+	return newBroker(byLookup), nil
 }
 
 func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) int {
