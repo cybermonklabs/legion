@@ -563,13 +563,15 @@ async function readAskIssues(
 ): Promise<ReadonlyMap<string, string>> {
   const askIssues = new Map<string, string>();
   for (const issue of issues) {
-    const url = new URL(`/api/v1/issues/${issue}/asks?state=all`, origin);
-    addIssueAskAttribution(
-      await readAPI(url, request, "Dispatch issue ask list"),
-      issue,
-      askIssues
-    );
-    queries.push(`- Issue ask attribution: GET ${url.href}. Used only \`id\` and \`issue_key\`.`);
+    for (let read = 0; ; ) {
+      const url = new URL(`/api/v2/issues/${issue}/asks?limit=200&offset=${read}`, origin);
+      const page = record(await readAPI(url, request, "Dispatch issue ask list"));
+      addIssueAskAttribution(page?.items, issue, askIssues);
+      queries.push(`- Issue ask attribution: GET ${url.href}. Used only \`id\` and \`issue_key\`.`);
+      const rows = Array.isArray(page?.items) ? page.items.length : 0;
+      read += rows;
+      if (rows === 0 || read >= Number(page?.total)) break;
+    }
   }
   return askIssues;
 }

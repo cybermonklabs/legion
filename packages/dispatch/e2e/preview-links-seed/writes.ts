@@ -70,6 +70,10 @@ export class Preview {
     return this.request(method, `/api/v1/${path}`, body);
   }
 
+  openAsk(issue: string, ask: object): Promise<unknown> {
+    return this.request("POST", `/api/v2/issues/${issue}/asks`, ask);
+  }
+
   writeLens(issue: string, lens: object): Promise<unknown> {
     return this.request("POST", `/api/v2/issues/${issue}/lenses`, lens);
   }
@@ -295,7 +299,7 @@ export async function writePlan(
           from
         ) as [string, ...string[]];
         const where = await on();
-        await preview.send("POST", `issues/${where}/asks`, {
+        await preview.openAsk(where, {
           options: options.map((label) => ({ label })),
           question: `A seeded question. ${question}`,
         });
