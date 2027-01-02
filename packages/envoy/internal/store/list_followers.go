@@ -149,12 +149,18 @@ func (f *ListFollowers) match(subjects []string, visit func(session string)) {
 }
 
 func (f *ListFollowers) follow(ctx context.Context) {
+	said := false
 	for {
+		before := f.reading
 		err := f.read(ctx)
 		if ctx.Err() != nil {
 			return
 		}
-		f.logger.Warn("listener reads the session lists of the log anew", slog.String("error", err.Error()))
+		begun := f.reading != before
+		if begun || !said {
+			f.logger.Warn("listener reads the session lists of the log anew", slog.String("error", err.Error()))
+		}
+		said = !begun
 		if f.clock.Sleep(ctx, listReadPause) != nil {
 			return
 		}

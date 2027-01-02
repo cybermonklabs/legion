@@ -1,9 +1,9 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -36,6 +36,7 @@ type sessionLists struct {
 	js     jetstream.JetStream
 	clock  *clocktest.Fake
 	known  *ListFollowers
+	said   bytes.Buffer
 }
 
 func newSessionLists(t *testing.T) *sessionLists {
@@ -65,7 +66,7 @@ func newSessionLists(t *testing.T) *sessionLists {
 
 func (l *sessionLists) open(t *testing.T) {
 	t.Helper()
-	l.known = OpenListFollowers(t.Context(), l.client, l.clock, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	l.known = OpenListFollowers(t.Context(), l.client, l.clock, slog.New(slog.NewTextHandler(&l.said, nil)))
 }
 
 func (l *sessionLists) store(t *testing.T, session string, list listentry.List) {
@@ -272,4 +273,36 @@ func TestAReplacedLogIsReadAnewBeforeAnAnswer(t *testing.T) {
 		lists.holds(t, next.name, next.lists...)
 		lists.follows(t, next.name, false, next.stillFollowed)
 	}
+}
+
+func TestAnIndexThatCannotBeginToReadSaysWhyOnce(t *testing.T) {
+	t.Parallel()
+	lists := newSessionLists(t)
+	requireSaid := func(when string, want int) {
+		t.Helper()
+		lists.clock.AwaitArmedAt(t, "the pause before the next reading, "+when, lists.clock.Now().Add(time.Second))
+		if got := strings.Count(lists.said.String(), "level=WARN"); got != want {
+			t.Fatalf("%s: the index said %d times why it reads anew, want %d:\n%s", when, got, want, &lists.said)
+		}
+		lists.clock.Advance(time.Second)
+	}
+	if err := lists.js.DeleteStream(testwait.Context(t), bus.Stream); err != nil {
+		t.Fatal(err)
+	}
+	lists.open(t)
+	requireSaid("the first attempt without a log", 1)
+	requireSaid("the second attempt without a log", 1)
+	lists.clock.AwaitArmedAt(t, "the pause after the third attempt", lists.clock.Now().Add(time.Second))
+	if _, err := lists.js.CreateStream(testwait.Context(t), jetstream.StreamConfig{Name: bus.Stream, Subjects: []string{everySessionList}}); err != nil {
+		t.Fatal(err)
+	}
+	lists.clock.Advance(time.Second)
+	testwait.Until(t, "the log to be read", func() (error, bool) {
+		_, err := lists.known.List(t.Context())
+		return err, err == nil
+	})
+	if err := lists.js.DeleteStream(testwait.Context(t), bus.Stream); err != nil {
+		t.Fatal(err)
+	}
+	requireSaid("the end of a reading", 2)
 }

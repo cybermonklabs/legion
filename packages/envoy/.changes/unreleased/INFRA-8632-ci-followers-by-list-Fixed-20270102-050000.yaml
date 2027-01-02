@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  The CI events that a session on the new message path follows are now stored for it. Its topics stand
+  in its list in the log, and the webhook listener asked only the interest bucket who follows an
+  event's topic. So it stored no reference for such an event, and nothing said so.
+  The listener now also asks the index of those lists (`store.ListFollowers`). Where the index has not
+  read each list that the log holds, the delivery is refused with 503 and comes again. That also holds
+  while a listener first reads the lists after its start.
+  While the newest list of a session cannot be decoded, every CI event counts as followed, which costs
+  a receipt and a reference for each. A listener needs no new right for this. No session gets its mail
+  from the service yet.
+  Each listener that receives GitHub's webhook now reads the lists, with CI copies or without. The
+  listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT=true`) may not read them: it says so in one
+  line at its start and takes followers from the interest bucket alone.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-8632
