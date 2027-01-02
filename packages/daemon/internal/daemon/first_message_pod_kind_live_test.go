@@ -53,16 +53,22 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	}
 	earlierImage := os.Getenv("FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE")
 	arms := strings.Fields(os.Getenv("FIRST_MESSAGE_POD_WORKSPACE_FAULTS"))
+	runArm := func(name, fault string, offset int) {
+		t.Run(name, func(t *testing.T) { runFirstMessageInIssuePod(t, fault, offset) })
+		if _, err := os.Stat(filepath.Join(evidence, name+"-cleanup.txt")); err != nil {
+			t.Fatalf("the %s arm did not verify that its project Sandboxes and Pods were removed: %v", name, err)
+		}
+	}
 	for index, arm := range arms {
 		if arm == "fallback" && earlierImage == "" {
 			continue
 		}
-		t.Run(arm, func(t *testing.T) { runFirstMessageInIssuePod(t, arm, index) })
+		runArm(arm, arm, index)
 	}
 	if earlierImage != "" {
-		t.Run("earlier-init", func(t *testing.T) { runFirstMessageInIssuePod(t, "earlier-init", len(arms)) })
+		runArm("earlier-init", "earlier-init", len(arms))
 	}
-	t.Run("workspace", func(t *testing.T) { runFirstMessageInIssuePod(t, "", len(arms)+1) })
+	runArm("workspace", "", len(arms)+1)
 }
 
 func runFirstMessageInIssuePod(t *testing.T, fault string, issueOffset int) {
@@ -159,6 +165,9 @@ func runFirstMessageInIssuePod(t *testing.T, fault string, issueOffset int) {
 
 	seedFirstMessageTasks(t, r, taskClient, issue, firstMessagePodRepository, false, proof.tasks()...)
 	implementer, tester, reviewer := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleReviewer)
+	if proof != nil {
+		defer proof.captureFailedScheduling()
+	}
 	for _, token := range []claim.Token{tester, reviewer} {
 		if _, found := firstMessageRecordedClaim(t, r, token); found {
 			t.Fatalf("claim %s exists before boot", token)
