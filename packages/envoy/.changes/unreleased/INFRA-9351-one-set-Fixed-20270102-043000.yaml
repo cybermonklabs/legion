@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The auth service lets everybody in at NATS servers with `accountLayout: native` when they are the only ones,
+  named in `BROKER_NATS_URLS` with `BROKER_NATIVE_NATS_URLS` unset. Before, it refused each sign-in there with
+  `layout_unknown`. Without a second list it now answers each server by the layout that the server names.
+  There, a program that is too old for `native`, or that names no path when it asks for its token, gets its two
+  subscribes and no right to send, if its session is stored on `native`. With both lists set, nothing changes.
+  `infra/docs/nats-hub.md`, "When today's servers go", has the order of the settings. Run this release on every
+  auth pod before you change them.
+time: 2027-01-02T04:30:00.000000Z
+custom:
+  Issue: INFRA-9351
