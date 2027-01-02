@@ -249,7 +249,7 @@ func newTurnProcessOf(t *testing.T, database *store.Store, application string, c
 	return &turnProcess{
 		application: application, handler: handler, served: served, documents: documents, subscribe: deps.Events.Subscribe,
 		store: pooled, seen: database, observer: observer,
-		metrics: registry, requests: accesslog.NewObserver(registry, []string{http.MethodPost}),
+		metrics: registry, requests: accesslog.NewObserver(registry, []accesslog.TimedRoute{{Method: http.MethodPost}}),
 	}
 }
 

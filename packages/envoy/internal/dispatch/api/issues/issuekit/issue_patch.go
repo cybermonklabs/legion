@@ -1,16 +1,10 @@
 package issuekit
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"log/slog"
-	"net/http"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -18,21 +12,13 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
-	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -41,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
@@ -214,13 +199,13 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if input.Labels != nil {
 		own := ""
 		if slices.ContainsFunc(*input.Labels, func(value string) bool {
-			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), RepoLabelPrefix)
+			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), core.RepoLabelPrefix)
 		}) {
 			if own, err = heldOwnRepoLabel(ctx, q, call.Key); err != nil {
 				return core.IssueWriteRead{}, err
 			}
 		}
-		if read.Labels, err = NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
+		if read.Labels, err = core.NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
 			return core.IssueWriteRead{}, err
 		}
 	}
@@ -584,188 +569,15 @@ func firstIssueWriteAnswer(ctx context.Context, steps ...issueWriteStep) (*Issue
 	return nil, nil
 }
 
-func (w *issueWrite) planLocks(ctx context.Context) error {
-	call, read, input, key, tx := w.call, w.read, w.call.Fields, w.call.Key, w.opened.Tx
-	mutation := core.GoingMutation(ctx)
-	w.locks.restoresRank = mutation != nil && mutation.Rank != nil
-	err := w.server.nameIssueWrite(ctx, tx)
-	if err == nil {
-		w.locks.rankPlan, err = PlanBoardMove(ctx, tx, call)
-	}
-	if err != nil {
-		return err
-	}
+//carry:part issue_write_decide.go
 
-	// A write that may stop its issue is planned here, before any lock, because a stop locks more
-	// than its own write needs. The plan must hold whenever stopCauseOf can stop the issue in queueStop;
-	// a stop it misses is refused 409 PARENT_CONTENDED there. A reasoned close is read by its reason,
-	// not by `call.close.cancelled`: judgeVerifiedClose sets that flag only after the locks, and only
-	// a close with a reason can be cancelled (issue_close.go). A label list without legion is a stop
-	// only when the issue carries legion now; read unlocked, a label a concurrent write adds is the
-	// stop the plan misses.
-	mayCancel := read.Closes && (read.Fold != nil || call.Close != nil && call.Close.Reason != "")
-	// A status write locks the tree of its issue when it can open or close it: a close, or a move
-	// out of an issue that is not open now (stopFanoutOpenSQL), read unlocked here as the labels are
-	// below; a reopen this read misses is refused once the issue is locked. A blocker is met by its
-	// done status (issue_unmet_blockers), so a reopen can unmeet the blocker a checked admission reads,
-	// and must not commit between that read and the admission's commit. A move between two open
-	// statuses changes no blocker and no stop's open descendants, and locks no tree. The same read gives
-	// the status a park moves out of (parkPlansStop).
-	prior := ""
-	if input.Status != nil && !read.Closes {
-		if err := tx.QueryRow(ctx, `select not (`+stopFanoutOpenSQL+`), i.status from issues i where i.key = $1`, key).Scan(&w.locks.mayReopen, &prior); err != nil &&
-			!errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-	}
-	mayPark := input.Status != nil && ParkPlansStop(prior, read.Status)
-	mayRemoveLegion := false
-	if read.DropsLegion(input) {
-		var current []string
-		if err := tx.QueryRow(ctx, labelsQuery, key).Scan(&current); err != nil &&
-			!errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		mayRemoveLegion = core.CarriesLegion(current)
-	}
-	w.locks.mayStop = mayCancel || mayPark || mayRemoveLegion
-	// A planned stop takes the tree lock that every parent write and every status write that opens
-	// or closes an issue of the tree takes, so no issue joins or leaves the stopped issue's open descendants
-	// while the stop runs: the recipients that lockOwners reads are the ones it commits with. A park or a
-	// label removal need not open or close its issue, so it takes it as a planned stop; without
-	// it a reparent under a closed descendant, whose owner the stop does not lock, could land
-	// between the stop's last read of its recipients and its commit.
-	w.locks.changesGraph = read.WritesGraph(input) || w.locks.mayStop || input.Status != nil && StatusWriteLocksDependencies(prior, !w.locks.mayReopen, read.Status)
-	w.locks.ruleStatus = input.Status != nil && w.server.Deps.ParentStatusRule.On()
-	readsProject := w.locks.changesGraph || input.CheckAdmission || input.Status != nil || input.Rank != nil || w.locks.restoresRank
-	if readsProject {
-		if w.locks.project, err = issues.ProjectOf(ctx, tx, key); err != nil {
-			return err
-		}
-		if input.Status != nil || read.ParentProvided {
-			if w.locks.provenSessions, err = w.scope.readProvenSessions(ctx, tx, key, w.locks.project); err != nil {
-				return err
-			}
-		}
-	}
-	// The GitHub link reservations follow the proven-sessions setting, so that no write holds a
-	// reservation while it waits on the setting's writer.
-	if input.ExternalLinks != nil {
-		var lockKeys []string
-		for _, link := range *input.ExternalLinks {
-			if github, ok := githubLinkForms(link.URL); ok {
-				lockKeys = append(lockKeys, github.lockKey)
-			}
-		}
-		if err := lockGitHubIssueLinks(ctx, tx, lockKeys); err != nil {
-			return err
-		}
-	}
-	if write, takesTrees := issueTreesOf(key, read, input, w.locks.changesGraph); takesTrees {
-		if err := RefuseUnseenDependencies(ctx, tx, call.Writer.CallerProject, read.Targets, read.ParentKey); err != nil {
-			return err
-		}
-		if w.locks.trees, err = w.scope.lockDependencies(ctx, tx, key, write); err != nil {
-			return err
-		}
-	}
-	w.locks.checkStatusRights = w.locks.ruleStatus && w.server.Deps.ParentStatusRule.Holds(w.locks.project)
-	w.locks.authorityChain = w.locks.checkStatusRights || w.locks.provenSessions || read.Fold != nil
-	return nil
-}
+//carry:part issue_write_apply.go
 
-func (w *issueWrite) lockOwners(ctx context.Context) error {
-	call, read, input, key, tx := w.call, w.read, w.call.Fields, w.call.Key, w.opened.Tx
-	var err error
-	if err := core.RefuseMissingIssue(ctx, tx, key); err != nil {
-		return err
-	}
-	if read.PriorityProvided || read.ParentProvided {
-		if w.owners.move, err = ReadPriorityMove(ctx, tx, key, read.P0()); err != nil {
-			return err
-		}
-		if len(w.owners.move.changed) > 0 {
-			if w.owners.inheriting, err = refs.IssueInheritingDescendantRows(ctx, tx, key); err != nil {
-				return err
-			}
-		}
-	}
+//carry:part issue_patch_labels.go
 
-	named := make([]string, 0, 3+len(w.owners.inheriting))
-	unseenFold := read.Fold != nil && read.Fold.Unseen
-	if read.Fold != nil && !unseenFold {
-		named = append(named, read.Fold.Target)
-	}
-	if read.Parent != nil && !read.ParentAbsent {
-		named = append(named, *read.Parent)
-		if w.locks.authorityChain {
-			var ancestors []string
-			if err := tx.QueryRow(ctx, `select `+sameProjectAncestorsTerm("$1", "$2"), *read.Parent, w.locks.project).Scan(&ancestors); err != nil {
-				return err
-			}
-			named = append(named, ancestors...)
-		}
-	}
-	if input.Rank != nil {
-		if input.Rank.After != nil {
-			named = append(named, *input.Rank.After)
-		}
-		if input.Rank.Before != nil {
-			named = append(named, *input.Rank.Before)
-		}
-		named = append(named, w.locks.rankPlan.Owners...)
-	}
-	step := call.Step
-	if step != nil && step.Fence != nil {
-		named = append(named, step.Named)
-	}
-	for _, below := range w.owners.inheriting {
-		named = append(named, below.Key)
-	}
-	// VerifyTarget refuses an unseen fold once this issue is locked, so the write locks no issue that only a
-	// fold which lands would touch.
-	if !unseenFold {
-		// A planned stop reads its recipients here, before the first owner lock, so that they join the one
-		// sorted set of owners this write locks rather than being locked one at a time after it.
-		reached, err := w.scope.reachedOwners(ctx, tx, key, issueWriteReach{stops: w.locks.mayStop, closes: read.Closes, reopens: w.locks.mayReopen})
-		if err != nil {
-			return err
-		}
-		named = append(named, reached...)
-		if input.CheckAdmission {
-			// CheckIssueAdmission reads the blockers at READ COMMITTED. Their owner locks, taken here in
-			// the one lock order with the issue's own (store.LockOwners), make a write of a blocker -
-			// every status write takes its issue's owner lock - either commit before that read, which
-			// then sees it, or wait for this write's commit. The issue's tree, taken in planLocks, holds the
-			// blocker set itself, so a write of a blocker needs no lock of that tree.
-			blockers, err := legionkit.ReadAdmissionBlockerKeys(ctx, tx, key)
-			if err != nil {
-				return err
-			}
-			named = append(named, blockers...)
-		}
-	}
-	w.owners.named = named
-	w.owners.chain, err = w.scope.lockOwners(ctx, tx, key, issueOwnerChain{
-		parent: input.Status != nil || read.ParentProvided, onReopen: w.locks.ruleStatus && !read.Closes,
-		authority: w.locks.authorityChain || call.Close.NeedsManagingParent(),
-	}, named)
-	if err != nil {
-		return err
-	}
-	if call.OutageEnd != nil {
-		if err := store.LockOwner(ctx, tx, store.ProjectOwner(call.OutageEnd.Project)); err != nil {
-			return err
-		}
-	}
-	if step != nil && step.Fence != nil {
-		if err := step.Fence.RefuseForeignEvents(ctx, tx, step.Named); err != nil {
-			return err
-		}
-	}
-	return nil
-}
+//carry:part issue_write_apply.go
 
+<<<<<<< e93adcfc40880a160cb82980478787f29b3208a4
 func (w *issueWrite) lockAlone(ctx context.Context) (err error) {
 	call, read, input, key, tx, before := w.call, w.read, w.call.Fields, w.call.Key, w.opened.Tx, w.found.before
 	reopens := input.Status != nil && !read.Closes && (before.ClosedAt != nil || before.Status == "done")
@@ -2084,3 +1896,6 @@ func changedLinkURLs(before, after []model.ExternalLink) []string {
 	}
 	return changed
 }
+=======
+//carry:part issue_patch_links.go
+>>>>>>> 06aea8bb3c06785d100effcf2be14843bb78f53b

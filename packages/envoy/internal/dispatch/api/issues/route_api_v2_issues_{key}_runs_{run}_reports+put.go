@@ -40,8 +40,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		AnswerHoldsSecret:   true,
 		RequiresRequestKey:  true,
 		NoWriteRecipients:   true,
+		AuthorizeBeforeRun:  (&Server{Server: s}).authorizeRunReportKey,
 		AuthorizeRequestKey: (&Server{Server: s}).authorizeRunReportKey,
+<<<<<<< e93adcfc40880a160cb82980478787f29b3208a4
 		Refusals: []apicode.Refusal{core.OwnerBusyRefusal, core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
+=======
+		KeepsDecision:       (&Server{Server: s}).keepsRunReportDecision,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
+>>>>>>> 06aea8bb3c06785d100effcf2be14843bb78f53b
 			legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal, legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
 			core.ProjectNotCoveredRefusal,
 			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable},
