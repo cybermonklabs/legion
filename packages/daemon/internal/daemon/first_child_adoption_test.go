@@ -85,6 +85,37 @@ func TestAFirstChildRecordingAdoptsAQueuedRootWhoseAncestryHasNotChanged(t *test
 	}
 }
 
+func TestAFirstChildRecordingCannotAdoptAQueuedRootThatMovedAway(t *testing.T) {
+	t.Parallel()
+	const tree, former, current, root = "LEGION-168", "LEGION-169", "LEGION-170", "LEGION-214"
+	queued := recordedOn(root, root, "todo")
+	queued.Phase, queued.DispatchStatus, queued.Rank, queued.LastDispatchSeq = phase.Admitted, "todo", "B", 2
+	queued.Parent, queued.Ancestry = record.ParentOf(former), []string{former, tree}
+	line := newAncestryLine(t, tree, queued)
+	line.client.issues[former] = observedUnder(former, "todo", tree, 4, true)
+	line.client.issues[current] = observedUnder(current, "backlog", tree, 3, false)
+	line.client.issues[root] = observedUnder(root, "todo", current, 5, true)
+
+	line.deliver(intake.DispatchIssue{Key: former, Seq: 4, Type: "issue.updated", Status: "todo", Title: former,
+		Parent: tree, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"})
+	if got := readIssue(t, line.pool, former); got == nil || got.Tree != tree {
+		t.Fatalf("first recording of %s = %+v, want it in %s", former, got, tree)
+	}
+	if got := readIssue(t, line.pool, root); got == nil || got.Tree != root || got.Generation != queued.Generation ||
+		intake.ParentKey(got.Parent) != current || !slices.Equal(got.Ancestry, []string{current, tree}) || got.LastDispatchSeq != 2 {
+		t.Fatalf("after first recording of the former parent %s = %+v, want current parent %s, no adoption, and lifecycle sequence 2", root, got, current)
+	}
+
+	line.client.issues[current] = observedUnder(current, "todo", tree, 6, true)
+	event := intake.DispatchIssue{Key: current, Seq: 6, Type: "issue.updated", Status: "todo", Title: current,
+		Parent: tree, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"}
+	line.deliver(event)
+	line.deliver(event)
+	if got := readIssue(t, line.pool, root); got == nil || got.Tree != tree || got.Generation != queued.Generation+1 || intake.ParentKey(got.Parent) != current {
+		t.Fatalf("after recording and replaying the current parent %s = %+v, want one adoption through %s into %s", root, got, current, tree)
+	}
+}
+
 type childRecordingPassReads struct {
 	record.Store
 	live int
