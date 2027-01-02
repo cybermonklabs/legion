@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch handoff-read` reads `GET /api/v2/handoffs`, which takes the place of
+  `GET /api/v2/issues/{key}/handoffs` here. It asks for the handoffs of the named phase alone. Without
+  `--version`, it prints the handoff with the highest version. What it prints stays the same.
+time: 2027-01-02T05:12:00Z
+custom:
+  Issue: INFRA-10471

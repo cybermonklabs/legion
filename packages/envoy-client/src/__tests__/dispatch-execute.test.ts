@@ -6340,8 +6340,7 @@ describe("executeDispatchTool", () => {
       author,
       created_at: `2026-10-26T00:00:0${version}Z`,
     });
-    const page = (...items: unknown[]) =>
-      response({ items, total: items.length, limit: 200, offset: 0 });
+    const page = (...items: unknown[]) => response({ items, total: items.length, next: null });
     const run = (tool: string, args: Record<string, unknown>, fetchImpl: typeof fetch) =>
       executeDispatchTool({
         tool,
@@ -6357,8 +6356,8 @@ describe("executeDispatchTool", () => {
     const serve = (requests: string[], answer: (method: string, pathname: string) => Response) =>
       (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const method = init?.method ?? "GET";
-        const { pathname } = new URL(String(url));
-        requests.push(`${method} ${pathname}`);
+        const { pathname, search } = new URL(String(url));
+        requests.push(`${method} ${pathname}${search}`);
         if (init?.body !== undefined) requests.push(String(init.body));
         return answer(method, pathname);
       }) as typeof fetch;
@@ -6422,16 +6421,19 @@ describe("executeDispatchTool", () => {
     });
 
     // If this test fails because it is brittle, delete it.
-    test("dispatch_handoff_read prints one line about the newest record, then its body as stored", async () => {
+    test("dispatch_handoff_read prints one line about the record with the highest version, then its body as stored", async () => {
       const requests: string[] = [];
       const result = await run(
         "dispatch_handoff_read",
         { issue: "DSP-1", phase: "implement" },
         serve(requests, () =>
-          response({ items: [{ ...summary(handoffId, 2), body }], total: 2, limit: 1, offset: 0 })
+          page(
+            { ...summary(firstId, 1), created_at: "2026-10-26T00:00:09Z", body: "{}" },
+            { ...summary(handoffId, 2), body }
+          )
         )
       );
-      expect(requests).toEqual(["GET /api/v2/issues/DSP-1/handoffs"]);
+      expect(requests).toEqual(["GET /api/v2/handoffs?issue=DSP-1&phase=implement&include=body"]);
       expect(result.text).toBe(
         `DSP-1 implement handoff, version 2 (id ${handoffId}), written by session session-1 at 2026-10-26T00:00:02Z\n${body}`
       );
@@ -6450,17 +6452,13 @@ describe("executeDispatchTool", () => {
         "dispatch_handoff_read",
         { issue: "DSP-1", phase: "implement", version: 1 },
         serve(requests, (_method, pathname) =>
-          pathname === "/api/v2/issues/DSP-1/handoffs"
-            ? page(
-                summary(handoffId, 2),
-                { ...summary(handoffId, 1), id: "plan-id", phase: "plan" },
-                summary(firstId, 1)
-              )
+          pathname === "/api/v2/handoffs"
+            ? page(summary(handoffId, 2), summary(firstId, 1))
             : response({ ...summary(firstId, 1), body })
         )
       );
       expect(requests).toEqual([
-        "GET /api/v2/issues/DSP-1/handoffs",
+        "GET /api/v2/handoffs?issue=DSP-1&phase=implement&limit=200",
         `GET /api/v2/handoffs/${firstId}`,
       ]);
       expect(result.text).toBe(
@@ -6471,20 +6469,27 @@ describe("executeDispatchTool", () => {
     // If this test fails because it is brittle, delete it.
     test("dispatch_handoff_read refuses a version or phase that has no record with HANDOFF_NOT_FOUND", async () => {
       const requests: string[] = [];
-      const listed = serve(requests, () => page(summary(handoffId, 2), summary(firstId, 1)));
       await expect(
-        run("dispatch_handoff_read", { issue: "DSP-1", phase: "implement", version: 3 }, listed)
+        run(
+          "dispatch_handoff_read",
+          { issue: "DSP-1", phase: "implement", version: 3 },
+          serve(requests, () => page(summary(handoffId, 2), summary(firstId, 1)))
+        )
       ).rejects.toThrow(
         "HANDOFF_NOT_FOUND: issue DSP-1 has no implement handoff version 3; its newest implement handoff is version 2"
       );
       await expect(
-        run("dispatch_handoff_read", { issue: "DSP-1", phase: "test", version: 1 }, listed)
+        run(
+          "dispatch_handoff_read",
+          { issue: "DSP-1", phase: "test", version: 1 },
+          serve(requests, () => page())
+        )
       ).rejects.toThrow(
         "HANDOFF_NOT_FOUND: issue DSP-1 has no test handoff version 1; it has no test handoff at all"
       );
       expect(requests).toEqual([
-        "GET /api/v2/issues/DSP-1/handoffs",
-        "GET /api/v2/issues/DSP-1/handoffs",
+        "GET /api/v2/handoffs?issue=DSP-1&phase=implement&limit=200",
+        "GET /api/v2/handoffs?issue=DSP-1&phase=test&limit=200",
       ]);
       await expect(
         run(
@@ -6497,7 +6502,7 @@ describe("executeDispatchTool", () => {
         run(
           "dispatch_handoff_read",
           { issue: "DSP-1", phase: "plan" },
-          serve([], () => response({ items: [], total: 0, limit: 1, offset: 0 }))
+          serve([], () => page())
         )
       ).rejects.toThrow("HANDOFF_NOT_FOUND: issue DSP-1 has no plan handoff");
     });

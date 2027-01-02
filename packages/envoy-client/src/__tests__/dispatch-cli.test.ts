@@ -634,14 +634,12 @@ const server = Bun.serve({
       return Response.json(summary, { status: 201 });
     }
     const phase = searchParams.get("phase");
-    if (pathname === "/api/v2/issues/DSP-1/handoffs" && phase !== null) {
-      expect(search).toBe(`?phase=${phase}&sort=-version&limit=1&include=body`);
-      const items = handoffs.filter((handoff) => handoff.phase === phase).reverse();
-      return Response.json({ items: items.slice(0, 1), total: items.length, limit: 1, offset: 0 });
-    }
-    if (pathname === "/api/v2/issues/DSP-1/handoffs") {
-      const items = handoffs.map(({ body: _, ...summary }) => summary).reverse();
-      return Response.json({ items, total: items.length, limit: 200, offset: 0 });
+    if (pathname === "/api/v2/handoffs") {
+      const ofPhase = handoffs.filter((handoff) => handoff.phase === phase).reverse();
+      const withBody = search === `?issue=DSP-1&phase=${phase}&include=body`;
+      if (!withBody) expect(search).toBe(`?issue=DSP-1&phase=${phase}&limit=200`);
+      const items = withBody ? ofPhase : ofPhase.map(({ body: _, ...summary }) => summary);
+      return Response.json({ items, total: items.length, next: null });
     }
     const byId = handoffs.find((handoff) => pathname === `/api/v2/handoffs/${handoff.id}`);
     if (byId !== undefined) return Response.json(byId);

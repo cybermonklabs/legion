@@ -52,11 +52,10 @@ export async function handoffReadCommand(context: CommandContext): Promise<Dispa
       }
       handoff = latest;
     } else {
-      const listed = await client.listHandoffs(issueKey);
-      const ofPhase = listed.filter((summary) => summary.phase === phase);
-      const match = ofPhase.find((summary) => summary.version === version);
+      const listed = await client.listHandoffs(issueKey, phase);
+      const match = listed.find((summary) => summary.version === version);
       if (match === undefined) {
-        const newest = Math.max(0, ...ofPhase.map((summary) => summary.version));
+        const newest = Math.max(0, ...listed.map((summary) => summary.version));
         throw new Error(
           `HANDOFF_NOT_FOUND: issue ${issueKey} has no ${phase} handoff version ${version}; ${
             newest === 0

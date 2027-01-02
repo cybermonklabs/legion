@@ -163,7 +163,6 @@ import {
   type PageOfArtifactReviewRead,
   type PageOfArtifactV2,
   type PageOfFinishedIssue,
-  type PageOfHandoffV2,
   type PageOfReferenceRowV2,
   type PrioritiesV2,
   type ProjectV2,
@@ -678,6 +677,10 @@ export function listMoved(path: readonly string[]): string {
     "so this command did not read all of it. Run the command again."
   );
 }
+
+type HandoffPage = ListPage<HandoffSummary & { readonly body?: string }> & {
+  readonly next: string | null;
+};
 
 const PROJECT_DOCUMENT_PAGE = 200;
 
@@ -3642,26 +3645,38 @@ export class DispatchClient {
     );
   }
 
-  async listHandoffs(issue: string): Promise<HandoffSummary[]> {
-    return this.#everyRow<HandoffSummary>(
-      ["api", "v2", "issues", await this.#resolveIssue(issue), "handoffs"],
-      ({ id }) => id
-    );
+  async listHandoffs(issue: string, phase: string): Promise<HandoffSummary[]> {
+    const listed: HandoffSummary[] = [];
+    let asked: object | undefined = {
+      issue: await this.#resolveIssue(issue),
+      phase,
+      limit: LIST_PAGE,
+    };
+    while (asked !== undefined) {
+      const page: HandoffPage = await this.#json(
+        "GET",
+        ["api", "v2", "handoffs"],
+        undefined,
+        asked
+      );
+      listed.push(...(page.items ?? []));
+      asked =
+        page.next === null
+          ? undefined
+          : Object.fromEntries(new URL(page.next, this.#baseUrl).searchParams);
+    }
+    return listed;
   }
 
   async latestHandoff(issue: string, phase: string): Promise<Handoff | undefined> {
-    const page: PageOfHandoffV2 = await this.#json(
-      "GET",
-      ["api", "v2", "issues", await this.#resolveIssue(issue), "handoffs"],
-      undefined,
-      { phase, sort: "-version", limit: 1, include: "body" }
-    );
-    const latest = page.items?.[0];
+    const page: HandoffPage = await this.#json("GET", ["api", "v2", "handoffs"], undefined, {
+      issue: await this.#resolveIssue(issue),
+      phase,
+      include: "body",
+    });
+    const latest = page.items?.toSorted((left, right) => right.version - left.version)[0];
     if (latest === undefined) return undefined;
-    if (latest.body === undefined) {
-      throw new Error(`Dispatch answered handoff ${latest.id} without its body.`);
-    }
-    return { ...latest, body: latest.body };
+    return latest.body === undefined ? this.handoff(latest.id) : { ...latest, body: latest.body };
   }
 
   async handoff(id: string): Promise<Handoff> {

@@ -2283,7 +2283,7 @@ for (const [name, noRoute, answered, take] of [
 }
 
 // If this test fails because it is brittle, delete it.
-test("maps handoff writes and reads to the handoff routes, the body sent as its own text", async () => {
+test("maps handoff writes and reads to the handoff routes, and the latest handoff is the highest version, not the newest time", async () => {
   const summary = {
     id: "0b7c2c5e-8f6d-4b8a-9a43-5d2e8c1f0a11",
     issue_key: "DSP-1",
@@ -2295,28 +2295,55 @@ test("maps handoff writes and reads to the handoff routes, the body sent as its 
   const body = '{ "schemaVersion": 1,\n  "b": 2, "a": 1 }\n';
   const { fetchImpl, requests } = fakeFetch([
     jsonResponse(summary, 201),
-    jsonResponse({ items: [summary], total: 1, limit: 200, offset: 0 }),
-    jsonResponse({ items: [{ ...summary, body }], total: 2, limit: 1, offset: 0 }),
-    jsonResponse({ items: [], total: 0, limit: 1, offset: 0 }),
+    jsonResponse({ items: [summary], total: 1, next: null }),
+    jsonResponse({
+      items: [
+        { ...summary, id: "handoff-1", version: 1, created_at: "2026-10-26T01:00:00Z", body: "{}" },
+        { ...summary, body },
+      ],
+      total: 2,
+      next: null,
+    }),
+    jsonResponse({ items: [], total: 0, next: null }),
+    jsonResponse({ items: [summary], total: 1, next: null, left: [summary.id] }),
     jsonResponse({ ...summary, body }),
   ]);
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
 
   expect(await client.writeHandoff("DSP-1", "implement", { actor, body })).toEqual(summary);
-  expect(await client.listHandoffs("DSP-1")).toEqual([summary]);
+  expect(await client.listHandoffs("DSP-1", "implement")).toEqual([summary]);
   expect(await client.latestHandoff("DSP-1", "implement")).toEqual({ ...summary, body });
   expect(await client.latestHandoff("DSP-1", "plan")).toBeUndefined();
-  expect((await client.handoff(summary.id)).body).toBe(body);
+  expect(await client.latestHandoff("DSP-1", "implement")).toEqual({ ...summary, body });
   expect(
     requests.map(({ init, url }) => [init.method, url.slice("http://dispatch.test".length)])
   ).toEqual([
     ["POST", "/api/v2/issues/DSP-1/handoffs"],
-    ["GET", "/api/v2/issues/DSP-1/handoffs?limit=200&offset=0"],
-    ["GET", "/api/v2/issues/DSP-1/handoffs?phase=implement&sort=-version&limit=1&include=body"],
-    ["GET", "/api/v2/issues/DSP-1/handoffs?phase=plan&sort=-version&limit=1&include=body"],
+    ["GET", "/api/v2/handoffs?issue=DSP-1&phase=implement&limit=200"],
+    ["GET", "/api/v2/handoffs?issue=DSP-1&phase=implement&include=body"],
+    ["GET", "/api/v2/handoffs?issue=DSP-1&phase=plan&include=body"],
+    ["GET", "/api/v2/handoffs?issue=DSP-1&phase=implement&include=body"],
     ["GET", `/api/v2/handoffs/${summary.id}`],
   ]);
   expect(requestBody(requests[0] as RecordedRequest)).toEqual({ actor, body, phase: "implement" });
+});
+
+test("reads a phase's handoffs to their last page by the address that each page names", async () => {
+  const next = "/api/v2/handoffs?issue=DSP-1&limit=200&phase=plan&page_token=behind%2Bthis";
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse({ items: [{ id: "handoff-2" }], total: 2, next }),
+    jsonResponse({ items: [{ id: "handoff-1" }], total: 2, next: null }),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+
+  expect((await client.listHandoffs("DSP-1", "plan")).map(({ id }) => id)).toEqual([
+    "handoff-2",
+    "handoff-1",
+  ]);
+  expect(requests.map(({ url }) => url.slice("http://dispatch.test".length))).toEqual([
+    "/api/v2/handoffs?issue=DSP-1&phase=plan&limit=200",
+    next,
+  ]);
 });
 
 interface ListedRow {
@@ -2354,11 +2381,10 @@ function servedInPages(lists: readonly (readonly ListedRow[])[]) {
   };
 }
 
-test("reads an issue's handoffs and subscribers and a repository's deploys to their last page", async () => {
+test("reads an issue's subscribers and a repository's deploys to their last page", async () => {
   const rows = listedRows(401);
   const { asked, client } = servedInPages([rows]);
 
-  expect((await client.listHandoffs("DSP-1")) as unknown).toEqual(rows);
   expect((await client.listIssueSubscribers("DSP-1")) as unknown).toEqual(rows);
   expect((await client.deploys("Acme/Widgets")) as unknown).toEqual({
     repo: "acme/widgets",
@@ -2366,7 +2392,6 @@ test("reads an issue's handoffs and subscribers and a repository's deploys to th
   });
   expect(asked).toEqual(
     [
-      ["/api/v2/issues/DSP-1/handoffs ", [0, 199, 398]],
       ["/api/v2/issues/DSP-1/subscribers ", [0, 200, 400]],
       ["/api/v2/deploys Acme/Widgets", [0, 199, 398]],
     ].flatMap(([read, offsets]) => (offsets as number[]).map((offset) => `${read} 200 ${offset}`))
@@ -2381,7 +2406,7 @@ test("deploys names the repository in Dispatch's own form", async () => {
 
 test("a full last page is followed by one more read, so a row written between the count and the rows of a page is not lost", async () => {
   const before = listedRows(200);
-  const written: ListedRow = { ...before[0], id: "handoff-new" } as ListedRow;
+  const written: ListedRow = { ...before[0], program: "program-new" } as ListedRow;
   const after = [written, ...before];
   const offsets: number[] = [];
   const fetchImpl = (async (input: RequestInfo | URL) => {
@@ -2396,7 +2421,7 @@ test("a full last page is followed by one more read, so a row written between th
   }) as typeof fetch;
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
 
-  expect((await client.listHandoffs("DSP-1")) as unknown).toEqual(after);
+  expect((await client.deploys("Acme/Widgets")).deploys as unknown).toEqual(after);
   expect(offsets).toEqual([0, 199, 0, 199]);
 });
 
@@ -2461,22 +2486,22 @@ test.each([
   const after = change(before);
   const { asked, client } = servedInPages([before, after]);
 
-  expect((await client.listHandoffs("DSP-1")) as unknown).toEqual(after);
+  expect((await client.deploys("Acme/Widgets")).deploys as unknown).toEqual(after);
   expect(asked.map((read) => read.split(" ").at(-1))).toEqual(["0", "199", "0", "199"]);
 });
 
 test.each([
-  ["handoffs", (client: DispatchClient) => client.listHandoffs("DSP-1")],
-  ["subscribers", (client: DispatchClient) => client.listIssueSubscribers("DSP-1")],
+  ["/deploys", (client: DispatchClient) => client.deploys("Acme/Widgets")],
+  ["/issues/DSP-1/subscribers", (client: DispatchClient) => client.listIssueSubscribers("DSP-1")],
 ])(
-  "a list of %s that changes during every reading is refused, not answered short",
+  "the list %s that changes during every reading is refused, not answered short",
   async (list, read) => {
     const { asked, client } = servedInPages(
       Array.from({ length: 6 }, (_, index) => listedRows(202 + index))
     );
 
     await expect(read(client)).rejects.toThrow(
-      `The list /api/v2/issues/DSP-1/${list} changed during each of 3 readings`
+      `The list /api/v2${list} changed during each of 3 readings`
     );
     expect(asked).toHaveLength(6);
   }
@@ -3301,8 +3326,8 @@ describe("a request a Dispatch process answers with no route", () => {
 
   test("is sent again, and the next answer resolves it", async () => {
     const { fetchImpl, requests } = fakeFetch([
-      noRoute("GET", "/api/v2/issues/DSP-1/handoffs"),
-      jsonResponse({ items: [{ id: "handoff-1", phase: "implement" }], total: 1 }),
+      noRoute("GET", "/api/v2/handoffs"),
+      jsonResponse({ items: [{ id: "handoff-1", phase: "implement" }], total: 1, next: null }),
     ]);
     const wait = recordedSleep();
     const client = new DispatchClient(
@@ -3312,7 +3337,7 @@ describe("a request a Dispatch process answers with no route", () => {
       { sleep: wait.sleep }
     );
 
-    expect(await client.listHandoffs("DSP-1")).toEqual([
+    expect(await client.listHandoffs("DSP-1", "implement")).toEqual([
       { id: "handoff-1", phase: "implement" },
     ] as never);
     expect(requests).toHaveLength(2);
@@ -3361,7 +3386,7 @@ describe("a request a Dispatch process answers with no route", () => {
 
   test("ends a no-route retry sequence with DispatchNoRouteError", async () => {
     const { fetchImpl, requests } = fakeFetch(
-      Array.from({ length: 4 }, () => noRoute("GET", "/api/v2/issues/DSP-1/handoffs"))
+      Array.from({ length: 4 }, () => noRoute("GET", "/api/v2/handoffs"))
     );
     const wait = recordedSleep();
     const client = new DispatchClient(
@@ -3371,7 +3396,9 @@ describe("a request a Dispatch process answers with no route", () => {
       { sleep: wait.sleep }
     );
 
-    const error = await client.listHandoffs("DSP-1").catch((thrown: unknown) => thrown);
+    const error = await client
+      .listHandoffs("DSP-1", "implement")
+      .catch((thrown: unknown) => thrown);
     expect(error).toBeInstanceOf(DispatchNoRouteError);
     expect(error).toMatchObject({
       code: "NOT_FOUND",
@@ -3415,8 +3442,8 @@ describe("a request a Dispatch process answers with no route", () => {
 
   test("rejects at once with the abort, and is not sent again, when aborted during the wait", async () => {
     const { fetchImpl, requests } = fakeFetch([
-      noRoute("GET", "/api/v2/issues/DSP-1/handoffs"),
-      jsonResponse({ items: [{ id: "handoff-1", phase: "implement" }], total: 1 }),
+      noRoute("GET", "/api/v2/handoffs"),
+      jsonResponse({ items: [{ id: "handoff-1", phase: "implement" }], total: 1, next: null }),
     ]);
     const controller = new AbortController();
     const reason = new Error("a newer read replaced this one");
@@ -3432,7 +3459,7 @@ describe("a request a Dispatch process answers with no route", () => {
       { signal: controller.signal, sleep: wait }
     );
 
-    await expect(client.listHandoffs("DSP-1")).rejects.toBe(reason);
+    await expect(client.listHandoffs("DSP-1", "implement")).rejects.toBe(reason);
     expect(requests).toHaveLength(1);
   });
 });

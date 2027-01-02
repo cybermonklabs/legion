@@ -337,14 +337,13 @@ function answerFor(
     if (rest === "results") return response(issueResultsBody());
     if (rest === "coverage") return response(coverageBody());
     if (rest === "handoffs" && method === "POST") return response(handoffBody(), 201);
-    if (rest === "handoffs" && query.has("phase")) {
-      return response({ items: [handoffBody()], total: 1, limit: 1, offset: 0 });
-    }
-    if (rest === "handoffs") return response({ items: [], total: 0, limit: 200, offset: 0 });
     if (rest === "step-tasks") {
       const items = stepsBody().tasks;
       return response({ items, limit: 200, offset: 0, total: items.length });
     }
+  }
+  if (segments[2] === "handoffs" && segments.length === 3) {
+    return response({ items: [handoffBody()], total: 1, next: null });
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
     if (segments[1] === "v2" && rest === "" && method === "GET")
