@@ -69,11 +69,6 @@ def ask(ask_id, **extra):
             **extra}
 
 
-def message(message_id, in_reply_to=None, **extra):
-    return {"id": message_id, "body": f"The body of {message_id}", "created_at": "2026-11-03T10:00:00Z",
-            "in_reply_to": in_reply_to, "target": None, **extra}
-
-
 MARKDOWN = '# A heading\n\nA café\'s "quoted", comma-laden line,\twith a tab.\n\nAnd a second paragraph.\n'
 
 
@@ -108,16 +103,10 @@ def harvest_routes():
         "/api/v2/artifacts/spec-b1": {"version": 1, "markdown": "The spec of BETA-1."},
         "/api/v2/issues/ALPHA-1/comments": [comment("c-a1-1"), comment("c-a1-2", reply_to="c-a1-1", resolved=True)],
         "/api/v2/issues/ALPHA-1/asks": [ask("ask-a1")],
-        "/api/v2/issues/ALPHA-1/messages": [
-            message("m-1", replies=[message("m-2", "m-1"), message("m-3", "m-2")]),
-            message("m-4", target="role:reviewer", replies=[]),
-        ],
         "/api/v2/issues/ALPHA-2/comments": [],
         "/api/v2/issues/ALPHA-2/asks": [],
-        "/api/v2/issues/ALPHA-2/messages": [],
         "/api/v2/issues/BETA-1/comments": [comment("c-b1")],
         "/api/v2/issues/BETA-1/asks": [ask("ask-b1", options=["yes", "no"], answer={"choice": "yes"}, state="answered")],
-        "/api/v2/issues/BETA-1/messages": [message("m-5", replies=[message("m-6", "m-5")])],
         "/api/v2/artifacts/plan/comments": [comment("c-plan")],
         "/api/v2/artifacts/plan/asks": [ask("ask-plan")],
         "/api/v2/search-coverage": {"identity": {"embedder": "model.example.invalid"}, "total": {"items": 19},
@@ -136,7 +125,7 @@ HARVEST_SAID = [
     "5 documents from the project lists",
     "7 documents, 1 issues' primary unread",
     "6 documents with text, 1 unread",
-    "4 comments, 3 asks, 6 messages, 1 issues unread, 1 project documents' comments and asks unread",
+    "4 comments, 3 asks, 1 issues unread, 1 project documents' comments and asks unread",
 ]
 HARVESTED_ASKS = [
     {"id": "ask-a1", "issue_key": "ALPHA-1", "artifact_id": None, "question": "The question of ask-a1?",
@@ -145,20 +134,6 @@ HARVESTED_ASKS = [
      "options": ["yes", "no"], "answer": {"choice": "yes"}, "state": "answered", "created_at": "2026-11-03T09:00:00Z"},
     {"id": "ask-plan", "issue_key": None, "artifact_id": "plan", "question": "The question of ask-plan?",
      "options": [], "answer": None, "state": "open", "created_at": "2026-11-03T09:00:00Z"},
-]
-HARVESTED_MESSAGES = [
-    {"id": "m-1", "issue_key": "ALPHA-1", "body": "The body of m-1", "created_at": "2026-11-03T10:00:00Z",
-     "in_reply_to": None, "target": None},
-    {"id": "m-2", "issue_key": "ALPHA-1", "body": "The body of m-2", "created_at": "2026-11-03T10:00:00Z",
-     "in_reply_to": "m-1", "target": None},
-    {"id": "m-3", "issue_key": "ALPHA-1", "body": "The body of m-3", "created_at": "2026-11-03T10:00:00Z",
-     "in_reply_to": "m-2", "target": None},
-    {"id": "m-4", "issue_key": "ALPHA-1", "body": "The body of m-4", "created_at": "2026-11-03T10:00:00Z",
-     "in_reply_to": None, "target": "role:reviewer"},
-    {"id": "m-5", "issue_key": "BETA-1", "body": "The body of m-5", "created_at": "2026-11-03T10:00:00Z",
-     "in_reply_to": None, "target": None},
-    {"id": "m-6", "issue_key": "BETA-1", "body": "The body of m-6", "created_at": "2026-11-03T10:00:00Z",
-     "in_reply_to": "m-5", "target": None},
 ]
 
 
@@ -206,7 +181,7 @@ class HarvestTest(unittest.TestCase):
         whole, whole_said, whole_asked, whole_mapped = self.harvest(WHOLE)
         self.assertEqual({urlsplit(route).path for route in harvest_routes()} - set(whole_asked), set())
         self.assertEqual(sorted(whole), ["asks.jsonl", "comments.jsonl", "coverage.json", "documents.jsonl",
-                                         "issues.jsonl", "messages.jsonl", "projects.json"])
+                                         "issues.jsonl", "projects.json"])
         self.assertEqual(ids(whole["issues.jsonl"], "key"), ["ALPHA-1", "ALPHA-2", "ALPHA-3", "BETA-1"])
         documents = [json.loads(line) for line in whole["documents.jsonl"].decode().splitlines()]
         self.assertEqual([(document["artifact_id"], document["issue_key"]) for document in documents],
@@ -223,8 +198,6 @@ class HarvestTest(unittest.TestCase):
                          [["c-a1-1", "ALPHA-1", None], ["c-a1-2", "ALPHA-1", None], ["c-b1", "BETA-1", None],
                           ["c-plan", None, "plan"]])
         self.assertEqual([json.loads(line) for line in whole["asks.jsonl"].decode().splitlines()], HARVESTED_ASKS)
-        self.assertEqual([json.loads(line) for line in whole["messages.jsonl"].decode().splitlines()],
-                         HARVESTED_MESSAGES)
         self.assertEqual(json.loads(whole["coverage.json"]), {"total_items": 19, "kinds": {"issue": 4, "document": 6}})
         self.assertEqual([line for line in whole_said if not PROGRESS.match(line)], HARVEST_SAID)
         self.assertEqual(whole_mapped, [("text_of", 7), ("issue_items", 4), ("document_items", 2)])
