@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -86,6 +88,63 @@ func TestASpecDecisionNobodyInItsTreeHearsIsKeptForItsTreesNextArchitect(t *test
 			})
 		}
 	}
+
+	t.Run("withdrawing an answer forgets a parked approval carried from it", func(t *testing.T) {
+		const doc, ask, ref = "artifact-1", "ask-spec", "dispatch://LEGION-1/spec"
+		ctx := t.Context()
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		root := noticeTree(t, pool, records, true)
+		steps := config.DesignGateRootIssues.Steps()
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps},
+			quietLogger(), workflowtest.Core)
+		putOutboxGate(t, pool, records, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: doc, LatestVersion: 1})
+		actor := dispatch.Actor{Kind: "user", ID: "alice"}
+		given := record.EventMark{Seq: 7, At: approvalGivenAt}
+		restored := record.EventMark{Seq: 10, At: given.At.Add(2 * time.Hour)}
+		original := intake.DispatchArtifact{Key: root.Key, ArtifactID: doc, Kind: intake.DispatchArtifactApproved,
+			Version: 1, Ask: ask, Actor: actor, Mark: given, CarryKnown: true}
+		applyFact(t, pool, "dispatch", "approve-version-1", original, engine)
+		applyFact(t, pool, "dispatch", "change-version-2", intake.DispatchArtifact{Key: root.Key, ArtifactID: doc,
+			Kind: intake.DispatchArtifactVersion, Version: 2, Mark: record.EventMark{Seq: 8, At: given.At.Add(time.Hour)}}, engine)
+		carry := original
+		carry.Version, carry.Ask, carry.Mark, carry.CarriesVersion = 3, "", restored, new(1)
+		applyFact(t, pool, "dispatch", "carry-approval-to-restored-version-3", carry, engine)
+
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		architectClaim(t, sup, root.Key, supervise.StateQueued)
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
+			supervisor: sup, project: "legion", gatedSteps: steps, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		notice := record.Notice{Kind: "design-approved", Ref: ref, Artifact: doc, Version: 3, Actor: actor.Name(), Review: restored}
+		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, root.Key, notice, time.Now()))
+		if err := runner.notice(ctx, row, notice); err != nil {
+			t.Fatal(err)
+		}
+		kept := keptDecisions(t, pool, records, root.Key)
+		if len(kept) != 1 || kept[0].Decision != record.DecisionDesignApproved || kept[0].Version != 3 || !kept[0].At.Equal(restored.At) {
+			t.Fatalf("before take-back the tree keeps %+v, want the carried approval of version 3", kept)
+		}
+
+		opened := restored.At.Add(time.Hour)
+		client := newSeedDispatch(t)
+		capture := json.RawMessage(fmt.Sprintf(`[
+			{"id":"review-3","version":3,"state":"approved","kind":"person","carries_version":1,"actor":{"kind":"user","id":"alice"},"created_at":%q,"withdrawn_at":%q},
+			{"id":"review-1","version":1,"state":"approved","kind":"person","carries_version":null,"actor":{"kind":"user","id":"alice"},"created_at":%q,"withdrawn_at":%q}
+		]`, restored.At.Format(time.RFC3339Nano), opened.Format(time.RFC3339Nano), given.At.Format(time.RFC3339Nano), opened.Format(time.RFC3339Nano)))
+		client.answer(doc+"/reviews", dispatchtest.RawPage(capture))
+		queue := &taskIssueQueue{work: &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", dispatch: client, handlers: []intake.Handler{engine}}}
+		event := json.RawMessage(fmt.Sprintf(`{"id":201,"issue_key":%q,"seq":12,"type":"ask.opened","created_at":%q,
+			"actor":{"kind":"user","id":"alice"},"payload":{"id":%q,"kind":"approval","approval":{"artifact_id":%q,"version":1,"requested_version":1},
+			"withdrawn_answer":{"user":"alice","at":%q,"selected":["Approve"]}}}`,
+			root.Key, opened.Format(time.RFC3339Nano), ask, doc, given.At.Format(time.RFC3339Nano)))
+		if err := queue.applyReviewFact(ctx, intake.IssueHint{Issue: root.Key, Revision: 12, Event: 201, Kind: "ask.opened"},
+			func(context.Context, string, int64) (json.RawMessage, bool, error) { return event, true, nil }); err != nil {
+			t.Fatalf("apply the take-back of the original approval: %v", err)
+		}
+		if kept := keptDecisions(t, pool, records, root.Key); len(kept) != 0 {
+			t.Fatalf("after take-back the tree keeps %+v, want the carried approval forgotten", kept)
+		}
+	})
 }
 
 func TestTheOpeningOfACarriedGateTellsNoArchitectOfARunningTree(t *testing.T) {
