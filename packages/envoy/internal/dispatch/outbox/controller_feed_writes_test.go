@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -47,7 +48,7 @@ func (r *roleRig) writesRoute(t *testing.T) http.Handler {
 		t.Fatalf("API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	background := api.Register(mux, t.Context(), apiDeps)
+	background := app.MountAPI(mux, t.Context(), apiDeps)
 	t.Cleanup(background.Wait)
 	return mux
 }

@@ -11,9 +11,9 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,7 +39,7 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	callDeps := rig.Deps
 	callDeps.Store = call
 	routes := http.NewServeMux()
-	testcleanup.Add(t, api.Register(routes, t.Context(), callDeps).Wait)
+	testcleanup.Add(t, app.MountAPI(routes, t.Context(), callDeps).Wait)
 	backend := apitest.SingleConnectionBackend(t, ctx, call)
 
 	for _, absent := range []struct{ kind, id string }{

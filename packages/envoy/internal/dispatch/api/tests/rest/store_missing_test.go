@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -24,7 +25,7 @@ import (
 func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	served := api.RegisterForTest(mux, t.Context(), core.Deps{AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
+	served := app.MountForTest(mux, t.Context(), core.Deps{AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 
 	const unavailable = `{"code":"DATABASE_UNAVAILABLE","error":"database unavailable"}` + "\n"

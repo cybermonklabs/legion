@@ -29,8 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
@@ -117,7 +117,7 @@ func newCallerRig(t *testing.T) *callerRig {
 		t.Fatalf("build context: %v", err)
 	}
 	mux := &routing.RecordingMux{}
-	_, background := mountOn(ctx, mux, api.Register, roles.All)
+	_, background := mountOn(ctx, mux, app.MountAPI, roles.All)
 	cleanupRouterBackground(t, background)
 	for _, login := range []string{callerAlice, callerBob, callerCarol} {
 		if err := people.Record(t.Context(), login); err != nil {

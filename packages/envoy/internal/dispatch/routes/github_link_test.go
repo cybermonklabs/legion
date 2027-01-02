@@ -15,9 +15,9 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -78,7 +78,7 @@ func linkRouter(t *testing.T, link GitHubLink) (http.Handler, []*http.Cookie) {
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
-	handler, background := New(ctx, api.Register, roles.All)
+	handler, background := New(ctx, app.MountAPI, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler, signedInAt(t, linkGeneration)
 }
@@ -263,7 +263,7 @@ func TestWhoamiPrincipalKeyBelongsToVerifiedPrincipal(t *testing.T) {
 			t.Fatal(err)
 		}
 		standInEventLog(ctx, 0)
-		handler, background := New(ctx, api.Register, roles.All)
+		handler, background := New(ctx, app.MountAPI, roles.All)
 		cleanupRouterBackground(t, background)
 		request := httptest.NewRequest(http.MethodGet, linkOrigin+"/auth/whoami", nil)
 		session, binding := auth.IssuePrincipalSession(linkEmail, linkGeneration, linkRun, testSigningKey, true)
