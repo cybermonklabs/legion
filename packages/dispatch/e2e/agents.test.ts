@@ -2,44 +2,60 @@ import { expect, test } from "bun:test";
 
 import { listAgentsOnceEnvoyAnswers } from "./agents";
 
-const unavailable = () =>
-  Response.json({ code: "ENVOY_UNAVAILABLE", error: "no answer" }, { status: 503 });
+const dispatchKeepsARefusalMs = 5_000;
 
-function dispatchAnswering(answer: (asked: number) => Response) {
-  let asked = 0;
+const refusal = (code: string, status: number) =>
+  Response.json({ code, error: "no answer" }, { status });
+
+function dispatchWhoseListener(answers: (asked: number) => boolean) {
+  let now = 0;
+  let refusedUntil = 0;
+  let listenerAsked = 0;
+  let requests = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch: () => {
-      asked++;
-      return answer(asked);
+      requests++;
+      if (now < refusedUntil) return refusal("ENVOY_UNAVAILABLE", 503);
+      listenerAsked++;
+      if (answers(listenerAsked)) return Response.json([]);
+      refusedUntil = now + dispatchKeepsARefusalMs;
+      return refusal("ENVOY_UNAVAILABLE", 503);
     },
   });
   return {
-    asked: () => asked,
+    asked: () => ({ listenerAsked, requests }),
     list: () =>
-      listAgentsOnceEnvoyAnswers({ as: "agent", baseUrl: server.url.origin }).finally(() =>
-        server.stop(true)
-      ),
+      listAgentsOnceEnvoyAnswers({ as: "agent", baseUrl: server.url.origin }, async (ms) => {
+        now += ms;
+      }).finally(() => server.stop(true)),
   };
 }
 
-test("the agents are listed once the listener answers", async () => {
-  const dispatch = dispatchAnswering((asked) => (asked < 3 ? unavailable() : Response.json([])));
+test("the listener is asked again once Dispatch has let go of its refusal", async () => {
+  const dispatch = dispatchWhoseListener((asked) => asked > 1);
   expect(await dispatch.list()).toEqual([]);
-  expect(dispatch.asked()).toBe(3);
+  expect(dispatch.asked()).toEqual({ listenerAsked: 2, requests: 2 });
 });
 
 test("a listener that stays silent is refused", async () => {
-  const dispatch = dispatchAnswering(unavailable);
+  const dispatch = dispatchWhoseListener(() => false);
   await expect(dispatch.list()).rejects.toThrow("ENVOY_UNAVAILABLE");
-  expect(dispatch.asked()).toBe(5);
+  expect(dispatch.asked()).toEqual({ listenerAsked: 3, requests: 3 });
 });
 
 test("another refusal is not asked again", async () => {
-  const dispatch = dispatchAnswering(() =>
-    Response.json({ code: "UNAUTHORIZED", error: "no" }, { status: 401 })
-  );
-  await expect(dispatch.list()).rejects.toThrow("UNAUTHORIZED");
-  expect(dispatch.asked()).toBe(1);
+  let requests = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => {
+      requests++;
+      return refusal("UNAUTHORIZED", 401);
+    },
+  });
+  const listed = listAgentsOnceEnvoyAnswers({ as: "agent", baseUrl: server.url.origin });
+  await expect(listed.finally(() => server.stop(true))).rejects.toThrow("UNAUTHORIZED");
+  expect(requests).toBe(1);
 });
