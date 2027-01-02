@@ -1526,11 +1526,11 @@ func (p *pendingRewrite) stored(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	question, err := docs.AskBlockQuestionMarkdown(apitest.RenderDocument(t, loaded.Doc), p.block)
+	words, err := docs.AskBlockWording(apitest.RenderDocument(t, loaded.Doc), p.block)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return question
+	return words.Markdown
 }
 
 func (p *pendingRewrite) finish(t *testing.T) string {
@@ -1561,10 +1561,11 @@ func TestRewriteAtAPendingBrowserEdit(t *testing.T) {
 			}
 			reader := apitest.ConnectBrowserPeer(t, rig.service, rig.artifact)
 			testcleanup.Add(t, reader.Close)
-			visible, err := docs.AskBlockQuestionMarkdown(apitest.RenderDocument(t, reader.Doc), rig.block)
+			words, err := docs.AskBlockWording(apitest.RenderDocument(t, reader.Doc), rig.block)
 			if err != nil {
 				t.Fatal(err)
 			}
+			visible := words.Markdown
 			end := rewriteDocumentHead(t, rig.Database, rig.id)
 			t.Logf("state %s, stored before and after release %q / %q, new reader %q, document head %d / %d / %d", state, beforeRelease, after, visible, before, committed, end)
 			if visible != after || end != committed {

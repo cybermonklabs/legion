@@ -26,10 +26,11 @@ func TestSetAskBlockTextWritesAMarkdownQuestionWithItsPicture(t *testing.T) {
 	seedServiceText(t, service, artifactID, flipDecision)
 	settleCurrentGeneration(t, service, artifactID)
 
-	question, err := AskBlockQuestionMarkdown(liveMarkdownOf(t, service, artifactID), "flip")
+	words, err := AskBlockWording(liveMarkdownOf(t, service, artifactID), "flip")
 	if err != nil {
 		t.Fatal(err)
 	}
+	question := words.Markdown
 	if want := "Should the audit run first? See [the run](https://ci.test/runs/7) ![Flip rate](https://ci.test/flip.png)"; question != want {
 		t.Fatalf("the block's question is %q, want %q", question, want)
 	}
@@ -117,10 +118,11 @@ func TestAskBlockQuestionMarkdownLeavesOutTheReadingsABlockClosesWith(t *testing
 		"Should the audit run first? See [the run](https://ci.test/runs/7)\n\n" +
 		"- Ship: Release it\n- Hold: Wait for review\n\n" +
 		":::reading{#r1}\nThe agent reads it as [Ship](https://ci.test/ship).\n:::\n::::\n"
-	question, err := AskBlockQuestionMarkdown(markdown, "flip")
+	words, err := AskBlockWording(markdown, "flip")
 	if err != nil {
 		t.Fatal(err)
 	}
+	question := words.Markdown
 	if want := "Should the audit run first? See [the run](https://ci.test/runs/7)"; question != want {
 		t.Fatalf("the block's question is %q, want %q, without the reading it closes with", question, want)
 	}
@@ -162,10 +164,11 @@ func TestAnUnchangedRewriteAnswersWithTheStoredDocumentBesideAMisplacedMark(t *t
 	if err != nil || !owes {
 		t.Fatalf("the premise: the document owes a move of its comment's mark: %v, %v", owes, err)
 	}
-	question, err := AskBlockQuestionMarkdown(liveMarkdownOf(t, service, d.artifactID), "flip")
+	words, err := AskBlockWording(liveMarkdownOf(t, service, d.artifactID), "flip")
 	if err != nil {
 		t.Fatal(err)
 	}
+	question := words.Markdown
 
 	var stored AskBlockText
 	if err := joinedWrite(service, func(ctx context.Context) error {

@@ -396,11 +396,6 @@ func askBlockWords(block askBlock, render func() (string, error)) (AskBlockWords
 	return AskBlockWords{Question: block.question, Markdown: block.question, Options: block.options, Multiple: block.multiple}, nil
 }
 
-func AskBlockQuestionMarkdown(markdown, blockID string) (string, error) {
-	words, err := AskBlockWording(markdown, blockID)
-	return words.Markdown, err
-}
-
 func AskBlockWording(markdown, blockID string) (AskBlockWords, error) {
 	tree, err := pmdoc.Parse(markdown)
 	if err != nil {
