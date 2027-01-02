@@ -377,3 +377,43 @@ test("gc deletes a broken base that holds a hard link to a file outside the stor
     "gc leaves the mode of the file outside the store"
   );
 });
+
+// FreshReview6812 pass 4: a bases directory that could not be read read as empty, so the census said ok with 0 bytes.
+// An enumeration that fails (other than a directory that is not there) makes the repository a failed row of the census
+// and of gc, with the error's code, and the census reports no bytes it did not read.
+test("a bases directory that cannot be read: the census and gc name the repository with the code, and report no partial read", () => {
+  const e = env({ CODEGRAPH_BASES_GC_LOOP: "off" });
+  const store = e.CODEGRAPH_BASES_STORE;
+  fakeBase(store, gen(2), 2, MiB);
+  const dir = basesPath(store);
+  fs.chmodSync(dir, 0o000);
+  try {
+    assert.throws(
+      () => fs.readdirSync(dir),
+      { code: "EACCES" },
+      "CONTROL: the bases directory cannot be read"
+    );
+    const census = run(["store-state", "--json"], e);
+    assert.equal(census.code, 1, census.stdout);
+    assert.equal(census.json.state, "partial");
+    assert.deepEqual(
+      census.json.failed.map((f) => [f.repo, f.repositoryId, f.error]),
+      [[REPO, ID, "EACCES"]]
+    );
+    assert.deepEqual(
+      census.json.repositories,
+      [],
+      "a repository it could not read whole is not reported"
+    );
+    const gc = run(["gc"], e);
+    assert.equal(gc.code, 1, gc.stdout);
+    assert.deepEqual(
+      gc.json.failed.map((f) => [f.repo, f.repositoryId, f.error]),
+      [[REPO, ID, "EACCES"]]
+    );
+  } finally {
+    fs.chmodSync(dir, 0o755);
+  }
+  const after = run(["store-state", "--json"], e);
+  assert.equal(after.json.state, "ok", "CONTROL: readable again, the census is ok");
+});

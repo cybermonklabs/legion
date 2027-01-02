@@ -79,13 +79,22 @@ function realStoreDir(root, dir) {
 }
 
 // The names in dir, a directory of the store: null when dir is a link or no directory, which is never enumerated; []
-// when it cannot be read.
+// when it is not there. Any other error throws, so a census or gc that cannot read a directory names the repository as
+// failed, with the error's code, and never counts a partial read (review pass 4).
 function storeNames(dir) {
+  let stat;
   try {
-    if (!fs.lstatSync(dir).isDirectory()) return null;
+    stat = fs.lstatSync(dir);
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+  if (!stat.isDirectory()) return null;
+  try {
     return fs.readdirSync(dir);
-  } catch {
-    return [];
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
   }
 }
 
