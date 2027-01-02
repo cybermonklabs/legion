@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -52,6 +53,7 @@ type fleetIssue struct {
 	roles        []claim.Role
 	unregistered []claim.Role
 	failed       []claim.Role
+	queued       []claim.Role
 }
 
 type fleetClaim struct {
@@ -71,6 +73,8 @@ type fleetRig struct {
 	grants   *credential.Grants
 	api      http.Handler
 	handoffs *fleetHandoffs
+	logs     *syncBuffer
+	log      *slog.Logger
 	tokens   map[fleetClaim]claim.Token
 	workers  map[claim.Token]*fake.Conn
 	pods     map[string]string
@@ -102,6 +106,9 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 			case slices.Contains(issue.unregistered, role):
 				seeded.State, seeded.Session, seeded.SessionFile = supervise.StateLaunching, "", ""
 				seeded.PluginContract, seeded.CapabilityHash, seeded.ServingGeneration = 0, nil, 0
+			case slices.Contains(issue.queued, role):
+				seeded.State, seeded.Session, seeded.SessionFile, seeded.Locator = supervise.StateQueued, "", "", nil
+				seeded.PluginContract, seeded.CapabilityHash, seeded.ServingGeneration = 0, nil, 0
 			case slices.Contains(issue.failed, role):
 				seeded.State, seeded.Locator = supervise.StateFailed, nil
 			default:
@@ -125,9 +132,11 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 	rt := fake.NewRuntime()
 	rt.Now = clock.Now
 	conns := fake.NewConns()
-	sup := newSupervisor(ctx, st, podUpdateProject, "LEGION", t.TempDir(), quietLogger())
+	logs := &syncBuffer{}
+	log := slog.New(slog.NewJSONHandler(logs, nil))
+	sup := newSupervisor(ctx, st, podUpdateProject, "LEGION", t.TempDir(), log)
 	sup.deps = supervise.Deps{
-		Runtime: rt, Conns: conns, Store: st, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
+		Runtime: rt, Conns: conns, Store: st, Specs: outboxSpecs{}, Clock: clock, Log: log,
 		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     api.DaemonAPIVersion(),
@@ -160,12 +169,12 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 	}
 	records := record.NewStore()
 	rig := &fleetRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), sup: sup, rt: rt, pool: pool, records: records, clock: clock,
-		grants: credential.New(nil), handoffs: &fleetHandoffs{},
+		grants: credential.New(nil), handoffs: &fleetHandoffs{}, logs: logs, log: log,
 		tokens: tokens, workers: workers, pods: pods, noPod: map[string]bool{}}
 	rig.s = &supervision{
 		cfg: config.Config{Project: "LEGION", PodUpdateGrace: podUpdateGrace},
-		log: quietLogger(), plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
-			enqueue: (&workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: quietLogger()}).enqueueOutbox},
+		log: log, plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
+			enqueue: (&workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: log}).enqueueOutbox},
 		runtime: rt, supervisor: sup,
 		refreshGate: supervise.NewRefreshGate(0),
 	}
@@ -224,7 +233,7 @@ func (r *fleetRig) restart() *fleetRig {
 	rt := fake.NewRuntime()
 	rt.Now = r.clock.Now
 	conns := fake.NewConns()
-	sup := newSupervisor(r.ctx, st, podUpdateProject, "LEGION", r.t.TempDir(), quietLogger())
+	sup := newSupervisor(r.ctx, st, podUpdateProject, "LEGION", r.t.TempDir(), r.log)
 	sup.deps = r.sup.deps
 	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store = rt, conns, st
 	sup.deps.PodUpdateWithdrawn = st.PodUpdateWithdrawn
@@ -242,10 +251,10 @@ func (r *fleetRig) restart() *fleetRig {
 		conns.Register(token, workers[token])
 	}
 	next := &fleetRig{t: r.t, ctx: r.ctx, sup: sup, rt: rt, pool: r.pool, records: r.records, clock: r.clock,
-		grants: r.grants, handoffs: r.handoffs, tokens: r.tokens, workers: workers, pods: r.pods,
+		grants: r.grants, handoffs: r.handoffs, logs: r.logs, log: r.log, tokens: r.tokens, workers: workers, pods: r.pods,
 		noPod: maps.Clone(r.noPod)}
 	next.s = &supervision{
-		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: rt, supervisor: sup,
+		cfg: r.s.cfg, log: r.log, plan: r.s.plan, runtime: rt, supervisor: sup,
 		refreshGate: supervise.NewRefreshGate(0),
 	}
 	engine := workflow.New(r.records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
