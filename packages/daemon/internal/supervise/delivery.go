@@ -685,6 +685,9 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		return nil
 	}
 	if p.TaskLaunch != nil {
+		if m.claim.LastTurnStart.After(p.QueuedAt) {
+			return nil
+		}
 		if _, awaiting := m.timers[TimerTurn]; awaiting {
 			return nil
 		}
