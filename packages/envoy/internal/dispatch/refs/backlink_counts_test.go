@@ -811,17 +811,18 @@ func TestTheTiesAreTheEdgesThatNoTextStates(t *testing.T) {
 		order by target.asserted desc`, slices.Compact(stated)); err != nil {
 		t.Fatalf("state a fact of each kind out of each node: %v", err)
 	}
+	ofTexts := slices.DeleteFunc(slices.Clone(pmdoc.LinkKinds()), func(kind string) bool { return kind == graphstore.TupleDecidedBy })
 	rows, err := pool.Query(ctx, `
 		with edges as (
 			select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind from graph_edges
 			where not (from_kind in ('artifact', 'ask', 'comment', 'message', 'block', 'ask_block', 'comment_block', 'message_block', 'future')
 				and (kind = 'mentions' or kind = any($1::text[])))
 		)
-		select 'graph_edges', only.* from (select * from edges except all select * from graph_ties) only
+		select 'graph_edges', unshared.* from (select * from edges except all select * from graph_ties) unshared
 		union all
-		select 'graph_ties', only.* from (select * from graph_ties except all select * from edges) only
+		select 'graph_ties', unshared.* from (select * from graph_ties except all select * from edges) unshared
 		union all
-		select 'both', kind, '', from_kind, to_kind, '', null, count(*), null from graph_ties group by kind, from_kind, to_kind`, pmdoc.LinkKinds())
+		select 'both', kind, '', from_kind, to_kind, '', null, count(*), null from graph_ties group by kind, from_kind, to_kind`, ofTexts)
 	if err != nil {
 		t.Fatalf("compare the two views: %v", err)
 	}
