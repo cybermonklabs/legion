@@ -544,7 +544,7 @@ func (Secret) String() string { return redactedSecret }
 func (Secret) GoString() string { return redactedSecret }
 
 // Format writes [redacted] for every verb.
-func (s Secret) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(s)) }
+func (Secret) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(redactedSecret)) }
 
 // LogValue is [redacted].
 func (Secret) LogValue() slog.Value { return slog.StringValue(redactedSecret) }
