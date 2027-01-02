@@ -146,7 +146,7 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 	{
 		name:     "the item-blocks drain of a direct post",
-		file:     "internal/dispatch/refs/item_blocks.go",
+		file:     "internal/dispatch/refs/owed_item_blocks.go",
 		function: "IndexOwedItemBlocks",
 		ready:    readyDirectPostItemBlocksDrain,
 	},

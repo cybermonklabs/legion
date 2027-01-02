@@ -1,0 +1,49 @@
+{
+  "id": "20270102041000-dispatch-item-blocks-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/refs/item_blocks.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/refs/item_block_rows.go",
+    "packages/envoy/internal/dispatch/refs/item_indexing.go",
+    "packages/envoy/internal/dispatch/refs/item_window_rows.go",
+    "packages/envoy/internal/dispatch/refs/owed_item_blocks.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/refs/item_blocks.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/refs/item_blocks.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/refs/item_blocks.go",
+    "packages/envoy/internal/dispatch/refs/BUILD.bazel",
+    "packages/envoy/internal/dispatch/api/tests/rest/item_row_owner_lock_test.go",
+    "packages/dispatch/e2e/acceptance/root-deletes.txt"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/refs/item_blocks.go",
+    "packages/envoy/internal/dispatch/refs/item_block_rows.go",
+    "packages/envoy/internal/dispatch/refs/item_indexing.go",
+    "packages/envoy/internal/dispatch/refs/item_window_rows.go",
+    "packages/envoy/internal/dispatch/refs/owed_item_blocks.go",
+    "packages/envoy/internal/dispatch/refs/BUILD.bazel",
+    "packages/envoy/internal/dispatch/api/tests/rest/item_row_owner_lock_test.go",
+    "packages/dispatch/e2e/acceptance/root-deletes.txt"
+  ],
+  "patches": ["diffs/build.diff", "diffs/references.diff"],
+  "patches_base": "bb0e842efb3216a1dad1e410721b60b7d80be74b"
+}

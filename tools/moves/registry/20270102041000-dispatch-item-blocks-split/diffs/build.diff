@@ -1,0 +1,23 @@
+diff --git a/packages/envoy/internal/dispatch/refs/BUILD.bazel b/packages/envoy/internal/dispatch/refs/BUILD.bazel
+index 75228b4057b88f1aecb00eecbac52effe34b80bb..c4f8506000dc455da7ade7c482e975076feb7e4b 100644
+--- a/packages/envoy/internal/dispatch/refs/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/refs/BUILD.bazel
+@@ -66,7 +66,10 @@ go_library(
+         "issue_backlink_counts.go",
+         "issues.go",
+         "item_block_nodes.go",
++        "item_block_rows.go",
+         "item_blocks.go",
++        "item_indexing.go",
++        "item_window_rows.go",
+         "kept_counts.go",
+         "kept_counts_worker.go",
+         "moved_items.go",
+@@ -78,6 +81,7 @@ go_library(
+         "nohooks_cache_counts.go",
+         "one_source_seed.go",
+         "owed_blocks.go",
++        "owed_item_blocks.go",
+         "owner_reads.go",
+         "pending.go",
+         "prefix.go",
