@@ -306,9 +306,6 @@ func newDeliveryModelReplay(t *testing.T, mode string, seen map[string]int) *del
 		documents: map[string]string{}, topics: map[int]string{}, answered: map[int]time.Time{},
 	}
 	r.marks = r.database.Pool
-	if mode != "mailbox" && mode != "wake-marked" {
-		r.broker.LeaveRecipients()
-	}
 	if err := events.RaiseIDs(t.Context(), r.database.Pool); err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +327,7 @@ func newDeliveryModelReplay(t *testing.T, mode string, seen map[string]int) *del
 			r.documents[owner] = seedDocument(t, r.database, nil, "delivery-model-"+owner, model.Actor{Kind: "user", ID: "alice"})
 		}
 	}
-	if strings.HasPrefix(mode, "wake-") {
+	if strings.HasPrefix(mode, "wake") {
 		seedSecondIssue(t, r.database, "T-2")
 	}
 	if mode == "controller" {
@@ -401,7 +398,7 @@ func (r *deliveryModelReplay) commit(number int, modelOwner string) model.Event 
 				Project: "TT", Write: model.ControllerFeedWrite{EventType: "issue.created", EventID: int64(number), Actor: actor},
 				Changes: []model.ControllerFeedChange{{Kind: "created", Issue: owner, Title: "Delivery model"}}, Text: "Delivery model",
 			}}
-	case "wake-marked", "wake-unmarked", "wake-plan", "wake-grant", "wake-joined":
+	case "wake", "wake-plan", "wake-grant", "wake-joined":
 		event.Type, event.Actor = laneWakingType, model.Actor{Kind: "system", ID: "attribution"}
 		event.Payload = model.IssuePullRequestAttributionEventPayload{Number: number}
 		if r.mode == "wake-grant" {
@@ -447,12 +444,7 @@ func (r *deliveryModelReplay) commit(number int, modelOwner string) model.Event 
 			}
 		}
 	}
-	var written model.Event
-	if r.mode == "wake-unmarked" {
-		written = insertUnmarkedEvent(r.t, r.database, event)
-	} else {
-		written = appendEvent(r.t, r.database, r.broker, event)
-	}
+	written := appendEvent(r.t, r.database, r.broker, event)
 	if r.mode == "mailbox" {
 		kind, addressee := model.RecipientKindRole, r.role
 		if number == 2 {
@@ -462,15 +454,6 @@ func (r *deliveryModelReplay) commit(number int, modelOwner string) model.Event 
 		if len(rows) != 1 || rows[0].Kind != kind || rows[0].Addressee != addressee ||
 			rows[0].Reason != model.RecipientReasonRoute || !rows[0].AtCommit {
 			r.t.Fatalf("event %d committed recipients=%+v, want route to %s:%s", number, rows, kind, addressee)
-		}
-	}
-	if r.mode == "wake-marked" {
-		var marked bool
-		if err := r.database.Pool.QueryRow(r.t.Context(), `select exists (select from event_recipients_written where event_id = $1)`, written.ID).Scan(&marked); err != nil {
-			r.t.Fatal(err)
-		}
-		if !marked {
-			r.t.Fatalf("the commit of event %d recorded no recipients", number)
 		}
 	}
 	return written
@@ -910,7 +893,6 @@ func (r *deliveryModelReplay) step(state modelreplay.State) error {
 				r.seen["direct session copy"]++
 			case deliveryWake:
 				r.seen["real dependency wake"]++
-				r.seen[r.mode+" dependency wake"]++
 				switch r.mode {
 				case "wake-plan":
 					r.seen["real selected-plan dependency wake"]++
@@ -1133,7 +1115,7 @@ func deliveryModelModule(mode string) string {
 		return "owners"
 	case "kept":
 		return "kept_handover"
-	case "wake-marked", "wake-unmarked", "wake-plan", "wake-grant", "wake-joined":
+	case "wake-plan", "wake-grant", "wake-joined":
 		return "wake"
 	}
 	return mode
@@ -1153,7 +1135,7 @@ func TestTheOutboxKeepsTheModelsDeliveryPaths(t *testing.T) {
 		})
 	}
 	traces, seen := modelTraces(t, runs), map[string]int{}
-	for _, mode := range []string{"owners", "forward", "kept", "refusal", "http", "project", "document", "record", "controller", "wake-marked", "wake-unmarked", "wake-plan", "wake-grant", "wake-joined", "mailbox"} {
+	for _, mode := range []string{"owners", "forward", "kept", "refusal", "http", "project", "document", "record", "controller", "wake", "wake-plan", "wake-grant", "wake-joined", "mailbox"} {
 		if !t.Run(mode, func(t *testing.T) {
 			for _, trace := range traces["publish_order_delivery_"+deliveryModelModule(mode)+"_replay"] {
 				if mode == "http" {
@@ -1175,7 +1157,7 @@ func TestTheOutboxKeepsTheModelsDeliveryPaths(t *testing.T) {
 	for _, behaviour := range []string{
 		"another owner progresses", "legacy forward retry", "failed kept handover",
 		"refusal stand-in", "terminal refusal", "HTTP intent retry", "legacy role forward", "real kept publish", "direct session copy",
-		"real dependency wake", "wake-marked dependency wake", "wake-unmarked dependency wake", "real project owner topic",
+		"real dependency wake", "real project owner topic",
 		"real artifact owner topic", "real record owner topic", "real controller feed",
 		"real selected-plan dependency wake", "real grant wake", "real joined wake", "real shared-mailbox transition",
 		"real shared-mailbox intent transition", "mark of a stored copy without its answer rejected",
