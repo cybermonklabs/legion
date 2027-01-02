@@ -130,7 +130,6 @@ func allocateUntilKilled() {
 type standInHello struct {
 	pid    int
 	secret string
-	at     time.Time
 }
 
 type standInListener struct {
@@ -148,6 +147,8 @@ type standInListener struct {
 	closedBy   time.Time
 	slots      []int
 	exits      []bool
+	started    []time.Time
+	exited     []time.Time
 	renewed    time.Time
 	health     *agentwire.Health
 }
@@ -204,7 +205,6 @@ func (l *standInListener) serve(conn net.Conn) {
 	if _, err := fmt.Sscanf(line, "%d %s", &hello.pid, &hello.secret); err != nil {
 		return
 	}
-	hello.at = time.Now()
 	l.mu.Lock()
 	l.pids = append(l.pids, hello.pid)
 	behaviour := l.behaviours[0]
@@ -231,6 +231,7 @@ func (l *standInListener) Secret() []byte { return l.secret }
 
 func (l *standInListener) SetCloseStandardInput(closeIn func()) {
 	l.mu.Lock()
+	l.started = append(l.started, time.Now())
 	if l.stopped {
 		l.mu.Unlock()
 		closeIn()
@@ -284,6 +285,7 @@ func (l *standInListener) AgentExited(_ context.Context, stopping bool) (bool, e
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.exits = append(l.exits, stopping)
+	l.exited = append(l.exited, time.Now())
 	l.renewed = time.Time{}
 	return l.alone, nil
 }
@@ -292,6 +294,12 @@ func (l *standInListener) read() (slots []int, exits []bool, closedBy time.Time)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.slots), slices.Clone(l.exits), l.closedBy
+}
+
+func (l *standInListener) restarts() (started, exited []time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.started), slices.Clone(l.exited)
 }
 
 func (l *standInListener) awaitHello(t *testing.T) standInHello {
@@ -395,17 +403,20 @@ func TestAnAgentThatExitsAtOnceStartsAgainWithAGrowingWait(t *testing.T) {
 	run := superviseStandIn(t, listener, nil, bounds, clock.Real())
 	waits := []time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond, 800 * time.Millisecond,
 		800 * time.Millisecond, 800 * time.Millisecond, 800 * time.Millisecond}
-	hellos := []standInHello{listener.awaitHello(t)}
-	for range waits {
-		hellos = append(hellos, listener.awaitHello(t))
+	for range len(waits) + 1 {
+		listener.awaitHello(t)
+	}
+	started, exited := listener.restarts()
+	if len(started) <= len(waits) || len(exited) < len(waits) {
+		t.Fatalf("the listener saw %d starts and %d exits, want %d and %d", len(started), len(exited), len(waits)+1, len(waits))
 	}
 	for at, wait := range waits {
-		gap := hellos[at+1].at.Sub(hellos[at].at)
+		gap := started[at+1].Sub(exited[at])
 		if gap < wait {
-			t.Errorf("start %d came %v after the start before it, want at least the wait %v", at+2, gap, wait)
+			t.Errorf("start %d came %v after the agent before it exited, want at least the wait %v", at+2, gap, wait)
 		}
 		if gap > wait+4*time.Second {
-			t.Errorf("start %d came %v after the start before it, want the wait %v and the start's own time", at+2, gap, wait)
+			t.Errorf("start %d came %v after the agent before it exited, want the wait %v", at+2, gap, wait)
 		}
 	}
 	select {
