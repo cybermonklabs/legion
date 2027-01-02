@@ -53,7 +53,8 @@ func readFromPlacement(row, node string) string {
 				where first.from_kind = '` + blockKind + `' and first.from_id = ` + row + `.from_id and first.kind = '` + TuplePartOf + `' and first.to_kind <> '` + KindValue + `'
 				order by first.seq limit 1)
 			then ` + row + `.source_event = (
-				select placed.source_event from graph_tuples placed
-				where placed.seq = public.dispatch_block_live_placement(` + row + `.from_id))
+				select placed.source_event
+				from (select public.dispatch_block_live_placement(` + row + `.from_id) as seq offset 0) live
+				join graph_tuples placed on placed.seq = live.seq)
 			else false end)`
 }

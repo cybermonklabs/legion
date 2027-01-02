@@ -38,7 +38,7 @@ func treeReplied(kind, id string) string {
 func treePlacedUnder(kind, id string) string {
 	return `(select ` + PostKindSQL("p.to_kind") + ` || '/' || p.to_id from (
 			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
-		`t.from_kind = `+kind+` and t.from_id = `+id+` and t.kind = '`+TuplePartOf+`'
+		`t.from_kind = `+store.SearchValue(kind)+` and t.from_id = `+store.SearchValue(id)+` and t.kind = '`+TuplePartOf+`'
 				and t.to_kind <> '`+KindValue+`' and t.to_kind in (`+TreeUnderKindsSQL+`)`) + `
 		) p
 		where p.asserted
