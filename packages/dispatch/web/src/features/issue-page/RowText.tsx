@@ -32,6 +32,7 @@ import {
   rowReferenceNames,
   rowReferences,
   rowReferenceWords,
+  textNodesUnder,
 } from "./row-references";
 import { titleReading } from "./statement-rules";
 
@@ -40,11 +41,11 @@ export function rowTableKey({
   source,
 }: {
   readonly id: string;
-  readonly source?: TextSource;
-}): string | undefined {
+  readonly source?: TextSource | undefined;
+}): string {
   if (source?.kind === "artifact") return `${sourceTableKey(source)}:row:${id}`;
   if (source?.kind === "ask") return `${sourceTableKey(source)}:question`;
-  return undefined;
+  return `${source === undefined ? "row" : sourceTableKey(source)}:${id}`;
 }
 
 export function RowText({
@@ -61,7 +62,7 @@ export function RowText({
   onRedrawn?: () => void;
   source?: TextSource;
   tabStops?: boolean;
-  tableKey?: string;
+  tableKey?: string | undefined;
   tree?: DisplayTree;
 }): ReactNode {
   const { engine, failed } = useLoadedEngine();
@@ -189,17 +190,10 @@ export function withoutDirectiveLines(text: string): string {
 }
 
 function dropDirectiveLines(root: HTMLElement): void {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const texts: Text[] = [];
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (
-      node instanceof Text &&
-      node.data.includes(":::") &&
-      node.parentElement?.closest("code, pre") == null
-    ) {
-      texts.push(node);
-    }
-  }
+  const texts = textNodesUnder(
+    root,
+    (node) => node.data.includes(":::") && node.parentElement?.closest("code, pre") == null
+  );
   for (const text of texts) {
     const kept = withoutDirectiveLines(text.data);
     if (kept === text.data) continue;

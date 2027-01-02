@@ -17,6 +17,7 @@ import { asSession, replyRowId } from "./inbox-threads";
 import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import { COMMENT_TABLE_HEADERS, seedWideComment } from "./markdown-table-fixtures";
 import { expectLayout, expectPixels, readTable, WIDTH_TOLERANCE } from "./markdown-table-layout";
+import { POST_TABLE } from "./markdown-table-places";
 import {
   keepReading,
   LONG_PROSE,
@@ -42,7 +43,6 @@ import { seedWritingBoxes } from "./writing-boxes";
 
 const DESKTOP = { height: 900, width: 1652 };
 const WIDE = { height: 900, width: 1440 };
-const POST_TABLE = "div.dispatch-markdown table";
 
 // SLOW(>=2s): opens a live spec, edits it through the browser, and waits for the saved text.
 // If this test fails because it is brittle, delete it.

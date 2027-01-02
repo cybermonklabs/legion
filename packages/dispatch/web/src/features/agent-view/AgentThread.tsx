@@ -107,6 +107,16 @@ import { type LineHold, ScrollBeforeRows, useLiveFollow } from "./use-live-follo
 import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
+const AgentTableScope = createContext<string | undefined>(undefined);
+
+function usePartTableKey(): string | undefined {
+  const scope = useContext(AgentTableScope);
+  const turn = useTurnKey();
+  const { query } = useAui().part;
+  const part = query !== null && "index" in query ? query.index : 0;
+  return scope === undefined ? undefined : `${scope}:${turn}:${part}`;
+}
+
 const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
   const localizeAgentTimestamps = useAuiState(({ message }) => {
@@ -116,6 +126,7 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => {
   });
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
+  const tableKey = usePartTableKey();
   return (
     <MarkdownBody
       taskComments={WHOLE_TEXT}
@@ -126,6 +137,7 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => {
       resolveReferences={!running}
       softBreaks="line"
       surface="agent-turn-text"
+      tableKey={tableKey}
       wholeText
     />
   );
@@ -145,6 +157,7 @@ const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
   const seconds = useThoughtSeconds(thinking);
   const [expanded, setExpanded] = useState(true);
   const wordsId = useId();
+  const tableKey = usePartTableKey();
   return (
     <div className={`my-1 text-xs ${textMutedOnCanvas}`} data-testid="agent-reasoning">
       <DisclosureButton
@@ -155,7 +168,11 @@ const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
       >
         {thinking ? "Thinking…" : seconds === undefined ? "Reasoning" : `Thought for ${seconds} s`}
       </DisclosureButton>
-      {expanded ? <ReasoningBody id={wordsId} text={text} /> : <div id={wordsId} />}
+      {expanded ? (
+        <ReasoningBody id={wordsId} tableKey={tableKey} text={text} />
+      ) : (
+        <div id={wordsId} />
+      )}
     </div>
   );
 };
@@ -762,8 +779,10 @@ export interface AgentTranscriptProps {
   ownSendCount: number;
   replayCount: number;
   resetKey: string;
+  sessionId: string;
   showRest?: (() => void) | undefined;
   storedPending?: boolean | undefined;
+  subagentId?: string | undefined;
   testId?: string | undefined;
 }
 
@@ -784,10 +803,16 @@ export function AgentTranscript({
   ownSendCount,
   replayCount,
   resetKey,
+  sessionId,
   showRest,
   storedPending,
+  subagentId,
   testId = "agent-thread",
 }: AgentTranscriptProps): ReactNode {
+  const tableScope =
+    subagentId === undefined
+      ? `agent:${sessionId}`
+      : `agent-subagent:${JSON.stringify([sessionId, subagentId])}`;
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const floorSpacer = useRef<HTMLDivElement>(null);
   const follow = useLiveFollow({
@@ -894,7 +919,9 @@ export function AgentTranscript({
             </ThreadPrimitive.Empty>
             <ReasoningThread.Provider value={reasoningThread}>
               <ToolRunsProvider breaks={gapControls}>
-                <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+                <AgentTableScope.Provider value={tableScope}>
+                  <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+                </AgentTableScope.Provider>
               </ToolRunsProvider>
             </ReasoningThread.Provider>
           </div>
@@ -1053,6 +1080,7 @@ export function AgentThread({
               ownSendCount={ownSendCount}
               replayCount={replayCount}
               resetKey={resetKey}
+              sessionId={sessionId}
               showRest={showRest}
               storedPending={storedPending}
             />

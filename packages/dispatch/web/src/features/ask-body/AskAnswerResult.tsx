@@ -13,7 +13,7 @@ import { AskApprovalLink } from "./AskApprovalLink";
 import { AskOptionList } from "./AskOptionList";
 import { AnswerResultDrawn } from "./answer-result-drawn";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
-import type { AskPalette, AskTextRenderer } from "./ask-text";
+import { type AskPalette, type AskTextRenderer, askAnswerTableKey } from "./ask-text";
 
 function Answerer({
   answer,
@@ -65,14 +65,13 @@ export function AskAnswerResult({
           markdown: answer.text,
           source,
           surface: "answered-ask",
-          tableKey: `ask:${ask.id}:answer`,
+          tableKey: askAnswerTableKey(ask.id),
           tree: answer.text_tree,
         });
   const approval = approvalAnswer(ask);
   const options = ask.options ?? [];
   const chosen = answer.selected ?? [];
   const picked = options.filter((option) => chosen.includes(option.label));
-  const others = options.filter((option) => !chosen.includes(option.label));
   const only = picked.length === 1 ? picked[0] : undefined;
   const instruction = only?.description === "" ? undefined : only?.description;
   const tone =
@@ -144,10 +143,11 @@ export function AskAnswerResult({
               <AskOptionList
                 bare
                 label={ASK_RECORD_WORDS.chosen}
-                options={picked}
+                options={options}
                 palette={palette}
                 renderText={renderText}
                 selected={chosen}
+                show="selected"
                 source={source}
                 spaced={false}
               />
@@ -181,17 +181,18 @@ export function AskAnswerResult({
           </p>
         </div>
       </div>
-      {others.length === 0 ? null : (
+      {picked.length === options.length ? null : (
         <div className="mx-px mt-3 flex gap-2 px-3">
           <span aria-hidden className="size-5 shrink-0" />
           <div className="min-w-0 grow">
             <AskOptionList
               bare
               heading={ASK_RECORD_WORDS.not_chosen}
-              options={others}
+              options={options}
               palette={palette}
               renderText={renderText}
-              selected={[]}
+              selected={chosen}
+              show="unselected"
               source={source}
               spaced={false}
             />

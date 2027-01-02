@@ -164,6 +164,8 @@ export function SubagentTranscript({
                   ownSendCount={0}
                   replayCount={transcript.replaced}
                   resetKey={transcriptCursor}
+                  sessionId={sessionId}
+                  subagentId={subagent.id}
                   testId="agent-subagent-thread"
                 />
               </RememberedSubagents.Provider>

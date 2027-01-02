@@ -120,12 +120,18 @@ export function useEditorTableFrames(
   version?: number,
   stable = true
 ): {
+  readonly indexedTableKey: string;
   readonly openTableFrames: () => TableFrameOptions;
   readonly tables: EditorTables;
 } {
   const views = useMarkdownTableViews();
   return useMemo(() => {
-    const reports = reportTables(views, JSON.stringify([artifact, version ?? null]), stable);
-    return { openTableFrames: reports.build, tables: { reports, stable, views } };
+    const scope = JSON.stringify([artifact, version ?? null]);
+    const reports = reportTables(views, scope, stable);
+    return {
+      indexedTableKey: `${scope}:table`,
+      openTableFrames: reports.build,
+      tables: { reports, stable, views },
+    };
   }, [artifact, stable, version, views]);
 }

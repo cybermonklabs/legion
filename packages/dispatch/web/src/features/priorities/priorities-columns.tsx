@@ -136,6 +136,7 @@ function TitleCell({ item }: { item: PriorityItem }) {
           onKeptChange={(texts) => actions.onKeep(id, texts)}
           onSave={(next, from, on) => actions.onDescribe(item, next, from, on)}
           references={references}
+          tableKey={`priority:${id}`}
         />
       ) : description === "" ? null : (
         <PlainText

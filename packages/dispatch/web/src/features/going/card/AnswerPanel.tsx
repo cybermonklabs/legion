@@ -256,6 +256,7 @@ function AnswerBody({
               referenceText={inText.join(" ")}
               softBreaks="line"
               surface="agent-turn-text"
+              tableKey={answer.runId === undefined ? undefined : `going-answer:${answer.runId}`}
               taskComments={WHOLE_TEXT}
             />
           </div>

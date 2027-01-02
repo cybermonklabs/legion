@@ -19,7 +19,7 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
 
-- Markdown tables in live and earlier document versions draw inside a scroll box owned by the proof editor's table node view.
+- In the proof editor, Markdown tables in live documents, earlier document versions and priority descriptions draw inside a scroll box owned by the table node view.
   Text that needs to wrap contributes at most 24 em to a column's minimum width, and header controls add their width separately.
   Short columns keep their natural width.
   Wrapping columns use the remaining pane width.
@@ -39,7 +39,9 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   A copy of a whole table gives its matching rows in the order shown.
 
 - Block Markdown in posts uses the same table frame and page controls as documents.
-  The renderer pairs each frame with its source table node and restores the view by post and table ordinal after a repaint.
+  The renderer pairs each frame with its source table node and restores its view after a repaint using the source key and the table's position among the tables in that source.
+  The source key identifies the record and, where needed, the field that supplies the text, such as an ask's question or answer.
+  A Markdown body without a source key uses a key tied to that rendered instance.
   When a paged table with unchanged headers repaints on the same surface, the replacement keeps the last completed column minimums while the new rows are measured.
   The first 50 rows are drawn without a row model, which is loaded on a sort or a press on Search and filter.
   The inline preview paths draw no controls.

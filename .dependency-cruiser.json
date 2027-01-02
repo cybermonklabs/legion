@@ -166,6 +166,7 @@
           "^packages/dispatch/web/src/features/doc/document-references\\.tsx$",
           "^packages/dispatch/web/src/features/doc/drawn-titles\\.ts$",
           "^packages/dispatch/web/src/features/doc/editor-attributes\\.ts$",
+          "^packages/dispatch/web/src/features/doc/editor-table-frames\\.tsx$",
           "^packages/dispatch/web/src/features/doc/editor\\.ts$",
           "^packages/dispatch/web/src/features/doc/form-refusals\\.ts$",
           "^packages/dispatch/web/src/features/doc/highlight\\.ts$",

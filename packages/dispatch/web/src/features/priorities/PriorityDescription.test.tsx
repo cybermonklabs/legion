@@ -3,13 +3,16 @@ import type { DisplayTree, ReferenceTarget } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { BeforeEffects, stepBeforeEffects } from "../../__tests__/before-effects";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
+import { answerRequests } from "../../__tests__/network";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
 import { api } from "../../api/client";
+import { MarkdownTableViewsProvider } from "../../components/markdown-table-state";
 import type { CreateEditor } from "../doc/editor";
 import { EDITOR_BOXES } from "../doc/editor-attributes";
 import { DocumentRuntime } from "../doc/runtime";
@@ -76,21 +79,24 @@ function described(
   ): ReactNode => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <DocumentRuntime.Provider value={runtime}>
-          <PriorityDescription
-            canWrite={writer}
-            description={text}
-            descriptionTree={reading}
-            descriptionTreeExact={readingExact}
-            label="Description of P1"
-            references={references}
-            onSave={(next, from, on) => {
-              madeOn.push(on);
-              return onSave(next, from);
-            }}
-          />
-          <BeforeEffects step={step} />
-        </DocumentRuntime.Provider>
+        <MarkdownTableViewsProvider>
+          <DocumentRuntime.Provider value={runtime}>
+            <PriorityDescription
+              canWrite={writer}
+              description={text}
+              descriptionTree={reading}
+              descriptionTreeExact={readingExact}
+              label="Description of P1"
+              references={references}
+              tableKey="priority:p1"
+              onSave={(next, from, on) => {
+                madeOn.push(on);
+                return onSave(next, from);
+              }}
+            />
+            <BeforeEffects step={step} />
+          </DocumentRuntime.Provider>
+        </MarkdownTableViewsProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -597,6 +603,71 @@ test("the titles the priorities read answers stand in the drawn text and in the 
   }
 });
 
+const DESCRIPTION_TABLE = "| Host | Work |\n| --- | --- |\n| Daemon | Ready |";
+
+test("the mounted read-only priority description draws its table in a frame", async () => {
+  const { editor } = described(DESCRIPTION_TABLE, false, displayTree(DESCRIPTION_TABLE), true);
+  const { box } = await editor();
+  expect(box.getAttribute("aria-readonly")).toBe("true");
+  const table = within(box).getByRole("table");
+  expect(within(table).getByRole("cell", { name: "Daemon" })).toBeDefined();
+  expect(table.closest("[data-markdown-table-frame]")).not.toBeNull();
+});
+
+test.each([
+  ["without reference titles", undefined],
+  ["with reference titles", CITED],
+] as const)(
+  "the priority description sorts before its editor resolves and keeps that sort when it opens, %s",
+  async (_case, references) => {
+    answerRequests(
+      http.get("/api/v1/issues/CORE-2/summary", () =>
+        Response.json({
+          documents: [],
+          key: "CORE-2",
+          project: "CORE",
+          status: "in_progress",
+          title: "Fix the thing",
+        })
+      )
+    );
+    const text = `${DESCRIPTION_TABLE}\n| Client | Ship dispatch://CORE-2 first |`;
+    const building = Promise.withResolvers<void>();
+    const { editor, onSave, scope } = described(
+      text,
+      false,
+      displayTree(text),
+      true,
+      building.promise,
+      references
+    );
+    const table = await scope.findByRole("table");
+    expect(scope.queryByRole("textbox", { hidden: true, name: "Description of P1" })).toBeNull();
+    expect(within(table).getByRole("cell", { name: "Daemon" })).toBeDefined();
+    expect(table.closest("[data-markdown-table-frame]")).not.toBeNull();
+    if (references !== undefined) {
+      expect(titlesIn(table)).toEqual([
+        "dispatch://CORE-2 | CORE-2, In progress, Fix the thing |  CORE-2",
+      ]);
+    }
+    await userEvent
+      .setup()
+      .click(await within(table).findByRole("button", { name: "Sort by Host" }));
+    const sorted = (inside: Element) =>
+      Array.from(
+        inside.querySelectorAll("[data-markdown-table-projected]:not([hidden]) td:first-child"),
+        (cell) => cell.textContent
+      );
+    await waitFor(() => expect(sorted(table)).toEqual(["Client", "Daemon"]));
+    await act(async () => building.resolve());
+    const { box } = await editor();
+    expect(box.contains(table)).toBe(false);
+    await waitFor(() => expect(sorted(box)).toEqual(["Client", "Daemon"]));
+    await act(settle);
+    expect(onSave).not.toHaveBeenCalled();
+  }
+);
+
 test("the server's text in the editor's own reading of the text the edit started from is no change, and leaves the reader's typing", async () => {
   const { editor, onSave, rerender, scope } = described(OUTLINE);
   const { box, handle } = await editor();
@@ -776,6 +847,7 @@ test("a writer's write answered after the server said it cannot read the old tex
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
     });
+    await act(settle);
   });
   view.unmount();
   expect(onSave).toHaveBeenCalledTimes(1);
@@ -843,6 +915,7 @@ test("a writer's write answered after the editor drew another person's reading i
     rerender(PLAN_WRITTEN, true, asText(PLAN_WRITTEN), false);
     drawsReading(box, PLAN_WRITTEN);
     expect(scope.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
+    await act(settle);
   });
   expect(onSave.mock.calls).toEqual([[PLAN_WRITTEN, PLAN]]);
 });
@@ -862,6 +935,7 @@ test("Use my text beside an editor the reader does not write in, drawn from the 
     rerender(PLAN, true, PLAN_AS_TEXT, false);
     rerender(ELSEWHERE, true, asText(ELSEWHERE), false);
     drawsReading(box, ELSEWHERE);
+    await act(settle);
   });
   const reading = handle.getMarkdown();
   const notice = scope.getByRole("alert", { name: "Description of P1, changed by another person" });

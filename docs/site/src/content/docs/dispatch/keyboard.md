@@ -268,8 +268,8 @@ The `t` chords of the [Issue](#issue) keys and the `g` chords of the [Global](#g
 | `Tab` / `Shift+Tab` | Put the row, or the row being written, one level in / one level out |
 | `.` / `,` | Zoom into the row / zoom back out one level |
 | `n` / `q` | Next proposal that waits for you / next open question |
-| `f` | Go to the next link in the row: in its words, then a check's **Serves** link and the decisions under a statement; after the last, the first again. `Enter` opens the focused link |
-| `Escape` | From a link or control in a row, go back to the row; from the row, leave the tree for the next control after it |
+| `f` | Move focus through links on chips, then other links, available buttons and disclosures (including table controls), and open table search fields. Links can appear in the row's words, in a check's **Serves** field, or in decisions under a statement. Skip hidden table links and wrap to the first item after the last. Press `Enter` to follow a link or activate a button or disclosure |
+| `Escape` | From a link or control, go back to the row. If you leave a table search field this way, the next `f` continues from that field. From the row, leave the tree for the next control after it |
 | `1` – `9`, `0` | Pick a numbered option of the question |
 | `a` | Accept the proposal |
 | `e` | Edit the proposal's words in place |

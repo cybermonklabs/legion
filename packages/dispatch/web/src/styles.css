@@ -1374,7 +1374,9 @@ th:has(> [data-markdown-table-header]) {
   font-weight: 600;
 }
 
-[data-node-words] .dispatch-markdown :where(p, ul, ol, pre, blockquote, table) {
+[data-node-words]
+  .dispatch-markdown
+  :where(p, ul, ol, pre, blockquote, table, [data-markdown-table-frame]) {
   margin: 0 0 calc(var(--spacing) * 2);
 }
 
@@ -1537,7 +1539,9 @@ th:has(> [data-markdown-table-header]) {
   .proof-typed-block-ask
   [data-dispatch-ask-footer]
   .dispatch-markdown
-  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
+  :is(p, ul, ol, blockquote, pre):not(
+    :where(th > p, td > p, [data-markdown-table-header-text] > p)
+  ) {
   margin-block: calc(var(--spacing) * 4);
 }
 

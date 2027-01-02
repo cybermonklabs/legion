@@ -1,11 +1,12 @@
 import { beforeAll, expect, mock, spyOn, test } from "bun:test";
-import type { Ask, AskWithTrees } from "@legion/contracts";
+import type { Ask, AskRead, AskWithTrees } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { precedes } from "../../__tests__/document-order";
 import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { pickNamed } from "../../__tests__/list-picks";
 import {
@@ -14,13 +15,18 @@ import {
   answerIssueComments,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { askThreadQuery, whoAmIQuery } from "../../api/queries";
+import { MarkdownTableViewsProvider } from "../../components/markdown-table-state";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
+import { rowText } from "../dashboard/row-text";
 import { AskCard } from "../inbox/AskCard";
-import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
+import { answeredAsk, firstAnswer, renderCard, thread } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { askTextSource } from "../refs/text-references";
+import { AskCompletionCard } from "./AskCompletionCard";
 import { AskHandOn } from "./AskHandOn";
+import { AskOptionList } from "./AskOptionList";
 import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
 
 beforeAll(warmMarkdownRenderer);
@@ -47,7 +53,7 @@ function approvalAsk(): Ask {
   });
 }
 
-function draw(node: ReactNode) {
+function draw(node: ReactNode, initialThread?: AskRead) {
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -59,9 +65,310 @@ function draw(node: ReactNode) {
     kind: "user",
     login: "alice",
   });
+  if (initialThread !== undefined) {
+    queryClient.setQueryData(askThreadQuery(initialThread.ask.id).queryKey, initialThread);
+  }
   const { view } = renderCard(node, queryClient);
   return view;
 }
+
+const LABEL_TABLE = "| Check |\n| - |\n| Two |\n| One |";
+const DESCRIPTION_TABLE = "| Check |\n| - |\n| Delta |\n| Alpha |";
+const OPTION_TABLES = [
+  { description: DESCRIPTION_TABLE, label: LABEL_TABLE },
+  { label: "| Check |\n| - |\n| Zebra |\n| Apple |" },
+];
+
+async function checkFieldTableSorts(root: HTMLElement, siblingOption = false) {
+  const headerFor = async (name: string) => {
+    const table = (await within(root).findByRole("cell", { name })).closest("table");
+    if (table === null) throw new Error(`no table contains ${name}`);
+    return within(table).getByRole("columnheader", { name: /^Check/u });
+  };
+  const first = await headerFor("Two");
+  const second = await headerFor("Delta");
+  const third = siblingOption ? await headerFor("Zebra") : undefined;
+  const user = userEvent.setup();
+  await user.click(within(first).getByRole("button", { name: "Sort by Check" }));
+  await waitFor(() => expect(first).toHaveAttribute("aria-sort", "ascending"));
+  await afterFrameAndTasks();
+  expect(second).not.toHaveAttribute("aria-sort");
+  if (third !== undefined) expect(third).not.toHaveAttribute("aria-sort");
+  await user.click(within(second).getByRole("button", { name: "Sort by Check" }));
+  await waitFor(() => expect(second).toHaveAttribute("aria-sort", "ascending"));
+  expect(first).toHaveAttribute("aria-sort", "ascending");
+  if (third !== undefined) expect(third).not.toHaveAttribute("aria-sort");
+}
+
+test.each(["active", "quiet", "bare record"] as const)(
+  "Dashboard option tables sort by field and option in the %s view",
+  async (place) => {
+    const ask = openAsk({ options: OPTION_TABLES });
+    const view = draw(
+      <MarkdownTableViewsProvider>
+        {place === "active" ? (
+          <DashboardAskBody ask={ask} />
+        ) : (
+          <AskOptionList
+            bare={place === "bare record"}
+            options={OPTION_TABLES}
+            quiet={place === "quiet"}
+            renderText={rowText}
+            selected={[]}
+            source={askTextSource(ask)}
+          />
+        )}
+      </MarkdownTableViewsProvider>
+    );
+    try {
+      await checkFieldTableSorts(view.container, true);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("Dashboard tables in a resolved question and its reason sort independently", async () => {
+  const ask = openAsk({
+    options: [],
+    question: LABEL_TABLE,
+    resolution: {
+      actor: { id: "alice", kind: "user" },
+      at: "2026-10-08T03:00:00Z",
+      kind: "declined",
+      reason: DESCRIPTION_TABLE,
+    },
+    state: "resolved",
+  });
+  const view = draw(
+    <MarkdownTableViewsProvider>
+      <DashboardAskBody ask={ask} />
+    </MarkdownTableViewsProvider>
+  );
+  try {
+    await checkFieldTableSorts(view.container);
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each(["answered", "resolved"] as const)(
+  "Dashboard keeps current and previous option tables independent in a %s ask with tied edits",
+  async (state) => {
+    const label = "Run release checks";
+    const options = (description: string) => [{ description, label }];
+    const editedAt = "2026-10-08T00:40:00Z";
+    const fields = { edited_at: editedAt, options: options(LABEL_TABLE) };
+    const ask =
+      state === "answered"
+        ? answeredAsk(fields)
+        : openAsk({
+            ...fields,
+            resolution: {
+              actor: { id: "alice", kind: "user" },
+              at: "2026-10-08T03:00:00Z",
+              kind: "declined",
+              reason: "Already handled.",
+            },
+            state,
+          });
+    const view = draw(
+      <MarkdownTableViewsProvider>
+        <DashboardAskBody ask={ask} />
+      </MarkdownTableViewsProvider>,
+      {
+        ...thread(ask),
+        edits: [
+          {
+            description: "| Check |\n| - |\n| Zebra |\n| Apple |",
+            question: "| Release |\n| - |\n| West |\n| East |",
+          },
+          { description: DESCRIPTION_TABLE, question: "| Release |\n| - |\n| South |\n| North |" },
+        ].map(({ description, question }) => ({
+          at: editedAt,
+          edited_by: ASKER,
+          previous: {
+            multiple: false,
+            options: options(description),
+            question,
+            urgency: "med",
+          },
+        })),
+      }
+    );
+    try {
+      const user = userEvent.setup();
+      const history = await within(view.container).findByText("Show 2 previous versions", {
+        selector: "summary",
+      });
+      await user.click(history);
+      await checkFieldTableSorts(view.container, true);
+      const tableOf = (cell: string) =>
+        within(view.container).getByRole("cell", { name: cell }).closest("table");
+      const earliest = tableOf("West");
+      const latest = tableOf("South");
+      if (earliest === null || latest === null) throw new Error("missing earlier question table");
+      await user.click(within(earliest).getByRole("button", { name: "Sort by Release" }));
+      await waitFor(() =>
+        expect(within(earliest).getByRole("columnheader", { name: /^Release/u })).toHaveAttribute(
+          "aria-sort",
+          "ascending"
+        )
+      );
+      await afterFrameAndTasks();
+      expect(within(latest).getByRole("columnheader", { name: /^Release/u })).not.toHaveAttribute(
+        "aria-sort"
+      );
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test.each(["compact", "framed"] as const)(
+  "tied earlier answers keep separate table sorts in the %s ask",
+  async (place) => {
+    const current = {
+      ...firstAnswer,
+      at: "2026-10-08T02:00:00Z",
+      selected: ["Hold"],
+      text: DESCRIPTION_TABLE,
+    };
+    const ask = answeredAsk({
+      answer: current,
+      options: [{ label: "Ship **west**" }, { label: "Ship **south**" }, { label: "Hold" }],
+      question: LABEL_TABLE,
+    });
+    const view = draw(
+      <MarkdownTableViewsProvider>
+        <AskCompletionCard
+          answers={[
+            {
+              ...firstAnswer,
+              selected: ["Ship **west**"],
+              text: "| Check |\n| - |\n| West |\n| East |",
+            },
+            {
+              ...firstAnswer,
+              selected: ["Ship **south**"],
+              text: "| Check |\n| - |\n| South |\n| North |",
+            },
+            current,
+          ]}
+          artifactSlug={undefined}
+          ask={ask}
+          edits={[]}
+          framed={place === "framed"}
+        />
+      </MarkdownTableViewsProvider>
+    );
+    try {
+      const scope = within(view.container);
+      const questionCell = await scope.findByRole("cell", { name: "Two" });
+      const answerCell = await scope.findByRole("cell", { name: "Delta" });
+      const summary = scope.getByText("Show 2 earlier answers", { selector: "summary" });
+      const history = summary.closest("details");
+      const question = questionCell.closest("table");
+      const answer = answerCell.closest("table");
+      if (history === null || question === null || answer === null) {
+        throw new Error("missing completed ask sections");
+      }
+      const user = userEvent.setup();
+      await user.click(summary);
+      const archived = within(history);
+      const [first, second] = await archived.findAllByRole("table");
+      if (first === undefined || second === undefined) throw new Error("missing earlier answers");
+      expect(within(first).getByRole("cell", { name: "West" })).toBeInTheDocument();
+      expect(within(second).getByRole("cell", { name: "South" })).toBeInTheDocument();
+      expect(archived.getByText("west", { selector: "strong" })).toBeInTheDocument();
+      expect(archived.getByText("south", { selector: "strong" })).toBeInTheDocument();
+      const header = (table: HTMLElement) =>
+        within(table).getByRole("columnheader", { name: /^Check/u });
+      await user.click(within(first).getByRole("button", { name: "Sort by Check" }));
+      await waitFor(() => expect(header(first)).toHaveAttribute("aria-sort", "ascending"));
+      await afterFrameAndTasks();
+      expect(header(second)).not.toHaveAttribute("aria-sort");
+      expect(header(question)).not.toHaveAttribute("aria-sort");
+      expect(header(answer)).not.toHaveAttribute("aria-sort");
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("Dashboard keeps a description table sorted when only its option label changes", async () => {
+  const option = { description: DESCRIPTION_TABLE, label: "Smoke checks" };
+  const other = { label: "Full checks" };
+  const ask = openAsk({ options: [option, other] });
+  const card = (record: Ask) => (
+    <MarkdownTableViewsProvider>
+      <DashboardAskBody ask={record} />
+    </MarkdownTableViewsProvider>
+  );
+  const { view, rerender } = renderCard(card(ask));
+  try {
+    const scope = within(view.container);
+    const original = await scope.findByRole("columnheader", { name: /^Check/u });
+    await userEvent.setup().click(within(original).getByRole("button", { name: "Sort by Check" }));
+    await waitFor(() => expect(original).toHaveAttribute("aria-sort", "ascending"));
+
+    rerender(
+      card({
+        ...ask,
+        edited_at: "2026-10-08T00:40:00Z",
+        options: [{ ...option, label: "Quick checks" }, other],
+      })
+    );
+    const renamed = await scope.findByRole("radio", { name: /^Quick checks/u });
+    const row = renamed.closest("label");
+    if (row === null) throw new Error("the renamed option did not draw its row");
+    const table = await within(row).findByRole("table");
+    await waitFor(
+      () => {
+        expect(within(table).getByRole("columnheader", { name: /^Check/u })).toHaveAttribute(
+          "aria-sort",
+          "ascending"
+        );
+        expect(
+          [...table.querySelectorAll("[data-markdown-table-projected] td")].map(
+            (cell) => cell.textContent
+          )
+        ).toEqual(["Alpha", "Delta"]);
+      },
+      { container: table }
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("block option tables keep their source positions across chosen and unchosen lists", async () => {
+  const ask = answeredAsk({
+    answer: { ...firstAnswer, selected: ["Quick checks", "Manual checks"], text: null },
+    multiple: true,
+    options: [
+      { description: DESCRIPTION_TABLE, label: "Full checks" },
+      { description: LABEL_TABLE, label: "Quick checks" },
+      { label: "Manual checks" },
+    ],
+  });
+  const view = draw(
+    <MarkdownTableViewsProvider>
+      <AskCompletionCard
+        artifactSlug={undefined}
+        ask={ask}
+        edits={[]}
+        framed
+        renderText={rowText}
+      />
+    </MarkdownTableViewsProvider>
+  );
+  try {
+    await checkFieldTableSorts(view.container);
+  } finally {
+    view.unmount();
+  }
+});
 
 function wordsByKey<Table>(): Table {
   return new Proxy({}, { get: (_table, key) => String(key) }) as Table;

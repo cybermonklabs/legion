@@ -53,12 +53,14 @@ interface IssueChip {
 
 const NO_CHIPS: readonly IssueChip[] = [];
 
-export function finishBlock(element: HTMLElement): void {
-  drawTaskCheckboxes(element);
-  for (const item of element.querySelectorAll("li[data-spread='false']")) {
-    const paragraph = item.firstElementChild;
-    if (item.childElementCount === 1 && paragraph?.tagName === "P") {
-      paragraph.replaceWith(...paragraph.childNodes);
+export function finishBlock(element: HTMLElement, variant: "block" | "editor" = "block"): void {
+  if (variant === "block") {
+    drawTaskCheckboxes(element);
+    for (const item of element.querySelectorAll("li[data-spread='false']")) {
+      const paragraph = item.firstElementChild;
+      if (item.childElementCount === 1 && paragraph?.tagName === "P") {
+        paragraph.replaceWith(...paragraph.childNodes);
+      }
     }
   }
   if (element.querySelector("table") !== null) loadedTablePart()?.frameTables(element);
@@ -90,7 +92,7 @@ const paintBlock: PaintMarkdown = (
   markFirstTextBlock(element, element.getAttribute("elementtiming"));
 };
 
-function blockSerializer(
+export function blockSerializer(
   serializer: MarkdownEngine["serializer"],
   drawn: ProseMirrorNode,
   tableKey: string | undefined
@@ -309,7 +311,7 @@ type MarkdownBodyProps = {
   source?: TextSource;
   standaloneParagraphs?: boolean;
   surface?: DispatchReadingSurface;
-  tableKey?: string;
+  tableKey?: string | undefined;
   taskComments: TaskCommentScope;
   tree?: DisplayTree;
   wholeText?: boolean;

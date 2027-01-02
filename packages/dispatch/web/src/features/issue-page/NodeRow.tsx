@@ -823,7 +823,11 @@ export function AskAnswer({
             markdown={answer.text}
             source={node.source}
             tabStops={tabStops}
-            tableKey={node.source?.kind === "ask" ? `ask:${node.source.id}:answer` : undefined}
+            tableKey={
+              node.source?.kind === "ask"
+                ? `ask:${node.source.id}:answer`
+                : rowTableKey({ id: `${node.id}:answer`, source: node.source })
+            }
             tree={answer.textTree}
           />
         </div>

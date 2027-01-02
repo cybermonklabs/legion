@@ -586,6 +586,7 @@ function ResolvedOutcome({
             markdown: reason,
             source: askTextSource(ask),
             surface: "resolved-ask",
+            tableKey: `ask:${ask.id}:resolution-reason`,
             tree: resolution.reason_tree,
             variant: "inline",
           })}

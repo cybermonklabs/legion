@@ -908,7 +908,7 @@ function Check({
               markdown={node.text}
               source={node.source}
               tabStops
-              tableKey={rowTableKey(node)}
+              tableKey={rowTableKey({ id: row, source: node.source })}
               tree={node.tree}
             />
           </div>
@@ -1056,7 +1056,12 @@ function LatestResult({
       </p>
       {result.text === "" ? null : (
         <div className={`mt-1 min-w-0 text-sm break-words ${pageWordsText}`} data-node-words="">
-          <RowText markdown={result.text} tabStops tree={result.tree} />
+          <RowText
+            markdown={result.text}
+            tabStops
+            tableKey={rowTableKey({ id: result.id })}
+            tree={result.tree}
+          />
         </div>
       )}
       {opened ? (

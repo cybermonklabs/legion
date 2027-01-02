@@ -19,16 +19,21 @@ import {
   editorDocument,
   installEditorHandles,
   openFromSidebar,
+  openSpec,
   placeCaret,
   placeCaretAtEnd,
 } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
+import { expectIssuePageDrawn, focusRow, READER, rowWords } from "./issue-page-g";
+import { withIssuePage } from "./issue-page-option";
 import {
   COMMENT_MIXED_VALUES,
   COMMENT_TABLE_HEADERS,
   seedWideComment,
   tableMarkdown,
 } from "./markdown-table-fixtures";
+import { expectLayout, readTable } from "./markdown-table-layout";
+import { tableIn, visitBlockPlaces } from "./markdown-table-places";
 import { engineTables } from "./read-back";
 import { isPhone } from "./reading-pane";
 import { conversationTurn, expandedComment, expectIssueReference } from "./reference-surfaces";
@@ -36,6 +41,7 @@ import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { pressFinger } from "./touch";
 import { assertPageFits } from "./unclipped";
+import { asUser } from "./users";
 
 function cellsOf(markdown: string): string {
   return markdown
@@ -56,13 +62,22 @@ const source = `| Item | Note |
 
 const sourceOrder = ["10", "item-1075", "", "Banana", "9", "item-998", "apple"];
 
+const seededMixedOrder = [
+  ...COMMENT_MIXED_VALUES,
+  ...COMMENT_MIXED_VALUES,
+  ...COMMENT_MIXED_VALUES,
+  ...COMMENT_MIXED_VALUES,
+  "item-1075",
+  "item-998",
+];
+const seededCodeOrder = codes(Array.from({ length: 30 }, (_, index) => (index % 25) + 1));
+
 // SLOW(>=2s): opens one stored document in two browser contexts and reads back the saved text.
 test("a document table sorts both ways and returns to document order @phone @webkit @firefox", async ({
   browser,
   page,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", spec: source, title: "Release checks" });
+  const { issue } = await seedWideComment({ includeSpec: true });
   const artifactId = issue.primary_artifact_id;
   const before = (await getArtifactText(artifactId)).markdown;
   const versions = (await getArtifact(artifactId)).versions;
@@ -71,74 +86,64 @@ test("a document table sorts both ways and returns to document order @phone @web
     await Promise.all([page.goto(url), peer.goto(url)]);
     const table = documentEditor(page).locator("table");
     const other = documentEditor(peer).locator("table");
-    const values = table.locator("tr:visible > td:first-child");
-    const otherValues = other.locator("tr:visible > td:first-child");
-    await expect(values).toHaveText(sourceOrder);
-    await expect(otherValues).toHaveText(sourceOrder);
-
-    const header = table.getByRole("columnheader", { name: /Item/ });
-    const sort = header.getByRole("button", { name: /Sort/ });
-    const next = [
-      {
-        direction: "ascending",
-        values: ["9", "10", "apple", "Banana", "item-998", "item-1075", ""],
-      },
-      {
-        direction: "descending",
-        values: ["item-1075", "item-998", "Banana", "apple", "10", "9", ""],
-      },
-      { direction: null, values: sourceOrder },
-    ];
-    for (const order of next) {
+    const values = shownColumn(table, 7);
+    const otherValues = shownColumn(other, 7);
+    const header = table.getByRole("columnheader", { name: /^Mixed\b/ });
+    const sort = sortButton(table, "Mixed");
+    const frame = tableFrame(table);
+    const groups = [
+      ["9", 4],
+      ["10", 4],
+      ["apple", 4],
+      ["Banana", 4],
+      ["item-998", 5],
+      ["item-1075", 5],
+    ] as const;
+    await expect(values).toHaveText(seededMixedOrder);
+    await expect(otherValues).toHaveText(seededMixedOrder);
+    for (const [direction, ordered] of [
+      ["ascending", groups],
+      ["descending", groups.toReversed()],
+    ] as const) {
       await sort.click();
-      await expect(values).toHaveText(order.values);
-      await expect(table.locator("tr:visible > td:nth-child(2)").first()).toHaveCSS(
-        "text-align",
-        "right"
-      );
-      await expect(otherValues).toHaveText(sourceOrder);
-      if (order.direction === null) {
-        await expect(header).not.toHaveAttribute("aria-sort");
-      } else {
-        await expect(header).toHaveAttribute("aria-sort", order.direction);
-      }
+      await expect(values).toHaveText([
+        ...ordered.flatMap(([value, count]) => Array<string>(count).fill(value)),
+        ...Array<string>(4).fill(""),
+      ]);
+      await expect(table.locator("tr:visible").first().locator("th")).toHaveCount(12);
+      await expect(shownColumn(table, 12).first()).toHaveCSS("text-align", "right");
+      await expect(header).toHaveAttribute("aria-sort", direction);
+      await expect(otherValues).toHaveText(seededMixedOrder);
+      await expect(other.locator("th[aria-sort]")).toHaveCount(0);
     }
     await sort.click();
-    const note = table.getByRole("columnheader", { name: /Note/ });
-    await note.getByRole("button", { name: "Sort by Note" }).click();
+    await expect(values).toHaveText(seededMixedOrder);
+    await expect(otherValues).toHaveText(seededMixedOrder);
     await expect(header).not.toHaveAttribute("aria-sort");
-    await expect(note).toHaveAttribute("aria-sort", "ascending");
-    await expect(otherValues).toHaveText(sourceOrder);
+    await expect(shownColumn(table, 12).first()).toHaveCSS("text-align", "right");
+    await sort.click();
+    const team = table.getByRole("columnheader", { name: /^Team\b/ });
+    await sortButton(table, "Team").click();
+    await expect(header).not.toHaveAttribute("aria-sort");
+    await expect(team).toHaveAttribute("aria-sort", "ascending");
+    await expect(otherValues).toHaveText(seededMixedOrder);
+    await frame.getByRole("button", { name: /^Sorted by Team, A to Z/ }).click();
+    await expect(team).not.toHaveAttribute("aria-sort");
+    await expect(values).toHaveText(seededMixedOrder);
+    await expect(shownColumn(table, 10)).toHaveText(seededCodeOrder);
   });
   expect((await getArtifactText(artifactId)).markdown).toBe(before);
   expect((await getArtifact(artifactId)).versions).toEqual(versions);
 });
 
-function filterFixture(references: readonly string[]): string {
-  const header = "| At limit | Above limit | Large list | Status | Milestone | Reference |";
-  const alignment = "| --- | --- | --- | --- | --- | --- |";
-  const rows = Array.from({ length: 30 }, (_, row) => {
-    const status = row < 3 ? "Open" : row < 15 ? "Done" : "Waiting";
-    const words = row < 3 ? "Traffic review" : "Cache check";
-    const ref = references[row % references.length];
-    return `| Group ${(row % 20) + 1} | Check ${(row % 21) + 1} | Batch ${(row % 25) + 1} | ${status} | ${words} | dispatch://${ref} |`;
-  });
-  return [header, alignment, ...rows].join("\n");
-}
-
-// SLOW(>=2s): opens a read-only document and drives both shared column filter modes.
+// SLOW(>=2s): opens two read-only documents and observes the reference order for five seconds.
 test("a read-only document supports search and filter at the 20-value boundary @phone", async ({
   browser,
   page,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const first = await createIssue({ project: "CORE", title: "Zulu shipment" });
-  const second = await createIssue({ project: "CORE", title: "Middle shipment" });
-  const third = await createIssue({ project: "CORE", title: "Alpha shipment" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: filterFixture([third.key, second.key, first.key]),
-    title: "Release stages",
+  const { issue, references } = await seedWideComment({
+    includeSpec: true,
+    withBoundaryColumns: true,
   });
   await patchIssue(issue.key, { status: "done" });
   const url = `/issues/${issue.key}/spec`;
@@ -148,6 +153,7 @@ test("a read-only document supports search and filter at the 20-value boundary @
     const frame = editor.locator("[data-markdown-table-frame]");
     const table = editor.locator("table");
     const rows = table.locator("tr:visible:has(> td)");
+    const displayedCodes = shownColumn(table, 10);
     const peerEditor = documentEditor(peer);
     const peerRows = peerEditor.locator("table tr:visible:has(> td)");
     const peerChips = peerEditor.locator('[data-control="chip"]');
@@ -163,61 +169,69 @@ test("a read-only document supports search and filter at the 20-value boundary @
     await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
     await expect(frame.locator('[data-control="control-row"]')).toHaveCount(1);
     await expect(search).toHaveAttribute("data-control", "search-box");
-    await expect(columnFilters).toHaveCount(6);
-    await search.fill("TRAFFIC OPEN");
-    await expect(rows).toHaveCount(3);
+    await expect(columnFilters).toHaveCount(14);
+    await search.fill("COBALT LANTERN");
+    await expect(displayedCodes).toHaveText(codes([3, 5, 11]));
     await expect(frame.getByText("3 of 30 rows", { exact: true })).toBeVisible();
     await expect(peerRows).toHaveCount(30);
-    await table.getByRole("button", { exact: true, name: "Filter Status" }).click();
-    await expect(page.getByRole("option", { name: /^Open.*3 rows$/ })).toBeVisible();
-    await expect(page.getByRole("option", { name: /^Done.*12 rows$/ })).toBeVisible();
-    await expect(page.getByRole("option", { name: /^Waiting.*15 rows$/ })).toBeVisible();
-    await page.getByLabel("Search Status", { exact: true }).fill("open");
-    await expect(page.getByRole("option")).toHaveCount(1);
-    await page.getByRole("option", { name: /^Open.*3 rows$/ }).click();
+    await columnFilter(table, "Team").click();
+    const team = page.getByRole("listbox", { name: "Team options" });
+    await expect(team.getByRole("option", { name: "Alpha, 12 rows", exact: true })).toBeVisible();
+    await expect(team.getByRole("option", { name: "Beta, 10 rows", exact: true })).toBeVisible();
+    await expect(team.getByRole("option", { name: "Gamma, 8 rows", exact: true })).toBeVisible();
+    await page.getByLabel("Search Team", { exact: true }).fill("ALP");
+    await expect(team.getByRole("option")).toHaveCount(1);
+    await team.getByRole("option", { name: "Alpha, 12 rows", exact: true }).click();
     await page.keyboard.press("Escape");
-    await expect(chips).toHaveCount(1);
+    await expect(displayedCodes).toHaveText(codes([3, 11]));
+    const chip = frame.getByRole("button", { name: "Remove Team: Alpha filter", exact: true });
+    await expect(chip).toHaveAttribute("data-control", "chip");
+    await expect(peerRows).toHaveCount(30);
     await expect(peerChips).toHaveCount(0);
-    await chips.getByText(/Open/).click();
+    await chip.click();
     await expect(chips).toHaveCount(0);
+    await expect(displayedCodes).toHaveText(codes([3, 5, 11]));
 
-    await table.getByRole("button", { exact: true, name: "Filter At limit" }).click();
-    await page.getByLabel("Search At limit", { exact: true }).fill("Group 2");
-    await page.getByRole("option", { name: /^Group 2.*2 rows$/ }).click();
+    await columnFilter(table, "At limit").click();
+    const atLimit = page.getByRole("listbox", { name: "At limit options" });
+    await expect(atLimit.getByRole("option")).toHaveCount(20);
+    await page.getByLabel("Search At limit", { exact: true }).fill("Group 3");
+    await atLimit.getByRole("option", { name: "Group 3, 2 rows", exact: true }).click();
     await page.keyboard.press("Escape");
-    await expect(rows).toHaveCount(1);
-    await expect(rows).toContainText("Check 2");
-    await table.getByRole("button", { name: "Filter Above limit", exact: true }).click();
-    await page.getByRole("textbox", { name: "Filter Above limit" }).fill("CHECK 3");
+    await expect(displayedCodes).toHaveText(codes([3]));
+    await columnFilter(table, "Above limit").click();
+    await page.getByRole("textbox", { name: "Filter Above limit", exact: true }).fill("CHECK 4");
     await expect(rows).toHaveCount(0);
     await page.keyboard.press("Escape");
+    await sortButton(table, "Mixed").click();
+    await expect(table.locator("th[aria-sort]")).toHaveCount(1);
     const clear = frame.getByRole("button", { exact: true, name: "Clear" });
     await clear.click();
     await expect(rows).toHaveCount(30);
     await expect(search).toHaveValue("");
+    await expect(chips).toHaveCount(0);
+    await expect(table.locator("th[aria-sort]")).toHaveCount(0);
 
-    await table.getByRole("button", { exact: true, name: "Filter Large list" }).click();
-    await page.getByRole("textbox", { name: "Filter Large list" }).fill("BATCH 25");
-    await expect(rows).toHaveCount(1);
+    await columnFilter(table, "Code").click();
+    await page.getByRole("textbox", { name: "Filter Code", exact: true }).fill("DELTA-25");
+    await expect(displayedCodes).toHaveText(codes([25]));
     await page.keyboard.press("Escape");
     await clear.click();
-    await search.fill(first.key.toLowerCase());
-    await expect(rows).toHaveCount(10);
-    await table.getByRole("button", { exact: true, name: "Filter Reference" }).click();
-    for (const { key } of [first, second, third]) {
+    await search.fill(references[0].key.toLowerCase());
+    await expect(displayedCodes).toHaveText(codes([2, 5, 8, 11, 14, 17, 20, 23, 1, 4]));
+    await columnFilter(table, "Reference").click();
+    const options = page.getByRole("listbox", { name: "Reference options" });
+    await expect(options.getByRole("option")).toHaveCount(3);
+    for (const { key } of references) {
       await expect(
-        page.getByRole("option", { name: new RegExp(`^${key}.*10 rows$`) })
+        options.getByRole("option", { name: `${key}, 10 rows`, exact: true })
       ).toBeVisible();
     }
     await page.keyboard.press("Escape");
     await clear.click();
-    await table.getByRole("button", { exact: true, name: "Sort by Reference" }).click();
-    const links = table.locator(
-      "tr:visible td:last-child a:is([data-dispatch-ref], [data-dispatch-href])"
-    );
-    const order = [first, second, third].flatMap(({ key }) =>
-      Array.from({ length: 10 }, () => `dispatch://${key}`)
-    );
+    await sortButton(table, "Reference").click();
+    const links = shownColumn(table, 8).locator("a");
+    const order = references.flatMap(({ key }) => Array<string>(10).fill(`dispatch://${key}`));
     const addresses = () =>
       links.evaluateAll((found) =>
         found.map(
@@ -226,19 +240,20 @@ test("a read-only document supports search and filter at the 20-value boundary @
         )
       );
     await expect.poll(addresses).toEqual(order);
-    await expect(links.first()).toHaveAttribute("aria-label", /Zulu shipment/);
-    await expect(links.last()).toHaveAttribute("aria-label", /Alpha shipment/);
+    await expect(links.first()).toHaveAttribute("aria-label", /Zebra target/);
+    await expect(links.last()).toHaveAttribute("aria-label", /Alpha target/);
+    await page.waitForTimeout(5_000);
     await expect.poll(addresses).toEqual(order);
     await expect(peerRows).toHaveCount(30);
     await expect(peerRows.first().locator("a.dispatch-reference")).toHaveAttribute(
       "aria-label",
-      /Alpha shipment/
+      /Alpha target/
     );
     await expect(peerChips).toHaveCount(0);
     await frame.getByRole("button", { exact: true, name: "Close" }).click();
     await expect(search).toHaveCount(0);
     await expect(columnFilters).toHaveCount(0);
-    await expect(rows.first()).toContainText("Check 1");
+    await expect(displayedCodes).toHaveText(seededCodeOrder);
   });
 });
 
@@ -357,23 +372,42 @@ test("a sorted document takes no edits and shows peer changes", async ({
   });
 });
 
+async function expectRestingTableCopy(
+  page: Page,
+  table: Locator,
+  sourceMarkdown: string,
+  heading: string,
+  columns: number,
+  rows: number
+) {
+  const original = engineTables(sourceMarkdown);
+  expect(original).toHaveLength(1);
+  expect(original[0]).toHaveLength(rows);
+  expect(original[0][0]).toHaveLength(columns);
+  await page.evaluate(() => navigator.clipboard.writeText("before resting table copy"));
+  await expect(table.locator("th[aria-sort]")).toHaveCount(0);
+  await expect(tableSearch(tableFrame(table))).toHaveCount(0);
+  await placeCaret(page, "after", heading, table.locator("th").first());
+  for (let column = 1; column < columns; column += 1) {
+    await page.keyboard.press("Shift+ArrowRight");
+  }
+  for (let row = 1; row < rows; row += 1) {
+    await page.keyboard.press("Shift+ArrowDown");
+  }
+  await expect(table.locator(".selectedCell")).toHaveCount(columns * rows);
+  await page.keyboard.press("ControlOrMeta+c");
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(engineTables(copied)).toEqual(original);
+  expect(copied).not.toMatch(/Search and filter|Sorted by|Sort by|\bColumns\b/u);
+}
+
 // SLOW(>=2s): sorts and filters a stored document, copies through Chromium's clipboard and saves the paste.
 test("copy from a sorted and filtered document preserves only its seven visible rows", async ({
   context,
   page,
 }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await createProject({ key: "CORE", name: "Core" });
-  const reference = await createIssue({ project: "CORE", title: "Shipment witness" });
-  const body = Array.from({ length: 30 }, (_, row) => {
-    const item = row + 1;
-    return `| ${item} | ${item % 4 === 0 ? "**Shipment**" : "Hold"} | [Witness](dispatch://${reference.key}) |`;
-  });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: ["| Item | Stage | Note |", "| --- | --- | ---: |", ...body].join("\n"),
-    title: "Shipment checks",
-  });
+  const { issue, references } = await seedWideComment({ includeSpec: true });
   const receiver = await createIssue({
     project: "CORE",
     spec: "Pasted release checks follow.\n",
@@ -383,17 +417,27 @@ test("copy from a sorted and filtered document preserves only its seven visible 
   const editor = documentEditor(page);
   const table = editor.locator("table");
   const frame = editor.locator("[data-markdown-table-frame]");
-  const values = table.locator("tr:visible > td:first-child");
-  await expect(values).toHaveCount(30);
-  const sort = table.getByRole("button", { exact: true, name: "Sort by Item" });
+  const values = shownColumn(table, 10);
+  await expect(connectedDot(page)).toHaveText("connected");
+  await expect(values).toHaveText(seededCodeOrder);
+  const stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
+  await test.step("copy every resting document row in stored order", async () => {
+    await expectRestingTableCopy(page, table, stored, "Recommendation", 12, 31);
+  });
+  const mixed = shownColumn(table, 7);
+  const sort = sortButton(table, "Mixed");
   await sort.click();
-  await expect(values.first()).toHaveText("1");
+  await expect(mixed.first()).toHaveText("9");
   await sort.click();
-  await expect(values.first()).toHaveText("30");
-  await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
-  await frame.getByRole("searchbox", { name: "Search this table" }).fill("Shipment");
-  const order = ["28", "24", "20", "16", "12", "8", "4"];
+  await expect(mixed.first()).toHaveText("item-1075");
+  const search = await openTableSearch(frame);
+  await search.fill("middle");
+  await columnFilter(table, "Team").click();
+  await page.getByRole("option", { name: "Gamma, 8 rows", exact: true }).click();
+  await page.keyboard.press("Escape");
+  const order = codes([8, 4, 3, 20, 10, 18, 19]);
   await expect(values).toHaveText(order);
+  await expect(frame.getByText("7 of 30 rows", { exact: true })).toBeVisible();
   await editor.focus();
   await table.evaluate((element) => {
     const selection = element.ownerDocument.getSelection();
@@ -409,10 +453,13 @@ test("copy from a sorted and filtered document preserves only its seven visible 
       text: await (await item.getType("text/plain")).text(),
     };
   });
-  expect(engineTables(clipboard.text)[0]?.map((row) => row[0])).toEqual(["Item", ...order]);
-  expect(clipboard.text).toContain(`dispatch://${reference.key}`);
-  expect(clipboard.text).toContain("**Shipment**");
-  expect(clipboard.text).not.toMatch(/Search and filter|of 30 rows|Sorted by/);
+  const copied = engineTables(clipboard.text);
+  expect(copied).toHaveLength(1);
+  expect(copied[0][0]).toEqual(COMMENT_TABLE_HEADERS);
+  expect(copied[0].slice(1).map((row) => row[9])).toEqual(order);
+  expect(clipboard.text).toContain(`[Zebra link](dispatch://${references[0].key})`);
+  expect(clipboard.text).toContain("**9**");
+  expect(clipboard.text).not.toMatch(/Search and filter|of 30 rows|Sorted by|\bColumns\b/u);
   expect(clipboard.html).toContain("<table");
   expect(clipboard.html).not.toContain("<button");
 
@@ -422,11 +469,8 @@ test("copy from a sorted and filtered document preserves only its seven visible 
   await page.keyboard.press("Enter");
   await page.keyboard.press("ControlOrMeta+v");
   await expect
-    .poll(async () => {
-      const saved = (await getArtifactText(receiver.primary_artifact_id)).markdown;
-      return engineTables(saved)[0]?.map((row) => row[0]);
-    })
-    .toEqual(["Item", ...order]);
+    .poll(async () => engineTables((await getArtifactText(receiver.primary_artifact_id)).markdown))
+    .toEqual(copied);
 });
 
 const milestoneSizes = [55, 78, 54, 144];
@@ -1063,14 +1107,10 @@ test("keyboard reaches search, sort and the scrolling table in an earlier docume
   await createProject({ key: "CORE", name: "Core" });
   const headings = Array.from({ length: 12 }, (_, index) => `Check ${index + 1}`);
   const paragraph = "Prepare the shipment and record the verifier's observations. ".repeat(7);
-  const row = (cells: readonly string[]) => `| ${cells.join(" | ")} |`;
-  const markdown = [
-    "[Earlier words](https://example.invalid/earlier)",
-    "",
-    row(headings),
-    row(headings.map(() => "---")),
-    row(headings.map(() => paragraph)),
-  ].join("\n");
+  const markdown = `[Earlier words](https://example.invalid/earlier)\n\n${tableMarkdown(headings, [
+    headings.map(() => paragraph),
+    headings.map(() => "Audit the cache"),
+  ])}`;
   const issue = await createIssue({ project: "CORE", spec: markdown, title: "An earlier release" });
   await editArtifact(issue.primary_artifact_id, {
     ops: [{ after: "end", markdown: "A later version.", op: "insert" }],
@@ -1088,8 +1128,12 @@ test("keyboard reaches search, sort and the scrolling table in an earlier docume
   await page.keyboard.press("Enter");
   const search = frame.getByRole("searchbox", { name: "Search this table" });
   await expect(search).toBeFocused();
-  await search.fill("shipment");
-  await expect(frame.locator("tr:visible:has(> td)")).toHaveCount(1);
+  const rows = frame.locator("tr:visible:has(> td)");
+  await expect(rows).toHaveCount(2);
+  await page.keyboard.type("shipment");
+  await expect(search).toHaveValue("shipment");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("Prepare the shipment");
   const close = frame.getByRole("button", { exact: true, name: "Close" });
   await page.keyboard.press("Tab");
   await expect(frame.getByRole("button", { exact: true, name: "Clear" })).toBeFocused();
@@ -1110,13 +1154,18 @@ test("keyboard reaches search, sort and the scrolling table in an earlier docume
   await expect(scroller).toBeFocused();
   await page.keyboard.press("ArrowRight");
   await expect.poll(() => scroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
-  await page.keyboard.press("Tab");
-  const firstSort = frame.getByRole("button", { exact: true, name: "Sort by Check 1" });
-  await expect(firstSort).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(
-    frame.getByRole("columnheader", { name: /Check 1 Sort by Check 1/ })
-  ).toHaveAttribute("aria-sort", "ascending");
+  for (const [index, heading] of headings.entries()) {
+    await page.keyboard.press("Tab");
+    await expect(
+      frame.getByRole("button", { exact: true, name: `Sort by ${heading}` }),
+      `Tab reaches Sort by ${heading}`
+    ).toBeFocused();
+    await page.keyboard.press(index % 2 === 0 ? "Enter" : "Space");
+    await expect(
+      frame.getByRole("columnheader", { name: new RegExp(`^${heading}\\b`, "u") })
+    ).toHaveAttribute("aria-sort", "ascending");
+    await expect(frame.locator("th[aria-sort]")).toHaveCount(1);
+  }
 });
 
 // SLOW(>=2s): opens an earlier document version and holds its lazy table frame chunk.
@@ -1246,7 +1295,7 @@ test("a live document table keeps its state with only a width through remount", 
   await expect(tableSearch(tableFrame(table))).toHaveCount(0);
 });
 
-// SLOW(>=2s): saves a cell and header edit, deletes an empty row, and follows references in three views.
+// SLOW(>=2s): edits, deletes and copies cells in a live document and follows references in three views.
 test("an inactive document table does today what it did before @phone", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const target = await createIssue({ project: "CORE", title: "Reference in a table" });
@@ -1296,6 +1345,12 @@ test("an inactive document table does today what it did before @phone", async ({
       return engineTables(saved)[0]?.map((row) => row[0]);
     })
     .toEqual(["Stage now", "Ready kept", "Hold"]);
+  const saved = (await getArtifactText(artifactId)).markdown;
+  expect(saved).not.toMatch(/Search and filter|Sorted by|Sort by|\bColumns\b/u);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await expectRestingTableCopy(page, table, saved, "Stage now", 3, 3);
+  await placeCaret(page, "before", "After the table.");
+  await expect(table.locator(".selectedCell")).toHaveCount(0);
 
   const address = `dispatch://${target.key}`;
   const reference = table.locator(
@@ -1314,9 +1369,13 @@ test("an inactive document table does today what it did before @phone", async ({
         ]);
       }
       if (view === "filtered") {
-        await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
-        await frame.getByRole("searchbox", { name: "Search this table" }).fill("Ready kept");
-        await expect(table.locator("tr:visible > td:first-child")).toHaveText(["Ready kept"]);
+        const search = await openTableSearch(frame);
+        await columnFilter(table, "Stage now").click();
+        await page.getByRole("option", { exact: true, name: "Ready kept, 1 row" }).click();
+        await page.keyboard.press("Escape");
+        await expect(search).toHaveValue("");
+        await expect(table.locator("th[aria-sort]")).toHaveCount(0);
+        await expect(shownColumn(table, 1)).toHaveText(["Ready kept"]);
       }
       await expect(reference).toHaveCount(1);
       await reference.click();
@@ -2431,6 +2490,462 @@ test("a table keeps its state through repaint and reload @phone", async ({ brows
   await expect(search).toHaveCount(0);
   await expect(chip).toHaveCount(0);
   await expect(tables.locator("th[aria-sort]")).toHaveCount(0);
+});
+
+const PLACE_VIEWPORT = { width: 1280, height: 900 };
+const TABLE_SCROLL = "[data-markdown-table-scroll]";
+const TABLE_SCROLL_NAME = "Table, scrolls sideways";
+
+function placeTable(citation?: string): string {
+  const words = "Check the cache before opening the gate for traffic today ".repeat(6).trim();
+  return tableMarkdown(
+    ["Name", "Words", "Stage", "Note"],
+    [
+      ["Delta", citation === undefined ? words : `dispatch://${citation}`, "d", "1"],
+      ["Charlie", "cobalt", "c", "2"],
+      ["Foxtrot", "logs", "f", "3"],
+      ["Alpha", "cobalt", "a", "4"],
+      ["Echo", "cache", "e", "5"],
+      ["Bravo", "build", "b", "6"],
+    ]
+  );
+}
+
+async function expectPlaceControls(place: string, table: Locator): Promise<void> {
+  await expect(table, `${place}: the fixture table is visible`).toBeVisible();
+  const frame = tableFrame(table);
+  const framed = await frame.count();
+  expect.soft(framed, `${place}: the table has its own frame`).toBe(1);
+  if (framed !== 1) return;
+
+  const bar = frame.locator("[data-markdown-table-bar]");
+  await expect(frame.locator(TABLE_SCROLL), `${place}: the frame wraps a scroll box`).toBeVisible();
+  const reading = await readTable(place, table);
+  const layout = expectLayout(place, reading);
+  if (place === "new issue page's editor box" || place === "agent-turn-text") {
+    expect(layout, `${place}: the long column uses the frame's remaining width`).toBe("frame");
+    const words = reading.columns[1];
+    if (words === undefined) throw new Error(`${place}: the Words column is missing`);
+    expect(
+      words.content,
+      `${place}: the Words column's content is wider than 24em`
+    ).toBeGreaterThan(words.em24);
+  }
+  await expect(bar.getByText("6 rows", { exact: true }), `${place}: count at rest`).toBeVisible();
+
+  const values = table.locator("tr:visible > td:first-child");
+  await expect(values, `${place}: the fixture starts in source order`).toHaveText([
+    "Delta",
+    "Charlie",
+    "Foxtrot",
+    "Alpha",
+    "Echo",
+    "Bravo",
+  ]);
+  const name = table.getByRole("columnheader", { name: /^Name\b/u });
+  await name.getByRole("button", { exact: true, name: "Sort by Name" }).click();
+  await expect(values, `${place}: one press sorts by Name`).toHaveText([
+    "Alpha",
+    "Bravo",
+    "Charlie",
+    "Delta",
+    "Echo",
+    "Foxtrot",
+  ]);
+  await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
+  await frame.getByRole("searchbox", { name: "Search this table" }).fill("cobalt");
+  await expect(values, `${place}: search keeps the two matching rows in order`).toHaveText([
+    "Alpha",
+    "Charlie",
+  ]);
+  await expect(bar, `${place}: the frame counts the two matches`).toContainText("2 of 6 rows");
+  await frame.getByRole("button", { exact: true, name: "Close" }).click();
+  await expect(
+    bar.getByText("6 rows", { exact: true }),
+    `${place}: closing search restores the full count`
+  ).toBeVisible();
+
+  const grip = name.locator("[data-markdown-table-resize]");
+  const grips = await grip.count();
+  expect.soft(grips, `${place}: the Name column has a resize grip`).toBe(1);
+  if (grips !== 1) return;
+
+  await grip.scrollIntoViewIfNeeded();
+  const box = await grip.boundingBox();
+  if (box === null) throw new Error(`${place}: the resize grip has no laid-out bounds`);
+  const before = await name.evaluate((cell) => cell.getBoundingClientRect().width);
+  const { mouse } = table.page();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await mouse.move(x, y);
+  await mouse.down();
+  await mouse.move(x + 80, y, { steps: 10 });
+  await mouse.up();
+  await expect
+    .poll(
+      async () =>
+        Math.abs((await name.evaluate((cell) => cell.getBoundingClientRect().width)) - before - 80),
+      { message: `${place}: an 80 px drag widens Name by 80 px` }
+    )
+    .toBeLessThanOrEqual(2);
+}
+
+// SLOW(>=2s): opens real records in every editor mount and drives the table controls.
+test("each place draws the frame: editors", async ({ browser, page }, info) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize(PLACE_VIEWPORT);
+  await visitBlockPlaces(
+    browser,
+    page,
+    info.project.name,
+    "editors",
+    placeTable,
+    async (place, scope, mount, stored) => {
+      if (stored === undefined) throw new Error(`${place}: the editor has no stored source reader`);
+      const before = await stored();
+      expect(before, `${place}: the stored source has the fixture table`).toContain("cobalt");
+      await expectPlaceControls(place, tableIn(scope, mount));
+      expect(await stored(), `${place}: the controls leave the stored Markdown unchanged`).toBe(
+        before
+      );
+    },
+    { everyMount: true }
+  );
+});
+
+// SLOW(>=2s): opens each registered block post and its alternate mounts on the real stack.
+test("each place draws the frame: posts", async ({ browser, page }, info) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize(PLACE_VIEWPORT);
+  await visitBlockPlaces(
+    browser,
+    page,
+    info.project.name,
+    "posts",
+    placeTable,
+    (place, scope, mount) => expectPlaceControls(place, tableIn(scope, mount)),
+    { everyMount: true }
+  );
+});
+
+const KEYBOARD_HEADERS = Array.from({ length: 12 }, (_, index) => `Check ${index + 1}`);
+const KEYBOARD_LEAD = "[Before table](https://example.invalid/before-table)";
+const KEYBOARD_TABLE = tableMarkdown(KEYBOARD_HEADERS, [
+  KEYBOARD_HEADERS.map(() => "Prepare the shipment and record the observations. ".repeat(6).trim()),
+  KEYBOARD_HEADERS.map(() => "One short row"),
+]);
+
+async function openAndCloseSearchByTab(table: Locator): Promise<void> {
+  const frame = tableFrame(table);
+  const { keyboard } = table.page();
+  await keyboard.press("Tab");
+  const columns = frame.getByRole("button", { exact: true, name: "Columns" });
+  await expect(columns, "Tab from the text before the table reaches Columns").toBeFocused();
+  await keyboard.press("Enter");
+  const menu = table.page().getByRole("dialog", { exact: true, name: "Columns" });
+  await expect(menu).toBeVisible();
+  await keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(columns).toBeFocused();
+  await keyboard.press("Tab");
+  const trigger = frame.getByRole("button", { exact: true, name: "Search and filter" });
+  await expect(trigger).toBeFocused();
+  await keyboard.press("Space");
+  const search = frame.getByRole("searchbox", { name: "Search this table" });
+  await expect(search).toBeFocused();
+  await keyboard.type("shipment");
+  await expect(table.locator("tr:visible:has(> td)")).toHaveCount(1);
+  for (const name of ["Clear", "Columns", "Close"]) {
+    await keyboard.press("Tab");
+    await expect(frame.getByRole("button", { exact: true, name })).toBeFocused();
+  }
+  await keyboard.press("Enter");
+  await expect(trigger).toBeFocused();
+}
+
+async function sortHeadersByTab(table: Locator): Promise<void> {
+  const { keyboard } = table.page();
+  for (const [index, heading] of KEYBOARD_HEADERS.entries()) {
+    await keyboard.press("Tab");
+    const sort = table.getByRole("button", { exact: true, name: `Sort by ${heading}` });
+    await expect(sort, `Tab reaches Sort by ${heading}`).toBeFocused();
+    const key = index % 2 === 0 ? "Space" : "Enter";
+    await keyboard.press(key);
+    await expect(
+      table.getByRole("columnheader", { name: new RegExp(`^${heading}\\b`, "u") }),
+      `${key} sorts ${heading}`
+    ).toHaveAttribute("aria-sort", "ascending");
+    await expect(table.locator("th[aria-sort]")).toHaveCount(1);
+    await expect(sort, `Sort by ${heading} stays focused after ${key}`).toBeFocused();
+  }
+}
+
+// SLOW(>=2s): opens a stored comment and walks its real tab stops.
+test("keyboard reaches search, sort and the scrolling table in a comment", async ({ page }) => {
+  await page.setViewportSize(PLACE_VIEWPORT);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Keyboard table in a comment" });
+  const comment = await createComment(issue.key, { body: `${KEYBOARD_LEAD}\n\n${KEYBOARD_TABLE}` });
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const scope = await expandedComment(page, comment.id);
+  const table = tableIn(scope, "post");
+  await expect(table, "the stored comment opens with its table").toBeVisible();
+  const frame = tableFrame(table);
+  await expect(frame, "the comment table has a frame").toBeVisible();
+  const scroller = frame.locator(TABLE_SCROLL);
+  await expect(scroller).toHaveAccessibleName(TABLE_SCROLL_NAME);
+  await expect(scroller).toHaveAttribute("tabindex", "0");
+  const lead = scope.getByRole("link", { exact: true, name: "Before table" });
+  await lead.focus();
+  await expect(lead).toBeFocused();
+  await openAndCloseSearchByTab(table);
+  await page.keyboard.press("Tab");
+  await expect(scroller).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => scroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+  await sortHeadersByTab(table);
+});
+
+async function reachRowControl(row: Locator, target: Locator, name: string): Promise<string[]> {
+  const { keyboard } = row.page();
+  const focused = row.page().locator(":focus");
+  const stopBound = (await row.locator("a[href], button, input, summary").count()) + 1;
+  const stops: string[] = [];
+  for (let press = 0; press < stopBound; press += 1) {
+    await keyboard.press("f");
+    stops.push((await focused.getAttribute("aria-label")) ?? (await focused.innerText()));
+    if (await target.evaluate((element) => element === document.activeElement)) break;
+  }
+  await expect(target, `the f key reaches ${name}; stops: ${stops.join(", ")}`).toBeFocused();
+  return stops;
+}
+
+// SLOW(>=2s): opens the new issue outline and moves between a link and its table controls.
+test("keyboard reaches table controls and search in a new issue row", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: "Keyboard table in an issue row",
+  });
+  const linkName = "Freight manifest";
+  const grid = tableMarkdown(KEYBOARD_HEADERS, [
+    [`[${linkName}](https://example.invalid/freight)`, ...KEYBOARD_HEADERS.slice(1)],
+    KEYBOARD_HEADERS.map(() => "One short row"),
+  ]);
+  const comment = await createComment(issue.key, { body: `${KEYBOARD_LEAD}\n\n${grid}` });
+  const context = await asUser(browser, READER, { viewport: PLACE_VIEWPORT });
+  try {
+    await withIssuePage(context, READER);
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    const row = await focusRow(page, comment.id);
+    const words = rowWords(row);
+    const table = tableIn(words, "post");
+    await expect(table, "the opened issue row draws its table").toBeVisible();
+    const lead = words.getByRole("link", { exact: true, name: "Before table" });
+    const frame = tableFrame(table);
+    await expect(frame, "the issue row draws the table frame").toBeVisible();
+    await reachRowControl(row, lead, "the preceding link");
+    await page.keyboard.press("f");
+    await expect(table.getByRole("link", { exact: true, name: linkName })).toBeFocused();
+    await page.keyboard.press("f");
+    await expect(frame.getByRole("button", { exact: true, name: "Columns" })).toBeFocused();
+    await page.keyboard.press("f");
+    const trigger = frame.getByRole("button", { exact: true, name: "Search and filter" });
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press("Enter");
+    const search = frame.getByRole("searchbox", { name: "Search this table" });
+    await expect(search).toBeFocused();
+    await page.keyboard.press("f");
+    await expect(search).toHaveValue("f");
+    const originalLink = table
+      .locator("[data-markdown-table-content] a")
+      .filter({ hasText: linkName });
+    await expect(originalLink).toHaveCount(1);
+    await expect(originalLink).not.toBeVisible();
+    const shownLink = table
+      .locator("[data-markdown-table-projected]")
+      .getByRole("link", { exact: true, name: linkName });
+    await expect(shownLink).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(row).toBeFocused();
+    await reachRowControl(row, lead, "the preceding link after filtering");
+    await page.keyboard.press("f");
+    await expect(
+      shownLink,
+      "the f key reaches the displayed table link after filtering"
+    ).toBeFocused();
+    const stops = await reachRowControl(row, search, "search");
+    expect(stops, "the f key reaches a header sort").toContain("Sort by Check 1");
+    expect(stops, "the f key reaches a header filter before wrapping to search").toContain(
+      "Filter Check 1"
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): opens one stored issue row with two tables and drives both search panels.
+test("keyboard continues to the second table search in an issue row", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Two table searches in an issue row" });
+  const shipments = tableMarkdown(["Shipment"], [["Fresh cargo"], ["Dry goods"]]);
+  const storage = tableMarkdown(["Storage"], [["Fresh stock"], ["Sealed containers"]]);
+  const comment = await createComment(issue.key, {
+    body: `${KEYBOARD_LEAD}\n\n${shipments}\n\nStorage checks\n\n${storage}`,
+  });
+  const context = await asUser(browser, READER, { viewport: PLACE_VIEWPORT });
+  try {
+    await withIssuePage(context, READER);
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    const row = await focusRow(page, comment.id);
+    const words = rowWords(row);
+    const tables = words.getByRole("table");
+    await expect(tables).toHaveCount(2);
+    const first = tableFrame(tables.nth(0));
+    const second = tableFrame(tables.nth(1));
+    const firstSearch = first.getByRole("searchbox", { name: "Search this table" });
+    const secondSearch = second.getByRole("searchbox", { name: "Search this table" });
+
+    await reachRowControl(
+      row,
+      second.getByRole("button", { exact: true, name: "Search and filter" }),
+      "the second table search button"
+    );
+    await page.keyboard.press("Enter");
+    await expect(secondSearch).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(row).toBeFocused();
+    await reachRowControl(
+      row,
+      first.getByRole("button", { exact: true, name: "Search and filter" }),
+      "the first table search button"
+    );
+    await page.keyboard.press("Enter");
+    await expect(firstSearch).toBeFocused();
+    await expect(secondSearch).toBeVisible();
+    await page.keyboard.press("f");
+    await expect(firstSearch).toHaveValue("f");
+    await page.keyboard.press("Escape");
+    await expect(row).toBeFocused();
+    await page.keyboard.press("f");
+    await expect(secondSearch, "f continues to the second table search after Escape").toBeFocused();
+    await page.keyboard.press("f");
+    await expect(secondSearch).toHaveValue("f");
+    await expect(firstSearch).toHaveValue("f");
+    await page.keyboard.press("Escape");
+    await expect(row).toBeFocused();
+    const lead = words.getByRole("link", { exact: true, name: "Before table" });
+    await reachRowControl(row, lead, "the preceding link after the last table search");
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): opens a stored table on its first page and drives the issue-row shortcut.
+test("keyboard skips table links beyond the first page in an issue row", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Keyboard table with pages" });
+  const linkName = "Manifest on page 2";
+  const grid = tableMarkdown(
+    ["Record"],
+    [
+      ...Array.from({ length: 50 }, (_, index) => [`Record ${index + 1}`]),
+      [`[${linkName}](https://example.invalid/page-2)`],
+    ]
+  );
+  const comment = await createComment(issue.key, { body: `${KEYBOARD_LEAD}\n\n${grid}` });
+  const context = await asUser(browser, READER, { viewport: PLACE_VIEWPORT });
+  try {
+    await withIssuePage(context, READER);
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    const row = await focusRow(page, comment.id);
+    const words = rowWords(row);
+    const table = tableIn(words, "post");
+    const frame = tableFrame(table);
+    await expect(frame.getByText("Page 1 of 2", { exact: true })).toBeVisible();
+    const hiddenLink = table.locator("a").filter({ hasText: linkName });
+    await expect(hiddenLink).toHaveCount(1);
+    await expect(hiddenLink).not.toBeVisible();
+    const lead = words.getByRole("link", { exact: true, name: "Before table" });
+    await reachRowControl(row, lead, "the preceding link");
+    await page.keyboard.press("f");
+    const columns = frame.getByRole("button", { exact: true, name: "Columns" });
+    await expect(columns, "the f key skips links on later pages and reaches Columns").toBeFocused();
+    await reachRowControl(row, listTrigger(frame, "Rows per page"), "Rows per page");
+    await reachRowControl(row, lead, "the preceding link after Rows per page");
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): opens a live editor and drives its table with Tab and arrow keys.
+test("keyboard reaches live editor table controls and moves the caret to the last column", async ({
+  page,
+}) => {
+  await page.setViewportSize(PLACE_VIEWPORT);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `${KEYBOARD_LEAD}\n\n${KEYBOARD_TABLE}`,
+    title: "Keyboard caret in a live document",
+  });
+  await openSpec(page, issue.key, "Before table");
+  const editor = documentEditor(page);
+  await expect(editor).toHaveAttribute("contenteditable", "true");
+  const table = editor.locator("table");
+  const scroller = tableFrame(table).locator(TABLE_SCROLL);
+  await expect
+    .poll(() => scroller.evaluate((box) => box.scrollWidth - box.clientWidth))
+    .toBeGreaterThan(0);
+
+  const first = table.getByRole("columnheader", { name: /^Check 1\b/u });
+  const last = table.getByRole("columnheader", { name: /^Check 12\b/u });
+  const containsCaret = (cell: Locator) =>
+    cell.evaluate((element) => {
+      const selection = document.getSelection();
+      return selection?.isCollapsed === true && element.contains(selection.anchorNode);
+    });
+  await placeCaret(page, "before", "Check 1", first.locator("[data-markdown-table-header-text]"));
+  await expect.poll(() => containsCaret(first)).toBe(true);
+  await expect.poll(() => scroller.evaluate((box) => box.scrollLeft)).toBe(0);
+  await expect
+    .poll(
+      async () => {
+        await page.keyboard.press("ArrowRight");
+        return containsCaret(last);
+      },
+      { intervals: [20], message: "the Right arrow reaches the last column", timeout: 15_000 }
+    )
+    .toBe(true);
+  await expect
+    .poll(
+      () =>
+        scroller.evaluate((box) => {
+          const selection = document.getSelection();
+          const caret = selection?.rangeCount
+            ? selection.getRangeAt(0).getBoundingClientRect()
+            : null;
+          if (caret === null || box.scrollLeft === 0) return false;
+          const bounds = box.getBoundingClientRect();
+          return caret.left >= bounds.left - 1 && caret.right <= bounds.right + 1;
+        }),
+      { message: "the scroll box brings the caret into view" }
+    )
+    .toBe(true);
+  await expect(editor).toBeFocused();
+  await expect(scroller).not.toHaveAttribute("tabindex");
+
+  await placeCaret(page, "before", "Before table");
+  await expect(editor).toBeFocused();
+  await page.keyboard.press("Control+m");
+  await openAndCloseSearchByTab(table);
+  await sortHeadersByTab(table);
 });
 
 // SLOW(>=2s): waits for a second reader's comment edit to replace the painted table.

@@ -29,6 +29,7 @@ import { answerRegistry } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
+import { MarkdownTableViewsProvider } from "../../components/markdown-table-state";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentConversationPage } from "./AgentConversationPage";
 import { liveViewsOf } from "./live-views";
@@ -252,12 +253,14 @@ function openLiveView(
   render(
     <MemoryRouter initialEntries={[...entries]} initialIndex={entries.length - 1}>
       <QueryClientProvider client={client}>
-        <Navigation />
-        {sessions.map((session) => (
-          <div data-testid={`view-${session}`} key={session}>
-            <AgentConversationPage front sessionId={session} />
-          </div>
-        ))}
+        <MarkdownTableViewsProvider>
+          <Navigation />
+          {sessions.map((session) => (
+            <div data-testid={`view-${session}`} key={session}>
+              <AgentConversationPage front sessionId={session} />
+            </div>
+          ))}
+        </MarkdownTableViewsProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -369,6 +372,69 @@ describe("a subagent's transcript", () => {
     expect(screen.getByRole("textbox")).toBeVisible();
     expect(screen.getByRole("combobox", { name: "Delivery mode" })).toBeVisible();
     expect(screen.getByTestId("agent-composer-footer").closest("[inert]")).toBeNull();
+  });
+
+  test("table view state follows each transcript when turn IDs match and a child cursor changes", async () => {
+    wide();
+    const reader = userEvent.setup();
+    const refreshed = "child.CCCCCCCCCCCCCCCCCCCCCC";
+    const tableTurn = (first: string, second: string) =>
+      said("a1700", "assistant", `| Item |\n| --- |\n| ${first} |\n| ${second} |`, 1_700);
+    const items = (table: HTMLElement) => {
+      const body =
+        table.querySelector("[data-markdown-table-projected]:not([hidden])") ??
+        table.querySelector("[data-markdown-table-content]");
+      return Array.from(body?.querySelectorAll("td") ?? [], (cell) => cell.textContent);
+    };
+    const view = openLiveView((before) =>
+      page([before === CURSOR_B ? tableTurn("Pine", "Cedar") : tableTurn("Willow", "Birch")])
+    );
+    view.frame(tableTurn("Zinnia", "Alder"));
+    view.frame(subagents(2, scout(), writer()));
+    const parent = within(await screen.findByTestId("agent-thread"));
+    const parentTable = await parent.findByRole("table");
+    await reader.click(await parent.findByRole("button", { name: "Sort by Item" }));
+    await waitFor(() => expect(items(parentTable)).toEqual(["Alder", "Zinnia"]));
+
+    await reader.click(await paneRow(/Map the relay/u));
+    const scoutTranscript = within(
+      await screen.findByRole("region", { name: "Transcript of Map the relay" })
+    );
+    const scoutTable = await scoutTranscript.findByRole("table");
+    const scoutOnOpen = items(scoutTable);
+    await reader.click(await scoutTranscript.findByRole("button", { name: "Search and filter" }));
+    const search = await scoutTranscript.findByRole("searchbox", { name: "Search this table" });
+    await reader.type(search, "Willow");
+    await waitFor(() => expect(items(scoutTable)).toEqual(["Willow"]));
+
+    await reader.click(await paneRow(/Write the parser/u));
+    const writerTranscript = within(
+      await screen.findByRole("region", { name: "Transcript of Write the parser" })
+    );
+    const writerOnOpen = items(await writerTranscript.findByRole("table"));
+
+    view.frame(subagents(3, scout({ transcriptCursor: refreshed }), writer()));
+    await reader.click(await paneRow(/Map the relay/u));
+    const reopened = within(
+      await screen.findByRole("region", { name: "Transcript of Map the relay" })
+    );
+    await reopened.findByRole("searchbox", { name: "Search this table" });
+    const scoutOnReopen = items(await reopened.findByRole("table"));
+    expect(view.reads()).toContain(refreshed);
+    await reader.click(reopened.getByRole("button", { name: /^Back to/u }));
+    await waitFor(() => expect(transcript()).toBeNull());
+
+    expect({
+      parentOnReturn: items(parentTable),
+      scoutOnOpen,
+      scoutOnReopen,
+      writerOnOpen,
+    }).toEqual({
+      parentOnReturn: ["Alder", "Zinnia"],
+      scoutOnOpen: ["Willow", "Birch"],
+      scoutOnReopen: ["Willow"],
+      writerOnOpen: ["Pine", "Cedar"],
+    });
   });
 
   test("the line of the call that started a subagent draws its entry from the session's list, and a press on it opens its rows", async () => {

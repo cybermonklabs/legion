@@ -93,6 +93,19 @@ function partyLinks(text: string, names: ReadonlyMap<string, string> = NAMES): (
   ]);
 }
 
+test("a row links its text and leaves matching table control labels intact", () => {
+  const root = document.createElement("div");
+  root.innerHTML = `
+    <p>See CORE-7.</p>
+    <div data-markdown-table-bar><button>CORE-7</button></div>
+    <div data-markdown-table-header-controls><button>CORE-7</button></div>`;
+  const labels = [...root.querySelectorAll("button")].map((button) => button.firstChild);
+  linkRowReferences(root, { issues: ["CORE-7"], names: NAMES, statuses: STATUSES }, ISSUE);
+  expect(root.querySelector("p a")?.getAttribute("href")).toBe("/issues/CORE-7");
+  expect(root.querySelectorAll("button a")).toHaveLength(0);
+  expect([...root.querySelectorAll("button")].map((button) => button.firstChild)).toEqual(labels);
+});
+
 test("an agent's session links to its live view, in the words its writer wrote", () => {
   const agent = "dispatch://agent/01a1bb84-93b2-74d6-9d65-fb75e08653ce";
   expect(partyLinks(`Ask ${agent}.`)).toEqual([

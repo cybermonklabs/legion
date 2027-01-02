@@ -4838,20 +4838,25 @@ test("a wide table or a long line of code in a history turn scrolls inside itsel
           while (box !== null && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) {
             box = box.parentElement;
           }
-          const table = item.querySelector("table");
+          const table = item.querySelector("[data-markdown-table-scroll]");
           return {
             client: box?.clientWidth ?? 0,
             scroll: box?.scrollWidth ?? 0,
             table: table?.scrollWidth ?? 0,
+            tableBox: table?.clientWidth ?? 0,
           };
         });
-      let widths = { client: 0, scroll: 0, table: 0 };
+      let widths = { client: 0, scroll: 0, table: 0, tableBox: 0 };
       await expect
         .poll(async () => {
           widths = await readWidths();
           return widths.table - widths.client;
         }, `at ${size.width} px the table is no wider than Details, so the row proves nothing`)
         .toBeGreaterThan(0);
+      expect(
+        widths.table - widths.tableBox,
+        `at ${size.width} px the table does not overflow its scroll box`
+      ).toBeGreaterThan(0);
       expect(
         widths.client,
         `at ${size.width} px the history has no box it scrolls in`

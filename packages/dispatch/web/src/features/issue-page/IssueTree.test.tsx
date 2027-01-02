@@ -1271,6 +1271,43 @@ test("f steps through a row's chips, links and then the controls no key presses"
   }
 });
 
+test("the row shortcut skips resting table controls and reaches search without taking its typing", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const root = node({
+    children: [node({ id: "comment-1", text: "Release checks", type: "comment" })],
+    id: KEY,
+    type: "issue",
+  });
+  const { container } = renderPageTree(root, "alice").view;
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+  const row = rowsFor(container, "comment-1")[0];
+  if (row === undefined) throw new Error("the issue did not draw its comment");
+  const controls = document.createElement("div");
+  controls.innerHTML = `
+    <a href="#checks" tabindex="-1">Checks</a>
+    <div hidden><button type="button" tabindex="-1">Resting columns</button></div>
+    <button type="button" tabindex="-1" hidden>Resting search</button>
+    <div data-markdown-table-bar><input type="search" tabindex="-1"></div>
+    <button type="button" aria-haspopup="listbox" tabindex="-1">Filter status</button>
+  `;
+  row.append(controls);
+  const link = controls.querySelector("a");
+  const filter = controls.querySelector('button[aria-haspopup="listbox"]');
+  const search = controls.querySelector("input");
+  if (link === null || filter === null || search === null)
+    throw new Error("the table controls were not drawn");
+  act(() => link.focus());
+  await user.keyboard("f");
+  expect(document.activeElement).toBe(filter);
+  await user.keyboard("f");
+  expect(document.activeElement).toBe(search);
+  await user.keyboard("f");
+  expect(search.value).toBe("f");
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(row);
+});
+
 test("an open question's option is reached by f and picked by Enter", async () => {
   setViewport(1440);
   const user = userEvent.setup();

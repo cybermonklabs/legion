@@ -428,6 +428,7 @@ function Changed({
           focused={focused}
           markdown={change.body}
           source={change.source}
+          tableKey={rowTableKey(change)}
           tree={change.tree}
         />
         <EditedMark at={change.editedAt} marks={pageChrome} />
