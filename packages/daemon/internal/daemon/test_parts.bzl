@@ -226,6 +226,12 @@ _READBACK_DEPENDENCY_BUILDS = {
     "daemon_readback_dependency_source_test": _RELEASE_ONE_DISPATCH,
 }
 
+_JOINED_PUBLISHERS = {
+    "daemon_joined_dependency_publishers_test": "TestTheDependencyNoticesOfTheCurrentAndTheEarlierDispatchReloadTheirIssueAndStartIt",
+}
+
+_JOINED_PUBLISHERS_EARLIER = "//packages/envoy/scripts:dispatch_dependency_wake_earlier_release"
+
 _READBACK_ROLE_WAKE = {
     "daemon_readback_role_wake_current_current_live_test": "TestReadbackRoleWakeLiveRoleFirstInputIsItsMessageCurrentClientCurrentListener",
     "daemon_readback_role_wake_current_current_stopped_test": "TestReadbackRoleWakeStoppedRoleStaysUnclaimedCurrentClientCurrentListener",
@@ -294,6 +300,7 @@ PART_TESTS = (
     + sorted(_READBACK_ROLE_WAKE_UNLISTED.values())
     + sorted(_READBACK_BACKLOG.values())
     + sorted(_JOINED_READBACK.values())
+    + sorted(_JOINED_PUBLISHERS.values())
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -931,6 +938,39 @@ def daemon_test_parts(daemon_test_env):
                 "cpu:4",
                 "x86_64",
             ] + (["manual"] if name in _READBACK_DEPENDENCY_UNLISTED else []),
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
+
+    for name, test in _JOINED_PUBLISHERS.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            check = _READBACK_CASES_CHECK,
+            args = [
+                "-test.run",
+                anchored([test]),
+                "-test.v",
+            ],
+            data = [_JOINED_PUBLISHERS_EARLIER],
+            deadline = 60,
+            env = daemon_test_env | {
+                "LEGION_TEST_EARLIER_DEPENDENCY_DISPATCH": "$(rlocationpath %s)" % _JOINED_PUBLISHERS_EARLIER,
+            },
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres_dispatch",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
             tools = [
                 "jj",
                 "tmux",
