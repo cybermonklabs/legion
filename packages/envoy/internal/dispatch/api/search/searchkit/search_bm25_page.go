@@ -176,7 +176,7 @@ func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds
 }
 
 func searchBM25KeywordCandidates(projects searchProjectScope, window searchWindow, kinds SearchKinds, exclude string, p searchBM25Params) string {
-	return searchBM25Top(p) + searchKindsCTE(searchBM25Legs(projects, window, kinds), exclude, p.seen) + `ranked as (
+	return searchBM25Top(p) + searchKindsCTE(searchBM25Legs(projects, window, kinds), exclude, "", p.seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds
 ),
@@ -224,7 +224,7 @@ func searchBM25MeaningCandidates(projects searchProjectScope, window searchWindo
 		}
 	}
 	must := searchParam(p.must)
-	return searchBM25Top(p) + searchKindsCTE(arms.String(), exclude, p.seen) + `ranked as (
+	return searchBM25Top(p) + searchKindsCTE(arms.String(), exclude, "", p.seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds k
    where k.list <> 'meaning' or ` + must + ` = ''

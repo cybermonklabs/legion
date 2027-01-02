@@ -37,7 +37,7 @@ type bootReads struct {
 	callerRecords          kubernetes.Interface
 }
 
-const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own)"
+const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane and each agent of a role in acp_roles presents, where every other Oh My Pi pane trades a session of its own)"
 
 type variantInstructions struct {
 	experiment string
@@ -132,7 +132,7 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	if cfg.DispatchURL != "" && !cfg.DispatchTokenBroker {
 		return bootReads{}, errors.New(sharedBearerRefusal)
 	}
-	if cfg.DispatchURL != "" && cfg.Runtime.Name == "tmux" && !runtime.TmuxDispatchUsesOnlyBroker(cfg.Backends()) {
+	if cfg.DispatchURL != "" && cfg.Runtime.Name == "tmux" && !cfg.PanesUseOnlyTheBroker() {
 		if r.paneDispatchToken, err = config.ReadSecretPointer("dispatch_token_file", cfg.DispatchTokenFile); err != nil {
 			return bootReads{}, err
 		}
@@ -142,6 +142,9 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 		r.tmux, err = readTmux(cfg, environ, getenv, hostOMP, host, paneLegion, log)
 	case config.RuntimeActors:
 		r.actors, err = readActors(cfg)
+		if ca := r.secrets[workspace.GitOriginCASecret]; ca != "" {
+			r.actors.gitCA = []byte(ca)
+		}
 	default:
 		err = fmt.Errorf("runtime %q is neither tmux nor actors", cfg.Runtime.Name)
 	}

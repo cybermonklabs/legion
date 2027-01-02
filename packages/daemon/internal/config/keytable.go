@@ -179,8 +179,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readProviderKeys, func(f *fileConfig, v []ProviderKey) { f.ProviderKeys = v }),
 		},
 		{
-			Name: "model_key_command", Default: "Claude Code uses its existing credentials", RequiredBy: "no",
-			Description: "A shell command that prints a model gateway credential for roles selected to run on Claude Code. Use a command such as `cat /path/to/key`, with the file readable from the role. Claude Code runs the command again as its cached credential expires. A role with `ANTHROPIC_API_KEY` from `provider_keys` uses that key instead.",
+			Name: "model_key_command", Default: "Claude Code uses its existing credentials, and Codex its projected token", RequiredBy: "no",
+			Description: "A shell command that prints a model gateway credential for roles selected to run on Claude Code, and for the roles on Codex that `acp_roles` names. Use a command such as `cat /path/to/key`, with the file readable from the role. The program runs the command again as its cached credential expires. A role with `ANTHROPIC_API_KEY` from `provider_keys` uses that key instead.",
 			Read:        reads(readKeyCommand, func(f *fileConfig, v *string) { f.ModelKeyCommand = v }),
 		},
 		{
@@ -329,7 +329,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_backends", Default: "every role runs on Oh My Pi", RequiredBy: "no",
-			Description: "The phase workers that use another backend. Every role defaults to Oh My Pi (`omp`). Claude Code (`claude`) runs phase workers. Codex (`codex`) runs only the built-in implementer. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. `LEGION_CODEX_TAGS_COMMAND`, when set, is a shell command each Codex launch runs once in its own environment; Codex sends what it prints as the gateway's `x-litellm-tags` request header, and a command that fails or prints a control character stops the launch. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. The architect, controller and roles defined in an issue plan run on Oh My Pi.",
+			Description: "The phase workers that use another backend. Every role defaults to Oh My Pi (`omp`). Claude Code (`claude`) runs phase workers, and the architect and the controller where `acp_roles` names them. Codex (`codex`) runs only the implementer. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. `LEGION_CODEX_TAGS_COMMAND`, when set, is a shell command each Codex launch runs once in its own environment; Codex sends what it prints as the gateway's `x-litellm-tags` request header, and a command that fails or prints a control character stops the launch. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. A controller that a person starts runs on Oh My Pi. A role that a plan or a repository defines runs the program of the built-in role of its type where `acp_roles` names that role, and Oh My Pi otherwise.",
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
 		},
 		{
@@ -339,7 +339,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: acpRolesKey, Default: "`[]`: every role gets its task over the daemon's own connection", RequiredBy: "no",
-			Description: "The issue roles whose agent the launcher runs as a program of its own, and which read their task from Dispatch instead of taking it from the daemon. `planner`, `implementer`, `tester`, `reviewer` and `merger` are taken so far. `worker_backends` must name `claude` for each role listed, or `omp` for `implementer`; Oh My Pi is refused so far, and with `implementer` listed `codex_issues` must be empty. Under tmux the daemon's machine also needs `claude-agent-acp` and `activate-role`, on `PATH` or named by `LEGION_CLAUDE_AGENT_ACP_PATH` and `LEGION_ACTIVATE_ROLE_PATH`. A role that is not listed keeps the way in which the daemon sends it the text of its task.",
+			Description: "The roles whose agent the launcher runs as a program of its own, and which read their task from Dispatch instead of taking it from the daemon. `architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger` and `controller` are taken. `worker_backends` must give each role listed `omp`, the default, or `claude`; Codex is refused. With `implementer` listed, `codex_issues` must be empty. `controller` needs `controller: daemon`; it has no task, and gets its first words as a message. Each such agent presents the token of `dispatch_token_file` to Dispatch. Under tmux, for a role on Claude Code, the daemon's machine also needs `claude-agent-acp` and `activate-role`, on `PATH` or named by `LEGION_CLAUDE_AGENT_ACP_PATH` and `LEGION_ACTIVATE_ROLE_PATH`. A role that is not listed keeps the way in which the daemon sends it the text of its task.",
 			Read:        reads(readACPRoles, func(f *fileConfig, v []claim.Role) { f.ACPRoles = v }),
 		},
 		{
@@ -412,7 +412,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "controller_session_max_age_hours", Default: "`72`", RequiredBy: "no",
-			Description: "Under `controller: daemon`, how many hours old, read from its session id, the project controller's session may grow before a launch the daemon makes of it starts a fresh session instead of resuming it: every launch of the controller that no operator's request raised, a death's, a launch failure's, a stale-plugin refresh's, the keeper's retry or resume, and the boot relaunch of an unfinished launch among them. The daemon stops no live controller for its age. A task an operator delivers to a queued controller, whose session ended, or the operator's retry of a controller held for failed launches, keeps the session. The fresh session is told which session it replaces and why. Decimals allowed; `0` turns the rule off.",
+			Description: "Under `controller: daemon`, how many hours old the project controller's session may grow, read from its ID or counted from its first registration where the ID tells no time, before a launch the daemon makes of it starts a fresh session instead of resuming it: every launch of the controller that no operator's request raised, a death's, a launch failure's, a stale-plugin refresh's, the keeper's retry or resume, and the boot relaunch of an unfinished launch among them. The daemon stops no live controller for its age. A task an operator delivers to a queued controller, whose session ended, or the operator's retry of a controller held for failed launches, keeps the session. The fresh session is told which session it replaces and why. Decimals allowed; `0` turns the rule off.",
 			Read:        reads(readHoursOrOff, func(f *fileConfig, v *time.Duration) { f.ControllerSessionMaxAge = v }),
 		},
 		{
@@ -694,6 +694,8 @@ var nestedKeys = []memberGroup{
 			Description: "The hosts an actor reaches, each `host` or `host:port` with a lowercase DNS name and port 443 where none is named, from which the daemon writes each actor's egress policy: no host is both passed through and inspected."},
 		{Name: "operators", Default: "the daemon serves no operator route", RequiredBy: "no",
 			Description: "The operator route beside the worker stream: `POST /v1/requests` with the actor owner's requests (suspend, resume, reach-resume, rescue, move and return) for the daemon's own actors, each admitted by a TokenReview and two SubjectAccessReviews, in `agent-session-control`, that name the actor's atespace; and a rescue's claim writer and copy pod."},
+		{Name: "move_from", Default: "the daemon moves no Sandbox and refuses to boot over an unfinished move", RequiredBy: "no",
+			Description: "The old cluster of the project's Agent Sandbox runtime, while the project moves onto actors: the daemon lists the project's old Sandboxes there, fences each, pushes or rescues each issue's work and copies the controller's `/legion` into the controller's actor, and deletes each old Sandbox and its disk only after that is confirmed. An issue's first start on actors waits for its old Sandbox's work to be saved. Remove the block once `legion project move` reports no Sandbox and no unfinished move."},
 	}},
 	{Path: actorsIssuersKey, Members: []member{
 		{Name: "url", Default: "none: an issuer that names no URL is refused", RequiredBy: "yes",
@@ -730,6 +732,26 @@ var nestedKeys = []memberGroup{
 			Description: "The node labels of the class's worker nodes, each a label key and its value, at least one: the rescue pod's node selector is exactly this."},
 		{Name: "tolerations", Default: "none: a class that names no toleration is refused", RequiredBy: "yes",
 			Description: "The tolerations of the taints of the class's worker nodes, at least one, each with its `key`, `operator`, `value` and `effect`: the rescue pod's tolerations are exactly these."},
+	}},
+	{Path: actorsMoveKey, Members: []member{
+		{Name: "kubeconfig", Default: "the daemon's own in-cluster credentials", RequiredBy: "no",
+			Description: "A clean absolute path to the kubeconfig of the cluster where the project's Agent Sandboxes ran."},
+		{Name: "context", Default: "the kubeconfig's own current context", RequiredBy: "no",
+			Description: "Which context of that kubeconfig the daemon uses; naming one requires `kubeconfig`."},
+		{Name: "namespace", Default: "none: a block that names no namespace is refused", RequiredBy: "yes",
+			Description: "The namespace of the project's Sandboxes and their disks: `runtime.kubernetes.namespace` of the daemon that ran them."},
+		{Name: "copy_image", Default: "none: a block that names no image is refused", RequiredBy: "yes",
+			Description: "The image of the copy pod, pinned by digest (`@sha256:…`), with `sh` and `tar`: it mounts an old disk read-only and runs `tar` over it, and nothing else reads the disk."},
+		{Name: "copy_placement", Default: "the cluster's scheduler places the copy pod", RequiredBy: "no",
+			Description: "Where the copy pod runs, with its `node_selector` and `tolerations`: on nodes that can attach the old disks, such as the nodes of a Hyperdisk's machine series."},
+		{Name: "work_dir", Default: "the daemon's temporary directory", RequiredBy: "no",
+			Description: "A clean absolute path in the daemon's pod where the daemon unpacks one disk's copy at a time while it rescues an issue's work or reads the controller's saved reports; it needs room for the largest disk's repositories and working copies."},
+	}},
+	{Path: actorsMovePlacementKey, Members: []member{
+		{Name: "node_selector", Default: "none: a placement that names no node selector is refused", RequiredBy: "yes",
+			Description: "The node labels of the nodes that can attach the old disks, at least one."},
+		{Name: "tolerations", Default: "the copy pod tolerates no taint", RequiredBy: "no",
+			Description: "The tolerations of those nodes' taints, each with its `key`, `operator` (`Equal`), `value` and `effect`."},
 	}},
 	{Path: actorsTolerationsKey, Members: []member{
 		{Name: "key", Default: "none: refused unset", RequiredBy: "yes",

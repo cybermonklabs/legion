@@ -1,6 +1,5 @@
-import type { CommentThreadPage } from "@legion/contracts";
+import type { Comment, CommentThreadPage } from "@legion/contracts";
 
-import type { Comment } from "../api/types";
 import { rootOf } from "../features/conversation/conversation-model";
 import { compareTimestamps } from "../lib/timestamps";
 

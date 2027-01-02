@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A Codex start that continues its session home, a resume from a session file or a start whose home
+  an earlier generation made, is refused in an Agent Substrate actor that has never run, as one
+  whose owner record was just created, with the error a Codex resume into a pod on a new volume
+  gets: "keep the Codex session home: its issue volume cannot be reused". Such an actor's volume is
+  empty, so the start would lose the session.
+time: 2027-01-02T03:51:45Z
+custom:
+    Issue: INFRA-9380

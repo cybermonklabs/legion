@@ -1,7 +1,6 @@
+import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "@legion/contracts";
 import type { ComponentProps, ReactNode } from "react";
-
 import { api } from "../../api/client";
-import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { Timestamp } from "../../components/list/age";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";

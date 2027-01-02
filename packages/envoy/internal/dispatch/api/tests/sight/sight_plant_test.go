@@ -16,13 +16,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
 type sightPlanter struct {
 	t      *testing.T
 	tour   *testserver.RouteTour
-	f      *testserver.SightFixture
+	f      *routedrives.SightFixture
 	kept   *[]sightKept
 	pins   map[string][]string
 	silent *sightSilent
@@ -54,7 +55,7 @@ type sightSeeded struct {
 	} `json:"recipients"`
 }
 
-func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) (seeds sightSeeds) {
+func plantSight(t *testing.T, tour *testserver.RouteTour, f *routedrives.SightFixture) (seeds sightSeeds) {
 	t.Helper()
 	nameSightRecipients(tour, f)
 	handler := tour.Handler

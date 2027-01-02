@@ -140,6 +140,7 @@ type Page struct {
 	// (delivery.ResolveSessionTitlesQuery); Trees the stored display trees of its texts
 	// (texttrees.ReadStatement), where the request asks for them.
 	Gates  Gates
+	Labels []Record
 	Titles []Record
 	Trees  []Record
 	Counts Counts

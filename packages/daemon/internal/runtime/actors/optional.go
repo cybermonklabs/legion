@@ -30,6 +30,7 @@ var (
 	_ runtime.NativeTaskScopeEndReader = (*Runtime)(nil)
 	_ runtime.TaskScopeStopper         = (*Runtime)(nil)
 	_ runtime.TaskPodPlacement         = (*Runtime)(nil)
+	_ runtime.UnansweredReportReader   = (*Runtime)(nil)
 )
 
 // keep records the owner's live record for the reads that take no context.
@@ -81,6 +82,36 @@ func (r *Runtime) LaunchSession(loc runtime.Locator) (string, bool) {
 		return "", false
 	}
 	return named.session, true
+}
+
+// UnansweredReports is how many reports the locator's role launcher saved that Dispatch has not
+// answered, from the state the launcher last told, as a pod's launcher tells it. A launcher that
+// is not connected tells nothing, so the count is known, as none, only once the actor no longer
+// stands: its record is closed or intended deleted, and nobody sends what its volume held. An
+// actor that stands, as a suspended one whose launchers connect again at its resume, is unknown.
+// The launcher link's saved list (holds) is a request to the actor, which a read with no context
+// does not send.
+func (r *Runtime) UnansweredReports(loc runtime.Locator) (count int, known bool) {
+	if loc.Actor == nil {
+		return 0, true
+	}
+	if state, connected := r.launchers.State(loc.Claim, loc.Actor.UID); connected {
+		return state.UnansweredReports, !state.UnsentReportsUnknown
+	}
+	return 0, !r.actorStands(loc.Actor.UID)
+}
+
+// actorStands says whether a live record, not intended deleted, may name the actor uid: true
+// while this runtime has not read every record and does not know one that names it.
+func (r *Runtime) actorStands(uid string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, owner := range r.known {
+		if owner.UID == uid {
+			return true
+		}
+	}
+	return !r.loaded
 }
 
 // ConfirmLaunch confirms the locator's start from its role launcher: the launcher reports that
@@ -223,7 +254,7 @@ func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, genera
 }
 
 // PodWorkspaceWork reads the issue's workspace, with every head, through a ready role launcher of
-// its actor.
+// its actor, and leaves out the commits origin holds (leaveOutOriginHeld).
 func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	owner, ok, err := r.owners.Live(ctx, OwnerIssue, issue)
 	switch {
@@ -232,6 +263,17 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, mergedHead
 	case !ok || owner.UID == "":
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the issue has no actor", issue)
 	}
+	work, err := r.readWorkspace(ctx, issue, owner, mergedHeads)
+	if err != nil {
+		return work, err
+	}
+	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
+		return r.readWorkspace(ctx, issue, owner, heads)
+	}), nil
+}
+
+// readWorkspace is one read of the issue's workspace in the owner's actor, with mergedHeads.
+func (r *Runtime) readWorkspace(ctx context.Context, issue string, owner Owner, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	none := runtime.WorkspaceWork{PodUID: owner.UID}
 	session := r.readySession(issue, owner.UID)
 	if session == nil {

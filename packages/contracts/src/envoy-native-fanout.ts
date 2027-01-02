@@ -606,7 +606,7 @@ export const FANOUT_WIRE_FORMS = {
       name: "before",
       go: "Before",
       kind: "prior_id",
-      doc: "The loss value before it, empty at the first draw and where a rebuild of the key finds no copy that carries an older stream's value.",
+      doc: "The loss value before it, empty at the first draw and where a rebuild of the key finds no copy that carries an older stream's value, or proves the present value where the log lost messages between the two.",
     },
     {
       name: "through",

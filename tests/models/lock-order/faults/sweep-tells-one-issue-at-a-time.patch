@@ -1,0 +1,24 @@
+--- a/tests/models/lock-order/lock_order.qnt
++++ b/tests/models/lock-order/lock_order.qnt
+@@ -195,12 +195,20 @@
+ 
+   pure def mayWrite(t: Txn): bool = t.read and barriers(t).union(treeKeys(t)).subseteq(t.held)
+ 
++  /// Whoever comes first, the sweep locks the notice and then the outbox row of one issue before it
++  /// starts on the next.
++  pure def tellsNext(t: Txn, missing: Set[Lock]): Set[Lock] = {
++    val rows = missing.filter(l => l.class == "outbox row" and t.held.contains(exclusive("intake_give_up_notice", l.key)))
++    if (rows != Set()) rows else missing.filter(l => l.class == "intake_give_up_notice")
++  }
++
+   /// The locks that the transaction may ask for next.
+   pure def nextLocks(t: Txn): Set[Lock] =
+     if (canRead(t) or outside(t)) Set()
+     else {
+       val missing = ordered(t).exclude(t.held)
+-      val first = missing.filter(l => missing.forall(m => not(comesBefore(m, l))))
++      val first = if (t.work == SWEEP and t.held != Set()) tellsNext(t, missing)
++        else missing.filter(l => missing.forall(m => not(comesBefore(m, l))))
+       if (mayWrite(t)) first.union(issueRows(t).exclude(t.held)) else first
+     }
+ 

@@ -437,8 +437,8 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 				t.Run(fmt.Sprintf("record at commit %t, another destination failed %t, %s", atCommit, failedElsewhere, end), func(t *testing.T) {
 					t.Parallel()
 					rig := newTriedRig(t, true)
-					if atCommit {
-						rig.broker.RecordRecipients()
+					if !atCommit {
+						rig.broker.LeaveRecipients()
 					}
 					event := rig.event(t)
 					first := rig.now()
@@ -473,8 +473,8 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		t.Run(fmt.Sprintf("record at commit %t, an earlier attempt without a row", atCommit), func(t *testing.T) {
 			t.Parallel()
 			rig := newTriedRig(t, true)
-			if atCommit {
-				rig.broker.RecordRecipients()
+			if !atCommit {
+				rig.broker.LeaveRecipients()
 			}
 			event := rig.event(t)
 			rig.exec(t, `delete from event_recipients where event_id = $1`, event.ID)
@@ -770,7 +770,6 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newTriedRig(t, true)
-			rig.broker.RecordRecipients()
 			event := rig.event(t)
 			for _, statement := range change {
 				rig.exec(t, statement, event.ID)
@@ -792,7 +791,6 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 	t.Run("another destination failed before", func(t *testing.T) {
 		t.Parallel()
 		rig := newTriedRig(t, false)
-		rig.broker.RecordRecipients()
 		event := rig.event(t)
 		rig.claimRegisteredAt(t, rig.route, "s-holder", 2*sessiontiming.LiveWindow)
 		rig.held, rig.bus.topic = true, errors.New("the topic takes nothing")
@@ -1151,7 +1149,6 @@ func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 func TestTheFirstTryOutlivesTheRecipientsDeletion(t *testing.T) {
 	t.Parallel()
 	rig := newTriedRig(t, true)
-	rig.broker.RecordRecipients()
 	tried, unknown, waited := rig.event(t), rig.event(t), rig.event(t)
 	rig.exec(t, `update event_recipients set first_try_unknown = true where event_id = $1`, unknown.ID)
 	rig.fail(t)

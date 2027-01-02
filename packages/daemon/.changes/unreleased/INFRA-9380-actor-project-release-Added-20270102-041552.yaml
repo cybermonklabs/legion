@@ -1,0 +1,10 @@
+kind: Added
+body: >-
+  A project release runs under `runtime: {actors: ...}`: it lists each issue actor and the
+  controller's actor from the daemon's owner records, and suspends each one, which keeps its volume,
+  where it suspends an issue's Sandbox or deletes the controller's under the Agent Sandbox runtime.
+  It no longer answers that the runtime runs no pod. An actor runtime has no cache pod and no probe
+  pod, so the release deletes none. The close of an issue now suspends the issue's actor too.
+time: 2027-01-02T04:15:52Z
+custom:
+    Issue: INFRA-9380

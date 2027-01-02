@@ -907,7 +907,7 @@ test("Try again in a subagent's transcript ends the wait of the read that the pa
   view.rerender({ entry: "1" });
   await act(() => advance(100));
   expect(sent).toEqual([]);
-  act(() => view.result.current.retry());
+  act(() => view.result.current.retry?.());
   await act(() => advance(50));
   expect(sent[0]?.read).toBe("interactive");
 });

@@ -75,6 +75,7 @@ func TestSignRefusesWhatItCannotUse(t *testing.T) {
 		{"two-servers", outside("one,two"), url, "", 2, "--servers takes one name or three different names"},
 		{"four-servers", outside("one,two,three,four"), url, "", 2, "--servers takes one name or three different names"},
 		{"a-server-twice", outside("one,two,one"), url, "", 2, "--servers takes one name or three different names"},
+		{"a-server-twice-beside-a-blank", outside("one, two, one"), url, "", 2, "--servers takes one name or three different names"},
 		{"a-server-without-a-name", outside("one,,three"), url, "", 2, "--servers takes one name or three different names"},
 		{"servers-alone", outside("one"), url, "", 1, "connect to the servers of NATS_URLS: natscred: --token-file names a service token file that could not be read"},
 	} {

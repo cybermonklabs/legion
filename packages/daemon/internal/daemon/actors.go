@@ -18,14 +18,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
+	"github.com/sjawhar/legion/daemon/internal/sandboxmove"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // The worker image's legion and gh, which every role's start in an actor runs.
@@ -44,6 +47,9 @@ type actorReads struct {
 	verifier  *actortoken.Verifier
 	start     actorstart.Input
 	operators *actorOperators // the operator route's admission and a rescue's; nil when the block names none
+	gitCA     []byte          // the git origin's CA bundle from the launch secrets, which the reader of origin's refs trusts
+	// move is the old cluster of runtime.actors.move_from; nil when the block names none.
+	move *sandboxmove.Kubernetes
 }
 
 // readActors reads the `runtime: actors:` block into what the runtime needs at its build.
@@ -64,13 +70,20 @@ func readActors(cfg config.Config) (actorReads, error) {
 	if err != nil {
 		return actorReads{}, err
 	}
-	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block), operators: operators}, nil
+	move, err := readActorMove(cfg, block)
+	if err != nil {
+		return actorReads{}, err
+	}
+	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block), operators: operators, move: move}, nil
 }
 
 // actorStartInput is what every role's start in an actor is told, from the daemon's config; the
 // runtime fills each start's spec, actor, workspace and session. The operator's variables are the
 // block's env, by name, as a pod's are its pod.env. Each role enrolls with Cipher, the secrets broker
 // at the block's egress.cipher_api, and keeps its broker key where a pod's enrolled role keeps it.
+// The addresses a role is told are the ones an actor reaches through the egress gateway, from the
+// block: the daemon's config names the daemon's own addresses (daemon_url, envoy_url, nats_urls,
+// dispatch_url), which are cluster-local and which no actor reaches.
 func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 	operator := make([]string, 0, len(block.Env))
 	for _, name := range slices.Sorted(maps.Keys(block.Env)) {
@@ -82,13 +95,14 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 		GH:                    workerGH,
 		BootTimeout:           cfg.WorkerBootTimeout,
 		RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
-		DaemonURL:             cfg.DaemonURL,
-		EnvoyURL:              cfg.EnvoyURL,
-		NATSURLs:              cfg.NatsURLs,
-		DispatchURL:           cfg.DispatchURL,
+		DaemonURL:             actorDaemonURL(block),
+		EnvoyURL:              block.Egress.EnvoyListener.Origin(),
+		NATSURLs:              []string{"wss://" + block.Egress.EnvoyWSS.String()},
+		DispatchURL:           block.Egress.Dispatch.Origin(),
 		LeakCheck:             cfg.LeakCheck,
 		AgentSecretsURL:       block.CipherAudience(),
 		AgentSecretsKeyDir:    launcher.FixedRoot + "/" + launcher.RoleAgentSecretsDir,
+		DispatchBroker:        cfg.DispatchTokenBroker,
 		OMPRules:              true,
 		ModelToken:            actorstart.ModelToken{Route: block.TokenRoutes.ModelGateway},
 		StreamCAFile:          block.WorkerStreamCAFile,
@@ -97,6 +111,23 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 		RoleConfigFiles:       cfg.RoleConfigFiles,
 		Codex:                 actorstart.Codex{BaseURL: block.Env[runtime.CodexURLVariable], Model: block.Env[runtime.CodexModelVariable]},
 	}
+}
+
+// actorDaemonURL is the daemon's API as a role in an actor calls it: HTTPS to the worker stream's
+// DNS name, which the egress gateway passes through to the daemon's API server, where the daemon
+// serves its API and its worker stream on one TLS listener. A role's clients trust the system's
+// roots, so the certificate at that name must chain to them.
+func actorDaemonURL(block *config.Actors) string {
+	return "https://" + block.WorkerStreamHost
+}
+
+// actorRolesDaemonURL is the daemon's API as roles in actors call it, or empty when the daemon runs
+// no actors: the API takes an agent's proof signed for it as for the daemon's own address.
+func actorRolesDaemonURL(cfg config.Config) string {
+	if cfg.Runtime.Name != config.RuntimeActors || cfg.Runtime.Actors == nil {
+		return ""
+	}
+	return actorDaemonURL(cfg.Runtime.Actors)
 }
 
 // actorWorkerStream is the worker stream's address as an actor dials it: WSS to the stream's DNS
@@ -115,8 +146,10 @@ func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.L
 		return nil
 	}
 	p.actorOperators = reads.operators
+	p.releaseMove = &releaseMove{}
 	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log, ownJob: p.ownJobPods, serving: p.repositories.serving,
-		githubAPI: o.githubAPI, served: p.repositories.servesRepository, installed: p.installed, left: p.left, launchReads: p.launchReads}
+		githubAPI: o.githubAPI, served: p.repositories.servesRepository, installed: p.installed, left: p.left, launchReads: p.launchReads,
+		moveRead: p.releaseMove}
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		factory.agentRuns = nil
 		if runs != nil {
@@ -137,6 +170,7 @@ type actorFactory struct {
 	ownJob      *ownJobPods // the daemon's one read of own-job waits, which holds an actor from a suspend
 	serving     func(ghrepo.Repository) ghrepo.Repository
 	tokens      actors.ProvisionTokens
+	originTips  workspace.OriginTips
 	githubAPI   string
 	leakCheck   actors.LeakCheckReader
 	served      func(ghrepo.Repository) bool
@@ -145,6 +179,8 @@ type actorFactory struct {
 	launchReads *appauth.LaunchReads
 	github      actors.GitHubCredentials
 	roleApps    appauth.RoleApps
+	move        *actorMove   // the move of the project's old Sandboxes; nil when the block names no move_from
+	moveRead    *releaseMove // the move `legion project move` reads
 }
 
 type actorGitHub struct {
@@ -186,7 +222,9 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 	}()
 	f.roleApps = roleApps
 	if apps != nil {
-		f.tokens = newImplementTokens(apps, f.serving)
+		if err := f.implementLeases(apps); err != nil {
+			return nil, err
+		}
 		f.leakCheck = leakCheckSource(apps, f.githubAPI, f.cfg.LeakCheck)
 		renames := f.cfg.RepositoryRenames
 		f.github = actorGitHub{
@@ -194,6 +232,15 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 			controller: f.launchReads.ControllerCredential(apps, f.served, renames, f.installed, f.left, f.log),
 			repository: appauth.GitHubRepositoryCredential(apps, f.serving),
 		}
+	}
+	if err := refuseUnfinishedMove(ctx, st, f.cfg.Project, f.reads.block); err != nil {
+		return nil, err
+	}
+	if f.reads.move != nil {
+		if f.move, err = newActorMove(f.cfg, f.reads.move, st, f.tokens, f.log); err != nil {
+			return nil, fmt.Errorf("%s: %w", actorMoveKey, err)
+		}
+		f.moveRead.set(f.move.mover, nil)
 	}
 	alerts, err := alertRouteFromEnvironment(ctx, f.log, f.cfg.Project)
 	if err != nil {
@@ -207,7 +254,23 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 	// After the resolver: a resume that an earlier daemon recorded ends once the actor's launcher connects. A
 	// transition left is logged, and the actor's next step finishes it.
 	_ = rt.ReplayTransitions(ctx, actorReplayBound)
+	if f.move != nil {
+		go f.move.sweep(ctx)
+	}
 	return rt, nil
+}
+
+// implementLeases gives the runtime what the implement App's read leases serve, as the Agent
+// Sandbox runtime's implementLeases does: the token each issue actor's workspace provision clones
+// with, and the reader of origin's refs, with which a workspace read leaves out what origin holds.
+func (f *actorFactory) implementLeases(apps appauth.Tokens) error {
+	tokens := newImplementTokens(apps, f.serving)
+	originTips, err := workspace.NewOriginTips(procgroup.NoReaper, workspace.GitOrigin{Base: f.cfg.GitOrigin.Base}, f.reads.gitCA, tokens.Token)
+	if err != nil {
+		return fmt.Errorf("the reader of origin's refs: %w", err)
+	}
+	f.tokens, f.originTips = tokens, originTips
+	return nil
 }
 
 // runtime is the actor runtime over the Agent Substrate client and the daemon's store.
@@ -233,6 +296,7 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		ProbeInterval:     f.cfg.ProbeInterval,
 		Log:               f.log,
 		Tokens:            f.tokens,
+		OriginTips:        f.originTips,
 		LeakCheck:         f.leakCheck,
 		GitHub:            f.github,
 		RepositoryRenames: f.cfg.RepositoryRenames,
@@ -259,6 +323,9 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 	}
 	if f.reads.operators != nil {
 		opts.Rescue = f.reads.operators.rescue
+	}
+	if f.move != nil {
+		opts.MoveIn = f.move
 	}
 	return opts
 }

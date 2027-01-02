@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 type remapGitHubTransport struct {
@@ -84,7 +84,7 @@ func TestMergeProofsJobKeepsRepositoryStateAcrossProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	core, err := newClickhouseGitStore(ctx, server.URL, telemetry.Login{User: "merge_proofs", Password: proofJobPassword})
+	core, err := newClickhouseGitStore(ctx, server.URL, eventstoreaccess.Login{User: "merge_proofs", Password: proofJobPassword})
 	if err != nil {
 		t.Fatal(err)
 	}

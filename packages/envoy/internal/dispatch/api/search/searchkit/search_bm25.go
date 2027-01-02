@@ -83,7 +83,7 @@ func searchBM25FiltersBy(owner string, p searchBM25Params, vector string) string
 	if vector != "" {
 		filter += "\n     and " + searchBM25Condition(p, vector)
 	}
-	return filter + "\n     and " + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
+	return filter + "\n     and " + refs.VisibleEndGated(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
 }
 
 func searchBM25WrittenIn(p searchBM25Params, written string) string {

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A worker's task text names the report receipt of a failure round's finding, and of the preceding
+  review, by its ID, attempt and launch, beside the report's full summary and body. It no longer
+  gives the receipt's Dispatch address: Dispatch serves a receipt only to the issue's daemon and to
+  the worker that wrote it, so the worker that reads the text could not open it.
+time: 2027-01-02T01:14:57Z
+custom:
+  Issue: INFRA-8609

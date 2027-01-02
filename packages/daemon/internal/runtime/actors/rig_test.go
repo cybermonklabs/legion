@@ -169,6 +169,8 @@ type rig struct {
 	workspace map[string]shimwire.WorkspaceWorkResult
 	drains    map[string][]string
 	deleted   map[string]bool
+	// lines holds, for each actor, each line the runtime sent to one of its launchers.
+	lines map[string][]string
 	// reads counts the GetActor and ListActors calls, reads of actor state, on the runtime's own
 	// connection (runtimeConn); the tests read on a connection of their own.
 	reads       atomic.Int64
@@ -197,6 +199,9 @@ type rig struct {
 	options      Options
 	tokens       *fakeTokens
 	leakCheckTag string
+	// answer, when set, answers a role launcher's start, stop or workspace read in place of the
+	// rig's own answer where it returns true, with the frames it returns.
+	answer func(token claim.Token, command shimwire.Frame) ([]shimwire.Frame, bool)
 }
 
 type fakeTokens struct {
@@ -343,7 +348,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		launched: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
-		firstRoles: map[string][]claim.Token{},
+		firstRoles: map[string][]claim.Token{}, lines: map[string][]string{},
 	}
 	g.runtimeConn, err = grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithChainUnaryInterceptor(g.countReads))
@@ -432,6 +437,7 @@ func (g *rig) launch(actor substrate.Actor) {
 			if err != nil {
 				return
 			}
+			g.heard(actor.UID, line)
 			frame, err := shimwire.Decode(line)
 			if err != nil {
 				return
@@ -507,6 +513,13 @@ func (g *rig) rolesConnected(uid string) {
 	}
 }
 
+// heard keeps a line the runtime sent to one of the actor's launchers, as it crossed the link.
+func (g *rig) heard(uid string, line []byte) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.lines[uid] = append(g.lines[uid], string(line))
+}
+
 // role plays one role launcher of the actor: it reports no child, then answers each start and
 // stop as a launcher does, and each workspace read with the rig's answer for the actor.
 func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent) {
@@ -529,6 +542,7 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 			if err != nil {
 				return
 			}
+			g.heard(actor.UID, line)
 			frame, err := shimwire.Decode(line)
 			if err != nil {
 				return
@@ -536,17 +550,33 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 			g.mu.Lock()
 			g.commands[claimToken] = append(g.commands[claimToken], frame)
 			workspace := g.workspace[actor.UID]
+			answer := g.answer
 			g.mu.Unlock()
 			switch frame := frame.(type) {
 			case shimwire.LauncherStart, shimwire.LauncherStop:
-				for _, answer := range answerGeneration(frame, &running) {
-					_ = writer.WriteFrame(answer)
+				answers, answered := []shimwire.Frame(nil), false
+				if answer != nil {
+					answers, answered = answer(claimToken, frame)
+				}
+				if !answered {
+					answers = answerGeneration(frame, &running)
+				}
+				for _, reply := range answers {
+					_ = writer.WriteFrame(reply)
 				}
 			case shimwire.LauncherLeakCheck:
 				_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: frame.ID, Index: frame.Index, OK: true, Installed: frame.Index == frame.Count-1})
 			case shimwire.LauncherRefreshGitHub:
 				_ = writer.WriteFrame(shimwire.LauncherRefreshGitHubResult{ID: frame.ID, OK: true})
 			case shimwire.WorkspaceWork:
+				if answer != nil {
+					if answers, answered := answer(claimToken, frame); answered {
+						for _, reply := range answers {
+							_ = writer.WriteFrame(reply)
+						}
+						continue
+					}
+				}
 				workspace.ID, workspace.OK, workspace.AllHeads = frame.ID, true, true
 				if workspace.Head == "" {
 					workspace.Head = testHead

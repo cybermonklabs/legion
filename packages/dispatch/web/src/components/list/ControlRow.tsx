@@ -768,7 +768,7 @@ export function ControlRow<TData = unknown>({
   const switchSlot =
     segments === undefined ? null : (
       <Slot>
-        <SegmentedControl {...segments} narrow={narrowControls} size={size} />
+        <SegmentedControl {...segments} narrow={narrowControls} />
       </Slot>
     );
   const phoneBar = (

@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "volumetar",
+    srcs = ["volumetar.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/volumetar",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "volumetar_test",
+    size = "small",
+    srcs = ["volumetar_test.go"],
+    embed = [":volumetar"],
+)

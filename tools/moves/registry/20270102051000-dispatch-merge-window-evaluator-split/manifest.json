@@ -1,0 +1,45 @@
+{
+  "id": "20270102051000-dispatch-merge-window-evaluator-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/mergewindow/evaluator.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/mergewindow/conflict_answers.go",
+    "packages/envoy/internal/dispatch/mergewindow/pass_members.go",
+    "packages/envoy/internal/dispatch/mergewindow/post_plan.go",
+    "packages/envoy/internal/dispatch/mergewindow/post_verdicts.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/mergewindow/evaluator.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/mergewindow/evaluator.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/mergewindow/evaluator.go",
+    "packages/envoy/internal/dispatch/mergewindow/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/mergewindow/evaluator.go",
+    "packages/envoy/internal/dispatch/mergewindow/conflict_answers.go",
+    "packages/envoy/internal/dispatch/mergewindow/pass_members.go",
+    "packages/envoy/internal/dispatch/mergewindow/post_plan.go",
+    "packages/envoy/internal/dispatch/mergewindow/post_verdicts.go",
+    "packages/envoy/internal/dispatch/mergewindow/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "b558856c552aee40b0dfc07de443a4271e766515"
+}

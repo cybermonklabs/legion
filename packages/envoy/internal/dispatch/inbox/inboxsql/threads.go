@@ -54,7 +54,7 @@ var MyRepliesOwner = `
 // executions, so the parameter would cost every Inbox read a scan of every row of the caller's.
 //
 // "Dismissed" is exactly `dismissed_at is not null`: user_threads_record clears the mark when
-// somebody else writes again (migration 20261105093501), so no read compares the two marks.
+// somebody else writes again, so no read compares the two marks.
 var (
 	MyRepliesUnread    = MyRepliesOwner + ` and u.unread`
 	MyRepliesInbox     = MyRepliesOwner + ` and u.replied_at is not null and u.dismissed_at is null`

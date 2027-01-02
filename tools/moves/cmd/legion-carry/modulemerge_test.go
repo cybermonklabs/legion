@@ -334,6 +334,34 @@ func TestModuleMergeTools(t *testing.T) {
 	}
 }
 
+func TestModuleMergeMovesFolders(t *testing.T) {
+	t.Parallel()
+	f := newModuleMergeFixture(t)
+	f.m.Moves = map[string]string{"a/nested/lib": "internal/lib"}
+	f.m.NonGoTargets = append(f.m.NonGoTargets, "labels.bzl")
+	f.m.Writes = append(f.m.Writes, "internal/lib", "labels.bzl")
+	testrepo.Commit(t, f.dir, map[string]string{"labels.bzl": "LIB = \"//a/nested/lib\"\n"}, nil, "a label of the folder")
+	base := testrepo.Git(t, f.dir, "rev-parse", "HEAD")
+	f.move(t)
+	if _, err := os.Stat(filepath.Join(f.dir, "a/nested/lib")); !os.IsNotExist(err) {
+		t.Fatalf("the moved folder's old place still stands: %v", err)
+	}
+	testrepo.Contains(t, "moved file", testrepo.Read(t, f.dir, "internal/lib/lib.go"), "package lib")
+	for _, p := range []string{"a/a.go", "a/nested/cmd/local/main.go", "unfolded/client.go"} {
+		testrepo.Contains(t, p, testrepo.Read(t, f.dir, p), `"example.com/root/internal/lib"`)
+	}
+	testrepo.Contains(t, "label", testrepo.Read(t, f.dir, "labels.bzl"), `"//internal/lib"`)
+
+	testrepo.Git(t, f.dir, "checkout", "-q", "-b", "branch", base)
+	testrepo.Commit(t, f.dir, map[string]string{
+		"a/new.go":             "package a\n\nimport \"example.com/fold/special/lib\"\n\nvar New = lib.Extra\n",
+		"a/nested/lib/more.go": "package lib\n\nconst Extra = Version\n",
+	}, nil, "a branch that uses the folder and adds to it")
+	f.run(t, "-C", f.dir, "move")
+	testrepo.Contains(t, "branch's new importer", testrepo.Read(t, f.dir, "a/new.go"), `"example.com/root/internal/lib"`)
+	testrepo.Contains(t, "branch's new file of the folder", testrepo.Read(t, f.dir, "internal/lib/more.go"), "const Extra")
+}
+
 func TestModuleMergeImports(t *testing.T) {
 	t.Parallel()
 	f := newModuleMergeFixture(t)

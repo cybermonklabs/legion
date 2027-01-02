@@ -786,7 +786,7 @@ func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) 
 	case file.DispatchURL == nil:
 		return errors.New("dispatch_token_broker is set but dispatch_url is not")
 	case file.DispatchTokenFile == nil && !runtime.TmuxDispatchUsesOnlyBroker(slices.Collect(maps.Values(file.WorkerBackends))):
-		return errors.New("dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer each Claude Code pane presents to Dispatch, where each Oh My Pi pane trades a session of its own at the secrets broker; the daemon's own calls present its traded token")
+		return errors.New("dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer each Claude Code pane and each agent of a role in acp_roles presents to Dispatch, where every other Oh My Pi pane trades a session of its own at the secrets broker; the daemon's own calls present its traded token")
 	}
 	cfg.DispatchTokenBroker = true
 	return nil

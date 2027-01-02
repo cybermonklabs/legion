@@ -26,8 +26,12 @@ func joinKeywordSearchArms(kinds SearchKinds, arms [len(SearchIndexedKinds)]stri
 ) keyword_arms(` + columns + `)`
 }
 
-func searchKindsCTE(arms, exclude string, seen int) string {
-	visible := refs.VisibleEnd(SearchRowKinds, `case arms.kind when 'document' then 'artifact' else arms.kind end`, `arms.id::text`, false, searchParam(seen))
+func searchKindsCTE(arms, exclude, shown string, seen int) string {
+	visibleEnd := refs.VisibleEndGated
+	if shown != "" {
+		visibleEnd = refs.VisibleEnd
+	}
+	visible := visibleEnd(SearchRowKinds, `case arms.kind when 'document' then 'artifact' else arms.kind end`, `arms.id::text`, false, searchParam(seen))
 	if exclude != "" {
 		visible = `not (` + exclude + `) and ` + visible
 	}

@@ -273,6 +273,32 @@ test("a key that the page takes itself after the chord has lapsed ends the chord
   expect(conversation.fired()).toBe(0);
 });
 
+test("the pending keys tell a listener each time they change, and a key outside a chord tells it nothing", () => {
+  const { advance, keymap, press } = harness();
+  const inbox = binding("go-inbox", "g i");
+  keymap.register("global", [inbox.definition, binding("status", "s").definition]);
+  const heard: string[] = [];
+  const leave = keymap.subscribe(() => heard.push(keymap.pending()));
+
+  press("s");
+  press("q");
+  expect(heard).toEqual([]);
+  press("g");
+  press("g");
+  press("i");
+  expect(heard).toEqual(["g", ""]);
+  press("g");
+  advance(1000);
+  expect(heard.slice(2)).toEqual(["g", ""]);
+  press("i", { pressedAt: 999 });
+  expect(inbox.fired(), "the late second key did not complete the chord").toBe(2);
+  expect(heard, "the mark went with the time and not again with the late key").toHaveLength(4);
+
+  leave();
+  press("g");
+  expect(heard).toHaveLength(4);
+});
+
 test("effectOf reads a press as the binding it would run declares, and runs nothing", () => {
   const { keymap, press } = harness();
   const status = binding("status", "s", { effect: "moves the reader" });

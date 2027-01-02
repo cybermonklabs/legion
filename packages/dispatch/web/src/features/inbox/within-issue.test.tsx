@@ -11,7 +11,7 @@ import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskShortRow } from "./AskShortRow";
 import { answeredAsk, openAsk } from "./ask-card-fixture";
-import { InboxAskWrites } from "./Inbox";
+import { InboxAskWrites } from "./InboxAskWrites";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadShortRow } from "./ThreadShortRow";
 
@@ -163,7 +163,7 @@ for (const [withinIssue, named] of [
   ["CORE-1", false],
   ["CORE-2", true],
 ] as const) {
-  test(`an answered question's thread within ${withinIssue} holds its status until its read lands, then ${named ? "names" : "does not name"} its issue`, async () => {
+  test(`an answered question's thread within ${withinIssue} holds its status until its read lands, then shows the issue's status with no end word and ${named ? "names" : "does not name"} its issue`, async () => {
     const ask = answeredAsk({ id: "ask-1", issue_key: "CORE-1" });
     const read = Promise.withResolvers<Awaited<ReturnType<typeof api.getAsk>>>();
     restores.push(
@@ -193,7 +193,14 @@ for (const [withinIssue, named] of [
     expect(status()).toBeNull();
 
     read.resolve({ ask, replies: [] } as unknown as Awaited<ReturnType<typeof api.getAsk>>);
-    await waitFor(() => expect(status()?.textContent).toContain("Answered"));
+    await waitFor(() =>
+      expect(status()?.querySelector("[data-status-glyph]")).toHaveAttribute(
+        "data-status-glyph",
+        "todo"
+      )
+    );
+    expect(status()?.querySelector("[data-ask-state]") ?? null).toBeNull();
+    expect(status()?.textContent).not.toContain("Answered");
     expect(container.querySelector("[data-ask-head-issue]") !== null).toBe(named);
   });
 }
@@ -243,19 +250,23 @@ const ASK: InboxRow = {
   },
 };
 
-function drawnAsk(withinIssue: string | undefined, onMark?: () => void): HTMLElement {
+function drawnAsk(
+  withinIssue: string | undefined,
+  onMark?: () => void,
+  ask: InboxRow = ASK
+): HTMLElement {
   return drawn(
     <InboxAskWrites>
       <ul>
         <AskShortRow
           age="2h"
-          ask={ASK}
+          ask={ask}
           group="threads"
           onMark={onMark}
           onSelect={() => {}}
           ordinal={undefined}
           phone={false}
-          row={{ ask: ASK, kind: "ask" }}
+          row={{ ask, kind: "ask" }}
           section="human"
           selected={false}
           viewer="alice"
@@ -285,6 +296,35 @@ test("an ask's row without the issue, or within another one, keeps the issue, it
     expect(context?.querySelector('[data-inbox-priority="P1"]')).not.toBeNull();
     expect(context?.querySelector('[data-inbox-urgency="high"]')).not.toBeNull();
     expect(context?.querySelector("[data-inbox-approval]")).not.toBeNull();
+    cleanup();
+  }
+});
+
+test("an ask's row says all the words of its approval mark in the Inbox and in an issue, and only the Inbox has them as a tooltip", () => {
+  const words = "Verification · Approved v1 · changed since";
+  const gated: InboxRow = {
+    ...ASK,
+    approval_gate: [
+      {
+        approval: { carries_version: null, latest_version: 1, state: "approved", version: 1 },
+        artifact_id: "artifact-1",
+        step: "spec",
+      },
+      {
+        approval: { carries_version: null, latest_version: 2, state: "stale", version: 1 },
+        artifact_id: "artifact-2",
+        step: "criteria",
+      },
+    ],
+  };
+  for (const [withinIssue, tooltip] of [
+    [undefined, words],
+    ["CORE-1", null],
+    ["CORE-2", null],
+  ] as const) {
+    const mark = drawnAsk(withinIssue, undefined, gated).querySelector("[data-inbox-approval]");
+    expect(mark?.textContent, `the words within ${withinIssue}`).toBe(words);
+    expect(mark?.getAttribute("title"), `the tooltip within ${withinIssue}`).toBe(tooltip);
     cleanup();
   }
 });

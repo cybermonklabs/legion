@@ -1,6 +1,7 @@
 package graphstore
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -1158,6 +1159,7 @@ var graphTupleReadIndexes = []string{
 type requiredGraphIndex struct {
 	name, table, keys, predicate string
 	unique                       bool
+	method                       string
 }
 
 // requiredGraphIndexes are the four read indexes of graph_tuples, its two partial repeat keys, which
@@ -1233,6 +1235,10 @@ var laterGraphNodesIndexes = []requiredGraphIndex{
 		name: "graph_nodes_unlike_absent", table: "graph_nodes",
 		keys: "kind, id", predicate: "(state <> 'live' or visibility <> 'project') and kind <> 'block'",
 	},
+	{
+		name: "graph_nodes_plan_attributes", table: "graph_nodes", method: "gin",
+		keys: "attributes jsonb_path_ops", predicate: "kind = 'plan'",
+	},
 }
 
 // laterGraphTuplesIndexes are the indexes of graph_tuples beside requiredGraphIndexes: the two sets
@@ -1284,6 +1290,19 @@ var laterGraphTuplesIndexes = []requiredGraphIndex{
 			"or (to_kind <> 'value' " +
 			"and ((from_kind = 'requirement' and kind in ('of_issue', 'part_of')) " +
 			"or (from_kind = 'check' and kind in ('of_issue', 'part_of', 'serves'))))",
+	},
+	{
+		name: "graph_tuples_priority_in", table: "graph_tuples",
+		keys: "to_kind, to_id, kind, from_kind, from_id, seq desc", predicate: "to_kind = 'priority'",
+	},
+	{
+		name: "graph_tuples_advances", table: "graph_tuples",
+		keys: "from_kind, kind, to_kind, from_id, to_id, seq desc", predicate: "kind = 'advances' and to_kind = 'priority'",
+	},
+	{
+		name: "graph_tuples_moved_links", table: "graph_tuples",
+		keys:      "from_kind, from_id, kind, to_kind, to_id, seq desc",
+		predicate: "to_kind <> 'value' and from_kind in ('step', 'plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')",
 	},
 	{
 		name: repeatIndex, table: "graph_tuples", unique: true,
@@ -1451,7 +1470,7 @@ func deparsedIndex(t *testing.T, ctx context.Context, pool *store.Pool, index re
 	defer tx.Rollback(ctx)
 	for _, statement := range []string{
 		`create temporary table index_probe (like ` + index.table + `) on commit drop`,
-		`create index index_probe_index on index_probe (` + strings.ReplaceAll(index.keys, `collate "c"`, `collate "C"`) + `) where ` + index.predicate,
+		`create index index_probe_index on index_probe using ` + cmp.Or(index.method, "btree") + ` (` + strings.ReplaceAll(index.keys, `collate "c"`, `collate "C"`) + `) where ` + index.predicate,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)

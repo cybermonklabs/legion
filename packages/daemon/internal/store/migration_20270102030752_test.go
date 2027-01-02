@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const actorOwnerWorkerPoolVersion = 20270101234758
+const actorOwnerWorkerPoolVersion = 20270102030752
 
 // The migration gives each actor owner record a worker pool: a record written before it reads the empty pool, and a
 // record that names one reads it back. The way back drops the column, and the schema is as before the migration.

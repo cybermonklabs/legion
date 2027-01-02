@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An agent's edit, an upload and a load now count a document's items in the same way.
+time: 2027-01-02T01:00:00Z
+custom:
+  Issue: INFRA-7364

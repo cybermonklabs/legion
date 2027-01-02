@@ -35,9 +35,9 @@ import {
   prioritiesBody,
   projectBody,
   reviewBody,
+  runsBody,
   SESSION,
   specSourceBody,
-  stepsBody,
   UUID,
   versionBody,
 } from "./dispatch-command-surface-responses";
@@ -157,7 +157,7 @@ function answerFor(
       return response({ items: [deployBody()], total: 1, limit: 200, offset: 0 });
     case "GET /api/v2/merge-bot/staging":
       return response({ stagings: [] });
-    case "GET /api/v2/merge-bot/shadow":
+    case "GET /api/internal/merge-bot/shadow":
       return response({
         groups: [],
         queue_reads: [],
@@ -184,8 +184,6 @@ function answerFor(
           },
         })
       );
-    case "GET /api/v1/references":
-      return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
     case "GET /api/v2/references":
       return response({ node: { kind: "issue", id: ISSUE }, items: [], total: 0 });
     case "GET /api/v2/me/inbox":
@@ -224,6 +222,10 @@ function answerFor(
       due_date: null,
       due_date_by: null,
       due_date_set_at: null,
+      expected_at: "2030-04-05T12:00:00Z",
+      expected_first_at: "2030-04-05T12:00:00Z",
+      expected_set_at: AT,
+      expected_set_by: actor,
       updated_at: AT,
       updated_by: actor,
     };
@@ -343,10 +345,7 @@ function answerFor(
       return response({ items: [handoffBody()], total: 1, limit: 1, offset: 0 });
     }
     if (rest === "handoffs") return response({ items: [], total: 0, limit: 200, offset: 0 });
-    if (rest === "step-tasks") {
-      const items = stepsBody().tasks;
-      return response({ items, limit: 200, offset: 0, total: items.length });
-    }
+    if (rest === "runs") return response(runsBody());
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
     if (segments[1] === "v2" && rest === "" && method === "GET")

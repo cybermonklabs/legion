@@ -189,8 +189,8 @@ func checkFollowersSay(t *testing.T, arrange func(t *testing.T, database *store.
 			t.Parallel()
 			database := storetest.Open(t)
 			broker := events.NewBroker()
-			if marked {
-				broker.RecordRecipients()
+			if !marked {
+				broker.LeaveRecipients()
 			}
 			arrange(t, database, broker)
 			publisher := &recordingPublisher{}

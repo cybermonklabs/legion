@@ -4,13 +4,13 @@
 # must fail: TestTheVerifierRefuses/double-delivery-flow-control-pair
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -781,12 +781,7 @@
+@@ -803,12 +803,7 @@
  
  func doubleDelivery(j *judge) {
  	for _, a := range j.l.Accounts {
 -		for k, x := range a.ServiceImports {
 -			for _, y := range a.ServiceImports[:k] {
--				if natsgrant.SubjectsOverlap(x.Subject, y.Subject) {
+-				if natsgrant.SubjectsOverlap(x.Subject, y.Subject) && !SharedByCallers(x.Subject, y.Subject, x.From, y.From) {
 -					j.refuse(RuleDoubleDelivery, a.Name, x.Subject, "a subject reaches both it and %s", y.Subject)
 -				}
 -			}

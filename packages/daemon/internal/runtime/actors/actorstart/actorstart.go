@@ -89,6 +89,11 @@ type Codex struct {
 //   - AgentSecretsURL is the secrets broker that the role enrolls with, AGENT_SECRETS_URL, and
 //     AgentSecretsKeyDir the directory that keeps the role's broker key, AGENT_SECRETS_KEY_DIR, as
 //     a pod's enrolled role is told them. Both are set or neither is.
+//   - DispatchBroker is config dispatch_token_broker. An enrolled role's clients trade the actor
+//     token for Cipher's audience, which the actor's launcher keeps at PodTokenFile from the cipher
+//     token route, at Cipher's token exchange (AGENT_SECRETS_MACHINE_IDENTITY=oidc and
+//     AGENT_SECRETS_MACHINE_TOKEN_FILE, as a pod's role trades its projected token); with
+//     DispatchBroker they get their Dispatch token there too (DISPATCH_TOKEN_BROKER=1).
 //   - SessionDSNFile is the file of the session store's DSN. Oh My Pi and Claude Code keep their
 //     sessions in the store, and the actor's launcher resumes a session only from there, so each of
 //     their starts needs it.
@@ -126,6 +131,7 @@ type Input struct {
 	LeakCheck             leakguard.Setting
 	AgentSecretsURL       string
 	AgentSecretsKeyDir    string
+	DispatchBroker        bool
 	SessionDSNFile        string
 	Operator              []string
 	RoleConfigFiles       map[claim.Role][]string
@@ -154,6 +160,11 @@ const (
 	gitHubDir         = launcher.FixedRoot + "/" + launcher.RoleGHDir
 	uvPythonRoot      = launcher.VolumeRoot + "/uv/python"
 	uvCacheDir        = launcher.VolumeRoot + "/uv/cache"
+	// machineIdentityVariable and machineTokenFileVariable are cipher-client's IDENTITY_VAR and
+	// MACHINE_TOKEN_FILE_VAR; oidcIdentity is its IDENTITY_OIDC, whose subject is a JWT.
+	machineIdentityVariable  = "AGENT_SECRETS_MACHINE_IDENTITY"
+	machineTokenFileVariable = "AGENT_SECRETS_MACHINE_TOKEN_FILE"
+	oidcIdentity             = "oidc"
 )
 
 // PrivateDir is where the launcher writes each generation's files, as the role sees it.
@@ -187,7 +198,7 @@ func BootTokenFile(generation uint64) string {
 var runtimeOwned = func() map[string]bool {
 	owned := rolestart.RuntimeOwned()
 	for _, name := range []string{settingsOverlays, runtime.SpendAttributesVariable, transport.CAFileEnv, shimwire.WarmCodegraphEnv,
-		runtime.CodexHomeVariable} {
+		runtime.CodexHomeVariable, machineIdentityVariable, machineTokenFileVariable, shimwire.DispatchTokenBrokerVariable} {
 		owned[name] = true
 	}
 	return owned
@@ -454,6 +465,12 @@ func (s *start) environment() []string {
 	}
 	add("AGENT_SECRETS_URL", s.in.AgentSecretsURL)
 	add("AGENT_SECRETS_KEY_DIR", s.in.AgentSecretsKeyDir)
+	if s.in.AgentSecretsURL != "" {
+		env = append(env, machineIdentityVariable+"="+oidcIdentity, machineTokenFileVariable+"="+PodTokenFile)
+		if s.in.DispatchBroker {
+			env = append(env, shimwire.DispatchTokenBrokerVariable+"=1")
+		}
+	}
 	env = append(env, rolestart.RoleEnvironment(s.slot)...)
 	env = append(env, podUIDVariable+"="+s.in.ActorUID)
 	env = append(env, rolestart.StartOverlays(spec, s.in.RoleConfigFiles).OperatorEnvironment(s.in.Operator, spec)...)

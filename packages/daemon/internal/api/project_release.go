@@ -35,9 +35,21 @@ type ProjectRelease interface {
 	Read(ctx context.Context) (ProjectReleaseResponse, bool, error)
 }
 
+// ProjectReleaseMover starts a release that moves the project onto actors: before the release
+// deletes an issue pod, it saves the pod's work by a push or a rescue (package sandboxmove).
+type ProjectReleaseMover interface {
+	StartMove(ctx context.Context, bound time.Duration) (view ProjectReleaseResponse, started bool, err error)
+}
+
+// ErrProjectReleaseCannotMove is a release with move that this daemon cannot run.
+var ErrProjectReleaseCannotMove = errors.New("this daemon cannot save its issue pods' work for a move: a release with move needs the Agent Sandbox runtime and its cluster")
+
 type ProjectReleaseRequest struct {
 	Bound  string `json:"bound,omitempty"`
 	DryRun bool   `json:"dryRun,omitempty"`
+	// Move saves each issue pod's work before its delete, for the project's move onto actors. A
+	// dry run reads no disk, and reports the release as it reports one without move.
+	Move bool `json:"move,omitempty"`
 }
 
 type ProjectReleaseResponse struct {
@@ -182,7 +194,18 @@ func (s *server) startProjectRelease(w http.ResponseWriter, r *http.Request) {
 		}
 		bound = parsed
 	}
-	view, started, err := s.projectRelease.Start(r.Context(), bound, req.DryRun)
+	var view ProjectReleaseResponse
+	var started bool
+	var err error
+	if mover, ok := s.projectRelease.(ProjectReleaseMover); req.Move && !req.DryRun {
+		if !ok {
+			s.refuse(w, r, http.StatusConflict, ErrProjectReleaseCannotMove.Error()+"; nothing changed")
+			return
+		}
+		view, started, err = mover.StartMove(r.Context(), bound)
+	} else {
+		view, started, err = s.projectRelease.Start(r.Context(), bound, req.DryRun)
+	}
 	var paused *store.ProjectPausedError
 	switch {
 	case errors.Is(err, ErrProjectReleaseRunsNoPod):
@@ -190,6 +213,9 @@ func (s *server) startProjectRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, ErrProjectReleaseRunsNoWorkflow):
 		s.writeFailure(w, r, http.StatusConflict, projectReleaseNoWorkflow, ProjectReleaseRunsNoWorkflow)
+		return
+	case errors.Is(err, ErrProjectReleaseCannotMove):
+		s.refuse(w, r, http.StatusConflict, err.Error()+"; nothing changed")
 		return
 	case errors.As(err, &paused):
 		s.log.Info("api: refused a project release: the project is paused", "dry_run", req.DryRun,

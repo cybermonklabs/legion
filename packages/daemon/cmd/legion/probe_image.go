@@ -39,14 +39,14 @@ const (
 
 var digits = regexp.MustCompile(`^[0-9]+$`)
 
-func newProbeImageCommand(stdout, stderr io.Writer) *cobra.Command {
+func newProbeImageCommand(stdout, stderr io.Writer, agentPreload string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "probe-image --plugin-root <dir> --envoy-plugin-root <dir>",
 		Short:  "run the worker image's checks: the image build's launch probes, or the daemon's boot run (LEGION_IMAGE_PROBE_RUN=boot)",
 		Hidden: true,
 	}
 	flags := cmd.Flags()
-	f := &probeImageFlags{}
+	f := &probeImageFlags{agentPreload: agentPreload}
 	flags.StringVar(&f.omp, "omp", "", "the OMP executable to probe (default: $LEGION_OMP_PATH)")
 	flags.StringVar(&f.contract, "daemon-api-version", strconv.Itoa(api.DaemonAPIVersion()),
 		"the daemon API contract the image's pi-legion must declare (the daemon's probe Sandbox passes its own)")
@@ -70,6 +70,7 @@ func newProbeImageCommand(stdout, stderr io.Writer) *cobra.Command {
 type probeImageFlags struct {
 	omp, contract, pluginRoot, envoyPluginRoot, claudeRoot, claudeCodePin, providerEnvDir string
 	roleReferences, roleNamespaces, testPostgres                                          string
+	agentPreload                                                                          string
 	podSafety, skipAgentModels, skipBrowser                                               bool
 	probeBudget                                                                           time.Duration
 	roleOverlays                                                                          roleConfigFilesFlag
@@ -115,7 +116,7 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	if f.roleNamespaces != "" {
 		self, err := os.Executable()
 		if err == nil {
-			err = launcher.CheckRoleNamespaces(f.roleNamespaces, self, "version")
+			err = errors.Join(launcher.CheckRoleNamespaces(f.roleNamespaces, self, "version"), launcher.CheckAgentPreload(f.agentPreload))
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "legion probe-image: %v\n", err)

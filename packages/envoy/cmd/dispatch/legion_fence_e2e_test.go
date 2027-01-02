@@ -180,8 +180,11 @@ func (s *servedFence) fingerprint(t *testing.T) map[string]string {
 	digests := make([]string, 0, len(servedFenceWriteTables))
 	for _, table := range servedFenceWriteTables {
 		rows := pgx.Identifier{table}.Sanitize() + " t"
-		if table == "message_block_state" {
+		switch table {
+		case "message_block_state":
 			rows = `(select to_jsonb(s) - array['owed_at', 'windows_owed_at'] as written from message_block_state s) t`
+		case "artifact_versions":
+			rows = `(select to_jsonb(v) - 'search' as written from artifact_versions v) t`
 		}
 		digests = append(digests, fmt.Sprintf(
 			`select '%s' as name, (select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s) as digest`,
@@ -290,7 +293,8 @@ type servedDaemonWrite struct {
 // FENCEA/0, FENCEA/-1, FENCEA/x and FENCEA2 (400 EPOCH_INPUT). After each refusal every row of each
 // table servedFenceWriteTables lists (the business rows, request_keys and the document versions
 // among them), less the two columns of message_block_state that the served process's block-index
-// pass sets and clears on its own schedule (owed_at, windows_owed_at), is as it stood before the
+// pass sets and clears on its own schedule (owed_at, windows_owed_at) and the search words of a
+// document version, which the process makes after the save, is as it stood before the
 // write's first refusal, the bucket was asked to store no object, and each write's own rows, read
 // by name, are absent: no tester, no status, no new version of the spec and its settlement still
 // owed, no row of the message's key, no object or version of the refused bytes. A control upload

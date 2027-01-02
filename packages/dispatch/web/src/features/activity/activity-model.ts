@@ -1,10 +1,9 @@
+import type { Actor, DispatchEvent } from "@legion/contracts";
 import {
   DELETED_POST_DELIVERY_ERROR,
   isEventType,
   WITHHELD_EVENT_TYPE,
 } from "@legion/contracts/dispatch-api-constants";
-
-import type { Actor, DispatchEvent } from "../../api/types";
 import { statusText } from "../../lib/issue-status";
 import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delivery";
 import {

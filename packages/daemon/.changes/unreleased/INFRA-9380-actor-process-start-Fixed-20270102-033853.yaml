@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A role start in an Agent Substrate actor now checks its issue and orders its process with the
+  issue's stop, as a start in a pod does: a start whose issue check refuses, or whose issue's stop
+  revoked it first, sends the role's launcher no start frame; and a start whose outcome is unknown
+  and whose stop failed leaves the issue's stop a stop to send again before it finishes.
+time: 2027-01-02T03:38:53Z
+custom:
+    Issue: INFRA-9380

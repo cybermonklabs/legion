@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import type { DispatchEvent, InboxRow } from "@legion/contracts";
+import type { DispatchEvent, InboxRow, MyReplyRow } from "@legion/contracts";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import {
   focusManager,
@@ -9,11 +9,14 @@ import {
 } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
+import { labelsKnown } from "../features/inbox/inbox-filter-fields";
 import { issueAsk } from "../features/inbox/inbox-fixture";
+import { type InboxListRow, rowLabels } from "../features/inbox/list-row";
 import { replyRow } from "../features/threads/replies-fixture";
 import { ApiError, api } from "./client";
 import { useEventFeed } from "./event-feed";
 import { eventRefreshTargets } from "./event-refresh";
+import { inboxAsksOf, inboxThreadsOf } from "./inbox-one-read";
 import { liveSocketFor } from "./live-socket";
 import { inboxQuery, inboxThreadsQuery, myInboxCountQuery } from "./queries";
 import { refreshQueries, trackQueryFetches } from "./query-refresh";
@@ -33,6 +36,7 @@ function answerOf(
         ask: ask as unknown as MeInboxEntry["ask"],
         at: ask.created_at,
         kind: "ask",
+        labels: [],
         type: "question",
       })
     ),
@@ -40,6 +44,7 @@ function answerOf(
       (thread): MeInboxEntry => ({
         at: thread.reply?.created_at ?? "",
         kind: "thread",
+        labels: [],
         thread: thread as unknown as MeInboxEntry["thread"],
         type: "thread",
       })
@@ -85,6 +90,50 @@ test("one response of the one read fills the asks and the threads, and the count
     needs_you: 2,
     threads_unread: 1,
   });
+});
+
+test("an older server's answer without labels draws its rows as before and offers no Labels field", async () => {
+  const ask = issueAsk({ id: "ask-1" });
+  const thread = replyRow("thread-1");
+  const answer = answerOf([ask], [thread]);
+  const older: MeInbox = {
+    ...answer,
+    items: (answer.items ?? []).map(({ labels: _notSent, ...entry }) => entry as MeInboxEntry),
+  };
+  const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue({
+    answer: older,
+    asOf: "2026-12-20T00:00:00Z",
+  });
+  restores.push(getMyInbox);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+  const [asks, threads] = await Promise.all([
+    client.fetchQuery(inboxQuery()),
+    client.fetchQuery(inboxThreadsQuery()),
+  ]);
+
+  expect(asks).toEqual([ask]);
+  expect(threads.rows).toEqual([thread]);
+  const rows: InboxListRow[] = [
+    { ask: asks[0] as InboxRow, kind: "ask" },
+    { kind: "thread", thread: threads.rows?.[0] as MyReplyRow },
+  ];
+  expect(rows.map(rowLabels)).toEqual([undefined, undefined]);
+  expect(labelsKnown(rows, false)).toBe(false);
+});
+
+test("a newer server's empty labels are a row without labels, and the Labels field stands", () => {
+  const ask = issueAsk({ id: "ask-1" });
+  const thread = replyRow("thread-1");
+  const read = { answer: answerOf([ask], [thread]), asOf: "2026-12-20T00:00:00Z" };
+  const rows: InboxListRow[] = [
+    ...inboxAsksOf(read.answer).map((row): InboxListRow => ({ ask: row, kind: "ask" })),
+    ...(inboxThreadsOf(read).rows ?? []).map(
+      (row): InboxListRow => ({ kind: "thread", thread: row })
+    ),
+  ];
+  expect(rows.map(rowLabels)).toEqual([[], []]);
+  expect(labelsKnown(rows, false)).toBe(true);
 });
 
 test("an Assignee choice reads its own waiting_on, and the threads join that one request", async () => {

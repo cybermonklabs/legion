@@ -29,6 +29,7 @@ type LockedItemWrite struct {
 	Call      func() string
 	Meanwhile func(t *testing.T, holder pgx.Tx)
 	Wrote     func(t *testing.T)
+	Tried     func(t *testing.T)
 	Server    http.Handler
 	Send      func(handler http.Handler) *httptest.ResponseRecorder
 	Answered  func(t *testing.T, answer *httptest.ResponseRecorder)
@@ -82,7 +83,9 @@ func CrossEarlierLockOrder(t *testing.T, write LockedItemWrite, row string, args
 	}
 	answered := make(chan string, 1)
 	go func() { answered <- write.Call() }()
-	if answer, early := storetest.WaitForQueuedBehind(t, earlier.Tx, write.Pid, answered); early {
+	if write.Tried != nil {
+		write.Tried(t)
+	} else if answer, early := storetest.WaitForQueuedBehind(t, earlier.Tx, write.Pid, answered); early {
 		t.Fatalf("the write answered %s while the earlier build held its row", answer)
 	}
 	if err := store.LockOwner(ctx, earlier.Tx, write.Owner); err != nil && !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
