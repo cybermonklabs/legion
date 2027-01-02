@@ -108,7 +108,6 @@ jobs:
           repository: ${{ inputs.repository }}
           ref: ${{ inputs.subject }}
           fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
       - name: Verify proof source and apply fixture
         env:
@@ -199,5 +198,6 @@ jobs:
             ${{ runner.temp }}/kind-proof/kind.log
             ${{ runner.temp }}/kind-proof/kind/builds.txt
             ${{ runner.temp }}/kind-proof/kind/proof.log
+            ${{ runner.temp }}/kind-proof/kind/listener-build.log
           if-no-files-found: error
           retention-days: 14
