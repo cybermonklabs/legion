@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { type AgentStreamHistoryPage, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts";
 import {
+  type AgentStreamFailureDescriber,
   type AgentStreamHistoryRead,
   type AgentStreamHistorySource,
   AgentStreamPublisher,
@@ -30,6 +31,9 @@ interface Child {
 
 export interface AgentStreamChildrenOptions {
   readonly describeTools?: (record: string) => AgentStreamToolDescriber;
+  readonly describeFailure?: AgentStreamFailureDescriber;
+  readonly ended?: (record: string) => boolean;
+  readonly jobsGoneBefore?: number;
 }
 
 export class AgentStreamChildren {
@@ -37,9 +41,15 @@ export class AgentStreamChildren {
   readonly #byToken = new Map<string, Child>();
   readonly #paged = new Set<Child>();
   readonly #describeTools: ((record: string) => AgentStreamToolDescriber) | undefined;
+  readonly #describeFailure: AgentStreamFailureDescriber | undefined;
+  readonly #ended: ((record: string) => boolean) | undefined;
+  readonly #jobsGoneBefore: number | undefined;
 
   constructor(options: AgentStreamChildrenOptions = {}) {
     this.#describeTools = options.describeTools;
+    this.#describeFailure = options.describeFailure;
+    this.#ended = options.ended;
+    this.#jobsGoneBefore = options.jobsGoneBefore;
   }
 
   cursor(record: string, source: AgentStreamHistorySource<unknown>): string {
@@ -109,6 +119,7 @@ export class AgentStreamChildren {
         ...(this.#describeTools !== undefined && {
           describeTools: this.#describeTools(child.record),
         }),
+        ...(this.#describeFailure !== undefined && { describeFailure: this.#describeFailure }),
       });
       const { source } = child;
       publisher.attachHistory(
@@ -119,6 +130,11 @@ export class AgentStreamChildren {
         `${CHILD_PREFIX}${child.token}.`
       );
       child.pages = { publisher, sessionID };
+    }
+    if (this.#ended?.(child.record) === true) {
+      child.pages.publisher.hostJobs(sessionID, () => [], true);
+    } else if (this.#jobsGoneBefore !== undefined) {
+      child.pages.publisher.hostJobs(sessionID, () => [], true, this.#jobsGoneBefore);
     }
     child.pages.publisher.noteViewer();
     return child.pages.publisher;

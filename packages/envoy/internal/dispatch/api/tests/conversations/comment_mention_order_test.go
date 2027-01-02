@@ -21,9 +21,7 @@ import (
 type sessionView struct {
 	envoybustest.NoBatches
 	mu      sync.Mutex
-	issue   string
 	refused string
-	ownOnly bool
 	copies  []sessionCopy
 }
 
@@ -34,10 +32,6 @@ type sessionCopy struct {
 }
 
 const mentionChannel = "mention"
-
-func (v *sessionView) topicFamily() string {
-	return "notifications.dispatch.issue." + v.issue + "."
-}
 
 func (v *sessionView) mentionLanded(send apitest.MentionListenerSend) {
 	if send.Session != "s1" {
@@ -58,9 +52,11 @@ func (v *sessionView) Request(_ string, item contracts.Envelope, _ envoybustest.
 	return v.PublishAsync(item)
 }
 
-func (v *sessionView) PublishStoredAsync(_ string, item contracts.Envelope, _ string) <-chan error {
+func (v *sessionView) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return v.PublishAsync(item)
 }
+
+func (*sessionView) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
 
 func (v *sessionView) Probe(time.Duration) error { return nil }
 
@@ -72,7 +68,7 @@ func (v *sessionView) PublishAsync(item contracts.Envelope) <-chan error {
 		answer <- errors.New("the stream does not capture " + item.Topic)
 		return answer
 	}
-	if (!v.ownOnly && strings.HasPrefix(item.Topic, v.topicFamily())) || item.Topic == contracts.LegacyAgentSubject("s1") {
+	if item.Topic == contracts.LegacyAgentSubject("s1") {
 		id, err := strconv.ParseInt(item.SourceEventID, 10, 64)
 		if err != nil {
 			answer <- err
@@ -96,7 +92,7 @@ func (v *sessionView) Order(ids []int64, mentioned map[string]int64, commentEven
 		if !slices.Contains(ids, id) {
 			continue
 		}
-		if id == commentEvent && (copied.channel == mentionChannel || copied.channel == contracts.LegacyAgentSubject("s1")) {
+		if id == commentEvent {
 			own = append(own, copied.channel)
 		}
 		if !seen[id] {
@@ -107,21 +103,10 @@ func (v *sessionView) Order(ids []int64, mentioned map[string]int64, commentEven
 	return taken, own
 }
 
-func commentEventID(t *testing.T, database *store.Store, commentID string) int64 {
-	t.Helper()
-	var id int64
-	if err := database.Pool.QueryRow(context.Background(), `
-		select id from events where type = 'comment.created' and payload ->> 'id' = $1
-	`, commentID).Scan(&id); err != nil {
-		t.Fatalf("read the comment.created event of %s: %v", commentID, err)
-	}
-	return id
-}
-
 func eventAttempts(t *testing.T, database *store.Store, id int64) (attempts int, published bool) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
-		select attempt_count, published_at is not null from events where id = $1
+		select attempt_count, published_at is not null from event_delivery where id = $1
 	`, id).Scan(&attempts, &published); err != nil {
 		t.Fatalf("read event %d: %v", id, err)
 	}

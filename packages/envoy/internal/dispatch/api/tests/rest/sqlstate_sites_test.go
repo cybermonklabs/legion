@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,8 +13,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 )
 
 func sqlstateSiteError(code string) error {
@@ -28,15 +31,14 @@ type refusedSavepointEnd struct {
 	ends int
 }
 
-func (tx *refusedSavepointEnd) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
-	if !strings.HasPrefix(sql, "rollback to savepoint ") {
-		return pgconn.CommandTag{}, nil
-	}
+func (tx *refusedSavepointEnd) Begin(context.Context) (pgx.Tx, error) { return tx, nil }
+
+func (tx *refusedSavepointEnd) RollbackAndRelease(context.Context) error {
 	tx.ends++
 	if tx.ends == 1 {
-		return pgconn.CommandTag{}, sqlstateSiteError(tx.code)
+		return sqlstateSiteError(tx.code)
 	}
-	return pgconn.CommandTag{}, nil
+	return nil
 }
 
 func TestReadOnSavepointEndsAgainOnlyAfterTheStatementsOwnBound(t *testing.T) {
@@ -56,10 +58,51 @@ func TestReadOnSavepointEndsAgainOnlyAfterTheStatementsOwnBound(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tx := &refusedSavepointEnd{code: tt.code}
-			readErr, lostErr := core.ReadOnSavepoint(tt.ctx, tx, func(pgx.Tx) error { return nil })
+			readErr, lostErr := documentkit.ReadOnSavepoint(tt.ctx, tx, func(pgx.Tx) error { return nil })
 			if again := tx.ends == 2; again != tt.again || (readErr != nil) != tt.again || (lostErr == nil) != tt.again {
 				t.Errorf("ReadOnSavepoint whose first rollback answered %s = %v, %v after %d rollbacks, want a second rollback and only the read's error: %v",
 					tt.code, readErr, lostErr, tx.ends, tt.again)
+			}
+		})
+	}
+}
+
+type openedTx struct{ pgx.Tx }
+
+func (tx openedTx) Begin(context.Context) (pgx.Tx, error) { return tx, nil }
+
+func (openedTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+
+func (openedTx) Rollback(context.Context) error { return nil }
+
+func TestReadWithinCutsAReadOnlyAtItsOwnBound(t *testing.T) {
+	t.Parallel()
+	stays := func(context.CancelFunc) {}
+	leaves := func(leave context.CancelFunc) { leave() }
+	for _, tt := range []struct {
+		name           string
+		before, during func(leave context.CancelFunc)
+		code           string
+		cut            bool
+	}{
+		{"statement timeout", stays, stays, pgerrcode.QueryCanceled, true},
+		{"query canceled after the caller left", leaves, stays, pgerrcode.QueryCanceled, false},
+		{"query canceled as the caller leaves during the read", stays, leaves, pgerrcode.QueryCanceled, false},
+		{"different code", stays, stays, pgerrcode.UniqueViolation, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			tt.before(leave)
+			refused := sqlstateSiteError(tt.code)
+			cut, err := core.ReadWithin(ctx, openedTx{}, time.Minute, func(pgx.Tx) error {
+				tt.during(leave)
+				return refused
+			})
+			if cut != tt.cut || (err == nil) != tt.cut || (err != nil && !errors.Is(err, refused)) {
+				t.Errorf("ReadWithin of a read that answered %s = cut %v, %v, want cut %v and the read's error only where it is not cut", tt.code, cut, err, tt.cut)
 			}
 		})
 	}
@@ -78,13 +121,13 @@ func TestClosureBoundHitReadsTheBound(t *testing.T) {
 	}{
 		{"query canceled on a live request", live, sqlstateSiteError(pgerrcode.QueryCanceled), true},
 		{"query canceled once the request ended", ended, sqlstateSiteError(pgerrcode.QueryCanceled), false},
-		{"closure budget spent", live, fmt.Errorf("closure: %w", api.ErrClosureBudgetSpentForTest), true},
+		{"closure budget spent", live, fmt.Errorf("closure: %w", nodes.ErrClosureBudgetSpentForTest), true},
 		{"context deadline", live, context.DeadlineExceeded, true},
 		{"context canceled", ended, context.Canceled, false},
 		{"unique violation", live, sqlstateSiteError(pgerrcode.UniqueViolation), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := api.ClosureBoundHitForTest(tt.ctx, tt.err); got != tt.want {
+			if got := nodes.ClosureBoundHitForTest(tt.ctx, tt.err); got != tt.want {
 				t.Errorf("closureBoundHit(%v, %v) = %v, want %v", tt.ctx.Err(), tt.err, got, tt.want)
 			}
 		})
@@ -99,23 +142,23 @@ func TestSearchFailedTellsATimeoutFromACallerThatLeft(t *testing.T) {
 	pastDeadline, release := context.WithDeadline(live, time.Now().Add(-time.Second))
 	defer release()
 	canceled := sqlstateSiteError(pgerrcode.QueryCanceled)
-	outOfTime := fmt.Errorf("read exact-number sources: %w", core.ErrSearchOutOfTimeForTest)
+	outOfTime := fmt.Errorf("read exact-number sources: %w", searchkit.ErrSearchOutOfTimeForTest)
 	for _, tt := range []struct {
 		name string
 		ctx  context.Context
 		err  error
 		wrap error
 	}{
-		{"statement timeout", live, canceled, core.ErrSearchTimedOutForTest},
+		{"statement timeout", live, canceled, searchkit.ErrSearchTimedOut},
 		{"query canceled after caller left", ended, canceled, context.Canceled},
-		{"statement timeout past the caller's own deadline", pastDeadline, canceled, core.ErrSearchTimedOutForTest},
-		{"out of time between statements", live, outOfTime, core.ErrSearchTimedOutForTest},
+		{"statement timeout past the caller's own deadline", pastDeadline, canceled, searchkit.ErrSearchTimedOut},
+		{"out of time between statements", live, outOfTime, searchkit.ErrSearchTimedOut},
 		{"out of time after caller left", ended, outOfTime, context.Canceled},
 		{"context error", ended, context.Canceled, nil},
 		{"different code", live, sqlstateSiteError(pgerrcode.UniqueViolation), nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := core.SearchFailedForTest(tt.ctx, tt.err)
+			got := searchkit.SearchFailed(tt.ctx, tt.err)
 			if tt.wrap == nil {
 				if got != tt.err {
 					t.Errorf("searchFailed = %v, want the original error %v", got, tt.err)
@@ -125,7 +168,7 @@ func TestSearchFailedTellsATimeoutFromACallerThatLeft(t *testing.T) {
 			if !errors.Is(got, tt.wrap) || !errors.Is(got, tt.err) {
 				t.Errorf("searchFailed = %v, want it to wrap %v and keep the original error", got, tt.wrap)
 			}
-			if errors.Is(got, core.ErrSearchTimedOutForTest) == errors.Is(got, context.Canceled) {
+			if errors.Is(got, searchkit.ErrSearchTimedOut) == errors.Is(got, context.Canceled) {
 				t.Errorf("searchFailed = %v, classified as both a timeout and a caller that left", got)
 			}
 		})
@@ -140,13 +183,13 @@ func TestSearchStatementEndedReadsA57014WhoeverCancelled(t *testing.T) {
 		want bool
 	}{
 		{"query canceled, regardless of caller", sqlstateSiteError(pgerrcode.QueryCanceled), true},
-		{"out of time between statements", fmt.Errorf("read exact-number sources: %w", core.ErrSearchOutOfTimeForTest), true},
+		{"out of time between statements", fmt.Errorf("read exact-number sources: %w", searchkit.ErrSearchOutOfTimeForTest), true},
 		{"context canceled", context.Canceled, false},
 		{"context deadline", context.DeadlineExceeded, false},
 		{"unique violation", sqlstateSiteError(pgerrcode.UniqueViolation), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := core.SearchStatementEndedForTest(tt.err); got != tt.want {
+			if got := searchkit.SearchStatementEnded(tt.err); got != tt.want {
 				t.Errorf("SearchStatementEnded(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
@@ -167,7 +210,7 @@ func TestIsUniqueViolation(t *testing.T) {
 		{"no error", nil, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := core.IsUniqueViolationForTest(tt.err); got != tt.want {
+			if got := issuekit.IsUniqueViolationForTest(tt.err); got != tt.want {
 				t.Errorf("isUniqueViolation(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
@@ -213,7 +256,7 @@ func TestRelatedRecordRetryableKeepsItsClasses(t *testing.T) {
 		{"context deadline", context.DeadlineExceeded, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := core.RelatedRecordRetryableForTest(tt.err); got != tt.want {
+			if got := searchkit.RelatedRecordRetryableForTest(tt.err); got != tt.want {
 				t.Errorf("relatedRecordRetryable(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
@@ -232,15 +275,15 @@ func TestNearCopyNotMadeReasonReadsATimeoutAndALeftCallerAsTheBound(t *testing.T
 		err  error
 		want string
 	}{
-		{"query canceled on a live request", live, sqlstateSiteError(pgerrcode.QueryCanceled), core.NearCopyNotMadeBoundForTest},
-		{"the cancel's answer once the request ended", ended, cancelAnswered, core.NearCopyNotMadeBoundForTest},
-		{"context deadline", live, context.DeadlineExceeded, core.NearCopyNotMadeBoundForTest},
-		{"context canceled", ended, context.Canceled, core.NearCopyNotMadeBoundForTest},
-		{"unique violation", live, sqlstateSiteError(pgerrcode.UniqueViolation), core.NearCopyNotMadeFailedForTest},
+		{"query canceled on a live request", live, sqlstateSiteError(pgerrcode.QueryCanceled), graphkit.NearCopyNotMadeBoundForTest},
+		{"the cancel's answer once the request ended", ended, cancelAnswered, graphkit.NearCopyNotMadeBoundForTest},
+		{"context deadline", live, context.DeadlineExceeded, graphkit.NearCopyNotMadeBoundForTest},
+		{"context canceled", ended, context.Canceled, graphkit.NearCopyNotMadeBoundForTest},
+		{"unique violation", live, sqlstateSiteError(pgerrcode.UniqueViolation), graphkit.NearCopyNotMadeFailedForTest},
 		{"no error", live, nil, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := core.NearCopyNotMadeReasonForTest(tt.ctx, tt.err); got != tt.want {
+			if got := graphkit.NearCopyNotMadeReasonForTest(tt.ctx, tt.err); got != tt.want {
 				t.Errorf("nearCopyNotMadeReason(%v, %v) = %q, want %q", tt.ctx.Err(), tt.err, got, tt.want)
 			}
 		})

@@ -1,16 +1,15 @@
+import { PersonAvatar } from "@legion/design/forms";
 import { type ReactNode, useState } from "react";
 
 import { PeoplePicker, peopleWith } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
-import { badgeLow, badgePrimary, pageAvatar, pageLabelChip, pagePaneBg } from "../../theme/classes";
+import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   badgeReachHandlers,
-  badgeSelectHeaderTrigger,
   badgeSelectHeaderWrapper,
   badgeSelectPageBadge,
-  badgeSelectPageTrigger,
   badgeSelectPageWrapper,
   badgeSelectWrapper,
 } from "./badge-select";
@@ -51,11 +50,16 @@ export function AssigneeControl({
   return (
     <>
       <span
-        className={`${variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
+        className={
+          variant === "header"
+            ? badgeSelectHeaderWrapper
+            : page === null
+              ? badgeSelectWrapper
+              : badgeSelectPageWrapper
+        }
         {...badgeReachHandlers(() => setWanted(true))}
       >
         <PeoplePicker
-          chevron={false}
           disabled={disabled}
           label={assigneeControlName(issueKey)}
           mode="single"
@@ -66,25 +70,19 @@ export function AssigneeControl({
           open={open}
           optionLabel={(login) => (login === UNASSIGNED ? "Unassigned" : login)}
           rows={(logins) => [UNASSIGNED, ...peopleWith(assignee, logins)]}
-          triggerClassName={
-            variant === "header" ? badgeSelectHeaderTrigger : badgeSelectPageTrigger
-          }
+          triggerLook="bare"
           value={value}
           wanted={wanted}
         >
           {variant === "header" ? (
             <span
-              className={`inline-flex min-w-0 max-w-full items-center gap-1.5 text-sm leading-5 [overflow-wrap:anywhere] ${
+              className={`inline-flex min-w-0 max-w-full items-center gap-2 text-sm [overflow-wrap:anywhere] ${
                 assignee === null ? pageQuietText : pageInkText
               }`}
               {...mark}
             >
               {assignee === null ? null : (
-                <span
-                  aria-hidden="true"
-                  className={`inline-grid size-5 shrink-0 place-items-center rounded-full text-xs leading-5 font-semibold before:content-[attr(data-initial)] ${pageAvatar}`}
-                  data-initial={assignee.charAt(0).toUpperCase()}
-                />
+                <PersonAvatar solid value={{ kind: "person", name: assignee }} />
               )}
               <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
             </span>

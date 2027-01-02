@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Package `nativeclient` holds the rules of a session's own mail as code without a clock and without a
+  network. It decides which copy goes to the host next, when a page is read, how far a receipt may go,
+  what is refused, and how the topics that a session follows are changed and signed in.
+  A list's position, gap and loss notices stay one pending save until the host has stored them, so a restart
+  cannot lose the warning while keeping the replacement list. No connection uses it yet, so no program gets
+  session mail by it.
+time: 2026-12-29T10:30:00Z
+custom:
+  Issue: INFRA-9024

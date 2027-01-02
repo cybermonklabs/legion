@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { dirname, resolve } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
@@ -22,6 +22,7 @@ import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover"
 import {
   type Binding,
   type CompletionPayload,
+  type FoundRow,
   type HostRead,
   type HostRecord,
   type HostRecordPayloads,
@@ -37,6 +38,7 @@ import {
   createHostFileRecords,
   type HostFileRecords,
   type HostFileSteps,
+  readHostFileRecords,
 } from "../host-file-records"
 import type { TakenLines, UnnamedLine } from "../taken-lines"
 import { readSpilledEnding, readSpilledText } from "./codex-cli"
@@ -49,6 +51,7 @@ import {
   type DispatchItemLabel,
   INBOX_CONTEXT_HEADER,
   inboxDeliveries,
+  inputDigest,
   readDispatchItemLabel,
 } from "./codex-inbox"
 import { olderIdentity } from "./codex-older-item"
@@ -72,6 +75,7 @@ interface CodexLegacyRow {
   readonly row: RowReference
   readonly identity: HandledIdentity
   readonly legacy?: true
+  readonly markedAt?: number
 }
 
 export interface CodexQueueRun {
@@ -90,9 +94,9 @@ export type CodexHeldInput = HostRecordPayloads["queued-input"] & {
 }
 
 export interface CodexHostRecords extends HostFileRecords {
+  readonly sourceReads: CodexSourceReads
   nameThread(): Promise<HostRead<readonly string[]>>
   sourceThreads(): Promise<readonly string[]>
-  readonly sourceReads: CodexSourceReads
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
   recordRun(
     identity: HandledIdentity,
@@ -130,6 +134,9 @@ export interface CodexHostRecords extends HostFileRecords {
     | Unavailable
   >
   repeatedRow(identity: HandledIdentity): Promise<HostRead<RowReference>>
+  latestTurn(
+    thread: string,
+  ): Promise<{ readonly kind: "found"; readonly value: CodexTurn | undefined } | Unavailable>
   endedTurnCalls(
     thread: string,
     turnId: string,
@@ -161,10 +168,9 @@ export interface CodexHostRecordsOptions {
   readonly transcriptPath?: () => string | null
   readonly steps: HostFileSteps
   readonly sourceReads?: CodexSourceReads
+  readonly isOnlyRead?: boolean
   readonly now?: () => number
 }
-
-export const inputDigest = (text: string): string => createHash("sha256").update(text).digest("hex")
 
 const unavailable = (error: unknown) => ({
   kind: "unavailable" as const,
@@ -291,7 +297,7 @@ function secretOf(view: RecordView): string | undefined {
   return undefined
 }
 
-function inputsIn(view: RecordView): CodexHeldInput[] {
+export function inputsIn(view: RecordView): CodexHeldInput[] {
   return view.records.flatMap(({ record }) =>
     record?.kind === "queued-input"
       ? [{ ...record.payload, id: record.id, at: record.recordedAt }]
@@ -315,7 +321,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
   const now = options.now ?? Date.now
   const thread = options.thread ?? binding.sessionId
   let threads: readonly string[] = [thread]
-  const { sourceReads = codexSourceReads(Infinity) } = options
+  const { isOnlyRead = false, sourceReads = codexSourceReads(Infinity) } = options
   const rollouts = createCodexRecordRows({
     ...options,
     thread,
@@ -547,7 +553,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     identity: HandledIdentity,
     asOf: number,
     before = Infinity,
-  ): Promise<HostRead<RowReference>> => {
+  ): Promise<FoundRow> => {
     const read = await records.read(binding)
     if (read.kind === "unavailable") return read
     const view = read.kind === "found" ? read.value : undefined
@@ -579,13 +585,20 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
         )?.row.reference
       }
       const row = named(people) ?? marked() ?? named(olderRows(rows, identity.eventId))
-      return row === undefined ? { kind: "absent" } : { kind: "found", value: row }
+      if (row !== undefined) {
+        return { kind: "found", value: row, seenAt: times.get(rolloutRowKey(row)) || undefined }
+      }
+      if (isOnlyRead && !rollouts.isWhole()) {
+        throw new Error("the rollouts of this Codex session were not all read")
+      }
+      return { kind: "absent" }
     } catch (error) {
       return unavailable(error)
     }
   }
 
-  const records: HostFileRecords = createHostFileRecords({
+  const openFile = isOnlyRead ? readHostFileRecords : createHostFileRecords
+  const records: HostFileRecords = openFile({
     file: codexHostRecordsFile(options.stateDirectory, binding.sessionId),
     binding,
     journal: rollouts.journal,
@@ -764,6 +777,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
         : { kind: "found", value: { turn: turn.value, isShown: row.kind === "found" } }
     },
     repeatedRow: (identity) => records.findRepeat(binding, identity, now()),
+    latestTurn: rollouts.latestTurn,
     endedTurnCalls: (inThread, turnId) => rollouts.endedTurnCalls(inThread, turnId),
     async importRuns(runs) {
       const read = await records.read(binding)
@@ -843,7 +857,9 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
         const cards = shownCards(rows.value, posts).flatMap(
           ({ row, content }): CodexLegacyRow[] => {
             const identity = identityFromCard(binding, content)
-            return identity === undefined ? [] : [{ identity, row: row.reference }]
+            if (identity === undefined) return []
+            const legacy = { identity, row: row.reference }
+            return [readCardMarks(content) === undefined ? legacy : { ...legacy, markedAt: row.at }]
           },
         )
         const own = posts.filter(({ identity }) => identity.sessionId === binding.sessionId)

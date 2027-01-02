@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // part is one held message of a transaction the daemon split over several (legion_event_parts,
@@ -91,15 +91,16 @@ func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, 
 		with moved as (
 			select moved.issue_key, moved.field, moved.value::jsonb as value
 			from unnest($2::text[], $3::text[], $4::text[]) as moved(issue_key, field, value)
-		)
-		insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
-		select $1, moved.issue_key, moved.field, moved.value,
-			greatest($5::timestamptz, newest.observed_at + interval '1 microsecond'), $5::timestamptz
-		from moved
-		left join legion_current newest
-			on newest.project = $1 and newest.issue_key = moved.issue_key and newest.field = moved.field
-		where coalesce(newest.value, 'null'::jsonb) is distinct from moved.value
-	`, project, issueKeys, fields, values, at)
+		), written as (
+			insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
+			select $1, moved.issue_key, moved.field, moved.value,
+				greatest($5::timestamptz, newest.observed_at + interval '1 microsecond'), $5::timestamptz
+			from moved
+			left join legion_current newest
+				on newest.project = $1 and newest.issue_key = moved.issue_key and newest.field = moved.field
+			where coalesce(newest.value, 'null'::jsonb) is distinct from moved.value
+			returning project, issue_key, field, value, observed_at, changed_at
+		)`+projectObservations, project, issueKeys, fields, values, at)
 	if err != nil {
 		return 0, fmt.Errorf("store the Legion observations of %s's state events: %w", project, err)
 	}
@@ -110,24 +111,26 @@ func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, 
 // about what the new run reports. A null row also lets the next boot know to refresh generations
 // after a rollback, when none are current.
 func clearBootGenerations(ctx context.Context, tx pgx.Tx, project string, at time.Time) (bool, error) {
-	batch := &store.LockBatch{}
-	QueueLockObservations(batch)
+	batch := &pgx.Batch{}
+	var locks advisorystore.Batch
+	QueueLockObservations(batch, &locks)
 	var tracked bool
 	batch.Queue(`
 		with generations as (
 			select issue_key, value, observed_at
 			from legion_current where project = $1 and field = $2
-		), cleared as (
+		), written as (
 			insert into legion_observations (project, issue_key, field, value, observed_at)
 			select $1, issue_key, $2, 'null'::jsonb,
 				greatest($3::timestamptz, observed_at + interval '1 microsecond')
 			from generations where value <> 'null'::jsonb
-		)
+			returning project, issue_key, field, value, observed_at, changed_at
+		), cleared as (`+projectObservations+`)
 		select exists (select 1 from generations)
 	`, project, FieldGeneration, at).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&tracked)
 	})
-	if err := store.SendBatch(ctx, tx, batch); err != nil {
+	if err := locks.Send(ctx, tx, batch).Close(); err != nil {
 		return false, fmt.Errorf("clear %s's previous run's generations: %w", project, err)
 	}
 	return tracked, nil
@@ -176,6 +179,7 @@ type stateEvent struct {
 	StateEventWire
 
 	observations []Observation
+	raw          json.RawMessage
 }
 
 // The fields a change event names (packages/contracts' legionStateChange).
@@ -246,15 +250,21 @@ func decodeStateMessage(envelope *contracts.Envelope, data []byte) (stateMessage
 // that decoded), and fills each event's observations (observe): a message's as it arrives, and a
 // held part's as it was held.
 func decodeEvents(raw json.RawMessage) ([]stateEvent, error) {
-	var events []stateEvent
+	var raws []json.RawMessage
 	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &events); err != nil {
+		if err := json.Unmarshal(raw, &raws); err != nil {
 			return nil, fmt.Errorf("decode the events: %w", err)
 		}
 	}
+	events := make([]stateEvent, len(raws))
 	for index := range events {
-		if err := events[index].observe(); err != nil {
-			return nil, fmt.Errorf("event %d: %w", events[index].Seq, err)
+		event := &events[index]
+		if err := json.Unmarshal(raws[index], &event.StateEventWire); err != nil {
+			return nil, fmt.Errorf("decode the events: %w", err)
+		}
+		event.raw = raws[index]
+		if err := event.observe(); err != nil {
+			return nil, fmt.Errorf("event %d: %w", event.Seq, err)
 		}
 	}
 	return events, nil

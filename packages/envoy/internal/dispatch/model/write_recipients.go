@@ -1,5 +1,7 @@
 package model
 
+import "github.com/sjawhar/envoy/listenerwire/native"
+
 type WriteRecipients struct {
 	Known    bool             `json:"known"`
 	Items    []WriteRecipient `json:"items"`
@@ -11,7 +13,7 @@ type WriteRecipient struct {
 	ID        string                  `json:"id"`
 	State     string                  `json:"state"`
 	SessionID *string                 `json:"session_id,omitempty"`
-	Attempts  []WriteRecipientAttempt `json:"attempts,omitempty"`
+	Attempts  []WriteRecipientAttempt `json:"attempts,omitempty" nullable:"false"`
 }
 
 type WriteRecipientAttempt struct {
@@ -28,4 +30,9 @@ type WriteEventDestinations struct {
 	Event    Event
 	Subjects []string
 	Items    []WriteRecipient
+	// Login is the event's access.ProtectedProjects.LoginEntry.
+	Login native.LoginEntry
+	// MissedProject is the event's project while some person may not see it (access.SomebodyMissesSQL), and
+	// empty while everybody does.
+	MissedProject string
 }

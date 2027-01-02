@@ -9,7 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,9 +27,9 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 			for _, sent := range identifierForms("turn-plain") {
 				message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 				apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
-				response := apitest.DispatchRequest(t, handler, http.MethodPost, prefix+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: sent}, "alice")
+				response := apitest.DispatchRequest(t, handler, http.MethodPost, prefix+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: sent}, "alice")
 				apitest.WantStatus(t, "interrupt", response, http.StatusOK)
-				if got := apitest.StoredText(t, database, "the withdrawal's turn", `select payload->>'turn_id' from events where type = 'message.withdrawn' and payload->>'message_id' = $1`, message.ID); got != sent {
+				if got := apitest.StoredText(t, database, "the withdrawal's turn", `select payload->>'turn_id' from events where type = 'comment.withdrawn' and payload->>'comment_id' = $1`, message.ID); got != sent {
 					t.Errorf("turn = %q, want %q", got, sent)
 				}
 			}
@@ -41,9 +42,9 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 				gates := []map[string]any{{"step": model.GatedStepSpec, "artifact_id": sent}}
 				var response *httptest.ResponseRecorder
 				if prefix == "/api/v1" {
-					response = apitest.PublishDesignGatesResponse(t, handler, created.Key, map[string]any{"gates": gates, "actor": apitest.SessionActor()})
+					response = rig.Serve(rig.DesignGatesRequest(t, created.Key, map[string]any{"gates": gates}))
 				} else {
-					response = apitest.DispatchRequest(t, handler, http.MethodPatch, prefix+"/issues/"+created.Key, map[string]any{"design_gates": gates}, "alice")
+					response = rig.Serve(rig.DaemonOf(t, project)(http.MethodPatch, prefix+"/issues/"+created.Key, map[string]any{"design_gates": gates}))
 				}
 				apitest.WantStatus(t, "publish gate", response, http.StatusOK)
 				if got := apitest.StoredText(t, database, "the gate's document", `select artifact_id from design_gates where issue = $1 and step = $2`, created.Key, model.GatedStepSpec); got != sent {
@@ -62,7 +63,7 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 				response := rig.Send(t, "daemon-"+project, http.MethodPut, prefix+"/projects/"+project+"/controller", map[string]any{"session": sent, "revision": index + 1})
 				want := sent + "|" + sent
 				if strings.TrimSpace(sent) != sent {
-					apitest.ExpectRefusal(t, "the existing controller trim check", response, http.StatusBadRequest, "INVALID_PROJECT")
+					apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_PROJECT")
 					want = before
 					if rig.ControllerChanges(t, project) != events {
 						t.Fatal("an invalid controller appended an event")

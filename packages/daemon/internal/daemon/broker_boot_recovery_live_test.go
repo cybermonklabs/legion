@@ -276,7 +276,7 @@ func (r *bootRun) startDispatch() {
 		}
 	})
 	r.dispatch, _, _, _ = startBrokerDispatch(t, brokerDispatchSetup{
-		root: root, binary: r.infra.binaries["dispatch"], brokerURL: front.URL, accountTokenFile: r.infra.dispatchToken,
+		root: root, binary: r.infra.binaries["dispatch"], brokerURL: front.URL, accountTokenFile: r.infra.dispatchToken, listener: &rigListener{},
 		ownOrigin: true, log: bootEvidenceFile(t, r.dir, "dispatch.log"), extra: []string{"DISPATCH_TRUSTED_PROXY_RANGES=127.0.0.2/32"},
 	})
 	command = r.dispatch.command
@@ -287,7 +287,7 @@ func (r *bootRun) startDispatch() {
 	dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}, Timeout: 5 * time.Second}
 	r.reader = &http.Transport{Proxy: nil, DialContext: dialer.DialContext, MaxIdleConns: 512, MaxIdleConnsPerHost: 512}
 	r.direct(http.MethodGet, "/api/v1/whoami", true, nil, http.StatusOK)
-	r.direct(http.MethodPost, "/api/v1/projects", false, map[string]any{
+	r.direct(http.MethodPost, "/api/v2/projects", false, map[string]any{
 		"key": bootFixtureProject, "name": "The broker boot recovery fixture", "default_assignee": bootOperator, "actor": rigSetupActor,
 	}, http.StatusCreated)
 }

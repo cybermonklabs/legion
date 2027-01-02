@@ -1,0 +1,15 @@
+# nats-wake-readers-any-name: cipherd takes any name in BROKER_NATS_WAKE_READERS, also a consumer that reads no wake or a reader of a project the hub does not list.
+# package: ./internal/cipher/config/
+# must fail: TestParseNATSWakeReadersTakesTheHubsWakeReadersAlone
+# must fail: TestLoadReadsTheWakeReadersAgainstTheLegionProjects
+--- a/packages/envoy/internal/cipher/config/nats.go
++++ b/packages/envoy/internal/cipher/config/nats.go
+@@ -104,7 +104,7 @@ func ParseNATSWakeReaders(raw string, projects []string, services []NATSService)
+ 		return nil, fmt.Errorf("%s: %w", NATSWakeReadersVariable, err)
+ 	}
+ 	for index, reader := range readers {
+-		if !slices.Contains(enrollable, reader) {
++		if enrollable == nil {
+ 			return nil, fmt.Errorf("%s entry %d is no wake reader of a project of BROKER_NATS_LEGION_PROJECTS and not the session watch's %s", NATSWakeReadersVariable, index+1, natsgrant.SessionWatchDurable)
+ 		}
+ 		if earlier := slices.Index(readers[:index], reader); earlier >= 0 {

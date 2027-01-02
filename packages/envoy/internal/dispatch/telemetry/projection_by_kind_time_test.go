@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -66,7 +67,7 @@ type projectionRead struct {
 	explained, setting string
 }
 
-func readWithProjections(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string, use bool) projectionRead {
+func readWithProjections(t *testing.T, store *telemetrytest.Store, login eventstoreaccess.Login, query string, use bool) projectionRead {
 	t.Helper()
 	comment := "by-kind-time-" + uuid.NewString()
 	setting := "optimize_use_projections = 1"
@@ -74,9 +75,7 @@ func readWithProjections(t *testing.T, store *telemetrytest.Store, login telemet
 		setting = "optimize_use_projections = 0"
 	}
 	answer := store.Query(t, login, query+" SETTINGS log_comment = '"+comment+"', "+setting)
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
+	store.FlushLogs(t)
 	logged := store.Query(t, telemetrytest.Admin, "SELECT read_rows, read_bytes FROM system.query_log WHERE log_comment = '"+comment+"' AND type = 'QueryFinish'")
 	fields := strings.Split(logged, "\t")
 	if len(fields) != 2 {

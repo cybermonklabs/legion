@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -11,9 +13,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
-
-const manySource = "9d000000-0000-4000-8000-000000000001"
 
 type manyChildren struct {
 	name, table   string
@@ -110,15 +111,44 @@ func TestTheKeyFillFinishesARowThatManyOthersTakeKeysFrom(t *testing.T) {
 	}
 }
 
-// Each reply here takes an eighth of the limit, so a page of a fixed size would run out of time and start again.
+// keyFillPages counts the rows that a transaction of the fill gives to statement, over all of its pages.
+type keyFillPages struct {
+	statement string
+	most, now int
+}
+
+func (p *keyFillPages) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	switch {
+	case strings.Contains(data.SQL, keyFillTransactionSetting):
+		p.now = 0
+	case data.SQL == p.statement:
+		page, _ := data.Args[2].([]string)
+		p.now += len(page)
+		p.most = max(p.most, p.now)
+	}
+	return ctx
+}
+
+func (*keyFillPages) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// Each reply here takes at least an eighth of the limit, and the fill takes no page that would end after half of it, so three
+// replies fit into a transaction. The test counts what a transaction asks for and not whether it ran out of time: on a slow
+// machine a page that fits can run out too, and the fill repeats it.
 func TestTheKeyFillCarriesKeysInPagesThatFitItsLimit(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	const share, fit = 8, 3
+	quoting := manyChildrenCases[1]
+	quoting.children = 40
+	classes := classesThatJudge(quoting.table, "slow_reply", "it waits and returns the row as it is")
+	follow, _, err := classes.followers(quoting.table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := &keyFillPages{statement: follow.fill}
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = pages })
 	limit := keyFillDeadlockTimeout(t, database) / 2
 	fillClock(t, database)
 	seedContentProjects(t, database)
-	quoting := manyChildrenCases[1]
-	quoting.children = 40
 	quoting.store(t, database, true)
 	changeRow(t, database, `update messages set project_key = project_key where in_reply_to is not null`)
 	changeRow(t, database, fmt.Sprintf(`create function slow_reply() returns trigger language plpgsql as $$
@@ -126,22 +156,12 @@ func TestTheKeyFillCarriesKeysInPagesThatFitItsLimit(t *testing.T) {
 			perform pg_sleep(%f);
 			return new;
 		end $$;
-		create trigger slow_reply before update on messages for each row when (old.in_reply_to is not null) execute function slow_reply()`, limit.Seconds()/8))
-	classes := classesThatJudge("messages", "slow_reply", "it waits and returns the row as it is")
-	fills := quoting.fills()
-	ranOut := 0
-	fills[0].around = func(_ context.Context, batch func() (bool, error)) (bool, error) {
-		done, err := batch()
-		if ReadSQLState(err).Is(keyFillRanOut...) {
-			ranOut++
-		}
-		return done, err
-	}
-	if err := database.fillKeys(t.Context(), discardLog, classes, fills); err != nil {
+		create trigger slow_reply before update on messages for each row when (old.in_reply_to is not null) execute function slow_reply()`, limit.Seconds()/share))
+	if err := database.fillKeys(t.Context(), discardLog, classes, quoting.fills()); err != nil {
 		t.Fatal(err)
 	}
-	if ranOut != 0 {
-		t.Errorf("%d transactions ran out of time, want each page to fit", ranOut)
+	if pages.most == 0 || pages.most > fit {
+		t.Errorf("a transaction asks for %d replies, want one to %d", pages.most, fit)
 	}
 	requireRowSecurityExpectedKeys(t, database, quoting.tables)
 }
@@ -220,37 +240,64 @@ func TestTheKeyFillWaitsForARowThatAnotherTransactionHolds(t *testing.T) {
 	}
 }
 
-// Without the two conditions on the rows that a message passes its keys on to, one message carries all of its replies.
+// Without the two conditions on the rows that a message passes its keys on to, one message carries all of its replies. Each
+// change of a message waits, so that together they outlast the fill's transaction however fast the stamps are.
 func TestTheKeyFillStopsAtAMessageThatCarriesItsReplies(t *testing.T) {
 	t.Parallel()
 	replies := manyChildrenCases[2]
 	for _, childrenFirst := range []bool{false, true} {
-		t.Run(fmt.Sprintf("stored first=%t", childrenFirst), func(t *testing.T) {
-			t.Parallel()
-			database := openTestStore(t)
-			fillClock(t, database)
-			seedContentProjects(t, database)
-			replies.store(t, database, childrenFirst)
-			var installed string
-			if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.messages_row_security_propagate()'::regprocedure)`).Scan(&installed); err != nil {
-				t.Fatal(err)
-			}
-			for _, condition := range []struct{ held, without string }{
-				{" and not (" + RowSecurityClasses.unfilledRow("messages", "p") + ")", ""},
-				{"current_setting('" + keyFillTable + "', true) is distinct from 'messages'", "true"},
-			} {
-				if !strings.Contains(installed, condition.held) {
-					t.Fatalf("the installed propagation of messages holds no %q to remove", condition.held)
+		for _, carries := range []bool{false, true} {
+			t.Run(fmt.Sprintf("stored first=%t/carries=%t", childrenFirst, carries), func(t *testing.T) {
+				t.Parallel()
+				database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+					config.ConnConfig.RuntimeParams["deadlock_timeout"] = "2s"
+				})
+				limit := keyFillDeadlockTimeout(t, database) / 2
+				fillClock(t, database)
+				seedContentProjects(t, database)
+				replies.store(t, database, childrenFirst)
+				changeRow(t, database, fmt.Sprintf(`create function slow_message() returns trigger language plpgsql as $$
+					begin
+						perform pg_sleep(%f);
+						return null;
+					end $$;
+					create trigger slow_message after update on messages for each row execute function slow_message()`,
+					2*limit.Seconds()/float64(replies.children)))
+				if carries {
+					carryReplies(t, database)
 				}
-				installed = strings.ReplaceAll(installed, condition.held, condition.without)
-			}
-			changeRow(t, database, installed)
-			err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, replies.fills())
-			if err == nil || !strings.Contains(err.Error(), "fill the keys of messages: one row of messages") || !strings.Contains(err.Error(), manySource) {
-				t.Errorf("the fill answers %v, want an error that names the message", err)
-			}
-		})
+				err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, replies.fills())
+				if !carries {
+					if err != nil {
+						t.Fatalf("the fill of messages that each change alone: %v", err)
+					}
+					requireRowSecurityExpectedKeys(t, database, replies.tables)
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), "fill the keys of messages: one row of messages") || !strings.Contains(err.Error(), manySource) {
+					t.Errorf("the fill answers %v, want an error that names the message", err)
+				}
+			})
+		}
 	}
+}
+
+func carryReplies(t *testing.T, database *Store) {
+	t.Helper()
+	var installed string
+	if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.messages_row_security_propagate()'::regprocedure)`).Scan(&installed); err != nil {
+		t.Fatal(err)
+	}
+	for _, condition := range []struct{ held, without string }{
+		{" and not (" + RowSecurityClasses.unfilledRow("messages", "p") + ")", ""},
+		{"current_setting('" + keyFillTable + "', true) is distinct from 'messages'", "true"},
+	} {
+		if !strings.Contains(installed, condition.held) {
+			t.Fatalf("the installed propagation of messages holds no %q to remove", condition.held)
+		}
+		installed = strings.ReplaceAll(installed, condition.held, condition.without)
+	}
+	changeRow(t, database, installed)
 }
 
 func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
@@ -309,6 +356,7 @@ func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 
 var oneRowAtMost = map[string]string{
 	"artifact_versions to artifacts":          "a version belongs to one document",
+	"comments to broadcasts":                  "a post belongs to one broadcast",
 	"messages to broadcasts":                  "a message belongs to one broadcast",
 	"going_request_posts to going_requests":   "a post belongs to one request",
 	"going_request_sources to going_requests": "a source belongs to one request",
@@ -322,7 +370,9 @@ func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 	classes := RowSecurityClasses
 	place := map[string]int{}
 	for index, fill := range classes.keyFills() {
-		place[fill.table] = index
+		if fill.walksItsTable() {
+			place[fill.table] = index
+		}
 	}
 	installed := activePropagationTables(classes)
 	used := map[string]bool{}

@@ -1,9 +1,15 @@
-import type { Actor, AskRead, IssueAskRow } from "../../api/types";
+import type { Actor, AskRead, IssueAskRow } from "@legion/contracts";
+import { http, type RequestHandler } from "msw";
 import type { ConversationNode, ConversationPage, NodeAnswer } from "./conversation-wire";
 
 export const KEY = "CORE-1";
 export const READER: Actor = { id: "alice", kind: "user" };
 export const AGENT: Actor = { id: "7d3f9a52-1c4e-4b8a-9f61-2e5d8c0a4b17", kind: "session" };
+
+export const READ_MARK_ANSWERS: readonly RequestHandler[] = [
+  http.get("/api/v1/me/state", () => Response.json({})),
+  http.get("/api/v1/issues/:key/events", () => Response.json([])),
+];
 
 export const IDS = {
   c1: "5b2f6c1d-8a47-4e93-b1c0-7d6e9f3a2b58",
@@ -18,6 +24,9 @@ export const IDS = {
   reply1: "c-reply-1",
   reply2: "c-reply-2",
 } as const;
+
+export const nodeId = (made: number): string =>
+  `00000000-0000-4000-8000-${String(made).padStart(12, "0")}`;
 
 const parentOf = (node: ConversationNode): ConversationNode["parent"] => ({
   first_line: node.text.split("\n")[0] ?? "",
@@ -281,4 +290,36 @@ export function askReadOf(asks: readonly IssueAskRow[], id: string): AskRead | u
     route_status: null,
     route_status_reason: null,
   };
+}
+
+export async function withShortWait<Value>(
+  waitMs: number,
+  shortMs: number,
+  body: () => Promise<Value>
+): Promise<{ readonly armed: number; readonly value: Value }> {
+  const original = window.setTimeout;
+  const realTimeout = original.bind(window);
+  let armed = 0;
+  window.setTimeout = ((handler: TimerHandler, delay?: number, ...rest: unknown[]) => {
+    if (delay !== waitMs) return realTimeout(handler, delay, ...rest);
+    armed += 1;
+    return realTimeout(handler, shortMs, ...rest);
+  }) as typeof window.setTimeout;
+  let value: Value;
+  try {
+    value = await body();
+  } finally {
+    window.setTimeout = original;
+  }
+  return { armed, value };
+}
+
+export async function onShortWait<Value>(
+  waitMs: number,
+  shortMs: number,
+  body: () => Promise<Value>
+): Promise<Value> {
+  const { armed, value } = await withShortWait(waitMs, shortMs, body);
+  if (armed === 0) throw new Error(`nothing armed a wait of ${waitMs} ms`);
+  return value;
 }

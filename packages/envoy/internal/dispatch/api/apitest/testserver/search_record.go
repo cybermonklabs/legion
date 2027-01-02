@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -25,10 +25,11 @@ type StoredSearchRecord struct {
 	Source          string
 	CallerKind      string
 	CallerID        string
+	ActingSession   string
 	Client          string
 	Words           string
 	WordsCut        bool
-	Filters         core.SearchRecordFiltersForTest
+	Filters         searchkit.SearchRecordFilters
 	KeywordsOnly    bool
 	Limit           int
 	Offset          int
@@ -38,9 +39,11 @@ type StoredSearchRecord struct {
 	ResultKinds     []string
 	ResultIDs       []string
 	FallbackReason  *string
+	Degraded        *string
+	DegradedCause   *string
 	Embedder        *string
 	TextVersion     *int
-	Steps           []core.SearchStepForTest
+	Steps           []searchkit.SearchStep
 	TotalUS         int64
 	EmbedUS         *int64
 	Status          string
@@ -51,9 +54,9 @@ type StoredSearchRecord struct {
 func SearchRecordsWhere(t *testing.T, database *store.Store, where string, args ...any) []StoredSearchRecord {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select id::text, searched_at, source, caller_kind, caller_id, client, words, filters, keywords_only,
+		select id::text, searched_at, source, caller_kind, caller_id, coalesce(acting_session, ''), client, words, filters, keywords_only,
 		       page_limit, page_offset, total, broadened, shape, result_kinds, result_ids, fallback_reason,
-		       embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version, words_cut
+		       embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version, words_cut, degraded, degraded_cause
 		  from search_records where `+where+` order by searched_at, id`, args...)
 	if err != nil {
 		t.Fatalf("read the search records where %s: %v", where, err)
@@ -64,10 +67,10 @@ func SearchRecordsWhere(t *testing.T, database *store.Store, where string, args 
 		var record StoredSearchRecord
 		var filters, steps []byte
 		if err := rows.Scan(&record.ID, &record.SearchedAt, &record.Source, &record.CallerKind, &record.CallerID,
-			&record.Client, &record.Words, &filters, &record.KeywordsOnly, &record.Limit, &record.Offset, &record.Total,
+			&record.ActingSession, &record.Client, &record.Words, &filters, &record.KeywordsOnly, &record.Limit, &record.Offset, &record.Total,
 			&record.Broadened, &record.Shape, &record.ResultKinds, &record.ResultIDs, &record.FallbackReason,
 			&record.Embedder, &record.TextVersion, &steps, &record.TotalUS, &record.EmbedUS, &record.Status,
-			&record.HTTPStatus, &record.PipelineVersion, &record.WordsCut); err != nil {
+			&record.HTTPStatus, &record.PipelineVersion, &record.WordsCut, &record.Degraded, &record.DegradedCause); err != nil {
 			t.Fatalf("scan a search record: %v", err)
 		}
 		if err := json.Unmarshal(filters, &record.Filters); err != nil {
@@ -114,9 +117,9 @@ func (a *ScriptedAnswerer) Run(ctx context.Context, request going.Request, emit 
 
 func (a *ScriptedAnswerer) WantRecord(login, agent, project, words string) StoredSearchRecord {
 	want := StoredSearchRecord{Source: searchorigin.AnswererSource, CallerKind: accesslog.KindUser, CallerID: login, Client: agent,
-		Words: words, Limit: core.SearchDefaultLimitForTest}
+		Words: words, Limit: searchkit.SearchDefaultLimit}
 	if project != "" {
-		want.Filters = core.SearchRecordFiltersForTest{Projects: []string{project}, ProjectCount: 1}
+		want.Filters = searchkit.SearchRecordFilters{Projects: []string{project}, ProjectCount: 1}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

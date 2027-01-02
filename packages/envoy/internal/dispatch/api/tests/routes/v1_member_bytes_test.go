@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -298,7 +299,6 @@ func v1MemberReadOperations() []string {
 		"GET /api/v1/artifacts/{id}/events",
 		"GET /api/v1/asks/{id}",
 		"GET /api/v1/block-links",
-		"GET /api/v1/broadcasts/{id}",
 		"GET /api/v1/comments/{id}",
 		"GET /api/v1/comments/{id}/blocks",
 		"GET /api/v1/inbox",
@@ -316,7 +316,6 @@ func v1MemberReadOperations() []string {
 		"GET /api/v1/messages/{id}",
 		"GET /api/v1/messages/{id}/blocks",
 		"GET /api/v1/people/{login}/nodes",
-		"GET /api/v1/reference-rows",
 		"GET /api/v1/references",
 		"GET /api/v1/search",
 		"GET /api/v1/search/results",
@@ -334,8 +333,8 @@ func v1MemberWriteOperations() []string {
 		"POST /api/v1/asks/{id}/answer",
 		"POST /api/v1/asks/{id}/decline",
 		"POST /api/v1/asks/{id}/resolve",
-		"POST /api/v1/broadcasts",
 		"POST /api/v1/comments/{id}/accept",
+		"POST /api/v1/comments/{id}/direct-replies",
 		"POST /api/v1/comments/{id}/reject",
 		"POST /api/v1/comments/{id}/reopen",
 		"POST /api/v1/comments/{id}/reply",
@@ -350,8 +349,8 @@ func v1MemberWriteOperations() []string {
 
 func v1MemberContractCoverage(t *testing.T, strict bool, reads, writes []string) {
 	t.Helper()
-	if len(reads) != 28 || len(writes) != 20 {
-		t.Fatalf("proof inventory has %d reads and %d writes; want 28 and 20", len(reads), len(writes))
+	if len(reads) != 26 || len(writes) != 20 {
+		t.Fatalf("proof inventory has %d reads and %d writes; want 26 and 20", len(reads), len(writes))
 	}
 	var document struct {
 		Paths      map[string]map[string]any `json:"paths"`
@@ -474,7 +473,7 @@ type v1MemberFixture struct {
 	database                                                               *store.Store
 	documents                                                              *docs.Service
 	issue, spec, projectDocument, graphDocument, graphSlug, movedReference string
-	ask, blockAsk, comment, commentReply, message, broadcast               string
+	ask, blockAsk, comment, commentReply, message                          string
 	sessionFile                                                            string
 	fixed                                                                  [][2]string
 	writes                                                                 []v1MemberCapture
@@ -581,12 +580,12 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 	direct := f.Write(t, "POST /api/v1/agents/{session_id}/messages", "agent-message", http.MethodPost,
 		"/api/v1/agents/"+v1MemberSession+"/messages", map[string]any{"body": "The direct conversation.", "delivery": "btw"}, false, http.StatusCreated)
 	f.bind(apitest.DecodeBody[model.Message](t, direct).ID, "DIRECT_MESSAGE")
-	broadcast := f.Write(t, "POST /api/v1/broadcasts", "broadcast", http.MethodPost, "/api/v1/broadcasts",
-		map[string]any{"body": "The broadcast conversation.", "delivery": "btw", "session_ids": []string{v1MemberSession}}, false, http.StatusCreated)
-	f.broadcast = f.bind(apitest.DecodeBody[struct {
+	broadcast := apitest.PostBroadcast(t, handler,
+		map[string]any{"body": "The broadcast conversation.", "delivery": "btw", "session_ids": []string{v1MemberSession}}, "alice")
+	broadcastID := f.bind(apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, broadcast).ID, "BROADCAST")
-	testserver.AwaitBroadcastDeliveries(t, handler, f.broadcast)
+	testserver.AwaitBroadcastDeliveries(t, handler, broadcastID)
 
 	openAsk := func(name, question string) string {
 		t.Helper()
@@ -645,7 +644,7 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 			values ($1, 'session:' || $2, 'steer', $2)
 		)
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
-		values ($1, 'session:' || $2, 1, 'steer', $2, 'pending')
+		values ($1, 'session:' || $2, 1, 'steer', $2, 'sent')
 	`, callbackComment.ID, v1MemberSession)
 	callback := map[string]any{"actor": map[string]string{"kind": "session", "id": v1MemberSession}, "attempt": 1,
 		"body": "The comment callback answer.", "reply_to_block": "b1"}
@@ -655,8 +654,12 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 	callbackMessage := apitest.CreateIssueMessage(t, handler, f.issue, map[string]any{"body": "A message callback question."}, "alice")
 	f.bind(callbackMessage.ID, "CALLBACK_MESSAGE")
 	apitest.SeedExec(t, database, "the callback's message delivery", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		values ($1, 1, 'steer', $2, 'pending')
+		with mention as (
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+			values ($1, 'session:' || $2, 'steer', $2)
+		)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		values ($1, 'session:' || $2, 1, 'steer', $2, 'sent')
 	`, callbackMessage.ID, v1MemberSession)
 	messageCallback := map[string]any{"actor": map[string]string{"kind": "session", "id": v1MemberSession}, "attempt": 1,
 		"body": "The message callback answer.", "in_reply_to_block": "b1"}
@@ -665,6 +668,20 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 	f.bind(apitest.DecodeBody[model.Message](t, replied).ID, "CALLBACK_MESSAGE_REPLY")
 	f.Write(t, "POST /api/v1/messages/{id}/reply", "message-reply-duplicate", http.MethodPost, "/api/v1/messages/"+callbackMessage.ID+"/reply",
 		messageCallback, true, http.StatusOK)
+	apitest.SeedExec(t, database, "the messages of the message lists", `
+		update comments set moved = true where id = any($1::uuid[])
+	`, []string{f.message, callbackMessage.ID})
+	commentedDirect := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/agents/"+v1MemberSession+"/comments",
+		map[string]any{"body": "The direct comment.", "delivery": "btw"}, "alice", "v1-member-agent-comment")
+	if commentedDirect.Code != http.StatusCreated {
+		t.Fatalf("alice's direct post: status=%d body=%s", commentedDirect.Code, commentedDirect.Body.String())
+	}
+	directComment := f.bind(apitest.DecodeBody[model.Comment](t, commentedDirect).ID, "DIRECT_COMMENT")
+	v1MemberAwaitDeliveries(t, f)
+	answeredDirect := f.Write(t, "POST /api/v1/comments/{id}/direct-replies", "direct-reply", http.MethodPost,
+		"/api/v1/comments/"+directComment+"/direct-replies", map[string]any{"actor": callback["actor"], "attempt": 1, "body": "The direct answer."},
+		true, http.StatusCreated)
+	f.bind(apitest.DecodeBody[model.Comment](t, answeredDirect).ID, "DIRECT_COMMENT_REPLY")
 	if len(f.writeCases) != 20 {
 		t.Fatalf("seed exercised %d distinct write operations, want 20", len(f.writeCases))
 	}
@@ -727,6 +744,7 @@ func v1MemberSeedGraph(t *testing.T, f *v1MemberFixture) {
 
 func v1MemberSeedPrefixes(t *testing.T, f *v1MemberFixture) {
 	t.Helper()
+	facts.LetRowsDiffer(t, f.database.Pool)
 	for nth := 1; nth <= 2; nth++ {
 		comment := f.bind(apitest.ChosenID("c7292001", nth), fmt.Sprintf("PREFIX_COMMENT_%d", nth))
 		apitest.SeedExec(t, f.database, "an ambiguous comment", `
@@ -776,10 +794,6 @@ func v1MemberReads(f *v1MemberFixture) []v1MemberReadCase {
 	refs := func(ref string) string {
 		return "/api/v1/references?" + url.Values{"to": {ref}, "kind": {"mentions"}}.Encode()
 	}
-	referenceRows := func(surface string) string {
-		return "/api/v1/reference-rows?" + url.Values{"to": {"dispatch://" + f.issue}, "surface": {surface},
-			"kind": {"attached_to,mentions"}, "node_kind": {"artifact,block"}}.Encode()
-	}
 	return []v1MemberReadCase{
 		{name: "agent-messages", operation: "GET /api/v1/agents/{session_id}/messages", target: "/api/v1/agents/" + v1MemberSession + "/messages"},
 		{name: "artifact-asks", operation: "GET /api/v1/artifacts/{id}/asks", target: artifact + "/asks?state=all"},
@@ -788,7 +802,6 @@ func v1MemberReads(f *v1MemberFixture) []v1MemberReadCase {
 		{name: "ask", operation: "GET /api/v1/asks/{id}", target: "/api/v1/asks/" + f.ask},
 		{name: "block-links", operation: "GET /api/v1/block-links",
 			target: "/api/v1/block-links?" + url.Values{"from": {graphRef}, "to": {specRef}}.Encode()},
-		{name: "broadcast", operation: "GET /api/v1/broadcasts/{id}", target: "/api/v1/broadcasts/" + f.broadcast},
 		{name: "comment", operation: "GET /api/v1/comments/{id}", target: "/api/v1/comments/" + f.comment},
 		{name: "comment-blocks", operation: "GET /api/v1/comments/{id}/blocks", target: "/api/v1/comments/" + f.comment + "/blocks"},
 		{name: "inbox", operation: "GET /api/v1/inbox", target: "/api/v1/inbox?project=" + v1MemberProject},
@@ -806,14 +819,13 @@ func v1MemberReads(f *v1MemberFixture) []v1MemberReadCase {
 		{name: "message", operation: "GET /api/v1/messages/{id}", target: "/api/v1/messages/" + f.message},
 		{name: "message-blocks", operation: "GET /api/v1/messages/{id}/blocks", target: "/api/v1/messages/" + f.message + "/blocks"},
 		{name: "person-nodes", operation: "GET /api/v1/people/{login}/nodes", target: "/api/v1/people/alice/nodes?limit=100"},
-		{name: "reference-rows-header", operation: "GET /api/v1/reference-rows", target: referenceRows("header")},
 		{name: "references", operation: "GET /api/v1/references", target: refs(graphRef)},
 		{name: "search", operation: "GET /api/v1/search", target: "/api/v1/search?q=quillwortbyteproof&kind=comment&limit=50"},
 		{name: "search-results", operation: "GET /api/v1/search/results", target: "/api/v1/search/results?q=quillwortbyteproof&kind=comment&limit=50"},
 		{name: "ambiguous-artifact", operation: "GET /api/v1/artifacts/{id}", target: "/api/v1/artifacts/f7292002", status: http.StatusConflict, ambiguousKind: "artifact"},
 		{name: "ambiguous-ask", operation: "GET /api/v1/asks/{id}", target: "/api/v1/asks/a7292001", status: http.StatusConflict, ambiguousKind: "ask"},
 		{name: "ambiguous-comment", operation: "GET /api/v1/comments/{id}", target: "/api/v1/comments/c7292001", status: http.StatusConflict, ambiguousKind: "comment"},
-		{name: "ambiguous-message", operation: "GET /api/v1/messages/{id}", target: "/api/v1/messages/d7292001", status: http.StatusConflict, ambiguousKind: "message"},
+		{name: "ambiguous-message", operation: "GET /api/v1/messages/{id}", target: "/api/v1/messages/d7292001", status: http.StatusConflict, ambiguousKind: "comment"},
 		{name: "ambiguous-block", operation: "GET /api/v1/artifacts/{id}/blocks/{block_id}", target: artifact + "/blocks/ab7292f0", status: http.StatusConflict, ambiguousKind: "block"},
 		{name: "ambiguous-question-source", operation: "GET /api/v1/references/questions", target: "/api/v1/references/questions?kind=comment&id=c7292001", status: http.StatusConflict, ambiguousKind: "comment"},
 		{name: "references-issue-parent", operation: "GET /api/v1/references", target: refs(specRef)},
@@ -822,7 +834,6 @@ func v1MemberReads(f *v1MemberFixture) []v1MemberReadCase {
 		{name: "references-document-parent", operation: "GET /api/v1/references", target: refs(specRef + "#b-kept")},
 		{name: "references-block-parent", operation: "GET /api/v1/references", target: refs("dispatch://" + f.issue + "/comment/" + f.commentReply)},
 		{name: "references-moved-ask", operation: "GET /api/v1/references", target: refs(f.movedReference)},
-		{name: "reference-rows-details", operation: "GET /api/v1/reference-rows", target: referenceRows("details")},
 	}
 }
 
@@ -871,8 +882,8 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 			driven[read.operation] = true
 		}
 	}
-	if len(driven) != 28 || conflicts != 6 {
-		t.Fatalf("API cases cover %d reads and %d ambiguous refusals; want 28 and 6", len(driven), conflicts)
+	if len(driven) != 26 || conflicts != 6 {
+		t.Fatalf("API cases cover %d reads and %d ambiguous refusals; want 26 and 6", len(driven), conflicts)
 	}
 	for _, operation := range v1MemberReadOperations() {
 		if !driven[operation] {
@@ -938,16 +949,13 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 				case "comment-blocks":
 					v1MemberRequireItem(t, f, "comment", f.comment, strict, raw)
 				case "message-blocks":
-					v1MemberRequireItem(t, f, "message", f.message, strict, raw)
+					v1MemberRequireItem(t, f, "comment", f.message, strict, raw)
 				case "issue-proposed":
 					v1MemberRequireProposed(t, f, strict, raw)
 				}
 				if read.operation == "GET /api/v1/references" {
 					v1MemberGraphKinds(t, raw, graphKinds["references"])
 					v1MemberRequireReference(t, f, read.name, strict, raw)
-				}
-				if read.operation == "GET /api/v1/reference-rows" {
-					v1MemberRequireReferenceRows(t, f, strict, raw)
 				}
 				keep(t, v1MemberCapture{name: name, operation: read.operation, status: status, body: raw}, true)
 			})
@@ -1102,7 +1110,7 @@ func v1MemberNodeDocument(f *v1MemberFixture, kind, id string) string {
 	switch kind {
 	case "artifact":
 		return strconv.Quote(id)
-	case "ask", "block", "comment", "message":
+	case "ask", "block", "comment":
 		return strconv.Quote(f.spec)
 	default:
 		return "null"
@@ -1130,7 +1138,7 @@ func v1MemberRequireNode(t *testing.T, f *v1MemberFixture, raw json.RawMessage, 
 	if !strict {
 		return
 	}
-	nodeNamesDocument := kind == "artifact" || kind == "ask" || kind == "comment" || kind == "message"
+	nodeNamesDocument := kind == "artifact" || kind == "ask" || kind == "comment"
 	if want := v1MemberNodeDocument(f, kind, id); nodeNamesDocument && string(node.QuestionDocument) != want {
 		t.Fatalf("graph node %s %s has %s %q; want %s: %s", kind, id, v1MemberQuestion, string(node.QuestionDocument), want, raw)
 	}
@@ -1255,45 +1263,21 @@ func v1MemberRequireReference(t *testing.T, f *v1MemberFixture, name string, str
 	}
 }
 
-func v1MemberRequireReferenceRows(t *testing.T, f *v1MemberFixture, strict bool, raw []byte) {
+func v1MemberStabilizeFixture(t *testing.T, f *v1MemberFixture) {
 	t.Helper()
-	var answer struct {
-		Node  struct{ Kind, ID string } `json:"node"`
-		Items []struct {
-			Kind string          `json:"kind"`
-			Node json.RawMessage `json:"node"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(raw, &answer); err != nil {
-		t.Fatal(err)
-	}
-	if answer.Node.Kind != "issue" || answer.Node.ID != f.issue {
-		t.Fatalf("reference-rows node is not the fixture's issue %s: %s", f.issue, raw)
-	}
-	for _, item := range answer.Items {
-		var node struct{ Kind, ID string }
-		if err := json.Unmarshal(item.Node, &node); err != nil {
-			t.Fatal(err)
-		}
-		if item.Kind == "attached_to" && node.Kind == "artifact" && node.ID == f.spec {
-			v1MemberRequireNode(t, f, item.Node, "artifact", f.spec, "issue", f.issue, strict)
-			return
-		}
-	}
-	t.Fatalf("reference-rows holds no attached_to row of the issue's spec %s: %s", f.spec, raw)
+	v1MemberAwaitDeliveries(t, f)
+	testserver.RefreshTermStats(t, f.database, v1MemberProject)
 }
 
-func v1MemberStabilizeFixture(t *testing.T, f *v1MemberFixture) {
+func v1MemberAwaitDeliveries(t *testing.T, f *v1MemberFixture) {
 	t.Helper()
 	testwait.Until(t, "the proof's pending deliveries to settle", func() (int, bool) {
 		var pending int
 		if err := f.database.Pool.QueryRow(context.Background(), `
-			select (select count(*) from message_deliveries where state = 'pending') +
-			       (select count(*) from comment_deliveries where state = 'pending')
+			select count(*) from comment_deliveries where state = 'pending'
 		`).Scan(&pending); err != nil {
 			t.Fatal(err)
 		}
 		return pending, pending == 0
 	})
-	testserver.RefreshTermStats(t, f.database, v1MemberProject)
 }

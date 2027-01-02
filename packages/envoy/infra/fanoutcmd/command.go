@@ -1,50 +1,29 @@
-// Package fanoutcmd is the envoy-infra fanout command group, the commands that run beside Envoy's
-// fan-out service.
-// Each verb is one row of verbs and lives in a file of its own.
+// Package fanoutcmd is the envoy-infra fanout command group, for an operator who repairs what Envoy's
+// fan-out service leaves to a person.
 package fanoutcmd
 
 import (
 	"context"
 	"fmt"
 	"io"
-	"slices"
-	"strings"
+	"os"
+	"time"
 )
 
-type verb struct {
-	name  string
-	usage string
-	run   func(ctx context.Context, args []string, stdout, stderr io.Writer) int
-}
-
-var verbs = []verb{
-	{name: "marks end", usage: marksEndUsage, run: marksEnd},
-	{name: "marks complete", usage: marksCompleteUsage, run: marksComplete},
-}
-
-// Command runs the envoy-infra fanout verb that args start with, and returns its exit code.
+// Command runs the envoy-infra fanout command that args start with, and returns its exit code.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && isHelp(args[0]) {
-		printUsage(stderr)
+	if len(args) > 0 && args[0] == "sign" {
+		return sign(ctx, args[1:], os.Getenv, time.Now, stdout, stderr)
+	}
+	help := len(args) > 0 && isHelp(args[0])
+	if !help {
+		fmt.Fprint(stderr, "envoy-infra fanout: the command is sign\n")
+	}
+	fmt.Fprint(stderr, signUsage)
+	if help {
 		return 0
 	}
-	names := make([]string, 0, len(verbs))
-	for _, v := range verbs {
-		words := strings.Fields(v.name)
-		if len(args) >= len(words) && slices.Equal(args[:len(words)], words) {
-			return v.run(ctx, args[len(words):], stdout, stderr)
-		}
-		names = append(names, v.name)
-	}
-	fmt.Fprintf(stderr, "envoy-infra fanout: the command is %s\n", strings.Join(names, ", "))
-	printUsage(stderr)
 	return 2
-}
-
-func printUsage(stderr io.Writer) {
-	for _, v := range verbs {
-		fmt.Fprint(stderr, v.usage)
-	}
 }
 
 func isHelp(word string) bool {

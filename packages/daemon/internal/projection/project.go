@@ -34,16 +34,18 @@ type Inputs struct {
 	Now          time.Time
 	SlotRule     record.SlotRule
 	HolderClaims []record.HolderClaim
+	ChildWaits   blockers.ChildWaits
 }
 
 type ObservedInputs struct {
-	Tx      pgx.Tx
-	Store   record.Store
-	Project string
-	Cap     int
-	Steps   []record.DesignStep
-	Claims  []supervise.Claim
-	Now     time.Time
+	Tx         pgx.Tx
+	Store      record.Store
+	Project    string
+	Cap        int
+	Steps      []record.DesignStep
+	Claims     []supervise.Claim
+	Now        time.Time
+	ChildWaits blockers.ChildWaits
 }
 
 func Project(ctx context.Context, in Inputs) (api.State, error) {
@@ -186,6 +188,18 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 		view.ClaimLeft = api.ClaimLeftViewOf(issue.ClaimLeft)
 		entry.putListed(&view, claimViews)
 		tasks := rows.tasks[issue.Key]
+		// An issue imported into Dispatch's task workflow runs its plan in Dispatch: the plan, plan tasks
+		// and runs the daemon keeps of it are the copy the import read. So it shows none of the plan's
+		// moves (the plan in force, each task's last movement and its worker). The goal view (api
+		// readNativeGoalPlans) takes the plan, each task's state and its movement from Dispatch, and a
+		// task's worker from the daemon's claim of the launch Dispatch names.
+		planMoves := !rows.imported[issue.Key]
+		if !planMoves {
+			view.MarkTaskWorkflowImported()
+		}
+		if current, found := rows.plans[issue.Key]; found && planMoves {
+			view.Plan = &api.PlanView{Document: current.ArtifactID, Version: current.Version, Source: current.Source}
+		}
 		if shown, live := entry.workers[claim.RoleImplementer]; live && shown.row != nil {
 			if planned := countedTask(issue.Key, issue.Generation, tasks, shown); planned != nil {
 				worker := view.Workers[claim.RoleImplementer]
@@ -259,11 +273,27 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 			var verifying string
 			var verifies, verifyingRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
+			taskMovements := rows.movements[issue.Key]
+			taskActs := rows.acts[issue.Key]
 			for i := range tasks {
 				task := &tasks[i]
-				view.Tasks[i] = taskView(&issue, task, rows.acts[issue.Key][task.Task], entriesByIssue[issue.Key], issueRuns, projectToken)
+				act := taskActs[task.Task]
+				shown := &view.Tasks[i]
+				*shown = taskView(&issue, task, act, entriesByIssue[issue.Key], issueRuns, projectToken)
+				if moved := taskMovements[task.Task]; planMoves && !moved.IsZero() {
+					shown.LastMovedAt = new(moved.UTC())
+				}
+				if run, found := record.RunOfStep(issueRuns, issue.Key, act); planMoves && found && run.Ref.Generation() == issue.Generation {
+					if token, ours := run.ClaimOf(projectToken); ours {
+						worker := claimViews[token]
+						shown.WorkerState = worker.State
+						if worker.InTurn != nil {
+							inTurn := *worker.InTurn
+							shown.WorkerInTurn = &inTurn
+						}
+					}
+				}
 				if task.State == record.TaskRunning {
-					shown := &view.Tasks[i]
 					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, phases, issueRuns, claimsByToken, projectToken)
 				}
 				if view.Tasks[i].Wait == string(record.StepWaitVerifying) {
@@ -324,9 +354,13 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 		part record.LinePart
 	}
 	parts := make(map[bandPart]int)
+	returnsAhead := make(map[string]int)
 	for _, entry := range line {
 		if entry.Band != "" {
 			parts[bandPart{entry.Band, entry.Part}]++
+			if entry.Part == record.PartReturned && parts[bandPart{entry.Band, record.PartStarting}] == 0 {
+				returnsAhead[entry.Band]++
+			}
 		}
 	}
 	for i, entry := range line {
@@ -359,14 +393,15 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 			since := entry.Since
 			view.WaitingLine.Since = &since
 		}
-		returned := bandPart{entry.Band, record.PartReturned}
 		switch {
 		case facts.RankFallback:
 			view.WaitingLine.Reason = fallbackLineReason(entry)
 		case entry.Band == "" && facts.RankRanked > 0:
 			view.WaitingLine.Reason = unrankedLineReason(facts.RankRanked)
+		case entry.ReadyTaskWork && entry.Band != "":
+			view.WaitingLine.Reason = readyTaskLineReason(view.WaitingLine.Place, view.WaitingLine.Length)
 		default:
-			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[returned])
+			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, returnsAhead[entry.Band])
 		}
 		view.WaitingLine.Reason = operatorHeldReason(view.WaitingLine.Reason, entry, facts.Lifecycles)
 		projected.Issues[key] = view
@@ -454,7 +489,7 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	judged, err := blockers.JudgeAdmission(ctx, in.Tx, in.Store, in.Project, in.Steps, slots, in.Cap, in.Now)
+	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, record.SlotRule{}, slots, in.Cap, in.Now, in.ChildWaits)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -505,7 +540,11 @@ func tasksByIssue(tasks []record.PlanTask) map[string][]record.PlanTask {
 		for end < len(tasks) && tasks[end].Issue == key {
 			end++
 		}
-		split[key] = tasks[start:end:end]
+		group := tasks[start:end:end]
+		if earlier := split[key]; earlier != nil {
+			group = append(earlier, group...)
+		}
+		split[key] = group
 		start = end
 	}
 	return split
@@ -537,7 +576,7 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 			continue
 		}
 		entry, known := listed[current.Issue]
-		if !known {
+		if ShowsUnrecorded(known, claimsByIssue[current.Issue]) {
 			unrecorded = append(unrecorded, current.Issue)
 			entry = selectIssueClaims(current.Issue, nil, nil, claimsByIssue[current.Issue], projectToken)
 			entry.observed = record.IssueObservation{Phase: api.Unrecorded}

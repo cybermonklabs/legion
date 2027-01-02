@@ -1,4 +1,4 @@
-import { hearPresses, scrollPanelToShow, usePopupLayer } from "@legion/design/ui";
+import { hearPresses, PopupContainer, scrollPanelToShow, usePopupLayer } from "@legion/design/ui";
 import {
   type CSSProperties,
   type ReactNode,
@@ -11,11 +11,11 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-
-import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
-import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { dialogOpenWithin } from "../hooks/useDialog";
 import { firstFocusableIn, focusableIn } from "./focus-place";
+import type { PanelDismissal } from "./PanelPopoverBody";
+import { PANEL_ATTRIBUTE } from "./panel-attribute";
 import { closeUnderDialogs, EnclosingPanel, type HoldPanel } from "./panel-nesting";
 import { leastHeight, moveAnchor } from "./panel-room";
 
@@ -36,8 +36,6 @@ interface Placement {
   readonly top: number;
 }
 
-export type PanelDismissal = "dialog" | "escape" | "gone" | "press" | "tab";
-
 export function AnchoredPanel({
   align = "left",
   anchorRef,
@@ -47,11 +45,8 @@ export function AnchoredPanel({
   id,
   label,
   onDismiss,
-  onScrollEnd,
-  overflowAnchor,
   returnFocusRef,
   role,
-  staysPut = false,
 }: {
   align?: "left" | "right";
   anchorRef: RefObject<HTMLElement | null>;
@@ -61,12 +56,10 @@ export function AnchoredPanel({
   id?: string;
   label?: string;
   onDismiss: (how: PanelDismissal) => void;
-  onScrollEnd?: (() => void) | undefined;
-  overflowAnchor?: CSSProperties["overflowAnchor"];
   returnFocusRef?: RefObject<HTMLElement | null>;
   role?: "dialog" | "menu";
-  staysPut?: boolean;
 }): ReactNode {
+  const popupContainer = useContext(PopupContainer) ?? document.body;
   const panelRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<Placement>({ left: 0, top: 0 });
   const dismiss = useRef(onDismiss);
@@ -78,7 +71,6 @@ export function AnchoredPanel({
   const [inner] = useState(() => new Set<HTMLElement>());
   const classMax = useRef(Number.POSITIVE_INFINITY);
   const scrolled = useRef(false);
-  const placedBy = useRef<DOMRect | null>(null);
   const placeNow = useRef(() => {});
   const enclosing = useContext(EnclosingPanel);
   const { zIndex } = usePopupLayer();
@@ -108,19 +100,17 @@ export function AnchoredPanel({
   useLayoutEffect(() => {
     const place = () => {
       const anchor = anchorRef.current;
-      const drawnAt = anchor?.getBoundingClientRect();
+      const box = anchor?.getBoundingClientRect();
       if (anchor === null || anchor === undefined || !anchor.isConnected) {
         dismiss.current("gone");
         return;
       }
-      if (drawnAt === undefined) return;
+      if (box === undefined) return;
       const drawn = panelRef.current?.getBoundingClientRect();
-      if (drawnAt.width === 0 && drawnAt.height === 0 && drawn !== undefined && drawn.height > 0) {
+      if (box.width === 0 && box.height === 0 && drawn !== undefined && drawn.height > 0) {
         dismiss.current("gone");
         return;
       }
-      const box = (staysPut ? placedBy.current : null) ?? drawnAt;
-      placedBy.current = box;
       const panel = panelRef.current;
       const width = Math.min(panel?.offsetWidth || PANEL_WIDTH, window.innerWidth - 16);
       const left = Math.max(
@@ -157,7 +147,6 @@ export function AnchoredPanel({
         if (short !== 0) {
           moveAnchor(anchor, short);
           const moved = anchor.getBoundingClientRect();
-          placedBy.current = moved;
           ({ short, spot: next } = placed(moved, least));
           if (short !== 0) next = placed(moved, Number.NEGATIVE_INFINITY).spot;
         }
@@ -170,10 +159,6 @@ export function AnchoredPanel({
           : next
       );
     };
-    const placeAnew = () => {
-      placedBy.current = null;
-      place();
-    };
     const placeOnScroll = (event: Event) => {
       const target = event.target;
       if (target instanceof Node) {
@@ -181,14 +166,14 @@ export function AnchoredPanel({
         for (const held of inner) if (held.contains(target)) return;
       }
       scrolled.current = true;
-      placeAnew();
+      place();
     };
     placeNow.current = place;
     place();
-    window.addEventListener("resize", placeAnew);
+    window.addEventListener("resize", place);
     window.addEventListener("scroll", placeOnScroll, true);
     return () => {
-      window.removeEventListener("resize", placeAnew);
+      window.removeEventListener("resize", place);
       window.removeEventListener("scroll", placeOnScroll, true);
     };
   });
@@ -286,16 +271,8 @@ export function AnchoredPanel({
       <div
         className={className}
         id={id}
-        onScroll={
-          onScrollEnd === undefined
-            ? undefined
-            : ({ currentTarget }) => {
-                const { clientHeight, scrollHeight, scrollTop } = currentTarget;
-                if (scrollHeight - clientHeight - scrollTop <= 1) onScrollEnd();
-              }
-        }
         ref={panelRef}
-        style={{ overflowAnchor, position: "fixed", zIndex, ...position }}
+        style={{ position: "fixed", zIndex, ...position }}
         tabIndex={-1}
         {...named}
         {...PANEL_MARK}
@@ -305,6 +282,6 @@ export function AnchoredPanel({
       {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the panel's own Tab stop after it, which no reader rests on: its focus is answered at once (`followFocus`). */}
       <span ref={endEdge} style={EDGE} tabIndex={0} />
     </>,
-    document.body
+    popupContainer
   );
 }

@@ -3,19 +3,58 @@ package cistore
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type stalledScans struct {
+	jetstream.KeyValue
+	mu      sync.Mutex
+	watched int
+}
+
+func (s *stalledScans) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	s.mu.Lock()
+	s.watched++
+	s.mu.Unlock()
+	watcher, err := s.KeyValue.Watch(ctx, keys, opts...)
+	if err != nil {
+		return nil, err
+	}
+	updates := make(chan jetstream.KeyValueEntry)
+	go func() {
+		defer close(updates)
+		for range watcher.Updates() {
+		}
+	}()
+	return stalledWatcher{KeyWatcher: watcher, updates: updates}, nil
+}
+
+func (s *stalledScans) watches() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.watched
+}
+
+type stalledWatcher struct {
+	jetstream.KeyWatcher
+	updates chan jetstream.KeyValueEntry
+}
+
+func (w stalledWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
 
 type fakeWaits struct {
 	mu      sync.Mutex
@@ -112,6 +151,39 @@ func listWhileStalled(t *testing.T, requests *VerifyWatch, kv bus.KeyValue, wait
 		t.Fatalf("a listing over a scan that delivers nothing answered %+v, want an error", got.listed)
 	}
 	return idle
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	openVerifyingStore(t, conn, verifyFake())
+	base := dispatchWriter(t, conn).store.kv()
+	stalled := &stalledScans{KeyValue: base.WatchHandle()}
+	waits := &fakeWaits{}
+	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
+	requests := newVerifyWatch(t)
+	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe())
+
+	listWhileStalled(t, requests, bus.NewKeyValue(base.Legacy(), stalled, base.Streams()), waits)
+
+	var rereads []time.Duration
+	for n := 1; n <= 3; n++ {
+		timedOut := waits.idle(t, n)
+		clock.advance(timedOut.d)
+		timedOut.fire()
+		reread := waits.reread(t, n)
+		rereads = append(rereads, reread.d)
+		reread.fire()
+	}
+	waits.idle(t, 4)
+	if want := []time.Duration{verifyRereads.Wait(0), verifyRereads.Wait(1), verifyRereads.Wait(2)}; !slices.Equal(rereads, want) {
+		t.Fatalf("the re-reads of the stalled scans waited %v, want verifyRereads' first three waits %v", rereads, want)
+	}
+	if got := stalled.watches(); got != 4 {
+		t.Fatalf("the verify requests were watched %d times, want 4: the first read and three re-reads", got)
+	}
 }
 
 // If this test fails because it is brittle, delete it.

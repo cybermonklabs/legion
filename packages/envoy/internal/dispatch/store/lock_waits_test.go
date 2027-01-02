@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,16 +23,16 @@ const (
 )
 
 // Each owner lock that waits, the machine-login approvals' lock, a write phase's lock wait
-// (WriteBatch.QueueLockWait), the search items lock, the BM25 counts fill's row lock, the snippet
-// cache's publication lock and a pending GitHub link's row lock wait for their holder past the
-// role's default statement_timeout and give their transaction back the bound in force before
-// (lockOwnersAt, ExecLockWait): the owner's writer - a block-index pass over a large document
-// among them - holds its lock through its whole transaction, as a search items batch, a BM25
-// counts fill batch, a snippet publication and a link completion hold theirs. The role's default
-// is lockWaitRoleDefault on the test's database; each row holds the lock in one transaction, runs
-// the wait in another and lets the lock go lockWaitPastTheDefault after the waiter's backend
-// queued behind it. The wait answers nil, and its transaction reads the role's default again. A
-// shared wait waits behind an exclusive hold.
+// (WriteBatch.QueueLockWait), the search items lock, the BM25 counts fill's row lock, the stale
+// meaning vector sweep's progress row, and a meaning graph build's session lock wait for their
+// holder past the role's default statement_timeout and give their transaction back the bound in
+// force before (lockOwnersAt, ExecLockWait): the owner's writer - a block-index pass over a large
+// document among them - holds its lock through its whole transaction, as a search items batch, a
+// BM25 counts fill batch and a stale sweep batch hold theirs. The role's default is
+// lockWaitRoleDefault on the test's database; each row holds the lock in one transaction, runs the
+// wait in another and lets the lock go lockWaitPastTheDefault after the waiter's backend queued
+// behind it. The wait answers nil, and its transaction reads the role's default again. A shared
+// wait waits behind an exclusive hold.
 //
 //nolint:paralleltest // every statement of each row runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout), a wall-clock bound parallel tests' load could push a statement around the wait past.
 func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
@@ -59,22 +58,16 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 			return nil
 		})
 	}
-	claim := GitHubLinkClaim{Nonce: "lock-wait-nonce", Principal: auth.Principal{Issuer: "https://issuer.example.test", Subject: "lock-wait-subject"}}
-	if _, err := s.Pool.Exec(ctx, `insert into github_pending_links (nonce, person, issuer, subject, connection_generation)
-		values ($1, 'waiter@example.test', $2, $3, 0)`, claim.Nonce, claim.Principal.Issuer, claim.Principal.Subject); err != nil {
-		t.Fatalf("record the pending GitHub link whose row the lock waits on: %v", err)
-	}
-	pendingLink := func(ctx context.Context, tx pgx.Tx) error { return lockPendingLink(ctx, tx, claim) }
 	if _, err := s.Pool.Exec(ctx, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-		values ('message', 'lock-wait', now(), 'message', 'lock-wait', 'small', ''::tsvector)`); err != nil {
+		values ('ask', 'lock-wait', now(), 'ask', 'lock-wait', 'small', ''::tsvector)`); err != nil {
 		t.Fatalf("record the search item whose row the BM25 fill's lock waits on: %v", err)
 	}
 	searchItemRow := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `select 1 from search_items where (kind, id) = ('message', 'lock-wait') for update`)
+		_, err := tx.Exec(ctx, `select 1 from search_items where (kind, id) = ('ask', 'lock-wait') for update`)
 		return err
 	}
 	bm25FillRows := func(ctx context.Context, tx pgx.Tx) error {
-		return lockBM25CountsFillRows(ctx, tx, []string{"message"}, []string{"lock-wait"})
+		return lockBM25CountsFillRows(ctx, tx, []string{"ask"}, []string{"lock-wait"})
 	}
 	var primaryBound int64
 	for _, row := range []struct {
@@ -107,15 +100,14 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		{name: "a write phase's lock (WriteBatch.QueueLockWait)", hold: writePhase, wait: writePhase},
 		{name: "the search items (lockSearchItems)", hold: lockSearchItems, wait: lockSearchItems},
 		{name: "the BM25 fill batch's rows (lockBM25CountsFillRows)", hold: searchItemRow, wait: bm25FillRows},
-		{name: "the snippet cache's publication (lockSnippetCachePublication)", hold: lockSnippetCachePublication, wait: lockSnippetCachePublication},
-		{name: "a pending GitHub link's row (lockPendingLink)", hold: pendingLink, wait: pendingLink},
+		{name: "the stale meaning vector sweep's progress row (lockStaleSweepProgress)", hold: lockStaleSweepProgress, wait: lockStaleSweepProgress},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			holder, waiter := beginLockWaitPair(t, slow.Pool, row.hold, lockWaitConnection(t, slow.Pool), row.wait)
 			if before := lockWaitTimeoutIn(t, waiter); before != lockWaitRoleDefault {
 				t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the role's default %s, or this test reads nothing", before, lockWaitRoleDefault)
 			}
-			pid := waiter.Conn().PgConn().PID()
+			pid := BackendPID(waiter)
 			waited := make(chan error, 1)
 			go func() { waited <- row.wait(ctx, waiter) }()
 			testwait.Until(t, "the waiter to queue behind the held lock", func() (bool, bool) {
@@ -229,7 +221,7 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 			if _, err := waiter.Exec(ctx, StatementTimeoutSetting(keptBound)); err != nil {
 				t.Fatalf("set the waiter transaction's own bound: %v", err)
 			}
-			pid := waiter.Conn().PgConn().PID()
+			pid := BackendPID(waiter)
 			waited := make(chan error, 1)
 			go func() { waited <- wait.wait(lockSQL)(ctx, waiter) }()
 			testwait.Until(t, "the waiter to queue behind the held lock", func() (bool, bool) {
@@ -414,62 +406,79 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a session-level lock wait (ExecSessionLockWait)", func(t *testing.T) {
-		holding, waiting := lockWaitConnection(t, slow), lockWaitConnection(t, slow)
-		testdb.Warm(t, holding, func(_ context.Context, tx pgx.Tx) error {
-			lockWaitQueued(t, tx, 0)
-			return nil
-		})
-		holder := beginLockWaitSide(t, holding, "hold the advisory lock")
-		const lock = `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext('dispatch-test-session-wait'))`
-		const unlock = `select pg_advisory_unlock(hashtext('dispatch-test-session-wait'))`
-		if _, err := holder.Exec(ctx, lock); err != nil {
-			t.Fatalf("hold the session's lock: %v", err)
-		}
-		exited := make(chan struct{})
-		waited := make(chan error, 1)
-		go func() {
-			defer close(exited)
-			waited <- ExecSessionLockWait(ctx, waiting.Conn(), lock)
-		}()
-		t.Cleanup(func() {
-			_ = holding.Conn().Close(context.Background())
-			<-exited
-			_ = waiting.Conn().Close(context.Background())
-		})
-		testwait.Until(t, "the session-level waiter to queue behind the holder", func() (bool, bool) {
+	const sessionLock = `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext('dispatch-test-session-wait'))`
+	for _, row := range []struct {
+		name, hold, letGo, unlock string
+		wait                      func(context.Context, *pgx.Conn) error
+	}{
+		{
+			name: "a session-level lock wait (ExecSessionLockWait)", hold: sessionLock,
+			letGo:  `select pg_advisory_unlock(hashtext('dispatch-test-session-wait'))`,
+			unlock: `select pg_advisory_unlock(hashtext('dispatch-test-session-wait'))`,
+			wait:   func(ctx context.Context, conn *pgx.Conn) error { return ExecSessionLockWait(ctx, conn, sessionLock) },
+		},
+		{
+			name: "a meaning graph build's session lock (readyMeaningGraphBuildSession)", hold: fmt.Sprintf(`select pg_advisory_lock(%d)`, MeaningGraphBuildsKey),
+			letGo:  fmt.Sprintf(`select pg_advisory_unlock(%d)`, MeaningGraphBuildsKey),
+			unlock: fmt.Sprintf(`select pg_advisory_unlock_shared(%d)`, MeaningGraphBuildsKey),
+			wait:   readyMeaningGraphBuildSession,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			holding, waiting := lockWaitConnection(t, slow), lockWaitConnection(t, slow)
+			testdb.Warm(t, holding, func(_ context.Context, tx pgx.Tx) error {
+				lockWaitQueued(t, tx, 0)
+				return nil
+			})
+			holder := beginLockWaitSide(t, holding, "hold the advisory lock")
+			if _, err := holder.Exec(ctx, row.hold); err != nil {
+				t.Fatalf("hold the session's lock: %v", err)
+			}
+			exited := make(chan struct{})
+			waited := make(chan error, 1)
+			go func() {
+				defer close(exited)
+				waited <- row.wait(ctx, waiting.Conn())
+			}()
+			t.Cleanup(func() {
+				_ = holding.Conn().Close(context.Background())
+				<-exited
+				_ = waiting.Conn().Close(context.Background())
+			})
+			testwait.Until(t, "the session-level waiter to queue behind the holder", func() (bool, bool) {
+				select {
+				case err := <-waited:
+					t.Fatalf("the session-level wait answered %v before it queued behind the holder", err)
+				default:
+				}
+				queued := lockWaitQueued(t, holder, waiting.Conn().PgConn().PID())
+				return queued, queued
+			})
+			testwait.Span(t, lockWaitPastTheDefault, lockWaitSpanWhy)
 			select {
 			case err := <-waited:
-				t.Fatalf("the session-level wait answered %v before it queued behind the holder", err)
+				t.Fatalf("the session-level wait answered %v while its holder kept the lock past the role's default", err)
 			default:
 			}
-			queued := lockWaitQueued(t, holder, waiting.Conn().PgConn().PID())
-			return queued, queued
+			var unlocked bool
+			if err := holder.QueryRow(ctx, row.letGo).Scan(&unlocked); err != nil || !unlocked {
+				t.Fatalf("free the holder's session lock: %t, %v", unlocked, err)
+			}
+			if err := testwait.Receive(t, "the session-level wait to take the freed lock", waited); err != nil {
+				t.Fatalf("take the session's lock after its holder released it: %v", err)
+			}
+			if err := waiting.QueryRow(ctx, row.unlock).Scan(&unlocked); err != nil || !unlocked {
+				t.Fatalf("free the waiter's session lock: %t, %v", unlocked, err)
+			}
+			var milliseconds int64
+			if err := waiting.QueryRow(ctx, boundInForce).Scan(&milliseconds); err != nil {
+				t.Fatalf("read the session's statement_timeout after the wait: %v", err)
+			}
+			if after := time.Duration(milliseconds) * time.Millisecond; after != lockWaitRoleDefault {
+				t.Fatalf("statement_timeout = %s on the session after the wait, want the role's default %s: the lift outlived the wait", after, lockWaitRoleDefault)
+			}
 		})
-		testwait.Span(t, lockWaitPastTheDefault, lockWaitSpanWhy)
-		select {
-		case err := <-waited:
-			t.Fatalf("the session-level wait answered %v while its holder kept the lock past the role's default", err)
-		default:
-		}
-		var unlocked bool
-		if err := holder.QueryRow(ctx, unlock).Scan(&unlocked); err != nil || !unlocked {
-			t.Fatalf("free the holder's session lock: %t, %v", unlocked, err)
-		}
-		if err := testwait.Receive(t, "the session-level wait to take the freed lock", waited); err != nil {
-			t.Fatalf("take the session's lock after its holder released it: %v", err)
-		}
-		if err := waiting.QueryRow(ctx, unlock).Scan(&unlocked); err != nil || !unlocked {
-			t.Fatalf("free the waiter's session lock: %t, %v", unlocked, err)
-		}
-		var milliseconds int64
-		if err := waiting.QueryRow(ctx, boundInForce).Scan(&milliseconds); err != nil {
-			t.Fatalf("read the session's statement_timeout after the wait: %v", err)
-		}
-		if after := time.Duration(milliseconds) * time.Millisecond; after != lockWaitRoleDefault {
-			t.Fatalf("statement_timeout = %s on the session after the wait, want the role's default %s: the lift outlived the wait", after, lockWaitRoleDefault)
-		}
-	})
+	}
 	t.Run("two lock waits of a write phase (WriteBatch.QueueLockWait)", func(t *testing.T) {
 		holdingFirst, holdingSecond, waiting := lockWaitConnection(t, slow), lockWaitConnection(t, slow), lockWaitConnection(t, slow)
 		for _, holding := range []*pgxpool.Conn{holdingFirst, holdingSecond} {
@@ -818,7 +827,7 @@ func assertLockWaitLiftsDefault(t *testing.T, holderPool *Pool, waiterConn lockW
 	if before := lockWaitTimeoutIn(t, waiter); before != wantDefault {
 		t.Fatalf("the waiter's transaction starts at statement_timeout %s, want %s", before, wantDefault)
 	}
-	pid := waiter.Conn().PgConn().PID()
+	pid := BackendPID(waiter)
 	waited := make(chan error, 1)
 	go func() { waited <- ExecLockWait(ctx, waiter, lockSQL) }()
 	testwait.Until(t, "the waiter to queue behind the held lock", func() (bool, bool) {

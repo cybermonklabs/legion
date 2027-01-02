@@ -59,10 +59,14 @@ func (rig *PrivateProjectRig) FileAsk(t *testing.T, id string) string {
 		with file as (
 			insert into artifacts (session_id, slug, name, kind, created_by)
 			values ($1, 'walk-' || gen_random_uuid()::text, 'walk.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
-			returning id)
-		insert into asks (id, artifact_id, author, question)
-		select coalesce(nullif($2, '')::uuid, gen_random_uuid()), id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?' from file
-		returning id::text`, apitest.ConversationSession, id).Scan(&ask); err != nil {
+			returning id),
+		ask as (
+			insert into asks (id, artifact_id, author, question)
+			select coalesce(nullif($2, '')::uuid, gen_random_uuid()), id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?' from file
+			returning id, artifact_id, author)
+		insert into events (artifact_id, seq, type, actor, payload, notify)
+		select artifact_id, 1, 'ask.opened', author, jsonb_build_object('id', id), false from ask
+		returning payload->>'id'`, apitest.ConversationSession, id).Scan(&ask); err != nil {
 		t.Fatalf("store an ask on a conversation's file: %v", err)
 	}
 	return ask
@@ -78,7 +82,7 @@ func (rig *PrivateProjectRig) FileTwins(t *testing.T) string {
 func (rig *PrivateProjectRig) FileSessionToken() string {
 	token := "the conversation's own session's token"
 	answer := apitest.LiveNamedToken(rig.Caller.Jkt)
-	answer.Session, answer.Person = apitest.ConversationSession, apitest.ListedPerson
+	answer.Session, answer.Person, answer.Projects = apitest.ConversationSession, apitest.ListedPerson, []string{apitest.PrivateTestProject}
 	rig.Broker.Says(token, answer)
 	return token
 }
@@ -90,7 +94,7 @@ func (rig *PrivateProjectRig) Prepare(t *testing.T, write apitest.AskWrite, issu
 			http.StatusNoContent)
 	}
 	if write.Snoozed {
-		apitest.RequireTaken(t, who+"'s snooze of "+ask, apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v1/me/asks/"+ask+"/snooze",
+		apitest.RequireTaken(t, who+"'s snooze of "+ask, apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/me/marks/ask/"+ask,
 			map[string]any{"snoozed_until": time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)}, who), http.StatusOK)
 	}
 	if write.Replied {
@@ -121,7 +125,7 @@ func (rig *PrivateProjectRig) AskWritten(t *testing.T, issue, ask string) string
 		       || '; comments ' || (select count(*) from comments where issue_key = $1)
 		       || '; followers ' || coalesce((select string_agg(session_id, ',' order by session_id) from ask_followers where ask_id = $2::uuid), '')
 		       || '; snoozes ' || coalesce((select string_agg(login || ' ' || snoozed_until::text, ',' order by login) from user_ask_snooze where ask_id = $2::uuid), '')
-		       || '; agreements ' || coalesce((select string_agg(login || ' ' || agreed_at::text, ',' order by login) from answer_agreements where ask_id = $2::uuid), '')
+		       || '; agreements ' || coalesce((select string_agg(login || ' ' || agreed_at::text, ',' order by login) from agreements where ask_id = $2::uuid), '')
 		       || '; definitions ' || (select count(*) from definitions where ask_id = $2::uuid)
 		       || '; rewrite ' || coalesce((select state from ask_rewrites where ask_id = $2::uuid), 'none')
 		       || '; thread marks ' || coalesce((select string_agg(row_to_json(t)::text, ',' order by t.login) from user_threads t where t.thread_id = $2::uuid), '')
@@ -136,6 +140,9 @@ func (rig *PrivateProjectRig) SendWrite(write apitest.AskWrite, issue, ask strin
 	fill := strings.NewReplacer("{id}", ask, "{ask}", ask, "{key}", issue, "{event}", fmt.Sprint(event), "{soon}", soon)
 	request := httptest.NewRequest(method, fill.Replace(write.Path), strings.NewReader(fill.Replace(write.Body)))
 	request.Header.Set("Content-Type", "application/json")
+	if write.Accept != "" {
+		request.Header.Set("Accept", write.Accept)
+	}
 	present(request)
 	if key != "" {
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)

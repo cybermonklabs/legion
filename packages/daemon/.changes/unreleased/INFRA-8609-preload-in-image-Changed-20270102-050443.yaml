@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  The daemon's boot probe refuses a worker image that lacks `/opt/legion/bin/not-dumpable.ts`, the module that a microVM
+  pod preloads into its agent.
+time: 2027-01-02T05:04:43Z
+custom:
+  Issue: INFRA-8609

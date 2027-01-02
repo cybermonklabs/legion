@@ -1,13 +1,14 @@
-import { type InfiniteData, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { Actor, DispatchEvent, DisplayTree } from "@legion/contracts";
+import { WITHHELD_EVENT_TYPE } from "@legion/contracts/dispatch-api-constants";
+import { type InfiniteData, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-
-import { api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
-import type { DispatchEvent, DisplayTree } from "../../api/types";
+import { LoadingLine } from "../../components/LoadingLine";
 import { PinButton } from "../../components/PinButton";
 import { ListMoreControl } from "../../components/ShowMore";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { shownEvents } from "../activity/activity-model";
 import { EventEditedMark } from "../activity/EventBody";
 import { SentenceParts } from "../activity/SentenceParts";
 import { eventDescription } from "../issue/event-description";
@@ -19,19 +20,21 @@ import {
   pinnedConversations,
   pinnedEventIds,
 } from "../issue/pins";
-import { fetchPinnedEvents } from "../margin/useMarginItems";
+import { pinnedEventQueries } from "../margin/useMarginItems";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useListPages } from "./details-leaves";
 import { historyLogKey } from "./history-log";
-import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
+import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
-import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
 import { ROW_LINK } from "./row-references";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
+
+const PIN_WORDS = "min-w-0 flex-1 [overflow-wrap:anywhere]";
 
 export function IssuePins({
   dismissed,
@@ -46,7 +49,6 @@ export function IssuePins({
   const reading = pins.length > 0;
   const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH, enabled: reading });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const log = useQuery<InfiniteData<DispatchEvent[]>>({
     enabled: false,
     queryKey: historyLogKey(issueKey),
@@ -56,14 +58,24 @@ export function IssuePins({
     log.data === undefined
       ? []
       : eventPins.filter((eventId) => !logEvents.some((one) => String(one.id) === eventId));
-  const fetchedEventPins = useQuery({
-    ...EVENT_FRESH,
-    enabled: missingEventPins.length > 0,
-    queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, eventPins),
-    queryKey: ["events", issueKey, "margin-pinned", eventPins],
+  const fetchedEventPins = useQueries({
+    queries:
+      missingEventPins.length > 0
+        ? pinnedEventQueries(issueKey, eventPins).map((query) => ({ ...EVENT_FRESH, ...query }))
+        : [],
+    combine: (reads) => ({
+      events: reads.flatMap(({ data }) => data ?? []),
+      fetching: reads.some(({ isFetching }) => isFetching),
+    }),
   });
-  const events =
-    fetchedEventPins.data === undefined ? logEvents : [...logEvents, ...fetchedEventPins.data];
+  const readEvents = [...logEvents, ...fetchedEventPins.events];
+  const events = shownEvents(readEvents);
+  const withheld = new Set(
+    readEvents
+      .filter((one) => (one.type as string) === WITHHELD_EVENT_TYPE)
+      .map((one) => String(one.id))
+  );
+  const eventsReading = log.isFetching || fetchedEventPins.fetching;
   const pinRecord = (kind: ConversationPinKind, id: string): PinnedRecord | undefined => {
     if (kind === "ask") {
       const ask = asks.data?.find((one) => one.id === id);
@@ -77,17 +89,11 @@ export function IssuePins({
             tree: ask.question_tree,
           };
     }
-    const post =
-      kind === "comment"
-        ? comments.data?.find((one) => one.id === id)
-        : kind === "message"
-          ? (messages.data ?? [])
-              .flatMap((thread) => [thread.message, ...(thread.replies ?? [])])
-              .find((one) => one.id === id)
-          : undefined;
+    const post = kind === "comment" ? comments.data?.find((one) => one.id === id) : undefined;
     return post === undefined
       ? undefined
       : {
+          authorKind: post.author.kind,
           deleted: postDeletion(post),
           edited: post.edited_at,
           questionDocument: post.question_document,
@@ -139,7 +145,7 @@ export function IssuePins({
         </p>
       ) : (
         <>
-          <ul className="mt-1 flex min-w-0 flex-col gap-0.5" ref={pages.list}>
+          <ul className="mt-1 flex min-w-0 flex-col gap-1" ref={pages.list}>
             {drawnPins.map((pin) => {
               const id = conversationItemId(pin.kind, pin.id);
               const record = pinRecord(pin.kind, pin.id);
@@ -172,10 +178,25 @@ export function IssuePins({
             {drawnEventPins.map((eventId) => {
               const id = eventItemId({ id: Number(eventId) });
               const event = events.find((one) => String(one.id) === eventId);
+              const unread = withheld.has(eventId)
+                ? "withheld"
+                : eventsReading
+                  ? "loading"
+                  : undefined;
               return (
                 <li className="flex min-w-0 items-center gap-2 text-sm" data-pin={id} key={id}>
-                  {event === undefined ? null : (
-                    <span className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${pageMutedText}`}>
+                  {event === undefined ? (
+                    unread === "withheld" ? (
+                      <span className={`${PIN_WORDS} ${pageQuietText}`} {...pageChrome}>
+                        {ANSWER_LINES.pin_event_withheld}
+                      </span>
+                    ) : unread === "loading" ? (
+                      <LoadingLine className={PIN_WORDS} tone="quiet" {...pageChrome}>
+                        {ANSWER_LINES.pin_event_loading}
+                      </LoadingLine>
+                    ) : null
+                  ) : (
+                    <span className={`${PIN_WORDS} ${pageMutedText}`}>
                       <span data-node-words="" {...authorText}>
                         <SentenceParts
                           parts={[{ actor: event.actor }, " ", ...eventDescription(event)]}
@@ -188,7 +209,7 @@ export function IssuePins({
                     </span>
                   )}
                   <Link
-                    className={`${event === undefined ? "min-w-0 flex-1" : "shrink-0"} ${link}`}
+                    className={`${event === undefined && unread === undefined ? "min-w-0 flex-1" : "shrink-0"} ${link}`}
                     to={buildIssuePath({ key: issueKey, kind: "activity" })}
                     {...pageChrome}
                   >
@@ -207,6 +228,7 @@ export function IssuePins({
 }
 
 interface PinnedRecord {
+  readonly authorKind?: Actor["kind"];
   readonly deleted: PostDeletion | null;
   readonly edited: string | null | undefined;
   readonly questionDocument: string | null | undefined;
@@ -225,10 +247,16 @@ function PinLine({
   kind: ConversationPinKind;
   record: PinnedRecord;
 }): ReactNode {
-  const { line, reads } = useNodeLine(
+  const title = useNodeLine(
     {
       id,
-      source: textSourceOf(textSourceKind(kind), id, issueKey, record.questionDocument),
+      source: textSourceOf(
+        textSourceKind(kind),
+        id,
+        issueKey,
+        record.questionDocument,
+        record.authorKind
+      ),
       text: record.text,
       tree: record.tree,
       type: kind,
@@ -237,8 +265,10 @@ function PinLine({
   );
   return (
     <>
-      {reads}
-      <span {...(line === "" ? pageChrome : authorText)}>{lineOrKindWord(line, kind)}</span>
+      {title.reads}
+      <span {...(title.line === "" ? pageChrome : authorText)}>
+        {renderNodeLineName(title, kind)}
+      </span>
     </>
   );
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -489,7 +490,7 @@ func TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver(t
 func TestADeliverysNoticeClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	t.Parallel()
 	const role = "delivery-claimed-role"
-	stored := bus.StoredMessage{Sequence: 7, Time: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
+	stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), Sequence: 7, Time: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
 	data, err := json.Marshal(contracts.Envelope{
 		EventID: "evt_delivery", Source: "dispatch", SourceEventID: bus.DispatchPostEventID(deliveredPost),
 		DedupeKey: bus.PublishDedupePrefix + "claimed", Payload: `{"delivery":{"mode":"steer"}}`,
@@ -612,7 +613,7 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 				if tc.forwarded {
 					wantCursor.ForwardUnconfirmed = kept.sequence
 				}
-				if released.Cursor != wantCursor {
+				if !reflect.DeepEqual(released.Cursor, wantCursor) {
 					t.Errorf("the walk's release left the drain cursor %+v, want %+v: nothing claimed, and the copy named as one whose forward may have reached the holder exactly when the stream may hold that forward",
 						released.Cursor, wantCursor)
 				}

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -58,15 +59,15 @@ func (rig *LiveSocketRig) HubOnClock(fake *clocktest.Fake) *HubRig {
 	hub := &HubRig{
 		Handler: rig.Handler, Database: rig.Database, Deps: (*api.ServerDepsForTest(rig.Served)),
 		Hub: api.ServerDeliveryHubForTest(rig.Served), Relay: (*api.ServerEventRelayForTest(rig.Served)),
-		hubStore: api.ServerDepsForTest(rig.Served).Store, Clock: clock,
+		Clock: clock,
 	}
 	(*core.DeliveryHubClockForTest(hub.Hub)) = clock
 	hub.observeHub()
 	return hub
 }
 
-func DeliverySubscribe(sub string, view core.DeliveryLiveView) api.LiveSubscribe {
-	return api.LiveSubscribe{Type: "subscribe", Sub: sub, View: core.LiveView{DeliveryLiveView: view}}
+func DeliverySubscribe(sub string, view core.DeliveryLiveView) access.LiveSubscribe {
+	return access.LiveSubscribe{Type: "subscribe", Sub: sub, View: core.LiveView{DeliveryLiveView: view}}
 }
 
 func (rig *LiveSocketRig) Sockets(t *testing.T, n int) []*core.LiveSocketForTest {
@@ -294,12 +295,6 @@ func (c *SocketClient) Event(t *testing.T, sub string) core.LiveEventFrame {
 	return event
 }
 
-func (c *SocketClient) Quiet(t *testing.T, within time.Duration, why, what string) {
-	t.Helper()
-	testwait.Span(t, within, why)
-	c.SentNothingUnread(t, what)
-}
-
 func (c *SocketClient) SentNothingUnread(t *testing.T, what string) {
 	t.Helper()
 	for {
@@ -377,20 +372,18 @@ func DecodeSocketFrame(t *testing.T, data []byte) any {
 		return apitest.DecodeSocketFrameAs[core.DeliveryLiveSnapshot](t, data)
 	case "delta":
 		return apitest.DecodeSocketFrameAs[core.DeliveryLiveDelta](t, data)
-	case "freshness":
-		return apitest.DecodeSocketFrameAs[core.DeliveryLiveFreshness](t, data)
 	case "error":
 		return apitest.DecodeSocketFrameAs[dispatchwire.LiveError](t, data)
 	case "heartbeat":
 		return apitest.DecodeSocketFrameAs[core.LiveHeartbeat](t, data)
 	case "events_start":
-		return apitest.DecodeSocketFrameAs[api.LiveEventsStart](t, data)
+		return apitest.DecodeSocketFrameAs[access.LiveEventsStart](t, data)
 	case "event":
 		return apitest.DecodeSocketFrameAs[core.LiveEventFrame](t, data)
 	case "agent":
 		return apitest.DecodeSocketFrameAs[core.LiveAgentFrame](t, data)
 	case "ended":
-		return apitest.DecodeSocketFrameAs[api.LiveEnded](t, data)
+		return apitest.DecodeSocketFrameAs[access.LiveEnded](t, data)
 	}
 	t.Fatalf("a frame of no known type: %.200s", data)
 	return nil
@@ -448,7 +441,7 @@ func (l heldListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return conn, err
 	}
-	return &heldConn{Conn: conn, held: l.held}, nil
+	return &heldConn{Conn: conn, held: l.held, closed: make(chan struct{})}, nil
 }
 
 type heldConn struct {
@@ -456,6 +449,14 @@ type heldConn struct {
 	held     *HeldWrites
 	mu       sync.Mutex
 	deadline time.Time
+	closing  sync.Once
+	closed   chan struct{}
+}
+
+func (c *heldConn) Close() error {
+	err := c.Conn.Close()
+	c.closing.Do(func() { close(c.closed) })
+	return err
 }
 
 func (c *heldConn) SetDeadline(at time.Time) error {
@@ -478,7 +479,10 @@ func (c *heldConn) Write(p []byte) (int, error) {
 	if gate := c.held.Current(); gate != nil {
 		reached := time.Now()
 		c.held.Waiting.Add(1)
-		<-gate
+		select {
+		case <-gate:
+		case <-c.closed:
+		}
 		c.held.Waiting.Add(-1)
 		c.mu.Lock()
 		deadline := c.deadline

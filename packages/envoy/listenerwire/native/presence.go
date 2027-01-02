@@ -3,7 +3,9 @@ package native
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -23,6 +25,15 @@ type TmuxPlace struct {
 	Zoomed      bool   `json:"zoomed"`
 }
 
+// PresenceMail is what a session's host has of the mail that the session reads. MailboxID is the
+// identity under which the mailboxes' copy numbers count, empty before the first answer that names
+// one. AtHost gives, for the mailbox of each session it names, the highest copy that the host has,
+// handled or not.
+type PresenceMail struct {
+	MailboxID string            `json:"mailbox_id,omitempty"`
+	AtHost    map[string]uint64 `json:"at_host,omitzero"`
+}
+
 type Presence struct {
 	SessionID        string
 	ClientInstanceID string
@@ -35,6 +46,7 @@ type Presence struct {
 	Title            string
 	Capabilities     []string
 	TmuxPlace        *TmuxPlace
+	Mail             *PresenceMail
 }
 
 func (p Presence) InstanceMissing() bool {
@@ -42,20 +54,28 @@ func (p Presence) InstanceMissing() bool {
 }
 
 type presenceWire struct {
-	Protocol         int        `json:"protocol"`
-	SessionID        string     `json:"session_id"`
-	ClientInstanceID string     `json:"client_instance_id"`
-	InstanceMissing  bool       `json:"instance_missing"`
-	Plugin           string     `json:"plugin"`
-	PluginVersion    string     `json:"plugin_version"`
-	MachineID        string     `json:"machine_id"`
-	Host             string     `json:"host"`
-	MachineLabel     string     `json:"machine_label,omitempty"`
-	Dir              string     `json:"dir"`
-	Title            string     `json:"title"`
-	Capabilities     []string   `json:"capabilities"`
-	TmuxPlace        *TmuxPlace `json:"tmux_place,omitempty"`
+	Protocol         int           `json:"protocol"`
+	SessionID        string        `json:"session_id"`
+	ClientInstanceID string        `json:"client_instance_id"`
+	InstanceMissing  bool          `json:"instance_missing"`
+	Plugin           string        `json:"plugin"`
+	PluginVersion    string        `json:"plugin_version"`
+	MachineID        string        `json:"machine_id"`
+	Host             string        `json:"host"`
+	MachineLabel     string        `json:"machine_label,omitempty"`
+	Dir              string        `json:"dir"`
+	Title            string        `json:"title"`
+	Capabilities     []string      `json:"capabilities"`
+	TmuxPlace        *TmuxPlace    `json:"tmux_place,omitempty"`
+	Mail             *PresenceMail `json:"mail,omitempty"`
 }
+
+var orderedInstanceID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// OrderedInstanceID says whether id is a UUID of version 7 as lowercase text. Such an id begins with the time
+// at which it was made. So of two processes that each make one as they start, the one with the greater text
+// started last, as far as the clocks of their machines agree.
+func OrderedInstanceID(id string) bool { return orderedInstanceID.MatchString(id) }
 
 func PresenceKey(sid, clientInstanceID string) (string, error) {
 	if err := checkNativeSessionID(sid); err != nil {
@@ -76,8 +96,9 @@ func (p Presence) Key() (string, error) {
 
 // FitPresence makes each value of p but its two ids one that the codec takes, so that EncodePresence
 // refuses the result only for an id that PresenceKey refuses. It leaves out a tmux layout that it
-// would have to change, since a cut layout describes no window, and writes into neither p's list nor
-// its tmux place.
+// would have to change, since a cut layout describes no window, and the whole of a mail that breaks a
+// rule, since a part of it would read as all that the host has. It writes into neither p's list nor its
+// tmux place nor its mail.
 func FitPresence(p Presence) Presence {
 	p.Plugin = fitText(p.Plugin, PresencePluginMaxBytes)
 	p.PluginVersion = fitText(p.PluginVersion, PresencePluginVersionMaxBytes)
@@ -88,6 +109,9 @@ func FitPresence(p Presence) Presence {
 	p.Title = fitText(p.Title, PresenceTitleMaxBytes)
 	p.Capabilities = fitCapabilities(p.Capabilities)
 	p.TmuxPlace = fitTmuxPlace(p.TmuxPlace)
+	if p.Mail != nil && !p.Mail.valid() {
+		p.Mail = nil
+	}
 	return p
 }
 
@@ -128,7 +152,27 @@ func fitTmuxPlace(place *TmuxPlace) *TmuxPlace {
 	return &fitted
 }
 
+func (m *PresenceMail) valid() bool {
+	if m.MailboxID == "" {
+		return len(m.AtHost) == 0
+	}
+	if len(m.MailboxID) > PresenceMailIdentityMaxBytes || !mailboxIDPattern.MatchString(m.MailboxID) || len(m.AtHost) > PresenceMailboxesMax {
+		return false
+	}
+	for session, seq := range m.AtHost {
+		if len(session) > PresenceMailSessionMaxBytes || !ValidNativeSessionID(session) || seq == 0 || seq > JSONSequenceMax {
+			return false
+		}
+	}
+	return true
+}
+
+// EncodePresence refuses each presence that DecodePresence refuses, and one whose mail DecodePresence
+// would leave out. FitPresence drops such a mail.
 func EncodePresence(p Presence) ([]byte, error) {
+	if p.Mail != nil && !p.Mail.valid() {
+		return nil, errors.New("native: presence mail: its identity, a session it names or a copy number is out of bounds")
+	}
 	capabilities := p.Capabilities
 	if capabilities == nil {
 		capabilities = []string{}
@@ -151,6 +195,7 @@ func EncodePresence(p Presence) ([]byte, error) {
 		Title:            p.Title,
 		Capabilities:     capabilities,
 		TmuxPlace:        p.TmuxPlace,
+		Mail:             p.Mail,
 	}, texts...)
 	if err != nil {
 		return nil, err
@@ -184,9 +229,14 @@ func (r *recordReader) presence() Presence {
 	if r.has("tmux_place") && r.failed() == nil {
 		p.TmuxPlace = decodeTmuxPlace(r.object("tmux_place", r.fields["tmux_place"]))
 	}
+	if r.has("mail") {
+		p.Mail = decodePresenceMail(r.fields["mail"])
+	}
 	return p
 }
 
+// DecodePresence reads a presence. A mail that breaks a rule refuses nothing: DecodePresence leaves the
+// whole of it out, so that a fault in it never makes a working session look gone.
 func DecodePresence(raw []byte) (Presence, error) {
 	r := readRecord("presence", raw, 0)
 	p := r.presence()
@@ -233,4 +283,26 @@ func decodeTmuxPlace(r *recordReader) *TmuxPlace {
 		place.Layout = r.text("layout", PresenceTmuxLayoutMaxBytes, true)
 	}
 	return place
+}
+
+func decodePresenceMail(raw json.RawMessage) *PresenceMail {
+	r := readRecord("presence mail", raw, 0)
+	mail := &PresenceMail{}
+	if r.has("mailbox_id") {
+		mail.MailboxID = r.text("mailbox_id", PresenceMailIdentityMaxBytes, true)
+	}
+	if r.has("at_host") {
+		atHost := r.object("at_host", r.fields["at_host"])
+		if len(atHost.fields) > PresenceMailboxesMax {
+			return nil
+		}
+		mail.AtHost = make(map[string]uint64, len(atHost.fields))
+		for session := range atHost.fields {
+			mail.AtHost[session] = atHost.integer(session, JSONSequenceMax)
+		}
+	}
+	if r.failed() != nil || !mail.valid() {
+		return nil
+	}
+	return mail
 }

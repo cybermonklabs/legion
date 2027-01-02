@@ -39,7 +39,7 @@ func missedCancellationBoard(t *testing.T, closed json.RawMessage) (*workflowRun
 	w, client, _ := writeBoard(t, record.DoneStatus, 4, events, nil)
 	for i, summary := range client.listed {
 		if summary.Key == writeChild {
-			// Dispatch's listing names the cancelled close (issue_queries.go cancelledCloseSequence).
+			// Dispatch's listing names the cancelled close (issuekit's CancelledCloseSequence).
 			summary.CancelledCloseSeq = 3
 			client.listed[i] = summary
 		}
@@ -127,9 +127,8 @@ func TestTheBootsRefillKeepsTheNewerRowOfAChildThePassReadAgain(t *testing.T) {
 	w, client := missedCancellationBoard(t, missedReasonedCancelEvent())
 	for i, summary := range client.listed {
 		if summary.Key == writeChild {
-			// The listing shows the child done at 2, before the reasoned cancellation at 3 and the
-			// edit at 4 that the read of the child (client.issues) shows.
-			summary.LastSeq, summary.CancelledCloseSeq = 2, 0
+			const doneBeforeTheCancellation, noCancellation = 2, 0
+			summary.LastSeq, summary.CancelledCloseSeq = doneBeforeTheCancellation, noCancellation
 			client.listed[i] = summary
 		}
 	}
@@ -201,7 +200,7 @@ func TestNativeTaskQueueAppliesAReasonedCancellationOfAChild(t *testing.T) {
 			snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Revision: 4, Open: false,
 				Status: record.DoneStatus, Parent: tc.parent}
 			queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot},
-				func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+				func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 			if err != nil {
 				t.Fatal(err)
 			}

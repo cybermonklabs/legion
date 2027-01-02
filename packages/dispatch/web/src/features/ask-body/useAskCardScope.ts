@@ -1,12 +1,11 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
-
+import { appKeymap, DIALOG_SCOPE } from "../../hooks/keymap";
 import {
   type AskCardActions,
   askCardLeadKeys,
   registerAskCard,
   useAskCardKeys,
 } from "../inbox/ask-card-keys";
-import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 
 export function useAskCardScope(
   root: HTMLElement | null,
@@ -31,6 +30,7 @@ export function useAskCardScope(
     };
     keyRoot.addEventListener("focusin", enter);
     keyRoot.addEventListener("focusout", leave);
+    if (keyRoot.contains(document.activeElement)) enter();
     return () => {
       keyRoot.removeEventListener("focusin", enter);
       keyRoot.removeEventListener("focusout", leave);
@@ -39,12 +39,13 @@ export function useAskCardScope(
     };
   }, [keyRoot]);
   const modal = heldByInbox ? null : (keyRoot?.closest<HTMLElement>('[aria-modal="true"]') ?? null);
-  const cardInHand = () =>
-    askScope.current !== null &&
-    keyRoot?.contains(document.activeElement) === true &&
-    (modal === null || document.activeElement?.closest('[aria-modal="true"]') === modal)
-      ? keyRoot
-      : null;
+  const cardInHand = () => {
+    const focus = document.activeElement;
+    if (askScope.current === null || keyRoot?.contains(focus) !== true) return null;
+    if (modal !== null && focus?.closest('[aria-modal="true"]') !== modal) return null;
+    const nearest = focus?.closest("[data-ask-card]") ?? null;
+    return nearest === null || nearest.contains(keyRoot) ? keyRoot : null;
+  };
   useAskCardKeys(cardInHand, askCardLeadKeys(cardInHand), modal === null ? "ask" : DIALOG_SCOPE);
   return keyRoot;
 }

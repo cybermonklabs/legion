@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -76,14 +76,14 @@ func TestDocumentEntityWritesDoNotStoreLoneCR(t *testing.T) {
 		}},
 		{"an insert", func(t *testing.T) (string, string) {
 			_, artifactID := issue(t, "Intro.\n")
-			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": document}},
 			}, "alice"), "insert")
 			return artifactID, "Intro.\n\n" + document
 		}},
 		{"a replace in text", func(t *testing.T) (string, string) {
 			_, artifactID := issue(t, "Intro.\n\nBody.\n")
-			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": "x&#13;y"}},
 			}, "alice"), "replace")
 			return artifactID, "Intro.\n\nx&#13;y\n"
@@ -99,7 +99,7 @@ func TestDocumentEntityWritesDoNotStoreLoneCR(t *testing.T) {
 		blockID := "carriage-" + strings.ToLower(key)
 		block := ":::ask{#" + blockID + " urgency=\"high\" multiple=\"false\"}\nWhich a&#13;b?\n\n" +
 			"- REST: c&#13;d\n- gRPC: Adds streaming\n:::\n"
-		ok(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+		ok(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 			"actor": apitest.SessionActor(),
 			"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": block}},
 		}), "write the ask block")
@@ -151,6 +151,17 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 		t.Helper()
 		return apitest.StoredText(t, database, "the stored body of "+id, query, id)
 	}
+	t.Run("a broadcast", func(t *testing.T) {
+		id := created(t, apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{
+			"body": body, "delivery": "btw", "session_ids": []string{"s1"},
+		}, "alice", uuid.NewString()), "send the broadcast")
+		broadcast := testserver.AwaitBroadcastDeliveries(t, handler, id)
+		requireLineFeeds(t, "the broadcast's body", broadcast.Body, body)
+		if len(broadcast.Recipients) != 1 {
+			t.Fatalf("the broadcast's recipients = %#v, want s1", broadcast.Recipients)
+		}
+		requireLineFeeds(t, "s1's copy of the broadcast", broadcast.Recipients[0].Message.Body, body)
+	})
 	for _, routes := range []struct{ prefix, replies string }{{"/api/v1", "reply"}, {"/api/v2", "replies"}} {
 		t.Run("a free-standing ask through "+routes.prefix, func(t *testing.T) {
 			id := created(t, apitest.DispatchRequest(t, handler, http.MethodPost, routes.prefix+"/issues/"+key+"/asks", map[string]any{
@@ -164,17 +175,6 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 			}
 			requireLineFeeds(t, "option One's description", ask.Options[0].Description, "Ship\rnow")
 		})
-		t.Run("a broadcast through "+routes.prefix, func(t *testing.T) {
-			id := created(t, apitest.KeyedRequest(t, handler, http.MethodPost, routes.prefix+"/broadcasts", map[string]any{
-				"body": body, "delivery": "btw", "session_ids": []string{"s1"},
-			}, "alice", uuid.NewString()), "send the broadcast")
-			broadcast := testserver.AwaitBroadcastDeliveries(t, handler, id)
-			requireLineFeeds(t, "the broadcast's body", broadcast.Body, body)
-			if len(broadcast.Recipients) != 1 {
-				t.Fatalf("the broadcast's recipients = %#v, want s1", broadcast.Recipients)
-			}
-			requireLineFeeds(t, "s1's copy of the broadcast", broadcast.Recipients[0].Message.Body, body)
-		})
 		t.Run("a reply to a message's delivery through "+routes.prefix, func(t *testing.T) {
 			message := apitest.CreateIssueMessage(t, handler, key, map[string]any{
 				"body": "Ship tonight?", "target": "session:s1", "delivery": "btw",
@@ -182,7 +182,7 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 			id := created(t, apitest.BearerRequest(t, handler, http.MethodPost, routes.prefix+"/messages/"+message.ID+"/"+routes.replies, map[string]any{
 				"actor": session, "attempt": 1, "body": body,
 			}), "the session's reply")
-			requireLineFeeds(t, "the reply's body", storedBody(t, `select body from messages where id = $1`, id), body)
+			requireLineFeeds(t, "the reply's body", storedBody(t, `select body from comments where id = $1`, id), body)
 		})
 		t.Run("a reply to a comment's mention through "+routes.prefix, func(t *testing.T) {
 			comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, key, map[string]any{
@@ -236,10 +236,10 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		return stored(t, "the "+name+" of "+kind+" "+id,
 			`select coalesce(attributes->>$3::text, '') from graph_nodes where kind = $1 and id = $2`, kind, id, name)
 	}
-	lens := func(t *testing.T, body map[string]any) api.LensInvokedForTest {
+	lens := func(t *testing.T, body map[string]any) issues.LensInvokedForTest {
 		t.Helper()
 		body["on"] = rig.Spec
-		return apitest.DecodeBody[api.LensInvokedForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/lenses", body, "invoke a lens"))
+		return apitest.DecodeBody[issues.LensInvokedForTest](t, post(t, "/api/v2/issues/"+rig.Issue+"/lenses", body, "invoke a lens"))
 	}
 	findingText := func(t *testing.T, id string) string {
 		t.Helper()
@@ -249,7 +249,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 
 	writePriority := func(t *testing.T, prefix string) {
-		id := idOf(t, post(t, prefix+"/priorities", map[string]any{
+		id := idOf(t, post(t, "/api/v2/priorities", map[string]any{
 			"title": "Line feeds of a description, " + strings.TrimPrefix(prefix, "/api/"), "description": sent,
 		}, "create the priority"))
 		requireLineFeeds(t, "the written description", apitest.ReadTestPriority(t, handler, id).Description, sent)
@@ -435,27 +435,27 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		}
 		requireLineFeeds(t, "the lens's finding", findingText(t, invoked.Findings[0].ID), again)
 	}
-	addFinding := func(t *testing.T, _ string) {
+	addFinding := func(t *testing.T, prefix string) {
 		invoked := lens(t, map[string]any{"kind": "trade-off"})
-		added := apitest.DecodeBody[api.LensFindingForTest](t, post(t, "/api/v1/issues/"+rig.Issue+apitest.NodePath("lens/"+invoked.ID, "findings"),
+		added := apitest.DecodeBody[issues.LensFindingForTest](t, post(t, prefix+"/issues/"+rig.Issue+apitest.NodePath("lens/"+invoked.ID, "findings"),
 			map[string]any{"text": sent}, "add a finding"))
 		requireLineFeeds(t, "the added finding", findingText(t, added.ID), sent)
 	}
-	riskHeading := func(t *testing.T, _ string) {
+	riskHeading := func(t *testing.T, prefix string) {
 		premortem := lens(t, map[string]any{"kind": graphstore.LensKindPreMortem})
-		risk := apitest.DecodeBody[api.RiskWrittenForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/risks", map[string]any{
+		risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, post(t, prefix+"/issues/"+rig.Issue+"/risks", map[string]any{
 			"lens": premortem.Address, "heading": sent, "early_warning": "Writes queue.", "prevention": "Build it concurrently.",
 		}, "write the risk"))
 		requireLineFeeds(t, "the risk's heading", attribute(t, graphstore.KindRisk, risk.ID, graphstore.AttributeHeading), sent)
 	}
-	constraintStandard := func(t *testing.T, _ string) {
-		constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/constraints", map[string]any{
+	constraintStandard := func(t *testing.T, prefix string) {
+		constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, post(t, prefix+"/issues/"+rig.Issue+"/constraints", map[string]any{
 			"standard": sent, "reference": "section 1",
 		}, "write the standard"))
 		requireLineFeeds(t, "the constraint's standard", attribute(t, graphstore.KindConstraint, constraint.ID, graphstore.AttributeStandard), sent)
 	}
-	constraintMeasurement := func(t *testing.T, _ string) {
-		constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/constraints", map[string]any{
+	constraintMeasurement := func(t *testing.T, prefix string) {
+		constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, post(t, prefix+"/issues/"+rig.Issue+"/constraints", map[string]any{
 			"measurement": sent, "value": "41 ms", "taken_where": "the staging pod",
 		}, "write the measurement"))
 		requireLineFeeds(t, "the constraint's measurement", attribute(t, graphstore.KindConstraint, constraint.ID, graphstore.AttributeMeasurement), sent)
@@ -470,7 +470,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		name, at string
 		write    func(t *testing.T, at string)
 	}{
-		{"POST /api/v1/priorities and PATCH /api/v1/priorities/{id}: description and expected.description", "/api/v1", writePriority},
+		{"PATCH /api/v1/priorities/{id}: description and expected.description", "/api/v1", writePriority},
 		{"POST /api/v2/priorities and PATCH /api/v2/priorities/{id}: description and expected.description", "/api/v2", writePriority},
 		{"POST /api/v1/issues/{key}/results: observed", "/api/v1", recordReading},
 		{"POST /api/v2/issues/{key}/results: observed", "/api/v2", recordReading},
@@ -488,11 +488,15 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		{"PUT /api/v2/asks/{id}/state declined again over a note stored with a raw CR: no change", "declined", storedRawReason},
 		{"POST /api/v1/issues and PATCH /api/v1/issues/{key}: components.reason", "/api/v1", componentsReason},
 		{"POST /api/v2/issues and PATCH /api/v2/issues/{key}: components.reason", "/api/v2", componentsReason},
-		{"POST /api/v1/issues/{key}/lenses: verdict and findings", "/api/v1", lensTexts},
+		{"POST /api/v2/issues/{key}/lenses: verdict and findings", "/api/v2", lensTexts},
 		{"POST /api/v1/issues/{key}/nodes/{id}/findings: text", "/api/v1", addFinding},
+		{"POST /api/v2/issues/{key}/nodes/{id}/findings: text", "/api/v2", addFinding},
 		{"POST /api/v1/issues/{key}/risks: heading", "/api/v1", riskHeading},
+		{"POST /api/v2/issues/{key}/risks: heading", "/api/v2", riskHeading},
 		{"POST /api/v1/issues/{key}/constraints: standard", "/api/v1", constraintStandard},
+		{"POST /api/v2/issues/{key}/constraints: standard", "/api/v2", constraintStandard},
 		{"POST /api/v1/issues/{key}/constraints: measurement", "/api/v1", constraintMeasurement},
+		{"POST /api/v2/issues/{key}/constraints: measurement", "/api/v2", constraintMeasurement},
 		{"POST /api/v2/going-requests: words", "/api/v2/going-requests", goingWords},
 	} {
 		t.Run(entry.name, func(t *testing.T) { entry.write(t, entry.at) })

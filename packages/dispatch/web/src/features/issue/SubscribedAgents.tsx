@@ -1,6 +1,5 @@
+import type { Subscriber } from "@legion/contracts";
 import { type ReactNode, useId, useState } from "react";
-
-import type { Subscriber } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -79,9 +78,7 @@ export function SubscribedAgents({
             <span title={tooltips ? subscriber.session_id : undefined}>
               <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
             </span>
-            {subscriber.last_seen === 0 ? null : (
-              <Timestamp at={new Date(subscriber.last_seen).toISOString()} />
-            )}
+            <Timestamp at={new Date(subscriber.last_seen).toISOString()} />
             {subscriber.removable ? null : page === null ? (
               <span className="text-xs italic">via {subscriber.via}</span>
             ) : (

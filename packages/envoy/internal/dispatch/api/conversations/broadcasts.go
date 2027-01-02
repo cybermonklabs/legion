@@ -1,0 +1,576 @@
+package conversations
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+type broadcast struct {
+	ID        string                   `json:"id"`
+	Author    model.Actor              `json:"author"`
+	Body      string                   `json:"body"`
+	BodyTree  displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	Delivery  string                   `json:"delivery"`
+	CreatedAt time.Time                `json:"created_at"`
+}
+
+func (b *broadcast) attachTrees(reader *texttrees.Reader) {
+	reader.Body(&b.BodyTree, b.Body)
+}
+
+type broadcastSummary struct {
+	broadcast
+	Recipients int `json:"recipients"`
+	Replies    int `json:"replies"`
+}
+
+type broadcastRecipient struct {
+	SessionID string               `json:"session_id"`
+	Message   core.ShapedMessage   `json:"message"`
+	Replies   []core.ShapedMessage `json:"replies"`
+}
+
+type BroadcastRead struct {
+	broadcast
+	Recipients []broadcastRecipient `json:"recipients"`
+}
+
+type broadcastCreated struct {
+	BroadcastRead `dispatch:"private"`
+	Excluded      []core.BroadcastExclusion `json:"excluded"`
+}
+
+type BroadcastTarget struct {
+	sessionID string
+	title     string
+	reason    string
+}
+
+func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string, recovery core.RecoveryHandle[core.BroadcastRecovery]) {
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.sendBroadcast(w, r, actor, body, delivery, sessionIDs, recovery)
+	}) {
+		return
+	}
+	body = lineending.ToLF(body)
+	apiform.WarnLoneCR(r.Context(), "session_ids", sessionIDs...)
+	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if s.Deps.Envoy == nil {
+		core.WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+		return
+	}
+	ctx, visibility, err := s.AgentRosterVisibility(r.Context(), w, requested, nil)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	visible := slices.DeleteFunc(slices.Clone(requested), func(sessionID string) bool { return !visibility.Seen[sessionID] })
+	sessions, err := conversationkit.Of(s.Server).ResolveBroadcastSessions(ctx, visible)
+	if err != nil {
+		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
+			if !accesslog.ClosedByClient(w, err) {
+				s.Log().Warn("dispatch: the Envoy listener did not answer for every session a broadcast names",
+					append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
+			}
+			core.WriteError(w, r, apicode.EnvoyUnavailable, "the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again")
+			return
+		}
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	ctx, seen, err := s.SeesAgentsAfterWait(ctx, w, visible...)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	maps.DeleteFunc(sessions, func(sessionID string, _ dispatchenvoy.Session) bool { return !seen[sessionID] })
+	targets := resolveBroadcastTargets(requested, delivery, sessions)
+	recipients := make([]BroadcastTarget, 0, len(targets))
+	excluded := make([]core.BroadcastExclusion, 0)
+	for _, target := range targets {
+		if target.reason != "" {
+			excluded = append(excluded, core.BroadcastExclusion{
+				SessionID: target.sessionID, Title: target.title, Reason: target.reason,
+			})
+			continue
+		}
+		recipients = append(recipients, target)
+	}
+	if len(recipients) == 0 {
+		core.WriteError(w, r, apicode.BroadcastEmpty,
+			"no selected session can receive this message: "+excludedSummary(excluded))
+		return
+	}
+
+	created, events, committed, err := s.WriteBroadcast(ctx, actor, body, delivery, recipients, excluded, recovery)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.PublishAt(r.Context(), committed, events...)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), created.attachTrees)
+	routing.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: created, Excluded: excluded})
+}
+
+func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]string, error) {
+	if strings.TrimSpace(body) == "" {
+		return nil, core.Errorf(apicode.InvalidMessage, "message body is required")
+	}
+	if err := core.BlockBoundError(itemblocks.Check("body", body)); err != nil {
+		return nil, err
+	}
+	if !listenerwire.IsDeliveryMode(delivery) {
+		return nil, core.Errorf(apicode.BroadcastInput, "delivery must be one of btw, aside, steer")
+	}
+	seen := make(map[string]struct{}, len(sessionIDs))
+	requested := make([]string, 0, len(sessionIDs))
+	for _, sessionID := range sessionIDs {
+		trimmed := strings.TrimSpace(sessionID)
+		if trimmed == "" {
+			continue
+		}
+		if _, duplicate := seen[trimmed]; duplicate {
+			continue
+		}
+		if _, err := model.ParseRoute("session:" + trimmed); err != nil {
+			return nil, core.Errorf(apicode.BroadcastInput,
+				"session_ids holds %q, which is no session id Dispatch sends to: letters, digits, '-' and '_' only", trimmed)
+		}
+		seen[trimmed] = struct{}{}
+		requested = append(requested, trimmed)
+	}
+	if len(requested) == 0 {
+		return nil, core.Errorf(apicode.BroadcastInput, "session_ids must name at least one session")
+	}
+	if len(requested) > contracts.MaxBroadcastRecipients {
+		return nil, core.Errorf(apicode.BroadcastInput,
+			"a broadcast reaches at most %d sessions (%d selected)", contracts.MaxBroadcastRecipients, len(requested))
+	}
+	return requested, nil
+}
+
+func (s *Server) replayBroadcast(w http.ResponseWriter, r *http.Request, point core.BroadcastRecovery, _ []byte) {
+	who, ok := s.ActingReader(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	read, err := s.readBroadcast(ctx, who, point.BroadcastID, texttrees.Wanted(r), nil)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	excluded, err := s.excludedNow(r, who, point.Excluded)
+	if err == nil {
+		err = s.withholdHiddenCopies(ctx, point.BroadcastID)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: read, Excluded: excluded})
+}
+
+func (s *Server) withholdHiddenCopies(ctx context.Context, id string) error {
+	rows, err := s.Deps.Store.Pool.Query(ctx, `select id::text from comments where broadcast_id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("read the copies of broadcast %s: %w", id, err)
+	}
+	copies, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the copies of broadcast %s: %w", id, err)
+	}
+	withheld, err := core.AttemptsWithheld(ctx, s.Deps.Store.Pool, copies...)
+	if withheld {
+		core.WithholdWriteRecipients(ctx)
+	}
+	return err
+}
+
+// excludedNow is what a broadcast left out, with an agent that the caller no longer sees as one that isn't there.
+func (s *Server) excludedNow(r *http.Request, caller model.Actor, stored []core.BroadcastExclusion) ([]core.BroadcastExclusion, error) {
+	excluded := append([]core.BroadcastExclusion{}, stored...)
+	if len(excluded) == 0 {
+		return excluded, nil
+	}
+	viewer, hides, err := s.ViewerHidingRows(r, caller)
+	if err != nil || !hides {
+		return excluded, err
+	}
+	ids := make([]string, len(excluded))
+	for at, exclusion := range excluded {
+		ids[at] = exclusion.SessionID
+	}
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), `select named.id from unnest($1::text[]) named (id)
+		where `+access.SessionClause("named.id", "$2"), ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which agents the caller sees: %w", err)
+	}
+	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which agents the caller sees: %w", err)
+	}
+	for at := range excluded {
+		if !slices.Contains(seen, excluded[at].SessionID) {
+			excluded[at].Title, excluded[at].Reason = "", contracts.NoLiveSession
+		}
+	}
+	return excluded, nil
+}
+
+func resolveBroadcastTargets(
+	requested []string, delivery string, live map[string]dispatchenvoy.Session,
+) []BroadcastTarget {
+	targets := make([]BroadcastTarget, 0, len(requested))
+	for _, sessionID := range requested {
+		session, ok := live[sessionID]
+		switch {
+		case !ok, session.State == dispatchenvoy.StateGone:
+			targets = append(targets, BroadcastTarget{sessionID: sessionID, reason: contracts.NoLiveSession})
+		case !apiaccess.AdvertisesDelivery(session, delivery):
+			targets = append(targets, BroadcastTarget{
+				sessionID: sessionID, title: session.Title, reason: "does not advertise " + delivery,
+			})
+		default:
+			targets = append(targets, BroadcastTarget{sessionID: sessionID, title: session.Title})
+		}
+	}
+	return targets
+}
+
+func excludedSummary(excluded []core.BroadcastExclusion) string {
+	reasons := make([]string, 0, len(excluded))
+	for _, item := range excluded {
+		name := item.Title
+		if name == "" {
+			name = item.SessionID
+		}
+		reasons = append(reasons, name+" "+item.Reason)
+	}
+	return strings.Join(reasons, "; ")
+}
+
+func (s *Server) WriteBroadcast(
+	ctx context.Context,
+	actor model.Actor,
+	body, delivery string,
+	recipients []BroadcastTarget,
+	excluded []core.BroadcastExclusion,
+	recovery core.RecoveryHandle[core.BroadcastRecovery],
+) (BroadcastRead, []model.Event, time.Time, error) {
+	author, err := json.Marshal(actor)
+	if err != nil {
+		return BroadcastRead{}, nil, time.Time{}, err
+	}
+	tx, err := s.Begin(ctx)
+	if err != nil {
+		return BroadcastRead{}, nil, time.Time{}, err
+	}
+	defer tx.Rollback(ctx)
+	if err := recovery.HoldUntilBound(ctx, tx); err != nil {
+		return BroadcastRead{}, nil, time.Time{}, err
+	}
+	sent := BroadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}
+	if err := tx.QueryRow(ctx, `
+		insert into broadcasts (author, body, delivery)
+		values ($1, $2, $3)
+		returning id::text, created_at
+	`, author, body, delivery).Scan(&sent.ID, &sent.CreatedAt); err != nil {
+		return BroadcastRead{}, nil, time.Time{}, err
+	}
+	_, ledger := s.Deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	copies := make([]model.Comment, len(recipients))
+	attempts := make([]model.CommentDelivery, len(recipients))
+	created := make([]*model.Event, len(recipients))
+	var intentIDs []string
+	for position, recipient := range recipients {
+		copies[position], created[position], err = conversationkit.Of(s.Server).QueueDirectPost(ctx, tx, ledger, core.OwnDirectPost{
+			Session: recipient.sessionID, Body: body, Delivery: delivery, Author: actor,
+			BroadcastID: &sent.ID, BroadcastPosition: &position, CreatedAt: sent.CreatedAt,
+			Attempt: core.AttemptDelivery{RequestedBy: &actor},
+		}, &attempts[position], &intentIDs)
+		if err != nil {
+			return BroadcastRead{}, nil, time.Time{}, err
+		}
+	}
+	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
+		return recovery.Queue(ctx, b, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded})
+	}); err != nil {
+		return BroadcastRead{}, nil, time.Time{}, err
+	}
+	if err := ledger.AfterWrites(func(*store.WriteBatch) error {
+		return s.Hooks.RunBeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
+			PostKind:  model.IntentPostBroadcast,
+			PostID:    sent.ID,
+			IntentIDs: intentIDs,
+		})
+	}); err != nil {
+		return BroadcastRead{}, nil, time.Time{}, err
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		return BroadcastRead{}, nil, time.Time{}, err
+	}
+	sent.Recipients = make([]broadcastRecipient, len(recipients))
+	for position, recipient := range recipients {
+		copies[position].Deliveries = []model.CommentDelivery{attempts[position]}
+		sent.Recipients[position] = broadcastRecipient{
+			SessionID: recipient.sessionID, Message: core.NewShapedMessage(core.MessageOfComment(copies[position]), false), Replies: []core.ShapedMessage{},
+		}
+	}
+	conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, sent.ID, body)
+	return sent, core.AppendedEvents(created...), ledger.CommittedAt(), nil
+}
+
+const (
+	broadcastSummaryColumns = `
+		select b.id::text, b.author, b.body, b.delivery, b.created_at,`
+	broadcastSummariesQuery = broadcastSummaryColumns + `
+		       count(distinct c.id),
+		       -- Recipients who answered, not answered attempts: one recipient that answered a
+		       -- retry as well as the original attempt is one answer, never two.
+		       count(distinct c.id) filter (where d.reply_id is not null)
+		from broadcasts b
+		left join comments c on c.broadcast_id = b.id
+		left join comment_deliveries d on d.comment_id = c.id and d.reply_id is not null
+		group by b.id
+		order by b.created_at desc, b.id desc
+		limit $1 offset $2
+	`
+)
+
+func broadcastSeen(viewer string) string {
+	return `exists (select from comments c where c.broadcast_id = b.id and ` + access.PostClause("c", viewer) + ` offset 0)`
+}
+
+var (
+	seenBroadcastSummariesQuery = `
+		with page as materialized (
+			select b.* from (select * from broadcasts order by created_at desc, id desc) b
+			where ` + broadcastSeen("$3") + `
+			limit $1 offset $2
+		), copies as materialized (
+			select c.id, c.broadcast_id, ` + access.CommentPartiesSQL("c.id") + ` as parties, ` + access.ConversationPartiesSQL("c.id") + ` as conversation
+			from page join comments c on c.broadcast_id = page.id
+		), answers as materialized (
+			select d.comment_id, ` + access.CommentPartiesSQL("d.reply_id") + ` as parties
+			from copies join comment_deliveries d on d.comment_id = copies.id and d.reply_id is not null
+		), seen as materialized (
+			-- Each copy is a direct post, so the rules for a post and for a conversation are the rule for its parties, which is
+			-- asked once for each set of them: it reads several tables for each agent.
+			select stated.parties
+			from (select parties from copies union select conversation from copies union select parties from answers) stated
+			where ` + access.PartyClause("stated.parties", "$3") + `
+		)` + broadcastSummaryColumns + `
+		       count(*),
+		       count(*) filter (where c.conversation in (select parties from seen) and exists (
+				select from answers where answers.comment_id = c.id and answers.parties in (select parties from seen)))
+		from page b
+		join copies c on c.broadcast_id = b.id and c.parties in (select parties from seen)
+		group by b.id, b.author, b.body, b.delivery, b.created_at
+		order by b.created_at desc, b.id desc
+	`
+	seenBroadcastCountQuery = `select count(*) from broadcasts b where ` + broadcastSeen("$1")
+)
+
+func (s *Server) countBroadcasts(ctx context.Context) (total int, err error) {
+	statement, args := core.HeldStatement(ctx, `select count(*) from broadcasts`, seenBroadcastCountQuery)
+	err = s.Deps.Store.Pool.QueryRow(ctx, statement, args...).Scan(&total)
+	return total, err
+}
+
+func (s *Server) broadcastSummaries(ctx context.Context, trees bool, limit, offset int) ([]broadcastSummary, error) {
+	statement, args := core.HeldStatement(ctx, broadcastSummariesQuery, seenBroadcastSummariesQuery, limit, offset)
+	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	summaries := []broadcastSummary{}
+	for rows.Next() {
+		var summary broadcastSummary
+		var author []byte
+		if err := rows.Scan(
+			&summary.ID, &author, &summary.Body, &summary.Delivery, &summary.CreatedAt,
+			&summary.Recipients, &summary.Replies,
+		); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(author, &summary.Author); err != nil {
+			return nil, err
+		}
+		summaries = append(summaries, summary)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	reader := s.ReadDisplayTrees(ctx, trees)
+	for index := range summaries {
+		summaries[index].attachTrees(reader)
+	}
+	reader.Resolve()
+	return summaries, nil
+}
+
+func (s *Server) getBroadcast(w http.ResponseWriter, r *http.Request) {
+	who, ok := s.ActingPerson(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	if _, err := uuid.Parse(id); err != nil {
+		core.WriteError(w, r, apicode.BroadcastNotFound, "broadcast not found")
+		return
+	}
+	read, err := s.readBroadcast(r.Context(), who, id, texttrees.Wanted(r), &who)
+	unseen := err == nil && len(read.Recipients) == 0 && core.ViewerHidesRows(r.Context())
+	if unseen || errors.Is(err, pgx.ErrNoRows) {
+		core.WriteError(w, r, apicode.BroadcastNotFound, "broadcast not found")
+		return
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, read)
+}
+
+func (s *Server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool, scopeFor *model.Actor) (BroadcastRead, error) {
+	var read BroadcastRead
+	var author []byte
+	if err := s.Deps.Store.Pool.QueryRow(ctx, `
+		select id::text, author, body, delivery, created_at from broadcasts where id = $1
+	`, id).Scan(&read.ID, &author, &read.Body, &read.Delivery, &read.CreatedAt); err != nil {
+		return BroadcastRead{}, err
+	}
+	if err := json.Unmarshal(author, &read.Author); err != nil {
+		return BroadcastRead{}, err
+	}
+	reader := s.ReadDisplayTrees(ctx, trees)
+	read.attachTrees(reader)
+	recipients, err := s.loadBroadcastRecipients(ctx, who, read.ID, reader, scopeFor)
+	if err != nil {
+		return BroadcastRead{}, err
+	}
+	read.Recipients = recipients
+	reader.Resolve()
+	return read, nil
+}
+
+func broadcastCopiesStatement(seen string) string {
+	return `
+		select ` + inboxsql.CommentColumns + `
+		from comments
+		where broadcast_id = $1` + seen + `
+		order by broadcast_position nulls last, created_at, id
+	`
+}
+
+var (
+	broadcastCopiesQuery     = broadcastCopiesStatement("")
+	seenBroadcastCopiesQuery = broadcastCopiesStatement(` and ` + access.PostClause("comments", "$2"))
+)
+
+func (s *Server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *texttrees.Reader, scopeFor *model.Actor) ([]broadcastRecipient, error) {
+	statement, args := core.HeldStatement(ctx, broadcastCopiesQuery, seenBroadcastCopiesQuery, broadcastID)
+	copies, err := s.readComments(ctx, statement, args...)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(copies))
+	for index, copied := range copies {
+		ids[index] = copied.ID
+	}
+	replies, err := s.readComments(ctx, `
+		select `+inboxsql.CommentColumns+`
+		from comments
+		where reply_to = any($1::uuid[])
+		order by created_at, id
+	`, ids)
+	if err != nil {
+		return nil, err
+	}
+	if replies, err = core.ReadableReplies(ctx, s.Deps.Store.Pool, replies); err != nil {
+		return nil, err
+	}
+	posts, _, err := conversationkit.Of(s.Server).HydrateComments(ctx, s.Deps.Store.Pool, who, scopeFor, append(copies, replies...))
+	if err != nil {
+		return nil, err
+	}
+	copies, replies = posts[:len(copies)], posts[len(copies):]
+	if err := core.LoadAnswerTargets(ctx, s.Deps.Store.Pool, replies); err != nil {
+		return nil, err
+	}
+	recipients := make([]broadcastRecipient, len(copies))
+	at := make(map[string]int, len(copies))
+	for index, copied := range copies {
+		at[copied.ID] = index
+		recipients[index].SessionID = core.Deref(copied.DirectSessionID)
+		recipients[index].Message.Message = core.MessageOfComment(copied)
+		recipients[index].Message.Shape(reader)
+		recipients[index].Replies = []core.ShapedMessage{}
+	}
+	for _, reply := range replies {
+		recipient := &recipients[at[*reply.ReplyTo]]
+		recipient.Replies = append(recipient.Replies, core.ShapedMessage{Message: core.MessageOfComment(reply)})
+	}
+	for index := range recipients {
+		for reply := range recipients[index].Replies {
+			recipients[index].Replies[reply].Shape(reader)
+		}
+	}
+	return recipients, nil
+}
+
+func (s *Server) readComments(ctx context.Context, query string, args ...any) ([]model.Comment, error) {
+	rows, err := s.Deps.Store.Pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	comments := []model.Comment{}
+	for rows.Next() {
+		comment, err := conversationkit.ScanComment(rows)
+		if err != nil {
+			return nil, err
+		}
+		comments = append(comments, comment)
+	}
+	return comments, rows.Err()
+}

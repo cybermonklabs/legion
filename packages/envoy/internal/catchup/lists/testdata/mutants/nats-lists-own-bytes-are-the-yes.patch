@@ -1,0 +1,17 @@
+# nats-lists-own-bytes-are-the-yes: a write counts as this process's own where only its bytes stand in the store
+# package: ./internal/catchup/lists/
+# must fail: TestAWriteOfTheServiceCountsOnceAtTwoReplicas
+# package: ./internal/catchup/
+# must fail: TestAReceiptMovesThePlaceOnceAndForward/the_same_receipt_at_two_replicas
+# must fail: TestARefusalTellsTheSender/the_same_refusal_at_two_replicas
+--- a/packages/envoy/internal/catchup/lists/record.go
++++ b/packages/envoy/internal/catchup/lists/record.go
+@@ -125,7 +125,7 @@
+ 
+ func (k *Keeper) put(ctx context.Context, c *call, session string, at stores.Record, body []byte) (stores.Record, error) {
+ 	got, err := c.store.WriteRecord(ctx, stores.WriteTimeout(ctx), at, body, false)
+-	c.wrote = err == nil && got.Attempt == stores.Stored
++	c.wrote = err == nil && got.Operation == stores.Stored
+ 	switch {
+ 	case err != nil:
+ 		return at, k.failed(session, "the session's "+at.Key+" was not written", err)

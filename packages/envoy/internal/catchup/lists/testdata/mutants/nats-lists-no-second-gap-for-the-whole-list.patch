@@ -1,0 +1,14 @@
+# nats-lists-no-second-gap-for-the-whole-list: the mark goes without a gap for what passed by meanwhile
+# package: ./internal/catchup/lists/
+# must fail: TestTheWholeListIsAskedForAfterBothStoresLostIt
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -322,7 +322,7 @@
+ 	if since == nil {
+ 		return mark, nil
+ 	}
+-	return mark, r.lost(*since, false)
++	return mark, nil
+ }
+ 
+ func (r *reading) recovers(selected *mailrules.ListEntry) *mailrules.ListEntry {

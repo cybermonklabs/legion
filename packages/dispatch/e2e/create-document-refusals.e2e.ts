@@ -1,7 +1,8 @@
 /** @stack real every row reads a refusal: the taken title the control checks against the owner's
  *  own list, the role slug and the duplicate the server refuses in its own words, and the closed
  *  issue's one sentence; each then reads the issue's documents again to prove nothing was
- *  written */
+ *  written. The rows of a project's Documents need its pages, its title check and its events
+ *  from the same server, as documents come and go */
 import { writeFile } from "node:fs/promises";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
@@ -16,8 +17,11 @@ import {
   listIssueArtifacts,
   patchIssue,
 } from "./api";
+import { viewAtRest } from "./board-drag";
 import { barAction } from "./filters";
+import { sql } from "./psql";
 import { resetDatabase } from "./reset";
+import { expectMountedRows, WINDOW_VIEWPORT } from "./row-window";
 import { signIn } from "./users";
 
 test.beforeEach(async ({ context }) => {
@@ -175,4 +179,135 @@ test("a project refuses a title it already holds and takes one whose slug is a r
   await form.getByRole("button", { name: "Create" }).click();
   await expect(page).toHaveURL("/projects/CORE/documents/plan-md");
   expect((await getProjectArtifact("CORE", "plan-md")).name).toBe("Plan.md");
+});
+
+const DOCUMENT_PAGE_ROWS = 50;
+
+const DOCUMENT_ROW_FLOOR_PX = 40;
+
+const OVERSCAN = 12;
+
+const MOST_DOCUMENT_ROWS = Math.ceil(WINDOW_VIEWPORT.height / DOCUMENT_ROW_FLOOR_PX) + 2 * OVERSCAN;
+
+async function openEntries(
+  page: Page,
+  count: number
+): Promise<{ readonly loaded: string[]; readonly offsets: string[] }> {
+  await createProject({ key: "CORE", name: "Core" });
+  await sql(`
+    insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+    select null, 'CORE', 'entry-' || n, 'Entry ' || n, 'doc', '{"kind":"user","id":"alice"}',
+           timestamptz '2026-01-01 00:00:00Z' + make_interval(secs => n)
+      from generate_series(1, ${count}) n
+  `);
+  const loaded: string[] = [];
+  const offsets: string[] = [];
+  page.on("response", async (response) => {
+    const url = new URL(response.url());
+    if (url.pathname !== "/api/v2/projects/CORE/artifacts") return;
+    const offset = url.searchParams.get("offset");
+    if (offset === null || response.request().method() !== "GET") return;
+    offsets.push(offset);
+    const body = (await response.json()) as { items: { id: string }[] };
+    loaded.push(...body.items.map(({ id }) => id));
+  });
+  await page.setViewportSize(WINDOW_VIEWPORT);
+  await page.goto("/projects/CORE/documents");
+  await expect(page.getByRole("list", { name: `${count} project documents` })).toBeVisible();
+  return { loaded, offsets };
+}
+
+function scrollToEnd(page: Page): Promise<void> {
+  return page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+}
+
+// SLOW(>=2s): 1,000 project documents seeded in SQL and three pages scrolled through
+test("a project's Documents mounts one window of a thousand documents, and refuses a title held beyond the loaded ones", async ({
+  page,
+}) => {
+  const { loaded, offsets } = await openEntries(page, 1_000);
+  const rows = { key: "data-window-row", rows: '[aria-label="1000 project documents"] > li' };
+  await expect.poll(() => loaded.length).toBe(DOCUMENT_PAGE_ROWS);
+  await expectMountedRows(page, { ...rows, max: MOST_DOCUMENT_ROWS, order: loaded });
+  expect(offsets).toEqual(["0"]);
+
+  for (const pages of [2, 3]) {
+    await scrollToEnd(page);
+    await expect.poll(() => loaded.length).toBe(pages * DOCUMENT_PAGE_ROWS);
+    const firstOfPage = loaded[(pages - 1) * DOCUMENT_PAGE_ROWS];
+    await expect(page.locator(`[data-window-row="${firstOfPage}"]`)).toBeAttached();
+    await expectMountedRows(page, { ...rows, max: MOST_DOCUMENT_ROWS, order: loaded });
+  }
+  expect(offsets).toEqual(["0", "50", "100"]);
+
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.getByRole("button", { name: "New document" }).click();
+  const form = newDocumentForm(page);
+  await form.getByRole("textbox", { name: "Title" }).fill("Entry 999");
+  await form.getByRole("button", { name: "Create" }).click();
+  await expect(form.getByRole("alert")).toHaveText(
+    "A document on this project already holds that title: Entry 999."
+  );
+});
+
+// SLOW(>=2s): a second page read, and then each loaded page read again
+test("a document deleted while the reader is in Documents hides no other document", async ({
+  page,
+}) => {
+  const { offsets } = await openEntries(page, 55);
+  await sql("delete from artifacts where project_key = 'CORE' and slug = 'entry-1'");
+  await scrollToEnd(page);
+  await expect(page.getByRole("list", { name: "54 project documents" })).toBeVisible();
+  await expect(page.getByRole("link", { exact: true, name: "Entry 51" })).toBeVisible();
+  expect(offsets).toEqual(["0", "50", "0", "50"]);
+});
+
+// SLOW(>=2s): a second page read, and a document made while the page is open
+test("a new document reaches the open Documents and leaves the focus where it was", async ({
+  page,
+}) => {
+  await openEntries(page, 55);
+  await scrollToEnd(page);
+  const last = page.getByRole("link", { exact: true, name: "Entry 55" });
+  await expect(last).toBeVisible();
+  await last.focus();
+  await createProjectDocument("CORE", { content: "# New\n\nWritten now.\n", name: "New" });
+  await expect(page.getByRole("list", { name: "56 project documents" })).toBeVisible();
+  await expect(last).toBeFocused();
+});
+
+function rowTops(list: Locator): Promise<Record<string, number>> {
+  return list.locator(":scope > li").evaluateAll((rows) =>
+    Object.fromEntries(
+      rows.flatMap((row) => {
+        const { bottom, top } = row.getBoundingClientRect();
+        return bottom > 0 && top < window.innerHeight
+          ? [[row.getAttribute("aria-label") ?? "", Math.round(top)] as const]
+          : [];
+      })
+    )
+  );
+}
+
+// SLOW(>=2s): a list walked down past its second page read, a document opened, and Back
+test("Back from a document draws the rows of a scrolled Documents where they were @webkit @firefox", async ({
+  page,
+}) => {
+  const { loaded } = await openEntries(page, 120);
+  const list = page.getByRole("list", { name: "120 project documents" });
+  for (let top = 400; top <= 2_000; top += 400) {
+    await page.evaluate((to) => window.scrollTo(0, to), top);
+    await viewAtRest(list);
+  }
+  await expect.poll(() => loaded.length).toBe(2 * DOCUMENT_PAGE_ROWS);
+  await viewAtRest(list);
+  const before = await rowTops(list);
+  const opened = Object.entries(before).find(([, top]) => top > 300 && top < 500)?.[0] ?? "";
+  expect(opened, "no row is in the middle of the screen").not.toBe("");
+  await page.getByRole("link", { exact: true, name: opened }).click();
+  await expect(page).toHaveURL(/\/projects\/CORE\/documents\/entry-\d+$/);
+  await expect(list).toHaveCount(0);
+  await page.goBack();
+  await expect(list).toBeVisible();
+  await expect.poll(() => rowTops(list)).toEqual(before);
 });

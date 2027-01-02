@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -12,9 +14,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/poolguard"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
 type transactionViewerTestKey struct{}
+
+type wrappingTx struct{ pgx.Tx }
+
+func (w wrappingTx) Unwrapped() pgx.Tx { return w.Tx }
 
 func TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext(t *testing.T) {
 	t.Parallel()
@@ -26,7 +34,7 @@ func TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext(t *testing.T) 
 		ordinary.Add(1)
 		return Prepare(Viewer{Sees: []string{"PUB", "PRIV"}, Open: true})
 	})
-	ctx = WithOwnerRules(ctx, "GET /boundary", []OwnerRule{OwnerReadsAccess})
+	ctx = WithOwnerRules(ctx, "GET /boundary", []ownerrule.Rule{OwnerReadsAccess})
 	ctx = WithTransactionViewerSource(ctx, func(ctx context.Context, tx pgx.Tx, options pgx.TxOptions) (context.Context, *PreparedViewer, error) {
 		if options.IsoLevel != pgx.RepeatableRead || options.AccessMode != pgx.ReadOnly {
 			return nil, nil, fmt.Errorf("wrong options: %+v", options)
@@ -69,8 +77,10 @@ func TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := TransactionContext(savepoint); got == nil || got.Value(transactionViewerTestKey{}) != int64(1) {
-		t.Fatalf("savepoint context=%v", got)
+	for name, carrier := range map[string]pgx.Tx{"savepoint": savepoint, "wrapped twice": wrappingTx{wrappingTx{tx}}} {
+		if got := TransactionContext(carrier); got == nil || got.Value(transactionViewerTestKey{}) != int64(1) {
+			t.Fatalf("%s: context=%v", name, got)
+		}
 	}
 	if err := savepoint.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -120,7 +130,7 @@ func TestTransactionViewerFailureRollsBackBeforeReturning(t *testing.T) {
 		for begun, begin := range map[string]func(context.Context) (pgx.Tx, error){
 			"": request.Begin,
 			" within a bound": func(ctx context.Context) (pgx.Tx, error) {
-				return request.BeginTxWithAcquireBound(ctx, background, pgx.TxOptions{})
+				return request.BeginTx(WithAcquireBound(ctx, background), pgx.TxOptions{})
 			},
 		} {
 			t.Run(row.name+begun, func(t *testing.T) {
@@ -160,7 +170,7 @@ func TestABoundedBeginCarriesTheViewerAndReturnsItsConnection(t *testing.T) {
 	options := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
 	refuse := func(what string, ctx, bound context.Context, want error) {
 		t.Helper()
-		tx, err := request.BeginTxWithAcquireBound(ctx, bound, options)
+		tx, err := request.BeginTx(WithAcquireBound(ctx, bound), options)
 		if tx != nil {
 			_ = tx.Rollback(background)
 		}
@@ -175,7 +185,7 @@ func TestABoundedBeginCarriesTheViewerAndReturnsItsConnection(t *testing.T) {
 		"a rollback": func(tx pgx.Tx) error { return tx.Rollback(background) },
 	} {
 		ctx := poolguard.WithTransactionTracking(viewed)
-		tx, err := request.BeginTxWithAcquireBound(ctx, background, options)
+		tx, err := request.BeginTx(WithAcquireBound(ctx, background), options)
 		if err != nil {
 			t.Fatalf("begin before %s: %v", ended, err)
 		}
@@ -206,7 +216,7 @@ func TestABoundedBeginCarriesTheViewerAndReturnsItsConnection(t *testing.T) {
 	defer cancel()
 	refuse("on a full pool past its bound", viewed, bound, context.DeadlineExceeded)
 	readProbe(t, background, system.Pool)
-	owned, err := request.BeginTxWithAcquireBound(WithSystemWork(background), background, options)
+	owned, err := request.BeginTx(WithAcquireBound(WithSystemWork(background), background), options)
 	if err != nil {
 		t.Fatalf("the server's own begin while the request pool is full: %v", err)
 	}
@@ -239,7 +249,7 @@ func TestIndependentTransactionViewersAndImportedSnapshots(t *testing.T) {
 		prepared, err := Prepare(Viewer{Sees: []string{project}})
 		return context.WithValue(ctx, transactionViewerTestKey{}, call), prepared, err
 	})
-	first, err := request.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly, BeginQuery: `begin isolation level repeatable read read only; set transaction snapshot ` + QuoteLiteral(snapshot)})
+	first, err := request.ImportSnapshot(ctx, snapshot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,5 +267,177 @@ func TestIndependentTransactionViewersAndImportedSnapshots(t *testing.T) {
 	}
 	if TransactionContext(first).Value(transactionViewerTestKey{}) != int64(1) || TransactionContext(second).Value(transactionViewerTestKey{}) != int64(2) || calls.Load() != 2 {
 		t.Fatal("independent viewer state was shared")
+	}
+}
+
+// TestAnImporterTakesTheViewerOfItsExporter: a transaction that imports a snapshot runs under the viewer that the
+// exporter resolved. A resolve of its own answers the same viewer, also where access ended between the two, and the
+// next transaction sees that end.
+func TestAnImporterTakesTheViewerOfItsExporter(t *testing.T) {
+	t.Parallel()
+	background := context.Background()
+	system, request := openRequestProbe(t)
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := system.Pool.Exec(background, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	exec(`create table probe_grants (project_key text)`)
+	exec(`insert into probe_grants values ('PRIV')`)
+	var resolves atomic.Int64
+	ctx := WithViewerSource(background, func(context.Context) (*PreparedViewer, error) {
+		return nil, errors.New("a snapshot asked for the viewer of ordinary statements")
+	})
+	ctx = WithTransactionViewerSource(ctx, func(ctx context.Context, tx pgx.Tx, _ pgx.TxOptions) (context.Context, *PreparedViewer, error) {
+		resolves.Add(1)
+		var granted []string
+		if err := AsOwnerIn(ctx, tx, OwnerReadsAccess, func(q Queryer) error {
+			return q.QueryRow(ctx, `select coalesce(array_agg(project_key), '{}') from probe_grants`).Scan(&granted)
+		}); err != nil {
+			return nil, nil, err
+		}
+		prepared, err := Prepare(Viewer{Sees: granted})
+		return ctx, prepared, err
+	})
+	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	exporter, err := request.BeginTx(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = exporter.Rollback(background) }()
+	var snapshot string
+	if err := exporter.QueryRow(ctx, `select pg_export_snapshot()`).Scan(&snapshot); err != nil {
+		t.Fatal(err)
+	}
+	exec(`delete from probe_grants`)
+
+	importing := func(ctx context.Context) (pgx.Tx, error) { return request.ImportSnapshot(ctx, snapshot) }
+	beginning := func(ctx context.Context) (pgx.Tx, error) { return request.BeginTx(ctx, options) }
+	read := func(ctx context.Context, begin func(context.Context) (pgx.Tx, error)) []int {
+		t.Helper()
+		tx, err := begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(background) }()
+		return readProbe(t, ctx, tx)
+	}
+	if got := read(WithViewerOf(ctx, exporter), importing); !slices.Equal(got, []int{2}) || resolves.Load() != 1 {
+		t.Fatalf("the importer read %v after %d resolves, want the exporter's row 2 and its one resolve", got, resolves.Load())
+	}
+	if got := read(ctx, importing); !slices.Equal(got, []int{2}) || resolves.Load() != 2 {
+		t.Fatalf("an importer that resolves for itself read %v after %d resolves, want row 2 after 2", got, resolves.Load())
+	}
+	if got := read(ctx, beginning); len(got) != 0 || resolves.Load() != 3 {
+		t.Fatalf("the transaction after the access ended read %v after %d resolves, want no row after 3", got, resolves.Load())
+	}
+}
+
+func TestTransactionViewerRestartsOutsideTheConnectionAndKeepsOneGateDeadline(t *testing.T) {
+	t.Parallel()
+	background := context.Background()
+	system, request := openRequestProbe(t)
+	var snapshots, workCalls int
+	var deadline time.Time
+	ctx := poolguard.WithTransactionTracking(WithViewer(background, Viewer{Sees: []string{"PUB"}}))
+	ctx = WithTransactionViewerSource(ctx, func(ctx context.Context, tx pgx.Tx, _ pgx.TxOptions) (context.Context, *PreparedViewer, error) {
+		snapshots++
+		work := TransactionViewerWorkContext(ctx)
+		if snapshots == 2 || snapshots == 3 {
+			got, ok := work.Deadline()
+			if !ok || !got.Equal(deadline) {
+				return ctx, nil, fmt.Errorf("retry %d changed gate deadline from %s to %s", snapshots, deadline, got)
+			}
+		}
+		var count int
+		if err := AsOwnerIn(work, tx, OwnerReadsAccess, func(q Queryer) error {
+			return q.QueryRow(work, `select count(*) from rls_probe`).Scan(&count)
+		}); err != nil {
+			return ctx, nil, err
+		}
+		if count != 3+min(workCalls, 1) {
+			return ctx, nil, fmt.Errorf("snapshot %d read %d rows after %d outside writes", snapshots, count, workCalls)
+		}
+		if snapshots <= 2 {
+			return ctx, nil, &TransactionViewerRestartError{
+				Deadline: time.Now().Add(time.Minute), Expired: errors.New("the test gate ended"),
+				AfterRollback: func(work context.Context) error {
+					if poolguard.HoldsPooledConnection(ctx) {
+						return errors.New("the restart work still holds the failed transaction's connection")
+					}
+					got, ok := work.Deadline()
+					if !ok {
+						return errors.New("the restart work has no deadline")
+					}
+					if workCalls == 0 {
+						deadline = got
+						if _, err := system.Pool.Exec(work, `insert into rls_probe values (4, 'PUB')`); err != nil {
+							return err
+						}
+					} else if !got.Equal(deadline) {
+						return errors.New("a new restart reset the deadline")
+					}
+					workCalls++
+					return nil
+				},
+			}
+		}
+		prepared, err := Prepare(Viewer{Sees: []string{"PUB"}})
+		return context.WithValue(ctx, transactionViewerTestKey{}, "fresh"), prepared, err
+	})
+	tx, err := request.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(background)
+	boundary := TransactionContext(tx)
+	if snapshots != 3 || workCalls != 2 || boundary == nil || boundary.Err() != nil ||
+		boundary.Value(transactionViewerTestKey{}) != "fresh" {
+		t.Fatalf("snapshots=%d work=%d boundary=%v, want three, two and a live fresh context", snapshots, workCalls, boundary)
+	}
+	if rows := readProbe(t, ctx, tx); !slices.Equal(rows, []int{1, 4}) {
+		t.Fatalf("the restarted snapshot reads %v, want [1 4]", rows)
+	}
+	if err := tx.Rollback(background); err != nil {
+		t.Fatal(err)
+	}
+	next, err := request.BeginTx(boundary, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("a later snapshot inherited the cancelled admission bound: %v", err)
+	}
+	defer next.Rollback(background)
+}
+
+func TestTransactionViewerRefusesToRestartAnImportedSnapshot(t *testing.T) {
+	t.Parallel()
+	background := context.Background()
+	system, request := openRequestProbe(t)
+	exporter, err := system.Pool.BeginTx(background, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exporter.Rollback(background)
+	var snapshot string
+	if err := exporter.QueryRow(background, `select pg_export_snapshot()`).Scan(&snapshot); err != nil {
+		t.Fatal(err)
+	}
+	restart := &TransactionViewerRestartError{
+		Deadline: time.Now().Add(time.Minute), Expired: errors.New("the test gate ended"),
+		AfterRollback: func(context.Context) error {
+			t.Error("an importer ran work for a replacement snapshot")
+			return nil
+		},
+	}
+	ctx := WithTransactionViewerSource(WithViewer(background, Viewer{Sees: []string{"PUB"}}),
+		func(ctx context.Context, _ pgx.Tx, _ pgx.TxOptions) (context.Context, *PreparedViewer, error) {
+			return ctx, nil, restart
+		})
+	tx, err := request.ImportSnapshot(ctx, snapshot)
+	if tx != nil || !errors.Is(err, restart) {
+		if tx != nil {
+			_ = tx.Rollback(background)
+		}
+		t.Fatalf("the importer answered transaction=%v error=%v, want no transaction and its restart refusal", tx, err)
 	}
 }

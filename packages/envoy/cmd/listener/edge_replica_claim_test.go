@@ -104,21 +104,13 @@ func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	}
 }
 
-func TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission(t *testing.T) {
-	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
-	const sessionID, role = "ses_claim_resume", "legion-priv-priv-31-tester"
+func (r *edgeRig) endRelayForWantOfAnAdmission(t *testing.T, sessionID string) {
+	t.Helper()
 	const held = "edge relay holds the session's messages in its consumer until the session registers or claims a role through this listener"
 	const stopped = "session relay stopped"
-	token := rig.personToken(sessionID, "PRIV")
-	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
-	requireStatus(t, rig.subscribe(t, token, sessionID), http.StatusOK, "the session's registration")
-	first, firstSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	requireFrames(t, standIn.collect(t, 1, 30*time.Second), first)
-
 	count := func(level, prefix string) int {
 		n := 0
-		for _, line := range edgeLogLines(rig.harness.logs.String(), level, prefix) {
+		for _, line := range edgeLogLines(r.harness.logs.String(), level, prefix) {
 			if line["session_id"] == sessionID {
 				n++
 			}
@@ -126,13 +118,27 @@ func TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission(t *testing
 		return n
 	}
 
+	r.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
+	r.relays.clearOwned(nil)
+	testwait.Eventually(t, "the session's relay to stop", func() bool { return count("INFO", stopped)+count("WARN", stopped) > 0 })
+	r.relays.setOwned(endlessTerm())
+	testwait.Eventually(t, "the session's relay to end for want of an admission", func() bool { return count("INFO", held) > 0 })
+}
+
+func TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
+	const sessionID, role = "ses_claim_resume", "legion-priv-priv-31-tester"
+	token := rig.personToken(sessionID, "PRIV")
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	requireStatus(t, rig.subscribe(t, token, sessionID), http.StatusOK, "the session's registration")
+	first, firstSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	requireFrames(t, standIn.collect(t, 1, 30*time.Second), first)
 	awaitAcked(t, rig.consumers, sessionID, firstSeq)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
-	rig.relays.setOwned(false)
-	testwait.Eventually(t, "the session's relay to stop", func() bool { return count("INFO", stopped)+count("WARN", stopped) > 0 })
-	rig.relays.setOwned(true)
-	testwait.Eventually(t, "the session's relay to end for want of an admission", func() bool { return count("INFO", held) > 0 })
+
+	rig.endRelayForWantOfAnAdmission(t, sessionID)
 
 	claim := rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, role))
 	requireStatus(t, claim, http.StatusOK, "the claim of "+role)

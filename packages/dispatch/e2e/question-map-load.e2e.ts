@@ -18,9 +18,11 @@ import {
   patchIssue,
   rotateLiveSockets,
 } from "./api";
+import { apiPath } from "./api-path";
 import { expectTimeout } from "./expect-timeout";
 import { holdRequests } from "./held-press";
 import { isLiveSocket, isLiveSocketUrl } from "./live-socket-watch";
+import { questionMapOf, SOURCE_KINDS, stripQuestionDocuments } from "./question-documents";
 import {
   A_BLOCKS,
   askHref,
@@ -228,6 +230,7 @@ test("question-map requests for each event, by event class, and the entry chunk 
       );
       await eventArrived(events, from, eventOf("comment.created", closing.id, `${when}'s close`));
       await page.clock.runFor(SETTLE_MS);
+      await drainOwed(page, traffic.quietFor);
       await page.clock.resume();
       await expect(
         page.locator(`[data-turn="comment:${closing.id}"]`),
@@ -597,14 +600,13 @@ test("question-map requests for each event, by event class, and the entry chunk 
   }
 });
 
-const SOURCE_KINDS: readonly SourceKind[] = ["comment", "ask", "message"];
 const RESUME_BLOCKS = ["c1", "r1", "c2", "c3a", "c3b"] as const;
 
 function mapCounts(requests: readonly MapRequest[], documents: Readonly<Record<string, string>>) {
   const byDocument: Record<string, number> = Object.fromEntries(
     Object.keys(documents).map((key) => [key, 0])
   );
-  const byKind: Record<string, number> = { artifact: 0, ask: 0, comment: 0, message: 0 };
+  const byKind: Record<string, number> = { artifact: 0, ask: 0, comment: 0 };
   for (const request of requests) {
     const document =
       Object.entries(documents).find(([, id]) => id === request.document)?.[0] ??
@@ -622,48 +624,10 @@ function mapCounts(requests: readonly MapRequest[], documents: Readonly<Record<s
 }
 
 async function uncachedQuestionMaps(page: Page): Promise<void> {
-  await page.route("**/api/v1/references/questions?*", (route) => route.continue());
-}
-
-async function stripQuestionDocuments(page: Page, kinds: readonly SourceKind[]) {
-  const removed = { fields: 0 };
-  if (kinds.length === 0) return removed;
-  await page.route("**/api/v1/**", async (route) => {
-    const request = route.request();
-    const path = new URL(request.url()).pathname;
-    const selected =
-      kinds.length === SOURCE_KINDS.length ||
-      kinds.some((kind) => path.split("/").includes(`${kind}s`));
-    if (request.method() !== "GET" || path === "/api/v1/references/questions" || !selected) {
-      await route.fallback();
-      return;
-    }
-    const response = await route.fetch();
-    if (!response.ok() || !response.headers()["content-type"]?.includes("application/json")) {
-      await route.fulfill({ response });
-      return;
-    }
-    const strip = (value: unknown): unknown => {
-      if (Array.isArray(value)) return value.map(strip);
-      if (value === null || typeof value !== "object") return value;
-      return Object.fromEntries(
-        Object.entries(value).flatMap(([key, child]) => {
-          if (key === "question_document" || key === "ask_question_document") {
-            removed.fields += 1;
-            return [];
-          }
-          return [[key, strip(child)]];
-        })
-      );
-    };
-    const headers = Object.fromEntries(
-      Object.entries(response.headers()).filter(
-        ([key]) => key !== "content-encoding" && key !== "content-length"
-      )
-    );
-    await route.fulfill({ headers, json: strip(await response.json()), response });
-  });
-  return removed;
+  await page.route(
+    (url) => questionMapOf(url) !== undefined,
+    (route) => route.continue()
+  );
 }
 
 function strippedKinds(): SourceKind[] {
@@ -674,6 +638,19 @@ function strippedKinds(): SourceKind[] {
     if (!SOURCE_KINDS.includes(kind as SourceKind)) throw new Error(`unknown source kind ${kind}`);
   }
   return kinds as SourceKind[];
+}
+
+async function drainOwed(page: Page, quietFor: (ms: number) => boolean): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const owed = await page.evaluate(() => window.__dispatchQueryActivity?.().owed ?? 0);
+        if (owed > 0 && quietFor(0)) await page.clock.runFor(SETTLE_MS);
+        return owed;
+      },
+      { intervals: [20], message: "the page starts every read it owes", timeout: 60_000 }
+    )
+    .toBe(0);
 }
 
 async function drainMaps(
@@ -688,6 +665,7 @@ async function drainMaps(
     const step = elapsed < WHOLE_CACHE_REFRESH_MS + SETTLE_MS ? SETTLE_MS : 1;
     await page.clock.runFor(step);
     elapsed += step;
+    await drainOwed(page, quietFor);
     await expect.poll(() => quietFor(0), { message: "all issued page reads answer" }).toBe(true);
     await everyMapAnswered(requests, "the count window");
     stable = before === requests.length ? stable + 1 : 0;
@@ -792,10 +770,7 @@ test("a page load keeps live-frame ask links within the document bounds", async 
     const heldReads: string[] = [];
     const held = await holdRequests(page, "GET", /\/api\//, (request) => {
       const url = new URL(request.url());
-      if (
-        url.pathname === "/api/v1/references/questions" ||
-        url.pathname === "/api/v1/reference-reads"
-      ) {
+      if (questionMapOf(url) !== undefined || apiPath(url.pathname) === "reference-reads") {
         return false;
       }
       heldReads.push(`${url.pathname}${url.search}`);

@@ -26,7 +26,7 @@ let older = false;
 function serverAnswer(answer: Record<string, unknown>) {
   if (!older) return answer;
   const legacy = { ...answer };
-  delete legacy.needs;
+  delete legacy["needs"];
   return legacy;
 }
 
@@ -40,17 +40,18 @@ const server = Bun.serve({
     requests.push({ method: request.method, path: pathname, body });
     const answer: Record<string, unknown> = {
       ...base,
-      needs: body.blocked_by ?? base.blocked_by,
-      ...(body.project === undefined ? {} : { project: body.project }),
-      ...(body.title === undefined ? {} : { title: body.title }),
-      ...(body.blocked_by === undefined ? {} : { blocked_by: body.blocked_by }),
+      needs: body["blocked_by"] ?? base.blocked_by,
+      ...(body["project"] === undefined ? {} : { project: body["project"] }),
+      ...(body["title"] === undefined ? {} : { title: body["title"] }),
+      ...(body["blocked_by"] === undefined ? {} : { blocked_by: body["blocked_by"] }),
     };
-    if (request.method === "POST" && pathname === "/api/v1/issues") {
-      return Response.json(serverAnswer(routeAnswer("POST /api/v1/issues", answer, 201)), {
+    if (request.method === "POST" && pathname === "/api/v2/issues") {
+      return Response.json(serverAnswer(routeAnswer("POST /api/v2/issues", answer, 201)), {
         status: 201,
       });
     }
-    if (pathname === "/api/v1/projects/DSP/architecture-sources") return Response.json([]);
+    if (pathname === "/api/v2/projects/DSP/architecture-sources")
+      return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   }),
 });
@@ -97,8 +98,8 @@ const LINKS = ["--blocked-by", "DSP-2", "--blocked-by", "OTHER-3"];
 function requireEqualLists() {
   const writes = requests.filter(({ method }) => method === "POST" || method === "PATCH");
   expect(writes).toHaveLength(1);
-  expect(writes[0]?.body.needs).toEqual(["DSP-2", "OTHER-3"]);
-  expect(writes[0]?.body.blocked_by).toEqual(writes[0]?.body.needs);
+  expect(writes[0]?.body["needs"]).toEqual(["DSP-2", "OTHER-3"]);
+  expect(writes[0]?.body["blocked_by"]).toEqual(writes[0]?.body["needs"]);
 }
 
 test("issue sends equal needs and blocked_by lists", async () => {

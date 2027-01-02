@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 const proofRepo = "example-org/linux-exp-example"
@@ -209,7 +209,7 @@ func TestMergeProofsJobRefusesUnverifiedRepositoryBinding(t *testing.T) {
 
 func cutoverProofJob(t *testing.T, h *proofJobFixture) *mergeProofsJob {
 	t.Helper()
-	store, err := newClickhouseGitStore(t.Context(), h.store.server.URL, telemetry.Login{User: "merge_proofs", Password: proofJobPassword})
+	store, err := newClickhouseGitStore(t.Context(), h.store.server.URL, eventstoreaccess.Login{User: "merge_proofs", Password: proofJobPassword})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,13 +1,12 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { DisplayTree } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { codeHighlightsSettled } from "../__tests__/code-highlights";
 import { displayTree } from "../__tests__/display-trees";
 import { installResizeObserver } from "../__tests__/scroll-box";
-import type { DisplayTree } from "../api/types";
 import { RowText, useOutOfTabOrder } from "../features/issue-page/RowText";
 import { overflowing, wordsScrollSheet } from "../features/issue-page/words-scroll-fixtures";
 import { MarkdownBody } from "../features/refs/MarkdownBody";

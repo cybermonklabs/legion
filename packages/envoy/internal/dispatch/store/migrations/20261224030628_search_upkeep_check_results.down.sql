@@ -1,3 +1,0 @@
-drop trigger search_upkeep_check_results_truncate on public.check_results;
-drop trigger search_upkeep_check_results_delete on public.check_results;
-drop trigger search_upkeep_check_results_insert on public.check_results;

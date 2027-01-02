@@ -1,0 +1,138 @@
+{
+  "id": "order-gaps-fixture",
+  "kind": "quint",
+  "protocol": "A fixed scheduler and partition fixture.",
+  "owner": "DEMO-1",
+  "dir": "testdata/order-gaps-fixture",
+  "code": [],
+  "quint": {
+    "main": "fixture.qnt",
+    "module": "fixture",
+    "tests": []
+  },
+  "properties": [
+    {
+      "name": "deliveredOrGap",
+      "kind": "hold"
+    },
+    {
+      "name": "othersUndelayed",
+      "kind": "hold"
+    },
+    {
+      "name": "windowNoLoss",
+      "kind": "hold"
+    },
+    {
+      "name": "quietFollowApplies",
+      "kind": "hold"
+    },
+    {
+      "name": "formerOwnerRefused",
+      "kind": "hold"
+    },
+    {
+      "name": "ackAfterDurable",
+      "kind": "hold"
+    },
+    {
+      "name": "sourceOrder",
+      "kind": "hold"
+    },
+    {
+      "name": "copiesOnce",
+      "kind": "hold"
+    },
+    {
+      "name": "rolledBackOwnerStoresNothing",
+      "kind": "hold"
+    },
+    {
+      "name": "deliveredSeen",
+      "kind": "witness"
+    },
+    {
+      "name": "retentionGapSeen",
+      "kind": "witness"
+    },
+    {
+      "name": "storeLossGapSeen",
+      "kind": "witness"
+    }
+  ],
+  "faults": [
+    {
+      "name": "marks-only-applied-contexts",
+      "patch": "testdata/order-gaps-fixture/faults/marks-only-applied-contexts.patch",
+      "violates": "deliveredOrGap"
+    },
+    {
+      "name": "affected-by-landing-position",
+      "patch": "testdata/order-gaps-fixture/faults/affected-by-landing-position.patch",
+      "violates": "deliveredOrGap"
+    },
+    {
+      "name": "registration-not-landed-again",
+      "patch": "testdata/order-gaps-fixture/faults/registration-not-landed-again.patch",
+      "violates": "deliveredOrGap"
+    },
+    {
+      "name": "affected-by-replacing-registration",
+      "patch": "testdata/order-gaps-fixture/faults/affected-by-replacing-registration.patch",
+      "violates": "deliveredOrGap"
+    },
+    {
+      "name": "rebuild-stores-held-copy",
+      "patch": "testdata/order-gaps-fixture/faults/rebuild-stores-held-copy.patch",
+      "violates": "copiesOnce"
+    }
+  ],
+  "depths": {
+    "ci": {
+      "limit": "5m",
+      "simulate": {
+        "seed": "0x51a7",
+        "samples": 10000,
+        "steps": 40
+      },
+      "exhaustive": {
+        "workers": 4,
+        "heap": "2G"
+      }
+    },
+    "deep": {
+      "legs": [
+        {
+          "name": "delivery-outcomes",
+          "stages": ["simulate", "exhaustive"],
+          "properties": ["deliveredOrGap", "deliveredSeen"]
+        },
+        {
+          "name": "ordering-and-gaps",
+          "stages": ["typecheck", "simulate", "exhaustive"],
+          "properties": [
+            "othersUndelayed",
+            "windowNoLoss",
+            "quietFollowApplies",
+            "formerOwnerRefused",
+            "ackAfterDurable",
+            "sourceOrder",
+            "copiesOnce",
+            "rolledBackOwnerStoresNothing",
+            "retentionGapSeen",
+            "storeLossGapSeen"
+          ]
+        }
+      ],
+      "simulate": {
+        "samples": 200000,
+        "steps": 40
+      },
+      "exhaustive": {
+        "workers": 2,
+        "heap": "4G"
+      }
+    }
+  },
+  "inputs": []
+}

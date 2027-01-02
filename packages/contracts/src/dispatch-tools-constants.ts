@@ -9,7 +9,6 @@ export const ISSUE_COMPONENTS_MODES = ["inherit", "explicit", "none"] as const;
 export const NODE_VISIBILITIES = ["project", "author"] as const satisfies readonly NonNullable<
   GraphNode["visibility"]
 >[];
-export type NodeVisibility = (typeof NODE_VISIBILITIES)[number];
 
 export const DISPATCH_BLOCK_UNITS = 32000;
 
@@ -54,6 +53,10 @@ export type IssueStatus = (typeof ISSUE_STATUSES)[number];
 
 export const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;
 
+export const ISSUE_NUMBER_SHAPE = "[1-9][0-9]*";
+
+export const PROJECT_NUMBER_SHAPE = `${PROJECT_KEY_PATTERN.source.slice(1, -1)}-[0-9]+`;
+
 export const PATH_KEEPS_BYTES =
   "--path <file> in the CLI, under a name with a non-Markdown extension. If the name has no extension, use a path that does not end in .md or .markdown. A .md or .markdown name always imports as Markdown. Ignore trailing numeric extensions: rows.jsonl.1 uses .jsonl and Plan v1.2 has no extension";
 
@@ -87,7 +90,7 @@ export const ARTIFACT_STORED_TEXT_RULE =
   "The command checks how Dispatch stores inline Markdown, including --content-file. Markdown from --path skips the spelling check. " +
   "Use line feeds, not carriage returns. Dispatch adds a missing final line feed. " +
   `${ARTIFACT_ATTRIBUTE_SPELLING_RULE} ` +
-  "The command refuses other spelling changes and shows the first difference. " +
+  "The command refuses other spelling changes and lists each line that differs. " +
   "Resend the displayed text only if it is complete. If it is cut, correct the original and resend the full text. " +
   `To preserve the original bytes, upload with ${PATH_KEEPS_BYTES}.`;
 

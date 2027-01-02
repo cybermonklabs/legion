@@ -1,9 +1,9 @@
 {
-  "read": "reply:e97fd305-3f61-49bc-b1f8-6d9041bc0eff",
+  "read": "reply:4e2a2b5e-9098-44c9-a957-38adeb7dc5fb",
   "rows": [
     {
       "assignee": "alice",
-      "id": "3f9171af-496f-4c1e-ad48-0ac610fcbbdb",
+      "id": "7913c2c1-3f6d-4ff6-9bfd-a5bd43636161",
       "issueKey": "CORE-1",
       "priority": "P0",
       "project": "CORE",
@@ -12,7 +12,7 @@
     },
     {
       "assignee": "alice",
-      "id": "edb979cc-951b-462a-b877-d139e2c455ec",
+      "id": "7ec68dfe-2ff9-4d4d-a6ff-186b36ec89a2",
       "issueKey": "CORE-2",
       "priority": "P1",
       "project": "CORE",
@@ -21,7 +21,7 @@
     },
     {
       "assignee": "bob",
-      "id": "d97337be-4022-4777-9804-8d9358d82afb",
+      "id": "a62062a8-9ff2-4f23-bbf6-73268531ed80",
       "issueKey": "CORE-3",
       "priority": "P2",
       "project": "CORE",
@@ -30,7 +30,7 @@
     },
     {
       "assignee": "alice",
-      "id": "17f2d30f-f937-4f81-b6a7-43ef09c80f0e",
+      "id": "f43adfc7-ddd9-4cb9-8fc1-b8c85daae43b",
       "issueKey": "CORE-4",
       "priority": "P3",
       "project": "CORE",
@@ -39,7 +39,7 @@
     },
     {
       "assignee": "carol",
-      "id": "65737abd-5452-4ac6-8423-03f55b84580d",
+      "id": "d345cb0f-8277-470d-9585-edbb17d7184a",
       "issueKey": "CORE-5",
       "priority": "none",
       "project": "CORE",
@@ -48,7 +48,7 @@
     },
     {
       "assignee": "alice",
-      "id": "1d4eb9b7-ddf3-4086-bba8-f65c0607bb22",
+      "id": "3c8f59a9-5aea-447e-b920-a4c79da254c2",
       "issueKey": "CORE-6",
       "priority": "P1",
       "project": "CORE",
@@ -57,7 +57,7 @@
     },
     {
       "assignee": "alice",
-      "id": "3abe1258-b050-4ca8-b9a0-671c8171a887",
+      "id": "25f3432b-4aa2-4a94-917e-0f945b32f338",
       "issueKey": "CORE-7",
       "priority": "P2",
       "project": "CORE",
@@ -66,7 +66,7 @@
     },
     {
       "assignee": "alice",
-      "id": "reply:eee7f493-1fc3-42e8-a5fb-663de0a27768",
+      "id": "reply:02d67a6a-f0e4-4eee-967c-b4f65f556e17",
       "issueKey": "CORE-8",
       "priority": "P3",
       "project": "CORE",
@@ -75,16 +75,16 @@
     },
     {
       "assignee": "alice",
-      "id": "reply:94eddb0d-12c0-4959-8d55-0ce479caf400",
+      "id": "reply:31df14fb-6602-4315-88e0-100bc2b8e59c",
       "issueKey": "MIRROR-1",
       "priority": "none",
       "project": "MIRROR",
-      "type": "message",
+      "type": "comment",
       "urgency": "none"
     },
     {
       "assignee": "alice",
-      "id": "agent:7d91e87b-2f26-416a-a5f3-5d0b34fb817a",
+      "id": "agent:af51ebf9-a698-4810-ac8f-9950c5bb720e",
       "priority": "none",
       "project": "none",
       "type": "agent",
@@ -92,7 +92,7 @@
     },
     {
       "assignee": "alice",
-      "id": "reply:e97fd305-3f61-49bc-b1f8-6d9041bc0eff",
+      "id": "reply:4e2a2b5e-9098-44c9-a957-38adeb7dc5fb",
       "issueKey": "CORE-9",
       "priority": "none",
       "project": "CORE",
@@ -102,48 +102,48 @@
   ],
   "at": [
     [
-      "3f9171af-496f-4c1e-ad48-0ac610fcbbdb",
-      "2026-12-29T21:44:03.085272Z"
+      "7913c2c1-3f6d-4ff6-9bfd-a5bd43636161",
+      "2027-01-01T04:34:27.499644Z"
     ],
     [
-      "1d4eb9b7-ddf3-4086-bba8-f65c0607bb22",
-      "2026-12-29T21:44:03.84789Z"
+      "3c8f59a9-5aea-447e-b920-a4c79da254c2",
+      "2027-01-01T04:34:28.053513Z"
     ],
     [
-      "edb979cc-951b-462a-b877-d139e2c455ec",
-      "2026-12-29T21:44:03.160841Z"
+      "7ec68dfe-2ff9-4d4d-a6ff-186b36ec89a2",
+      "2027-01-01T04:34:27.557391Z"
     ],
     [
-      "3abe1258-b050-4ca8-b9a0-671c8171a887",
-      "2026-12-29T21:44:04.182527Z"
+      "25f3432b-4aa2-4a94-917e-0f945b32f338",
+      "2027-01-01T04:34:28.345004Z"
     ],
     [
-      "d97337be-4022-4777-9804-8d9358d82afb",
-      "2026-12-29T21:44:03.340696Z"
+      "a62062a8-9ff2-4f23-bbf6-73268531ed80",
+      "2027-01-01T04:34:27.625414Z"
     ],
     [
-      "17f2d30f-f937-4f81-b6a7-43ef09c80f0e",
-      "2026-12-29T21:44:03.389025Z"
+      "f43adfc7-ddd9-4cb9-8fc1-b8c85daae43b",
+      "2027-01-01T04:34:27.681436Z"
     ],
     [
-      "65737abd-5452-4ac6-8423-03f55b84580d",
-      "2026-12-29T21:44:03.452559Z"
+      "d345cb0f-8277-470d-9585-edbb17d7184a",
+      "2027-01-01T04:34:27.748129Z"
     ],
     [
-      "reply:e97fd305-3f61-49bc-b1f8-6d9041bc0eff",
-      "2026-12-29T21:44:04.465005Z"
+      "reply:4e2a2b5e-9098-44c9-a957-38adeb7dc5fb",
+      "2027-01-01T04:34:28.527711Z"
     ],
     [
-      "agent:7d91e87b-2f26-416a-a5f3-5d0b34fb817a",
-      "2026-12-29T21:44:04.416803Z"
+      "agent:af51ebf9-a698-4810-ac8f-9950c5bb720e",
+      "2027-01-01T04:34:28.484466Z"
     ],
     [
-      "reply:94eddb0d-12c0-4959-8d55-0ce479caf400",
-      "2026-12-29T21:44:04.385911Z"
+      "reply:31df14fb-6602-4315-88e0-100bc2b8e59c",
+      "2027-01-01T04:34:28.457109Z"
     ],
     [
-      "reply:eee7f493-1fc3-42e8-a5fb-663de0a27768",
-      "2026-12-29T21:44:04.340568Z"
+      "reply:02d67a6a-f0e4-4eee-967c-b4f65f556e17",
+      "2027-01-01T04:34:28.411778Z"
     ]
   ]
 }

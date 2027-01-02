@@ -11,10 +11,17 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
 const protectedRetentionCeiling = 32
+
+const (
+	catchupRequestsStream     = "ENVOY_CATCHUP_REQUESTS"
+	catchupRequestsDurable    = "envoy-catchup"
+	catchupRetirementsDurable = "catchup-retirements"
+)
 
 type consumerFamily uint8
 
@@ -27,10 +34,14 @@ const (
 	consumerClickHouse
 	consumerOSSVFind
 	consumerCatchup
+	consumerCatchupTopic
+	consumerCatchupOldMail
 	consumerRetention
 	consumerListener
 	consumerDaemon
 	consumerProofFrontier
+	consumerFanout
+	consumerSessionWatch
 )
 
 type consumerCalls uint8
@@ -87,6 +98,9 @@ const (
 	ownerOSSVFind
 	ownerOSSVFindConsumers
 	ownerTopology
+	ownerFanout
+	ownerCatchupStore
+	ownerSessionWatch
 )
 
 type ConsumerOwner struct {
@@ -138,6 +152,22 @@ func OSSVFindConsumersOwner() ConsumerOwner {
 
 func TopologyOwner() ConsumerOwner {
 	return ConsumerOwner{kind: ownerTopology}
+}
+
+// FanoutOwner is the login that alone sets fan-out's readers back and pulls from them.
+func FanoutOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerFanout}
+}
+
+// CatchupStoreOwner owns the twelve pull durables with which catch-up looks through its topics: it makes and deletes
+// them. Of the reader of old mail, which the topology step makes, it owns the reset and the next copies. It acknowledges
+// nothing.
+func CatchupStoreOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerCatchupStore}
+}
+
+func SessionWatchOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerSessionWatch}
 }
 
 var protectedProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -210,7 +240,7 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc := &ProtectedConsumers{
 		projects:           slices.Clone(projects),
 		listenerMachineIDs: slices.Clone(listenerMachineIDs),
-		names:              make([]protectedConsumer, 0, 48+2*len(listenerMachineIDs)+25*len(projects)),
+		names:              make([]protectedConsumer, 0, 88+2*len(listenerMachineIDs)+25*len(projects)),
 	}
 	for _, name := range DispatchDurables() {
 		pc.addPair(name, consumerDispatch, "")
@@ -223,8 +253,13 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc.add(bus.ListenerCIRepairsDurable, consumerCIRepairs, "", 0)
 	pc.add(bus.ClickHouseDurable, consumerClickHouse, "", 0)
 	pc.add(OSSVFindDurable, consumerOSSVFind, "", 0)
-	pc.add(topology.CatchupRetirementsDurable, consumerCatchup, "", 0)
-	pc.addOn(topology.CatchupRequestsStream, topology.CatchupRequestsDurable, consumerCatchup, "", 0)
+	pc.add(SessionWatchDurable, consumerSessionWatch, "", 0)
+	pc.add(catchupRetirementsDurable, consumerCatchup, "", 0)
+	for _, name := range topology.CatchupTopicDurables() {
+		pc.add(name, consumerCatchupTopic, "", 0)
+	}
+	pc.addOn(catchupRequestsStream, catchupRequestsDurable, consumerCatchup, "", 0)
+	pc.addOn(native.MailboxStream, topology.CatchupOldMailDurable, consumerCatchupOldMail, "", 0)
 	for generation := 1; generation <= protectedRetentionCeiling; generation++ {
 		name := bus.RetentionDurableName(generation)
 		pc.add(name, consumerRetention, "", generation)
@@ -243,13 +278,20 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	for _, project := range projects {
 		pc.add(proofFrontierDurablePrefix+project, consumerProofFrontier, project, 0)
 	}
+	for _, reader := range topology.FanoutReaders() {
+		pc.addOn(reader.Stream, reader.Consumer.Config.Durable, consumerFanout, "", 0)
+	}
 	return pc, nil
 }
 
 func (pc *ProtectedConsumers) addPair(name string, family consumerFamily, key string) {
 	pc.add(name, family, key, 0)
-	pc.add(name+"%2", family, key, 0)
+	pc.add(secondName(name), family, key, 0)
 }
+
+// secondName is the name that the inventory keeps beside each name of a pair (addPair), for the
+// reader that recovers it: <name>%2.
+func secondName(name string) string { return name + "%2" }
 
 func (pc *ProtectedConsumers) add(name string, family consumerFamily, key string, generation int) {
 	pc.addOn(bus.Stream, name, family, key, generation)
@@ -269,6 +311,12 @@ func (pc *ProtectedConsumers) addOn(stream, name string, family consumerFamily, 
 		jsAck + durable + ".>",
 		jsAck + "_.*." + durable + ".>",
 	}})
+}
+
+func (pc *ProtectedConsumers) holds(subject string) bool {
+	return slices.ContainsFunc(pc.names, func(name protectedConsumer) bool {
+		return slices.ContainsFunc(name.forms[:], func(form string) bool { return SubjectsOverlap(subject, form) })
+	})
 }
 
 func (pc *ProtectedConsumers) Projects() []string {
@@ -338,8 +386,24 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 			return consumerCreate
 		}
 	case ownerTopology:
-		if name.family == consumerProvisioned {
+		switch name.family {
+		case consumerProvisioned, consumerFanout, consumerCatchupOldMail:
 			return consumerCreate
+		}
+	case ownerFanout:
+		if name.family == consumerFanout {
+			return consumerReset | consumerPull
+		}
+	case ownerCatchupStore:
+		switch name.family {
+		case consumerCatchupTopic:
+			return consumerCreate | consumerPull | consumerDelete
+		case consumerCatchupOldMail:
+			return consumerReset | consumerPull
+		}
+	case ownerSessionWatch:
+		if name.family == consumerSessionWatch {
+			return consumerReaderCalls
 		}
 	}
 	return 0

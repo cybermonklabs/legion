@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -14,12 +16,38 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-type catchUpGate struct {
-	room    string
-	entered chan struct{}
-
+type reusableGate struct {
 	mu      sync.Mutex
 	release chan struct{}
+}
+
+func (g *reusableGate) hold() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.release == nil {
+		g.release = make(chan struct{})
+	}
+}
+
+func (g *reusableGate) open() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.release != nil {
+		close(g.release)
+		g.release = nil
+	}
+}
+
+func (g *reusableGate) closed() (release <-chan struct{}, held bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.release, g.release != nil
+}
+
+type catchUpGate struct {
+	reusableGate
+	room    string
+	entered chan struct{}
 }
 
 func holdCatchUps(service *Service, room string) *catchUpGate {
@@ -32,10 +60,8 @@ func (g *catchUpGate) wait(room string) {
 	if room != g.room {
 		return
 	}
-	g.mu.Lock()
-	release := g.release
-	g.mu.Unlock()
-	if release == nil {
+	release, held := g.closed()
+	if !held {
 		return
 	}
 	select {
@@ -43,23 +69,6 @@ func (g *catchUpGate) wait(room string) {
 	default:
 	}
 	<-release
-}
-
-func (g *catchUpGate) hold() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.release == nil {
-		g.release = make(chan struct{})
-	}
-}
-
-func (g *catchUpGate) open() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.release != nil {
-		close(g.release)
-		g.release = nil
-	}
 }
 
 func (g *catchUpGate) awaitHeld(t *testing.T, what string) {
@@ -406,13 +415,4 @@ func TestTheTokenOfARoomBehindTheHeadHoldingItsOwnUpdateIsTheWholeDocuments(t *t
 	if outcome.Token != token {
 		t.Fatalf("the token of the document the conditional edit met = %s, want the token read while the room was behind the head %s", outcome.Token, token)
 	}
-}
-
-func tokenOfStored(t *testing.T, database *store.Store, artifactID string) string {
-	t.Helper()
-	_, token, err := renderTokenTree(persistedProofTree(t, database, artifactID))
-	if err != nil {
-		t.Fatalf("render the stored document's token: %v", err)
-	}
-	return token
 }

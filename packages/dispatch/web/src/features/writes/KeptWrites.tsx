@@ -3,11 +3,19 @@ import { type ReactNode, type RefCallback, useCallback } from "react";
 
 import { focusableIn } from "../../components/focus-place";
 import { useHandOn } from "../../hooks/useFocusHandOff";
-import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
+import {
+  dangerText,
+  pressClearance,
+  pressClearanceStack,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { discardWrite } from "./discard-write";
 import { endedWithoutVerdict, SendInterruptedError } from "./keyed-write";
+import { useItemPress } from "./second-press";
+import { useWriteSelection, useWrites } from "./useWrites";
 import { EVERY_WRITE } from "./write-groups";
-import { useWriteSelection, useWrites, type Write } from "./write-store";
+import type { Write } from "./write-rows";
+import type { Writes } from "./write-store";
 import { DISCARD_LABEL, notConfirmedRowText } from "./write-words";
 
 function keptWrites(rows: readonly Write[]): readonly Write[] {
@@ -58,6 +66,43 @@ function useRowFocusKept(): RefCallback<HTMLElement> {
   );
 }
 
+function KeptRow({
+  row,
+  rowRef,
+  writes,
+}: {
+  readonly row: Write;
+  readonly rowRef: RefCallback<HTMLElement>;
+  readonly writes: Writes;
+}): ReactNode {
+  const press = useItemPress(`write ${row.id}`);
+  return (
+    <li
+      className={`flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance}`}
+      data-kept-write={row.id}
+      ref={rowRef}
+    >
+      {row.status === "refused" ? (
+        <>
+          <span className={`min-w-0 flex-1 ${dangerText}`}>
+            {endedWithoutVerdict(row.refusal) && !(row.refusal instanceof SendInterruptedError)
+              ? notConfirmedRowText(row.label, row.made)
+              : `${row.label} — Not saved`}
+          </span>
+          <Button
+            onClick={() => press.cancel(() => discardWrite(writes, row))}
+            variant="secondary-compact"
+          >
+            {DISCARD_LABEL}
+          </Button>
+        </>
+      ) : (
+        <span className="min-w-0 flex-1">{row.label}</span>
+      )}
+    </li>
+  );
+}
+
 function WriteList({
   name,
   rowRef,
@@ -79,30 +124,9 @@ function WriteList({
       <p className={textSecondaryOnSurface} id={wordsId}>
         {words(first.login)}
       </p>
-      <ul className="mt-2 space-y-1">
+      <ul className={`mt-2 space-y-1 ${pressClearanceStack}`}>
         {rows.map((row) => (
-          <li
-            className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
-            data-kept-write={row.id}
-            key={row.id}
-            ref={rowRef}
-          >
-            {row.status === "refused" ? (
-              <>
-                <span className={`min-w-0 flex-1 ${dangerText}`}>
-                  {endedWithoutVerdict(row.refusal) &&
-                  !(row.refusal instanceof SendInterruptedError)
-                    ? notConfirmedRowText(row.label, row.made)
-                    : `${row.label} — Not saved`}
-                </span>
-                <Button onClick={() => discardWrite(writes, row)} variant="secondary-compact">
-                  {DISCARD_LABEL}
-                </Button>
-              </>
-            ) : (
-              <span className="min-w-0 flex-1">{row.label}</span>
-            )}
-          </li>
+          <KeptRow key={row.id} row={row} rowRef={rowRef} writes={writes} />
         ))}
       </ul>
     </section>

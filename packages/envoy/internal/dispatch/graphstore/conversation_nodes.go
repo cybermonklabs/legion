@@ -27,7 +27,19 @@ const (
 	KindCheck       = "check"
 )
 
-// TupleOfIssue, TupleServes and TupleInformedBy are the tuples only a requirement or a check
+// KindSupersession is the kind of the mark that supersedes a branch of an issue's conversation. It is
+// written and stored as a requirement is, but with no text and no place: it stands under its head, an
+// ask or a comment of its issue, by part_of. AttributeOf is a value tuple of it, OfAnswer
+// where the head is the ask's answer and not the ask. Settled says that a person agreed to it. The rows
+// it takes, and whether it holds with no agreement, are computed where the conversation is read
+// (issuetree) and stored nowhere.
+const (
+	KindSupersession = "supersession"
+	AttributeOf      = "of"
+	OfAnswer         = "answer"
+)
+
+// TupleOfIssue, TupleServes and TupleInformedBy are the tuples only a node of these kinds
 // carries: the issue it belongs to, a requirement a check serves, and each further node of the
 // issue that informed a requirement beside its source. AttributePlace is the place a write named for a node
 // of the conversation tree among its siblings (SiblingPlaceSQL): a requirement, a check, an ask or a
@@ -42,12 +54,15 @@ const (
 	AttributePlace  = "place"
 )
 
-// IsConversationKind reports whether kind is a requirement or a check.
-func IsConversationKind(kind string) bool { return kind == KindRequirement || kind == KindCheck }
+// IsConversationKind reports whether kind is a requirement, a check or a supersession: the kinds
+// whose every write the rules of this file hold.
+func IsConversationKind(kind string) bool {
+	return kind == KindRequirement || kind == KindCheck || kind == KindSupersession
+}
 
 // MaySettleConversationNode reports whether a writer makes a requirement's or a check's state as
 // a person's own act: its request's credential holds approve, which a signed-in browser's does
-// (model.BrowserActor). A writer with no credential, as a stored actor is read back, holds none.
+// (model.Scopes). A writer with no credential, as a stored actor is read back, holds none.
 func MaySettleConversationNode(writer model.Actor) bool {
 	return writer.Credential.Holds(model.ScopeApprove)
 }
@@ -101,11 +116,12 @@ func (e *ConversationMoveError) Error() string {
 	return fmt.Sprintf("the %s %s is %s, and no write moves it to %s", e.Kind, e.ID, e.From, e.To)
 }
 
-// ConversationLinkError refuses a part_of or a serves from a requirement or a check to a node it
-// may not name: a part_of names its source, an ask a person answered, a person's comment or
-// message, an agent's that a person replied to, a constraint every reader of the issue sees, or,
-// for a check, a requirement of the issue; a serves names a requirement of the issue that is not
-// gone. A comment on the text of one of the issue's documents, or in a thread that starts there,
+// ConversationLinkError refuses a part_of or a serves from a node IsConversationKind names to a node
+// it may not name. A supersession's part_of names its head, an ask or a comment of its issue. Any
+// other part_of names a source, an ask a person answered, a person's comment, an agent's that a
+// person replied to, a constraint every reader of the issue sees, or, for a check, a requirement of
+// the issue; a serves names a requirement of the issue that is not gone. A comment on the text of one
+// of the issue's documents, or in a thread that starts there,
 // is judged by the same rule as any other comment of the issue.
 type ConversationLinkError struct{ Kind, ID, Link, ToKind, ToID string }
 
@@ -113,9 +129,13 @@ func (e *ConversationLinkError) Error() string {
 	if e.Link == TupleServes {
 		return fmt.Sprintf("the check %s may serve only a requirement of its issue that is not gone, and %s/%s is none", e.ID, e.ToKind, e.ToID)
 	}
-	return fmt.Sprintf("the %s %s needs a source of its own issue, and %s/%s is none: an ask a person answered, a person's comment "+
-		"or message, on a document's text or not, an agent's comment or message a person replied to, a constraint every reader "+
-		"of the issue sees, or for a check a requirement it serves; a deleted comment or message does not count",
+	if e.Kind == KindSupersession {
+		return fmt.Sprintf("a supersession needs as under an ask or a comment of its own issue that every reader "+
+			"of the issue sees, and %s/%s is none; a deleted comment does not count", e.ToKind, e.ToID)
+	}
+	return fmt.Sprintf("the %s %s needs a source of its own issue, and %s/%s is none: an ask a person answered, a person's comment, "+
+		"on a document's text or not, an agent's comment a person replied to, a constraint every reader "+
+		"of the issue sees, or for a check a requirement it serves; a deleted comment does not count",
 		e.Kind, e.ID, e.ToKind, e.ToID)
 }
 
@@ -129,7 +149,7 @@ var conversationHeldSQL = `
 	        where s.from_kind = key.kind and s.from_id = key.id and s.kind = '` + AttributeState + `'
 	          and s.to_kind = '` + KindValue + `' and s.to_id <> '` + StateGone + `'
 	        order by s.seq desc limit 1),
-	       (select s.who from graph_tuples s
+	       (select ` + store.TupleWriterSQL("s") + ` from graph_tuples s
 	        where s.from_kind = key.kind and s.from_id = key.id and s.kind = '` + AttributeState + `'
 	          and s.to_kind = '` + KindValue + `'
 	        order by s.seq desc limit 1),
@@ -279,8 +299,9 @@ type conversationLink struct {
 }
 
 var conversationSourceKinds = map[string][]string{
-	KindRequirement: {KindAsk, KindComment, KindMessage, KindConstraint},
-	KindCheck:       {KindAsk, KindComment, KindMessage, KindConstraint, KindRequirement},
+	KindRequirement:  {KindAsk, KindComment, KindMessage, KindConstraint},
+	KindCheck:        {KindAsk, KindComment, KindMessage, KindConstraint, KindRequirement},
+	KindSupersession: {KindAsk, KindComment, KindMessage},
 }
 
 func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, []conversationLink, error) {
@@ -297,11 +318,11 @@ func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, 
 		return &changes[index]
 	}
 	for index := range nodes {
-		if node := &nodes[index]; IsConversationKind(node.Kind) {
-			if node.Supertag != node.Kind {
-				return nil, nil, fmt.Errorf("the %s %s carries the supertag %q: a requirement or a check is its own supertag", node.Kind, node.ID, node.Supertag)
+		if node := &nodes[index]; IsConversationKind(node.Type.Kind()) {
+			if node.Type.Supertag() != node.Type.Kind() {
+				return nil, nil, fmt.Errorf("the %s %s carries the supertag %q: a requirement or a check is its own supertag", node.Type.Kind(), node.ID, node.Type.Supertag())
 			}
-			held := change(node.Kind, node.ID, node.MadeBy)
+			held := change(node.Type.Kind(), node.ID, node.MadeBy)
 			held.node, held.writer = node, node.MadeBy
 		}
 	}
@@ -312,7 +333,7 @@ func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, 
 			continue
 		}
 		held := change(tuple.FromKind, tuple.FromID, tuple.Who)
-		switch tuple.Kind {
+		switch tuple.Name() {
 		case TupleAuthoredBy, TupleInformedBy:
 		case TupleOfIssue:
 			if tuple.ToKind != KindIssue || !tuple.Asserted {
@@ -327,7 +348,7 @@ func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, 
 			}
 		case AttributeVisibility, AttributeProject, AttributeParties:
 			return nil, nil, fmt.Errorf("the %s %s takes no %s tuple from its writer: the store states it from the node the write holds, "+
-				"so the node and its tuples never disagree", tuple.FromKind, tuple.FromID, tuple.Kind)
+				"so the node and its tuples never disagree", tuple.FromKind, tuple.FromID, tuple.Name())
 		default:
 			held.content = true
 		}
@@ -335,11 +356,11 @@ func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, 
 	var links []conversationLink
 	for index := range tuples {
 		tuple := &tuples[index]
-		if !IsConversationKind(tuple.FromKind) || !tuple.Asserted || tuple.Kind != TuplePartOf && tuple.Kind != TupleServes {
+		if !IsConversationKind(tuple.FromKind) || !tuple.Asserted || tuple.Name() != TuplePartOf && tuple.Name() != TupleServes {
 			continue
 		}
 		link := conversationLink{
-			kind: tuple.FromKind, id: tuple.FromID, link: tuple.Kind, toKind: tuple.ToKind, toID: tuple.ToID,
+			kind: tuple.FromKind, id: tuple.FromID, link: tuple.Name(), toKind: tuple.ToKind, toID: tuple.ToID,
 			issue: issues[[2]string{tuple.FromKind, tuple.FromID}],
 		}
 		refused := &ConversationLinkError{Kind: link.kind, ID: link.id, Link: link.link, ToKind: link.toKind, ToID: link.toID}
@@ -599,6 +620,36 @@ func personAuthoredSQL(author string) string {
 		and coalesce(` + author + `->'act'->>'agent', '') = '')`
 }
 
+// RequirementsOfIssues answers which of ids name a requirement that is not deleted of the
+// conversation tree of one of issues: one of that issue's project, which every reader of the project
+// sees, whose newest of_issue to that issue is asserted.
+func RequirementsOfIssues(ctx context.Context, q store.Queryer, issues, ids []string) (map[string]bool, error) {
+	rows, err := q.Query(ctx, `
+		select n.id from graph_nodes n
+		where n.kind = '`+KindRequirement+`' and n.id = any($1::text[]) and n.state <> '`+StateGone+`'
+		  and n.visibility = '`+VisibilityProject+`' and coalesce(cardinality(n.parties), 0) = 0
+		  and exists (
+			select 1 from issues i
+			where i.key = any($2::text[]) and i.project_key = n.project_key
+			  and coalesce((
+				select t.asserted from graph_tuples t
+				where t.from_kind = n.kind and t.from_id = n.id and t.kind = '`+TupleOfIssue+`'
+				  and t.to_kind = '`+KindIssue+`' and t.to_id = i.key
+				order by t.seq desc limit 1), false))`, ids, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the requirements of %s: %w", strings.Join(issues, ", "), err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the requirements of %s: %w", strings.Join(issues, ", "), err)
+	}
+	held := make(map[string]bool, len(found))
+	for _, id := range found {
+		held[id] = true
+	}
+	return held, nil
+}
+
 var requirementOfIssueSQL = `exists (
 		select 1 from graph_nodes q
 		where q.kind = '` + KindRequirement + `' and q.id = linked.to_id and q.state <> '` + StateGone + `'
@@ -619,23 +670,23 @@ func conversationLinksFrom(linked string) string {
 			order by o.seq desc limit 1)) as key
 	) issue
 	where not coalesce(case
+		when linked.kind = '` + KindSupersession + `' then case
+			when linked.to_kind = '` + KindAsk + `' then exists (select 1 from asks a where a.id = linked.to_id::uuid and a.issue_key = issue.key)
+			when linked.to_kind in ('` + KindComment + `', '` + KindMessage + `') then exists (
+				select 1 from comments c where c.id = linked.to_id::uuid and c.issue_key = issue.key and c.deleted_at is null)
+		end
 		when linked.link = '` + TupleServes + `' or linked.to_kind = '` + KindRequirement + `' then ` + requirementOfIssueSQL + `
 		when linked.to_kind = '` + KindAsk + `' then exists (
 			select 1 from asks a
-			where a.id = linked.to_id::uuid and a.issue_key = issue.key and a.state <> 'open'
+			where a.id = linked.to_id::uuid and a.issue_key = issue.key and ` + model.AskRowNotOpenOf(`a`) + `
 			  and jsonb_typeof(a.answer) = 'object'
 			  and (coalesce(jsonb_typeof(a.answer->'act'), 'null') <> 'object' or a.answer->'act'->'scopes' ? '` + model.ScopeApprove + `'))
-		when linked.to_kind = '` + KindComment + `' then exists (
+		when linked.to_kind in ('` + KindComment + `', '` + KindMessage + `') then exists (
 			select 1 from comments c
 			where c.id = linked.to_id::uuid and c.issue_key = issue.key and c.deleted_at is null
 			  and (` + personAuthoredSQL("c.author") + `
 			       or exists (select 1 from comments r where r.reply_to = c.id and r.deleted_at is null and ` + personAuthoredSQL("r.author") + `)
 			       or exists (select 1 from comments r where r.answers = c.id and r.deleted_at is null and ` + personAuthoredSQL("r.author") + `)))
-		when linked.to_kind = '` + KindMessage + `' then exists (
-			select 1 from messages m
-			where m.id = linked.to_id::uuid and m.issue_key = issue.key and m.deleted_at is null
-			  and (` + personAuthoredSQL("m.author") + `
-			       or exists (select 1 from messages r where r.in_reply_to = m.id and r.deleted_at is null and ` + personAuthoredSQL("r.author") + `)))
 		when linked.to_kind = '` + KindConstraint + `' then exists (
 			select 1 from graph_nodes k
 			where k.kind = '` + KindConstraint + `' and k.id = linked.to_id and k.state <> '` + StateGone + `'
@@ -724,11 +775,11 @@ var CurrentValuesSQL = `
 // NewestWritersSQL reads, for each tuple kind of $3, the writer of the newest tuple of that kind
 // from the node $1/$2, asserted or retracted, through the out-direction index of the tuple log: who
 // last wrote the text, a field or the serves of a requirement or a check.
-const NewestWritersSQL = `
+var NewestWritersSQL = `
 	select kinds.kind, newest.who
 	from unnest($3::text[]) with ordinality as kinds(kind, position)
 	cross join lateral (
-		select t.who from graph_tuples t
+		select ` + store.TupleWriterSQL("t") + ` as who from graph_tuples t
 		where t.from_kind = $1 and t.from_id = $2 and t.kind = kinds.kind
 		order by t.seq desc
 		limit 1

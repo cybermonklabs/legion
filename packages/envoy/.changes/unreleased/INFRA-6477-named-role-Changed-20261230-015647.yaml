@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch refuses a check-result write whose body has a top-level role member with 400 RESULT_INPUT, on issue results, their dry runs, carried results and project results. Dispatch records nothing for a refused write, and logs each refusal as `dispatch: refused a result write that named its role` with the issue or project, the session or actor, and the route. A keyed retry of a refused write runs and logs again. The answer of a recorded result keeps role_notice for a session recorded with no role, and no longer has role_not_taken.
+time: 2026-12-30T01:56:47Z
+custom:
+  Issue: INFRA-6477

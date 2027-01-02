@@ -84,7 +84,7 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 				m := &sessionRelays{delivery: &sessionDelivery{}, logger: logging.NewWithWriter("test", logs),
 					repositories: newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},
 						newEdgeWithheldCounter(met), logging.NewWithWriter("test", logs))}
-				m.delivery.admissions.admit(payloadSession, []string{"PRIV"})
+				m.delivery.admissions.admitUnstored(payloadSession, []string{"PRIV"})()
 
 				if verdict := m.edgeCheckedWithholds(payloadSession, bus.SessionMessage{Subject: own, Data: control, SessionAcker: nakAcker{}}, checkedStoredFrame(t, own, control)); verdict.action != framePass || verdict.projected != nil {
 					t.Fatalf("UNKNOWN: the control frame of the token's project = {action %d, reason %q}, want a pass", verdict.action, verdict.reason)
@@ -95,7 +95,7 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 				if verdict.action != frameDrop || verdict.reason != tc.reason {
 					t.Fatalf("UNKNOWN: edgeCheckedWithholds = {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, tc.reason)
 				}
-				m.acknowledgeWithheld(payloadSession, "stream-1", msg, verdict.reason)
+				m.acknowledgeWithheld(payloadSession, "stream-1", msg, verdict)
 
 				requireWithheldLine(t, logs.String(), "edge listener withheld a frame from a session", stored, tc.reason)
 				if got := withheldCount(t, met, tc.reason); got != 1 {

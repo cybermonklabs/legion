@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime/pprof"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,11 +19,14 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -69,7 +74,7 @@ func TestASingleSessionSendWithoutAKeyIsSent(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
-	keyless := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages", map[string]any{
+	keyless := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", map[string]any{
 		"body": "Status?", "delivery": "btw",
 	}, "alice")
 	if keyless.Code != http.StatusCreated || apitest.Replayed(keyless) {
@@ -108,10 +113,10 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
-		update messages m set author = jsonb_set(m.author, '{id}', '"Alice"')
-		from message_send_request_keys k
-		where k.message_id = m.id and m.target = 'session:s1' and k.send_request_key = 'press-1'
-		returning m.id::text
+		update comments c set author = jsonb_set(c.author, '{id}', '"Alice"')
+		from comment_send_request_keys k
+		where k.comment_id = c.id and c.direct_session_id = 's1' and k.send_request_key = 'press-1'
+		returning c.id::text
 	`).Scan(&id); err != nil {
 		t.Fatalf("restated the committed send's author: %v", err)
 	}
@@ -124,21 +129,21 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 		}
 		return res
 	}
-	alice := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, read(v1Path, "alice"))
+	alice := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, read(v1Path, "alice"))
 	if len(alice) != 1 || alice[0].Message.ID != id ||
 		alice[0].Message.SendRequestKey == nil || *alice[0].Message.SendRequestKey != "press-1" {
 		t.Fatalf("the author's v1 read before POST answers: %#v, want one correlated message", alice)
 	}
-	bob := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, read(v1Path, "bob"))
+	bob := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, read(v1Path, "bob"))
 	if len(bob) != 1 || bob[0].Message.ID != id || bob[0].Message.SendRequestKey != nil {
 		t.Fatalf("another person's v1 read: %#v, want message %s without a key", bob, id)
 	}
-	aliceV2 := apitest.DecodeBody[core.PageForTest[api.AgentMessageV2ForTest]](t, read(v2Path, "alice"))
+	aliceV2 := apitest.DecodeBody[core.PageForTest[conversations.AgentMessageV2ForTest]](t, read(v2Path, "alice"))
 	if len(aliceV2.Items) != 1 || aliceV2.Items[0].ID != id ||
 		aliceV2.Items[0].SendRequestKey == nil || *aliceV2.Items[0].SendRequestKey != "press-1" {
 		t.Fatalf("the author's v2 read before POST answers: %#v, want one correlated message", aliceV2)
 	}
-	bobV2 := apitest.DecodeBody[core.PageForTest[api.AgentMessageV2ForTest]](t, read(v2Path, "bob"))
+	bobV2 := apitest.DecodeBody[core.PageForTest[conversations.AgentMessageV2ForTest]](t, read(v2Path, "bob"))
 	if len(bobV2.Items) != 1 || bobV2.Items[0].ID != id || bobV2.Items[0].SendRequestKey != nil {
 		t.Fatalf("another person's v2 read: %#v, want message %s without a key", bobV2, id)
 	}
@@ -158,7 +163,7 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 		t.Fatalf("the second send reused the first message's id %s", id)
 	}
 	want := map[string]string{id: "press-1", id2: "press-2"}
-	alice = apitest.DecodeBody[[]api.AgentConversationReadForTest](t, read(v1Path, "alice"))
+	alice = apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, read(v1Path, "alice"))
 	if len(alice) != len(want) {
 		t.Fatalf("the author's read after both sends: %#v, want two messages", alice)
 	}
@@ -219,8 +224,15 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	held := make(chan struct{})
 	release := make(chan struct{})
 	cut := make(chan struct{})
+	beside, besideCut := make(chan struct{}), make(chan struct{})
 	var holding atomic.Bool
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/beside" {
+			close(beside)
+			<-r.Context().Done()
+			close(besideCut)
+			return true
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" || !holding.CompareAndSwap(false, true) {
 			return false
 		}
@@ -240,8 +252,12 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	})
 	lifetime, shutDown := context.WithCancel(t.Context())
 	defer shutDown()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Lifetime: lifetime, Clock: clocktest.Held(), Relay: true,
+	var handler http.Handler
+	var database *store.Store
+	pprof.Do(t.Context(), pprof.Labels("dispatch_test_listener", listener.URL), func(context.Context) {
+		handler, database, _ = testserver.NewTestServer(t, testserver.TestServerOptions{
+			EnvoyURL: listener.URL, Lifetime: lifetime, Clock: clocktest.Held(), Relay: true,
+		})
 	})
 	const body = "Ship it once the checks are green."
 	send := func() *httptest.ResponseRecorder {
@@ -251,19 +267,41 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- send() }()
 	testwait.Receive(t, "the send to reach the listener", held)
+	cutWithTheLifetime, err := http.NewRequestWithContext(lifetime, http.MethodGet, listener.URL+"/beside", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() {
+		response, err := listener.Client().Do(cutWithTheLifetime)
+		if err == nil {
+			err = response.Body.Close()
+		}
+		ended <- err
+	}()
+	testwait.Receive(t, "the request beside the send to reach the listener", beside)
 	shutDown()
-	testwait.Quiet(t, "the listener's report that Dispatch gave up the held send", cut, 500*time.Millisecond,
-		"a send the signal cut off ends at the listener only when Dispatch's HTTP client closes the "+
-			"connection and the stand-in's server reads that close, both on net/http's own goroutines: "+
-			"Dispatch records nothing of a send while the listener holds it, the call is real network "+
-			"I/O, which synctest cannot hold, and no later request is ordered behind that close, so "+
-			"the row holds the answer back for a span a close on loopback crosses many times over")
+	if err := testwait.Receive(t, "the request beside the send to end with the lifetime", ended); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the request beside the send ended with %v, want it cut by the signal", err)
+	}
+	testwait.Receive(t, "the listener's report that the signal cut the request beside the send", besideCut)
+	testwait.Until(t, "the server's relay to wait for the listener's answer of the send in flight at shutdown", func() (string, bool) {
+		select {
+		case <-cut:
+			t.Fatal("the signal cut the send that the listener still held")
+		case early := <-answered:
+			t.Fatalf("the send answered %d %s at the signal, while the listener still held it", early.Code, early.Body)
+		default:
+		}
+		sending := strings.Join(goroutinetest.Labelled("dispatch_test_listener", listener.URL, "envoy.(*Client).Send("), "\n\n")
+		return sending, strings.Contains(sending, " [select") && strings.Contains(sending, "(*persistConn).roundTrip(")
+	})
 	close(release)
 	created := testwait.Receive(t, "the answer of the send in flight at shutdown", answered)
 
 	var messageID string
 	if err := database.Pool.QueryRow(context.Background(),
-		`select id::text from messages where body = $1`, body,
+		`select id::text from comments where body = $1`, body,
 	).Scan(&messageID); err != nil {
 		t.Fatalf("read the send's message: %v", err)
 	}
@@ -303,7 +341,7 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 // takes between the two, and only the key's own state decides each answer: under the minute
 // production leases a key for (contracts.IdempotencyLease), a loaded machine could let it lapse and
 // a second request take the key over and make a second message. The lease's renewal
-// (renewRequestKeyLease) ticks on the server's clock, which is held here, so it never runs. The
+// (RenewRequestKeyLease) ticks on the server's clock, which is held here, so it never runs. The
 // held clock also keeps the listener client's window on the one send open however late the
 // stand-in's answer is read: the stand-in answers every call at once and nothing in the send tries
 // again, so no step of the run waits on a timer of the server's.
@@ -383,7 +421,7 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/agents/s1/messages", bytes.NewReader(data))
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v2/agents/s1/messages", bytes.NewReader(data))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "alice")
 	request.Header.Set(contracts.IdempotencyKeyHeader, "abort-1")
@@ -399,14 +437,14 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 
 	var id string
 	if err := database.Pool.QueryRow(context.Background(),
-		`select id::text from messages where body = 'Deploy now.'`).Scan(&id); err != nil {
+		`select id::text from comments where body = 'Deploy now.'`).Scan(&id); err != nil {
 		t.Fatalf("find the message: %v", err)
 	}
 	if attempts := testserver.MessageAttempts(t, database, id); len(attempts) != 1 || attempts[0].State != "sent" {
 		t.Fatalf("the cut-off send's attempts = %#v, want one attempt settled sent", attempts)
 	}
 
-	retry := apitest.PostAgentMessageKeyed(t, handler, "s1", input, "alice", "abort-1")
+	retry := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", input, "alice", "abort-1")
 	if retry.Code != http.StatusCreated || !apitest.Replayed(retry) {
 		t.Fatalf("the page's retry: status=%d body=%s, want the message replayed", retry.Code, retry.Body.String())
 	}
@@ -482,8 +520,8 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 // A sender that claimed a send's attempt and never came back leaves it pending, though the send
 // itself was answered. While its claim is live it may still be sending, and a retry under the key
 // leaves it to that sender; once the claim has lapsed the retry resumes the attempt under its own
-// number, and so its own delivery key, as a same-mode retry from the agent card does - an attempt
-// stranded before anything was resolved included, which takes the message's session.
+// number, and so its own delivery key - an attempt stranded before anything was resolved included,
+// which takes the message's session.
 //
 // The database judges a claim on a lease of the row's own that outlasts the row (lapsedStore), so
 // the claim, written at the database's now(), is live whenever the first retry reads it however
@@ -602,7 +640,7 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 	}
 }
 
-// A send whose key a repeat took over while it was slow commits nothing: its message and its
+// A send whose key a repeat took over while it was slow commits nothing: its post and its
 // recovery point roll back together, and the repeat that holds the key makes the send instead.
 func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	t.Parallel()
@@ -616,18 +654,19 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `update request_keys set attempt = 2`); err != nil {
 		t.Fatalf("take the key over: %v", err)
 	}
-	slow := context.WithValue(poolguard.WithTransactionTracking(context.Background()), core.RequestKeyClaimKeyForTest{},
+	alice := model.BrowserActor("alice")
+	slow := context.WithValue(core.WithRequestViewerForTest(poolguard.WithTransactionTracking(context.Background()), alice), core.RequestKeyClaimKeyForTest{},
 		testserver.ReadSeededRequestKeyClaim(t, database, "alice", "slow", 1))
-	target := "session:s1"
-	delivery := "btw"
-	_, _, err := api.ServerCreateStoredMessageForTest(testserver.DirectServer(deps), slow, "", nil,
-		core.CreateMessageInputForTest{Body: "Status?", Target: &target, Delivery: &delivery}, "btw", false,
-		model.Actor{Kind: "user", ID: "alice"})
-	if err != core.ErrRequestKeyTakenOverForTest {
-		t.Fatalf("the slow holder's write = %v, want %v", err, core.ErrRequestKeyTakenOverForTest)
+	request := httptest.NewRequestWithContext(slow, http.MethodPost, "/api/v1/agents/s1/messages", nil)
+	request.SetPathValue("session_id", "s1")
+	response := httptest.NewRecorder()
+	api.ServerSendAgentMessageForTest(testserver.DirectServer(deps), response, request, alice,
+		conversations.CreateAgentMessageInputForTest{Body: "Status?", Delivery: "btw"})
+	if response.Code != http.StatusConflict || apitest.RefusalCode(response.Body.Bytes()) != apicode.KeyInFlight.V1Name() {
+		t.Fatalf("the slow holder's write: status=%d body=%s, want 409 %s", response.Code, response.Body.String(), apicode.KeyInFlight.V1Name())
 	}
-	if messages := apitest.CountMessages(t, database); messages != 0 {
-		t.Fatalf("the database holds %d messages, want none", messages)
+	if posts := apitest.CountMessages(t, database); posts != 0 {
+		t.Fatalf("the database holds %d posts, want none", posts)
 	}
 	if got := sends.Targets(); len(got) != 0 {
 		t.Fatalf("listener sends = %v, want none", got)

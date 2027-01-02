@@ -1,0 +1,15 @@
+# nats-hub-file-two-objects-without-accounts: the pod template of a hub without accounts reads its file at the new place too, so the release restarts its servers.
+# package: ./infra/gcp/
+# must fail: TestHubFileWithoutAccountsStaysInTheChartsConfigMap
+# must fail: TestProductionRender
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -458,7 +458,7 @@
+ 	}
+ 	configMap, container := pulumi.Map{}, pulumi.Map{}
+ 	podPatch, recoveryConf := pulumi.Array{}, pulumi.Map{"$tplYaml": pulumi.String(s.recoveryConfTemplate)}
+-	if s.fileConfigMap == "" {
++	if podPatch = clusteredHubFileVolume(s); s.fileConfigMap == "" {
+ 		configMap["merge"] = pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf), clusteredHubRecoveryConf: recoveryConf}}
+ 	} else {
+ 		annotations[clusteredHubNatsConfAnnotation] = pulumi.Map{"$tplYaml": pulumi.String(clusteredHubNatsConfTemplate)}

@@ -1,5 +1,5 @@
 import { appendIssueRing } from "@legion/design/forms";
-import { type IssueStatus, statusText } from "../../features/project/board-model";
+import { type IssueStatus, statusText } from "../../lib/issue-status";
 import {
   dsStrokePaper,
   pageStatusDoneText,

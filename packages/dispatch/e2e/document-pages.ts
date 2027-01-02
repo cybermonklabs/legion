@@ -1,4 +1,3 @@
-import { artifactVersionPath } from "../web/src/api/client";
 import { buildProjectPath } from "../web/src/features/refs/page-routes";
 import {
   createIssue,
@@ -9,7 +8,9 @@ import {
   latestVersion,
   patchIssue,
 } from "./api";
-import { documentEditor, placeCaret } from "./editor";
+import { documentEditor, type PageReading, placeCaret } from "./editor";
+import { versionPath } from "./file-kinds";
+import { settingsDrawn } from "./settings-drawn";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 
@@ -61,9 +62,9 @@ function issueDocument(name: string, tab?: string) {
 }
 
 export const DOCUMENT_PAGES = [
-  { name: "Spec tab", seed: seedSpec },
-  { name: "Plan tab", seed: issueDocument("plan.md", "plan") },
-  { name: "Verification tab", seed: issueDocument("verification.md", "verification") },
+  { name: "Spec view", seed: seedSpec },
+  { name: "Plan view", seed: issueDocument("plan.md", "plan") },
+  { name: "Verification view", seed: issueDocument("verification.md", "verification") },
   { name: "issue document", seed: issueDocument("notes.md") },
   {
     name: "project document",
@@ -87,12 +88,12 @@ export const spec = DOCUMENT_PAGES[0];
 export const documentViewport = { width: 1440, height: 900 };
 export const withinFive = { timeout: 5_000 };
 
-export function insertButton(page: Page) {
-  return page.getByRole("button", { name: "Insert", exact: true });
+export function insertButton(page: Page, { behindDialog = false }: PageReading = {}) {
+  return page.getByRole("button", { name: "Insert", exact: true, includeHidden: behindDialog });
 }
 
-export function insertMenu(page: Page) {
-  return page.getByRole("menu", { name: "Insert", exact: true });
+export function insertMenu(page: Page, { behindDialog = false }: PageReading = {}) {
+  return page.getByRole("menu", { name: "Insert", exact: true, includeHidden: behindDialog });
 }
 
 export function item(menu: Locator, name: string) {
@@ -133,6 +134,7 @@ export const DOCUMENT_PAGES_WITHOUT_MENUS = {
   newIssuePage: async (page: Page, markdown: string) => {
     const document = await seedSpec(markdown);
     await page.goto("/settings");
+    await settingsDrawn(page);
     await page
       .getByRole("region", { name: "Preview" })
       .getByRole("checkbox", { exact: true, name: "New issue page" })
@@ -143,8 +145,7 @@ export const DOCUMENT_PAGES_WITHOUT_MENUS = {
 
 export async function savedDocument(page: Page, document: SeededDocument): Promise<string> {
   const version = await latestVersion(document.id);
-  const path = artifactVersionPath(document.owner, document.slug, version);
-  const response = await page.request.get(`${path}?download=true`);
+  const response = await page.request.get(`${versionPath(document, version)}?download=true`);
   await expect(response).toBeOK();
   return response.text();
 }

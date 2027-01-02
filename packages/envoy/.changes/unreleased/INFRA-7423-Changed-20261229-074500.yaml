@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Inbox read marks and dismissals, the read marks and pins that a person keeps for an agent, a person's replies to an agent, subscription removal requests and reports, project access changes and joins to an existing Legion outage now wait for busy issues, documents and projects without keeping a database connection. A mark waits behind earlier writers of its items, and a mark on free items can finish while other items are busy. Comments, replies and changes of an issue wait behind marks of that issue that came before them. These writes are not refused for the length of their wait. When the time of a snooze passes while `PATCH /api/v2/me/marks` waits, the request gets `400 SNOOZE_INPUT` and stores none of its marks.
+time: 2026-12-29T07:45:00Z
+custom:
+  Issue: INFRA-7423

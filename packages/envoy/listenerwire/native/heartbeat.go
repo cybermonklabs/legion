@@ -11,13 +11,15 @@ import (
 // HeartbeatRequest is a heartbeat of one process of a session: its Presence, or End, the client
 // instance id of a process that ends. A process without that id sends no End: its presence has the key
 // of every other process without one, so an End could remove the presence of the next. RequestID is new
-// for each try.
+// for each try. NewerWanted stands beside Presence alone and asks whether a newer process of the session
+// runs (HeartbeatAnswer.Newer).
 type HeartbeatRequest struct {
-	RequestID string
-	Presence  *Presence
-	End       string
-	Mail      *HeartbeatMailRequest
-	MailFault string
+	RequestID   string
+	Presence    *Presence
+	End         string
+	NewerWanted bool
+	Mail        *HeartbeatMailRequest
+	MailFault   string
 }
 
 // HeartbeatMailRequest names the highest copy at the host in each own or replaced mailbox, or has neither
@@ -27,12 +29,14 @@ type HeartbeatMailRequest struct {
 	AtHost    map[string]uint64
 }
 
-// HeartbeatMail is known mail or unknown mail with RetryAfterMs and optional GapsFull. ListWrite is the id
+// HeartbeatMail is known mail, or unknown mail with RetryAfterMs. ListWrite is the id
 // of the list in ListSeq, empty exactly where ListSeq is nil. Newest counts from 0 in each mailbox.
 // ListRead says fan-out read that number and id. Only with the library's own list and Gaps false does
-// this heartbeat confirm the list stood when sent. Unknown's GapsFull means the record has no room for
-// another gap, so its recorded gaps can be read and confirmed before the list is answered.
+// this heartbeat confirm the list stood when sent.
 // A mailbox absent from Newest is no longer read; its number and copies not yet at the host are dropped.
+// GivenAgain says that a copy given again, or one that came late, is not confirmed. In one heartbeat about
+// every ten minutes it also says that a copy told as missing can still come, or that what a move lost is not
+// judged yet.
 type HeartbeatMail struct {
 	State          string
 	MailboxID      string
@@ -46,7 +50,6 @@ type HeartbeatMail struct {
 	GivenAgain     bool
 	ReplacesWanted bool
 	RetryAfterMs   uint64
-	GapsFull       bool
 }
 
 // HeartbeatRefusal is a refusal, with RetryAfterMs, at least 1, where its Code is unavailable and only
@@ -60,10 +63,18 @@ type HeartbeatRefusal struct {
 // HeartbeatAnswer is the answer to the heartbeat that RequestID names: Presence, or Refusal. No answer
 // counts as unavailable. MailFault leaves Presence valid and Mail nil; the library treats unreadable mail,
 // including a later release's state, as unknown and waits for its next regular heartbeat.
+//
+// Newer answers NewerWanted: whether another process of the session started after this one, by ids that
+// OrderedInstanceID takes, and has a presence at most 300 seconds old. NewerID is the greatest such id, for
+// the log alone, and is set exactly where Newer is true. Newer is nil where the service was not asked, where
+// it cannot compare or cannot read the other presences, where its word is unreadable, and from a release that
+// does not know the question. Presence counts all the same.
 type HeartbeatAnswer struct {
 	RequestID string
 	Presence  HeartbeatPresence
 	Refusal   *HeartbeatRefusal
+	Newer     *bool
+	NewerID   string
 	Mail      *HeartbeatMail
 	MailFault string
 }
@@ -73,17 +84,18 @@ type HeartbeatAnswer struct {
 // this one rests on. A record has both, or neither where it rests on none. Since counts only if the server
 // stored this record at most 90 seconds after Previous, and not before it: otherwise there was a break
 // between the two, and the record counts from its own stored time, also where a replica wrote it late on a
-// record from before the break.
+// record from before the break. The listeners of a stack write one of their own at ListenersKey.
 type ReadServiceRecord struct {
 	Since    time.Time
 	Previous time.Time
 }
 
 type heartbeatRequestWire struct {
-	RequestID string          `json:"request_id"`
-	Presence  json.RawMessage `json:"presence,omitempty"`
-	End       string          `json:"end,omitempty"`
-	Mail      json.RawMessage `json:"mail,omitempty"`
+	RequestID   string          `json:"request_id"`
+	Presence    json.RawMessage `json:"presence,omitempty"`
+	End         string          `json:"end,omitempty"`
+	NewerWanted bool            `json:"newer_wanted,omitempty"`
+	Mail        json.RawMessage `json:"mail,omitempty"`
 }
 
 type readServiceRecordWire struct {
@@ -125,7 +137,6 @@ func (r *recordReader) heartbeatMail() *HeartbeatMail {
 	switch mail.State {
 	case HeartbeatMailStateUnknown:
 		mail.RetryAfterMs = r.integerWithin("retry_after_ms", 1, JSONSequenceMax)
-		mail.GapsFull = r.gapsFull()
 	case HeartbeatMailStateKnown:
 		mail.MailboxID, mail.LogID = r.storeID("mailbox_id"), r.storeID("log_id")
 		if !isJSONNull(r.fields["list_seq"]) {
@@ -148,6 +159,20 @@ func (r *recordReader) heartbeatMail() *HeartbeatMail {
 	return mail
 }
 
+func (r *recordReader) newer() (newer *bool, id string) {
+	if !r.has("newer") {
+		return nil, ""
+	}
+	isNewer := r.boolean("newer")
+	if isNewer {
+		id = r.matching("newer_id", OrderedInstanceID, "a UUID of version 7")
+	}
+	if r.failed() != nil {
+		return nil, ""
+	}
+	return &isNewer, id
+}
+
 func (m HeartbeatMailRequest) object() *markObject {
 	o := newMarkObject()
 	if m.MailboxID != "" {
@@ -167,15 +192,9 @@ func (m HeartbeatMail) object() (*markObject, error) {
 			return nil, fmt.Errorf("native: heartbeat answer: known fields beside mail state unknown")
 		}
 		o.number("retry_after_ms", m.RetryAfterMs)
-		if m.GapsFull {
-			o.boolean("gaps_full", true)
-		}
 	case HeartbeatMailStateKnown:
 		if m.RetryAfterMs != 0 {
 			return nil, fmt.Errorf("native: heartbeat answer: retry_after_ms beside mail state known")
-		}
-		if m.GapsFull {
-			return nil, fmt.Errorf("native: heartbeat answer: gaps_full beside mail state known")
 		}
 		o.text("mailbox_id", m.MailboxID).text("log_id", m.LogID)
 		if m.ListSeq == nil {
@@ -216,6 +235,9 @@ func DecodeHeartbeatRequest(raw []byte, sid string) (HeartbeatRequest, error) {
 		}
 		request.Presence = &presence
 	}
+	if request.Presence != nil && r.has("newer_wanted") {
+		request.NewerWanted = r.boolean("newer_wanted")
+	}
 	if err := r.failed(); err != nil {
 		return HeartbeatRequest{RequestID: request.RequestID}, err
 	}
@@ -235,7 +257,10 @@ func EncodeHeartbeatRequest(request HeartbeatRequest) ([]byte, error) {
 	if request.MailFault != "" || (request.Mail != nil && request.Presence == nil) || (request.Mail != nil && request.End != "") {
 		return nil, fmt.Errorf("native: heartbeat request: mail fault or mail without presence")
 	}
-	wire := heartbeatRequestWire{RequestID: request.RequestID, End: request.End}
+	if request.NewerWanted && request.Presence == nil {
+		return nil, fmt.Errorf("native: heartbeat request: newer_wanted without presence")
+	}
+	wire := heartbeatRequestWire{RequestID: request.RequestID, End: request.End, NewerWanted: request.NewerWanted}
 	var sid string
 	if request.Presence != nil {
 		sid = request.Presence.SessionID
@@ -275,6 +300,9 @@ func DecodeHeartbeatAnswer(raw []byte) (HeartbeatAnswer, error) {
 		if result.decode("presence", &answer.Presence, "a string") && !slices.Contains(heartbeatPresences, answer.Presence) {
 			result.fail("presence %q is none of %v", answer.Presence, heartbeatPresences)
 		}
+		if r.failed() == nil {
+			answer.Newer, answer.NewerID = result.apart().newer()
+		}
 		if r.failed() == nil && result.has("mail") {
 			part := result.apart()
 			answer.Mail = part.object("mail", part.fields["mail"]).heartbeatMail()
@@ -296,9 +324,19 @@ func EncodeHeartbeatAnswer(answer HeartbeatAnswer) ([]byte, error) {
 	if answer.MailFault != "" || (answer.Mail != nil && (answer.Presence == "" || answer.Refusal != nil)) {
 		return nil, fmt.Errorf("native: heartbeat answer: mail fault or mail without presence")
 	}
+	isNewer := answer.Newer != nil && *answer.Newer
+	if answer.Newer != nil && answer.Presence == "" || isNewer != (answer.NewerID != "") {
+		return nil, fmt.Errorf("native: heartbeat answer: newer without presence, or not one of newer and newer_id")
+	}
 	o := newMarkObject().text("request_id", answer.RequestID)
 	if answer.Presence != "" {
 		result := newMarkObject().text("presence", string(answer.Presence))
+		if answer.Newer != nil {
+			result.boolean("newer", isNewer)
+		}
+		if isNewer {
+			result.text("newer_id", answer.NewerID)
+		}
 		if answer.Mail != nil {
 			mail, err := answer.Mail.object()
 			if err != nil {
@@ -326,6 +364,8 @@ func EncodeHeartbeatAnswer(answer HeartbeatAnswer) ([]byte, error) {
 		return nil, err
 	} else if decoded.MailFault != "" {
 		return nil, errors.New(decoded.MailFault)
+	} else if decoded.NewerID != answer.NewerID {
+		return nil, fmt.Errorf("native: heartbeat answer: newer_id %q is no UUID of version 7", answer.NewerID)
 	}
 	return raw, nil
 }

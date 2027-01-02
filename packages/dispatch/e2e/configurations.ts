@@ -119,7 +119,6 @@ export function projectsOnCommandLine(argv: readonly string[]): string[] {
 export const clockProjectNames: readonly string[] = [
   "chromium-alone",
   "firefox-alone",
-  "iphone-alone",
   "webkit-alone",
 ];
 
@@ -130,9 +129,9 @@ const clockSpecNames: readonly string[] = [
   "conversation-large",
   "deep-documents",
   "heavy-bodies",
+  "markdown-table-speed",
   "model-aid-latency",
   "nested-directive",
-  "referenced-by-clocks",
   "textarea-list-newline-timing",
   "threads-large",
 ];
@@ -162,11 +161,11 @@ export function busRunOf(projects: readonly string[]): boolean {
   const others = projects.filter((name) => !busProjectNames.includes(name));
   if (others.length > 0) {
     throw new Error(
-      `This run selects the bus project ${bus.join(", ")} beside ${others.join(", ")}, which ` +
-        "run without a bus. A bus project's stack runs a JetStream server its Dispatch server " +
-        "publishes every event through, and that changes the server for every row of the run: a " +
-        "mention's send waits for the events before it, and GET /api/v1/messages/_test/queued " +
-        "answers 404. Run the bus projects in a run of their own (`bun run e2e:bus` in " +
+      `This run selects the bus project ${bus.join(", ")} beside ${others.join(", ")}, which, ` +
+        "with one Dispatch server, run without a bus. A bus project's stack runs a JetStream " +
+        "server its Dispatch server publishes every event through, and that changes the server for " +
+        "every row of the run: a mention's send waits for the events before it, and GET " +
+        "/api/v1/messages/_test/queued answers 404. Run the bus projects in a run of their own (`bun run e2e:bus` in " +
         "packages/dispatch), and the others without them."
     );
   }

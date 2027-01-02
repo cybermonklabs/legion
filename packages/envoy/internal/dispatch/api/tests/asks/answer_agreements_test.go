@@ -19,6 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/agreements"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -101,11 +104,11 @@ func requireThroughToken(t *testing.T, what string, row doneRow, session, name s
 
 func browserAnswer(t *testing.T, handler http.Handler, askID, login, selected string, replaces *time.Time) {
 	t.Helper()
-	body := map[string]any{"selected": []string{selected}}
+	body := map[string]any{"state": "answered", "expected_edited_at": nil, "selected": []string{selected}}
 	if replaces != nil {
 		body["expected_answer_at"] = replaces.UTC().Format(time.RFC3339Nano)
 	}
-	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", body, login); answered.Code != http.StatusOK {
+	if answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", body, login); answered.Code != http.StatusOK {
 		t.Fatalf("%s answers ask %s in the browser: status=%d body=%s", login, askID, answered.Code, answered.Body.String())
 	}
 }
@@ -215,26 +218,21 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 			filteredRow.Project, filteredRow.Root, issue.Key)
 	}
 
-	v2 := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers?limit=200", nil, "alice")
+	v2 := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers?token_name=legacy", nil, "alice")
 	if v2.Code != http.StatusOK {
 		t.Fatalf("read alice's answers on /api/v2: status=%d body=%s", v2.Code, v2.Body.String())
 	}
-	var v2Page struct {
-		Items []map[string]json.RawMessage `json:"items"`
+	v2Page := apitest.DecodeBody[struct {
+		Items []struct {
+			doneRow
+			AnswerEventID *int64 `json:"answer_event_id"`
+		} `json:"items"`
+	}](t, v2)
+	if len(v2Page.Items) != 1 || v2Page.Items[0].AskID != legacyAsk || v2Page.Items[0].AnswerEventID == nil || *v2Page.Items[0].AnswerEventID != *legacyRow.EventID {
+		t.Fatalf("/api/v2 lists %s, want the answer of event %d alone", v2.Body.String(), *legacyRow.EventID)
 	}
-	if err := json.Unmarshal(v2.Body.Bytes(), &v2Page); err != nil {
-		t.Fatalf("decode alice's answers on /api/v2: %v", err)
-	}
-	if len(v2Page.Items) != len(page.Rows) {
-		t.Fatalf("/api/v2 lists %d of alice's answers and replies, want the %d /api/v1 lists", len(v2Page.Items), len(page.Rows))
-	}
-	for _, item := range v2Page.Items {
-		for _, property := range []string{"event_id", "through_token", "waiting_on_person", "project", "root"} {
-			if _, carried := item[property]; carried {
-				t.Fatalf("an item of /api/v2's answers read carries %s, which only /api/v1 carries: %s", property, v2.Body.String())
-			}
-		}
-	}
+	requireThroughToken(t, "the answer whose act recorded no scopes, on /api/v2", v2Page.Items[0].doneRow, "session-legacy", "legacy",
+		[]string{model.ScopePerson, model.ScopeApprove})
 }
 
 type markToken struct {
@@ -299,13 +297,6 @@ func agreementsOf(t *testing.T, handler http.Handler, login, query string) agree
 	return apitest.DecodeBody[agreementsPage](t, response)
 }
 
-func requireAgreementRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	if response.Code != status || apitest.DecodeBody[apitest.RefusedAnswer](t, response).Code != code {
-		t.Fatalf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
-	}
-}
-
 func TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -362,8 +353,7 @@ func TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer(t *testing.T) {
 	if narrowed := agreementsOf(t, handler, "alice", "?ask="+otherAsk); narrowed.Total != 0 || len(narrowed.Rows) != 0 {
 		t.Fatalf("alice's agreements on the other ask = %+v, want none", narrowed)
 	}
-	requireAgreementRefusal(t, "an ask list holding no ask id", apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agreements?ask=not-an-ask", nil, "alice"),
-		http.StatusBadRequest, "INVALID_QUERY")
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agreements?ask=not-an-ask", nil, "alice"), http.StatusBadRequest, "INVALID_QUERY")
 
 	agreeWith(t, handler, "alice", askID, event, false)
 	if cleared := agreementsOf(t, handler, "alice", ""); cleared.Total != 0 || len(cleared.Rows) != 0 {
@@ -371,14 +361,11 @@ func TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer(t *testing.T) {
 	}
 
 	missing := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/agreement", map[string]any{"agreed": true}, "alice")
-	requireAgreementRefusal(t, "a mark naming no answer", missing, http.StatusBadRequest, "INVALID_BODY")
-	requireAgreementRefusal(t, "a mark on another ask's answer", putAgreement(t, handler, "alice", askID, apitest.AnswerEventIDsOf(t, database, otherAsk)[0], true),
-		http.StatusConflict, "ANSWER_NOT_FOUND")
-	requireAgreementRefusal(t, "a mark on an event nothing records", putAgreement(t, handler, "alice", askID, event+1_000_000, true),
-		http.StatusConflict, "ANSWER_NOT_FOUND")
+	apitest.RequireRefused(t, missing, http.StatusBadRequest, "INVALID_BODY")
+	apitest.RequireRefused(t, putAgreement(t, handler, "alice", askID, apitest.AnswerEventIDsOf(t, database, otherAsk)[0], true), http.StatusConflict, "ANSWER_NOT_FOUND")
+	apitest.RequireRefused(t, putAgreement(t, handler, "alice", askID, event+1_000_000, true), http.StatusConflict, "ANSWER_NOT_FOUND")
 	browserAnswer(t, handler, askID, "alice", "No", &row.Answer.At)
-	requireAgreementRefusal(t, "a mark on the replaced answer", putAgreement(t, handler, "alice", askID, event, true),
-		http.StatusConflict, "ANSWER_NOT_CURRENT")
+	apitest.RequireRefused(t, putAgreement(t, handler, "alice", askID, event, true), http.StatusConflict, "ANSWER_NOT_CURRENT")
 	if refused := agreementsOf(t, handler, "alice", ""); len(refused.Rows) != 0 {
 		t.Fatalf("after the refused marks alice's agreements = %+v, want none", refused)
 	}
@@ -649,7 +636,7 @@ var myAnswersHeadFixture = filepath.Join("../../..", "..", "..", "..", "contract
 
 var myAnswersVarying = regexp.MustCompile(`([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})` +
 	`|(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))` +
-	`|"event_id": (\d+)`)
+	`|"(?:answer_)?event_id": (\d+)`)
 
 func normalizeMyAnswers(t *testing.T, encoded []byte) []byte {
 	t.Helper()
@@ -766,11 +753,6 @@ func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
 		t.Fatalf("read alice's answers on /api/v2: status=%d body=%s", v2Response.Code, v2Response.Body.String())
 	}
 	v2 := recordedAnswersRead(t, v2Response)
-	for _, property := range []string{"event_id", "through_token", "waiting_on_person"} {
-		if strings.Contains(string(v2), `"`+property+`"`) {
-			t.Fatalf("the recorded /api/v2 answers read carries %s, which only /api/v1 carries:\n%s", property, v2)
-		}
-	}
 	if strings.Count(string(v2), `"ask_id"`) != 3 {
 		t.Fatalf("the recorded /api/v2 answers read holds %d items, want the three /api/v1 lists:\n%s",
 			strings.Count(string(v2), `"ask_id"`), v2)
@@ -817,5 +799,73 @@ func requireRecordedAnswersRead(t *testing.T, path string, got []byte) {
 	if !bytes.Equal(got, want) {
 		t.Fatalf("%s differs from the answers read this run served; when the change is meant, rewrite it with %s:\n%s",
 			path, rewrite, got)
+	}
+}
+
+func TestAnAgreementWithADecisionIsNoneWithAnAnswer(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "APART", "An answer and a decision", "A spec")
+	askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport?")
+	browserAnswer(t, handler, askID, "alice", "Yes", nil)
+	event := apitest.AnswerEventIDsOf(t, database, askID)[0]
+	agreeWith(t, handler, "alice", askID, event, true)
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		decision := agreements.Decision{BlockID: "d1", TextSHA256: "words", ChangedVersion: 1}
+		if err := tx.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1`, issue.Key).Scan(&decision.ArtifactID); err != nil {
+			return err
+		}
+		_, _, err := agreements.Agree(t.Context(), tx, "alice", decision, agreements.Maker{})
+		return err
+	}); err != nil {
+		t.Fatalf("alice agrees with a decision: %v", err)
+	}
+	var stored int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from agreements where login = 'alice'`).Scan(&stored); err != nil || stored != 2 {
+		t.Fatalf("alice has %d agreements (%v), want one with the answer and one with the decision", stored, err)
+	}
+	if read := agreementsOf(t, handler, "alice", ""); read.Total != 1 || len(read.Rows) != 1 || read.Rows[0].AnswerEventID != event {
+		t.Errorf("alice's agreements with answers = %+v, want the one on answer event %d", read, event)
+	}
+}
+
+func TestASecondAgentsAgreementWithAnAnswerNamesThatAgent(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "AGENTS", "Two agents of one person", "A spec")
+	askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport?")
+	browserAnswer(t, handler, askID, "alice", "Yes", nil)
+	event := apitest.AnswerEventIDsOf(t, database, askID)[0]
+	type agent struct{ token, session, name string }
+	agents := make([]agent, 2)
+	for index, name := range []string{"first-helper", "second-helper"} {
+		minted := apitest.MintPersonalToken(t, handler, "alice", name, []string{model.ScopePerson, model.ScopeApprove})
+		agents[index] = agent{token: minted.Token, session: "session-" + name, name: name}
+	}
+	marks := func(by agent, agreed bool) agreementWrite {
+		t.Helper()
+		return tokenMarks(t, handler, by.token, by.session, askID, event, agreed)
+	}
+
+	first := marks(agents[0], true)
+	requireMadeThrough(t, "the first agent's agreement", first.ThroughToken, agents[0].session, agents[0].name)
+	second := marks(agents[1], true)
+	requireMadeThrough(t, "the second agent's agreement as the route answers it", second.ThroughToken, agents[1].session, agents[1].name)
+	requireMadeThrough(t, "the second agent's agreement in the read", markOf(t, agreementsOf(t, handler, "alice", ""), event).ThroughToken, agents[1].session, agents[1].name)
+	if *second.AgreedAt != *first.AgreedAt {
+		t.Errorf("the second agent's agreement is of %s, want the time of the first, %s", *second.AgreedAt, *first.AgreedAt)
+	}
+	own := agreeWith(t, handler, "alice", askID, event, true)
+	requireMadeInBrowser(t, "alice's own agreement after her agents'", own.ThroughToken)
+	if *own.AgreedAt == *first.AgreedAt {
+		t.Errorf("alice's own agreement keeps the time %s of her agent's", *own.AgreedAt)
+	}
+	for _, by := range agents {
+		if off := marks(by, false); !off.Agreed || off.AgreedAt == nil || *off.AgreedAt != *own.AgreedAt || off.ThroughToken != nil {
+			t.Errorf("%s takes back alice's own agreement and gets %+v, want that it stands since %s", by.name, off, *own.AgreedAt)
+		}
+	}
+	if mark := markOf(t, agreementsOf(t, handler, "alice", ""), event); mark.ThroughToken != nil {
+		t.Errorf("alice's own agreement names the agent %v after her agents tried to take it back", mark.ThroughToken)
 	}
 }
