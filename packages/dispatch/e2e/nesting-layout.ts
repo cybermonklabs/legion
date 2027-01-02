@@ -286,6 +286,10 @@ export async function openLayoutPage(
 ): Promise<LayoutPage> {
   const context = await asUser(browser, "alice", { viewport });
   const page = await context.newPage();
+  await page.route(/IssueQueryTable/, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await route.continue();
+  });
   await page.addInitScript(() => {
     window.__dispatchEditorHandles = new WeakMap();
   });
