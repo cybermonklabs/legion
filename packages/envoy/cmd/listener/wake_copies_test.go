@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -807,9 +808,11 @@ func TestAListenerStartedWithTheHostRoleStoresARouteWakeOnTheSharedSubjectAlone(
 			Harness: "omp", StartedAt: "2026-12-09T00:00:00Z",
 		})
 		listener.awaitEndpoints(t, true)
+		// An endpoint drops a request whose answer would go outside Dispatch's own inbox.
+		dispatch := testnats.Connect(t, reader.Conn.ConnectedUrl(), natsgo.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(endpointsMachine)))
 		request := resolveRequest(dispatchItem(target), target, map[string]any{"handoff": false})
 		testwait.Until(t, "the listener to answer Dispatch that it knows no session "+target, func() (map[string]any, bool) {
-			got := askEndpoint(t, reader.Conn, native.DispatchEndpointSendsResolve, request)
+			got := askEndpoint(t, dispatch, native.DispatchEndpointSendsResolve, request)
 			return got, got["outcome"] == listenerwire.DispatchOutcomeUnknown
 		})
 		return wakeKindAgent, "session", target
