@@ -1,6 +1,6 @@
 # Optional servers for a target
 
-`go_test`, `harness_test` and `deadline_test` (and so `with_tools_test`, which passes it on) accept `services = ["postgres"]`, `["postgres17"]`, `["postgres_bun"]`, `["postgres_large"]`, `["postgres_pg_stat"]`, `["postgres_dispatch"]`, `["postgres_dispatch_large"]`, `["seaweedfs"]`, `["moto"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
+`go_test`, `harness_test` and `deadline_test` (and so `with_tools_test`, which passes it on) accept `services = ["postgres"]`, `["postgres17"]`, `["postgres_bun"]`, `["postgres_large"]`, `["postgres_pg_stat"]`, `["postgres_dispatch"]`, `["postgres_dispatch_daemon"]`, `["postgres_dispatch_large"]`, `["seaweedfs"]`, `["moto"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
 `bun_test` uses the same wrapper.
 `bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
 The macros wrap an opted-in target in a `rules_itest` `service_test`.
@@ -67,6 +67,10 @@ With remote execution, the workers build and restore the archive, and the image 
 `postgres_dispatch_client` uses the same template and pins the snapshot action to the Bazel client so a test with `requires-docker` restores it on a machine with the same GNU libc version.
 The archive records the version it was made with, and a server on a machine of another version refuses it and names both; `pg_server_other_libc_test` checks that.
 `storetest` checks the template's name and full digest before the first test and refuses an absent or stale one; it never migrates a replacement.
+`postgres_dispatch_daemon` (`//bazel/postgres:server_dispatch_daemon`) holds the same Dispatch template and the daemon's test template (`packages/daemon/internal/testpg/daemontemplate`).
+Its `PostgresSnapshot` action (`//bazel/postgres:dispatch_daemon_snapshot`) runs Dispatch's builder and then the daemon's (`//packages/daemon/internal/testpg/cmd/buildtemplate`), with the clock at the later of the two newest migrations.
+The service sets `LEGION_TEST_BAZEL_TEMPLATE=1`: a daemon test process there (`testpg.Main`) clones the template `legion_daemon_snapshot`, loads its SQL checks from its first clone, and migrates nothing; it fails if the server has no such template.
+The five parts of the live owner-steps client proof (`scripts/e2e/lib/proofs.bzl`) use it, so each part spends none of its 60 s on either migration.
 
 The archive's bytes depend only on its inputs, so test results are shared between machines that each built it; `dispatch_snapshot_bytes_test` builds it again and compares, against another machine's build where the archive came from Bazel's cache.
 The action's server runs with `fixed_clock.c` preloaded: its clock stands at the newest migration's time, and `initdb` gets a fixed process id and fixed random bytes, from which PostgreSQL makes the system identifier, the login nonce and the password's salt.

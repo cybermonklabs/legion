@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg/daemontemplate"
 	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -31,20 +32,10 @@ func PreparedName(t testing.TB) string {
 	return shared.PreparedName(t)
 }
 
-// ClonePrepared clones a prepared daemon database and loads this process's SQL checks from it.
+// ClonePrepared clones a prepared daemon database; the first clone loads this process's SQL checks.
 func ClonePrepared(t testing.TB, prefix, name string) string {
 	t.Helper()
-	dsn := shared.ClonePrepared(t, prefix, name)
-	ctx := t.Context()
-	st, err := store.Open(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open the cloned template: %v", err)
-	}
-	defer st.Close()
-	if err := sqlcheck.Load(ctx, st.Pool()); err != nil {
-		t.Fatal(err)
-	}
-	return dsn
+	return shared.ClonePrepared(t, prefix, name)
 }
 
 func CloneStore(t testing.TB, prefix string) *store.Store {
@@ -124,19 +115,21 @@ func Held(t testing.TB, ctx context.Context) context.Context {
 	return ctx
 }
 
+// Main runs run with the daemon's template: a Bazel snapshot's where the test's server holds one
+// (daemontemplate.SnapshotName), or else one the process makes with daemontemplate.Migrate.
 func Main(prefix string, run func() int) int {
-	return shared.Main(prefix, func(ctx context.Context, dsn string) error {
-		st, err := store.Open(ctx, dsn)
-		if err != nil {
-			return fmt.Errorf("open the template database: %w", err)
-		}
-		defer st.Close()
-		if _, err := st.Migrate(ctx); err != nil {
-			return err
-		}
-		if err := st.BuildClaimIndexes(ctx); err != nil {
-			return err
-		}
-		return sqlcheck.Load(ctx, st.Pool())
+	return shared.MainWith(prefix, testdb.Steps{
+		Migrate:  daemontemplate.Migrate,
+		Load:     loadChecks,
+		Snapshot: daemontemplate.SnapshotName,
 	}, func() int { return sqlcheck.Check(run) })
+}
+
+func loadChecks(ctx context.Context, dsn string) error {
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		return fmt.Errorf("open a database of the template's form: %w", err)
+	}
+	defer st.Close()
+	return sqlcheck.Load(ctx, st.Pool())
 }

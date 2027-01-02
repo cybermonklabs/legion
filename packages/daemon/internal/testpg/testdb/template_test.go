@@ -31,9 +31,9 @@ func (w *cloneWait) Fatalf(format string, args ...any) {
 // as started, so a Clone of its prefix waits for a spare that never comes, with no server.
 func idleTemplate(prefix string) *Template {
 	s := &Template{
-		prefix:  prefix,
-		migrate: func(context.Context, string) error { return nil },
-		spare:   make(chan spareClone),
+		prefix: prefix,
+		steps:  Steps{Migrate: func(context.Context, string) error { return nil }},
+		spare:  make(chan spareClone),
 	}
 	s.once.Do(func() {})
 	s.startSpares.Do(func() {})

@@ -11,8 +11,9 @@ LEGION_TEST_PG_DSN names. The target hands it each of those instead:
 - loopbackhost, which claims the broker's loopback address, in LEGION_E2E_LOOPBACKHOST;
 - the Envoy commands the proof declares, built by Bazel and named in its LEGION_TEST_BUILD_* runfiles;
 - a PostgreSQL server of the target's own, which sets LEGION_TEST_PG_DSN: the postgres service, or
-  postgres_dispatch, which also holds Dispatch's migrated template, so a scratch Dispatch of this
-  build starts on a copy of it and the run boots no Dispatch to make the template;
+  postgres_dispatch_daemon, which also holds Dispatch's migrated template and the daemon's, so a
+  scratch Dispatch of this build starts on a copy of the one and the driver clones the other, and
+  the run migrates neither;
 - the pinned jj, which the daemon's boot requires, and libpq for the loopback guard.
 
 So the run builds nothing and reaches no network, and Bazel reuses a pass until an input changes.
@@ -73,7 +74,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         that part directly from the read-only runfiles.
       args: the entry script's further arguments, for a proof that uses the checkout's CLI.
       services: the PostgreSQL service the run gets (bazel/go/services.bzl): postgres, or
-        postgres_dispatch for a driver whose scratch Dispatch runs this build's Dispatch.
+        postgres_dispatch_daemon for a driver whose scratch Dispatch runs this build's Dispatch.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
@@ -274,10 +275,11 @@ def live_proofs():
             part = part,
             cli = True,
             # Each part's scratch Dispatch runs this build's Dispatch (LEGION_TEST_BUILD_DISPATCH),
-            # so it can start on a copy of the service's migrated template. Under postgres, each
-            # run first booted Dispatch to make that template: 6 s on an idle machine and 13 s in a
-            # loaded CI job, of the 60 s deadline.
-            services = ["postgres_dispatch"],
+            # so it can start on a copy of the service's migrated Dispatch template, and the driver
+            # clones the service's migrated daemon template. Under postgres, each run booted
+            # Dispatch to make the one (6 s idle, 13 s in a loaded CI job) and migrated the other
+            # (1.6 s idle, 7.3 s under load), of the 60 s deadline.
+            services = ["postgres_dispatch_daemon"],
         )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
