@@ -169,14 +169,14 @@ func (s *taskStart) read(ctx context.Context) error {
 	s.c = s.m.View().Claim
 	serving := s.serving()
 	programRole := s.role
-	if w.agentProgramRole != nil && !claim.IsBuiltin(s.role) {
+	if w.agentProgramOf != nil && !claim.IsBuiltin(s.role) {
 		var err error
 		if s.served, err = w.servedTaskRole(ctx, w.outbox.supervisor.deps.Specs, serving, s.role, s.snapshot, s.attempt, s.issue, s.binding.Repository); err != nil {
 			return err
 		}
 		programRole = s.served.typeServes
 	}
-	s.way = nextAgentWay(w.agentProgramRole, rt, s.c.Token, programRole)
+	s.way = nextAgentWay(w.agentProgramOf, rt, s.c.Token, programRole)
 
 	s.opening = openingPullForDefaultCheck(s.snapshot, s.attempt)
 	plannedPull := s.opening == nil && taskHasPlannedPull(s.attempt)
@@ -243,7 +243,7 @@ func (s *taskStart) readWorker() {
 	f.RunsByCommand = s.w.agentRunOrdered(c.Token, c.Generation)
 	serving.Locator = nil
 	f.StartsByCommand = supervise.TaskByCommand(serving, s.way.program != "", false)
-	f.StartsForMessage = configuredByCommand(s.w.agentProgramRole, c)
+	f.StartsForMessage = configuredByCommand(s.w.agentProgramOf, c)
 	f.NeedsNewProcess = s.needsNewProcess()
 	switch p := c.Pending; {
 	case p == nil:
@@ -632,7 +632,7 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 		roleType = string(s.served.def.Type)
 	}
 	text, err := renderTaskLaunchBrief(s.snapshot, s.attempt, launch, s.confirmed,
-		taskTextOptions{CommentReviews: w.outbox.supervisor.deps.CommentReviews, TaskByCommand: step.ByCommand, ServesAs: s.served.typeServes, RoleType: roleType, Branch: branch})
+		taskTextOptions{CommentReviews: w.outbox.supervisor.deps.CommentReviews, TaskByCommand: step.ByCommand, ServesAs: s.served.typeServes, RoleType: roleType, Runs: s.c.Role, Branch: branch})
 	if err != nil {
 		return delivery, false, err
 	}
@@ -698,6 +698,11 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 	}
 	if err := w.bootStore.RecordTaskSession(ctx, s.launch, s.binding.Session); err != nil || step.NoticeOnly {
 		return err
+	}
+	if s.facts.Worker.State == taskgraph.WorkerInTurn {
+		// The agent can begin the task in this turn, and the holds of its pod know a task only from a look after
+		// its bind. A free worker's next turn brings that look.
+		w.readTaskIssueAgain(s.snapshot.Issue)
 	}
 	if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
 		return err

@@ -263,6 +263,14 @@ const (
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
 		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
+	pullRequestHeadIdentityPrefix      = "pull-request-head-identity:"
+	PullRequestHeadIdentityAdvisoryKey = `hashtextextended('` + pullRequestHeadIdentityPrefix + `' || $1::text, 0)`
+
+	pullRequestHeadIdentitiesSQL = `
+	select pg_advisory_xact_lock(key)
+	from (select distinct hashtextextended('` + pullRequestHeadIdentityPrefix + `' || id_pair, 0) as key
+		from unnest($1::text[]) as pull(id_pair)
+		order by key offset 0) keys`
 	ciLossesSQL = `
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('ci-loss:' || receipt, 0) as key
@@ -399,11 +407,10 @@ var (
 		KeyCapturedAt: "4a975a39f108",
 		Statements:    []Statement{{Exclusive, Transaction, dependencyTreeExclusive}, {Shared, Transaction, dependencyTreeShared}},
 	}
-	// An ordinary move takes one project's IssueRank key, waiting. A create only tries that key, after
-	// its last owner lock (boardrank.LockLast). A move between equal
-	// neighbours, after its owner locks, tries the keys of the moved issue's project and of each
-	// project of the run it renumbers (boardrank.TryRankKeys), a try added after the row's keys
-	// were captured.
+	// A create and a move take the IssueRank key of each project whose ranks they set, after their
+	// last owner lock, and only try it. A move between equal neighbours takes those of the moved
+	// issue's project and of each project of the run it renumbers. The try was added after the row's
+	// keys were captured.
 	IssueRank = Row{
 		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A project's place in the one board order across every project: the rank a create or a move gives an issue of the project, and the ranks a move between equal neighbours gives the run it renumbers.", ChanceMeeting: chance32,
@@ -467,7 +474,7 @@ var (
 	}
 	DeployProgram = Row{
 		Name: "deploy-program", Key: single(extendedHash("deploy:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:            "Deploy writes of one program of a repository and the generation each records; two programs of one repository record their deploys side by side. A close whose checks of the live deploy name programs holds each named program's key shared while it compares their current deploys, each asked for in a call of its own, repositories in the order of their names. No transaction holds two program keys exclusive: the one exclusive take is a deploy write's (internal/dispatch/delivery/deploys.go:78), once in each transaction of RecordDeploy (:123) and of RecordProductionDeploys (:229, which records several deploys of one program under it), and a close takes program keys shared only (:90-94). A wait over two program keys, one of them exclusive, could still meet a close in 40P01: a close over repositories A and B, in that order of names, holds a program key Q of A shared and asks for B's set key exclusive (deploy-program-set); a deploy write of a program P of B holds that set key shared and asks for P exclusive; a wait that holds P and asks for Q exclusive closes the ring. So a wait over two or more of this row's keys takes them all shared. Such a wait meets no ring through granted locks: of the locks held, only a deploy write's one program key exclusive conflicts with it, and what that write asks for after its program key, the owner locks of the repository's projects (events' AppendOnProjects), comes later in the published order. It can still queue behind a deploy write's exclusive request that itself waits, such as one for the key Q that the close above holds shared; where that queue closes a cycle, Postgres reorders it at its deadlock check, so the wait ends in no 40P01, but it can wait until deadlock_timeout, and a shorter statement_timeout can end it first.",
+		Guards:            "Deploy writes of one program of a repository and the generation each records; two programs of one repository record their deploys side by side. A close whose checks of the live deploy name programs holds each named program's key shared while it compares their current deploys, each asked for in a call of its own, repositories in the order of their names. No transaction holds two program keys exclusive: the one exclusive take is a deploy write's (delivery.lockDeployProgram), once in each transaction of RecordDeploy and of RecordProductionDeploys (which records several deploys of one program under it), and a close takes program keys shared only (delivery.LockCheckedDeploys). A wait over two program keys, one of them exclusive, could still meet a close in 40P01: a close over repositories A and B, in that order of names, holds a program key Q of A shared and asks for B's set key exclusive (deploy-program-set); a deploy write of a program P of B holds that set key shared and asks for P exclusive; a wait that holds P and asks for Q exclusive closes the ring. So a wait over two or more of this row's keys takes them all shared. Such a wait meets no ring through granted locks: of the locks held, only a deploy write's one program key exclusive conflicts with it, and what that write asks for after its program key, the owner locks of the repository's projects (events' AppendOnProjects), comes later in the published order. It can still queue behind a deploy write's exclusive request that itself waits, such as one for the key Q that the close above holds shared; where that queue closes a cycle, Postgres reorders it at its deadlock check, so the wait ends in no 40P01, but it can wait until deadlock_timeout, and a shorter statement_timeout can end it first.",
 		ChanceMeeting:     chance64,
 		KeyCapturedAt:     "87ea56b8",
 		Statements:        []Statement{{Exclusive, Transaction, deployProgramSQL}, {Shared, Transaction, deployProgramShared}},
@@ -620,6 +627,12 @@ var (
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "7481eb71",
 		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
+	}
+	PullRequestHeadIdentity = Row{
+		Name: "pull-request-head-identity", Key: single(extendedHash(pullRequestHeadIdentityPrefix)), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "Plan selection and publication of the original pull request's head, including its first observation under a new repository name.",
+		ChanceMeeting: chance64,
+		Statements:    []Statement{{Exclusive, Transaction, pullRequestHeadIdentitiesSQL}},
 	}
 	MergeWindowPostBudget = Row{
 		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -841,7 +854,7 @@ var Rows = []*Row{
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
-	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
+	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &PullRequestHeadIdentity, &MergeWindowPostBudget, &PriorityMembers,
 	&PersonNodesSession, &PersonNodesPerson,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
 	&SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,

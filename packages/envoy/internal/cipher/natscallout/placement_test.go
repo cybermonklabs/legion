@@ -931,7 +931,7 @@ func unknownPlacedKinds(placements []natslayout.Placement, known []string) []nat
 
 // Each placement of each step's declaration names a kind this auth service knows: a kind config
 // declares (config.NATSServiceKinds), a kind natsgrant names that config does not admit,
-// ClickHouse's reader, a session or a static user; a misspelt kind is caught. Each placement of a
+// ClickHouse's reader, a session, a program, a backup or a static user; a misspelt kind is caught. Each placement of a
 // kind config declares names a CONNECT user that asks for an entry of that kind, so the occupant
 // it places is one a client can present.
 func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
@@ -940,7 +940,7 @@ func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
 	require.Contains(t, kinds, config.NATSListener)
 	known := []string{
 		natsgrant.KindClickHouse, natsgrant.KindCatchupCensus, natslayout.KindSession,
-		natslayout.KindStatic, natslayout.KindBackup,
+		natslayout.KindStatic, natslayout.KindBackup, natslayout.KindProgram,
 	}
 	for _, kind := range kinds {
 		known = append(known, string(kind))

@@ -1,4 +1,4 @@
-import type { Agent } from "../../../api/types";
+import type { Agent } from "@legion/contracts";
 import { compareTimestamps } from "../../../lib/timestamps";
 import type { NeedsYouBySession } from "../ask-tally";
 

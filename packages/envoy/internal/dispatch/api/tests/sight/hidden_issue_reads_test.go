@@ -335,37 +335,76 @@ func TestAnIssuesChildrenAndTheirBlockersLeaveOutAHiddenIssue(t *testing.T) {
 	}
 }
 
-func TestAProjectsDaemonReadsItsHiddenProjectForAPersonWhoDoesNotSeeIt(t *testing.T) {
-	t.Parallel()
-	reads := newHiddenIssueReads(t)
-	const other = "SEALED"
+const sealedProject = "SEALED"
+
+type daemonIssueReads struct {
+	*hiddenIssueReads
+	caller  *testserver.BrokerCaller
+	readers []daemonIssueReader
+}
+
+type daemonIssueReader struct {
+	token string
+	sees  bool
+}
+
+func newDaemonIssueReads(t *testing.T) *daemonIssueReads {
+	t.Helper()
+	reads := &daemonIssueReads{hiddenIssueReads: newHiddenIssueReads(t), caller: testserver.NewBrokerCaller(t)}
 	apitest.RequireTaken(t, "file a second project", reads.Rig.AsPerson(t, http.MethodPost, "/api/v1/projects",
-		map[string]any{"key": other, "name": "A second hidden project"}), http.StatusCreated)
+		map[string]any{"key": sealedProject, "name": "A second hidden project"}), http.StatusCreated)
 	const sealedTitle = "Blocks from a second hidden project"
 	sealed := apitest.CreatedIssue(t, sealedTitle, reads.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": other, "title": sealedTitle, "parent": reads.Seen.Issue, "force": true})).Key
+		map[string]any{"project": sealedProject, "title": sealedTitle, "parent": reads.Seen.Issue, "force": true})).Key
 	waiting := "/api/v2/issues/" + reads.waitingChild
 	apitest.RequireTaken(t, "the second project's issue blocks too", reads.Rig.AsPerson(t, http.MethodPatch, waiting,
 		map[string]any{"needs_add": []string{sealed}}), http.StatusOK)
-	apitest.AccessWrite(t, reads.Rig.Database, "make "+other+" private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(t.Context(), tx, reads.Rig.Deps.Events, other, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+	apitest.AccessWrite(t, reads.Rig.Database, "make "+sealedProject+" private", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, reads.Rig.Deps.Events, sealedProject, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
 	if own := reads.Rig.AsPerson(t, http.MethodGet, waiting, nil); !strings.Contains(own.Body.String(), sealed) {
-		t.Fatalf("the owner of %s does not read %s among the blockers: %.600s", other, sealed, own.Body)
+		t.Fatalf("the owner of %s does not read %s among the blockers: %.600s", sealedProject, sealed, own.Body)
 	}
 
-	caller := testserver.NewBrokerCaller(t)
-	daemon, agent := testserver.LiveDaemonTokenOf(caller.Jkt, apitest.SightHidden), apitest.LiveNamedToken(caller.Jkt)
+	daemon, agent := testserver.LiveDaemonTokenOf(reads.caller.Jkt, apitest.SightHidden), apitest.LiveNamedToken(reads.caller.Jkt)
 	daemon.Person, agent.Person, agent.Projects = apitest.SightOutsider, apitest.SightOutsider, []string{apitest.SightHidden}
 	const daemonToken, agentToken = "the-daemon-of-the-hidden-project", "an-outsiders-agent-that-names-it"
 	reads.Rig.Broker.Says(daemonToken, daemon)
 	reads.Rig.Broker.Says(agentToken, agent)
+	reads.readers = []daemonIssueReader{{daemonToken, true}, {agentToken, false}}
+	return reads
+}
+
+func (reads *daemonIssueReads) answer(t *testing.T, target string, reader daemonIssueReader) *httptest.ResponseRecorder {
+	t.Helper()
+	answer := reads.Rig.Serve(reads.caller.Presenting(t, http.MethodGet, target, reader.token, nil))
+	apitest.RequireTaken(t, "GET "+target+" with "+reader.token, answer, http.StatusOK)
+	return answer
+}
+
+type issueItems struct {
+	Items []displaymodel.IssueSummary `json:"items"`
+}
+
+func TestAProjectsDaemonReadsItsHiddenProjectForAPersonWhoDoesNotSeeIt(t *testing.T) {
+	t.Parallel()
+	reads := newDaemonIssueReads(t)
+	const secondAlone = "/issues?project=" + apitest.SightHidden + "&limit=1&offset=1"
+	second := listedIssueKeys(slices.Concat(
+		apitest.DecodeAnswer[struct {
+			Issues []displaymodel.IssueSummary `json:"issues"`
+		}](t, []byte(reads.read(t, "/api/v1"+secondAlone, apitest.SightControl))).Issues,
+		apitest.DecodeAnswer[issueItems](t, []byte(reads.read(t, "/api/v2"+secondAlone, apitest.SightControl))).Items))
+	if len(second) != 2 {
+		t.Fatalf("a member of HIDDEN reads %v as its second issue in the two lists, want one issue in each", second)
+	}
+	waiting := "/api/v2/issues/" + reads.waitingChild
 	past := "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
 	for _, read := range []struct{ target, names string }{
 		{"/api/v1/issues", reads.HiddenChild},
 		{"/api/v1/issues?include=steps", reads.HiddenChild},
-		{"/api/v1/issues?project=" + apitest.SightHidden + "&limit=1&offset=1", apitest.SightHidden + "-"},
+		{"/api/v1" + secondAlone, second[0]},
 		{"/api/v1/issues?project=" + apitest.SightSeen, reads.Hidden.Issue},
 		{"/api/v1/issues?advances=" + hiddenReadsPriority + "&limit=20", reads.Hidden.Issue},
 		{"/api/v1/issues?parent=" + reads.Seen.Issue, reads.HiddenChild},
@@ -378,19 +417,57 @@ func TestAProjectsDaemonReadsItsHiddenProjectForAPersonWhoDoesNotSeeIt(t *testin
 		{"/api/v2/issues/" + reads.Seen.Issue + "?include=children", reads.HiddenChild},
 		{"/api/v2/issues/" + reads.Seen.Issue + "?include=children", reads.Hidden.Issue},
 		{"/api/v1/issues/" + reads.Seen.Issue + "/map", reads.HiddenChild},
+		{"/api/v2/issues", reads.HiddenChild},
+		{"/api/v2" + secondAlone, second[1]},
+		{"/api/v2/issues?project=" + apitest.SightSeen, reads.Hidden.Issue},
+		{"/api/v2/issues?advances=" + hiddenReadsPriority + "&limit=20", reads.Hidden.Issue},
+		{"/api/v2/issues?parent=" + reads.Seen.Issue, reads.HiddenChild},
+		{"/api/v2/issues?" + past, reads.HiddenChild},
+		{"/api/v2/issues?" + past + "&parent=" + reads.Seen.Issue, reads.HiddenChild},
 	} {
-		for _, reader := range []struct {
-			token string
-			sees  bool
-		}{{daemonToken, true}, {agentToken, false}} {
-			answer := reads.Rig.Serve(caller.Presenting(t, http.MethodGet, read.target, reader.token, nil))
-			apitest.RequireTaken(t, "GET "+read.target+" with "+reader.token, answer, http.StatusOK)
-			body := answer.Body.String()
+		for _, reader := range reads.readers {
+			body := reads.answer(t, read.target, reader).Body.String()
 			if strings.Contains(body, read.names) != reader.sees {
 				t.Errorf("GET %s names %s to %s: %t, want %t: %.600s", read.target, read.names, reader.token, !reader.sees, reader.sees, body)
 			}
-			if strings.Contains(body, other+"-") {
-				t.Errorf("GET %s names an issue of %s, which the token does not name, to %s: %.600s", read.target, other, reader.token, body)
+			if strings.Contains(body, sealedProject+"-") {
+				t.Errorf("GET %s names an issue of %s, which the token does not name, to %s: %.600s", read.target, sealedProject, reader.token, body)
+			}
+		}
+	}
+}
+
+func TestAProjectsDaemonReadsTheIssuesOfItsHiddenProjectPageByPage(t *testing.T) {
+	t.Parallel()
+	reads := newDaemonIssueReads(t)
+	const label = "legion"
+	apitest.RequireTaken(t, "label "+reads.Hidden.Issue, apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, "/api/v2/issues/"+reads.Hidden.Issue,
+		map[string]any{"labels": []string{label}}, apitest.SightControl), http.StatusOK)
+	for _, reader := range reads.readers {
+		for _, list := range []string{
+			"project=" + apitest.SightHidden,
+			"project=" + apitest.SightHidden + "&label=" + label + "&status=triage&status=todo",
+			"parent=" + reads.Seen.Issue,
+		} {
+			want := listedIssueKeys(apitest.DecodeAnswer[[]displaymodel.IssueSummary](t, reads.answer(t, "/api/v1/issues?"+list, reader).Body.Bytes()))
+			if slices.ContainsFunc(want, func(key string) bool { return strings.HasPrefix(key, apitest.SightHidden+"-") }) != reader.sees {
+				t.Fatalf("GET /api/v1/issues?%s names %v to %s, want an issue of HIDDEN there: %t", list, want, reader.token, reader.sees)
+			}
+			slices.Sort(want)
+			for _, form := range []string{"limit=250", "limit=250&continuation=true", "limit=1&continuation=true&include=steps"} {
+				var got []string
+				for target := "/api/v2/issues?" + list + "&" + form; target != ""; {
+					answer := reads.answer(t, target, reader)
+					got = append(got, listedIssueKeys(apitest.DecodeAnswer[issueItems](t, answer.Body.Bytes()).Items)...)
+					target = ""
+					if strings.Contains(strings.Join(answer.Header().Values("Link"), " "), `rel="next"`) {
+						target, _ = apitest.NextTargetOf(t, answer)
+					}
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, want) {
+					t.Errorf("GET /api/v2/issues?%s&%s names %v to %s, want what /api/v1/issues names: %v", list, form, got, reader.token, want)
+				}
 			}
 		}
 	}

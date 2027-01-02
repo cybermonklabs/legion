@@ -97,7 +97,8 @@ type Reader struct {
 	// more. CheckTooOld means that the rights are not known because their last check is too old, and
 	// NoToken that the session has no token. All three count only for the results of a check and for the
 	// projects of an event that reached no session, and only where such a project is public. ReaderOf sets
-	// none of them.
+	// none of them. The role service sets TokenProjects to the projects of the copy's record, once it has
+	// judged that the reader may see each of them.
 	TokenProjects        []string
 	CheckTooOld, NoToken bool
 

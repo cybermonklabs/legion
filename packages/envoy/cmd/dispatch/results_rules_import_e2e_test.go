@@ -260,9 +260,17 @@ func TestResultsRulesImportTheMap(t *testing.T) {
 			held <- ended{run, err}
 		}()
 		testwait.Receive(t, "the first sync's read of the blob of "+staleCommit, hold.reached)
+		expired, err := server.database.Pool.Exec(testwait.Context(t), `
+			update architecture_sources set read_claim_until = clock_timestamp()
+			where project_key = 'RRI' and repo = $1 and read_claim_until > clock_timestamp()
+		`, rulesRepo)
+		if err != nil || expired.RowsAffected() != 1 {
+			t.Fatalf("expire the held sync's claim before the second sync: %v, %d rows", err, expired.RowsAffected())
+		}
 		server.github.setMain(freshCommit, fresh)
+		want := fmt.Sprintf("Synced RRI architecture from %s@main: commit %s", rulesRepo, freshCommit)
 		run := server.dispatchAt(t, second, "architecture-sync", "--project", "RRI")
-		if want := fmt.Sprintf("Synced RRI architecture from %s@main: commit %s", rulesRepo, freshCommit); run.code != 0 || !strings.Contains(run.stdout, want) {
+		if run.code != 0 || !strings.Contains(run.stdout, want) {
 			t.Fatalf("the second process's dispatch architecture-sync exited %d, want 0 and %q:\n%s", run.code, want, run.said())
 		}
 		close(hold.release)
@@ -271,8 +279,8 @@ func TestResultsRulesImportTheMap(t *testing.T) {
 			t.Fatal(overtaken.err)
 		}
 		t.Logf("the held dispatch architecture-sync: exit %d:\n%s", overtaken.run.code, overtaken.run.said())
-		if overtaken.run.code != 0 {
-			t.Errorf("the held dispatch architecture-sync exited %d, want 0", overtaken.run.code)
+		if overtaken.run.code != 0 || !strings.Contains(overtaken.run.stdout, want) {
+			t.Errorf("the held dispatch architecture-sync exited %d, want 0 and %q:\n%s", overtaken.run.code, want, overtaken.run.said())
 		}
 		server.requireMap(t, stored, freshVersion)
 	})
