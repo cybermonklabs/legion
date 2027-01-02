@@ -27,7 +27,7 @@ type NatsServiceArgs struct {
 	ServerArgs    []string           `pulumi:"serverArgs,optional"`
 	ConfigPath    *string            `pulumi:"configPath,optional"`
 
-	NatsImage              string             `pulumi:"natsImage"`
+	NatsImage              string             `pulumi:"natsImage,optional"`
 	TailscaleImage         string             `pulumi:"tailscaleImage"`
 	TailnetHostname        string             `pulumi:"tailnetHostname"`
 	TailnetTags            []string           `pulumi:"tailnetTags"`
@@ -81,7 +81,7 @@ type NatsServiceArgs struct {
 }
 
 func (a *NatsServiceArgs) Annotate(an infer.Annotator) {
-	an.Describe(&a.Authorization, "Required at runtime. Include at least one user with a public NKey. Every publish or subscribe allow subject for noAuthUser must start with a literal subject token.")
+	an.Describe(&a.Authorization, "Required at runtime. Include at least one user with a public NKey. Every publish or subscribe allow subject for noAuthUser must start with a literal subject token, and noAuthUser is refused beside callout.")
 }
 
 type NatsService struct {
@@ -94,6 +94,7 @@ type NatsService struct {
 	InternalUrl           pulumi.StringOutput      `pulumi:"internalUrl"`
 	InternalUrls          pulumi.StringArrayOutput `pulumi:"internalUrls"`
 	NatsReplicas          pulumi.IntOutput         `pulumi:"natsReplicas"`
+	ServerNames           pulumi.StringArrayOutput `pulumi:"serverNames"`
 	WebsocketUrl          pulumi.StringOutput      `pulumi:"websocketUrl"`
 	WebsocketDnsName      pulumi.StringOutput      `pulumi:"websocketDnsName"`
 	AlarmTopicArn         pulumi.StringOutput      `pulumi:"alarmTopicArn"`
@@ -291,6 +292,11 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	comp.TaskDefinitionArn = primary.task.Arn
 	comp.InternalUrl = primary.clientURL
 	comp.NatsReplicas = pulumi.Int(s.replicas).ToIntOutput()
+	serverNames, err := s.serverNames(args)
+	if err != nil {
+		return nil, err
+	}
+	comp.ServerNames = serverNames.ToStringArrayOutput()
 	comp.AlarmTopicArn = alarmTopic
 	comp.WebsocketUrl = pulumi.String("").ToStringOutput()
 	comp.WebsocketDnsName = pulumi.String("").ToStringOutput()

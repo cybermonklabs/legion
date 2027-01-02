@@ -51,9 +51,8 @@ type WindowReconcile struct {
 	rulesMu             sync.Mutex
 	readinessWaitMu     sync.Mutex
 	readinessWaitWarned map[string]time.Time
-	readinessDueMu      sync.Mutex
-	readinessDueAt      map[string]time.Time
-	readinessComplete   map[string]bool
+	readinessScheduleMu sync.Mutex
+	readinessSchedules  map[string]windowReadinessSchedule
 	rules               *BranchRulesReader
 	events              WindowEventFeed
 	verdictAppID        string
@@ -182,11 +181,11 @@ const (
 //     subjects without waiting for the ordinary census and never records repository coverage.
 //   - With readiness enabled, readGitHubReadinessAtStart makes one complete read at start, tried
 //     again after a failed read with waits that double from one second up to five minutes, and,
-//     after a try that ran, sooner when a repository whose last read was complete is due again
-//     (a try that the lease refused waits its whole wait), until every readiness repository holds
-//     coverage. Then runGitHubReadinessSweep uses sweepLeases on its own schedule. A sweep reads
-//     each readiness repository on its own, at the same time as the others: at start and on each
-//     try again at once, and on the schedule once five minutes have passed since its last read
+//     after a try that ran, sooner when a repository whose last read renewed its coverage is due
+//     again (a try that the lease refused waits its whole wait), until every readiness repository
+//     holds coverage. Then runGitHubReadinessSweep uses sweepLeases on its own schedule. A sweep
+//     reads each readiness repository on its own, at the same time as the others: at start and on
+//     each try again at once, and on the schedule once five minutes have passed since its last read
 //     began. While the first read of another repository of the sweep has not ended, a repository
 //     whose read has ended reads again on that same rule. The sweep ends when its last first read
 //     ends: it cancels each second read still running, its completion stamp and a wait to ask
@@ -432,16 +431,6 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
 		return whole, err
 	}
-	// The pass records no rules on this row: each decision reads the rules GitHub applies to the
-	// default branch (mergewindow.Evaluator.ReadBranchRules) and records them there. The pass reads
-	// them only for its first check reads, whose required_check_started_at needs the required
-	// checks and their Apps at the moment of the read (withWindowCheckRules, windowCheckRulesOf).
-	stage = "branch rules"
-	rules, err := r.readRules(ctx, repo, queue.branch)
-	if err != nil {
-		return whole, err
-	}
-	ctx = withWindowCheckRules(ctx, windowCheckRules{repo: full, required: rules.Required, apps: rules.Checks.CheckApps})
 	keep := func(err error) error {
 		if moved {
 			return err
@@ -494,14 +483,6 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	}
 	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from pull_request_event_window_checks c
-		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
-			and not exists (select 1 from pull_request_heads h
-				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
-		full, queue.started, windowReplayHorizon); err != nil {
-		return whole, err
-	}
-	if _, err := r.pool.Exec(ctx, `
-		delete from pull_request_window_check_first_reads c
 		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
 			and not exists (select 1 from pull_request_heads h
 				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,

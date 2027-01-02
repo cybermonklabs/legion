@@ -196,11 +196,15 @@ func EncodeComparison(value Comparison) ([]byte, error) {
 
 // ReadReplaced reads the set of replaced names, including its conditional revision.
 func (s *Store) ReadReplaced(ctx context.Context, session string) (Record, Replaced, error) {
+	return replacedIn(session, func(key string) (Record, error) { return s.ReadRecord(ctx, key) })
+}
+
+func replacedIn(session string, read func(key string) (Record, error)) (Record, Replaced, error) {
 	key, err := recordKey("replaced", session)
 	if err != nil {
 		return Record{}, Replaced{}, err
 	}
-	record, err := s.ReadRecord(ctx, key)
+	record, err := read(key)
 	if err != nil || record.Value.Data == nil {
 		return record, Replaced{}, err
 	}

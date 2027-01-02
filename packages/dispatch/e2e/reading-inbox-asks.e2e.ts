@@ -90,7 +90,7 @@ test("ask-edit-history: an ask card's earlier wording draws every form of a stor
   await page.goto("/");
   const card = await askCard(page, ask.id);
   await card.getByText("Show 1 previous version").click();
-  const history = card.locator("details").filter({ hasText: "Show 1 previous version" });
+  const history = card.locator('[data-ask-history="edits"]');
   await expectReadsReferences(history, world, "link");
 });
 
@@ -175,7 +175,7 @@ test("ask-answer-history: an ask card's earlier answer draws every form of a sto
   await selectRow(page, replyRowId(ask.id));
   const record = inboxPane(page).getByTestId(`ask-${ask.id}`);
   await record.getByText("Show 1 earlier answer").click();
-  const history = record.locator("details").filter({ hasText: "Show 1 earlier answer" });
+  const history = record.locator('[data-ask-history="answers"]');
   await expectReadsReferences(history, world, "link");
 });
 
@@ -206,7 +206,7 @@ test("earlier-chosen-option: the option an ask card's earlier answer chose draws
   await selectRow(page, replyRowId(ask.id));
   const record = inboxPane(page).getByTestId(`ask-${ask.id}`);
   await record.getByText("Show 1 earlier answer").click();
-  const history = record.locator("details").filter({ hasText: "Show 1 earlier answer" });
+  const history = record.locator('[data-ask-history="answers"]');
   await expectReadsReferences(history.locator(RENDERED_BODY), world, "link");
 });
 

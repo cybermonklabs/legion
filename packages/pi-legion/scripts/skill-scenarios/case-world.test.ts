@@ -576,8 +576,15 @@ test("a rebuilt run holds only for a captured pass missing from its own Dispatch
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
-      return request.method === "GET" && new URL(request.url).pathname === resultsPath
-        ? Response.json({ checks: liveChecks })
+      return request.method === "GET" &&
+        new URL(request.url).pathname === `/api/v2/issues/${world.issue}/checks`
+        ? Response.json({
+            items: liveChecks,
+            limit: 200,
+            next: null,
+            offset: 0,
+            total: liveChecks.length,
+          })
         : new Response("not found", { status: 404 });
     },
   });
@@ -656,7 +663,10 @@ test("a merge-stacked case builds only with the record of its base pull request"
   };
   const withPull = (pull: object) => ({ ...stacked, world: { ...stacked.world, pull } });
   for (const [pull, refusal] of [
-    [stacked.world.pull, "world.pull: merge-stacked needs the recorded pull request of another issue"],
+    [
+      stacked.world.pull,
+      "world.pull: merge-stacked needs the recorded pull request of another issue",
+    ],
     [{ ...stacked.world.pull, baseIssue: "DEMO-6" }, "the record lacks baseNumber, baseHead"],
     [{ ...stacked.world.pull, ...record, baseIssue: "DEMO-7" }, "DEMO-7 is the case's own issue"],
     [{ ...stacked.world.pull, ...record, baseNumber: 17 }, "baseNumber 17 is the case's own"],

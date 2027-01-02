@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The Conversation tree keeps the focus where the reader is. It opens on the first open question
+  that waits on the reader, in the tree's order, or on its first row when none waits, and marks that
+  question as the current point. When another person's write takes away the row that has the focus,
+  the focus stays on the page and nothing scrolls; only the reader's own delete, move or undo moves it
+  to the next row. The first focus gives way to a control the reader moved to while the tree loaded,
+  also when that control goes away. When Conversation is shown again after another tab, the focus is
+  on the reader's row, or on a row in the window, and the page does not move.
+time: 2027-01-01T20:23:10Z
+custom:
+  Issue: INFRA-1253

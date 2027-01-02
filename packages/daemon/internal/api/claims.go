@@ -42,6 +42,7 @@ type Supervisor interface {
 
 func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	var req claim.RegisterRequest
+	// arch: receives id=agent-daemon-claims at="Legion daemon"
 	if !s.readRegisterBody(w, r, &req) || !s.requireFields(w, r,
 		field{"bootToken", req.BootToken}, field{"sessionId", req.SessionID},
 		field{"agentId", req.AgentID},

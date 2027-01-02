@@ -1,0 +1,21 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "capacityHold",
+        "capacityHold.cause",
+        "capacityHold.cause.*",
+        "capacityHold.cause.*.at",
+        "capacityHold.cause.*.claim",
+        "capacityHold.cause.*.status",
+        "capacityHold.heldAdmissions",
+        "capacityHold.heldWakes",
+        "capacityHold.until"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

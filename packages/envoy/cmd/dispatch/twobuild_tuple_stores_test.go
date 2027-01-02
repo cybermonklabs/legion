@@ -154,7 +154,6 @@ func openTupleStores(t *testing.T) tupleStores {
 	t.Helper()
 	build := openPreviousBuild(t)
 	current := twoBuildCurrentBeside(t, build)
-	dispatchSlots.reserve(t, 2)
 	open, closed := uniqueProjectKey(t, "TUP"), uniqueProjectKey(t, "TUQ")
 	var stores tupleStores
 	for index, binary := range []twoBuildExecutable{build.executable(), current} {
@@ -162,6 +161,7 @@ func openTupleStores(t *testing.T) tupleStores {
 		requireEarlierBuildFirst(t, builds.database, build.commit)
 		stores[index] = &tupleStore{builds: builds, open: open, closed: closed}
 	}
+	dispatchSlots.reserve(t, 2)
 	settings := map[string]string{blockIndexWakeSetting: "1", "DISPATCH_TEST_SETTLE_DELAY": "100ms"}
 	stores[0].process = stores[0].builds.startPrevious(t, maps.Clone(settings))
 	stores[1].process = stores[1].builds.startCurrent(t, maps.Clone(settings))
@@ -505,9 +505,9 @@ func (s *tupleStore) served(t *testing.T, labels tupleLabels, cut int) []string 
 	}
 	for _, document := range s.documents {
 		text := maps.Clone(past)
-		text.Set("blocks", "true")
+		text.Set("include", "text,blocks")
 		read("the blocks of "+document.refKey, "/api/v1/issues/"+document.issue+"/artifacts/"+document.slug+"/blocks", past)
-		read("the text of "+document.refKey, "/api/v1/artifacts/"+document.id+"/text", text)
+		read("the text of "+document.refKey, "/api/v2/artifacts/"+document.id, text)
 	}
 	if cut < 0 {
 		for _, issue := range s.issues {

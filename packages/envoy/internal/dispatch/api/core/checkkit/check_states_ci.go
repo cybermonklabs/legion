@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -96,17 +96,17 @@ type ciRecordedHead struct {
 
 func (g *CiGate) noteRecords(owner, repo string, numbers []int, sha string) {
 	for _, number := range numbers {
-		if key := cistore.RevisionKey(owner, repo, strconv.Itoa(number), sha); !slices.Contains(g.Records, key) {
+		if key := cirecord.RevisionKey(owner, repo, strconv.Itoa(number), sha); !slices.Contains(g.Records, key) {
 			g.Records = append(g.Records, key)
 		}
 	}
 }
 
 type ciRecordRead struct {
-	Number   int                    `json:"-" dispatch:"private"`
-	State    cistore.State          `json:"-" dispatch:"private"`
-	Held     bool                   `json:"-" dispatch:"private"`
-	Overflow *cistore.OverflowError `json:"-" dispatch:"private"`
+	Number   int                     `json:"-" dispatch:"private"`
+	State    cirecord.State          `json:"-" dispatch:"private"`
+	Held     bool                    `json:"-" dispatch:"private"`
+	Overflow *cirecord.OverflowError `json:"-" dispatch:"private"`
 }
 
 func ReadCIRecords(ctx context.Context, records delivery.CIRecords, owner, repo string, numbers []int, sha string) ([]ciRecordRead, error) {
@@ -117,7 +117,7 @@ func ReadCIRecords(ctx context.Context, records delivery.CIRecords, owner, repo 
 	var failed error
 	for _, number := range numbers {
 		state, held, err := records.Head(ctx, owner, repo, strconv.Itoa(number), sha)
-		var overflow *cistore.OverflowError
+		var overflow *cirecord.OverflowError
 		switch {
 		case errors.As(err, &overflow):
 			reads = append(reads, ciRecordRead{Number: number, Overflow: overflow})
@@ -133,7 +133,7 @@ func ReadCIRecords(ctx context.Context, records delivery.CIRecords, owner, repo 
 }
 
 func CiRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
-	var states []cistore.State
+	var states []cirecord.State
 	for _, read := range reads {
 		switch {
 		case read.Overflow != nil:
@@ -145,9 +145,9 @@ func CiRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
 	if len(states) == 0 {
 		return ciRecordedHead{}
 	}
-	record := cistore.MergeStates(states...)
+	record := cirecord.MergeStates(states...)
 	head := ciRecordedHead{Found: true, RunsWhole: record.RunsWhole, Suites: map[int64]cichecks.Suite{}, HeldSuites: map[int64]bool{}}
-	add := func(key string, check cistore.Check) {
+	add := func(key string, check cirecord.Check) {
 		run := ciRecordedRun(key, check)
 		head.Runs = append(head.Runs, run)
 		if run.SuiteID != 0 {
@@ -183,7 +183,7 @@ func CiRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
 	}
 	return head
 }
-func verifiedCIRecord(state *cistore.State) bool {
+func verifiedCIRecord(state *cirecord.State) bool {
 	return !state.Overflowed && state.RunsWhole && state.VerifiedSettlementStands()
 }
 func listenerAbsenceVerified(reads []ciRecordRead) bool {
@@ -209,7 +209,7 @@ func listenerAbsenceVerified(reads []ciRecordRead) bool {
 	return true
 }
 
-func ciRecordedRun(key string, check cistore.Check) cichecks.Run {
+func ciRecordedRun(key string, check cirecord.Check) cichecks.Run {
 	run := cichecks.Run{ID: int64(check.CheckRunID), Name: cmp.Or(check.Name, key), Status: check.Status,
 		Conclusion: check.Conclusion, URL: check.URL}
 	run.AppID, _ = strconv.ParseInt(check.AppID, 10, 64)

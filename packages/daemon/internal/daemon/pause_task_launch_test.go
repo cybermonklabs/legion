@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -39,7 +40,12 @@ type pauseTaskWork struct {
 	mu         sync.Mutex
 	runs       map[string]string
 	closeIssue string
-	binding    map[string][]report.Binding
+	binding    map[string][]pauseTaskBinding
+}
+
+type pauseTaskBinding struct {
+	report.Binding
+	launch dispatch.TaskLaunchEnd
 }
 
 // taskWork puts the front in place. Call it before the rig boots.
@@ -49,7 +55,7 @@ func (r *pauseDaemonRig) taskWork() *pauseTaskWork {
 
 func (r *pauseDaemonRig) taskWorkForBacklog(issue string) *pauseTaskWork {
 	r.t.Helper()
-	work := &pauseTaskWork{r: r, runs: map[string]string{}, closeIssue: issue, binding: map[string][]report.Binding{}}
+	work := &pauseTaskWork{r: r, runs: map[string]string{}, closeIssue: issue, binding: map[string][]pauseTaskBinding{}}
 	front := httptest.NewServer(http.HandlerFunc(work.serve))
 	r.t.Cleanup(front.Close)
 	r.cfg.DispatchURL = front.URL
@@ -73,6 +79,10 @@ func (w *pauseTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 		w.closeBackloggedGrant(rw, req)
 		return
 	}
+	if w.closeIssue != "" && req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+w.closeIssue+"/tasks/build/release/open" {
+		w.openBackloggedGrant(rw, req)
+		return
+	}
 	path, execution := strings.CutSuffix(req.URL.Path, "/execution")
 	issue, ours := w.launchOf(path)
 	switch {
@@ -91,13 +101,25 @@ func (w *pauseTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 			rw.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		attempt, number, _ := runLaunchOf(path, issue)
+		launch, err := strconv.ParseUint(number, 10, 64)
+		if err != nil || launch == 0 {
+			w.r.t.Errorf("decode the launch number in %s: %v", path, err)
+			rw.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		w.mu.Lock()
-		w.binding[issue] = append(w.binding[issue], binding)
+		w.binding[issue] = append(w.binding[issue], pauseTaskBinding{Binding: binding,
+			launch: dispatch.TaskLaunchEnd{Attempt: attempt, Number: launch, BindingID: binding.BindingID}})
 		w.mu.Unlock()
-		// The confirmation names the durable report route the daemon asked for (dispatch.ConfirmTaskLaunch).
-		writeOutsideTaskTestJSON(w.r.t, rw, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
+		answer := report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
 			Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: "0123456789abcdef0123456789abcdef01234567",
-		}})
+		}}
+		if binding.TaskText != nil {
+			at := w.r.clock.Now().UTC()
+			answer.TaskText = &report.SavedTaskText{Text: binding.TaskText.Text, BoundAt: &at}
+		}
+		writeOutsideTaskTestJSON(w.r.t, rw, answer)
 	default:
 		w.r.board.ServeHTTP(rw, req)
 	}
@@ -128,9 +150,54 @@ func (w *pauseTaskWork) closeBackloggedGrant(rw http.ResponseWriter, req *http.R
 		snapshot.Status, snapshot.Admission.Eligible = "backlog", false
 		board.workflows[w.closeIssue] = snapshot
 	}
-	answer := dispatch.TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, ClosedAt: slot.ClosedAt}
+	answer := dispatch.TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, ClosedAt: slot.ClosedAt,
+		Launches: w.confirmedLaunches(w.closeIssue, slot.Attempt), ScopeEndCensus: true}
 	board.mu.Unlock()
 	writeOutsideTaskTestJSON(w.r.t, rw, answer)
+}
+
+func (w *pauseTaskWork) openBackloggedGrant(rw http.ResponseWriter, req *http.Request) {
+	var input dispatch.TaskReleaseOpen
+	err := json.NewDecoder(req.Body).Decode(&input)
+	board := w.r.board
+	board.mu.Lock()
+	snapshot := board.workflows[w.closeIssue]
+	if err != nil || len(snapshot.Tasks) != 1 || board.issues[w.closeIssue].status != "backlog" {
+		board.mu.Unlock()
+		w.r.t.Errorf("release custody of %s: input %+v, error %v, want its backlogged task", w.closeIssue, input, err)
+		rw.WriteHeader(http.StatusConflict)
+		return
+	}
+	snapshot.Tasks = slices.Clone(snapshot.Tasks)
+	slot := &snapshot.Tasks[0]
+	census := w.confirmedLaunches(w.closeIssue, slot.Attempt)
+	if slot.TeamRun != input.TeamRun || slot.ReleaseID != input.ReleaseID || slot.ClosedAt == nil ||
+		!slices.Equal(census, input.Ended) {
+		board.mu.Unlock()
+		w.r.t.Errorf("release custody of %s: input %+v, want release %s for team %s with ends %+v", w.closeIssue, input, slot.ReleaseID, slot.TeamRun, census)
+		rw.WriteHeader(http.StatusConflict)
+		return
+	}
+	slot.ClosedAt, slot.TeamRun, slot.Attempt = nil, "", ""
+	snapshot.Attempts = slices.Clone(snapshot.Attempts)
+	for i := range snapshot.Attempts {
+		snapshot.Attempts[i].Current = false
+	}
+	board.workflows[w.closeIssue] = snapshot
+	board.mu.Unlock()
+	writeOutsideTaskTestJSON(w.r.t, rw, dispatch.TaskRelease{Task: slot.Key, ReleaseID: input.ReleaseID, Launches: census})
+}
+
+func (w *pauseTaskWork) confirmedLaunches(issue, attempt string) []dispatch.TaskLaunchEnd {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	census := []dispatch.TaskLaunchEnd{}
+	for _, bound := range w.binding[issue] {
+		if bound.launch.Attempt == attempt && !slices.Contains(census, bound.launch) {
+			census = append(census, bound.launch)
+		}
+	}
+	return census
 }
 
 // pauseTaskWorkRevision is the Dispatch revision of the task workflow that give shows.
@@ -141,6 +208,10 @@ const pauseTaskWorkRevision = 6
 // task reconcile reads the history from that mark to the workflow's revision
 // (task_reconcile.go catchUpTaskClosedPeriod and ReadTaskMissedStops).
 func (w *pauseTaskWork) give(issue string, role claim.Role) {
+	w.giveTask(issue, role, "")
+}
+
+func (w *pauseTaskWork) giveTask(issue string, role claim.Role, text string) string {
 	r := w.r
 	r.t.Helper()
 	task, attempt := "build", uuid.NewString()
@@ -151,7 +222,10 @@ func (w *pauseTaskWork) give(issue string, role claim.Role) {
 	if err := r.st.RecordTaskTake(r.ctx, take, attempt); err != nil {
 		r.t.Fatalf("record %s's take: %v", issue, err)
 	}
-	definition := dispatch.WorkflowTask{ID: task, Role: string(role), Type: "implementation", Agent: string(role)}
+	definition := dispatch.WorkflowTask{ID: task, Role: string(role), Type: "implementation", Agent: string(role), Text: text}
+	w.mu.Lock()
+	w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
+	w.mu.Unlock()
 	r.board.showWorkflow(issue, dispatch.WorkflowSnapshot{
 		Issue: issue, Project: r.cfg.Project, Open: true, Labeled: true, Status: "in_progress", Revision: pauseTaskWorkRevision,
 		Repository: new(liveRepo), Admission: dispatch.WorkflowAdmission{Eligible: true},
@@ -160,9 +234,7 @@ func (w *pauseTaskWork) give(issue string, role claim.Role) {
 		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, TaskKey: task, Task: task, Definition: definition,
 			TeamRun: take.TeamRun, TeamProject: r.cfg.Project, PlanID: "selected-" + issue, Current: true}},
 	})
-	w.mu.Lock()
-	w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
-	w.mu.Unlock()
+	return attempt
 }
 
 func (w *pauseTaskWork) notifyTaskChanged(issue string) {
@@ -197,7 +269,13 @@ func (w *pauseTaskWork) notifyTaskChanged(issue string) {
 func (w *pauseTaskWork) bound(issue, session string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return slices.ContainsFunc(w.binding[issue], func(b report.Binding) bool { return b.Session == session })
+	return slices.ContainsFunc(w.binding[issue], func(b pauseTaskBinding) bool { return b.Session == session })
+}
+
+func (w *pauseTaskWork) bindingsFor(issue string) []pauseTaskBinding {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.binding[issue])
 }
 
 // awaitGiven waits for the boot to give each issue's worker of the role its task's launch.

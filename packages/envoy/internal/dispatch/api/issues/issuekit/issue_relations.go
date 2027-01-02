@@ -36,6 +36,7 @@ func boundedIssueKeys(code apicode.Code, field string, keys []string) ([]string,
 	if len(keys) > contracts.MaxIssueBlockers {
 		return nil, apiform.CountExceeded(code, field, len(keys), contracts.MaxIssueBlockers)
 	}
+	keys = slices.Clone(keys)
 	slices.Sort(keys)
 	return slices.Compact(keys), nil
 }

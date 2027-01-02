@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 exports_files(
     [
         "checkout.sh",
+        "command-result.sh",
         "deadline.sh",
         "harness.sh",
         "load-function.sh",
