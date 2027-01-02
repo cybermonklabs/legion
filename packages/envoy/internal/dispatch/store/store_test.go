@@ -1304,6 +1304,17 @@ func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 	return shipped.migrations
 }
 
+func shippedMigration(t *testing.T, version int) pgmigrate.Migration {
+	t.Helper()
+	for _, m := range shippedMigrations(t) {
+		if m.Version == version {
+			return m
+		}
+	}
+	t.Fatalf("migration %d is missing", version)
+	return pgmigrate.Migration{}
+}
+
 func newestBaseline(t testing.TB, migrations []pgmigrate.Migration) pgmigrate.Migration {
 	t.Helper()
 	newest, ok := pgmigrate.NewestBaseline(migrations)

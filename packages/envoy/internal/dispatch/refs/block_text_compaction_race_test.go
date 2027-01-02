@@ -463,7 +463,7 @@ func TestBlockTextCompactionHoldsASaveUnderASecond(t *testing.T) {
 	requireCompactionText(t, database, artifact, replacement, false)
 }
 
-func TestBlockTextCompactionYieldsToRollbackAndPause(t *testing.T) {
+func TestBlockTextCompactionYieldsToItsHeldKeyAndPause(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	value := strings.Repeat("kept ", 1000)
@@ -479,7 +479,7 @@ func TestBlockTextCompactionYieldsToRollbackAndPause(t *testing.T) {
 	defer conn.Exec(context.Background(), `select pg_advisory_unlock($1)`, blockTextCompactionAdvisoryKey)
 	batch, err := CompactBlockTextsBatch(ctx, database.Pool, BlockTextCompactionCursor{})
 	if err != nil || !batch.Busy || batch.Shortened != 0 {
-		t.Fatalf("rollback holds the key: %+v, %v", batch, err)
+		t.Fatalf("another session holds the key: %+v, %v", batch, err)
 	}
 	requireCompactionText(t, database, artifact, value, false)
 	if _, err := conn.Exec(ctx, `select pg_advisory_unlock($1)`, blockTextCompactionAdvisoryKey); err != nil {
@@ -487,7 +487,7 @@ func TestBlockTextCompactionYieldsToRollbackAndPause(t *testing.T) {
 	}
 	batch, err = CompactBlockTextsBatch(ctx, database.Pool, BlockTextCompactionCursor{})
 	if err != nil || batch.Shortened != 1 {
-		t.Fatalf("after rollback releases the key: %+v, %v", batch, err)
+		t.Fatalf("after the other session releases the key: %+v, %v", batch, err)
 	}
 	if _, err := database.Pool.Exec(ctx, `update document_block_text_store set kept_text = $2
 		where artifact_id = $1 and block_id = 'block' and version = 1`, artifact, value); err != nil {

@@ -9,7 +9,7 @@
 --
 -- Name a table's columns by its alias: an unqualified text beside another relation can silently
 -- select that relation's text after this rename.
--- Roll back with scripts/rollback-block-texts.sh before rolling back past the writer view.
+-- No release before legion-envoy-v91.0.0 may serve on this schema.
 set local lock_timeout = '500ms';
 lock table public.document_block_texts in access exclusive mode nowait;
 

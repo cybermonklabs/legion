@@ -119,13 +119,14 @@ func TestLoadCardCorpusExplainsTheGeneratedDocumentPlan(t *testing.T) {
 	directory := t.TempDir()
 	const document = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a10"
 	corpus := `{"kind":"project","id":"CARD","read":{"name":"Card corpus"}}
-{"kind":"document","id":"` + document + `","read_at":"2026-12-29T00:00:00Z","read":{"project":"CARD","slug":"spec","ref_key":"dispatch://CARD/artifact/spec"},"text":{"version":1,"markdown":"A loaded document.","blocks":[]}}
+{"kind":"document","id":"` + document + `","read_at":"2026-12-29T00:00:00Z","read":{"project":"CARD","slug":"spec","ref_key":"dispatch://CARD/artifact/spec"},"text":{"version":1,"markdown":"A loaded document.","blocks":[{"id":"b1","type":"paragraph","from":0,"to":18}]}}
 `
 	if err := os.WriteFile(filepath.Join(directory, "items.jsonl"), []byte(corpus), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	command := exec.CommandContext(ctx, "python3", "../../scripts/card_questions.py", "load-plan",
-		"--corpus", directory, "--text-store", "true", "--one-source-owed", "true")
+		"--corpus", directory, "--text-store", "true",
+		"--one-source-tables", "refs_one_source_owed", "refs_one_source_seed_owed", "refs_one_source_seed_cursor")
 	plan, err := command.Output()
 	if err != nil {
 		t.Fatalf("generate the document load plan: %v", err)
@@ -141,6 +142,7 @@ func TestLoadCardCorpusExplainsTheGeneratedDocumentPlan(t *testing.T) {
 	var loaded bool
 	if err := database.Pool.QueryRow(ctx, `select
 		(select artifact_version_text($1, 1)) = 'A loaded document.'
+		and (select text from document_block_history where artifact_id = $1::uuid and block_id = 'b1' and version = 1) = 'A loaded document.'
 		and not exists (select from refs_one_source_owed where kind = 'artifact' and id = $1::uuid)
 		and exists (select from document_indexed_versions where artifact_id = $1::uuid and version = 1)`,
 		document).Scan(&loaded); err != nil || !loaded {

@@ -37,24 +37,6 @@ harness_test(
 )
 
 tool_harness_test(
-    name = "rollback_block_texts_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "packages/envoy/scripts",
-        "rollback_block_texts_test",
-    ],
-    data = [
-        "rollback-block-texts.sh",
-        "rollback_block_texts_test.py",
-        "//docs/site:src/content/docs/dispatch/server/past-block-texts.md",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
-    ],
-    services = ["postgres"],
-    tools = ["postgresql"],
-)
-
-tool_harness_test(
     name = "card_questions_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -65,7 +47,6 @@ tool_harness_test(
     data = [
         "card_questions.py",
         "card_questions_test.py",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
     services = ["postgres"],
@@ -1241,11 +1222,6 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//scripts:__pkg__",
     ],
-)
-
-exports_files(
-    ["rollback-block-texts.sh"],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 exports_files(

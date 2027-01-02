@@ -2,8 +2,8 @@ kind: Changed
 body: |-
   Dispatch writes the text of a document's block through the new view `document_block_text_store`,
   whose column `kept_text` is the column `text` of `document_block_texts`. A later release gives
-  the table's column that name too and keeps the view, so a server of this release still saves
-  blocks once that release has migrated the database.
+  that table the view's name and column, so a server of this release still saves blocks once that
+  release has migrated the database.
 time: 2026-12-29T01:15:00Z
 custom:
   Issue: INFRA-7288

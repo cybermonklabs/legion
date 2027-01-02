@@ -7,9 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -139,16 +136,14 @@ func TestTwoBuildsSaveTheBlocksOfADocumentInTurn(t *testing.T) {
 	}
 }
 
-// Rolling back beyond the write view needs the actual operator script: every shortened byte must
-// become a stored text again before an earlier build can use the old column.
-func TestTheBlockTextRollbackRestoresThePreviousBuildsReadsAndWrites(t *testing.T) {
+func TestBothBuildsReadAndSaveADocumentWhosePastBlockTextsAreShortened(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuildsOnThePreviousSchema(t)
 	dispatchSlots.reserve(t, 2)
 	env := map[string]string{blockIndexWakeSetting: "1"}
 	previous := builds.startPrevious(t, env)
-	project := uniqueProjectKey(t, "BR")
-	previous.createProject(t, project, "Block text rollback")
+	project := uniqueProjectKey(t, "BP")
+	previous.createProject(t, project, "Shortened block texts")
 	var history blockHistory
 	history.save(t, previous, builds.database, project, "Before the range migration.")
 	history.save(t, previous, builds.database, project, strings.TrimSpace(strings.Repeat("écrit before migration. ", 250)))
@@ -177,26 +172,10 @@ func TestTheBlockTextRollbackRestoresThePreviousBuildsReadsAndWrites(t *testing.
 		history.requireRead(t, reader, builds.buildName(reader), 2)
 		history.requireRead(t, reader, builds.buildName(reader), 3)
 	}
-	current.Terminate(t)
-	current.WaitExit(t, "SIGTERM")
-	config := builds.database.Pool.Config().ConnConfig
-	command := exec.CommandContext(t.Context(), "bash", filepath.Join("..", "..", "scripts", "rollback-block-texts.sh"), "--batch-size", "1")
-	command.Env = append(os.Environ(), "PGHOST="+config.Host, fmt.Sprintf("PGPORT=%d", config.Port),
-		"PGDATABASE="+config.Database, "PGUSER="+config.User, "PGPASSWORD="+config.Password, "PGSSLMODE=disable")
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("restore block texts with the operator script: %v\n%s", err, output)
-	}
-	for version, want := range history.texts {
-		var kept string
-		if err := builds.database.Pool.QueryRow(t.Context(),
-			`select text from document_block_texts where artifact_id = $1 and block_id = $2 and version = $3`,
-			history.artifact, savedBlock, version+1).Scan(&kept); err != nil || kept != want {
-			t.Fatalf("restored version %d = %q, %v; want %q", version+1, kept, err, want)
+	history.save(t, previous, builds.database, project, "Saved after the pass.")
+	for _, reader := range []*dispatchProcess{previous, current} {
+		for version := range history.texts {
+			history.requireRead(t, reader, builds.buildName(reader), version+1)
 		}
-		history.requireRead(t, previous, builds.previousName(), version+1)
-	}
-	history.save(t, previous, builds.database, project, "Saved after rollback.")
-	for version := range history.texts {
-		history.requireRead(t, previous, builds.previousName(), version+1)
 	}
 }

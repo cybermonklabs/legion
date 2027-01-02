@@ -3,7 +3,6 @@ lock table public.document_block_texts in access exclusive mode nowait;
 drop trigger document_block_texts_clear_shortening on public.document_block_texts;
 drop function public.document_block_texts_clear_shortening();
 alter table public.document_block_texts
-  drop constraint if exists document_block_texts_rollback_whole,
   drop constraint document_block_texts_shortening_complete;
 alter table public.document_block_texts
   drop column shortened_offset,

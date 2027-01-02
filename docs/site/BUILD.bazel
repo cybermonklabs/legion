@@ -206,15 +206,6 @@ exports_files(
     ],
 )
 
-exports_files(
-    [
-        "src/content/docs/dispatch/server/past-block-texts.md",
-    ],
-    visibility = [
-        "//packages/envoy/scripts:__pkg__",
-    ],
-)
-
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = ["media/broker/rig.sh"],

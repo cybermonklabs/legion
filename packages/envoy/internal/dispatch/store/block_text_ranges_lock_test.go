@@ -21,17 +21,6 @@ const (
 	blockTextRename       = 20261229071433
 )
 
-func shippedMigration(t *testing.T, version int) pgmigrate.Migration {
-	t.Helper()
-	for _, m := range shippedMigrations(t) {
-		if m.Version == version {
-			return m
-		}
-	}
-	t.Fatalf("migration %d is missing", version)
-	return pgmigrate.Migration{}
-}
-
 func waitsForBlockTexts(t *testing.T, s *Store, what, query string) {
 	t.Helper()
 	testwait.Until(t, what+" to wait for document_block_texts", func() (bool, bool) {

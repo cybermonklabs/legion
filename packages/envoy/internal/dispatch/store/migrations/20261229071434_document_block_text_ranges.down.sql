@@ -1,4 +1,4 @@
--- Run scripts/rollback-block-texts.sh to restore shortened texts before this file.
+-- This file refuses to run while a shortened block text exists, and no file restores one.
 -- Run only applied down files in reverse order, in one transaction, with no range-column user.
 lock table public.document_block_history, public.document_block_text_store
   in access exclusive mode nowait;

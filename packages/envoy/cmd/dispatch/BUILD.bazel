@@ -2053,7 +2053,6 @@ dispatch_build_inner(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
-        "//packages/envoy/scripts:rollback-block-texts.sh",
     ],
     gotags = [SERVER_TAG],
     local_test_tags = [
