@@ -54,7 +54,6 @@ No command, flag, exit code or error code changed, no key of `--json` or of `det
 | a delete of a statement, a check or a supersession that the caller may not make | "a session deletes only a proposal" | "an agent deletes only a proposal" |
 | who may post a status | "the session that holds the claim", "a session the issue is routed to" | "the agent that holds the claim", "an agent the issue is routed to" |
 | `issue blocker`, when the answer of a write did not come | "whether the links of {KEY} changed", "changes no link" | "whether the issues that {KEY} needs changed", "changes nothing" |
-| `issue blocker`, the help of `add` | "adds a link", "keeps every other link" | "adds one", "keeps the others" |
 | `dispatch login`, an act that needs a person | "clearing a priority" | "clearing a priority level" |
 | `request-approval`, coverage | "what the spec's requirements lack"; "Mark each requirement the spec states with a requirement block" | "what the spec's statements lack"; "Mark each statement of the spec with a requirement block" |
 | `doc-edit` that would remove an open ask block | "the human's question would leave their Inbox unanswered" | "the person's ask would leave their Inbox unanswered" |
@@ -75,7 +74,7 @@ No command, flag, exit code or error code changed, no key of `--json` or of `det
 | related checks | "Answered questions in other projects:" | "Answered asks in other projects:" |
 | the reminder of stale asks | "this session authored" | "you authored" |
 | `issue blocker` on an old server | "Read the issue's blocked-by links with" | "Read the issues that it needs with" |
-| the retired flag `issue-update --blocked-by` | "it replaced the issue's whole list of blocked-by links, and a link left out of the list was dropped" | "it replaced the whole list of the issues that the issue needs, and an issue left out of the list was dropped" |
+| the retired flag `issue-update --blocked-by` | "it replaced the issue's whole list of blocked-by links, and a link left out of the list was dropped" | "it replaced the whole list of the issues that the issue needs, and an issue left out of the list was dropped"; "adds one", "removes one", "each keeps the others" |
 | the line `Legion:` of `read` (new on 1 January) | "it waits for its blockers", "it waits for {KEY}", "as number {n} of {m} in the line" | "it waits for the issues it needs", "it needs {KEY}", "as number {n} of {m} in the queue" |
 | the line `Retired:` of a document | "so no list of this issue's documents names it" | "so no list of this issue's artifacts names it" |
 | the first line of `read --artifact` | `Document: {KEY} / {name}` | `Artifact: {KEY} / {name}` |
@@ -86,7 +85,7 @@ No command, flag, exit code or error code changed, no key of `--json` or of `det
 | `project` | "a question without an explicit recipient" | "an ask without an explicit recipient" |
 | values read from a cache (`as-of`) | "whether a session runs now", "another session may take the claim", "a requirement or a check", "the session's answers list", "the session of each delivery", "the Needs you count" | "agent" for "session", "statement" for "requirement", "the count of Waiting on you" |
 | the report of a shell command that a person sent | "A person ran this shell command in this session from Dispatch."; "this session is still running !{line}."; "this session is shutting down."; "the session is no longer current."; "the session was stopped before the command started."; "the launcher runs shell commands for this session."; "the session could not start the command in time" | "A person ran this shell command here from Dispatch."; "the agent is still running !{line}."; "the agent is shutting down."; "the agent is no longer current."; "the agent was stopped before the command started."; "the launcher runs shell commands for this agent."; "the agent could not start the command in time" |
-| the help of `read` | "a document summary", "Project key owning the document", "blocked_by" links in prose | "an artifact summary", "Project key owning the artifact", "the issues it needs" |
+| the help of `read` | "a document summary", "one document" of a project or an issue, "Project key owning the document", "A project alone lists its documents" | "an artifact summary", "one artifact", "Project key owning the artifact", "A project alone lists its artifacts" |
 | a topic of Envoy that the help of `follow` names | "the sessions that follow", "the sessions subscribed" | "the agents that follow", "the agents subscribed" |
 
 These replies of an agent keep "session", because the server knows the end of a command by them: "this session is no longer the one open here.", "ran in this session and printed nothing.", "The session's model is now {x}", "The session's thinking level is now {x}", "runs only in the session's own terminal", "this session closed before the command ran."
