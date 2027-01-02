@@ -87,6 +87,8 @@ func (w *workflowRuntime) finalWriteCovers(key record.LaunchKey, boundary time.T
 const noTotalsLine = "workflow: a read of an agent's calls gave no totals"
 const skippedReadLine = "workflow: a fact sent no read to a starting agent"
 
+var recoveringIssues sync.Map
+
 func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.FactAgents) *workflow.FactTotals {
 	r := w.outboxWake.Load()
 	if r == nil || r.supervisor == nil {
@@ -141,7 +143,9 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 		deferred[key] = true
 		return true
 	}
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		defer func() {
 			mu.Lock()
 			defer mu.Unlock()
@@ -164,6 +168,9 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 		}
 		w.readTotals(ctx, agents, initial)
 	}()
+	if _, recovering := recoveringIssues.Load(issue); recovering {
+		<-done
+	}
 	return &workflow.FactTotals{
 		Boundary: boundary,
 		Snapshot: func() (workflow.FactReads, workflow.FactPendingFinals) {
