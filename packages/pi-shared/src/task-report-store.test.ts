@@ -678,6 +678,27 @@ test("a pass that a restart gets taken is told, and a later fail learns that the
   expect(answer).not.toContain("No further report is needed");
 });
 
+test("a fail does not hear that nothing more is needed while the verdict Dispatch took is unknown", async () => {
+  const session = reporting("ses_lost_pass_then_fail");
+  session.answers(notRecorded);
+  await expect(tested(session, "pass")).rejects.toThrow(MERGE_NOT_RECORDED);
+  session.answers(() => {
+    const { verdict } = JSON.parse(session.sent.at(-1)?.body ?? "{}");
+    if (verdict === "pass") throw new Error("lost response");
+    return conflict();
+  });
+  const replayed = session.replay();
+  await session.holding();
+  const answer = await tested(session, "fail").then(
+    () => "taken",
+    (error: Error) => error.message
+  );
+  expect(answer).toContain("write to the architect of LEGION-208");
+  expect(answer).not.toContain("No further report is needed");
+  session.wake();
+  await settled("the replay to end", replayed);
+});
+
 test("a restart sends only the newest report of a launch", async () => {
   const session = reporting("ses_newest_after_restart");
   expect(await session.report("The login works.")).toMatchObject({ status: "pending" });
