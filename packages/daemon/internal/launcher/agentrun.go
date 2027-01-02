@@ -328,7 +328,7 @@ func (h *agentHost) warmCodegraph(ctx context.Context, env []string, dir string)
 	self, err := h.m.cfg.ownExecutable()
 	if err == nil {
 		err = h.m.Beside(ctx, roleCommand{
-			Argv: []string{self, shimArgument, "host", shimwire.OpWarmCodegraphPodRun, dir},
+			Argv: []string{self, paneHostArgument, shimwire.OpWarmCodegraphPodRun, dir},
 			Env:  env, Generation: h.generation, Directory: dir,
 		})
 	}
@@ -778,6 +778,9 @@ func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv [
 		if filepath.IsAbs(each) && (i == 0 || argv[i-1] != "--extension") {
 			named = append(named, struct{ what, path string }{"the command of the agent program", each})
 		}
+	}
+	for _, command := range order.Beside {
+		named = append(named, struct{ what, path string }{"a program beside the agent", command[0]})
 	}
 	for _, each := range named {
 		if each.path == "" {
