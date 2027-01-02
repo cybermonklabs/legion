@@ -138,6 +138,7 @@ func admissionRank(facts record.LineFacts, waiting []string) record.AdmissionRan
 		if !decision.ReadAt.IsZero() {
 			rank.ReadAt = &decision.ReadAt
 		}
+		rank.NoOrder = decision.NoOrder
 		for _, band := range decision.Bands {
 			rank.Order = append(rank.Order, band.Returned...)
 			rank.Order = append(rank.Order, band.Starting...)

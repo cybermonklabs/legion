@@ -963,6 +963,7 @@ const legionAdmission = /* @__PURE__ */ lazySchema("legionAdmission", () =>
         order: z.array(issueKey).optional(),
         revision: z.number().int().positive().optional(),
         readAt: timestamp.nullable().optional(),
+        noOrder: nonEmptyString.optional(),
         unread: z
           .object({ reason: nonEmptyString.optional(), since: timestamp.optional() })
           .nullable()

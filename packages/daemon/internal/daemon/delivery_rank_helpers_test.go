@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"sync/atomic"
@@ -98,37 +100,71 @@ func startFixtureRankReader(t *testing.T, w *workflowRuntime) {
 	})
 }
 
-func serveFixtureRank(t *testing.T, w http.ResponseWriter, r *http.Request, project string, issue func(string) dispatch.IssueSummary) bool {
-	if r.Method != http.MethodPost || r.URL.Path != "/api/v2/projects/"+project+"/delivery-rank" {
+func asksForRanks(r *http.Request, project string) bool {
+	return r.Method == http.MethodGet && r.URL.Path == "/api/internal/projects/"+project+"/work"
+}
+
+func serveFixtureRank(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {
+	if !asksForRanks(r, project) {
 		return false
 	}
-	var ask struct{ Returned, Starting, Holding, Waiting []string }
-	if err := json.NewDecoder(r.Body).Decode(&ask); err != nil {
-		t.Errorf("read the rank request: %v", err)
-		w.WriteHeader(http.StatusBadRequest)
-		return true
+	known := make([]testrank.Issue, 20)
+	for i := range known {
+		known[i].Key = fmt.Sprintf("%s-%d", project, i+1)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(fixtureRank(project, ask.Returned, ask.Starting, ask.Holding, ask.Waiting, issue)); err != nil && !clientGone(r, err) {
-		t.Errorf("write the rank decision: %v", err)
-	}
+	writeFixtureWork(t, w, r, fixtureRanks(project, known))
 	return true
 }
 
-func (b *liveDispatch) rankIssue(key string) dispatch.IssueSummary {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	issue, found := b.issues[key]
-	if !found {
-		return dispatch.IssueSummary{}
+func writeFixtureWork(t *testing.T, w http.ResponseWriter, r *http.Request, work issues.ProjectWork) {
+	t.Helper()
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(work); err != nil && !clientGone(r, err) {
+		t.Errorf("write the work of %s: %v", work.Project, err)
 	}
+}
+
+func fixtureRanks(project string, known []testrank.Issue) issues.ProjectWork {
+	known = slices.Clone(known)
+	slices.SortFunc(known, func(a, b testrank.Issue) int {
+		return cmp.Or(fixtureRankOrder(a, b), cmp.Compare(a.Key, b.Key))
+	})
+	ranks := &issues.OpenRanks{
+		Order: make([]issues.PlacedIssue, 0, len(known)), Unread: []issues.UnreadIssue{},
+		ReadSet:   issues.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{project: 1}},
+		Revisions: issues.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}},
+	}
+	rank := 0
+	for i, issue := range known {
+		if i == 0 || fixtureRankOrder(known[i-1], issue) != 0 {
+			rank++
+		}
+		ranks.Order = append(ranks.Order, issues.PlacedIssue{Issue: issue.Key, Rank: rank})
+		ranks.ReadSet.Issues[issue.Key] = issue.Seq
+	}
+	return issues.ProjectWork{
+		Project: project, Unread: &issues.RankUnread{Code: "RANK_BOUND", Reason: "The fixture commits no order."}, Ranks: ranks,
+	}
+}
+
+func fixtureRankOrder(a, b testrank.Issue) int {
+	level := func(issue testrank.Issue) int {
+		if level := issue.Priority.Level(); level != nil {
+			return *level
+		}
+		return math.MaxInt
+	}
+	return cmp.Or(cmp.Compare(level(a), level(b)), cmp.Compare(a.Rank, b.Rank))
+}
+
+func (b *liveDispatch) rankedLocked(key string, issue liveDispatchIssue) testrank.Issue {
 	rank, _ := issue.boardRank()
-	out := dispatch.IssueSummary{Rank: rank, LastSeq: b.lastSeq(key)}
+	var level *int
 	if issue.priority != nil {
-		out.Priority = issue.priority.own
-		out.Resolved = &dispatch.ResolvedPriority{Priority: issue.priority.resolved, From: issue.priority.from}
+		level = issue.priority.resolved
 	}
-	return out
+	priority, _ := record.DispatchPriority(level)
+	return testrank.Issue{Key: key, Rank: rank, Priority: priority, Seq: b.lastSeq(key)}
 }
 
 func rankFromListing(project string, returned, starting, holding, waiting []string, listed []dispatch.IssueSummary) dispatch.DeliveryRankAnswer {

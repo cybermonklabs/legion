@@ -2,10 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
@@ -13,8 +12,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/envoy/dispatchwire/legion"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 func newRankReadersCommand(stdout io.Writer) *cobra.Command {
@@ -60,82 +62,54 @@ Exit 0 for CLEAR, 1 when it lists projects that need checking, 3 for UNKNOWN, or
 		if err != nil {
 			return clicmd.Refuse(cmd, "cannot read a nonempty bearer token from --dispatch-token-file")
 		}
-		return runRankReaders(ctx, endpoint.JoinPath("/api/v2/legion/admission-blocks").String(), token, since, *sinceText, stdout)
+		client := dispatch.New(endpoint.String(), api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+		return runRankReaders(ctx, client, token, since, *sinceText, stdout)
 	})
 	return cmd
 }
 
-type rankReaderProject struct {
-	Project   string `json:"project"`
-	Admission *struct {
-		Rank *struct{} `json:"rank"`
-	} `json:"admission"`
-	ObservedAt *time.Time `json:"observed_at"`
-}
-
 var dispatchRefusalCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 
-func runRankReaders(ctx context.Context, endpoint, token string, since time.Time, sinceText string, stdout io.Writer) int {
+func runRankReaders(ctx context.Context, client *dispatch.HTTPClient, token string, since time.Time, sinceText string, stdout io.Writer) int {
 	unknown := func(why string) int {
 		fmt.Fprintln(stdout, "UNKNOWN: "+why)
 		return 3
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return unknown("cannot make the Dispatch request")
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	client := http.Client{
-		Timeout:       15 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return unknown("Dispatch did not answer the admission block read")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		var refusal struct {
-			Code string `json:"code"`
-		}
-		why := fmt.Sprintf("Dispatch returned HTTP %d", resp.StatusCode)
-		if err := json.NewDecoder(resp.Body).Decode(&refusal); err == nil && dispatchRefusalCode.MatchString(refusal.Code) && !strings.Contains(refusal.Code, token) {
+	projects, blocks, err := readAdmissionBlocks(ctx, client)
+	var refusal *dispatch.Error
+	switch {
+	case errors.As(err, &refusal):
+		why := fmt.Sprintf("Dispatch returned HTTP %d", refusal.Status)
+		if dispatchRefusalCode.MatchString(refusal.Code) && !strings.Contains(refusal.Code, token) {
 			why += " " + refusal.Code
 		}
 		return unknown(why)
-	}
-	var answer struct {
-		Projects []rankReaderProject `json:"projects"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+	case dispatch.Unreachable(err), dispatch.TransportRefusal(err):
+		return unknown("Dispatch did not answer the admission block read")
+	case err != nil:
 		return unknown("Dispatch returned an unreadable admission block list")
 	}
-	blocks := 0
-	for _, project := range answer.Projects {
-		if project.Admission != nil {
-			blocks++
-		}
-	}
-	fmt.Fprintf(stdout, "listed %d projects with a Legion setting; read %d admission blocks; deploy time %s\n", len(answer.Projects), blocks, sinceText)
-	if len(answer.Projects) == 0 {
+	fmt.Fprintf(stdout, "listed %d projects with a Legion setting; read %d admission blocks; deploy time %s\n", len(projects), len(blocks), sinceText)
+	if len(projects) == 0 {
 		return unknown("Dispatch listed no projects with a Legion setting")
 	}
 	named := 0
-	for _, project := range answer.Projects {
+	for _, project := range projects {
+		block, stored := blocks[project]
 		var why string
 		switch {
-		case project.Admission == nil:
+		case !stored:
 			why = "no admission block"
-		case project.Admission.Rank == nil:
+		case block.Admission.Rank == nil:
 			why = "its admission block holds no rank object"
-		case project.ObservedAt == nil:
+		case block.ObservedAt == nil:
 			return unknown("Dispatch did not give the storage time of an admission block")
-		case project.ObservedAt.Before(since):
-			why = fmt.Sprintf("its admission block was stored at %s, before %s", project.ObservedAt.Format(time.RFC3339Nano), sinceText)
+		case block.ObservedAt.Before(since):
+			why = fmt.Sprintf("its admission block was stored at %s, before %s", block.ObservedAt.Format(time.RFC3339Nano), sinceText)
 		default:
 			continue
 		}
-		fmt.Fprintf(stdout, "%s: %s\n", project.Project, why)
+		fmt.Fprintf(stdout, "%s: %s\n", project, why)
 		named++
 	}
 	if named == 0 {
@@ -144,4 +118,32 @@ func runRankReaders(ctx context.Context, endpoint, token string, since time.Time
 	}
 	fmt.Fprintf(stdout, "NAMED %d\n", named)
 	return 1
+}
+
+func readAdmissionBlocks(ctx context.Context, client *dispatch.HTTPClient) ([]string, map[string]legion.ProjectAdmissionBlock, error) {
+	listed, err := client.ProjectKeys(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var projects []string
+	blocks := make(map[string]legion.ProjectAdmissionBlock)
+	for _, project := range listed {
+		block, err := client.AdmissionBlock(ctx, project)
+		if err != nil {
+			return nil, nil, err
+		}
+		if block == nil {
+			named, err := client.NamesDaemon(ctx, project)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !named {
+				continue
+			}
+		} else {
+			blocks[project] = *block
+		}
+		projects = append(projects, project)
+	}
+	return projects, blocks, nil
 }

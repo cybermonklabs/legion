@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const admissionBlocksPath = "/api/v2/legion/admission-blocks"
-
 type rankStoredBlock struct {
 	Project    string     `json:"project"`
 	ObservedAt *time.Time `json:"observed_at"`
@@ -39,16 +37,20 @@ type rankStoredBlock struct {
 
 func (b *rankBoardRig) block(project string) rankStoredBlock {
 	var answer struct {
-		Projects []rankStoredBlock `json:"projects"`
+		rankStoredBlock
+		Code string `json:"code"`
 	}
-	dispatchCall(b.t, b.server.base, http.MethodGet, admissionBlocksPath, nil, &answer)
-	for _, block := range answer.Projects {
-		if block.Project == project {
-			return block
-		}
+	status, body := dispatchAnswerAs(b.t, b.server.base, http.MethodGet, "/api/internal/projects/"+project+"/admission-block", nil, asPerson)
+	if err := json.Unmarshal(body, &answer); err != nil {
+		b.t.Fatalf("decode the admission block of %s from %s: %v", project, body, err)
 	}
-	b.t.Fatalf("Dispatch omitted configured project %s: %+v", project, answer.Projects)
-	return rankStoredBlock{}
+	switch {
+	case status == http.StatusNotFound && answer.Code == "ADMISSION_BLOCK_NOT_FOUND":
+		return rankStoredBlock{Project: project}
+	case status != http.StatusOK || answer.Project != project:
+		b.t.Fatalf("Dispatch answered the admission block of %s with %d: %s", project, status, body)
+	}
+	return answer.rankStoredBlock
 }
 
 func (r *rankProject) stored(what string, want func(rankStoredBlock) bool) rankStoredBlock {

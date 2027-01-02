@@ -100,6 +100,118 @@ func TestACommittedOrderRejectsStaleOrdersAndOutstandingRankReplies(t *testing.T
 	assertWaiting(t, pool, want)
 }
 
+func TestTheRanksOrderTheLineWhileDispatchCanReadNoOrder(t *testing.T) {
+	t.Parallel()
+	const reason = "Dispatch could not read the committed order of LEGION: RANK_BOUND: A cycle."
+	pool, a := migratedPool(t), quiet(t, 0)
+	seedWaiting(t, pool, rankFirst, "A")
+	seedWaiting(t, pool, rankSecond, "B")
+	stored := intake.RankOrder{Project: testProject, Revision: 4, Keys: []string{rankSecond, rankFirst}}
+	rankFact(t, pool, a, "stored", stored)
+	assertWaiting(t, pool, stored.Keys)
+	unreadAt := func(id string, revision int64) record.RankState {
+		t.Helper()
+		rankFact(t, pool, a, id, intake.RankOrder{Project: testProject, Revision: revision, Unread: reason})
+		return readTestRank(t, pool, a)
+	}
+	standsWithNoAsk := func(when string, got, want record.RankState) {
+		t.Helper()
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("rank state after %s = %+v, unread %+v; want %+v as it was", when, got, got.Unread, want)
+		}
+		if ask, asked := a.TakeRankAsk(); asked {
+			t.Fatalf("the daemon asked %+v after %s, want nothing", ask, when)
+		}
+	}
+
+	before := readTestRank(t, pool, a)
+	standsWithNoAsk("an answer older than the stored order", unreadAt("older", 3), before)
+
+	marked := unreadAt("same-revision", 4)
+	if marked.Unread == nil || marked.Unread.Reason != reason || marked.Decision == nil || marked.Decision.Committed == nil || marked.Decision.Committed.Revision != 4 {
+		t.Fatalf("rank state = %+v, unread %+v; want the stored order kept and unread for %q", marked, marked.Unread, reason)
+	}
+	ask := rankAsk(t, a)
+	if !slices.Equal(ask.Starting, []string{rankFirst, rankSecond}) {
+		t.Fatalf("ask = %+v, want both issues of the line", ask)
+	}
+	if again := unreadAt("same-answer", 4); !reflect.DeepEqual(again, marked) {
+		t.Fatalf("rank state after the same answer = %+v, unread %+v; want %+v", again, again.Unread, marked)
+	}
+
+	answer := buildTestRank(t, pool, a, ask, record.BoardRankAlone)
+	answer.NoOrder = "RANK_BOUND: A cycle."
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	ranked := readTestRank(t, pool, a)
+	if ranked.Unread != nil || ranked.Decision == nil || ranked.Decision.Committed != nil || ranked.Decision.NoOrder != answer.NoOrder {
+		t.Fatalf("rank state = %+v, unread %+v; want the decision by the ranks", ranked, ranked.Unread)
+	}
+	assertWaiting(t, pool, []string{rankFirst, rankSecond})
+	standsWithNoAsk("one more answer without an order", unreadAt("while-ranked", 4), ranked)
+
+	rankFact(t, pool, a, "readable-again", intake.RankOrder{Project: testProject, Revision: 5, Keys: stored.Keys})
+	if got := readTestRank(t, pool, a); got.Unread != nil || got.Decision == nil || got.Decision.Committed == nil || got.Decision.Committed.Revision != 5 || got.Decision.NoOrder != "" {
+		t.Fatalf("rank state = %+v, unread %+v; want the order of revision 5 alone", got, got.Unread)
+	}
+	assertWaiting(t, pool, stored.Keys)
+}
+
+func TestTheOrderThatAnswersTheDaemonsAskIsFollowed(t *testing.T) {
+	t.Parallel()
+	for name, order := range map[string]intake.RankOrder{
+		"the stored order":                     {Revision: 4, Keys: []string{rankSecond, rankFirst}},
+		"other issues first, at its revision":  {Revision: 4, Keys: []string{rankFirst, rankSecond}},
+		"an order of a lower revision":         {Revision: 3, Keys: []string{rankFirst, rankSecond}},
+		"the next order":                       {Revision: 5, Keys: []string{rankFirst, rankSecond}},
+		"an order that places none of the two": {Revision: 5, Keys: []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, a := migratedPool(t), quiet(t, 1)
+			seedWaiting(t, pool, rankFirst, "A")
+			seedWaiting(t, pool, rankSecond, "B")
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := a.store.PutRankState(t.Context(), tx, testProject, record.RankState{Decision: &record.RankDecision{Project: testProject,
+					Setting: record.BoardRankAlone, Committed: &record.CommittedOrder{Revision: 4, Keys: []string{rankSecond, rankFirst}}}}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			rankBoot(t, pool, a)
+			ask := rankAsk(t, a)
+			assertSlots(t, pool, nil)
+			order.Project = testProject
+			applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Order: &order})
+			if got := readTestRank(t, pool, a); got.Unread != nil || got.Decision == nil || got.Decision.Committed == nil ||
+				!reflect.DeepEqual(*got.Decision.Committed, record.CommittedOrder{Revision: order.Revision, Keys: order.Keys}) {
+				t.Fatalf("rank state = %+v, unread %+v; want the order %+v", got, got.Unread, order)
+			}
+			first := append(slices.Clone(order.Keys), rankFirst)[0]
+			assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
+			if further, asked := a.TakeRankAsk(); asked {
+				t.Fatalf("the daemon asked %+v after an order, want nothing", further)
+			}
+		})
+	}
+}
+
+func TestAnOrderAppliedDuringAnAskStandsAgainstItsAnswer(t *testing.T) {
+	t.Parallel()
+	pool, a := migratedPool(t), quiet(t, 0)
+	seedWaiting(t, pool, rankFirst, "A")
+	seedWaiting(t, pool, rankSecond, "B")
+	rankBoot(t, pool, a)
+	ask := rankAsk(t, a)
+	newer := intake.RankOrder{Project: testProject, Revision: 9, Keys: []string{rankSecond, rankFirst}}
+	rankFact(t, pool, a, "newer", newer)
+	want := readTestRank(t, pool, a)
+	older := intake.RankOrder{Project: testProject, Revision: 8, Keys: []string{rankFirst, rankSecond}}
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Order: &older})
+	if got := readTestRank(t, pool, a); !reflect.DeepEqual(got, want) {
+		t.Fatalf("rank state = %+v, want the order of revision 9 that came during the ask: %+v", got, want)
+	}
+	assertWaiting(t, pool, newer.Keys)
+}
+
 func TestBootOnlyReactivatesTheSameOrderAtTheSameRevision(t *testing.T) {
 	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 0)

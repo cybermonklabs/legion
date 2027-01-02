@@ -3444,9 +3444,6 @@ func (q *taskIssueQueue) outsideGrants(ctx context.Context) ([]dispatch.OutsideT
 		return nil, nil
 	}
 	grants, err := q.client.OutsideTaskGrants(ctx, q.work.dispatchProject)
-	if dispatch.Missing(err) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}

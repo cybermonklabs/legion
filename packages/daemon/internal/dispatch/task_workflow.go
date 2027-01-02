@@ -551,34 +551,24 @@ type TaskLaunchEnd struct {
 	BindingID string `json:"binding_id,omitempty"`
 }
 
-type OutsideTaskGrant struct {
-	Issue     string `json:"issue"`
-	Revision  int64  `json:"revision"`
-	Task      string `json:"task"`
-	Attempt   string `json:"attempt"`
-	TeamRun   string `json:"team_run"`
-	TeamIssue string `json:"team_issue"`
-}
+type OutsideTaskGrant = report.OutsideTaskGrant
 
 func (c *HTTPClient) OutsideTaskGrants(ctx context.Context, project string) ([]OutsideTaskGrant, error) {
-	var response struct {
-		Grants []OutsideTaskGrant `json:"grants"`
-	}
-	path := "/api/v2/projects/" + url.PathEscape(project) + "/outside-task-grants"
-	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
+	var response report.HeldTasks
+	if err := c.request(ctx, http.MethodGet, internalProjectPath(project)+"/held-tasks", nil, &response); err != nil {
 		return nil, err
 	}
-	if response.Grants == nil {
+	if response.HeldTasks == nil {
 		return nil, fmt.Errorf("Dispatch returned no grant roster for %s", project)
 	}
-	for _, grant := range response.Grants {
+	for _, grant := range response.HeldTasks {
 		if !claim.IsIssueKey(grant.Issue) || !claim.IsIssueKey(grant.TeamIssue) ||
 			grant.Issue == grant.TeamIssue || !claim.KeyOfProject(project, grant.TeamIssue) ||
 			grant.Revision <= 0 || grant.Task == "" || grant.Attempt == "" || grant.TeamRun == "" {
 			return nil, fmt.Errorf("Dispatch returned an invalid outside grant for %s in project %s", grant.Issue, project)
 		}
 	}
-	return response.Grants, nil
+	return response.HeldTasks, nil
 }
 
 func (c *HTTPClient) taskWorkflowRequest(ctx context.Context, method, path string, body, into any) error {

@@ -365,6 +365,8 @@ Where Dispatch serves no delivery-rank route, a release before the reader releas
 That order puts priority first: the priority Dispatch resolves, else the issue's own, else its tree root's, then no priority.
 Within each priority, the issues whose work came back stand first, oldest first, then the new starts by the board rank of their tree root and then their own.
 The daemon goes on asking Dispatch for a decision, and once Dispatch serves the route, its decision orders the line again.
+Where Dispatch can read no order of the project, it answers with the code and the reason, and with the board rank of each issue.
+The daemon then starts the line by these ranks, also right after its own start, until Dispatch gives an order again.
 A P0 start needs no free regular slot.
 Delivery rank takes no slot back from work that runs.
 The daemon passes over an issue while it waits on another issue.
