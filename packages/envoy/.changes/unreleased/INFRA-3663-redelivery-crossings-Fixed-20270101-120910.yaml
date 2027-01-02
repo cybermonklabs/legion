@@ -24,9 +24,15 @@ body: |-
     main's call sent before its sweep's database commit did. Per event, per Dispatch process: the
     App-JWT requests that the process starts before GitHub's refusal of the first of them comes
     back, because that refusal holds the process at once; at the App-JWT call rate (the measured
-    peak was 364 in one minute, about 6.1 a second; no code bounds it) that is 364 a minute ×
-    <<LONGEST_REQ>>. Credential: the App JWT of Dispatch's primary App, `DISPATCH_APP_CLIENT_ID`
-    (githubapp.AppScope). Hourly worst case: the per-event bound × <<FREQ:watch-lag>>.
+    peak was 364 in one minute, about 6.1 a second; no code bounds it) that is 364 a minute × the
+    longest App-JWT request time: 122 requests at the client's 20-second request bound
+    (githubapp.RequestTimeout), 6 at the measured p99.9 of 0.943 seconds. One App-JWT request was
+    measured above 20 seconds (2026-12-30, 17:35-17:45Z), so the longest time is UNKNOWN.
+    Credential: the App JWT of Dispatch's primary App, `DISPATCH_APP_CLIENT_ID`
+    (githubapp.AppScope). Hourly worst case: the per-event bound × the App limits that the sweep
+    writes in that hour. Each such limit is a refusal of an App-JWT request, and GitHub refused no
+    App-JWT request for a rate limit in the 30 days to 2027-01-02 (Dispatch's logs, and
+    `github_api_rate_limit_refusals_total` from 2026-12-29), so the measured worst hour is 0.
   - The watch is current for 5 seconds after a check, every 2 seconds, that it holds the hold's
     newest revision. While it is not current (no watch, no NATS connection, a carry that could
     not read the hold, a check that found a revision not yet carried, or no confirmed check within
@@ -51,7 +57,9 @@ body: |-
     reads. Per event, per Dispatch process: d divided by GitHub's answer time, plus 1, App-JWT
     requests, one at a time, where main's calls went out together through that window.
     Credential: the App JWT of Dispatch's primary App, `DISPATCH_APP_CLIENT_ID`
-    (githubapp.AppScope). Hourly worst case: the per-event bound × <<FREQ:no-date-clock-ahead>>.
+    (githubapp.AppScope). Hourly worst case: UNKNOWN, with the per-event bound alone. No metric or
+    log records whether an answer had a `Date`, and no measure of d exists. Every such answer is
+    a refusal, and there was none in the 30 days to 2027-01-02 (F4b).
   - Earlier builds of this change also sent App calls one at a time after a carried limit ended.
     Four review rounds found races in that rule, and any such wait can fail a call with a
     deadline, so the rule is removed.
@@ -80,9 +88,12 @@ body: |-
     Dispatch's hold ends d seconds early. Per event, per Dispatch process: the App-JWT requests
     that the process starts before GitHub's refusal of the first of them comes back, because that
     refusal holds the process at once; at the App-JWT call rate (the measured peak was 364 in one
-    minute, about 6.1 a second; no code bounds it) that is 364 a minute × <<LONGEST_REQ>>.
+    minute, about 6.1 a second; no code bounds it) that is 364 a minute × the longest App-JWT
+    request time (F4b): 122 requests at the 20-second bound, 6 at the p99.9, UNKNOWN above it.
     Credential: the App JWT of Dispatch's primary App, `DISPATCH_APP_CLIENT_ID`
-    (githubapp.AppScope). Hourly worst case: the per-event bound × <<FREQ:listener-clock-ahead>>.
+    (githubapp.AppScope). Hourly worst case: the per-event bound × the refusals with a named end
+    that the sweep meets in that hour while the listener's clock is ahead: 0 in the measured worst
+    hour, as no App-JWT request was refused (F4b).
   - Each carried wait subtracts the limit's age, and the age is a lower bound: the shorter of two
     measures. One is the time from the write that put the limit in the bucket to a probe write of
     the carry (the hold's `hold.clock` key), both as the NATS stream's leaders stamped them; the
@@ -109,8 +120,10 @@ body: |-
     and not sent; at the App-JWT call rate (the measured peak was 364 in one minute, about 6.1 a
     second; no code bounds it) that is 364 a minute × the limit's age. Credential: the App JWT of
     Dispatch's primary App, `DISPATCH_APP_CLIENT_ID` (githubapp.AppScope). Hourly worst case: the
-    per-event bound × <<FREQ:cold-carry>>. A limit stays owed only while no Dispatch process has
-    carried it, and a Dispatch of this release reads a limit as it lands.
+    per-event bound × the limits carried cold in that hour, each of them a limit the sweep met: 0
+    in the measured worst hour, as no App-JWT request was refused (F4b). A limit stays owed only
+    while no Dispatch process has carried it, and a Dispatch of this release reads a limit as it
+    lands.
   - Named limit (restarted listener forward). Trigger: the listener process restarts while a limit
     that the process before it met is still owed, and the new process forwards it. No clock of
     the new process read the limit, so the forward takes no age, and Dispatch holds the limit
@@ -118,8 +131,11 @@ body: |-
     the App-JWT calls that main sent in that time are held and not sent; at the App-JWT call rate
     (the measured peak was 364 in one minute, about 6.1 a second; no code bounds it) that is 364 a
     minute × the limit's age. Credential: the App JWT of Dispatch's primary App,
-    `DISPATCH_APP_CLIENT_ID` (githubapp.AppScope). Hourly worst case: the per-event bound ×
-    <<FREQ:restarted-forward>>.
+    `DISPATCH_APP_CLIENT_ID` (githubapp.AppScope). Hourly worst case: the per-event bound × the
+    listener restarts in that hour while a limit is owed. The worst hour had 0 App-JWT refusals
+    (F4b), so 0 such restarts. It had at most 2 listener restarts of any kind (2026-12-24T08Z,
+    after `nats: authentication expired`), so an hour in which each restart met an owed limit
+    holds Dispatch 2 × the per-event bound.
   - When the listener's sweep can neither write a limit to the bucket nor forward it to Dispatch,
     the listener forwards it again every 2 seconds until Dispatch takes it, between the passes of
     the running loop and of the `--continuous` commands, within the wait before the next pass. The
@@ -132,9 +148,13 @@ body: |-
     process at once. Main's sweep wrote the limit to the database at once. Per event, per Dispatch
     process: the App-JWT requests that the process starts before GitHub's refusal of the first of
     them comes back; at the App-JWT call rate (the measured peak was 364 in one minute, about 6.1 a
-    second; no code bounds it) that is 364 a minute × <<LONGEST_REQ>>. Credential: the App JWT of
+    second; no code bounds it) that is 364 a minute × the longest App-JWT request time (F4b): 122
+    requests at the 20-second bound, 6 at the p99.9, UNKNOWN above it. Credential: the App JWT of
     Dispatch's primary App, `DISPATCH_APP_CLIENT_ID` (githubapp.AppScope). Hourly worst case: the
-    per-event bound × <<FREQ:unstored-limit>>.
+    per-event bound × the limits the sweep meets in that hour while the listener cannot reach
+    NATS: 0 in the measured worst hour, as no App-JWT request was refused (F4b). From 2026-12-02
+    to 2027-01-02, no listener restart came within 3 minutes of a NATS or Dispatch outage; 2 came
+    after `nats: authentication expired` (2026-12-24T08Z).
   - A process that cannot report an App limit in the App's `github_rate` message
     (`envoy-dispatch ci-backfill`, `envoy-dispatch redeliver-webhooks`) records a limit that the
     listener's sweep owes, but leaves it in the bucket. The server's carry then reports it and
