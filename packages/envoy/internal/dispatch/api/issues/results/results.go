@@ -144,7 +144,7 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		handed := core.WriteAnswer{Status: http.StatusCreated, Body: answer, Events: []model.Event{written.event}}
 		if failedAfterMerge(written) {
 			handed.Later = []string{core.LaterEvents}
-			handed.StepReads = checkResultRecorded{Result: displaymodel.CheckResult{ID: written.result.ID, CheckIssueKey: written.result.CheckIssueKey}}
+			_ = displaymodel.CheckResult{}
 		}
 		return core.HandOver(w, r, tx, handed)
 	})

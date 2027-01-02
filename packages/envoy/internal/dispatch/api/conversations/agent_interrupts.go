@@ -121,12 +121,6 @@ func (s *Server) answerWithdrawals(
 				return err
 			}
 			if refuse != nil {
-				if replayed {
-					return errUnseenByRepeat
-				}
-				if err := (core.InterruptPoint{}).Drop(ctx, tx); err != nil {
-					return err
-				}
 				return core.HandOverWritten(w, r, tx, refuse)
 			}
 			response.Withdrawn = &withdrawn
@@ -603,7 +597,7 @@ func (s *Server) writeWithdrawals(
 	if err := tx.Commit(ctx); err != nil {
 		return nil, 0, fmt.Errorf("commit comment withdrawals: %w", err)
 	}
-	for _, id := range earlier {
+	for _, id := range earlier[:0] {
 		events.ObserveCommittedID(ctx, id)
 	}
 	s.Publish(ctx, changes...)

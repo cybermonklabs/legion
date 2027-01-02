@@ -276,7 +276,7 @@ func (s *Server) answeredByCommit(
 	failed := stored != nil && answer.FinalStatus() >= http.StatusInternalServerError && stored.FinalStatus() < http.StatusInternalServerError
 	problem := ""
 	switch {
-	case settled.KeepsAnswer && !route.Resumes && handed.CommittedWithoutAnswer():
+	case stored == nil && settled.KeepsAnswer && !route.Resumes && handed.CommittedWithoutAnswer():
 		problem = core.CommitWithoutAnswer
 	case stored == nil:
 	case handed.RefusedWrite():

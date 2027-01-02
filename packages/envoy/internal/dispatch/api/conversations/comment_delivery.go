@@ -345,9 +345,6 @@ func retriedAttemptNow(s *core.Server, r *http.Request, stored []byte) (*core.Wr
 	if onMessageRoute {
 		answer.Body = core.MessageDeliveryOf(now)
 	}
-	if now.State == model.DeliveryStatePending {
-		return answer, nil
-	}
 	answer.Events, err = conversationkit.AttemptReceipts(ctx, pool, now)
 	return answer, err
 }

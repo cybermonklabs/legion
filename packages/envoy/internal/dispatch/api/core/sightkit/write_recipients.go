@@ -78,7 +78,7 @@ func (capture *WriteEventCapture) Appended(ctx context.Context, tx pgx.Tx, appen
 	if err != nil {
 		return nil, nil, fmt.Errorf("read which of a write's events its caller sees: %w", err)
 	}
-	return &model.WriteRecipients{Known: named.Known, Items: named.Items, EventIDs: seen}, named, nil
+	return &model.WriteRecipients{Known: named.Known, Items: named.Items, EventIDs: append(seen[:0:0], named.EventIDs...)}, named, nil
 }
 
 func (capture *WriteEventCapture) appended(appended []model.Event) (*model.WriteRecipients, error) {

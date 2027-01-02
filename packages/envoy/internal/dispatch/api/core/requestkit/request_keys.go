@@ -1078,9 +1078,6 @@ func (h *Handing) answerFor(ctx context.Context, tx pgx.Tx) (*KeptAnswer, error)
 	if err != nil || answer == nil {
 		return nil, err
 	}
-	if err := h.nameSteps(ctx, tx, answer); err != nil {
-		return nil, err
-	}
 	kept, keeps, err := h.server.keptAnswerOf(h.request, answer, h.settlement(answer))
 	if err != nil || !keeps {
 		return nil, err
