@@ -43,7 +43,7 @@ func finishedWorkNamingAPull(t *testing.T, rig testserver.TaskWorkflowRig, sessi
 			"id": w.attempt, "task": "work", "team_run": w.Team, "current": true, "decision": "pass",
 			"launches": []map[string]any{{"number": 1, "session": session, "retired": true, "binding_id": binding, "agent_key": "old-implementer",
 				"placement": map[string]any{"workspace": "issue", "place_key": "legion/" + rig.Issue.Key,
-					"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull}}},
+					"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "revision": apitest.TaskWorkflowHead}}},
 			"report": map[string]any{"id": uuid.NewString(), "issue": rig.Issue.Key, "run": w.attempt, "launch": 1,
 				"session": session, "status": "applied", "verdict": "pass", "commit": apitest.TaskWorkflowHead, "handoff_id": handoff,
 				"pull_request": map[string]any{"repository": apitest.SettlementRepo, "number": apitest.SettlementPull}},
@@ -225,9 +225,9 @@ func TestImportAsksForAMergedPullStoredWithoutIDs(t *testing.T) {
 	repositoryID, pullID := apitest.TestPullIDs(repo, number)
 	at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
 	branch := "legion/" + rig.Issue.Key
-	for _, pull := range []int{number, number + 1} {
+	for pull, sha := range map[int]string{number: apitest.TaskWorkflowHead, number + 1: strings.Repeat("c", 40)} {
 		_, id := apitest.TestPullIDs(repo, pull)
-		observe(repo, pull, repositoryID, id, at, "closed", "Dispatch: "+rig.Issue.Key, func(head map[string]any) { head["ref"] = branch })
+		observe(repo, pull, repositoryID, id, at, "closed", "Dispatch: "+rig.Issue.Key, func(head map[string]any) { head["ref"], head["sha"] = branch, sha })
 	}
 	apitest.SeedExec(t, rig.Database, "keep the merges as a release without GitHub's IDs stored them", `
 		update pull_request_heads set checked_at = now(), pull_repository_id = null, pull_request_id = null,
@@ -269,26 +269,36 @@ func TestImportAsksForAMergedPullStoredWithoutIDs(t *testing.T) {
 func TestAnImportedMergerKeepsDispatchFromStartingASecondOne(t *testing.T) {
 	t.Parallel()
 	const second = "generated/merger/1/default/work"
-	m, _ := heldConvertedMerger(t, func(m boundMergerFixture, _, attempts []map[string]any) {
-		placement := attempts[0]["launches"].([]map[string]any)[0]["placement"].(map[string]any)
-		delete(placement, "repository_id")
-		delete(placement, "pull_id")
-	})
-	m.publish("yes", "", "success")
+	f := testserver.NewTaskSettlementFixture(t)
+	work, merger, binding, review := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	reviewer := f.Worker(t, "session-imported-reviewer")
+	tasks, attempts := convertedSettlement(f, work, merger, binding, f.Worker(t, "session-imported-implementer"), f.Worker(t, "session-imported-merger"))
+	placement := attempts[0]["launches"].([]map[string]any)[0]["placement"].(map[string]any)
+	delete(placement, "repository_id")
+	delete(placement, "pull_id")
+	check := map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}}
+	importConvertedPlan(t, f.TaskWorkflowRig, f.Team, append(tasks, check), append(attempts, map[string]any{
+		"id": review, "task": "review", "team_run": f.Team, "current": true, "decision": "pass",
+		"inputs": []map[string]any{{"attempt": work, "attests": true}},
+		"launches": []map[string]any{{"number": 1, "session": reviewer.Token, "retired": true, "binding_id": uuid.NewString(),
+			"agent_key": "legion-converted-reviewer", "placement": placement}},
+		"report": map[string]any{"id": uuid.NewString(), "issue": f.Issue.Key, "run": review, "launch": 1, "session": reviewer.Token,
+			"status": report.Applied, "summary": "Reviewed the work", "verdict": "pass", "commit": apitest.TaskWorkflowHead},
+	}))
 	ready := func() bool {
 		t.Helper()
-		return slices.ContainsFunc(m.Workflow(t).Tasks, func(slot workflowstore.TaskSlot) bool { return slot.Key == second && slot.Ready })
+		return slices.ContainsFunc(f.Workflow(t).Tasks, func(slot workflowstore.TaskSlot) bool { return slot.Key == second && slot.Ready })
 	}
 	if ready() {
 		t.Fatal("Dispatch offers a second merger while the imported merger has the pull request")
 	}
-	m.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
+	f.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": true}, check)
 	if ready() {
 		t.Fatal("Dispatch offers a second merger while the worker of the removed merger runs")
 	}
-	apitest.WantStatus(t, "the daemon ends the imported merger's launch", m.Call(t, http.MethodDelete,
-		"/runs/"+m.merger+"/launches/1", m.Daemon, nil), http.StatusOK)
+	apitest.WantStatus(t, "the daemon ends the imported merger's launch", f.Call(t, http.MethodDelete,
+		"/runs/"+merger+"/launches/1", f.Daemon, nil), http.StatusOK)
 	if !ready() {
-		t.Fatalf("Dispatch offers no merger after the imported one ended: %+v", m.Workflow(t).Tasks)
+		t.Fatalf("Dispatch offers no merger after the imported one ended: %+v", f.Workflow(t).Tasks)
 	}
 }
