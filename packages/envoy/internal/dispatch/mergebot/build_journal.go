@@ -132,10 +132,10 @@ type BuildEvent struct {
 	PlanParts int `json:"plan_parts,omitempty"`
 	// Running, MaxRunningParts and Waiting, on parts_held, are the tester's running part Jobs that
 	// the hold counted, the cap and the run's parts left to send.
-	Running         int `json:"running,omitempty"`
-	MaxRunningParts int `json:"max_running_parts,omitempty"`
-	Waiting         int `json:"waiting,omitempty"`
-	Limits *BuildJobLimits `json:"limits,omitempty"`
+	Running         int             `json:"running,omitempty"`
+	MaxRunningParts int             `json:"max_running_parts,omitempty"`
+	Waiting         int             `json:"waiting,omitempty"`
+	Limits          *BuildJobLimits `json:"limits,omitempty"`
 }
 
 // BuildJobLimits are the limits a Job was created under, which its intent records: the admission
