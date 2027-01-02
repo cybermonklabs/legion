@@ -214,6 +214,7 @@ func (s *reachStand) requireOwnMailAlone(t *testing.T, transport, address string
 				t.Errorf("the session hears %s", from)
 			}
 		}
+		s.awaitCopied(t, other)
 	})
 
 	t.Run("a login with fan-out's rights writes the same mail", func(t *testing.T) {
