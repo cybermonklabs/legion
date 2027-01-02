@@ -1,10 +1,10 @@
 import { defaultHandlers, type Handle } from "mdast-util-to-markdown";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
-import { bareWords } from "./bare-words.js";
-import { everyEscapeHandlers, type markdownWriterSettings } from "./markdown-writer.js";
+import { barestWords, bareWords } from "./bare-words.js";
 import { forgetWrittenHtml } from "./hard-break-before-html.js";
+import { everyEscapeHandlers, type markdownWriterSettings } from "./markdown-writer.js";
 import { tableHandler } from "./table-writer.js";
-import { utf8Offsets } from "./utf8-offsets.js";
+import { utf8Length } from "./utf8-offsets.js";
 import { BlockTrace } from "./written-blocks.js";
 
 const DELIMITERS: Readonly<Record<string, string>> = {
@@ -89,37 +89,55 @@ const writeRule: Handle = (node, parent) => {
   return opensItem || (isTight && before?.type === "paragraph") ? "***" : "---";
 };
 
-const LARGE = 4096;
+export const EVERY_ESCAPE_BYTES = 4096;
 
-function lettersIn(node: { value?: string; children?: readonly object[] }): number {
-  const inside = node.children?.reduce((sum, child) => sum + lettersIn(child), 0);
-  return (inside ?? 0) + (node.value?.length ?? 0);
+const SIGN = /[!-/:-@[-`{-~]/g;
+const SIGN_OF_A_MARK = /[*_~]/g;
+const CODED_LETTER_BYTES = 8;
+
+interface WordsNode {
+  readonly value?: unknown;
+  readonly children?: readonly WordsNode[];
 }
+
+function bytesOfWords({ value, children = [] }: WordsNode): number {
+  const own = typeof value === "string" ? utf8Length(value) : 0;
+  return children.reduce((bytes, child) => bytes + bytesOfWords(child), own);
+}
+
+function mostBytesWithEveryEscape(text: string): number {
+  const countOf = (pattern: RegExp) => text.match(pattern)?.length ?? 0;
+  return utf8Length(text) + countOf(SIGN) + CODED_LETTER_BYTES * countOf(SIGN_OF_A_MARK);
+}
+
+export type Escapes = "every" | "fewest" | "each tried";
 
 export class ServerWriting {
   readonly trace = new BlockTrace();
-  #everyEscape = false;
+  #escapes: Escapes = "each tried";
 
-  withEveryEscape<Result>(write: () => Result): Result {
-    this.#everyEscape = true;
+  withEscapes<Result>(escapes: Escapes, write: () => Result): Result {
+    this.#escapes = escapes;
     try {
       return write();
     } finally {
-      this.#everyEscape = false;
+      this.#escapes = "each tried";
     }
   }
 
   settings(editor: typeof markdownWriterSettings): RemarkStringifyOptions {
     const { root, paragraph, heading } = editor.handlers;
-    const escaped = (every: Handle, own: Handle): Handle => {
-      return (...args) => {
-        if (this.#everyEscape) return every(...args);
-        if (lettersIn(args[0]) > LARGE / 4) {
-          const written = every(...args);
-          if (utf8Offsets(written)(written.length) >= LARGE) return written;
-          forgetWrittenHtml(args[2]);
-        }
-        return own(...args);
+    const words = (everyEscape: Handle, editors: Handle): Handle => {
+      const fewest = barestWords(everyEscape);
+      const tried = bareWords(editors);
+      return (node, parent, state, info) => {
+        const every = () => everyEscape(node, parent, state, info);
+        if (this.#escapes === "every" || bytesOfWords(node) >= EVERY_ESCAPE_BYTES) return every();
+        const own = (this.#escapes === "fewest" ? fewest : tried)(node, parent, state, info);
+        if (mostBytesWithEveryEscape(own) < EVERY_ESCAPE_BYTES) return own;
+        forgetWrittenHtml(state);
+        const text = every();
+        return utf8Length(text) < EVERY_ESCAPE_BYTES ? own : text;
       };
     };
     return {
@@ -129,8 +147,8 @@ export class ServerWriting {
       handlers: {
         ...editor.handlers,
         root: this.trace.root(root),
-        paragraph: escaped(everyEscapeHandlers.paragraph, bareWords(paragraph)),
-        heading: escaped(everyEscapeHandlers.heading, bareWords(heading)),
+        paragraph: words(everyEscapeHandlers.paragraph, paragraph),
+        heading: words(everyEscapeHandlers.heading, heading),
         list: listUnderTable(defaultHandlers.list),
         table: tableHandler(writeTable),
         thematicBreak: writeRule,

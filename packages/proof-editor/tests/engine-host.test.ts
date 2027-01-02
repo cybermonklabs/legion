@@ -166,7 +166,7 @@ describe("upload", () => {
   test("reads a label that no footnote has as plain text", () => {
     const unnamed = upload({ markdown: "See this[^a].", opens: false });
     expect(texts(unnamed.content)).toEqual(["See this[^a]."]);
-    expect(unnamed).toMatchObject({ same: true, markdown: "See this\\[^a]." });
+    expect(unnamed).toMatchObject({ same: true, markdown: "See this[^a]." });
   });
 });
 

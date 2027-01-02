@@ -365,9 +365,10 @@ describe("readPieces", () => {
       for (const [index, piece] of text.readPieces(pieces).entries()) {
         const same = blocks.slice(index, index + 2);
         const label = [name, index];
+        const couldGoOn = index === 0 && blocks[0].type.name === "hr" && markdown.startsWith("---");
         expect([...label, piece.kind, ...piece.blocks.map(String)]).toEqual([
           ...label,
-          "answered",
+          couldGoOn ? "open" : "answered",
           ...same.map(String),
         ]);
         expect(piece.blocks.every((block, at) => block.eq(same[at]))).toBe(true);
@@ -463,6 +464,10 @@ describe("readPieces", () => {
     expect(broken(`Text.\n\n${ask}`)).toEqual([["ask", "q", 3, expect.any(String)]]);
     expect(broken(`a\r\n\r\nb\rc\r\n\r\n${ask}`)).toEqual([["ask", "q", 6, expect.any(String)]]);
     expect(broken(ask.replace("\nMore.\n", ""))).toEqual([]);
+    expect(broken(ask.replace("Which?\n\n", ""))).toEqual([
+      ["ask", "q", 1, "a paragraph after its options"],
+    ]);
+    expect(broken(ask.replace("Which?\n\n", "").replace("\nMore.\n", ""))).toEqual([]);
   });
 
   test("places a typed block that it reads as text because its content breaks its rule", () => {
