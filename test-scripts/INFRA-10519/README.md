@@ -11,6 +11,7 @@ All names, tokens and events in them are made up.
 | `two-builds.sh` | `c-two-builds`: the two-build tests beside a release, on the build cluster. It counts the cases and each log line with 42P01 (a missing table). |
 | `close.mjs` | `c-same-answers`: an issue whose check waits for a deploy closes after `dispatch deploy`, and not before. |
 | `settings.mjs` | `c-settings-refused`, its last sentence: the older `dispatch` command (pi-envoy 44.0.0) lists the settings and saves `new-issue`. |
+| `december.mjs` | The `dispatch` command of build 6ca8f1c4c98f (pi-envoy 29.1.0), which calls `/api/v1`: `config list`, `set new-issue`, `get delivery`, and one setting that it can still save. |
 | `kept.mjs` | 118 GitHub events that an older release kept, a push and a grant whose marks fail two times, and a push and a grant whose marks always fail. |
 | `keys.py` | The key columns of the same events, by the function `events_row_security_stamp` of the head and by another text of it, side by side. |
 | `claims.mjs` | The claims of pull requests (#17696) across a roll: #17696's release, then the newer one, then #17696's again, beside a copy that stays on #17696's release. |
