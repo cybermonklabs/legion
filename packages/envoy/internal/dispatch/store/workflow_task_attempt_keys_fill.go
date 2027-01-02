@@ -39,7 +39,7 @@ type attemptKeyPosition struct {
 // Keep the scan in primary-key order so the limit stops the source scan before it reads the rest
 // of the window. The planner can otherwise choose a bitmap scan and sort near the ceiling.
 func (s *Store) FillWorkflowTaskAttemptKeys(ctx context.Context) error {
-	err := s.withSessionKey(ctx, advisorystore.WorkflowTaskAttemptKeysFillKey, attemptKeysFillLockName,
+	err := s.withSessionKey(ctx, advisorystore.LockWorkflowTaskAttemptKeysFill(), advisorystore.WorkflowTaskAttemptKeysFillKey, attemptKeysFillLockName,
 		func(ctx context.Context, conn *pgxpool.Conn) error {
 			var maintained bool
 			if err := conn.QueryRow(ctx, `select `+attemptKeyTriggersAlways).Scan(&maintained); err != nil {

@@ -52,7 +52,7 @@ type Agent struct {
 //
 // Directory is the directory that the agent works in. Environment is the whole environment of the one
 // command that the runner itself starts: SkillInstaller, the path of activate-role, which installs the
-// skills of RoleType before each start of the program.
+// skills of RoleType before each start of the program. It is empty where the program has them without it.
 //
 // NewTries is how many times in a row the runner tries again after a model error. Limits say when the
 // runner cancels a turn because of a call in it that has not ended.
@@ -205,13 +205,16 @@ type Dispatch interface {
 // conversation again, and has sent all of them when Open returns. When the program does not know the
 // conversation, the error is ErrConversationGone.
 //
-// Ask sends a request that changes nothing and that the program itself must answer, also during a turn.
-// An adapter that stands before the program cannot answer it alone, so Ask of a program that hangs does
-// not return. When the adapter answers that the program behind it has ended, Ask returns an
-// ErrNoFurtherTurn, and the runner ends the program.
+// Ask sends a request that changes nothing, also after a client changed a setting, and that the program
+// itself must answer, also during a turn. An adapter that stands before the program cannot answer it alone,
+// so Ask of a program that hangs does not return. When the adapter answers that the program behind it has
+// ended, Ask returns an ErrNoFurtherTurn, and the runner ends the program.
 //
 // Withholds names the program's commands that no client may use, each with the reason that the client
 // gets. A message that begins with one never goes in, and the clients do not see the command.
+//
+// PlanSetting names the program's setting whose value "plan" is its plan mode. No client can choose that
+// value or sees it offered, because no tool of an agent of Legion leaves the plan mode.
 //
 // Takes says whether the program gives a block of this kind to the model. The runner puts a text in
 // the place of each other block.
@@ -252,7 +255,10 @@ type Dispatch interface {
 //
 // Shows looks in the conversation, as the program keeps it on the disk, for the message that the runner sent
 // under these IDs, a new one for each try (legionacp.KeyMessageID). It gives the zero Shown when none of them
-// is there. Size says how many blocks of such a row a message is.
+// is there. Size says how many blocks of such a row a message is. Joins says that the program makes one text of all
+// the texts of a request, with an empty line between two and no white space at its ends, and puts the pictures behind
+// it. It also says that the program sends a message again under another ID, with the one under which the runner sent it
+// in the _meta of the update (legionacp.KeyMessageID).
 //
 // Place says where the model can see a message there, whoever put it there, and gives the zero Place when it
 // cannot. Shows and Place can come at any time, also several at once.
@@ -263,9 +269,11 @@ type Program interface {
 	Open(ctx context.Context, conn *acpclient.Conn, conversation string) (*acpclient.Session, error)
 	Ask(ctx context.Context, conn *acpclient.Conn, session *acpclient.Session) error
 	Withholds() map[string]string
+	PlanSetting() acp.SessionConfigId
 	Takes(block acp.ContentBlock) bool
 	Asks() bool
 	Keeps() bool
+	Joins() bool
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
 	Call(update acpclient.Update) ToolCall
@@ -289,6 +297,16 @@ type Settler interface {
 // Compacted says whether the turn of the last Ending compacted the conversation.
 type Compacter interface {
 	Compacted() bool
+}
+
+// Forker is a Program whose conversation can be copied for a side question. Fork gives a copy that can
+// change nothing: no tool of it writes, and it reaches no tool server of the agent. When the program
+// answers with a copy that can do more, Fork deletes that and returns an error. A Program without Fork
+// offers no side question, and neither does one whose Forks is false for what it said at its start of
+// session/fork, or for nil.
+type Forker interface {
+	Forks(offered *acp.SessionForkCapabilities) bool
+	Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error)
 }
 
 // ToolCall is what one update tells of a tool call. A zero field says nothing, and what an earlier update
@@ -366,7 +384,7 @@ const (
 )
 
 // Shown is a message of the runner that a conversation shows. ID is the one under which the runner sent it, and
-// Message the one that the program gives it when it sends the conversation again. A program can write several
+// Message the one by which the runner knows it when the program sends the conversation again. A program can write several
 // messages into one row. Blocks is the size of the row, counted as Size counts, or 0 when nobody can tell which
 // blocks are whose. After gives the IDs of the messages that follow this one in the row, in their order. Read says
 // that the model answered a request that had it. The answer to a request that was sent before is none, and neither are

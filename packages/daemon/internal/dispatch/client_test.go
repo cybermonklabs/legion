@@ -1967,6 +1967,71 @@ func TestNoticeBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
 	}
 }
 
+func TestNoticeBodiesSinceReadsACutMessageAsACommentOnlyWhereTheAddressEnded(t *testing.T) {
+	const id = "f1c0ffee-0000-4000-8000-000000000001"
+	const message, comment = "/api/v2/messages/" + id, "/api/v2/comments/" + id
+	body := strings.Repeat("m", 40000) + "\n\n<!-- legion-outbox:7 -->"
+	writer := map[string]any{"kind": "session", "id": "legion-daemon:LEGION", "proven": true}
+	for _, tc := range []struct {
+		name, code    string
+		status        int
+		commentStatus int
+		edited        any
+		asked         []string
+		byWriter      bool
+		refusal       int
+	}{
+		{name: "a message that Dispatch answers", status: http.StatusOK, asked: []string{message}, byWriter: true},
+		{name: "an address that ended", status: http.StatusGone, code: "API_ROUTE_ENDED", commentStatus: http.StatusOK,
+			asked: []string{message, comment}, byWriter: true},
+		{name: "an address that ended, and a comment that was edited", status: http.StatusGone, code: "API_ROUTE_ENDED", commentStatus: http.StatusOK,
+			edited: "2026-09-24T01:02:00Z", asked: []string{message, comment}},
+		{name: "an address that ended, and a comment that Dispatch does not have", status: http.StatusGone, code: "API_ROUTE_ENDED",
+			commentStatus: http.StatusNotFound, asked: []string{message, comment}, refusal: http.StatusNotFound},
+		{name: "a message that Dispatch does not have", status: http.StatusNotFound, code: "MESSAGE_NOT_FOUND", asked: []string{message}, refusal: http.StatusNotFound},
+		{name: "a caller that may not read it", status: http.StatusForbidden, code: "FORBIDDEN", asked: []string{message}, refusal: http.StatusForbidden},
+		{name: "a Dispatch that failed", status: http.StatusInternalServerError, code: "INTERNAL", asked: []string{message}, refusal: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assertBearer(t, r)
+				if r.URL.Path == "/api/v2/issues/LEGION-5/events" {
+					writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{{"seq": 9, "type": "message.created", "created_at": "2026-09-23T01:02:00Z",
+						"actor": writer, "payload": map[string]any{"id": id, "body": body[:32000], "body_truncated": true}}}))
+					return
+				}
+				asked = append(asked, r.URL.Path)
+				status, code := tc.status, tc.code
+				if r.URL.Path == comment {
+					status, code = tc.commentStatus, "COMMENT_NOT_FOUND"
+				}
+				if status != http.StatusOK {
+					writeJSONStatus(t, w, status, map[string]string{"code": code, "error": "refused"})
+					return
+				}
+				writeJSON(t, w, map[string]any{"id": id, "body": body, "edited_at": tc.edited, "replies": []any{}})
+			}))
+			defer server.Close()
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), WritesAs("legion-daemon:LEGION"))
+			bodies, err := client.NoticeBodiesSince(context.Background(), "LEGION-5", time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC))
+			if !slices.Equal(asked, tc.asked) {
+				t.Errorf("addresses asked = %v, want %v", asked, tc.asked)
+			}
+			if tc.refusal != 0 {
+				var refusal *Error
+				if !errors.As(err, &refusal) || refusal.Status != tc.refusal {
+					t.Fatalf("the read = %v, want Dispatch's %d", err, tc.refusal)
+				}
+				return
+			}
+			if want := []NoticeBody{{Event: "message.created", Body: body, ByWriter: tc.byWriter}}; err != nil || !slices.Equal(bodies, want) {
+				t.Fatalf("the read = %d posts, %v, want the whole message with ByWriter %t", len(bodies), err, tc.byWriter)
+			}
+		})
+	}
+}
+
 func TestNoticeBodiesSincePassesOverADeletedPostAndASuggestion(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	deleted := map[string]any{"deleted_at": "2026-09-23T01:03:00Z", "deleted_by": map[string]string{"kind": "user", "id": "alice"}}
