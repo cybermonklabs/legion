@@ -322,6 +322,7 @@ const (
 
 type listedLine struct {
 	kind listedKind
+	name string
 	text string
 }
 
@@ -348,17 +349,38 @@ func (r listedReading) of(kinds ...listedKind) []string {
 	return out
 }
 
+// waitedFor says whether the reading shows the listed check name as one the bot waits for, absent
+// or still running, and why the reading cannot tell, where it cannot. A name the list does not
+// name, or a check that ended, is none the bot waits for.
+func (r listedReading) waitedFor(name string) (bool, string) {
+	if why := r.unread(); why != "" {
+		return false, why
+	}
+	var unread []string
+	for _, line := range r.lines {
+		switch {
+		case line.name != name:
+		case line.kind == listedAbsent, line.kind == listedRunning:
+			return true, ""
+		case line.kind == listedUnread:
+			unread = append(unread, line.text)
+		}
+	}
+	return false, strings.Join(unread, "; ")
+}
+
 // checksScope is which checks at a staging commit a reading counts, and as of when (#20564
 // mergebot.readPushChecks and pushChecks). at, where set, is the journal's time of the bot's
-// verdict: the checks count as they stood then, the newest run of each name and App that had
-// started by then, and a run that had not completed by then still ran; the checks must have been
-// read after it. branch, where set, keeps of GitHub Actions' check runs those whose check suite ran
-// on that branch, the push's. since, where set, keeps of other Apps' check runs those GitHub neither
-// started nor completed before it, and of statuses those GitHub did not set before it: the time the
-// push was intended. sinceUnread, where set, is why other Apps' check runs and statuses of the push
-// cannot be told from an earlier push's.
+// verdict, or of what event names, such as a push's cancel: the checks count as they stood then,
+// the newest run of each name and App that had started by then, and a run that had not completed
+// by then still ran; the checks must have been read after it. branch, where set, keeps of GitHub
+// Actions' check runs those whose check suite ran on that branch, the push's. since, where set,
+// keeps of other Apps' check runs those GitHub neither started nor completed before it, and of
+// statuses those GitHub did not set before it: the time the push was intended. sinceUnread, where
+// set, is why other Apps' check runs and statuses of the push cannot be told from an earlier push's.
 type checksScope struct {
 	at          time.Time
+	event       string
 	branch      string
 	since       time.Time
 	sinceUnread string
@@ -439,9 +461,9 @@ func readListedChecks(checks *stagingChecks, own []string, sha string, scope che
 		case checks.ReadAt == nil:
 			r.notRead = fmt.Sprintf("the record holds no time of the read of the checks %s", at)
 		case checks.ReadAt.Before(scope.at):
-			r.notRead = fmt.Sprintf("the checks %s were read at %s, before the journal's time of the verdict %s", at, stamp(*checks.ReadAt), stamp(scope.at))
+			r.notRead = fmt.Sprintf("the checks %s were read at %s, before the journal's time of %s %s", at, stamp(*checks.ReadAt), cmp.Or(scope.event, "the verdict"), stamp(scope.at))
 		case i >= 0:
-			r.notRead = fmt.Sprintf("the checks %s at the journal's time of the verdict %s are unread: check run %d records no start time", at, stamp(scope.at), ofCommit[i].ID)
+			r.notRead = fmt.Sprintf("the checks %s at the journal's time of %s %s are unread: check run %d records no start time", at, cmp.Or(scope.event, "the verdict"), stamp(scope.at), ofCommit[i].ID)
 		}
 		if r.notRead != "" {
 			return r
@@ -451,11 +473,13 @@ func readListedChecks(checks *stagingChecks, own []string, sha string, scope che
 	}
 	ofCommit, setOn = scope.pushChecks(ofCommit, setOn, checks.ActionsRuns, sha)
 	runs, statuses := newestStagingRuns(ofCommit), newestStagingStatuses(setOn)
+	check := ""
 	line := func(kind listedKind, format string, args ...any) {
-		r.lines = append(r.lines, listedLine{kind, fmt.Sprintf(format, args...)})
+		r.lines = append(r.lines, listedLine{kind, check, fmt.Sprintf(format, args...)})
 	}
 	succeeded := false
 	for _, name := range r.list {
+		check = name
 		apps, _ := stagingCheckApps(required, name)
 		var found []commitCheckRun
 		var absentApps []string
@@ -527,6 +551,7 @@ func readListedChecks(checks *stagingChecks, own []string, sha string, scope che
 			}
 		}
 	}
+	check = ""
 	if len(r.lines) == 0 && !succeeded {
 		line(listedNoPass, "no listed check ended with success %s: %s", at, strings.Join(r.list, ", "))
 	}

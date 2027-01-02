@@ -213,7 +213,10 @@ type stagingPushRead struct {
 	Run        int64              `json:"run"`
 	BaseRuns   []mergebot.BaseRun `json:"base_runs,omitempty"`
 	// Build is the build service's run of a push of a staging the build service tested.
-	Build *buildService `json:"build,omitempty"`
+	Build       *buildService              `json:"build,omitempty"`
+	CompletedAt *time.Time                 `json:"completed_at,omitempty"`
+	TimedOut    []string                   `json:"timed_out,omitempty"`
+	Cancel      *dispatchStagingPushCancel `json:"cancel,omitempty"`
 }
 
 type goalJournalRow struct {

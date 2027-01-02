@@ -556,8 +556,6 @@ func checkWindowResult(t *testing.T, tc fixtureCase, code int, text string) {
 func TestStagingWindowJudgesEachRepushByItsCancel(t *testing.T) {
 	t.Parallel()
 	type lostWork struct{ work, at string }
-	// lostAt gives S2's push 1 the completion completedAt (none where empty) and the lost works, and
-	// the record the check wait wait (none where empty).
 	lostAt := func(completedAt, wait string, works ...lostWork) func(record map[string]any) {
 		return func(record map[string]any) {
 			if wait != "" {

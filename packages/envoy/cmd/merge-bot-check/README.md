@@ -75,8 +75,8 @@ each name there, so a later push's run or main's does not hide the push's. Its r
 time of its push, so for a later push (the last part of the branch is above 1) another App's check
 or a status is UNKNOWN; the window reads that time from the journal.
 
-In a window (`--ref-prefix`, which refuses `--check-wait`), the journal's verdict of each staging
-that a run gives is compared with this reading at the commit of the run the staging ended on, of
+In a window (`--ref-prefix`), the journal's verdict of each staging that a run gives is compared
+with this reading at the commit of the run the staging ended on, of
 the push that run tested, as the checks stood at the journal's time of the verdict: of the push's
 check runs that had started by then, the newest of each name and App, one not completed by then
 (with one second for the clocks) still running, and the statuses set by then. The time of a
@@ -94,11 +94,26 @@ only once it waits for no listed check, so `passed` needs every listed check to 
 verdict beside an absent or running check fails. `lands`, `leaves`, `splits` and `unknown` need a
 listed check that failed: a check that ended with no result, or a list with no success, is no
 result for the bot, not a failure. The one exception is a run that ended at a job's time limit
-(cancelled, with a job `timed_out`), which the bot takes for the failure. Where the bot pushed a
-staging again, the journal does not yet record how the earlier push ended (its cancel, with the
-lost work and its time, and its run's completion), so each push that another push followed is
-UNKNOWN: whether the bot tested the commit again only once its wait for the listed checks had
-ended is unread.
+(cancelled, with a job `timed_out`), which the bot takes for the failure.
+
+Where the bot pushed a staging again, the journal records how the earlier push ended: its cancel,
+each lost work with the time the bot recorded it, and `completed_at`, when the bot saw the push's
+run end. The bot tests the commit again only once it recorded that lost work, so a push that
+another push followed and that has no cancel is UNKNOWN. A lost work that is a listed check,
+absent or still running at the time the bot recorded it (the push's checks as they stood then,
+under the rules in force then), is one the bot waited for, and the bot records it only once that
+wait ended: twice the window's wait for a listed check after the run's completion, the earlier of
+`completed_at` and GitHub's `updated_at` of the completed run where that is after the send.
+Recorded before that end, the push fails; at or after it, it gives no finding. Where the journal
+records no completion, the bot ends the wait past its start grace (10 minutes) and twice the wait
+after the send, for a run it did not see, or at the push's test limit (30 minutes and 6 hours after
+the send): recorded before the first end the push fails, and before the second it is UNKNOWN. Where
+GitHub's end of the run is unread (the run has a later attempt, is not completed or is not in the
+record), the wait ends no earlier than twice the wait after the send and no later than twice the
+wait after `completed_at`. A listed check that had ended, and any other lost work (the run's
+start, a job, the run's end or a read that failed), needs no wait. A live window records its wait
+(`--check-wait`, 10 minutes by default); a replay gives its `--check-wait` to a window record that
+holds none and refuses another, and a window record with no wait leaves such a check UNKNOWN.
 
 New records keep their selectors.
 For older records, use the same selector flags with `--from-file`.
