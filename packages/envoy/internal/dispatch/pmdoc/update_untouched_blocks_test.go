@@ -347,7 +347,7 @@ func TestGeneratedEditsLeaveEachOtherBlockInItsElement(t *testing.T) {
 			failed, edited, firstFault := 0, 0, ""
 			for number := worker; number < documents; number += workers {
 				random := rand.New(rand.NewPCG(7430, uint64(number)))
-				before := generatedBlocks(t, random)
+				before := randomBlockDocument(t, random)
 				want, e := generatedEdit(t, random, before)
 				if want.EqualWithBlockIDs(before) {
 					continue
@@ -370,7 +370,7 @@ func TestGeneratedEditsLeaveEachOtherBlockInItsElement(t *testing.T) {
 	}
 }
 
-func generatedBlocks(t *testing.T, random *rand.Rand) *Node {
+func randomBlockDocument(t *testing.T, random *rand.Rand) *Node {
 	t.Helper()
 	var markdown strings.Builder
 	number := 0
