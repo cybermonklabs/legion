@@ -1488,6 +1488,7 @@ go_test(
         "//packages/envoy/roundtrip",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testdispatchstep",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",

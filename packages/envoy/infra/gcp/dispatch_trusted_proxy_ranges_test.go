@@ -65,18 +65,20 @@ func requireOnlyTheAppEnvDiffers(t *testing.T, base, changed *pulumitest.Mocks, 
 	t.Helper()
 	require.Equal(t, dispatchRegistrations(base), dispatchRegistrations(changed), "the same objects are declared")
 	for _, registration := range base.Registrations() {
-		if registration.Type == deploymentType && registration.Name == "example-dispatch" {
+		runsTheApp := registration.Type == deploymentType && registration.Name == "example-dispatch" || registration.Type == dispatchMigrateJobType
+		if runsTheApp {
+			require.Equal(t, specWithout(t, base, registration, names...), specWithout(t, changed, registration, names...),
+				"%s %s differs in %v alone", registration.Type, registration.Name, names)
 			continue
 		}
 		require.Equal(t, registration.Inputs, changed.Named(t, registration.Type, registration.Name).Inputs,
 			"%s %s carries the same values", registration.Type, registration.Name)
 	}
-	require.Equal(t, appSpecWithout(t, base, names...), appSpecWithout(t, changed, names...), "the app's Deployment differs in %v alone", names)
 }
 
-func appSpecWithout(t *testing.T, m *pulumitest.Mocks, names ...string) map[string]any {
+func specWithout(t *testing.T, m *pulumitest.Mocks, workload pulumitest.Registration, names ...string) map[string]any {
 	t.Helper()
-	spec := deploymentSpec(t, m, "example-dispatch")
+	spec := normalizedProperty(m.Named(t, workload.Type, workload.Name).Inputs["spec"]).(map[string]any)
 	found := false
 	for _, item := range spec["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any) {
 		container := item.(map[string]any)
@@ -92,7 +94,7 @@ func appSpecWithout(t *testing.T, m *pulumitest.Mocks, names ...string) map[stri
 		}
 		container["env"] = kept
 	}
-	require.True(t, found, "the app's pod runs envoy-dispatch")
+	require.True(t, found, "%s %s runs envoy-dispatch", workload.Type, workload.Name)
 	return spec
 }
 

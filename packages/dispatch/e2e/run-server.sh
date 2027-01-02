@@ -256,7 +256,6 @@ if [ -n "$server_bin" ]; then
   fi
 fi
 
-migrate_step="${DISPATCH_E2E_MIGRATE_STEP:-}"
 covered_migrations_build="${DISPATCH_E2E_COVERED_MIGRATIONS_BUILD:-}"
 
 spec_roots="${DISPATCH_E2E_SPEC_ROOTS-STE-1}"
@@ -420,24 +419,10 @@ if [ "$probed" = 1 ]; then
   exec "$@"' only-listed "$listed_names")
 fi
 
-migrate_env=()
-if [ "$migrate_step" = "1" ]; then
-  if ! (
-    cd "$envoy_dir" &&
-      env -i "$server_bin" migrate --help >/dev/null
-  ); then
-    echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
-    exit 1
-  fi
-  if [ -n "$covered_migrations_build" ]; then
-    DISPATCH_E2E_MIGRATION_CWD="$envoy_dir" \
-      bash "$run_server_dir/migrate-database.sh" \
-        "$covered_migrations_build/envoy-dispatch" "$database_url" "$covered_migrations_build/web"
-  fi
-  DISPATCH_E2E_MIGRATION_CWD="$envoy_dir" \
+if [ -n "$covered_migrations_build" ]; then
+  DATABASE_URL="$database_url" DISPATCH_E2E_MIGRATION_CWD="$envoy_dir" \
     bash "$run_server_dir/migrate-database.sh" \
-      "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
-  migrate_env=(DISPATCH_MIGRATE_STEP=on)
+      "$covered_migrations_build/envoy-dispatch" "$covered_migrations_build/web"
 fi
 cd "$envoy_dir"
 
@@ -478,7 +463,6 @@ exec "${listen[@]}" env \
   "${process_heartbeat_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
-  "${migrate_env[@]}" \
   "${roles_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
@@ -499,4 +483,4 @@ exec "${listen[@]}" env \
   XDG_CONFIG_HOME=/nonexistent \
   XDG_DATA_HOME=/nonexistent \
   "${only_listed[@]}" \
-  "$server_bin"
+  bash "$envoy_dir/scripts/serve-dispatch.sh" "$server_bin"

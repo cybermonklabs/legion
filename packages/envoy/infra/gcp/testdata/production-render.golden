@@ -631,14 +631,15 @@
             ],
             "custom": true,
             "customTimeouts": {
-              "create": "45m35s",
-              "update": "45m35s"
+              "create": "16m35s",
+              "update": "16m35s"
             },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-uid-accessor",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/databaseInstance:DatabaseInstance::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:batch/v1:Job::migrate-example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-dispatch-priority-class"
@@ -756,6 +757,10 @@
                           {
                             "name": "DISPATCH_SERVER_URL",
                             "value": "https://example-dispatch.example-tailnet.ts.net"
+                          },
+                          {
+                            "name": "DISPATCH_MIGRATE_STEP",
+                            "value": "on"
                           },
                           {
                             "name": "DISPATCH_LISTEN_HOST",
@@ -881,13 +886,13 @@
                             "command": [
                               "curl",
                               "-fsS",
-                              "http://127.0.0.1:8766/healthz"
+                              "http://127.0.0.1:8766/readyz"
                             ]
                           },
                           "failureThreshold": 3,
-                          "initialDelaySeconds": 5,
-                          "periodSeconds": 10,
-                          "timeoutSeconds": 3
+                          "initialDelaySeconds": 2,
+                          "periodSeconds": 5,
+                          "timeoutSeconds": 2
                         },
                         "resources": {
                           "limits": {
@@ -905,17 +910,13 @@
                           "exec": {
                             "command": [
                               "curl",
-                              "-sS",
-                              "-o",
-                              "/dev/null",
-                              "--max-time",
-                              "8",
+                              "-fsS",
                               "http://127.0.0.1:8766/livez"
                             ]
                           },
-                          "failureThreshold": 180,
-                          "periodSeconds": 10,
-                          "timeoutSeconds": 9
+                          "failureThreshold": 30,
+                          "periodSeconds": 2,
+                          "timeoutSeconds": 2
                         },
                         "volumeMounts": [
                           {
@@ -2296,6 +2297,424 @@
             "acceptSecrets": true,
             "acceptsByteString": true,
             "custom": true,
+            "customTimeouts": {
+              "create": "30m",
+              "update": "30m"
+            },
+            "dependencies": [
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-uid-accessor",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/database:Database::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/databaseInstance:DatabaseInstance::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/user:User::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::migrate-example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-dispatch-priority-class",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass::example-dispatch-nats-seed"
+            ],
+            "name": "migrate-example-dispatch",
+            "object": {
+              "apiVersion": "batch/v1",
+              "kind": "Job",
+              "metadata": {
+                "annotations": {
+                  "pulumi.com/replaceUnready": "true"
+                },
+                "namespace": "example-dispatch"
+              },
+              "spec": {
+                "activeDeadlineSeconds": 1800,
+                "backoffLimit": 2,
+                "template": {
+                  "metadata": {
+                    "annotations": {
+                      "checksum/example-dispatch-dispatch": "example-dispatch-dispatch-resource-version",
+                      "checksum/example-dispatch-listener": "example-dispatch-listener-resource-version",
+                      "cluster-autoscaler.kubernetes.io/safe-to-evict": "false"
+                    },
+                    "labels": {
+                      "dispatch-migrate": "example-dispatch"
+                    }
+                  },
+                  "spec": {
+                    "containers": [
+                      {
+                        "command": [
+                          "/usr/local/bin/envoy-dispatch",
+                          "migrate"
+                        ],
+                        "env": [
+                          {
+                            "name": "HOME",
+                            "value": "/home/envoy"
+                          },
+                          {
+                            "name": "DATABASE_URL",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DATABASE_URL",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_AGENT_TOKEN",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_AGENT_TOKEN",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_SIGNING_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_SIGNING_KEY",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_PUSH_VAPID_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_PUSH_VAPID_KEY",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_SIGNIN_CLIENT_SECRET",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_SIGNIN_CLIENT_SECRET",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_SIGNIN_ISSUER",
+                            "value": "https://accounts.google.com"
+                          },
+                          {
+                            "name": "DISPATCH_SIGNIN_CLIENT_ID",
+                            "value": "000000000000-example.apps.googleusercontent.com"
+                          },
+                          {
+                            "name": "DISPATCH_SIGNIN_DOMAIN",
+                            "value": "example.com"
+                          },
+                          {
+                            "name": "DISPATCH_SERVER_URL",
+                            "value": "https://example-dispatch.example-tailnet.ts.net"
+                          },
+                          {
+                            "name": "DISPATCH_MIGRATE_STEP",
+                            "value": "on"
+                          },
+                          {
+                            "name": "DISPATCH_LISTEN_HOST",
+                            "value": "0.0.0.0"
+                          },
+                          {
+                            "name": "NATS_URLS",
+                            "value": "nats://example-hub.envoy.svc.cluster.local:4222"
+                          },
+                          {
+                            "name": "ENVOY_ALLOW_REMOTE_NATS",
+                            "value": "1"
+                          },
+                          {
+                            "name": "NATS_NKEY_SEED_FILE",
+                            "value": "/var/run/secrets/envoy/nats-seed"
+                          },
+                          {
+                            "name": "ENVOY_URL",
+                            "value": "http://example-dispatch-listener.example-dispatch.svc.cluster.local:9020"
+                          },
+                          {
+                            "name": "ENVOY_ACCOUNT_TOKEN_FILE",
+                            "value": "/var/run/secrets/envoy-listener/token"
+                          },
+                          {
+                            "name": "ENVOY_TOKEN",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "ENVOY_API_TOKEN",
+                                "name": "example-dispatch-listener"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_AGENT_SECRETS_URL",
+                            "value": "https://example-secrets.example-tailnet.ts.net"
+                          },
+                          {
+                            "name": "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE",
+                            "value": "/var/run/secrets/dispatch/agent-secrets-account-token"
+                          },
+                          {
+                            "name": "DISPATCH_APP_CLIENT_ID",
+                            "value": "Iv23example0000000000"
+                          },
+                          {
+                            "name": "DISPATCH_APP_ID",
+                            "value": "123456"
+                          },
+                          {
+                            "name": "DISPATCH_APP_PEM_B64",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "private-key.pem",
+                                "name": "example-dispatch-github-app-key"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_EMBEDDER",
+                            "value": "azure"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_EMBED_ENDPOINT",
+                            "value": "https://example-models.services.ai.azure.com/models"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE",
+                            "value": "500000"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_EMBED_DEPLOYMENT",
+                            "value": "example-embed"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_TENANT_ID",
+                            "value": "00000000-0000-4000-8000-000000000001"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_CLIENT_ID",
+                            "value": "00000000-0000-4000-8000-000000000002"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_FEDERATED_TOKEN_FILE",
+                            "value": "/var/run/secrets/azure-federation/token"
+                          },
+                          {
+                            "name": "DISPATCH_PPROF_PORT",
+                            "value": "6060"
+                          }
+                        ],
+                        "image": "example.invalid/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                        "name": "envoy-dispatch",
+                        "resources": {
+                          "limits": {
+                            "cpu": "8",
+                            "ephemeral-storage": "4Gi",
+                            "memory": "12Gi"
+                          },
+                          "requests": {
+                            "cpu": "8",
+                            "ephemeral-storage": "4Gi",
+                            "memory": "12Gi"
+                          }
+                        },
+                        "volumeMounts": [
+                          {
+                            "mountPath": "/var/run/secrets/envoy",
+                            "name": "nats-seed",
+                            "readOnly": true
+                          },
+                          {
+                            "mountPath": "/var/run/secrets/envoy-listener",
+                            "name": "envoy-listener-account-token",
+                            "readOnly": true
+                          },
+                          {
+                            "mountPath": "/var/run/secrets/dispatch",
+                            "name": "agent-secrets-account-token",
+                            "readOnly": true
+                          },
+                          {
+                            "mountPath": "/var/run/secrets/azure-federation",
+                            "name": "azure-federation",
+                            "readOnly": true
+                          }
+                        ]
+                      }
+                    ],
+                    "enableServiceLinks": false,
+                    "initContainers": [
+                      {
+                        "command": [
+                          "/bin/sh",
+                          "-c",
+                          "printf 'seed-stat reader uid=%s groups=%s\\n' \"$(id -u)\" \"$(id -G)\"; for path do stat -L -c 'seed-stat path=%n type=%F uid=%u gid=%g mode=%a' \"$path\" 2>/dev/null || printf 'seed-stat path=%s stat=failed\\n' \"$path\"; done; exit 0",
+                          "seed-stat",
+                          "/var/run/secrets/envoy/nats-seed"
+                        ],
+                        "image": "example.invalid/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                        "name": "seed-stat",
+                        "resources": {
+                          "limits": {
+                            "cpu": "8",
+                            "ephemeral-storage": "4Gi",
+                            "memory": "12Gi"
+                          },
+                          "requests": {
+                            "cpu": "8",
+                            "ephemeral-storage": "4Gi",
+                            "memory": "12Gi"
+                          }
+                        },
+                        "volumeMounts": [
+                          {
+                            "mountPath": "/var/run/secrets/envoy",
+                            "name": "nats-seed",
+                            "readOnly": true
+                          }
+                        ]
+                      },
+                      {
+                        "args": [
+                          "--private-ip",
+                          "--structured-logs",
+                          "--address=127.0.0.1",
+                          "--port=5432",
+                          "--health-check",
+                          "--http-address=0.0.0.0",
+                          "--http-port=9801",
+                          "example-project:us-central1:example-dispatch"
+                        ],
+                        "image": "example.invalid/cloud-sql-proxy:2.0.0@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+                        "livenessProbe": {
+                          "failureThreshold": 3,
+                          "httpGet": {
+                            "path": "/liveness",
+                            "port": 9801
+                          },
+                          "periodSeconds": 10,
+                          "timeoutSeconds": 5
+                        },
+                        "name": "cloud-sql-proxy",
+                        "resources": {
+                          "limits": {
+                            "cpu": "250m",
+                            "memory": "512Mi"
+                          },
+                          "requests": {
+                            "cpu": "250m",
+                            "memory": "512Mi"
+                          }
+                        },
+                        "restartPolicy": "Always",
+                        "securityContext": {
+                          "runAsNonRoot": true
+                        },
+                        "startupProbe": {
+                          "failureThreshold": 60,
+                          "httpGet": {
+                            "path": "/startup",
+                            "port": 9801
+                          },
+                          "periodSeconds": 1,
+                          "timeoutSeconds": 5
+                        }
+                      }
+                    ],
+                    "priorityClassName": "example-shared-infra",
+                    "restartPolicy": "OnFailure",
+                    "serviceAccountName": "example-dispatch",
+                    "terminationGracePeriodSeconds": 35,
+                    "volumes": [
+                      {
+                        "csi": {
+                          "driver": "secrets-store-gke.csi.k8s.io",
+                          "readOnly": true,
+                          "volumeAttributes": {
+                            "secretProviderClass": "example-dispatch-nats-seed"
+                          }
+                        },
+                        "name": "nats-seed"
+                      },
+                      {
+                        "name": "envoy-listener-account-token",
+                        "projected": {
+                          "sources": [
+                            {
+                              "serviceAccountToken": {
+                                "audience": "http://example-dispatch-listener.example-dispatch.svc.cluster.local:9020",
+                                "expirationSeconds": 3600,
+                                "path": "token"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "name": "agent-secrets-account-token",
+                        "projected": {
+                          "sources": [
+                            {
+                              "serviceAccountToken": {
+                                "audience": "example-secrets-audience",
+                                "expirationSeconds": 3600,
+                                "path": "agent-secrets-account-token"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "name": "azure-federation",
+                        "projected": {
+                          "sources": [
+                            {
+                              "serviceAccountToken": {
+                                "audience": "api://AzureADTokenExchange",
+                                "expirationSeconds": 3600,
+                                "path": "token"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "kind": {},
+              "metadata": {},
+              "spec": {
+                "urns": [
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/databaseInstance:DatabaseInstance::example-dispatch",
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch",
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener"
+                ]
+              }
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
+            "replaceOnChanges": [
+              "*"
+            ],
+            "supportsResultReporting": true,
+            "type": "kubernetes:batch/v1:Job",
+            "version": "4.35.0"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:batch/v1:Job::migrate-example-dispatch"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "custom": true,
             "customTimeouts": {},
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
@@ -2969,6 +3388,57 @@
             "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch-tailnet"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "aliases": [
+              {
+                "spec": {
+                  "noParent": false,
+                  "type": "kubernetes:extensions/v1beta1:NetworkPolicy"
+                }
+              }
+            ],
+            "custom": true,
+            "customTimeouts": {},
+            "dependencies": [
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
+            ],
+            "name": "migrate-example-dispatch",
+            "object": {
+              "apiVersion": "networking.k8s.io/v1",
+              "kind": "NetworkPolicy",
+              "metadata": {
+                "name": "migrate-example-dispatch",
+                "namespace": "example-dispatch"
+              },
+              "spec": {
+                "podSelector": {
+                  "matchLabels": {
+                    "dispatch-migrate": "example-dispatch"
+                  }
+                },
+                "policyTypes": [
+                  "Ingress"
+                ]
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "kind": {},
+              "metadata": {},
+              "spec": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+            "version": "4.35.0"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::migrate-example-dispatch"
         },
         {
           "register": {
@@ -4234,14 +4704,15 @@
             ],
             "custom": true,
             "customTimeouts": {
-              "create": "45m35s",
-              "update": "45m35s"
+              "create": "16m35s",
+              "update": "16m35s"
             },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-uid-accessor",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/databaseInstance:DatabaseInstance::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:batch/v1:Job::migrate-example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-dispatch-priority-class"
@@ -4359,6 +4830,10 @@
                           {
                             "name": "DISPATCH_SERVER_URL",
                             "value": "https://example-dispatch.example-tailnet.ts.net"
+                          },
+                          {
+                            "name": "DISPATCH_MIGRATE_STEP",
+                            "value": "on"
                           },
                           {
                             "name": "DISPATCH_LISTEN_HOST",
@@ -4492,13 +4967,13 @@
                             "command": [
                               "curl",
                               "-fsS",
-                              "http://127.0.0.1:8766/healthz"
+                              "http://127.0.0.1:8766/readyz"
                             ]
                           },
                           "failureThreshold": 3,
-                          "initialDelaySeconds": 5,
-                          "periodSeconds": 10,
-                          "timeoutSeconds": 3
+                          "initialDelaySeconds": 2,
+                          "periodSeconds": 5,
+                          "timeoutSeconds": 2
                         },
                         "resources": {
                           "limits": {
@@ -4516,17 +4991,13 @@
                           "exec": {
                             "command": [
                               "curl",
-                              "-sS",
-                              "-o",
-                              "/dev/null",
-                              "--max-time",
-                              "8",
+                              "-fsS",
                               "http://127.0.0.1:8766/livez"
                             ]
                           },
-                          "failureThreshold": 180,
-                          "periodSeconds": 10,
-                          "timeoutSeconds": 9
+                          "failureThreshold": 30,
+                          "periodSeconds": 2,
+                          "timeoutSeconds": 2
                         },
                         "volumeMounts": [
                           {
@@ -5908,6 +6379,433 @@
             "acceptSecrets": true,
             "acceptsByteString": true,
             "custom": true,
+            "customTimeouts": {
+              "create": "30m",
+              "update": "30m"
+            },
+            "dependencies": [
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-uid-accessor",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/database:Database::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/databaseInstance:DatabaseInstance::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/user:User::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::migrate-example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-dispatch-priority-class",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass::example-dispatch-nats-seed"
+            ],
+            "name": "migrate-example-dispatch",
+            "object": {
+              "apiVersion": "batch/v1",
+              "kind": "Job",
+              "metadata": {
+                "annotations": {
+                  "pulumi.com/replaceUnready": "true"
+                },
+                "namespace": "example-dispatch"
+              },
+              "spec": {
+                "activeDeadlineSeconds": 1800,
+                "backoffLimit": 2,
+                "template": {
+                  "metadata": {
+                    "annotations": {
+                      "checksum/example-dispatch-dispatch": "example-dispatch-dispatch-resource-version",
+                      "checksum/example-dispatch-listener": "example-dispatch-listener-resource-version",
+                      "cluster-autoscaler.kubernetes.io/safe-to-evict": "false"
+                    },
+                    "labels": {
+                      "dispatch-migrate": "example-dispatch"
+                    }
+                  },
+                  "spec": {
+                    "containers": [
+                      {
+                        "command": [
+                          "/usr/local/bin/envoy-dispatch",
+                          "migrate"
+                        ],
+                        "env": [
+                          {
+                            "name": "HOME",
+                            "value": "/home/envoy"
+                          },
+                          {
+                            "name": "DATABASE_URL",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DATABASE_URL",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_AGENT_TOKEN",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_AGENT_TOKEN",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_SIGNING_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_SIGNING_KEY",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_PUSH_VAPID_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_PUSH_VAPID_KEY",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_SIGNIN_CLIENT_SECRET",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_SIGNIN_CLIENT_SECRET",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_SIGNIN_ISSUER",
+                            "value": "https://accounts.google.com"
+                          },
+                          {
+                            "name": "DISPATCH_SIGNIN_CLIENT_ID",
+                            "value": "000000000000-example.apps.googleusercontent.com"
+                          },
+                          {
+                            "name": "DISPATCH_SIGNIN_DOMAIN",
+                            "value": "example.com"
+                          },
+                          {
+                            "name": "DISPATCH_SERVER_URL",
+                            "value": "https://example-dispatch.example-tailnet.ts.net"
+                          },
+                          {
+                            "name": "DISPATCH_MIGRATE_STEP",
+                            "value": "on"
+                          },
+                          {
+                            "name": "DISPATCH_LISTEN_HOST",
+                            "value": "0.0.0.0"
+                          },
+                          {
+                            "name": "NATS_URLS",
+                            "value": "nats://example-hub.envoy.svc.cluster.local:4222"
+                          },
+                          {
+                            "name": "ENVOY_ALLOW_REMOTE_NATS",
+                            "value": "1"
+                          },
+                          {
+                            "name": "NATS_NKEY_SEED_FILE",
+                            "value": "/var/run/secrets/envoy/nats-seed"
+                          },
+                          {
+                            "name": "ENVOY_URL",
+                            "value": "http://example-dispatch-listener.example-dispatch.svc.cluster.local:9020"
+                          },
+                          {
+                            "name": "ENVOY_ACCOUNT_TOKEN_FILE",
+                            "value": "/var/run/secrets/envoy-listener/token"
+                          },
+                          {
+                            "name": "ENVOY_TOKEN",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "ENVOY_API_TOKEN",
+                                "name": "example-dispatch-listener"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_AGENT_SECRETS_URL",
+                            "value": "https://example-secrets.example-tailnet.ts.net"
+                          },
+                          {
+                            "name": "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE",
+                            "value": "/var/run/secrets/dispatch/agent-secrets-account-token"
+                          },
+                          {
+                            "name": "DISPATCH_OIDC_ISSUER",
+                            "value": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-dispatch"
+                          },
+                          {
+                            "name": "DISPATCH_OIDC_AUDIENCE",
+                            "value": "example-dispatch-audience"
+                          },
+                          {
+                            "name": "DISPATCH_APP_CLIENT_ID",
+                            "value": "Iv23example0000000000"
+                          },
+                          {
+                            "name": "DISPATCH_APP_ID",
+                            "value": "123456"
+                          },
+                          {
+                            "name": "DISPATCH_APP_PEM_B64",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "private-key.pem",
+                                "name": "example-dispatch-github-app-key"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_EMBEDDER",
+                            "value": "azure"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_EMBED_ENDPOINT",
+                            "value": "https://example-models.services.ai.azure.com/models"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE",
+                            "value": "500000"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_EMBED_DEPLOYMENT",
+                            "value": "example-embed"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_TENANT_ID",
+                            "value": "00000000-0000-4000-8000-000000000001"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_CLIENT_ID",
+                            "value": "00000000-0000-4000-8000-000000000002"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_FEDERATED_TOKEN_FILE",
+                            "value": "/var/run/secrets/azure-federation/token"
+                          },
+                          {
+                            "name": "DISPATCH_PPROF_PORT",
+                            "value": "6060"
+                          }
+                        ],
+                        "image": "example.invalid/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                        "name": "envoy-dispatch",
+                        "resources": {
+                          "limits": {
+                            "cpu": "8",
+                            "ephemeral-storage": "4Gi",
+                            "memory": "12Gi"
+                          },
+                          "requests": {
+                            "cpu": "8",
+                            "ephemeral-storage": "4Gi",
+                            "memory": "12Gi"
+                          }
+                        },
+                        "volumeMounts": [
+                          {
+                            "mountPath": "/var/run/secrets/envoy",
+                            "name": "nats-seed",
+                            "readOnly": true
+                          },
+                          {
+                            "mountPath": "/var/run/secrets/envoy-listener",
+                            "name": "envoy-listener-account-token",
+                            "readOnly": true
+                          },
+                          {
+                            "mountPath": "/var/run/secrets/dispatch",
+                            "name": "agent-secrets-account-token",
+                            "readOnly": true
+                          },
+                          {
+                            "mountPath": "/var/run/secrets/azure-federation",
+                            "name": "azure-federation",
+                            "readOnly": true
+                          }
+                        ]
+                      }
+                    ],
+                    "enableServiceLinks": false,
+                    "initContainers": [
+                      {
+                        "command": [
+                          "/bin/sh",
+                          "-c",
+                          "printf 'seed-stat reader uid=%s groups=%s\\n' \"$(id -u)\" \"$(id -G)\"; for path do stat -L -c 'seed-stat path=%n type=%F uid=%u gid=%g mode=%a' \"$path\" 2>/dev/null || printf 'seed-stat path=%s stat=failed\\n' \"$path\"; done; exit 0",
+                          "seed-stat",
+                          "/var/run/secrets/envoy/nats-seed"
+                        ],
+                        "image": "example.invalid/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                        "name": "seed-stat",
+                        "resources": {
+                          "limits": {
+                            "cpu": "8",
+                            "ephemeral-storage": "4Gi",
+                            "memory": "12Gi"
+                          },
+                          "requests": {
+                            "cpu": "8",
+                            "ephemeral-storage": "4Gi",
+                            "memory": "12Gi"
+                          }
+                        },
+                        "volumeMounts": [
+                          {
+                            "mountPath": "/var/run/secrets/envoy",
+                            "name": "nats-seed",
+                            "readOnly": true
+                          }
+                        ]
+                      },
+                      {
+                        "args": [
+                          "--private-ip",
+                          "--structured-logs",
+                          "--address=127.0.0.1",
+                          "--port=5432",
+                          "--health-check",
+                          "--http-address=0.0.0.0",
+                          "--http-port=9801",
+                          "example-project:us-central1:example-dispatch"
+                        ],
+                        "image": "example.invalid/cloud-sql-proxy:2.0.0@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+                        "livenessProbe": {
+                          "failureThreshold": 3,
+                          "httpGet": {
+                            "path": "/liveness",
+                            "port": 9801
+                          },
+                          "periodSeconds": 10,
+                          "timeoutSeconds": 5
+                        },
+                        "name": "cloud-sql-proxy",
+                        "resources": {
+                          "limits": {
+                            "cpu": "250m",
+                            "memory": "512Mi"
+                          },
+                          "requests": {
+                            "cpu": "250m",
+                            "memory": "512Mi"
+                          }
+                        },
+                        "restartPolicy": "Always",
+                        "securityContext": {
+                          "runAsNonRoot": true
+                        },
+                        "startupProbe": {
+                          "failureThreshold": 60,
+                          "httpGet": {
+                            "path": "/startup",
+                            "port": 9801
+                          },
+                          "periodSeconds": 1,
+                          "timeoutSeconds": 5
+                        }
+                      }
+                    ],
+                    "priorityClassName": "example-shared-infra",
+                    "restartPolicy": "OnFailure",
+                    "serviceAccountName": "example-dispatch",
+                    "terminationGracePeriodSeconds": 35,
+                    "volumes": [
+                      {
+                        "csi": {
+                          "driver": "secrets-store-gke.csi.k8s.io",
+                          "readOnly": true,
+                          "volumeAttributes": {
+                            "secretProviderClass": "example-dispatch-nats-seed"
+                          }
+                        },
+                        "name": "nats-seed"
+                      },
+                      {
+                        "name": "envoy-listener-account-token",
+                        "projected": {
+                          "sources": [
+                            {
+                              "serviceAccountToken": {
+                                "audience": "http://example-dispatch-listener.example-dispatch.svc.cluster.local:9020",
+                                "expirationSeconds": 3600,
+                                "path": "token"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "name": "agent-secrets-account-token",
+                        "projected": {
+                          "sources": [
+                            {
+                              "serviceAccountToken": {
+                                "audience": "example-secrets-audience",
+                                "expirationSeconds": 3600,
+                                "path": "agent-secrets-account-token"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "name": "azure-federation",
+                        "projected": {
+                          "sources": [
+                            {
+                              "serviceAccountToken": {
+                                "audience": "api://AzureADTokenExchange",
+                                "expirationSeconds": 3600,
+                                "path": "token"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "kind": {},
+              "metadata": {},
+              "spec": {
+                "urns": [
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/databaseInstance:DatabaseInstance::example-dispatch",
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch",
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener"
+                ]
+              }
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
+            "replaceOnChanges": [
+              "*"
+            ],
+            "supportsResultReporting": true,
+            "type": "kubernetes:batch/v1:Job",
+            "version": "4.35.0"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:batch/v1:Job::migrate-example-dispatch"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "custom": true,
             "customTimeouts": {},
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
@@ -6581,6 +7479,57 @@
             "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch-tailnet"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "aliases": [
+              {
+                "spec": {
+                  "noParent": false,
+                  "type": "kubernetes:extensions/v1beta1:NetworkPolicy"
+                }
+              }
+            ],
+            "custom": true,
+            "customTimeouts": {},
+            "dependencies": [
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
+            ],
+            "name": "migrate-example-dispatch",
+            "object": {
+              "apiVersion": "networking.k8s.io/v1",
+              "kind": "NetworkPolicy",
+              "metadata": {
+                "name": "migrate-example-dispatch",
+                "namespace": "example-dispatch"
+              },
+              "spec": {
+                "podSelector": {
+                  "matchLabels": {
+                    "dispatch-migrate": "example-dispatch"
+                  }
+                },
+                "policyTypes": [
+                  "Ingress"
+                ]
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "kind": {},
+              "metadata": {},
+              "spec": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+            "version": "4.35.0"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::migrate-example-dispatch"
         },
         {
           "register": {
@@ -12902,14 +13851,15 @@
             ],
             "custom": true,
             "customTimeouts": {
-              "create": "45m35s",
-              "update": "45m35s"
+              "create": "16m35s",
+              "update": "16m35s"
             },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-uid-accessor",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/databaseInstance:DatabaseInstance::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:batch/v1:Job::migrate-example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-dispatch-priority-class"
@@ -13027,6 +13977,10 @@
                           {
                             "name": "DISPATCH_SERVER_URL",
                             "value": "https://example-dispatch.example-tailnet.ts.net"
+                          },
+                          {
+                            "name": "DISPATCH_MIGRATE_STEP",
+                            "value": "on"
                           },
                           {
                             "name": "DISPATCH_LISTEN_HOST",
@@ -13152,13 +14106,13 @@
                             "command": [
                               "curl",
                               "-fsS",
-                              "http://127.0.0.1:8766/healthz"
+                              "http://127.0.0.1:8766/readyz"
                             ]
                           },
                           "failureThreshold": 3,
-                          "initialDelaySeconds": 5,
-                          "periodSeconds": 10,
-                          "timeoutSeconds": 3
+                          "initialDelaySeconds": 2,
+                          "periodSeconds": 5,
+                          "timeoutSeconds": 2
                         },
                         "resources": {
                           "limits": {
@@ -13176,17 +14130,13 @@
                           "exec": {
                             "command": [
                               "curl",
-                              "-sS",
-                              "-o",
-                              "/dev/null",
-                              "--max-time",
-                              "8",
+                              "-fsS",
                               "http://127.0.0.1:8766/livez"
                             ]
                           },
-                          "failureThreshold": 180,
-                          "periodSeconds": 10,
-                          "timeoutSeconds": 9
+                          "failureThreshold": 30,
+                          "periodSeconds": 2,
+                          "timeoutSeconds": 2
                         },
                         "volumeMounts": [
                           {
@@ -14560,6 +15510,424 @@
             "acceptSecrets": true,
             "acceptsByteString": true,
             "custom": true,
+            "customTimeouts": {
+              "create": "30m",
+              "update": "30m"
+            },
+            "dependencies": [
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-uid-accessor",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/database:Database::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/databaseInstance:DatabaseInstance::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/user:User::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::migrate-example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-dispatch-priority-class",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass::example-dispatch-nats-seed"
+            ],
+            "name": "migrate-example-dispatch",
+            "object": {
+              "apiVersion": "batch/v1",
+              "kind": "Job",
+              "metadata": {
+                "annotations": {
+                  "pulumi.com/replaceUnready": "true"
+                },
+                "namespace": "example-dispatch"
+              },
+              "spec": {
+                "activeDeadlineSeconds": 1800,
+                "backoffLimit": 2,
+                "template": {
+                  "metadata": {
+                    "annotations": {
+                      "checksum/example-dispatch-dispatch": "example-dispatch-dispatch-resource-version",
+                      "checksum/example-dispatch-listener": "example-dispatch-listener-resource-version",
+                      "cluster-autoscaler.kubernetes.io/safe-to-evict": "false"
+                    },
+                    "labels": {
+                      "dispatch-migrate": "example-dispatch"
+                    }
+                  },
+                  "spec": {
+                    "containers": [
+                      {
+                        "command": [
+                          "/usr/local/bin/envoy-dispatch",
+                          "migrate"
+                        ],
+                        "env": [
+                          {
+                            "name": "HOME",
+                            "value": "/home/envoy"
+                          },
+                          {
+                            "name": "DATABASE_URL",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DATABASE_URL",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_AGENT_TOKEN",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_AGENT_TOKEN",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_SIGNING_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_SIGNING_KEY",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_PUSH_VAPID_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_PUSH_VAPID_KEY",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_SIGNIN_CLIENT_SECRET",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_SIGNIN_CLIENT_SECRET",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_SIGNIN_ISSUER",
+                            "value": "https://accounts.google.com"
+                          },
+                          {
+                            "name": "DISPATCH_SIGNIN_CLIENT_ID",
+                            "value": "000000000000-example.apps.googleusercontent.com"
+                          },
+                          {
+                            "name": "DISPATCH_SIGNIN_DOMAIN",
+                            "value": "example.com"
+                          },
+                          {
+                            "name": "DISPATCH_SERVER_URL",
+                            "value": "https://example-dispatch.example-tailnet.ts.net"
+                          },
+                          {
+                            "name": "DISPATCH_MIGRATE_STEP",
+                            "value": "on"
+                          },
+                          {
+                            "name": "DISPATCH_LISTEN_HOST",
+                            "value": "0.0.0.0"
+                          },
+                          {
+                            "name": "NATS_URLS",
+                            "value": "nats://example-hub.envoy.svc.cluster.local:4222"
+                          },
+                          {
+                            "name": "ENVOY_ALLOW_REMOTE_NATS",
+                            "value": "1"
+                          },
+                          {
+                            "name": "NATS_NKEY_SEED_FILE",
+                            "value": "/var/run/secrets/envoy/nats-seed"
+                          },
+                          {
+                            "name": "ENVOY_URL",
+                            "value": "http://example-dispatch-listener.example-dispatch.svc.cluster.local:9020"
+                          },
+                          {
+                            "name": "ENVOY_ACCOUNT_TOKEN_FILE",
+                            "value": "/var/run/secrets/envoy-listener/token"
+                          },
+                          {
+                            "name": "ENVOY_TOKEN",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "ENVOY_API_TOKEN",
+                                "name": "example-dispatch-listener"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_AGENT_SECRETS_URL",
+                            "value": "https://example-secrets.example-tailnet.ts.net"
+                          },
+                          {
+                            "name": "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE",
+                            "value": "/var/run/secrets/dispatch/agent-secrets-account-token"
+                          },
+                          {
+                            "name": "DISPATCH_APP_CLIENT_ID",
+                            "value": "Iv23example0000000000"
+                          },
+                          {
+                            "name": "DISPATCH_APP_ID",
+                            "value": "123456"
+                          },
+                          {
+                            "name": "DISPATCH_APP_PEM_B64",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "private-key.pem",
+                                "name": "example-dispatch-github-app-key"
+                              }
+                            }
+                          },
+                          {
+                            "name": "DISPATCH_EMBEDDER",
+                            "value": "azure"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_EMBED_ENDPOINT",
+                            "value": "https://example-models.services.ai.azure.com/models"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE",
+                            "value": "500000"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_EMBED_DEPLOYMENT",
+                            "value": "example-embed"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_TENANT_ID",
+                            "value": "00000000-0000-4000-8000-000000000001"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_CLIENT_ID",
+                            "value": "00000000-0000-4000-8000-000000000002"
+                          },
+                          {
+                            "name": "DISPATCH_AZURE_FEDERATED_TOKEN_FILE",
+                            "value": "/var/run/secrets/azure-federation/token"
+                          },
+                          {
+                            "name": "DISPATCH_PPROF_PORT",
+                            "value": "6060"
+                          }
+                        ],
+                        "image": "example.invalid/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                        "name": "envoy-dispatch",
+                        "resources": {
+                          "limits": {
+                            "cpu": "8",
+                            "ephemeral-storage": "4Gi",
+                            "memory": "12Gi"
+                          },
+                          "requests": {
+                            "cpu": "8",
+                            "ephemeral-storage": "4Gi",
+                            "memory": "12Gi"
+                          }
+                        },
+                        "volumeMounts": [
+                          {
+                            "mountPath": "/var/run/secrets/envoy",
+                            "name": "nats-seed",
+                            "readOnly": true
+                          },
+                          {
+                            "mountPath": "/var/run/secrets/envoy-listener",
+                            "name": "envoy-listener-account-token",
+                            "readOnly": true
+                          },
+                          {
+                            "mountPath": "/var/run/secrets/dispatch",
+                            "name": "agent-secrets-account-token",
+                            "readOnly": true
+                          },
+                          {
+                            "mountPath": "/var/run/secrets/azure-federation",
+                            "name": "azure-federation",
+                            "readOnly": true
+                          }
+                        ]
+                      }
+                    ],
+                    "enableServiceLinks": false,
+                    "initContainers": [
+                      {
+                        "command": [
+                          "/bin/sh",
+                          "-c",
+                          "printf 'seed-stat reader uid=%s groups=%s\\n' \"$(id -u)\" \"$(id -G)\"; for path do stat -L -c 'seed-stat path=%n type=%F uid=%u gid=%g mode=%a' \"$path\" 2>/dev/null || printf 'seed-stat path=%s stat=failed\\n' \"$path\"; done; exit 0",
+                          "seed-stat",
+                          "/var/run/secrets/envoy/nats-seed"
+                        ],
+                        "image": "example.invalid/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                        "name": "seed-stat",
+                        "resources": {
+                          "limits": {
+                            "cpu": "8",
+                            "ephemeral-storage": "4Gi",
+                            "memory": "12Gi"
+                          },
+                          "requests": {
+                            "cpu": "8",
+                            "ephemeral-storage": "4Gi",
+                            "memory": "12Gi"
+                          }
+                        },
+                        "volumeMounts": [
+                          {
+                            "mountPath": "/var/run/secrets/envoy",
+                            "name": "nats-seed",
+                            "readOnly": true
+                          }
+                        ]
+                      },
+                      {
+                        "args": [
+                          "--private-ip",
+                          "--structured-logs",
+                          "--address=127.0.0.1",
+                          "--port=5432",
+                          "--health-check",
+                          "--http-address=0.0.0.0",
+                          "--http-port=9801",
+                          "example-project:us-central1:example-dispatch"
+                        ],
+                        "image": "example.invalid/cloud-sql-proxy:2.0.0@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+                        "livenessProbe": {
+                          "failureThreshold": 3,
+                          "httpGet": {
+                            "path": "/liveness",
+                            "port": 9801
+                          },
+                          "periodSeconds": 10,
+                          "timeoutSeconds": 5
+                        },
+                        "name": "cloud-sql-proxy",
+                        "resources": {
+                          "limits": {
+                            "cpu": "250m",
+                            "memory": "512Mi"
+                          },
+                          "requests": {
+                            "cpu": "250m",
+                            "memory": "512Mi"
+                          }
+                        },
+                        "restartPolicy": "Always",
+                        "securityContext": {
+                          "runAsNonRoot": true
+                        },
+                        "startupProbe": {
+                          "failureThreshold": 60,
+                          "httpGet": {
+                            "path": "/startup",
+                            "port": 9801
+                          },
+                          "periodSeconds": 1,
+                          "timeoutSeconds": 5
+                        }
+                      }
+                    ],
+                    "priorityClassName": "example-shared-infra",
+                    "restartPolicy": "OnFailure",
+                    "serviceAccountName": "example-dispatch",
+                    "terminationGracePeriodSeconds": 35,
+                    "volumes": [
+                      {
+                        "csi": {
+                          "driver": "secrets-store-gke.csi.k8s.io",
+                          "readOnly": true,
+                          "volumeAttributes": {
+                            "secretProviderClass": "example-dispatch-nats-seed"
+                          }
+                        },
+                        "name": "nats-seed"
+                      },
+                      {
+                        "name": "envoy-listener-account-token",
+                        "projected": {
+                          "sources": [
+                            {
+                              "serviceAccountToken": {
+                                "audience": "http://example-dispatch-listener.example-dispatch.svc.cluster.local:9020",
+                                "expirationSeconds": 3600,
+                                "path": "token"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "name": "agent-secrets-account-token",
+                        "projected": {
+                          "sources": [
+                            {
+                              "serviceAccountToken": {
+                                "audience": "example-secrets-audience",
+                                "expirationSeconds": 3600,
+                                "path": "agent-secrets-account-token"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "name": "azure-federation",
+                        "projected": {
+                          "sources": [
+                            {
+                              "serviceAccountToken": {
+                                "audience": "api://AzureADTokenExchange",
+                                "expirationSeconds": 3600,
+                                "path": "token"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "kind": {},
+              "metadata": {},
+              "spec": {
+                "urns": [
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/databaseInstance:DatabaseInstance::example-dispatch",
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch",
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener"
+                ]
+              }
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
+            "replaceOnChanges": [
+              "*"
+            ],
+            "supportsResultReporting": true,
+            "type": "kubernetes:batch/v1:Job",
+            "version": "4.35.0"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:batch/v1:Job::migrate-example-dispatch"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "custom": true,
             "customTimeouts": {},
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
@@ -15190,6 +16558,57 @@
             "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch-tailnet"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "aliases": [
+              {
+                "spec": {
+                  "noParent": false,
+                  "type": "kubernetes:extensions/v1beta1:NetworkPolicy"
+                }
+              }
+            ],
+            "custom": true,
+            "customTimeouts": {},
+            "dependencies": [
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
+            ],
+            "name": "migrate-example-dispatch",
+            "object": {
+              "apiVersion": "networking.k8s.io/v1",
+              "kind": "NetworkPolicy",
+              "metadata": {
+                "name": "migrate-example-dispatch",
+                "namespace": "example-dispatch"
+              },
+              "spec": {
+                "podSelector": {
+                  "matchLabels": {
+                    "dispatch-migrate": "example-dispatch"
+                  }
+                },
+                "policyTypes": [
+                  "Ingress"
+                ]
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "kind": {},
+              "metadata": {},
+              "spec": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+            "version": "4.35.0"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::migrate-example-dispatch"
         },
         {
           "register": {

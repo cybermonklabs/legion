@@ -153,7 +153,7 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 		t.Helper()
 		registry := metrics.New()
 		observer := accesslog.NewObserver(registry, routes.TimedRoutes())
-		handler := dispatchHandler(router, registry, database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil)
+		handler := dispatchHandler(router, registry, database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil)
 		server := httptest.NewUnstartedServer(nil)
 		server.Config = newHTTPServer(handler, observer, httpanswer.Options{Metrics: registry})
 		server.Start()

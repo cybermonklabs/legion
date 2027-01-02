@@ -627,6 +627,7 @@ go_test(
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roundtrip",
+        "//packages/envoy/testdispatchstep",
         "//packages/envoy/testexec",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",

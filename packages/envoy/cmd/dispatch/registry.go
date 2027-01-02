@@ -46,18 +46,16 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 		case err == nil:
 			slog.Info("dispatch: registered this server process", "instance", registration.ID)
 			return registration, nil
-		case gate != nil && ctx.Err() != nil:
+		case ctx.Err() != nil:
 			return nil, err
 		case errors.Is(err, processes.ErrNotYet):
-			if gate != nil {
-				gate.noteMissingAssets()
-			}
+			gate.noteMissingAssets()
 			if !waitingForAssets {
 				slog.Info("dispatch: waiting for this build's dashboard assets to register", "build", instance.DashboardBuild)
 				waitingForAssets = true
 			}
 			retryingConnection = false
-		case gate != nil && (isConnectionError(err) || errors.Is(err, context.DeadlineExceeded)):
+		case isConnectionError(err) || errors.Is(err, context.DeadlineExceeded):
 			gate.noteFailedRead()
 			if !retryingConnection {
 				slog.Warn("dispatch: database connection failed during registration; retrying", "error", err)

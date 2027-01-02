@@ -53,6 +53,13 @@ docker compose -f compose/dispatch.compose.yml pull
 docker compose -f compose/dispatch.compose.yml up -d
 ```
 
+At each start, Dispatch's container first runs `envoy-dispatch migrate` of its image, and then the server.
+If that command fails, the container ends with its error and Docker starts it again; until it has ended, nothing answers `/healthz`.
+A stop during that command reaches it: it cancels the statement that it runs, the container ends with status 143 and no server starts, and the next start runs the command again.
+The build of a search index is the exception: PostgreSQL goes on with it after the stop.
+A container that gets a subcommand runs that alone: `docker compose -f compose/dispatch.compose.yml run --rm dispatch config check` migrates nothing.
+An image without the `migrate` command ends with exit status 2 under this compose file: start it with the compose file of its own release.
+
 ## Auto-deployer
 
 `scripts/autodeploy.sh` reads the manifest digest and the `org.opencontainers.image.revision`
@@ -65,6 +72,10 @@ defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
 against another checkout, Compose project, or dump directory.
 It skips a deployment when fetching fails or origin's `main` bookmark is missing or conflicted.
 
+It fetches the repository but leaves the checkout, and with it the Compose file, as it is.
+Before the deployer takes the first image that does no release work at its start, bring the checkout up to that image's release.
+With an older Compose file nothing runs `envoy-dispatch migrate`: the new server waits for it, `/healthz` does not answer 200 within the deployer's 90 seconds, and the deployer takes the deployment back.
+
 The newest image does none of the one-time work that earlier releases did, and the deployer starts it without asking.
 Where the upgrade steps of [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) have you run an earlier release first, such as `legion-envoy-v51.1.1`, `legion-envoy-v79.6.0`, `legion-envoy-v91.0.0` or `legion-envoy-v102.0.0`, for a late upgrade or on an old backup, take these steps from `packages/envoy/deploy`, with your own `COMPOSE_PROJECT` in place of `envoy-dispatch` if you set one:
 
@@ -72,6 +83,7 @@ Where the upgrade steps of [the upgrade guide](../../../docs/site/src/content/do
 
 2. Set `ENVOY_IMAGE_TAG` in `compose/.env` to the release that the guide has you run first, such as `51.1.1`, `79.6.0`, `91.0.0` or `102.0.0`, and unset it in the shell, which overrides the file.
    A release's image has the version alone as its tag, not `legion-envoy-v79.6.0`.
+   While you run one of these releases, leave `DISPATCH_NATIVE_NATS_URLS` out of `compose/.env`: `migrate` of an older release can stop at a `DISPATCH_` setting that it does not know.
 
 3. On an old backup, now restore the database, then take the steps of the upgrade guide that begin at **After you restore a backup and before Dispatch starts**, its last one apart.
 

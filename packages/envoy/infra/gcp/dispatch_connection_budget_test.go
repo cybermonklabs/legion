@@ -37,6 +37,7 @@ func connectionBudgetArgs(replicas int, held bool, budget *gcp.DispatchConnectio
 	args.Replicas = pulumi.IntRef(replicas)
 	args.ReplaceUnderHold = held
 	args.ConnectionBudget = budget
+	args.MigrateStep = pulumi.BoolRef(false)
 	return args
 }
 
@@ -109,6 +110,7 @@ func TestDispatchPreviewsEachRoleEntrysConnectionBudget(t *testing.T) {
 	for _, scenario := range []string{"fits exactly", "worker one short", "missing worker", "missing api", "worker named server"} {
 		t.Run(scenario, func(t *testing.T) {
 			args := dispatchRoleArgs()
+			args.MigrateStep = pulumi.BoolRef(false)
 			args.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}
 			terms, total, err := gcp.DispatchRoleConnections(args)
 			require.NoError(t, err)
@@ -199,7 +201,7 @@ func TestDispatchPreviewCountsTheMigrateJobAtTheAPIEntrysDemand(t *testing.T) {
 			demand := store.ConnectionsFor(row.mask, sizes)
 			require.Equal(t, row.above, demand > perPod, "the api entry's demand %d against perPod %d", demand, perPod)
 			args := dispatchRoleArgs()
-			args.MigrateStep = true
+			args.MigrateStep = pulumi.BoolRef(true)
 			args.Roles[0].Roles, args.Roles[0].PoolSizes = row.roles, row.sizes
 			terms, _, err := gcp.DispatchRoleConnections(args)
 			require.NoError(t, err)
@@ -297,7 +299,7 @@ func TestTheConnectionBudgetCountsTheMigrateJobInTheRoll(t *testing.T) {
 	t.Parallel()
 	args := func(migrateStep bool, server int) *gcp.DispatchArgs {
 		args := connectionBudgetArgs(2, false, fittingConnectionBudget(server))
-		args.MigrateStep = migrateStep
+		args.MigrateStep = &migrateStep
 		return args
 	}
 
@@ -447,7 +449,7 @@ func TestTheConnectionBudgetCountsEachRoleEntrysOldPods(t *testing.T) {
 			apiBudget, workerBudget := apiProcesses*apiDemand, row.workerPods*workerDemand
 			args := func(api, worker int) *gcp.DispatchArgs {
 				args := dispatchRoleArgs()
-				args.MigrateStep = true
+				args.MigrateStep = pulumi.BoolRef(true)
 				if row.fixedWorker {
 					args.Roles[1].Replicas, args.Roles[1].Autoscaler = pulumi.IntRef(2), nil
 				}
@@ -662,7 +664,7 @@ func TestNoConnectionBudgetRendersNeitherSetting(t *testing.T) {
 func TestTheConnectionBudgetKeepsBothBudgetAndBrokerAccountOnTheApp(t *testing.T) {
 	t.Parallel()
 	args := connectionBudgetArgs(2, false, fittingConnectionBudget(7*perPod))
-	args.MigrateStep = true
+	args.MigrateStep = pulumi.BoolRef(true)
 	args.BrokerUrl = dispatchBrokerURL
 	args.BrokerProxyUrl = dispatchBrokerProxyURL
 	args.BrokerCaConfigMap = dispatchBrokerConfigMap

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/testdispatchstep"
 )
 
 type options struct {
@@ -462,6 +463,10 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 	}
 	cmd.Dir = home
 	cmd.Stdout, cmd.Stderr = log, log
+	if err = testdispatchstep.Run(ctx, binary, cmd); err != nil {
+		_ = log.Close()
+		return freezetest.Process{}, err
+	}
 	if err = cmd.Start(); err != nil {
 		log.Close()
 		return freezetest.Process{}, err

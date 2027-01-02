@@ -44,7 +44,7 @@ func CheckEdits(store string, base, head []Migration, withdrawn ...Withdrawn) *E
 		taken[gone.Version] = gone.Identity
 		if migration, ok := byVersion[gone.Version]; ok {
 			check.Refusals = append(check.Refusals, fmt.Errorf(
-				"%s is of version %d, which stays taken by %s, a migration this store withdrew: a database that ran it records that identity and refuses this head at its next boot; give the file a number that no migration had",
+				"%s is of version %d, which stays taken by %s, a migration this store withdrew: a database that ran it records that identity and refuses this head at its next migration run; give the file a number that no migration had",
 				migration.Name, gone.Version, gone.Identity))
 		}
 	}
@@ -67,7 +67,7 @@ func CheckEdits(store string, base, head []Migration, withdrawn ...Withdrawn) *E
 			check.Unchanged++
 		case migration.RecordedIdentity() != first:
 			check.Refusals = append(check.Refusals, fmt.Errorf(
-				"%s is %s, and a database the base migrated records version %d as %s, the first identity of the base's %s, which this head's file does not record: that database refuses this head at its next boot; leave the file as the base has it, or make this line its first replaces line, before any other: -- replaces: %s",
+				"%s is %s, and a database the base migrated records version %d as %s, the first identity of the base's %s, which this head's file does not record: that database refuses this head at its next migration run; leave the file as the base has it, or make this line its first replaces line, before any other: -- replaces: %s",
 				migration.Name, migration.Identity(), file.Version, first, file.Name, first))
 		case chain >= 0:
 			line, what := chainLine(file, chain), "the base's replaces line"
@@ -81,7 +81,7 @@ func CheckEdits(store string, base, head []Migration, withdrawn ...Withdrawn) *E
 					migration.Name, migration.Identity(), what, line, keptLines(file)))
 			case migration.acceptsText(line.Checksum):
 				check.Refusals = append(check.Refusals, fmt.Errorf(
-					"%s is %s, and names the text of %s -- replaces: %s only under another file name, so it does not accept that identity: a database the base accepts may record version %d as %s, and it refuses this head at its next boot; leave the file as the base has it, or make its first replaces lines these, in this order: %s",
+					"%s is %s, and names the text of %s -- replaces: %s only under another file name, so it does not accept that identity: a database the base accepts may record version %d as %s, and it refuses this head at its next migration run; leave the file as the base has it, or make its first replaces lines these, in this order: %s",
 					migration.Name, migration.Identity(), what, line, file.Version, line, keptLines(file)))
 			case chain == len(file.Replaces):
 				add := "add this line after the base's replaces lines: -- replaces: " + line.String()
@@ -89,11 +89,11 @@ func CheckEdits(store string, base, head []Migration, withdrawn ...Withdrawn) *E
 					add = "add these two lines, in this order: -- replaces: " + first.String() + " and -- replaces: " + line.String()
 				}
 				check.Refusals = append(check.Refusals, fmt.Errorf(
-					"%s is %s, and a database the base migrated may have applied the base's text of version %d, %s, which this head's file does not accept: that database refuses this head at its next boot; leave the file as the base has it, or %s",
+					"%s is %s, and a database the base migrated may have applied the base's text of version %d, %s, which this head's file does not accept: that database refuses this head at its next migration run; leave the file as the base has it, or %s",
 					migration.Name, migration.Identity(), file.Version, line, add))
 			default:
 				check.Refusals = append(check.Refusals, fmt.Errorf(
-					"%s is %s, and drops the base's replaces line -- replaces: %s: a database that a release of that text created from empty applied it under version %d, the base accepts that database, and it refuses this head at its next boot; leave the file as the base has it, or make its first replaces lines these, in this order: %s",
+					"%s is %s, and drops the base's replaces line -- replaces: %s: a database that a release of that text created from empty applied it under version %d, the base accepts that database, and it refuses this head at its next migration run; leave the file as the base has it, or make its first replaces lines these, in this order: %s",
 					migration.Name, migration.Identity(), line, file.Version, keptLines(file)))
 			}
 		default:

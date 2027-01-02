@@ -217,6 +217,7 @@ go_test(
         "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/natslayout/verify",
         "//packages/envoy/natslevel",
+        "//packages/envoy/testdispatchstep",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",

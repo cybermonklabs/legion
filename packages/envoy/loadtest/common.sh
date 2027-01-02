@@ -803,7 +803,7 @@ seed_migration_check() {
     die "the seed holds $(wc -l <<<"$behind") migration(s) this build ($what) does not have, the highest $(sort -n <<<"$behind" | tail -n1), so a newer build made it (seed made by $(jq -r .build_commit "$meta")); $reseed or run a newer one"
   fi
   if [[ -n "$ahead" ]]; then
-    note "this build ($what) holds $(wc -l <<<"$ahead") migration(s) the seed lacks, the highest $(sort -n <<<"$ahead" | tail -n1). Dispatch migrates each step's copy forward at start, but does not run retired one-time fills; $reseed to measure it alone"
+    note "this build ($what) holds $(wc -l <<<"$ahead") migration(s) the seed lacks, the highest $(sort -n <<<"$ahead" | tail -n1). The migrate step before each start brings that start's copy forward, but does not run retired one-time fills; $reseed to measure it alone"
   fi
 }
 
