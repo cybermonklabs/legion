@@ -1290,6 +1290,7 @@ The six share one module, which pins their dependency versions, and one image; t
   No setting gives the work back to a server: `DISPATCH_MIGRATE_STEP=off` is refused.
   Some of the operator's commands, such as `project-owner`, apply the migrations before their own work.
   Each script and test of this repository that starts a Dispatch runs the step first, a shell through `scripts/serve-dispatch.sh` and a Go test through `testdispatchstep`, and both give a build that migrates at its own start no step.
+  The load test's `loadtest/stack.sh` and `loadtest/cluster/cluster.sh` run it with code of their own.
 
 - The release path runs no marked build on a table larger than the store's bound, 64 MiB: the store's migration runner records every such build as owed, unless the release retires its index, and a background job of the processes whose roles include `worker`, one at a time under an advisory key, builds it (`internal/dispatch/store/background-index-builds.md`).
   The runner cancels a background build or drop, or a `VACUUM` of the HNSW freeze pass, only where it blocks a relation lock that a migration waits for or is refused, or that the vacuum after a baseline needs, so a long build goes on across a release that does not need its table.

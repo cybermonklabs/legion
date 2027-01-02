@@ -72,6 +72,10 @@ defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
 against another checkout, Compose project, or dump directory.
 It skips a deployment when fetching fails or origin's `main` bookmark is missing or conflicted.
 
+It fetches the repository but leaves the checkout, and with it the Compose file, as it is.
+Before the deployer takes the first image that does no release work at its start, bring the checkout up to that image's release.
+With an older Compose file nothing runs `envoy-dispatch migrate`: the new server waits for it, `/healthz` does not answer 200 within the deployer's 90 seconds, and the deployer takes the deployment back.
+
 The newest image does none of the one-time work that earlier releases did, and the deployer starts it without asking.
 Where the upgrade steps of [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) have you run an earlier release first, such as `legion-envoy-v51.1.1`, `legion-envoy-v79.6.0` or `legion-envoy-v91.0.0`, for a late upgrade or on an old backup, take these steps from `packages/envoy/deploy`, with your own `COMPOSE_PROJECT` in place of `envoy-dispatch` if you set one:
 
