@@ -20,23 +20,39 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestFixEndScenario runs each case of the CI fix rules on its own real Dispatch, daemon, repository and GitHub
-// stand-in, whose pull request merge route refuses a head whose required build has not passed. Each case records
-// provider CI runs at the heads they tested and reads the attempts, notices, launches and project totals that follow.
+// TestFixEndScenario runs the cases of the CI fix rules for work with an implementer, and for a failure that no task
+// holds, each on its own real Dispatch, daemon, repository and GitHub stand-in, whose pull request merge route refuses
+// a head whose required build has not passed. Each case records provider CI runs at the heads they tested and reads
+// the attempts, notices, launches and project totals that follow. TestFixEndCheckerScenario runs the cases whose work
+// has no implementer of its own.
 func TestFixEndScenario(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
+	runFixEndCases(t, []fixEndCase{
 		{"A_pending_then_failed_job", fixEndPendingThenFailed},
 		{"B_unchanged_fix_then_passing_job", fixEndUnchangedFixThenPass},
+		{"D_failure_while_the_retro_runs", TestCIFailureDuringRetroAndMergeWaitsForTheMerger},
+		{"fallback_architect_without_implementer_or_checker", fixEndArchitectFallback},
+	})
+}
+
+// TestFixEndCheckerScenario runs the cases of the CI fix rules whose unmerged work reaches main only through a
+// checking task: the containing tester, the merger's refusal and the checker that names one input.
+func TestFixEndCheckerScenario(t *testing.T) {
+	t.Parallel()
+	runFixEndCases(t, []fixEndCase{
 		{"C_containing_tester_returns_named_input", fixEndContainingTester},
 		{"E_merger_refusal_reaches_the_tester_before_Q_returns", fixEndMergerRefusal},
 		{"F_checker_names_one_unmerged_input", fixEndCheckerDelivery},
-		{"D_failure_while_the_retro_runs", TestCIFailureDuringRetroAndMergeWaitsForTheMerger},
-		{"fallback_architect_without_implementer_or_checker", fixEndArchitectFallback},
-	} {
+	})
+}
+
+type fixEndCase struct {
+	name string
+	run  func(*testing.T)
+}
+
+func runFixEndCases(t *testing.T, cases []fixEndCase) {
+	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			c.run(t)
@@ -729,16 +745,8 @@ Bring the change in.
 		t.Fatalf("the person's pull request reused the joined pull #%d", pull)
 	}
 	f.ci(head, branch, "failure")
-	var told []fixEndNotice
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the failure notice with no implementer or checker", func() bool {
-		told = f.notices()
-		return len(told) != 0
-	})
-	want := fmt.Sprintf("The CI job for check %q failed for %s#%d at %s.", fixEndCheck, liveRepo, pull, head)
-	if len(told) != 1 || told[0].role != string(f.architect.token) || !strings.HasPrefix(told[0].body, want) {
-		t.Fatalf("the failure with no implementer or checker told %+v, want the architect %s told %q", told, f.architect.token, want)
-	}
-	if testwait.Holds(3*time.Second, testwait.Poll, func() bool { return len(f.notices()) != 1 }) {
+	f.requireNotice("the failure with no implementer or checker", f.architect.token, pull, head)
+	if testwait.Holds(2*time.Second, testwait.Poll, func() bool { return len(f.notices()) != 1 }) {
 		t.Fatalf("the failure was told again: %+v", f.notices())
 	}
 }
