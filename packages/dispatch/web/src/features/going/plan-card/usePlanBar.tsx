@@ -211,7 +211,11 @@ interface Card {
   facts: TurnFacts;
 }
 
-function outputMark(shown: Shown | undefined, local: RunLocal, plan: ChangePlan | undefined): string {
+function outputMark(
+  shown: Shown | undefined,
+  local: RunLocal,
+  plan: ChangePlan | undefined
+): string {
   if (shown === undefined) return "";
   return [
     shown.earlier.length,
