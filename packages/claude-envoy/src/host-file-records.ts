@@ -50,6 +50,7 @@ export interface HostFileRecords extends ConfirmedHostRecords {
   ensureMetadata(): Promise<HostRead<{ readonly secret: string }>>
   readRaw(): Promise<HostRead<string>>
   recoverLegacyRecords(records: readonly HostRecord[]): Promise<HostWrite>
+  isNew(): boolean
 }
 
 const OPEN = constants.O_NONBLOCK | constants.O_NOFOLLOW
@@ -243,6 +244,7 @@ export function readHostFileRecords({
     recoverLegacyRecords: refuse,
     confirmRows: refuse,
     confirmRow: refuse,
+    isNew: () => false,
   }
 }
 
@@ -251,6 +253,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
   const path = resolve(options.file)
   let cached: FileState | undefined
   let recordSeen = false
+  let wasNew: boolean | undefined
   let confirmedPrefix: DurableReceipt | undefined
   let lane: Promise<unknown> = Promise.resolve()
   const storage = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -646,11 +649,15 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       if (!sameBinding(binding, address))
         return unavailable(new Error("Host records belong to another binding"))
       try {
-        return await readView()
+        const current = await readView()
+        if (current.kind === "found") wasNew ??= current.value.initialization === undefined
+        else if (current.kind === "unavailable" && current.lost === true) wasNew ??= true
+        return current
       } catch (error) {
         return unavailable(error)
       }
     },
+    isNew: () => wasNew === true,
     async readRaw() {
       try {
         const current = await readView()

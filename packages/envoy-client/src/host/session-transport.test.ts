@@ -5,6 +5,7 @@ import { rightsTo } from "../../test/native/hub-bench";
 import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
 import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
 import { StandInLibrary } from "../../test/native/stand-in-library";
+import { DispatchServiceError } from "../dispatch-http";
 import { messageFor } from "../errors";
 import type { HostWord, RoleName } from "../native/host";
 import type { RoleHolder } from "../native/mail-options";
@@ -1025,6 +1026,25 @@ describe("a session that another one replaces", () => {
     expect(desk.steps).toEqual(["the relay starts", "the relay stops"]);
   });
 
+  test.each([
+    ["native", true],
+    ["legacy", undefined],
+  ] as const)(
+    "a session without a record that starts on %s path first keeps that Envoy knew its list: %p",
+    async (first, knewList) => {
+      const world = new World();
+      const desk: Desk = new Desk(world, {
+        mail: async () => ({ ...desk.process.setup(), isRecordNew: true }),
+      });
+      desk.path = first;
+      await desk.start();
+      if (first === "legacy") await desk.moveTo("native");
+      await desk.library.save({ knewList: true });
+      expect((await world.view()).native.knewList).toBe(knewList);
+      await desk.transport.close();
+    }
+  );
+
   test("a session that an ended process left is named before the token is asked for, with what its record says, and is not saved twice", async () => {
     const saved = {
       topics: ["alerts"],
@@ -1299,6 +1319,34 @@ describe("a saved card that another session handled", () => {
     await desk.transport.close();
   });
 
+  test.each([
+    { project: "ACME", shows: true },
+    { project: "SECRET", shows: false },
+  ])(
+    "of $project that waits at a move to the relay, whose rights hold ACME alone, shows: $shows",
+    async ({ project, shows }) => {
+      const world = new World(follows());
+      world.hasQueue = true;
+      world.isBusy = true;
+      const desk = new Desk(world);
+      await desk.start();
+      const { host } = desk.library.options;
+      const projectRecord = encodeProjectRecord({ losses: [], projects: ["ACME", "SECRET"] });
+      await host.save(news({ projectRecord }));
+      for (let index = 10; index < 15; index += 1) {
+        const mail = { handled_elsewhere: "yes", origin_project: project } as const;
+        const item = message(`m-${index}`, `words ${index}`, { mail });
+        void host.give({ ...item, answer: () => undefined } as SessionGiven);
+      }
+      await world.settle();
+      await desk.moveTo("legacy");
+      await world.becomeFree();
+      expect(world.read).toEqual(shows ? [`${HANDLED_ELSEWHERE}\n(card) words 14`] : []);
+      expect((await world.view()).owed).toEqual([]);
+      await desk.transport.close();
+    }
+  );
+
   const ELSEWHERE = { mail: { handled_elsewhere: "yes", origin_project: "ACME" } } as const;
   const postOf = (id: string) => `${id.slice(2)}${POST.slice(2)}`;
   const savedOnNative = async (
@@ -1433,6 +1481,60 @@ describe("a saved card that another session handled", () => {
       expect((await world.view()).owed).toEqual([]);
     }
   );
+
+  test.each([
+    { when: "has shown it", dies: false },
+    { when: "finds it in the conversation", dies: true },
+  ])(
+    "that is a command gets one answer where a Stop comes as the relay $when",
+    async ({ dies }) => {
+      const world = await savedOnNative((id) => `!deploy ${id}`);
+      world.isBusy = false;
+      const holdsAnswer = (until: Promise<void>): void => {
+        world.holdWrite = (batch) =>
+          batch.some(({ kind, payload }) => kind === "owed" && payload.debt.kind === "answer")
+            ? until
+            : undefined;
+      };
+      if (dies) {
+        holdsAnswer(new Promise(() => undefined));
+        await (await onRelay(world)).transport.close();
+      }
+      const saves = Promise.withResolvers<void>();
+      holdsAnswer(saves.promise);
+      const desk = await onRelay(world);
+      expect(world.read).toHaveLength(1);
+      expect(await desk.transport.stopUnfinished()).toEqual([]);
+      saves.resolve();
+      await world.settle();
+      expect(world.posts).toEqual([
+        { id: postOf("m-14"), result: { body: COMMAND_NOT_RUN, followUp: true } },
+      ]);
+      expect((await world.view()).owed).toEqual([]);
+      await desk.transport.close();
+    }
+  );
+
+  test("an answer that Dispatch refuses on the relay is told to the agent, also where the line fails at first", async () => {
+    const world = new World(follows());
+    const first = new Desk(world);
+    await first.start();
+    world.refusePost = () => new TypeError("fetch failed");
+    const command = personsMessage("m-1", "!deploy");
+    void first.library.options.host.give({ ...command, answer: () => undefined } as SessionGiven);
+    await world.settle();
+    await first.transport.close();
+    world.refusePost = () =>
+      new DispatchServiceError("REPLY_FORBIDDEN", 403, "the thread is closed");
+    world.isNeverShown = true;
+    const desk = await onRelay(world);
+    expect(world.read).toEqual([]);
+    world.isNeverShown = false;
+    await world.pass(5_000);
+    expect(world.read).toEqual([expect.stringContaining("may have stored the outcome")]);
+    expect((await world.view()).owed).toEqual([]);
+    await desk.transport.close();
+  });
 
   test("an answer that the native path had saved goes out on the relay, once", async () => {
     const world = new World(follows());

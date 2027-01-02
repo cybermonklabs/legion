@@ -89,10 +89,13 @@ import type { SessionGiven, SessionMailHost, SessionMailOptions } from "./sessio
 import {
   changedOnRelay,
   changeOfNames,
+  hasHandledMail,
   lossNotice,
   lostProjectsNotice,
   type NativeStep,
+  recordLost,
   savedListOf,
+  showsLostRecord,
   stepOfNews,
   stepOfWishes,
   topicOrder,
@@ -244,6 +247,7 @@ export interface SessionMailHostSetup extends OpenRecord {
   readonly log: (line: string) => void;
   readonly newId?: (() => string) | undefined;
   readonly startsFirst: boolean;
+  readonly isRecordNew?: boolean | undefined;
   readonly handledBefore?: HandledBefore | Promise<HandledBefore> | undefined;
   readonly earlierHere?: readonly string[] | undefined;
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>;
@@ -288,6 +292,7 @@ export interface OpenSessionMail {
 export interface Unfinished {
   readonly ended: Promise<void>;
   untilEnded(identity: HandledIdentity): Promise<void> | undefined;
+  drop(identity: HandledIdentity): Promise<void>;
   stop(): Promise<readonly StoppedMessage[]>;
   close(): Promise<void>;
 }
@@ -826,6 +831,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const open = new Set<OpenMail>();
   let lane: Promise<void> = Promise.resolve();
   let checked: Promise<void> = Promise.resolve();
+  const check = (what: string, run: () => Promise<void>): Promise<void> => {
+    const answer = inOrder(run);
+    checked = answer.catch((error: unknown) => failed(`${what} was not checked`, error));
+    return answer;
+  };
 
   const { stoppedAs, pay } = createOwedAnswers({
     sessionId,
@@ -2012,26 +2022,33 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       const saved = record === undefined ? undefined : newsOf(record);
       return saved?.recordLostAt !== undefined && saved.repeats !== undefined;
     });
+  const noteLoss = async (
+    { native }: RecordView,
+    told: readonly Notice[],
+    repeats?: readonly string[]
+  ): Promise<void> => {
+    lostAt = firstAt;
+    const notices = [...told];
+    if (native.projectRecord !== undefined) notices.push(...lostProjectsNotice(native, firstAt));
+    await owe({
+      recordLostAt: firstAt,
+      ...(repeats === undefined ? {} : { repeats }),
+      ...(notices.length === 0 ? {} : { notices }),
+    });
+  };
   const lastHandled = async (messageId: string): Promise<void> => {
     const current = await view();
     if (current.native.messageIds.has(messageId)) return;
     const repeats = [messageId];
     if (hasHandledOwnMail)
       return owe({ repeats, notices: [{ id: `put-back:${messageId}`, text: PUT_BACK }] });
-    lostAt = firstAt;
-    const notices: Notice[] = [];
-    if (!wasToldUnnamed(current))
-      notices.push({
-        id: `${lossNotice(firstAt)}:${messageId}`,
-        text: LOST_OR_PUT_BACK,
-      });
-    if (current.native.projectRecord !== undefined)
-      notices.push(...lostProjectsNotice(current.native, firstAt));
-    await owe({
-      recordLostAt: firstAt,
-      repeats,
-      ...(notices.length === 0 ? {} : { notices }),
-    });
+    const told = { id: `${lossNotice(firstAt)}:${messageId}`, text: LOST_OR_PUT_BACK };
+    await noteLoss(current, wasToldUnnamed(current) ? [] : [told], repeats);
+  };
+  const noteLostRecord = async (gap: SessionMailPageGap, knewList?: boolean): Promise<void> => {
+    const current = await view();
+    if (showsLostRecord(current, gap, knewList))
+      await noteLoss(current, recordLost(firstAt).notices);
   };
 
   const roles = createSessionRoles({
@@ -2092,6 +2109,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const { promise, resolve: admit } = Promise.withResolvers<void>();
     lane = before.then(() => promise);
     let reply = (): void => given.answer("not-now");
+    if (given.kind === "gap" && !("role" in given))
+      void check("a gap of the mailbox", () => noteLostRecord(given.gap));
     try {
       if (given.kind === "copy" || given.kind === "message") {
         const { answer } = given;
@@ -2137,9 +2156,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     tellSession(notice) {
       switch (notice.kind) {
         case "last-handled":
-          checked = inOrder(() => lastHandled(notice.messageId)).catch((error: unknown) =>
-            failed("the last handled message was not checked", error)
-          );
+          void check("the last handled message", () => lastHandled(notice.messageId));
           return;
         case "project-gone":
           for (const [name, { project }] of unhandled)
@@ -2181,20 +2198,25 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     async save(saved) {
       if (!isNewsOld || clock.now() > nextOldSaveBy) mailFlows();
       nextOldSaveBy = Infinity;
-      await inOrder(async () => {
+      const { gap: missed, knewList } = saved;
+      const write = async (): Promise<void> => {
+        if (missed !== undefined) await noteLostRecord(missed, isRecordNew ? knewList : undefined);
         const current = await view();
         if (saved.listWasAsked === true) slept = listGivenBack(current);
-        const { gap } = saved;
         const words =
-          gap &&
+          missed &&
           sessionGapText(
-            gap,
-            [lossOf(gap, gap.followsSlept, current)],
+            missed,
+            [lossOf(missed, missed.followsSlept, current)],
             current,
             saved.list?.topics ?? slept
           );
         const isTold = words !== undefined && (await isLossTold(current, words));
-        const step = stepOfNews(current, saved, { newId, gapText: isTold ? undefined : words });
+        const step = stepOfNews(current, saved, {
+          newId,
+          isRecordNew,
+          gapText: isTold ? undefined : words,
+        });
         if (step === undefined) return;
         const line = [...linesToCome].find(
           (toCome) => words !== undefined && tellsLoss(toCome.words, words)
@@ -2203,8 +2225,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         for (const { id, gapId } of payload?.notices ?? [])
           if (gapId !== undefined) line?.notices.add(id);
         await keep(step);
-      });
-      if (saved.gap !== undefined || saved.followsGone === true) removals?.ask();
+      };
+      await (missed === undefined ? inOrder(write) : check("a gap of the list", write));
+      if (missed !== undefined || saved.followsGone === true) removals?.ask();
       nextOldSaveBy = clock.now() + NEXT_SAVE_WITHIN_MS;
     },
 
@@ -2219,7 +2242,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
 
   const before = await view();
   lostAt = before.native.recordLostAt;
-  const hasHandledOwnMail = before.completions.some(({ logStoredAt }) => logStoredAt !== undefined);
+  const hasHandledOwnMail = hasHandledMail(before);
+  const isRecordNew = setup.isRecordNew === true && before.native.connectedAt === undefined;
   const takeOver = async (handled: HandledBefore): Promise<readonly string[]> => {
     if (handled === "not-known") {
       endedHere = [];
@@ -2427,7 +2451,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       if (begun.length > 0) {
         const untilEnded = (identity: HandledIdentity): Promise<void> | undefined =>
           [...unended].find(([held]) => isSameMessage(held.identity, identity))?.[1];
-        return { ended, untilEnded, stop, close: finish };
+        const drop = async (identity: HandledIdentity): Promise<void> => {
+          const held = [...open].find((entry) => isSameMessage(entry.identity, identity));
+          if (held !== undefined) await leave(held, true);
+        };
+        return { ended, untilEnded, drop, stop, close: finish };
       }
       await ended;
       return undefined;

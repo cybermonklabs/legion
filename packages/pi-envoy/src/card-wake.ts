@@ -55,7 +55,11 @@ export interface CardDelivery {
 }
 
 export interface CardWakeDeps {
-  readonly sendMessage: PiApi["sendMessage"];
+  readonly sendMessage: (
+    message: Parameters<PiApi["sendMessage"]>[0],
+    options: Parameters<PiApi["sendMessage"]>[1],
+    isInView: () => boolean
+  ) => void;
   readonly now: () => number;
   readonly startupTurn: () => EnvoyPluginInterface["startupTurn"];
   readonly isOwnSession: (session: string) => boolean;
@@ -150,6 +154,9 @@ function isProgramStopping(before: readonly unknown[]): boolean {
   );
   return stringField(last, "customType") === "session_exit";
 }
+
+const lastClear = (branch: readonly unknown[] | undefined): unknown =>
+  branch?.findLast((entry) => stringField(entry, "type") === "reset_boundary");
 
 function sinceModelOutput(branch: readonly unknown[]): readonly unknown[] {
   const last = branch.findLastIndex((entry, index) => {
@@ -419,7 +426,8 @@ export class CardWake {
         display: false,
         details: LOCAL_ENVOY_NOTICE,
       },
-      { deliverAs: "nextTurn", triggerTurn: true }
+      { deliverAs: "nextTurn", triggerTurn: true },
+      () => field(lastClear(readableBranch(context)), "id") === field(lastClear(branch), "id")
     );
   }
 }

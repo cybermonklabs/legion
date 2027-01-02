@@ -160,6 +160,7 @@ export interface DeliveryRecords extends ConfirmedHostRecords {
   findHeldRow?(identity: HandledIdentity): Promise<HostRead<RowReference>>
   isUnread?(line: RowReference): Promise<HostRead<boolean>>
   isFirstStart?(): Promise<HostRead<boolean>>
+  isNew?(): boolean
   carried?(identity: HandledIdentity): void
 }
 
@@ -207,6 +208,7 @@ export interface ClaudeRecordRuntime {
   takenLines(): Promise<TakenLines | undefined>
   isUnread(line: DurableEffect): Promise<boolean>
   isFirstStart(): Promise<boolean>
+  isRecordNew(): boolean
   row(
     identity: HandledIdentity,
     check: () => void,
@@ -611,6 +613,7 @@ export function createClaudeRecordRuntime(
       const line = await ask(() => during(calls, isUnread(row)))
       return line.kind === "found" && line.value
     },
+    isRecordNew: () => store.isNew?.() === true,
     async isFirstStart() {
       const { isFirstStart } = store
       if (isFirstStart === undefined) return false

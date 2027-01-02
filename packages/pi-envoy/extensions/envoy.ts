@@ -2581,9 +2581,9 @@ function installCards(
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
   const cardWake = new CardWake({
     now: () => Date.now(),
-    sendMessage: (message, options) => {
+    sendMessage: (message, options, isInView) => {
       const session = hostSessionID();
-      const isLeft = (): boolean => vars.shuttingDown || hostSessionID() !== session;
+      const isLeft = (): boolean => vars.shuttingDown || hostSessionID() !== session || !isInView();
       void admission
         .admit(() => (isLeft() ? undefined : pi.sendMessage(message, options)))
         .catch((error: unknown) =>
