@@ -210,18 +210,17 @@ func (u definitionUses) spelledInline() map[*ast.LinkReferenceDefinition]bool {
 	return spelled
 }
 
-func settleDefinitions(definitions []*ast.LinkReferenceDefinition, source []byte, spelled func(*ast.LinkReferenceDefinition) bool) (written []*ast.Paragraph) {
+func settleDefinitions(definitions []*ast.LinkReferenceDefinition, source []byte, spelled func(*ast.LinkReferenceDefinition) bool) {
 	for _, definition := range definitions {
 		if spelled(definition) {
 			definition.Parent().RemoveChild(definition.Parent(), definition)
 		} else {
-			written = append(written, writeAsText(definition, source))
+			writeAsText(definition, source)
 		}
 	}
-	return written
 }
 
-func writeAsText(definition *ast.LinkReferenceDefinition, source []byte) *ast.Paragraph {
+func writeAsText(definition *ast.LinkReferenceDefinition, source []byte) {
 	lines, paragraph := definition.Lines(), ast.NewParagraph()
 	paragraph.SetLines(lines)
 	paragraph.SetBlankPreviousLines(definition.HasBlankPreviousLines())
@@ -234,7 +233,6 @@ func writeAsText(definition *ast.LinkReferenceDefinition, source []byte) *ast.Pa
 	}
 	definition.Parent().ReplaceChild(definition.Parent(), definition, paragraph)
 	linkTextAddresses(paragraph, source)
-	return paragraph
 }
 
 // WithoutLinkDefinitions is markdown without the lines of each link reference definition that a write

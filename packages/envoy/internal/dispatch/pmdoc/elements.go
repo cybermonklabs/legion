@@ -36,6 +36,7 @@ func newElementCount(limit int) elementCount {
 
 type parseCount struct {
 	write    *elementCount
+	before   int
 	at, last int
 	stopped  bool
 	server   int
@@ -49,7 +50,7 @@ func (c *elementCount) countParse(pc parser.Context, server int) *parseCount {
 	if c.limit == 0 {
 		return nil
 	}
-	count := &parseCount{write: c, at: -1, server: server}
+	count := &parseCount{write: c, before: c.made, at: -1, server: server}
 	pc.Set(elementCountKey, count)
 	return count
 }
@@ -244,23 +245,14 @@ func (p *parseCount) weigh(root ast.Node, source []byte) {
 	}
 }
 
-func (p *parseCount) made() int {
+func (p *parseCount) weighAgain(root ast.Node, source []byte) {
 	if p == nil {
-		return 0
+		return
 	}
-	return p.write.made
-}
-
-func (p *parseCount) takeBack(node ast.Node, source []byte) {
-	if p != nil {
-		p.write.made -= nodeWeight(node, source)
-	}
-}
-
-func (p *parseCount) keepMost(made int) {
-	if p != nil {
-		p.write.made = max(p.write.made, made)
-	}
+	first := p.write.made
+	p.write.made = p.before
+	p.weigh(root, source)
+	p.write.made = max(p.write.made, first)
 }
 
 func (p *parseCount) refusal(source []byte, firstLine int) error {

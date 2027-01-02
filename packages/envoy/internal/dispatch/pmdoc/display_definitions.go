@@ -9,6 +9,8 @@ import (
 	"github.com/yuin/goldmark/util"
 )
 
+const maxDrawnRounds = 8
+
 type displayDefinitions struct {
 	document parser.Context
 	spelled  map[int]string
@@ -30,7 +32,7 @@ func readDisplayDefinitions(root ast.Node, source []byte, context parser.Context
 }
 
 func (d displayDefinitions) usedWhereDrawn(body []byte, spans []textRange, mode DisplayMode) displayDefinitions {
-	for range 2 {
+	for range maxDrawnRounds {
 		drawn := d.spelledByDrawn(body, spans, mode)
 		if len(drawn) == len(d.spelled) {
 			return d
@@ -86,17 +88,11 @@ func (d displayDefinitions) settle(root ast.Node, source []byte, lines sourceLin
 		_, used := d.spelled[offset+definition.Pos()]
 		return used
 	}
-	count, definitions := countedElements(context), definitionUsesIn(root, source).definitions
-	sent, settled := count.made(), readSettledItems(root, lines, spelled)
-	for _, definition := range definitions {
-		count.takeBack(definition, source)
-	}
-	written := settleDefinitions(definitions, source, spelled)
-	for _, paragraph := range written {
-		count.weigh(paragraph, source)
-	}
-	count.keepMost(sent)
+	settled := readSettledItems(root, lines, spelled)
+	settleDefinitions(definitionUsesIn(root, source).definitions, source, spelled)
 	settled.space(root, false, false)
+	count := countedElements(context)
+	count.weighAgain(root, source)
 	return count.refusal(source, 1)
 }
 

@@ -17,6 +17,10 @@ func TestReadsAsTheEditor(t *testing.T) {
 		{"a box holding a tab over several columns", "1. [\t] a\n", "1. \\[\t] a\n"},
 		{"a box holding a tab at another column than it is written at", "1. a\n   1.  [\t] b\n", "1. a\n   1. \\[\t] b\n"},
 		{"a box holding a tab in a footnote", "x[^fo]\n\n[^fo]: 1.  [\t] b\n", "x[^fo]\n\n[^fo]: 1. \\[\t] b\n"},
+		{"a box holding a tab behind a letter of two bytes", "x[^aéb]\n\n[^aéb]: - [\t] c\n", "x[^aéb]\n\n[^aéb]: - [ ] c\n"},
+		{"brackets holding a tab behind a letter of two bytes", "x[^éa]\n\n[^éa]: - [\t] c\n", "x[^éa]\n\n[^éa]: - \\[\t] c\n"},
+		{"a box holding a tab behind a letter of two units", "x[^a😀]\n\n[^a😀]: - [\t] c\n", "x[^a😀]\n\n[^a😀]: - [ ] c\n"},
+		{"brackets holding a tab behind a letter of two units", "x[^😀]\n\n[^😀]: - [\t] c\n", "x[^😀]\n\n[^😀]: - \\[\t] c\n"},
 		{"brackets before a line break in an item of a footnote", "x[^f]\n\n[^f]: *\n       [ ] x\\\n    b\n", "x[^f]\n\n[^f]: - \\[ ] x\\\n      b\n"},
 		{"a box broken over two lines", "- [\n] a\n", "- [ ] a\n"},
 		{"an empty bullet right after a definition", "[x]: u\n-\n\n[x]\n", "\\-\n\n[x](u)\n"},
@@ -79,18 +83,39 @@ func TestDisplayKeepsALinkBesideABlockItCannotRead(t *testing.T) {
 func TestDisplayKeepsTheLineOfADefinitionThatNoDrawnBlockUses(t *testing.T) {
 	t.Parallel()
 	const undrawn = "> ```x&amp;\n> ```\n>\n> see [a]\n\n"
-	for _, row := range []struct{ name, markdown, last string }{
-		{"a use in a block shown as it was sent", undrawn + "[a]: https://x.test/v\n", "\\[a]: [https://x.test/v](https://x.test/v)\n"},
-		{"a use in a drawn block too", undrawn + "[a]: https://x.test/v\n\nsee [a]\n", "see [a](https://x.test/v)\n"},
+	for _, row := range []struct {
+		name, markdown string
+		blocks         int
+		last           string
+	}{
+		{"a use in a block shown as it was sent", undrawn + "[a]: https://x.test/v\n", 2, "\\[a]: [https://x.test/v](https://x.test/v)\n"},
+		{"a use in a drawn block too", undrawn + "[a]: https://x.test/v\n\nsee [a]\n", 2, "see [a](https://x.test/v)\n"},
+		{"a drawn use after lines that bring each other back", undrawn + "> - *\n>\n>   [a]: /a\n>\n> see [b]\n\n[b]: /b\n\nsee [c]\n\n[c]: /c\n", 4, "see [c](/c)\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			want := parseFixture(t, row.last).Children[0]
 			shown := ReadForDisplay(row.markdown, DisplayLatest).Children
-			if got := shown[len(shown)-1]; len(shown) != 2 || !got.Equal(want) {
-				t.Errorf("the display draws %d blocks and ends with %s, want 2 and %s", len(shown), treeText(t, got), treeText(t, want))
+			if got := shown[len(shown)-1]; len(shown) != row.blocks || !got.Equal(want) {
+				t.Errorf("the display draws %d blocks and ends with %s, want %d and %s", len(shown), treeText(t, got), row.blocks, treeText(t, want))
 			}
 		})
+	}
+}
+
+func TestDisplayWeighsADefinitionAsTheTextItIsShownAs(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		item  string
+		items int
+	}{
+		{"- [b]: /v\n", 7_000},
+		{"- [b]: https://e.test\n", 5_600},
+	} {
+		shown := ReadForDisplay(strings.Repeat(row.item, row.items), DisplayLatest).Children
+		if len(shown) != 1 || shown[0].Type != "bullet_list" || len(shown[0].Children) != row.items {
+			t.Errorf("%d times %q is drawn as %d blocks that open with a %s, want one list", row.items, row.item, len(shown), shown[0].Type)
+		}
 	}
 }
 
