@@ -76,3 +76,15 @@ func TestAStateThatTheIssueHasAlreadyWaitsForNoProject(t *testing.T) {
 	process.requireAnswered(t, process.send(t, turnState(issue, "the same state again", progress)), "while another write holds the project")
 	release()
 }
+
+func TestAStateWriteOfAnIssueWhoseBlockerHasAnotherWaiterIsTakenOld(t *testing.T) {
+	t.Parallel()
+	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+	turnProject(t, process.handler, "TEST")
+	turnProject(t, process.handler, "OTHER")
+	blocker := turnIssue(t, process.handler, "TEST", "The blocker", "").Key
+	issue, other := turnIssue(t, process.handler, "TEST", "It waits", "").Key, turnIssue(t, process.handler, "OTHER", "It waits too", "").Key
+	waits := map[string]any{"blocked_by": []string{blocker}}
+	requireTurnsSucceed(t, process.send(t, turnPatch(issue, "the issue's blocker", waits)), process.send(t, turnPatch(other, "the other issue's blocker", waits)))
+	requireTurnsSucceed(t, process.send(t, turnState(issue, "the state of the issue", map[string]any{"status": "in_progress"})))
+}

@@ -46,7 +46,7 @@ func AffectedProjects(ctx context.Context, q store.Queryer, seeds []Seed) (Proje
 	}
 	var projects Projects
 	err := store.AsOwnerIn(ctx, q, store.OwnerFindsMovedRankOrders, func(q store.Queryer) error {
-		return q.QueryRow(ctx, `
+		if err := q.QueryRow(ctx, `
 		with recursive seeds(key, gate, links, enters, moves) as (
 			select * from unnest($1::text[], $2::bool[], $3::bool[], $4::bool[], $5::bool[])
 		), reached(key, moves) as (
@@ -56,15 +56,18 @@ func AffectedProjects(ctx context.Context, q store.Queryer, seeds []Seed) (Proje
 		), affected(key, moves) as (
 			select key, moves from reached
 			union
-			select l.issue_key, s.moves from seeds s join issue_links l on l.target_key = s.key and l.kind = 'blocked_by'
-				where s.gate or s.links and issue_planned_blocker_delivery_enabled()
+			select l.issue_key, r.moves from reached r join issue_links l on l.target_key = r.key and l.kind = 'blocked_by'
 		), projects as (
 			select i.project_key as key,
 			       bool_or(a.moves and (i.status <> all($6::text[]) or i.key = any(array(select key from seeds where enters)))) as moved
 			from affected a cross join lateral (select project_key, key, status from issues where key = a.key offset 0) i group by i.project_key
 		)
 		select coalesce(array_agg(key order by key), '{}'), coalesce(array_agg(key order by key) filter (where moved), '{}') from projects
-	`, issues, gates, links, enters, moves, UnorderedStatuses).Scan(&projects.All, &projects.Moved)
+	`, issues, gates, links, enters, moves, UnorderedStatuses).Scan(&projects.All, &projects.Moved); err != nil {
+			return err
+		}
+		var again []string
+		return q.QueryRow(ctx, `select coalesce(array_agg(p), '{}') from delivery_rank_order_projects($1) p`, issues).Scan(&again)
 	})
 	if err != nil {
 		return Projects{}, fmt.Errorf("read the projects whose delivery-rank order %v can move: %w", issues, err)
