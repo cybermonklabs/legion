@@ -38,7 +38,7 @@ func (l Locator) LauncherID() string {
 	case l.Sandbox != nil:
 		return l.Sandbox.PodUID
 	case l.Actor != nil:
-		return l.Actor.UID
+		return "" // control: an actor locator names no launcher, as before round 1's fix
 	case l.Tmux != nil && l.Tmux.Generation != 0:
 		return string(l.Claim) + "." + strconv.FormatUint(l.Tmux.Generation, 10)
 	}
