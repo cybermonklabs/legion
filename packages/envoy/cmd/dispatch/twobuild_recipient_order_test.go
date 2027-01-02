@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-const recipientOrderPrevious = "9e0815693078eba7e6fe1b0866ff832db26866f0"
+const recipientOrderPrevious = "abbb4dc7d8bb6ac1cc62ce4c52d19fb46431d551"
 
 func TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitUnset(t *testing.T) {
 	t.Parallel()
@@ -37,7 +37,6 @@ func TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitUnset(t *te
 	run := newRecipientOrderRun(t, builds)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
-	run.previousSends = true
 	run.process("previous-holder", previous)
 	recipientOrderPublisher(t, builds.database, previous)
 	current := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{"DISPATCH_ROLES": "api"})
@@ -145,7 +144,6 @@ func recipientOrderCommittedCopy(t *testing.T, reason string) {
 	run := newRecipientOrderRun(t, builds)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
-	run.previousSends = true
 	run.process("previous-holder", previous)
 	recipientOrderPublisher(t, builds.database, previous)
 	current := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{
@@ -557,8 +555,6 @@ type recipientOrderRun struct {
 	storage   []recipientOrderStored
 	requests  []map[string]any
 	processes map[string]*dispatchProcess
-
-	previousSends bool
 }
 
 func recipientOrderBuilds(t *testing.T) *twoBuilds {
@@ -913,11 +909,7 @@ func (r *recipientOrderRun) copies(stored []recipientOrderStored, event recipien
 }
 
 func (r *recipientOrderRun) issueSubjects(event recipientOrderEvent) []string {
-	subjects := []string{contracts.DispatchIssueSubject(event.Project, event.Issue, event.Type)}
-	if r.previousSends {
-		subjects = append(subjects, contracts.LegacyDispatchIssueSubject(event.Issue, event.Type))
-	}
-	return subjects
+	return []string{contracts.DispatchIssueSubject(event.Project, event.Issue, event.Type)}
 }
 
 func (r *recipientOrderRun) subjects(stored []recipientOrderStored, event recipientOrderEvent, recipients ...string) {

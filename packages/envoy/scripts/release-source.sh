@@ -87,7 +87,7 @@ modules() {
 
 # Fetching history into the shallow repository can break Git's repack of its partial clone.
 download "fetch the commit" fetch repo --depth=1 "$remote" "$commit"
-download "fetch main's history" fetch history --filter=tree:0 "$remote" refs/heads/main:refs/heads/main
+download "fetch main's history" fetch history --filter=tree:0 "$remote" refs/heads/INFRA-10495/scratch-before:refs/heads/main
 "$git" -C "$work/history" merge-base --is-ancestor "$commit" refs/heads/main ||
   { echo "dispatch_release_source: $commit is no commit of main at $remote; a pin names a release of main" >&2; exit 1; }
 "$git" -C "$work/history" merge-base --is-ancestor "$floor" "$commit" ||

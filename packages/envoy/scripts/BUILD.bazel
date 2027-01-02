@@ -1029,7 +1029,7 @@ dispatch_release_build(
 
 dispatch_release_build(
     name = "dispatch_recipient_order_previous",
-    commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
+    commit = "abbb4dc7d8bb6ac1cc62ce4c52d19fb46431d551",
     recipe = dispatch_release_recipe("dispatch_recipient_order_previous_source"),
     source = "@dispatch_recipient_order_previous_source//:release",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],

@@ -685,7 +685,7 @@ dispatch_release_sources.release(
 )
 dispatch_release_sources.release(
     name = "dispatch_recipient_order_previous_source",
-    commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
+    commit = "abbb4dc7d8bb6ac1cc62ce4c52d19fb46431d551",
 )
 dispatch_release_sources.release(
     name = "dispatch_rollback_floor_release_source",
