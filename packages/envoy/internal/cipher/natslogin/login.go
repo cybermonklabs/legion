@@ -59,7 +59,7 @@ func Open(ctx context.Context, options Options) (*Login, error) {
 		return nil, err
 	}
 	pathPool := database.Pool
-	if nats.Enabled() {
+	if nats.Enabled() || nats.SessionPaths.Install != "" {
 		pathPool, err = database.OpenPool("the sessions' mail paths", nats.PathPoolSize, PrepareSignIn(database.Schema))
 		if err != nil {
 			database.Close()

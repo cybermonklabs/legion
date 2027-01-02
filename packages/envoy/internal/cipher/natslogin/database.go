@@ -43,7 +43,7 @@ type Database struct {
 // OpenDatabase opens the database that cfg names for the login's tables, or takes broker's where it names none. It asks
 // the login's own database nothing yet: Start does.
 func OpenDatabase(ctx context.Context, cfg config.NATSCallout, broker *store.Store, metrics *natscallout.Metrics) (*Database, error) {
-	if cfg.LoginDatabaseURL == "" || !cfg.Enabled() {
+	if cfg.LoginDatabaseURL == "" {
 		schema, err := MigratedSchema(ctx, broker)
 		if err != nil {
 			return nil, err
