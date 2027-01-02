@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A close, a reopen and a new issue no longer take the lock of each project whose delivery order they
+  change. Before, a slow one, such as a reopen that first settles its documents, held up the closes
+  and the new issues of its project. The new table `delivery_rank_order_writes` holds what each of
+  these writes leaves to the publisher of the delivery orders, which reads the projects of its issues
+  again after the commit. So a link that another write adds meanwhile is not missed, also where the
+  server that wrote has stopped.
+time: 2027-01-02T12:20:00Z
+custom:
+  Issue: INFRA-7423

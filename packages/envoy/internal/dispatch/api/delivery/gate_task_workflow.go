@@ -403,7 +403,6 @@ func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workfl
 }
 
 func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, number int, base, head string, evidence taskGateResult, admit bool) error {
-	s := g.S
 	decided := evidence.basis
 	if evidence.snapshot == nil || decided.Pull.State != "open" || decided.Pull.Head != head || decided.Pull.Number != number ||
 		!strings.EqualFold(decided.Pull.Repository, repo) || !strings.EqualFold(decided.Pull.HeadRepository, repo) {
