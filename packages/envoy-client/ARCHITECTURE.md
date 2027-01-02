@@ -421,7 +421,7 @@ Each host supplies the session identity, working directory and shell environment
   Oh My Pi knows that notice by the id of the request, so there it shows only once.
   Open requests are asked for at a start, after each gap, and at a connection three days after the last answer, since the relay keeps the notice for 72 hours.
   The report to Dispatch waits for the listener's confirmation, and no message waits for the question, the unfollow or the report.
-  Every page of open requests is read before a report goes out, since each report moves the later rows up.
+  The client follows `next` to the last page of open requests, however few a page holds, and no report goes out before that.
 
 - A follow counts as later than a person's request where the host made it after Dispatch's `created_at` of the request, with `FOLLOW_CLOCK_ALLOWANCE_MS` for the difference of the two clocks.
   So a topic that the agent follows within two seconds after a person asked to remove it can still be ended by that removal, whichever of the two reaches the session first.

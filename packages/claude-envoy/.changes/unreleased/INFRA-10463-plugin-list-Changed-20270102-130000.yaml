@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The plugin reads the unsubscribe requests that are still open for its session at `GET /api/internal/agents/{session_id}/unsubscribe-requests`, page by page to the last one.
+  The `legion` tool's `acknowledge_wait` ends an architect's wait for a person with `POST /api/internal/issues/{key}/waits/{id}/end`.
+  The list needs a Dispatch with the pull request of the open unsubscribe requests, and the end of a wait one with the pull request of the eight acts: an older one leaves the requests and the wait open, and the plugin or the architect asks again.
+  A task's report to a Dispatch that has ended the report's address stays saved and is sent again, with the same message as at a Dispatch that does not have the address yet.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: INFRA-10463

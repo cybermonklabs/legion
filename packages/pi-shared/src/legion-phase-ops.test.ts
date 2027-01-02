@@ -2,9 +2,10 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
 import { LEGION_PHASE_BACKWARD_TARGETS, type LegionPhase } from "@legion/contracts/legion-api";
 import { bearerCredential } from "@legion/envoy-client/bearer";
-import { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { DISPATCH_WRITE_RETRY, DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -492,7 +493,7 @@ test("a marked task identity cannot promote a matching older pending report", as
   expect(fixture.pending()).toEqual([fixture.row]);
 });
 
-test("startup replays the original marked report with the same plural PUT key and bytes", async () => {
+test("startup replays the original marked report with the same key and bytes", async () => {
   const fixture = queuedReportFixture();
   await expect(
     executePhaseOp(
@@ -3960,9 +3961,7 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
       deadline: wake_at,
       declared: { event_id: 19 },
       answered: { event_id: 17 },
-      ...(path.endsWith("/acknowledgement")
-        ? { acknowledged_event_id: 20, disposition: "received" }
-        : {}),
+      ...(path.endsWith("/end") ? { acknowledged_event_id: 20, disposition: "received" } : {}),
     });
   }) as typeof fetch;
   const dispatch = new DispatchClient("http://dispatch.test", bearerCredential("test"), answer);
@@ -3978,12 +3977,47 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
       { ask_id, ask_revision: 8, deadline: wake_at },
     ],
     [
-      "PUT",
-      `/api/v2/issues/${implementer.issue}/workflow/waits/${wait_id}/acknowledgement`,
+      "POST",
+      `/api/internal/issues/${implementer.issue}/waits/${wait_id}/end`,
       { answer_event_id: 17, disposition: "received" },
     ],
   ]);
   expect(routes).toEqual([]);
+});
+
+test("an acknowledgement that meets a Dispatch without the address fails, and the same call ends the wait once", async () => {
+  const wait_id = "45f00caf-8152-4b90-9d57-a77b9cfeaac0";
+  const end = `/api/internal/issues/${implementer.issue}/waits/${wait_id}/end`;
+  const ended: unknown[] = [];
+  let isServed = false;
+  const answer = keyedLayer(async (url: string | URL | Request, init?: RequestInit) => {
+    const call = `${init?.method} ${new URL(String(url)).pathname}`;
+    if (!isServed || call !== `POST ${end}`) {
+      const error = `${NO_ROUTE_MESSAGE_PREFIX}${call}`;
+      return Response.json({ code: "NO_ROUTE", error }, { status: 404 });
+    }
+    ended.push(JSON.parse(String(init?.body)));
+    return Response.json({
+      id: wait_id,
+      declared: { event_id: 19 },
+      answered: null,
+      acknowledged_event_id: 20,
+      disposition: "received",
+    });
+  }) as typeof fetch;
+  const dispatch = new DispatchClient("http://dispatch.test", bearerCredential("test"), answer, {
+    writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => {} },
+  });
+  const { ops } = runtime({ ...implementer, role: "architect" });
+  const session = { ...ops, dispatch: async () => dispatch };
+  const input = { op: "acknowledge_wait", wait_id, deadline_event_id: 19 };
+
+  await expect(executePhaseOp(session, input)).rejects.toThrow("Try again in one minute.");
+  expect(ended).toEqual([]);
+
+  isServed = true;
+  await expect(executePhaseOp(session, input)).resolves.toMatchObject({ wait: { id: wait_id } });
+  expect(ended).toEqual([{ deadline_event_id: 19, disposition: "received" }]);
 });
 
 test("declare_wait posts its own claim and session, then tells the host the returned wait id", async () => {
