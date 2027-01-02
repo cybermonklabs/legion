@@ -22,6 +22,7 @@ import { useTableAddress } from "../../lib/page-address";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
 import {
   type ForecastQueryResults,
+  instant,
   type MilestoneForecast,
   useMilestoneForecasts,
   useMinute,
@@ -190,20 +191,17 @@ function PriorityIssuesTable({ issues, total }: PriorityIssuesRead): ReactNode {
   }, [keys, milestoneReads, timelineKeys, timelineReads]);
   const milestones = useMemo(() => {
     return new Map(
-      keys.map((key) => [
+      issues.map(({ closed_at, key }) => [
         key,
         issueMilestonesOf(
           reads.milestones.get(key),
           reads.timelines.get(key),
-          now,
-          clock,
-          reader,
-          days.at,
+          { clock, closedAt: closed_at, day: days.at, now, reader },
           forecasts.get(key)
         ),
       ])
     );
-  }, [clock, days, forecasts, keys, now, reader, reads]);
+  }, [clock, days, forecasts, issues, now, reader, reads]);
   const ordered = useMemo(() => {
     if (placed === undefined || placed.from !== issues) return issues;
     const byKey = new Map(issues.map((issue) => [issue.key, issue]));
@@ -318,7 +316,7 @@ function PriorityIssuesTable({ issues, total }: PriorityIssuesRead): ReactNode {
   const visibleColumns = table.getVisibleLeafColumns().length;
   return (
     <section aria-label="Priority issues" className="space-y-3">
-      {keys.map((key) => {
+      {issues.map(({ closed_at, key }) => {
         const read = reads.milestones.get(key);
         if (read?.isError !== false || !read.data?.length) return null;
         return (
@@ -326,7 +324,7 @@ function PriorityIssuesTable({ issues, total }: PriorityIssuesRead): ReactNode {
             issue={key}
             key={key}
             milestones={read.data}
-            now={now}
+            now={instant(closed_at ?? null) ?? now}
             onForecast={onForecast}
             reads={reads}
           />
