@@ -434,14 +434,20 @@ func editTableHead() string {
 func runEditDocuments(args []string) error { return editDocumentsCommand(args, os.Stdout) }
 
 func editDocumentsCommand(args []string, stdout io.Writer) error {
-	fs := newCommandFlagSet(editDocumentsFlag, "-sql | -hour <hour> -rows <file> -out <file>",
+	fs := newCommandFlagSet(editDocumentsFlag, "-sql | -hour <hour> -rows <file> -out <file> | -choose <file> -pg-file <file> [-rate-multiple <n>] [-copies <n>]",
 		"Makes the file of -"+editDocumentsFlag+": each document that got a new version in one production hour, with its versions and the number of comments, asks and\n"+
-			"messages that the server reads after one. It holds counts and no id, key or title. -sql prints the read-only query for\n"+
-			"psql -X -At -v ON_ERROR_STOP=1 -v hour=<hour>; run it once the hour's UTC day has ended, and give its output as -rows.")
+			"messages that the server reads after one. It holds counts, lengths and the rank of its project, and no id, key or title. -sql prints the read-only query for\n"+
+			"psql -X -At -v ON_ERROR_STOP=1 -v hour=<hour>; run it once the hour's UTC day has ended, and give its output as -rows.\n"+
+			"-choose reads such a file, chooses the documents that a run would write to on the database of -pg-file, and prints what it would write beside\n"+
+			"production's: counts alone. characters_by_project_rank holds the documents of no issue, the three largest projects and all others. It sends no load and its session is read-only. The database holds each document once. It ends with exit 1 where a run would be refused.")
 	sql := fs.Bool("sql", false, "print the query and end")
 	hour := fs.String("hour", "", "the start of the hour that the query read, as 2006-01-02T15:00:00Z")
 	rows := fs.String("rows", "", "file holding the query's output, one JSON object a line")
 	out := fs.String("out", "", "file to write")
+	choose := fs.String("choose", "", "file that this command made, to choose the documents of a run by")
+	pgFile := fs.String("pg-file", "", "with -choose: file holding the Postgres URL of the database to read")
+	rate := fs.Float64("rate-multiple", 1, "with -choose: the run's -rate-multiple")
+	copies := fs.Int("copies", 1, "with -choose: how many times the run's copy holds each document")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
@@ -452,8 +458,14 @@ func editDocumentsCommand(args []string, stdout io.Writer) error {
 		_, err := io.WriteString(stdout, editDocumentsScript())
 		return err
 	}
+	if *choose != "" {
+		if *pgFile == "" || *rate <= 0 || *copies < 1 {
+			return errors.New("-choose needs -pg-file, a -rate-multiple above 0 and -copies of at least 1")
+		}
+		return printStandIns(*choose, *pgFile, *rate, *copies, stdout)
+	}
 	if *hour == "" || *rows == "" || *out == "" {
-		return errors.New("-hour, -rows and -out are required without -sql")
+		return errors.New("-hour, -rows and -out are required without -sql and -choose")
 	}
 	at, err := time.Parse(time.RFC3339, *hour)
 	if err != nil {

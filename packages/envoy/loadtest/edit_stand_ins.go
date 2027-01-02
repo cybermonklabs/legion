@@ -3,10 +3,14 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,17 +20,18 @@ import (
 )
 
 const (
-	editNear         = 0.05
-	editReach        = 0.15
-	editSmallSize    = 0.4
-	editHourlyFloor  = 12.0
-	editHourlySlack  = 0.01
-	editWorstKept    = 10
-	editStep         = 0.6180339887498949
-	editNoStandIn    = "production's edited documents name no later version of such a document"
-	editGroupSpec    = 0
-	editGroupIssue   = 1
-	editGroupProject = 2
+	editNear          = 0.05
+	editReach         = 0.15
+	editSmallSize     = 0.4
+	editHourlyFloor   = 12.0
+	editHourlySlack   = 0.01
+	editWorstKept     = 10
+	editChooseTimeout = 10 * time.Minute
+	editStep          = 0.6180339887498949
+	editNoStandIn     = "production's edited documents name no later version of such a document"
+	editGroupSpec     = 0
+	editGroupIssue    = 1
+	editGroupProject  = 2
 )
 
 type editCandidate struct {
@@ -372,6 +377,7 @@ type mixEditPlan struct {
 	held     []editHeld
 	planned  editReadsByKind
 	most     editMostVersions
+	multiple float64
 }
 
 func (plan *mixEditPlan) moves() [][]string {
@@ -461,7 +467,7 @@ func loadMixEditPlan(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSet
 		return nil
 	}
 	if !in.File.lengths() && !s.seeded() {
-		return fmt.Errorf("-%s: %s holds no length of production's documents, so only a run on a seed may take it: make the file again with this loadgen's query", editDocumentsFlag, in.Name)
+		return in.noLengths()
 	}
 	form, err := versions.ReadForm(ctx, conn)
 	if err != nil {
@@ -481,12 +487,75 @@ func loadMixEditPlan(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSet
 		if err := readEditPlaces(ctx, conn, p, s, choice.standIns); err != nil {
 			return fmt.Errorf("the replicas of the documents to edit: %w", err)
 		}
-		plan := &mixEditPlan{input: in, standIns: choice.standIns, pairs: choice.pairs, units: units, held: editHeldOf(held)}
+		plan := &mixEditPlan{input: in, standIns: choice.standIns, pairs: choice.pairs, units: units, held: editHeldOf(held), multiple: s.opt.multiple()}
 		if err := plan.schedule(p, s, edits); err != nil {
 			return err
 		}
 		p.edits = plan
 		return nil
+	})
+}
+
+func (in *editDocumentsInput) noLengths() error {
+	return fmt.Errorf("-%s: %s holds no length of production's documents, so only a run on a seed may take it: make the file again with this loadgen's query", editDocumentsFlag, in.Name)
+}
+
+func printStandIns(path, pgFile string, rate float64, copies int, stdout io.Writer) error {
+	in, err := readEditDocuments(path)
+	if err != nil {
+		return err
+	}
+	dsn, err := os.ReadFile(pgFile)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), editChooseTimeout)
+	defer cancel()
+	record, refused := tryStandIns(ctx, strings.TrimSpace(string(dsn)), in, rate, copies)
+	if record != nil {
+		encoder := json.NewEncoder(stdout)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(record); err != nil {
+			return err
+		}
+	}
+	return refused
+}
+
+func tryStandIns(ctx context.Context, dsn string, in *editDocumentsInput, rate float64, copies int) (*editDocumentsRecord, error) {
+	if !in.File.lengths() {
+		return nil, in.noLengths()
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	cfg.RuntimeParams["default_transaction_read_only"] = "on"
+	cfg.RuntimeParams["statement_timeout"] = strconv.FormatInt(editChooseTimeout.Milliseconds(), 10)
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	form, err := versions.ReadForm(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	day := in.File.Hour.UTC().Truncate(24 * time.Hour)
+	held, err := readEditCandidates(ctx, conn, form, editCopy{multiple: 1, closing: []string{}, from: day, to: day.Add(24 * time.Hour), lengths: true})
+	if err != nil {
+		return nil, fmt.Errorf("the documents that the load may edit: %w", err)
+	}
+	out := &editDocumentsRecord{Held: editHeldOf(held)}
+	units, pace := in.File.later(), rate/float64(copies)
+	return out, settleStandIns(units, held, editGroups{pace, pace, pace}, editableIn(ctx, conn, form), func(choice editChoice) error {
+		plan := &mixEditPlan{input: in, standIns: choice.standIns, pairs: choice.pairs, units: units, held: out.Held, multiple: rate}
+		for _, stand := range plan.standIns {
+			stand.hourly = pace * stand.versions
+		}
+		plan.weigh(editGroups{1, 1, 1})
+		plan.describe(out)
+		return plan.refusal(false)
 	})
 }
 

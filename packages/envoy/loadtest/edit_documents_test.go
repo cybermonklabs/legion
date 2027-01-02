@@ -296,6 +296,7 @@ func TestARunWithoutProductionsClassesDoesNotStart(t *testing.T) {
 		t.Errorf("a plan whose specs read 30%% fewer texts than production's ended with %v, want a refusal by the specs' mean", err)
 	}
 	t.Run("nor one without its lengths or its pace", func(t *testing.T) { refusesOtherLengthsAndPaces(t, c) })
+	t.Run("and the choice alone says the same", func(t *testing.T) { triesTheChoiceReadOnly(t, c) })
 	c.exec(t, `update issues set closed_at = now() where key = 'ED-10'`)
 	if err := check(classedProduction()); err == nil || !strings.Contains(err.Error(), "specs with more than 2000 texts") || !strings.Contains(err.Error(), "4.0%") {
 		t.Errorf("a copy whose only spec above 2000 texts is closed ended with %v, want a refusal that names the class and production's 4.0%%", err)
@@ -722,6 +723,41 @@ func TestTheRecordHoldsTheSavesThatWaitedForAnEarlierOne(t *testing.T) {
 	record.measure(t.Context(), "postgres://127.0.0.1:1/none?connect_timeout=1", before, after)
 	if got := record.Waits; got == nil || got.Saves != 2 || got.Waited != 1 || got.OverSecond != 1 || !within(got.WaitedS, 1.3, 0.3) || got.LongestS != got.WaitedS {
 		t.Errorf("two saves of one document in the window, the second while the first held it for 1.3 s, leave %+v, want 2 saves of which 1 waited over a second", got)
+	}
+}
+
+func triesTheChoiceReadOnly(t *testing.T, c targetCopy) {
+	dir := t.TempDir()
+	path, pgFile := filepath.Join(dir, "edit-documents.json"), filepath.Join(dir, "pg")
+	if err := writeIndentedJSON(path, classedProduction().File); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pgFile, []byte(c.url+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	try := func(rate, copies string) (editDocumentsRecord, string, error) {
+		var out strings.Builder
+		err := editDocumentsCommand([]string{"-choose", path, "-pg-file", pgFile, "-rate-multiple", rate, "-copies", copies}, &out)
+		var record editDocumentsRecord
+		if failed := json.Unmarshal([]byte(out.String()), &record); failed != nil {
+			t.Fatalf("the output is no record (%v): %v", failed, err)
+		}
+		return record, out.String(), err
+	}
+	record, text, err := try("6", "6")
+	if err != nil || !within(record.Planned.All.MeanTexts, 54.98, 0.5) || !within(record.Planned.All.Versions, 104, 0.01) || !within(record.Most.Planned, 60, 0.01) || record.Most.Real != 60 {
+		t.Errorf("the choice on a copy with each of production's classes ended with %v and %+v, want production's own mean and 60 versions an hour", err, record)
+	}
+	for _, name := range append([]string{"notes-", "guide", "ED-"}, classedTitles...) {
+		if strings.Contains(text, name) {
+			t.Errorf("the output holds %q, a name of the copy", name)
+		}
+	}
+	if record, _, err := try("20", "6"); err == nil || record.Most.Over == 0 {
+		t.Errorf("3.3 times production's versions on each document ended with %v and %+v, want a refusal and the count of the documents over", err, record.Most)
+	}
+	if made := c.value(t, `select coalesce(to_regclass('public.loadtest_mix_edit_sources')::text, 'none')`); made != "none" {
+		t.Errorf("the choice made the table %s, want a session that only reads", made)
 	}
 }
 
