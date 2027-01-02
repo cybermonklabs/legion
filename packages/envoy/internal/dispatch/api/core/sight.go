@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/specform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -19,11 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func SpecFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *string, findings []displaymodel.SpecFormFinding, list displaymodel.SpecFormList) (*string, []displaymodel.SpecFormFinding, displaymodel.SpecFormList, error) {
+func SpecFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *string, findings []specform.SpecFormFinding, list specform.SpecFormList) (*string, []specform.SpecFormFinding, specform.SpecFormList, error) {
 	return specFormHeldFrom(ctx, q, read, root, findings, list, "you")
 }
 
-func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *string, findings []displaymodel.SpecFormFinding, list displaymodel.SpecFormList, reader string) (*string, []displaymodel.SpecFormFinding, displaymodel.SpecFormList, error) {
+func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *string, findings []specform.SpecFormFinding, list specform.SpecFormList, reader string) (*string, []specform.SpecFormFinding, specform.SpecFormList, error) {
 	if !ViewerHidesRows(ctx) {
 		return root, findings, list, nil
 	}
@@ -44,13 +44,13 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 	}
 	hidden, err := HiddenIssueKeys(ctx, q, named)
 	if err != nil {
-		return nil, nil, displaymodel.SpecFormList{}, err
+		return nil, nil, specform.SpecFormList{}, err
 	}
 	if root != nil && hidden[*root] {
 		root = nil
 	}
-	list.Terms = slices.DeleteFunc(slices.Clone(list.Terms), func(term displaymodel.SpecFormTerm) bool { return hidden[term.Issue] })
-	list.Unread = slices.DeleteFunc(slices.Clone(list.Unread), func(unread displaymodel.SpecFormUnread) bool { return hidden[unread.Issue] })
+	list.Terms = slices.DeleteFunc(slices.Clone(list.Terms), func(term specform.SpecFormTerm) bool { return hidden[term.Issue] })
+	list.Unread = slices.DeleteFunc(slices.Clone(list.Unread), func(unread specform.SpecFormUnread) bool { return hidden[unread.Issue] })
 	findings = slices.Clone(findings)
 	for index, finding := range findings {
 		if hidden[finding.Issue] {
@@ -71,13 +71,13 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id::text = any($1) and `+access.DocumentClause("a", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
-		return nil, nil, displaymodel.SpecFormList{}, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
+		return nil, nil, specform.SpecFormList{}, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
 	}
 	visible, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, nil, displaymodel.SpecFormList{}, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
+		return nil, nil, specform.SpecFormList{}, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
 	}
-	return root, slices.DeleteFunc(findings, func(finding displaymodel.SpecFormFinding) bool {
+	return root, slices.DeleteFunc(findings, func(finding specform.SpecFormFinding) bool {
 		return finding.ArtifactID != read && !slices.Contains(visible, finding.ArtifactID)
 	}), list, nil
 }
