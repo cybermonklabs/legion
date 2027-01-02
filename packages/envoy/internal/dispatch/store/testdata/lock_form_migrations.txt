@@ -105,4 +105,6 @@
 20270102034109_person_nodes_note_tie_no_delivery.up.sql
 20270102035541_drop_comment_thread_follows.up.sql
 20270102040756_search_write_tables_closed.up.sql
+20270102062300_agreements_old_places_cut.up.sql
+20270102062301_drop_decision_keeps.up.sql
 20270102101000_attempt_send_columns.up.sql

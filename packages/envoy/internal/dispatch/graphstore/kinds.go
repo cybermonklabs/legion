@@ -32,7 +32,6 @@ const (
 	// document_blocks's parent_block_id projects and which is the document's own artifact address for a block no
 	// block holds.
 	TupleInDocument = "in_document"
-	TupleKeptBy     = "kept_by"
 	TupleShaped     = "shaped"
 )
 
@@ -62,7 +61,6 @@ var (
 	LinkHeldBy        = declareLink(TupleHeldBy)
 	LinkInDocument    = declareLink(TupleInDocument)
 	LinkInformedBy    = declareLink(TupleInformedBy)
-	LinkKeptBy        = declareLink(TupleKeptBy)
 	LinkMentions      = declareLink("mentions")
 	LinkMovedTo       = declareLink(TupleMovedTo)
 	LinkNeeds         = declareLink("needs")

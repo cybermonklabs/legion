@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  After a data-only restore, the key fill no longer stops with `relation
+  "public.embedding_issue_sources" does not exist`. A server drops that table and
+  `search_coverage_issues` once the older search upkeep is gone, and a restore opened their steps in
+  `key_fills` again. The fill now ends the step of each of the two that is no longer there.
+time: 2027-01-02T05:01:00Z
+custom:
+  Issue: INFRA-10514

@@ -1,0 +1,15 @@
+kind: Removed
+body: |-
+  The database no longer has the older places of an agreement: the view `answer_agreements`, the
+  table `decision_keeps`, and the link `kept_by` and the value `kept_text_sum` of the graph. The
+  table `agreements` alone says who agreed with what. What people agreed with stays, and the API
+  answers it as before.
+
+  For an operator: before you upgrade, run the release that holds cybermonklabs/legion#22250, or a
+  later one, on every server, and do not go back to an earlier one afterwards. The key fill of an
+  earlier release stops beside this schema. On a release before legion-envoy-v102.7.0, each agreement
+  fails there too. `migrate` stops and changes nothing where the older places and `agreements` do
+  not say the same, and its message says for how many decisions.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10514

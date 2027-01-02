@@ -439,15 +439,17 @@ func endKeyFillStep(step string) string {
 			next_block = 0, stale = 0, unsourced = 0`
 }
 
+var droppedKeyFillTables = []string{"answer_agreements", "comment_thread_follows", "decision_keeps"}
+
 func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
-	var leaving []string
+	leaving := slices.Clone(droppedKeyFillTables)
 	for name, table := range classes {
-		if table.Leaving != "" || table.View {
+		if table.Leaving != "" {
 			leaving = append(leaving, name)
 		}
 	}
 	rows, err := s.Pool.Query(ctx, `select name from unnest($1::text[]) name where to_regclass('public.' || name) is null`,
-		append(retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...)), "comment_thread_follows"))
+		retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...)))
 	if err != nil {
 		return fmt.Errorf("read which tables that left the key fill are gone: %w", err)
 	}
@@ -461,8 +463,7 @@ func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurity
 		return fmt.Errorf("end the key fill of the tables that left it: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}
 	const ofLeaving = `exists (select from unnest($1::text[]) gone where starts_with(line, '` + waitsForRowOf + `' || gone || ', ('))`
-	if _, err := s.Pool.Exec(ctx, `update key_fill_control set waits_for = (
-			select string_agg(line, E'\n' order by place) from unnest(string_to_array(waits_for, E'\n')) with ordinality held(line, place) where not `+ofLeaving+`)
+	if _, err := s.Pool.Exec(ctx, `update key_fill_control set waits_for = (`+allOfWaitsFor+` where not `+ofLeaving+`)
 		where exists (select from unnest(string_to_array(waits_for, E'\n')) line where `+ofLeaving+`)`, leaving); err != nil {
 		return fmt.Errorf("drop the rows that the key fill waits for in tables that left it: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}

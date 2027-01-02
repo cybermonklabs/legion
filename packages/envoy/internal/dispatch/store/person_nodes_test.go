@@ -697,8 +697,6 @@ func commitTimeTriggersThatStartAnother(t *testing.T, s *Store, idleBehind map[s
 // PostgreSQL runs a trigger that a commit-time trigger starts after every one that waited when the
 // commit began. person_nodes_settle has to be alone there: another one could then ask, after it, for
 // a lock that a save holds while it waits for a person.
-// decision_keeps_make_agreement starts one as well, and has it run before its own end
-// (TestTheOldPlacesFollowAnOlderBuildBeforeACommitLocksAPerson).
 func TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes(t *testing.T) {
 	t.Parallel()
 	s := openTestStore(t)
@@ -715,12 +713,10 @@ func TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes(t *testing.T) {
 		"event_delivery_state.person_nodes_note_published_updated":  settle,
 		"comment_deliveries.person_nodes_note_attempt_inserted":     settle,
 		"comment_deliveries.person_nodes_note_attempt_updated":      settle,
-		"decision_keeps.decision_keeps_make_agreement":              {"agreements.agreements_state_old_decision_written"},
 	}
 	feedEvent := eventAbout(nodeOnIssue) + `; insert into event_recipients_written (event_id) values (` + eventJustWritten + `);
 		select append_controller_feed('PNODE', ` + eventJustWritten + `, 'issue.created', '{"kind":"user","id":"alice"}', '[]', 'Created')`
 	idle := map[string][]string{"events.events_controller_feed": eventTriggersThatPassOver(t, s, feedEvent, "event_recipients")}
-	maps.Copy(idle, triggersThatPassOverAnAgreement(t))
 	if starts := commitTimeTriggersThatStartAnother(t, s, idle); !maps.EqualFunc(starts, want, slices.Equal) {
 		t.Errorf("the commit-time triggers that start another one are %v, want %v", starts, want)
 	}
