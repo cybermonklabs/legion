@@ -143,7 +143,9 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 		deferred[key] = true
 		return true
 	}
+	read := make(chan struct{})
 	go func() {
+		defer close(read)
 		defer func() {
 			mu.Lock()
 			defer mu.Unlock()
@@ -167,6 +169,7 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 		}
 		w.readTotals(ctx, agents, initial)
 	}()
+	<-read
 	return &workflow.FactTotals{
 		Boundary: boundary,
 		Snapshot: func() (workflow.FactReads, workflow.FactPendingFinals) {
