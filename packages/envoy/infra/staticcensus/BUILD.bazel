@@ -26,7 +26,7 @@ go_control_run_test(
     name = "control_dispatch_listener_keeps_the_merge_state",
     size = "small",
     timeout = "short",
-    filter = "TestEachDeclaredBucketHasTheseWritersAlone",
+    filter = "TestEachDeclaredBucketHasTheseWritersAlone/KV_envoy_merge_state",
     library = "//packages/envoy/natsgrant",
     message = "envoy_merge_state.>",
     patch = "faults/dispatch-listener-keeps-the-merge-state.patch",
