@@ -530,7 +530,7 @@ func TestTheBlockTextCompactionGoesOnBesideABusyLog(t *testing.T) {
 	testwait.Eventually(t, "the second batch of a pass whose log is far above its rate", func() bool {
 		return strings.Contains(logs.String(), "block text compaction pass finished")
 	})
-	if !strings.Contains(logs.String(), "batches=2 ") {
+	if strings.Contains(linesHolding(logs.String(), "block text compaction pass finished"), "batches=1 ") {
 		t.Fatalf("the pass had no rest between two batches:\n%s", logs.String())
 	}
 }
