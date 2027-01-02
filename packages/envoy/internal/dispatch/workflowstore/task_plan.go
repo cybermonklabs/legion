@@ -541,62 +541,97 @@ func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
 }
 
 // ValidateRecordedMergeWaits refuses the selected plan of w, a workflow read after the plan was
-// written, when the gate would hold a merge for a check that waits for that merge. For the result of
-// a task that merges separately and has not merged, the gate asks for the checks of the work that
-// the result's recorded inputs hold (MergeEvidence). A plan version can drop that work from the
-// task's inputs, so the plan's own graph does not show those waits. The recorded inputs count while
-// the task's pass stands, while its reported pass waits for its checks on inputs that still stand
-// (SettleReviewChecks), and while its attempt has not reported and its latest launch runs or it may
-// launch: each reports on the same work. Any other attempt is taken again with the plan's inputs
-// (readyForTaskInputs), as a task not taken yet is, so for those the standing results of the plan's
-// inputs, with the work that they recorded, give the work that the merge will hold.
+// written, when the gate would hold a merge for a check that waits for that merge. For each task, it
+// first asks whether the report of the task's current attempt will give the task's result, or whether
+// the task is taken again (readyForTaskInputs). The attempt gives the result while its pass stands,
+// while its reported pass waits for its checks on inputs that still stand (SettleReviewChecks), and
+// while it has not reported and either its confirmed launch runs on inputs that still stand or it may
+// launch. Such an attempt gives both the task's duty to merge and the work that the merge holds: the
+// duty that its report will give (EffectiveSeparatelyMerges), and the work of its recorded inputs
+// (MergeEvidence). For a task that is taken again or not taken yet, both come from the plan: from the
+// task's definition, and from its inputs, each of which that does not merge on its own answers the
+// same question. A plan version can drop recorded work from a task's inputs, or change the definition
+// that gives the task its merge, so the plan's own graph does not show those waits.
 func (w *TaskWorkflow) ValidateRecordedMergeWaits() error {
 	if w.Plan == nil {
 		return nil
 	}
+	duty := make(map[string]bool, len(w.Plan.Tasks))
 	recorded := make(map[string][]PlanTask)
 	for _, task := range w.Plan.Tasks {
+		duty[task.ID] = w.mergesOnItsOwn(task)
 		slot := w.Slot(task.TaskKey())
-		if !w.EffectiveSeparatelyMerges(task) || slot == nil || slot.Cancelled || slot.DeliveryReady != nil && *slot.DeliveryReady {
+		if !duty[task.ID] || slot == nil || slot.Cancelled || slot.DeliveryReady != nil && *slot.DeliveryReady {
 			continue
 		}
-		source := w.TaskResultAttempt(slot)
-		if source != nil && source.Delivered {
+		var checks []PlanTask
+		switch source := w.TaskResultAttempt(slot); {
+		case source != nil && source.Delivered:
 			continue
+		case source != nil && w.givesResult(source):
+			checks = w.sourceMergeChecks(task, source)
+		default:
+			checks = w.mergeEvidenceChecks(task, w.plannedContributors(task, make(map[string]*TaskAttempt)), "", 0)
 		}
-		if source == nil || !w.holdsRecordedInputs(source) {
-			source = w.plannedMergeSource(task)
-		}
-		if checks := w.sourceMergeChecks(task, source); len(checks) != 0 {
+		if len(checks) != 0 {
 			recorded[task.ID] = checks
 		}
 	}
 	if len(recorded) == 0 {
 		return nil
 	}
-	if err := validateTaskMergeWaits(w.Plan, w.EffectiveSeparatelyMerges, recorded); err != nil {
+	merges := func(task PlanTask) bool { return duty[task.ID] }
+	if err := validateTaskMergeWaits(w.Plan, merges, recorded); err != nil {
 		return fmt.Errorf("%w. A task that has not merged waits also for the checks of the work that its result holds or will hold", err)
 	}
 	return nil
 }
 
-func (w *TaskWorkflow) holdsRecordedInputs(a *TaskAttempt) bool {
+func (w *TaskWorkflow) givesResult(a *TaskAttempt) bool {
 	if a.Report != nil {
 		return a.PassStands || w.reviewAwaitsChecks(a) && w.InputsCurrent(a)
 	}
 	launch := a.LatestLaunch()
-	return a.Current && (launch != nil && launch.Session != "" && !launch.Retired || w.LaunchAllowed(a))
+	return a.Current && (launch != nil && launch.Session != "" && !launch.Retired && w.InputsCurrent(a) || w.LaunchAllowed(a))
 }
 
-func (w *TaskWorkflow) plannedMergeSource(task PlanTask) *TaskAttempt {
-	source := &TaskAttempt{TaskKey: task.TaskKey()}
-	w.visitLocalTaskInputs(task, func(input *PlanTask, attests bool) bool {
-		if a := w.TaskResultAttempt(w.Slot(input.TaskKey())); a != nil && a.PassStands {
-			source.Inputs = append(source.Inputs, AttemptInput{Attempt: a.ID, Attests: attests})
+func (w *TaskWorkflow) mergesOnItsOwn(task PlanTask) bool {
+	a := w.TaskResultAttempt(w.Slot(task.TaskKey()))
+	if a == nil || a.Delivered {
+		return w.EffectiveSeparatelyMerges(task)
+	}
+	switch {
+	case !w.givesResult(a):
+		return w.plannedSeparatelyMerges(task)
+	case a.Report == nil && len(task.Attests) != 0:
+		definition := w.TaskForAttempt(a)
+		definition.Merges = task.Merges
+		return w.SeparatelyMerges(definition)
+	}
+	return w.EffectiveSeparatelyMerges(task)
+}
+
+func (w *TaskWorkflow) plannedContributors(task PlanTask, contributors map[string]*TaskAttempt) map[string]*TaskAttempt {
+	contributors[task.TaskKey()] = &TaskAttempt{TaskKey: task.TaskKey()}
+	w.visitLocalTaskInputs(task, func(input *PlanTask, _ bool) bool {
+		a := w.TaskResultAttempt(w.Slot(input.TaskKey()))
+		if contributors[input.TaskKey()] != nil || input.ChildIssue != "" || a != nil && a.Delivered {
+			return true
+		}
+		if a != nil && w.givesResult(a) {
+			if definition := w.TaskForAttempt(a); definition.ProducesWork() && !w.SeparatelyMerges(definition) {
+				for key, contributor := range w.MergeContributors(a) {
+					if contributors[key] == nil {
+						contributors[key] = contributor
+					}
+				}
+			}
+		} else if input.ProducesWork() && !w.SeparatelyMerges(*input) {
+			w.plannedContributors(*input, contributors)
 		}
 		return true
 	})
-	return source
+	return contributors
 }
 
 func validateTaskMergeWaits(plan *Plan, merges func(PlanTask) bool, recorded map[string][]PlanTask) error {

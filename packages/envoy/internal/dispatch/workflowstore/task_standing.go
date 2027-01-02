@@ -592,18 +592,23 @@ func (w *TaskWorkflow) SeparatelyMerges(task PlanTask) bool {
 
 // EffectiveSeparatelyMerges reports the selected task's merge duty after applying its saved attestation result.
 func (w *TaskWorkflow) EffectiveSeparatelyMerges(task PlanTask) bool {
-	legacyDelivery := func(task PlanTask) bool {
-		attempt := w.TaskResultAttempt(w.Slot(task.TaskKey()))
-		return attempt != nil && attempt.Delivered && legacyProtectedProducer(attempt, w.DeliveryPull(attempt))
-	}
-	if len(task.Attests) != 0 && !legacyDelivery(task) {
+	if len(task.Attests) != 0 && !w.legacyDelivery(task) {
 		if attempt := w.TaskResultAttempt(w.Slot(task.TaskKey())); attempt != nil && attempt.Report != nil {
 			return w.sourceSeparatelyMerges(task)
 		}
 	}
+	return w.plannedSeparatelyMerges(task)
+}
+
+func (w *TaskWorkflow) plannedSeparatelyMerges(task PlanTask) bool {
 	return w.Plan.separatelyMerges(task, func(task PlanTask) bool {
-		return task.ProducesWork() || len(task.Attests) != 0 && legacyDelivery(task)
+		return task.ProducesWork() || len(task.Attests) != 0 && w.legacyDelivery(task)
 	})
+}
+
+func (w *TaskWorkflow) legacyDelivery(task PlanTask) bool {
+	attempt := w.TaskResultAttempt(w.Slot(task.TaskKey()))
+	return attempt != nil && attempt.Delivered && legacyProtectedProducer(attempt, w.DeliveryPull(attempt))
 }
 
 func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
