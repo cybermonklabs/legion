@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,6 +55,7 @@ var (
 	otherClose    = rootStep{status: record.DoneStatus, closes: true, unverified: true}
 	begunBySome   = rootStep{status: "in_progress", session: "ses_other"}
 	askedTodo     = rootStep{status: "todo", session: dispatch.DaemonSession(xpRoot), asked: true}
+	unaskedTodo   = rootStep{status: "todo", session: dispatch.DaemonSession(xpRoot)}
 	begunByPerson = rootStep{status: "in_progress"}
 	sessionTodo   = rootStep{status: "todo", session: "ses_other"}
 	sessionPark   = rootStep{status: "backlog", session: "ses_other"}
@@ -83,6 +85,9 @@ type rootHistory struct {
 	closeUnreadWhereBound bool
 	endsBound             string
 	placeHeld             bool
+	shownShort            []string
+	endsShown             string
+	keptShown             int
 }
 
 func (h rootHistory) endsIn(order string) string {
@@ -97,6 +102,17 @@ func (h rootHistory) keptIn(order string) int {
 		return h.kept - 1
 	}
 	return h.kept
+}
+
+var unreadOrders = []string{"late", "late, the newest first", "late, after a listing", "late, after a restart", "late, after a listing and an admission pass", "only by listings"}
+
+// fromState returns the end and the kept failures that Dispatch's current state alone gives the root. That state names
+// the newest close and the newest todo, so for the orders in shownShort it lacks what the log tells of the moves before them.
+func (h rootHistory) fromState(order string) (string, int) {
+	if slices.Contains(h.shownShort, order) {
+		return h.endsShown, h.keptShown
+	}
+	return h.endsIn(order), h.keptIn(order)
 }
 
 var rootHistories = []rootHistory{
@@ -151,11 +167,14 @@ var rootHistories = []rootHistory{
 	{name: "close, a person's in_progress, todo, park, edit", steps: []rootStep{provenClose, {status: "in_progress"}, todoRoot, parkRoot, editRoot}, ends: "stopped"},
 	{name: "close, failed check, a session's in_progress, edit, todo", steps: []rootStep{provenClose, failedCheck, begunBySome, editRoot, todoRoot}, ends: "runs", kept: 1},
 	{name: "close, failed check, todo, close, failed check, edit, todo",
-		steps: []rootStep{provenClose, failedCheck, todoRoot, provenClose, failedCheck, editRoot, todoRoot}, ends: "runs", kept: 2},
+		steps: []rootStep{provenClose, failedCheck, todoRoot, provenClose, failedCheck, editRoot, todoRoot}, ends: "runs", kept: 2,
+		shownShort: unreadOrders[:2], endsShown: "runs", keptShown: 1},
 	{name: "known close, failed check, todo, close, failed check, edit, todo", known: 1,
-		steps: []rootStep{provenClose, failedCheck, todoRoot, provenClose, failedCheck, editRoot, todoRoot}, ends: "runs", kept: 2},
+		steps: []rootStep{provenClose, failedCheck, todoRoot, provenClose, failedCheck, editRoot, todoRoot}, ends: "runs", kept: 2,
+		shownShort: unreadOrders[1:2], endsShown: "runs", keptShown: 1},
 	{name: "close, failed check, todo, close, failed check, edit, park",
-		steps: []rootStep{provenClose, failedCheck, todoRoot, provenClose, failedCheck, editRoot, parkRoot}, ends: "stopped", kept: 2, failureReadOnReopen: true},
+		steps: []rootStep{provenClose, failedCheck, todoRoot, provenClose, failedCheck, editRoot, parkRoot}, ends: "stopped", kept: 2, failureReadOnReopen: true,
+		shownShort: unreadOrders, endsShown: "stopped"},
 	{name: "close, failed check, todo, close, failed check, edit, park, todo",
 		steps: []rootStep{provenClose, failedCheck, todoRoot, provenClose, failedCheck, editRoot, parkRoot, todoRoot}, ends: "runs", kept: 2},
 	{name: "close, todo, a person's close, edit, todo", steps: []rootStep{provenClose, todoRoot, otherClose, editRoot, todoRoot}, ends: "runs"},
@@ -173,7 +192,8 @@ var rootHistories = []rootHistory{
 	{name: "known park and todo, a person's close, todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, todoRoot, editRoot}, ends: "runs"},
 	{name: "known park and todo, a person's close, a session's todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, sessionTodo, editRoot}, ends: "runs"},
 	{name: "known park and todo, park, todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, parkRoot, todoRoot, editRoot}, ends: "runs"},
-	{name: "known park, edit, todo, a person's close, a session's todo", known: 1, steps: []rootStep{parkRoot, editRoot, todoRoot, otherClose, sessionTodo}, ends: "runs"},
+	{name: "known park, edit, todo, a person's close, a session's todo", known: 1, steps: []rootStep{parkRoot, editRoot, todoRoot, otherClose, sessionTodo}, ends: "runs",
+		shownShort: unreadOrders, endsShown: "stopped"},
 	{name: "close, a session's todo, edit", steps: []rootStep{provenClose, sessionTodo, editRoot}, ends: "stopped", closeUnreadWhereBound: true},
 	{name: "a person's close, a session's todo, edit", steps: []rootStep{otherClose, sessionTodo, editRoot}, ends: "runs"},
 	{name: "edit, an asked todo, park", steps: []rootStep{editRoot, askedTodo, parkRoot}, ends: "stopped"},
@@ -209,6 +229,8 @@ type historyBoard struct {
 	reads         atomic.Int64
 	workflows     atomic.Int64
 	omitLifecycle bool
+	pool          *store.Pool
+	readmission   string
 }
 
 func (b *historyBoard) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
@@ -235,6 +257,7 @@ func (b *historyBoard) WorkflowSnapshot(ctx context.Context, key string) (dispat
 	}
 	snapshot.People = &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: snapshot.Status, IssueRevision: snapshot.Revision}}
 	var fold lifecycleFold
+	stored := []json.RawMessage{}
 	for _, raw := range page.Events {
 		var event struct {
 			lifecycleInput
@@ -246,6 +269,7 @@ func (b *historyBoard) WorkflowSnapshot(ctx context.Context, key string) (dispat
 		if event.Seq > snapshot.Revision {
 			continue
 		}
+		stored = append(stored, raw)
 		if !b.omitLifecycle {
 			if err := fold.apply(key, event.lifecycleInput); err != nil {
 				return snapshot, err
@@ -263,6 +287,18 @@ func (b *historyBoard) WorkflowSnapshot(ctx context.Context, key string) (dispat
 		}
 	}
 	if !b.omitLifecycle {
+		events, err := json.Marshal(stored)
+		if err != nil {
+			return snapshot, err
+		}
+		var readmission report.TaskReadmission
+		if err := b.pool.QueryRow(ctx, b.readmission, key, dispatch.DaemonSession(key), max(fold.ownStop, fold.CloseSeq), snapshot.Parent != nil,
+			fold.parentSeq, events).Scan(&readmission); err != nil {
+			return snapshot, fmt.Errorf("read the readmission of %s: %w", key, err)
+		}
+		readmission.ParentChangeSeq = fold.parentSeq
+		readmission.RootStartFenceSeq = max(readmission.RootStartFenceSeq, fold.parentSeq, fold.labelSeq)
+		fold.Readmission = &readmission
 		snapshot.Lifecycle = &fold.TaskLifecycle
 	}
 	return snapshot, nil
@@ -300,6 +336,7 @@ type lifecycleInput struct {
 
 type lifecycleFold struct {
 	report.TaskLifecycle
+	ownStop, parentSeq, labelSeq int64
 }
 
 type taskLifecyclePayload struct {
@@ -340,6 +377,15 @@ func (f *lifecycleFold) apply(issue string, input lifecycleInput) error {
 		return nil
 	}
 	f.fold(issue, input.Type, event, payload)
+	if input.Type == "issue.updated" && slices.Contains(payload.Changed, "parent") {
+		f.parentSeq = event.Seq
+	}
+	if payload.LegionLabelChange != "" {
+		f.labelSeq = event.Seq
+	}
+	if event.By == issue && (event.Cause == "backlog" || event.Cause == "label_removed") {
+		f.ownStop = event.Seq
+	}
 	return nil
 }
 
@@ -391,8 +437,14 @@ func (f *lifecycleFold) fold(issue, kind string, event *report.TaskLifecycleEven
 		}
 		return
 	}
+	if kind == "issue.updated" && (slices.Contains(payload.Changed, "parent") || payload.LegionLabelChange != "") {
+		f.UnattributedTodo = nil
+	}
 	if kind != "issue.updated" || event.Status != "todo" || f.Holding == nil {
 		return
+	}
+	if moved {
+		f.UnattributedTodo = nil
 	}
 	proof, _ := strconv.ParseInt(string(payload.TodoAfterStop), 10, 64)
 	child := payload.Parent != ""
@@ -455,7 +507,13 @@ func historyRigOf(t *testing.T, edit rootEdit, shape xpShape) *historyRig {
 			t.Fatal(err)
 		}
 	}
-	h.served = &historyBoard{xpBoard: h.board}
+	readmission, err := os.ReadFile("../../../envoy/internal/dispatch/workflowstore/task_readmission.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.served = &historyBoard{xpBoard: h.board, pool: h.pool, readmission: `with events as (
+		select * from jsonb_to_recordset($6::jsonb) as e(id bigint, seq bigint, type text, issue_key text, actor jsonb, payload jsonb)
+	) select (` + string(readmission) + ")"}
 	h.w.dispatch, h.queue.client, h.queue.apply = h.served, h.served, h.wakeForAdmission
 	h.board.put(liveParent, "in_progress", "", true)
 	h.board.put(idleParent, "in_progress", "", false)
