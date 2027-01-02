@@ -140,7 +140,6 @@ func (d *wavesDisk) settle(now wavesCommit, measure func(least time.Duration) wa
 			d.rest = rest
 		}
 	}
-	seen(now.beside)
 	next := d.target + wavesCommitSpare - now.beside
 	for range wavesCommitTries {
 		least = max(next, 0)
