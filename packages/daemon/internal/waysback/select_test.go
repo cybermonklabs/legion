@@ -322,3 +322,65 @@ func TestTheRunnerReadsTheTablesAWayBackOfOneProjectsRowsChangesByName(t *testin
 		t.Errorf("localChanges of an update of every other project = %+v, %t; want nil, false", changes, local)
 	}
 }
+
+// TestTheRunnerReadsEachRelationThatAWayBackOfOneProjectsRowsReads reads the relations that a way
+// back of one project's rows reads, in each place where SQL names one: each item of a FROM list,
+// whatever item comes before it (a JOIN and its ON condition, a table with a star, a function, a
+// LATERAL function, a subquery, or a JOIN in parentheses), each table that a JOIN names, and the
+// table of a TABLE command. The runner asks the database about each relation (readCheck), so one
+// that it misses can run code that changes the rows of other projects. A FROM list that the runner
+// cannot read in full leaves the way back shared; the FROM of IS DISTINCT FROM lists nothing.
+func TestTheRunnerReadsEachRelationThatAWayBackOfOneProjectsRowsReads(t *testing.T) {
+	t.Parallel()
+	const update = "update outbox set kind = 'x' where project = '<PROJECT>' and exists "
+	for _, tc := range []struct {
+		name, query string
+		// reads are the relations that the update reads but outbox; nil where it is shared.
+		reads []string
+	}{
+		{"a FROM of one relation", "(select 1 from review_v)", []string{"review_v"}},
+		{"a TABLE command", "(table review_other.read_effect)", []string{"review_other.read_effect"}},
+		{"a TABLE command of ONLY a table", "(table only review_v)", []string{"review_v"}},
+		{"a TABLE command of a table with a star", "(table review_v *)", []string{"review_v"}},
+		{"a TABLE command whose name is a keyword", "(table review_other.where)", []string{"review_other.where"}},
+		{"a TABLE command after UNION ALL", "(select * from review_a union all table review_v)", []string{"review_a", "review_v"}},
+		{"an item after a JOIN and its ON condition", "(select 1 from review_a join review_b on true, review_v)", []string{"review_a", "review_b", "review_v"}},
+		{"an item after a JOIN whose ON condition compares columns", "(select 1 from review_a a join review_b b on b.id = a.id, review_v)", []string{"review_a", "review_b", "review_v"}},
+		{"an item after a LEFT OUTER JOIN", "(select 1 from review_a left outer join review_b on true, review_v)", []string{"review_a", "review_b", "review_v"}},
+		{"an item after a NATURAL JOIN and a CROSS JOIN", "(select 1 from review_a natural join review_b cross join review_c, review_v)", []string{"review_a", "review_b", "review_c", "review_v"}},
+		{"an item after an ON condition that holds a JOIN in a subquery", "(select 1 from review_a join review_b on exists (select 1 from review_c natural join review_d), review_v)",
+			[]string{"review_a", "review_b", "review_c", "review_d", "review_v"}},
+		{"an item after a table with a star", "(select 1 from review_a *, review_v)", []string{"review_a", "review_v"}},
+		{"an item after a function", "(select 1 from now() n, review_v)", []string{"review_v"}},
+		{"an item after a function of pg_catalog WITH ORDINALITY", "(select 1 from pg_catalog.now() with ordinality n, review_v)", []string{"review_v"}},
+		{"an item after a LATERAL function", "(select 1 from review_a, lateral now() n, review_v)", []string{"review_a", "review_v"}},
+		{"an item after a subquery", "(select 1 from review_a, (select 1) s, review_v)", []string{"review_a", "review_v"}},
+		{"the tables of a JOIN in parentheses, and an item after it", "(select 1 from review_a, (review_b cross join review_c) j, review_v)",
+			[]string{"review_a", "review_b", "review_c", "review_v"}},
+		{"IS DISTINCT FROM", "(select 1 from review_v where review_v.id is not distinct from 1)", []string{"review_v"}},
+		{"a FROM list that the runner cannot read in full: a table sample", "(select 1 from review_v tablesample now (1))", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			changes, local := localChanges(update + tc.query + ";")
+			switch {
+			case tc.reads == nil && local:
+				t.Errorf("the way back is one project's, reading %q; want it shared: the runner cannot read its FROM list in full, so it cannot say what it reads", changes[0].reads)
+			case tc.reads != nil && (!local || len(changes) != 1 || !slices.Equal(changes[0].reads, tc.reads)):
+				t.Errorf("localChanges = %+v, %t; want one change that reads %q", changes, local, tc.reads)
+			}
+		})
+	}
+}
+
+// TestTheRunnerReadsEveryRelationThatTheFenceReads reads the relations of the fence's bodies, as
+// 20261222035058_tree_fence creates them, whose FROM lists hold functions WITH ORDINALITY with the
+// names of their columns and JOINs with ON conditions: the runner asks the database about each
+// (triggerCheck).
+func TestTheRunnerReadsEveryRelationThatTheFenceReads(t *testing.T) {
+	t.Parallel()
+	want := []string{"claims", "issues", "pull_requests", "pg_attribute", "pg_constraint", "pg_proc", "pg_trigger"}
+	if f := fenceBodies(); f.body == "" || !slices.Equal(f.reads, want) {
+		t.Errorf("the fence reads %q (body read: %t), want %q: those of legion_tree_fence, then those of legion_fence_cascades", f.reads, f.body != "", want)
+	}
+}

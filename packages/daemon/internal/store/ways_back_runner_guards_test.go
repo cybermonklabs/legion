@@ -1651,18 +1651,20 @@ func TestTheRunnerReadsTheReleasesWaysBackOfOneProjectsRowsInTheDatabase(t *test
 // where the way back does not call it: in the WHEN condition of a fence trigger; through a fence
 // function that carries its own search_path; as a function or an operator of the store's schema
 // that a call or an operator of the fence or of the way back resolves to; as a function or a view
-// of another schema that the way back names with that schema, even where the name is a keyword; in
-// a row security policy of a table that the way back changes or that it or the fence reads; as the
-// default that SET col = DEFAULT takes; in a generated column, a check constraint, a domain, an
-// index expression or an index predicate; as a range type's subtype_diff; as a cast; or in the
-// check of a type that the way back names. PostgreSQL shows it first: run by hand for LEGION, under
-// the search path that the help's psql command sets, the way back moves OTHER's child (or, where
-// the way back cannot show it, a statement of the same shape does). So every project rolls back,
-// the import of OTHER stops the rollback, and the refusal says why, in the plan and in the run. A
-// fence trigger as the release creates it, a SET of a constant where the column's default moves
-// the child, a call of the builtin now where another schema holds a now that moves it, and a call
-// that names pg_catalog where the store's schema holds a function of that name that moves it, run
-// no such code, and those ways back stay with LEGION.
+// of another schema that the way back names with that schema, even where the name is a keyword, or
+// a view that a TABLE command reads or that a FROM lists after a JOIN and its ON condition, a table
+// with a star, a function, a LATERAL function or a subquery; in a row security policy of a table
+// that the way back changes or that it or the fence reads; as the default that SET col = DEFAULT
+// takes; in a generated column, a check constraint, a domain, an index expression or an index
+// predicate; as a range type's subtype_diff; as a cast; or in the check of a type that the way back
+// names. PostgreSQL shows it first: run by hand for LEGION, under the search path that the help's
+// psql command sets, the way back moves OTHER's child (or, where the way back cannot show it, a
+// statement of the same shape does). So every project rolls back, the import of OTHER stops the
+// rollback, and the refusal says why, in the plan and in the run. A fence trigger as the release
+// creates it, a SET of a constant where the column's default moves the child, a call of the builtin
+// now where another schema holds a now that moves it, and a call that names pg_catalog where the
+// store's schema holds a function of that name that moves it, run no such code, and those ways back
+// stay with LEGION.
 func TestTheRunnerReadsEveryProjectWhereAWayBackOfOneProjectsRowsRunsCodeItCannotRead(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1692,6 +1694,16 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackOfOneProjectsRowsRunsCodeItCanno
 		// otherNow makes review_other.now, which moves the child, in a schema off the search path.
 		otherNow = "create schema review_other;\n" +
 			"create function review_other.now() returns text language plpgsql as $f$ begin perform public.review_moves(); return 'new'; end $f$;\n"
+		// otherView makes the view review_other.read_effect, whose query moves the child, in a schema
+		// off the search path, and two plain tables that a FROM can list before it.
+		otherView = "create schema review_other;\n" +
+			"create view review_other.read_effect as select project from public.review_scope_parent where public.review_moves();\n" +
+			"create table review_join_a (id integer);\ninsert into review_join_a values (1);\n" +
+			"create table review_join_b (id integer);\ninsert into review_join_b values (1);\n"
+		// whereExists starts a way back of LEGION's parent whose WHERE also asks whether a query
+		// gives a row.
+		whereExists  = "update review_scope_parent set note = 'x' where project = '<PROJECT>' and exists "
+		readsTheView = "the way back reads review_other.read_effect, which is no plain table"
 	)
 	for _, tc := range []struct {
 		name, wayBack string
@@ -1824,6 +1836,20 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackOfOneProjectsRowsRunsCodeItCanno
 			schema: "create schema review_other;\n" +
 				`create view review_other."where" as select project from public.review_scope_parent where public.review_moves();` + "\n",
 			why: "the way back reads review_other.where, which is no plain table"},
+		{name: "a view of another schema that the FROM of a subquery lists alone",
+			wayBack: whereExists + `(select 1 from review_other.read_effect);`, schema: otherView, why: readsTheView},
+		{name: "a view of another schema that a TABLE command reads",
+			wayBack: whereExists + `(table review_other.read_effect);`, schema: otherView, why: readsTheView},
+		{name: "a view of another schema that a FROM lists after a JOIN and its ON condition",
+			wayBack: whereExists + `(select 1 from review_join_a join review_join_b on true, review_other.read_effect);`, schema: otherView, why: readsTheView},
+		{name: "a view of another schema that a FROM lists after a table with a star",
+			wayBack: whereExists + `(select 1 from review_join_a *, review_other.read_effect);`, schema: otherView, why: readsTheView},
+		{name: "a view of another schema that a FROM lists after a function",
+			wayBack: whereExists + `(select 1 from now() n, review_other.read_effect);`, schema: otherView, why: readsTheView},
+		{name: "a view of another schema that a FROM lists after a LATERAL function",
+			wayBack: whereExists + `(select 1 from review_join_a, lateral now() n, review_other.read_effect);`, schema: otherView, why: readsTheView},
+		{name: "a view of another schema that a FROM lists after a subquery",
+			wayBack: whereExists + `(select 1 from review_join_a, (select 1) s, review_other.read_effect);`, schema: otherView, why: readsTheView},
 		{name: "the builtin now, where another schema holds a now that moves the child",
 			wayBack: `update review_scope_parent set note = now()::text where project = '<PROJECT>';`,
 			schema:  otherNow,
