@@ -946,9 +946,11 @@ for (const [width, height] of [
         if (path.endsWith("=new")) {
           await page.getByRole("button", { exact: true, name: "Tasks" }).tap();
         }
-        const folds = page.getByTestId("main-content").getByRole("button", {
+        const main = page.getByTestId("main-content");
+        const folds = main.getByRole("button", {
           name: /^(Steps and runs|Other task runs|References \(|Referenced by \()/,
         });
+        const loading = main.getByText(/^Loading (steps|references)…$/);
         for (const turn of ["none", "90deg"]) {
           await expect(folds, `the folds of ${path}`).toHaveText([...words]);
           for (const fold of await folds.all()) {
@@ -962,7 +964,13 @@ for (const [width, height] of [
             expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBeCloseTo(0, 1);
           }
           await expectClearPresses(folds, `on ${path} at ${width} px, turned ${turn}`);
-          if (turn === "none") for (const fold of await folds.all()) await fold.tap();
+          if (turn === "none") {
+            for (const fold of await folds.all()) {
+              await fold.tap();
+              await expect(fold).toHaveAttribute("aria-expanded", "true");
+              await expect(loading).toHaveCount(0);
+            }
+          }
         }
       }
       await page.goto(`/issues/${unplanned.key}/plan`);
