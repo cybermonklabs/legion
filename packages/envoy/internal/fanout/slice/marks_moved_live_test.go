@@ -278,11 +278,11 @@ func TestAMarkOfAnUnknownLogGoesOnAtTheFirstMessageThatStands(t *testing.T) {
 	for range 3 {
 		r.mail(r.foreign(), "has ended")
 	}
+	run := r.served(r.take("first"), nil)
+	run.begin()
 	told, holds := r.name(0), r.name(1)
 	first := r.list(told)
 	r.list(holds)
-	run := r.served(r.take("first"), nil)
-	run.begin()
 	want := map[string][]string{}
 	for _, session := range []string{told, holds} {
 		had := r.mail(session, "had")
