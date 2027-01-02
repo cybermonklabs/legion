@@ -44,6 +44,10 @@ type topicList struct {
 	isKnown   bool
 	isWhole   bool
 	at        nativeclient.ListAt
+	found     *nativeclient.ListAt
+	handled   *nativeclient.Word
+	isJudged  bool
+	owesGap   bool
 	followed  []string
 	leavesOut map[string][]string
 	not       map[string]string
@@ -79,21 +83,41 @@ func CheckTopics(topics []string) error {
 }
 
 func (l *topicList) names(subject string) bool {
-	return slices.ContainsFunc(l.wants, func(topic string) bool { return covers(topic, subject) })
-}
-
-func (l *topicList) mayBelongToAnotherCopy(mail native.SessionMailCopy) bool {
-	isNewer := mail.LogID == l.at.LogID && mail.ListSeq > l.at.ListSeq
-	return !l.isKnown || isNewer || slices.ContainsFunc(l.followed, func(topic string) bool {
-		return !slices.Contains(l.wants, topic) && !l.stays[topic] && covers(topic, mail.OriginSubject)
+	return slices.ContainsFunc(l.wants, func(topic string) bool {
+		return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
+			return strings.Count(form, ".") <= strings.Count(subject, ".") && contracts.FilterCovers(form, subject)
+		})
 	})
 }
 
-func covers(topic, subject string) bool {
-	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
-		return strings.Count(form, ".") <= strings.Count(subject, ".") && contracts.FilterCovers(form, subject)
-	})
+func (l *topicList) holds(mail native.SessionMailCopy) (why string) {
+	switch {
+	case !l.isKnown:
+		return "Envoy has not said yet which topics this program follows"
+	case slices.ContainsFunc(l.followed, l.isOfAnotherCopy):
+		others := slices.DeleteFunc(slices.Clone(l.followed), func(topic string) bool { return !l.isOfAnotherCopy(topic) })
+		return "the list of topics still holds " + strings.Join(others, ", ") + ", which this command does not follow"
+	case mail.LogID == l.at.LogID && mail.ListSeq > l.at.ListSeq:
+		return "Envoy has a newer list of topics than the one that this command knows"
+	case l.owesGap:
+		return "the program gets a gap first"
+	}
+	return ""
 }
+
+func (l *topicList) isOfAnotherCopy(topic string) bool {
+	return !slices.Contains(l.wants, topic) && !l.stays[topic]
+}
+
+func (l *topicList) judgesTheRunBefore() {
+	if l.isJudged || l.found == nil || l.handled == nil {
+		return
+	}
+	l.isJudged = true
+	l.owesGap = l.handled.LogID != l.found.LogID || l.handled.LogSeq < l.found.ListSeq
+}
+
+func (l *topicList) owes(gap bool) { l.isJudged, l.owesGap = true, gap }
 
 func (l *topicList) change(topic string, ends bool) nativeclient.TopicChange {
 	l.made++
@@ -104,6 +128,7 @@ func (l *topicList) change(topic string, ends bool) nativeclient.TopicChange {
 
 func (l *topicList) whole() (changes []nativeclient.TopicChange) {
 	l.isKnown, l.isWhole = true, true
+	l.owes(false)
 	clear(l.open)
 	for _, topic := range l.wants {
 		if l.not[topic] == "" {
@@ -113,7 +138,7 @@ func (l *topicList) whole() (changes []nativeclient.TopicChange) {
 	return changes
 }
 
-func (l *topicList) takes(n nativeclient.SessionNews) (hasBegun bool) {
+func (l *topicList) takes(n nativeclient.SessionNews) (bringsAGap bool) {
 	wasKnown, before := l.isKnown && !l.isWhole, l.followed
 	for _, c := range n.Changes {
 		l.open[c.ID] = c
@@ -138,7 +163,9 @@ func (l *topicList) takes(n nativeclient.SessionNews) (hasBegun bool) {
 	}
 	if n.List != nil {
 		l.isKnown, l.isWhole = true, false
-		l.at = n.List.At
+		if l.at = n.List.At; l.found == nil {
+			l.found = &n.List.At
+		}
 		l.followed, l.leavesOut = slices.Clone(n.List.Topics), maps.Clone(n.List.LeavesOut)
 		for topic, reason := range n.List.TakenOff {
 			l.not[topic] = wordsFor(notFollowedSince, reason)
@@ -158,9 +185,14 @@ func (l *topicList) takes(n nativeclient.SessionNews) (hasBegun bool) {
 			l.not[c.Topic] = "Envoy does not say why"
 		}
 	}
-	return wasKnown && slices.ContainsFunc(l.followed, func(topic string) bool {
+	hasBegun := wasKnown && slices.ContainsFunc(l.followed, func(topic string) bool {
 		return slices.Contains(l.wants, topic) && !slices.Contains(before, topic)
 	})
+	if hasBegun || n.Gap != nil {
+		l.owes(true)
+	}
+	l.judgesTheRunBefore()
+	return hasBegun && n.Gap == nil
 }
 
 func (l *topicList) lacks() (follows, ends []string) {
@@ -173,7 +205,7 @@ func (l *topicList) lacks() (follows, ends []string) {
 		}
 	}
 	for _, topic := range l.followed {
-		if !slices.Contains(l.wants, topic) && !l.stays[topic] {
+		if l.isOfAnotherCopy(topic) {
 			ends = append(ends, topic)
 		}
 	}

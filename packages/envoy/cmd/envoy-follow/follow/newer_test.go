@@ -54,7 +54,7 @@ func TestNewerCopy_WhatACopyHandsOnAfterEachWord(t *testing.T) {
 			} {
 				synctest.Test(t, func(t *testing.T) {
 					l := newLibrary(t, pushes, issue)
-					l.host.Save(t.Context(), nativeclient.SessionNews{List: listOf(pushes, issue)}, func(error) {})
+					l.hasItsList()
 					synctest.Wait()
 					var asked []time.Duration
 					l.mu.Lock()
@@ -121,6 +121,7 @@ func TestNewerCopy_AnOlderCopyIsSilentUntilTheNewerOneHasEnded(t *testing.T) {
 func TestNewerCopy_AMessageThatTheProgramRefusesIsNotTriedAgainWhileANewerCopyRuns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLibrary(t, pushes)
+		l.hasItsList()
 		l.answer = func(w http.ResponseWriter, _ *http.Request, _ int) { w.WriteHeader(http.StatusServiceUnavailable) }
 		l.gives("it", mailOn("notifications.github.acme.app.push", "e-1"))
 		time.Sleep(10 * time.Second)

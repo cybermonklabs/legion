@@ -168,17 +168,13 @@ is handled. A program that must not act on it twice keeps the `event_id` of what
 
 - at the first start of a new program
 - each time a topic comes onto the program's list, for example with a new version that follows one more
+- at a start, if the program has handled no message since the start before it or its last change of topics. Nothing has
+  to be missing then
 - after more than 72 hours away, since Envoy keeps messages for that long
 - for a single message that cannot be read or whose text Envoy does not have any more
 
-Two gaps are not told:
-
-- Where a project was private for a time and is public again, the messages of that time do not come. If a topic names
-  that project, start the command again.
-- Where the command ends after a new topic is on the list, and before the program has taken the `gap` for it, that `gap`
-  does not come at the next start. So a program that adds a topic looks once at what the topic is about when it starts.
-  An old copy that still runs takes the topic off the list once it has noticed that end, and the next start after that
-  brings the `gap`. It notices a normal end within about two minutes, and a kill after about five.
+One gap is not told: where a project was private for a time and is public again, the messages of that time do not come. If
+a topic names that project, start the command again.
 
 ## What it can follow
 
@@ -222,6 +218,7 @@ work from each other every ten minutes.
 | `no topic is left to follow` and it ends | The lines above it name the reason for each topic |
 | `a newer copy of this program runs` and it hands on nothing | Another copy started later under the same account. Stop one of the two. In a rollout that happens by itself |
 | `Envoy does not say whether a newer copy of this program runs` | Envoy cannot be reached, or its read service is older than the command. Ask whoever runs your deployment |
+| `no message is handed on: …` | The line names the reason, such as a topic of another copy that is still on the list. The command goes on by itself once the list is right. If it does not, ask whoever runs your deployment |
 | `the program has not taken …` | The program answers that message with something else than a 2xx status, or does not answer |
 
 ## If you run Envoy

@@ -465,8 +465,8 @@ func TestFollow_AnOlderCopyStandsBackWhileANewerOneRuns(t *testing.T) {
 	hearsOf := func(p *receiver, when string, want int) {
 		t.Helper()
 		p.awaits(t, "a gap for "+when, func() bool { return len(p.taken("gap")) >= want })
-		if got := p.taken("gap"); len(got) != want {
-			t.Errorf("the program gets %d gaps until %s, want %d", len(got), when, want)
+		if got := len(p.taken("gap")); got != want {
+			t.Errorf("for %s the program has %d gaps, want %d", when, got, want)
 		}
 	}
 	older := e.startsFollowing(t, first, ownTopic, oneLess)
@@ -521,7 +521,7 @@ func TestFollow_AnOlderCopyStandsBackWhileANewerOneRuns(t *testing.T) {
 	}
 }
 
-func TestFollow_AGapThatIsNotTakenIsOwedAgainOnceTheOlderCopyHasTheListBack(t *testing.T) {
+func TestFollow_AGapThatIsNotTakenComesAgain(t *testing.T) {
 	t.Parallel()
 	const ownTopic, oneMore = "notifications.dispatch.issue.ACME.>", "notifications.dispatch.issue.BETA.>"
 	e := startEnvoy(t)
@@ -529,31 +529,42 @@ func TestFollow_AGapThatIsNotTakenIsOwedAgainOnceTheOlderCopyHasTheListBack(t *t
 	program := programOf(t, first.account)
 	older := e.startsFollowing(t, first, ownTopic)
 	first.awaits(t, "the gap of its first start", func() bool { return len(first.taken("gap")) > 0 })
-	second.set(func(post) bool { return false }, nil)
-	newer := e.startsFollowing(t, second, ownTopic, oneMore)
-	second.awaits(t, "a gap that it refuses", func() bool { return len(second.gaps()) > 0 })
 	first.set(nil, func(p post) {
 		if p.EventID == "e-more-1" && slices.Contains(e.listOf(t, program), oneMore) {
 			t.Error("the older version gets a message of the newer one's topic while the list holds that topic")
 		}
 	})
+	second.set(func(post) bool { return false }, nil)
+	newer := e.startsFollowing(t, second, ownTopic, oneMore)
+	second.awaits(t, "a gap that it refuses", func() bool { return len(second.gaps()) > 0 })
 	e.comments(t, "BETA", "more-1")
 	e.comments(t, "ACME", "own-1")
 	older.says(t, "a newer copy of this program runs")
-	newer.stops(t)
+	newer.isKilled(t)
+
+	refused := second.gaps()
+	if slices.ContainsFunc(refused, func(p post) bool { return p.EventID != refused[0].EventID }) {
+		t.Errorf("a program that refuses gets %v, want one gap again and again", refused)
+	}
+	newer = e.startsFollowing(t, second, ownTopic, oneMore)
+	second.awaits(t, "the gap again, with its topic still on the list", func() bool {
+		return slices.ContainsFunc(second.gaps(), func(p post) bool { return p.EventID != refused[0].EventID })
+	})
+	if len(second.of("e-more-1")) != 0 {
+		t.Error("a message of the topic comes before the gap that the program has not taken")
+	}
+	newer.isKilled(t)
+
+	e.passes(t, 6*time.Minute, program, 0)
 	first.awaits(t, "own-1, which stands behind more-1", func() bool { return slices.Contains(first.taken("message"), "e-own-1") })
 	if got := e.listOf(t, program); !slices.Equal(got, []string{ownTopic}) {
 		t.Errorf("the list is %q once the older copy goes on, want its own", got)
 	}
-
 	second.set(nil, nil)
 	e.startsFollowing(t, second, ownTopic, oneMore)
-	second.awaits(t, "the gap", func() bool { return len(second.taken("gap")) > 0 })
+	second.awaits(t, "the gap for more-1", func() bool { return len(second.taken("gap")) > 0 })
 	e.comments(t, "BETA", "more-2")
 	second.awaits(t, "more-2", func() bool { return slices.Contains(second.taken("message"), "e-more-2") })
-	if gaps := second.taken("gap"); len(gaps) != 1 || slices.Contains(second.taken("message"), "e-more-1") {
-		t.Errorf("the program takes %d gaps and %q, want one gap for more-1", len(gaps), second.taken("message"))
-	}
 }
 
 func notLetIn(t *testing.T, e *envoy) {
