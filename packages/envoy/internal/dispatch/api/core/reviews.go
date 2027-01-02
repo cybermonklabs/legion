@@ -181,11 +181,3 @@ func QueueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, review
 	})
 	return facts
 }
-
-func ArtifactMetadata(ctx context.Context, q Queryer, id string) (model.Artifact, error) {
-	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, ArtifactByIDStatement, id))
-	if err != nil {
-		return model.Artifact{}, fmt.Errorf("read the document an approval request names: %w", err)
-	}
-	return artifact, nil
-}

@@ -1,4 +1,4 @@
-package core
+package speckit
 
 import (
 	"cmp"
@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -140,7 +141,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q store.Queryer, root s
 		return approvedSpec{}, fmt.Errorf("read the approved documents under %s: %w", root, err)
 	}
 	type approvedVersion struct {
-		document approvedSpecDocument
+		document ApprovedSpecDocument
 		stored   *int
 		markdown string
 		declared int
@@ -156,12 +157,12 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q store.Queryer, root s
 	}
 	var (
 		approved  = approvedSpec{unread: []specFormUnread{}}
-		documents []approvedSpecDocument
+		documents []ApprovedSpecDocument
 	)
 	for _, each := range approvedVersions {
 		document := each.document
 		if each.stored == nil {
-			return approvedSpec{}, Errorf(apicode.VersionNotFound, "%s has no version %d", document.name, document.version)
+			return approvedSpec{}, wirekit.Errorf(apicode.VersionNotFound, "%s has no version %d", document.name, document.version)
 		}
 		extracted, err := specform.ExtractStoredDocument(document.name, document.version, each.markdown, each.declared)
 		if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
@@ -194,7 +195,7 @@ type definer struct {
 	term     specform.Term
 }
 
-func definersOf(documents []approvedSpecDocument) (map[string][]definer, []string) {
+func definersOf(documents []ApprovedSpecDocument) (map[string][]definer, []string) {
 	definers := map[string][]definer{}
 	var keys []string
 	for index, document := range documents {
@@ -213,7 +214,7 @@ func definersOf(documents []approvedSpecDocument) (map[string][]definer, []strin
 	return definers, keys
 }
 
-func contestedOf(documents []approvedSpecDocument, definers map[string][]definer, keys []string) map[int][]string {
+func contestedOf(documents []ApprovedSpecDocument, definers map[string][]definer, keys []string) map[int][]string {
 	contested := map[int][]string{}
 	for _, key := range keys {
 		others := slices.DeleteFunc(slices.Clone(definers[key]), func(d definer) bool { return documents[d.document].termsMd })
@@ -226,7 +227,7 @@ func contestedOf(documents []approvedSpecDocument, definers map[string][]definer
 	return contested
 }
 
-func orderDefinitions(documents []approvedSpecDocument, definers map[string][]definer, keys []string, joins map[definitionOf]joinOrder) [][]approvedTerm {
+func orderDefinitions(documents []ApprovedSpecDocument, definers map[string][]definer, keys []string, joins map[definitionOf]JoinOrder) [][]approvedTerm {
 	ordered := make([][]approvedTerm, 0, len(keys))
 	for _, key := range keys {
 		held := slices.Clone(definers[key])
@@ -257,7 +258,7 @@ func orderDefinitions(documents []approvedSpecDocument, definers map[string][]de
 	return ordered
 }
 
-func unreadApproved(document approvedSpecDocument, version int, err error, older bool) specFormUnread {
+func unreadApproved(document ApprovedSpecDocument, version int, err error, older bool) specFormUnread {
 	slog.Warn("dispatch: the form of The Spec compares no text with an approved version that it cannot read",
 		append([]any{"artifact", document.id, "issue", document.issue, "version", version, "older", older}, apirefusal.LogFields(err)...)...)
 	cause := err.Error()
@@ -274,7 +275,7 @@ func unreadApproved(document approvedSpecDocument, version int, err error, older
 	}
 }
 
-type approvedSpecDocument struct {
+type ApprovedSpecDocument struct {
 	id, name, issue, slug string
 	createdAt             time.Time
 	version               int
@@ -282,21 +283,21 @@ type approvedSpecDocument struct {
 	termsMd               bool
 }
 
-type moment struct {
+type Moment struct {
 	event int64
 	at    time.Time
 }
 
-func (m moment) compare(other moment) int {
+func (m Moment) compare(other Moment) int {
 	return cmp.Or(cmp.Compare(m.event, other.event), m.at.Compare(other.at))
 }
 
-type joinOrder struct {
-	approved moment
-	arrived  *moment
+type JoinOrder struct {
+	approved Moment
+	arrived  *Moment
 }
 
-func (o joinOrder) joined() moment {
+func (o JoinOrder) joined() Moment {
 	if o.arrived != nil && o.arrived.compare(o.approved) > 0 {
 		return *o.arrived
 	}
@@ -328,8 +329,8 @@ var definitionJoinsQuery = `
 	order by ap.artifact_id, ap.newest
 `
 
-func definitionJoins(ctx context.Context, q store.Queryer, root string, roots []string, documents []approvedSpecDocument, contested map[int][]string) (map[definitionOf]joinOrder, []specFormUnread, error) {
-	joins := map[definitionOf]joinOrder{}
+func definitionJoins(ctx context.Context, q store.Queryer, root string, roots []string, documents []ApprovedSpecDocument, contested map[int][]string) (map[definitionOf]JoinOrder, []specFormUnread, error) {
+	joins := map[definitionOf]JoinOrder{}
 	if len(contested) == 0 {
 		return joins, nil, nil
 	}
@@ -339,7 +340,7 @@ func definitionJoins(ctx context.Context, q store.Queryer, root string, roots []
 		moved   []string
 		unread  []specFormUnread
 	)
-	byID := make(map[string]approvedSpecDocument, len(contested))
+	byID := make(map[string]ApprovedSpecDocument, len(contested))
 	queued := make(map[string]bool, len(contested))
 	for index := range contested {
 		document := documents[index]
@@ -353,7 +354,7 @@ func definitionJoins(ctx context.Context, q store.Queryer, root string, roots []
 	}
 	type approval struct {
 		version int
-		at      moment
+		at      Moment
 	}
 	approvals := map[string][]approval{}
 	held := map[string]map[int]map[string]bool{}
@@ -370,9 +371,9 @@ func definitionJoins(ctx context.Context, q store.Queryer, root string, roots []
 		declared   int
 	)
 	if _, err := pgx.ForEachRow(rows, []any{&id, &one.version, &event, &approvedAt, &markdown, &declared}, func() error {
-		one.at = moment{event: event}
+		one.at = Moment{event: event}
 		if event == 0 {
-			one.at = moment{at: approvedAt}
+			one.at = Moment{at: approvedAt}
 		}
 		approvals[id] = append(approvals[id], one)
 		if markdown != nil {
@@ -406,13 +407,13 @@ func definitionJoins(ctx context.Context, q store.Queryer, root string, roots []
 			}
 			return held[document.id][version][key]
 		}
-		var arrived *moment
+		var arrived *Moment
 		if event, ok := history.arrival(document.issue, root, roots); ok {
-			arrived = &moment{event: event}
+			arrived = &Moment{event: event}
 		}
 		list := approvals[document.id]
 		for _, key := range keys {
-			order := joinOrder{arrived: arrived}
+			order := JoinOrder{arrived: arrived}
 			for at := 0; at < len(list) && holds(list[at].version, key); at++ {
 				order.approved = list[at].at
 			}
@@ -493,7 +494,7 @@ func (f SpecForm) LockSpecTermsOfMove(ctx context.Context, tx pgx.Tx, before, af
 	return lockSpecTerms(ctx, tx, joined)
 }
 
-func (f SpecForm) nearestSpecRoot(ctx context.Context, q Queryer, parent *string) (string, error) {
+func (f SpecForm) nearestSpecRoot(ctx context.Context, q wirekit.Queryer, parent *string) (string, error) {
 	if parent == nil {
 		return "", nil
 	}

@@ -204,11 +204,6 @@ func SeenArtifactID(ctx context.Context, id string) (string, error) {
 	return parsed, nil
 }
 
-const ArtifactByIDStatement = `
-		select ` + docs.ArtifactColumns + `
-		from artifacts` + docs.ArtifactDeletionJoin + ` where id = $1
-	`
-
 var VersionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + versions.SizeOf("v") + `, v.mime, v.sha256`
 
 func SelectListedVersions(columns, artifactID string) string {
@@ -279,15 +274,6 @@ func ApplyVersions(artifacts []*model.Artifact, byArtifact map[string][]model.Ve
 		model.StateFileTokens(artifact.Kind, versions)
 		artifact.Versions = versions
 	}
-}
-
-func DocumentPlays(artifact model.Artifact, role string) bool {
-	return artifact.Role == role ||
-		(artifact.Role == "" && !artifact.Retired && artifact.IssueKey != nil && artifact.Slug == model.RoleDocumentSlugs[role])
-}
-
-func IsSpecDocument(artifact model.Artifact) bool {
-	return artifact.Primary && artifact.IssueKey != nil
 }
 
 func DecisionsAreNodes(target ArtifactTarget, name string) error {

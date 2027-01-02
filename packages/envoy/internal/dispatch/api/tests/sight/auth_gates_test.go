@@ -496,7 +496,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			_, err := api.ServerDefineSubjectForTest(rig.Served, ctx, graphkit.DefineInputForTest{AskID: own.Ask}, person, []string{"way"})
 			return err
 		})},
-		{What: "a spec form's finding in another document", Gate: "core.specFormHeldFrom", Status: http.StatusOK, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
+		{What: "a spec form's finding in another document", Gate: "speckit.specFormHeldFrom", Status: http.StatusOK, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
 			_, _, _, err := core.SpecFormAnswerForForTest(ctx, api.ServerDepsForTest(rig.Served).Store.Pool, gone.ID, nil, []core.SpecFormFindingForTest{{ArtifactID: own.Document}}, core.SpecFormListForTest{})
 			return err
 		})},

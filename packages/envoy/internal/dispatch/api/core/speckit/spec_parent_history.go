@@ -1,4 +1,4 @@
-package core
+package speckit
 
 import (
 	"context"
@@ -12,12 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type parentChange struct {
+type ParentChange struct {
 	event  int64
 	parent string
 }
 
-type parentHistory map[string][]parentChange
+type parentHistory map[string][]ParentChange
 
 const parentHistoryQuery = `
 	select issue_key, id, coalesce(parent, '') from (
@@ -40,7 +40,7 @@ func readParentHistory(ctx context.Context, q store.Queryer, keys []string) (par
 		}
 		var (
 			issue  string
-			change parentChange
+			change ParentChange
 		)
 		if _, err := pgx.ForEachRow(rows, []any{&issue, &change.event, &change.parent}, func() error {
 			history[issue] = append(history[issue], change)
@@ -72,7 +72,7 @@ func (h parentHistory) above(keys []string) []string {
 	return next
 }
 
-func (h parentHistory) upTo(issue string, event int64) []parentChange {
+func (h parentHistory) upTo(issue string, event int64) []ParentChange {
 	changes := h[issue]
 	return changes[:sort.Search(len(changes), func(at int) bool { return changes[at].event > event })]
 }

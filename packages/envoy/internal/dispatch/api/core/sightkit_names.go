@@ -680,10 +680,6 @@ func WriteCredentialOf(ctx context.Context) *sightkit.WriteCredential {
 	return sightkit.WriteCredentialOf(ctx)
 }
 
-func cachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
-	return sightkit.CachedViewerFrom(ctx, includeWriteScope)
-}
-
 func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, headers http.Header, body []byte, recipients *model.WriteRecipients) error {
 	return sightkit.DeliverWriteAnswer(w, r, status, headers, body, recipients)
 }

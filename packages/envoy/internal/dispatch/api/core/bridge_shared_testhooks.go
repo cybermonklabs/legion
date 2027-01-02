@@ -54,10 +54,6 @@ var ApiRouteShapeForTest = ApiRoute.ShapeForAPI
 
 func ApiRouteV2BoundForTest(v ApiRoute) bool { return v.V2Bound() }
 
-const ArtifactByIDStatementForTest = ArtifactByIDStatement
-
-var ArtifactMetadataForTest = ArtifactMetadata
-
 const AsOfParameterForTest = AsOfParameter
 
 var CallerKindFactsOfForTest = CallerKindFactsOf
@@ -173,8 +169,6 @@ var ErrReportStaleForTest = ErrReportStale
 var EventDisplayTreesForTest = eventDisplayTrees
 
 const EventSelectForTest = EventSelect
-
-var EveryReaderForTest = EveryReader
 
 var GitHubSnippetFilesInitForTest = (*GitHubSnippetFiles).init
 
@@ -304,10 +298,6 @@ func NewMountForTest(f MountFieldsForTest) *Mount {
 	return &Mount{Name: f.Name, Policy: f.Policy, Route: f.Route, Version: f.Version}
 }
 
-func NewParentChangeForTest(f ParentChangeFieldsForTest) *parentChange {
-	return &parentChange{event: f.Event, parent: f.Parent}
-}
-
 func NewParentStatusRuleForTest(f ParentStatusRuleFieldsForTest) *ParentStatusRule {
 	return &ParentStatusRule{Projects: f.Projects}
 }
@@ -332,18 +322,6 @@ func NewRuleStepForTest(f RuleStepFieldsForTest) *RuleStep {
 	return &RuleStep{Decoded: f.Decoded, Path: f.Path, Route: f.Route, SentPath: f.SentPath}
 }
 
-func NewSpecFormDocumentForTest(f SpecFormDocumentFieldsForTest) *specFormDocument {
-	return &specFormDocument{artifact: f.Artifact, Findings: f.Findings, specScope: f.SpecScope, version: f.Version}
-}
-
-func NewSpecFormResultForTest(f SpecFormResultFieldsForTest) *specFormResult {
-	return &specFormResult{Documents: f.Documents}
-}
-
-func NewSpecScopeForTest(f SpecScopeFieldsForTest) *specScope {
-	return &specScope{Root: f.Root, Scope: f.Scope}
-}
-
 const OptionIncludeChildrenForTest = OptionIncludeChildren
 
 func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
@@ -351,17 +329,6 @@ func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
 }
 
 var PackageRegistriesForTest = PackageRegistries
-
-type ParentChangeFieldsForTest struct {
-	Event  int64
-	Parent string
-}
-
-const ParentDepthCapForTest = ParentDepthCap
-
-var ParentHistoryArrivalForTest = parentHistory.arrival
-
-type ParentHistoryForTest = parentHistory
 
 var ParentStatusRuleActorForTest = ParentStatusRuleActor
 
@@ -390,8 +357,6 @@ const PrioritySideKeepForTest = prioritySideKeep
 
 const PrioritySideOfStatisticsForTest = prioritySideOfStatistics
 
-var ProjectNamedPeopleSQLForTest = projectNamedPeopleSQL
-
 type QueuedLiveEventForTest = QueuedLiveEvent
 
 func QueuedLiveEventWireForTest(v *QueuedLiveEvent) LiveEventFrame { return v.Wire }
@@ -410,8 +375,6 @@ type ReasoningNodeFieldsForTest struct {
 	Tuples     []graphstore.Tuple
 	Visibility string
 }
-
-var RequestWithViewerForTest = RequestWithViewer
 
 func RosterCacheMuForTest(v *RosterCache) *sync.Mutex { return &v.mu }
 
@@ -493,51 +456,7 @@ type ServerFieldsForTest struct {
 	Telemetry              *telemetry.Reader
 }
 
-const SideQuestionWaitForTest = SideQuestionWait
-
 var SignalForTest = Signal
-
-type SpecFormDocumentFieldsForTest struct {
-	Artifact  model.Artifact
-	Findings  []SpecFormFinding
-	SpecScope specScope
-	Version   int
-}
-
-type SpecFormDocumentForTest = specFormDocument
-
-type SpecFormErrorForTest = SpecFormError
-
-type SpecFormFindingForTest = SpecFormFinding
-
-const SpecFormFindingsHeldForTest = SpecFormFindingsHeld
-
-var SpecFormRefusalBodyForTest = (*specFormRefusal).body
-
-func SpecFormRefusalFindingsForTest(v *specFormRefusal) []SpecFormFinding { return v.findings }
-
-type SpecFormResultFieldsForTest struct {
-	Documents []specFormDocument
-}
-
-var SpecFormResultRefusalForTest = specFormResult.Refusal
-
-func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }
-
-var SpecFormSpecFormOfForTest = SpecForm.SpecFormOf
-
-type SpecFormSummaryForTest = SpecFormSummary
-
-type SpecFormTermForTest = specFormTerm
-
-type SpecFormUnreadForTest = specFormUnread
-
-const SpecScopeCoveredForTest = specScopeCovered
-
-type SpecScopeFieldsForTest struct {
-	Root  *string
-	Scope string
-}
 
 type StoredEndFieldsForTest struct {
 	Id   string
@@ -561,10 +480,6 @@ var UnreadDirectRepliesArgsForTest = UnreadDirectRepliesArgs
 var V1LegacyRegistryForTest = v1LegacyRegistry
 
 const ViewQuietForTest = viewQuiet
-
-var WithHeldViewerForTest = WithHeldViewer
-
-var WithRequestViewerForTest = WithRequestViewer
 
 var WriteErrorForTest = WriteError
 

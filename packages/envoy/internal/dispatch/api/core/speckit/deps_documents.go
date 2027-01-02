@@ -1,4 +1,4 @@
-package core
+package speckit
 
 type DocumentsDeps struct {
 	// SpecForm is the form of The Spec the API judges with (spec_form.go): the roots that

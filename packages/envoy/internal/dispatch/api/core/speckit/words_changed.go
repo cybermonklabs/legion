@@ -1,4 +1,4 @@
-package core
+package speckit
 
 import "github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 

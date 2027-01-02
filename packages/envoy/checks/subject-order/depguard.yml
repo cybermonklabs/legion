@@ -216,6 +216,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "platform may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "platform may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "platform may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "platform may not reach a subject through api/core/speckit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "platform may not reach a subject through api/core/recoverykit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "platform may not reach a subject through api/core/resultkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "platform may not reach a subject through api/core/callerkit"}
@@ -399,6 +400,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "access may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "access may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "access may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "access may not reach a subject through api/core/speckit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "access may not reach a subject through api/core/recoverykit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "access may not reach a subject through api/core/resultkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "access may not reach a subject through api/core/callerkit"}
@@ -560,6 +562,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "github may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "github may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "github may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "github may not reach a subject through api/core/speckit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "github may not reach a subject through api/core/recoverykit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "github may not reach a subject through api/core/resultkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "github may not reach a subject through api/core/callerkit"}
@@ -707,6 +710,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "search may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "search may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "search may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "search may not reach a subject through api/core/speckit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "search may not reach a subject through api/core/recoverykit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "search may not reach a subject through api/core/resultkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "search may not reach a subject through api/core/callerkit"}
@@ -851,6 +855,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "inbox may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "inbox may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "inbox may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "inbox may not reach a subject through api/core/speckit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "inbox may not reach a subject through api/core/recoverykit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "inbox may not reach a subject through api/core/resultkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "inbox may not reach a subject through api/core/callerkit"}
@@ -979,6 +984,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "graph may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks$", desc: "graph may not reach a subject through api/asks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "graph may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "graph may not reach a subject through api/core/speckit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "graph may not reach a subject through api/core/recoverykit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "graph may not reach a subject through api/core/resultkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "graph may not reach a subject through api/core/callerkit"}
@@ -1090,6 +1096,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "issues may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "issues may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "issues may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "issues may not reach a subject through api/core/speckit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "issues may not reach a subject through api/core/recoverykit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "issues may not reach a subject through api/core/resultkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "issues may not reach a subject through api/core/callerkit"}
@@ -1219,6 +1226,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "asks may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "asks may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "asks may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "asks may not reach a subject through api/core/speckit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "asks may not reach a subject through api/core/recoverykit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "asks may not reach a subject through api/core/resultkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "asks may not reach a subject through api/core/callerkit"}
@@ -1370,6 +1378,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "asks/rows may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "asks/rows may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "asks/rows may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "asks/rows may not reach a subject through api/core/speckit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "asks/rows may not reach a subject through api/core/recoverykit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "asks/rows may not reach a subject through api/core/resultkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "asks/rows may not reach a subject through api/core/callerkit"}
@@ -1437,6 +1446,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "asks/routes stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks$", desc: "asks/routes stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "asks/routes stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "asks/routes stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "asks/routes stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "asks/routes stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "asks/routes stands below api"}
@@ -1536,6 +1546,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "conversations may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "conversations may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "conversations may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "conversations may not reach a subject through api/core/speckit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "conversations may not reach a subject through api/core/recoverykit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "conversations may not reach a subject through api/core/resultkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "conversations may not reach a subject through api/core/callerkit"}
@@ -1656,6 +1667,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "documents may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "documents may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "documents may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "documents may not reach a subject through api/core/speckit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "documents may not reach a subject through api/core/recoverykit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "documents may not reach a subject through api/core/resultkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "documents may not reach a subject through api/core/callerkit"}
@@ -1767,6 +1779,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "legion may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "legion may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "legion may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "legion may not reach a subject through api/core/speckit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "legion may not reach a subject through api/core/recoverykit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "legion may not reach a subject through api/core/resultkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "legion may not reach a subject through api/core/callerkit"}
@@ -1865,6 +1878,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "checks may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "checks may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "checks may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "checks may not reach a subject through api/core/speckit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "checks may not reach a subject through api/core/recoverykit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "checks may not reach a subject through api/core/resultkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "checks may not reach a subject through api/core/callerkit"}
@@ -1952,6 +1966,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "delivery may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "delivery may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "delivery may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "delivery may not reach a subject through api/core/speckit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "delivery may not reach a subject through api/core/recoverykit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "delivery may not reach a subject through api/core/resultkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "delivery may not reach a subject through api/core/callerkit"}
@@ -2027,6 +2042,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "going may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "going may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "going may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "going may not reach a subject through api/core/speckit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "going may not reach a subject through api/core/recoverykit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "going may not reach a subject through api/core/resultkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "going may not reach a subject through api/core/callerkit"}
@@ -2099,6 +2115,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "usecases stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks$", desc: "usecases stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "usecases stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/speckit$", desc: "usecases stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/recoverykit$", desc: "usecases stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit$", desc: "usecases stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit$", desc: "usecases stands below api"}
@@ -2659,6 +2676,7 @@ linters:
             - "!**/internal/dispatch/api/core/requestkit/*.go"
             - "!**/internal/dispatch/api/core/resultkit/*.go"
             - "!**/internal/dispatch/api/core/sightkit/*.go"
+            - "!**/internal/dispatch/api/core/speckit/*.go"
             - "!**/internal/dispatch/api/core/wirekit/*.go"
             - "!**/internal/dispatch/api/delivery/*.go"
             - "!**/internal/dispatch/api/documents/*.go"

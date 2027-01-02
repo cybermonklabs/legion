@@ -69,10 +69,6 @@ var DeclaredSocketForTest = DeclaredSocket
 
 const DocumentSocketPatternForTest = DocumentSocketPattern
 
-var ErrNoRequestViewerForTest = ErrNoRequestViewer
-
-var ErrViewerCallerMismatchForTest = errViewerCallerMismatch
-
 var EventDisplayTextsForTest = eventDisplayTexts
 
 const EventFromForTest = eventFrom
@@ -115,8 +111,6 @@ var ServerReadEventsAfterIDOnLogForTest = (*Server).readEventsAfterIDOnLog
 var ServerReadEventsAheadForTest = (*Server).readEventsAhead
 
 var ServerRunTestHookForTest = (*Server).runTestHook
-
-var SnapshotViewerOfForTest = SnapshotViewerOf
 
 var SocketMountsForTest = SocketMounts
 

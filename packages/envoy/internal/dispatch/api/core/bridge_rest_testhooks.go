@@ -19,8 +19,6 @@ var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
 var LockDirectPostForTest = LockDirectPost
 
-var LockSpecTermsForTest = lockSpecTerms
-
 func NewOpenApprovalRequestForTest(f OpenApprovalRequestFieldsForTest) *OpenApprovalRequest {
 	return &OpenApprovalRequest{author: f.Author, id: f.Id, waitingOn: f.WaitingOn}
 }

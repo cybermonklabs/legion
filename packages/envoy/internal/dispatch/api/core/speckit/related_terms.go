@@ -1,13 +1,12 @@
-package core
+package speckit
 
 import (
 	"context"
-
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -18,7 +17,7 @@ const (
 )
 
 type RelatedTermReader interface {
-	Queryer
+	wirekit.Queryer
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 

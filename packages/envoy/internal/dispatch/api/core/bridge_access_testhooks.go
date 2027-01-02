@@ -5,8 +5,6 @@ package core
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-const AskReadersForTest = askReaders
-
 const BlockedByMemberForTest = BlockedByMember
 
 func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.BrowserLate }
@@ -84,14 +82,6 @@ var ServerLookUpPersonalTokenForTest = (*Server).lookUpPersonalToken
 var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
 
 var ServerRecordNamedSessionForTest = (*Server).recordNamedSession
-
-var SpecFormAnswerForForTest = SpecFormAnswerFor
-
-type SpecFormListForTest = SpecFormList
-
-var SpecFormRefusalHeldToForTest = (*specFormRefusal).heldTo
-
-var SpecFormResultSummaryForForTest = specFormResult.SummaryFor
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

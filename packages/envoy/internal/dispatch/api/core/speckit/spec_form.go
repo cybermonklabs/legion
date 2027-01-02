@@ -1,4 +1,4 @@
-package core
+package speckit
 
 import (
 	"context"
@@ -10,6 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -40,37 +42,37 @@ type SpecForm struct {
 	Origins text.Origins `json:"-" dispatch:"private"`
 }
 
-type specScope struct {
+type SpecScope struct {
 	Scope string  `json:"-" dispatch:"private"`
 	Root  *string `json:"-" dispatch:"private"`
 }
 
-func (s specScope) InScope() bool {
+func (s SpecScope) InScope() bool {
 	return s.Scope == specScopeCovered || s.Scope == specScopeList
 }
 
-func (f SpecForm) specScopeOf(ctx context.Context, q Queryer, artifact model.Artifact) (specScope, error) {
+func (f SpecForm) specScopeOf(ctx context.Context, q wirekit.Queryer, artifact model.Artifact) (SpecScope, error) {
 	if len(f.Roots) == 0 {
-		return specScope{Scope: specScopeNoRoot}, nil
+		return SpecScope{Scope: specScopeNoRoot}, nil
 	}
 	if artifact.IssueKey == nil {
-		return specScope{Scope: specScopeOutside}, nil
+		return SpecScope{Scope: specScopeOutside}, nil
 	}
 	issue := *artifact.IssueKey
 	root, err := f.nearestSpecRoot(ctx, q, &issue)
 	switch {
 	case err != nil:
-		return specScope{}, err
+		return SpecScope{}, err
 	case root == "":
-		return specScope{Scope: specScopeOutside}, nil
+		return SpecScope{Scope: specScopeOutside}, nil
 	case root == issue && artifact.Kind == "doc" && artifact.Slug == termsSlug:
-		return specScope{Scope: specScopeList, Root: &root}, nil
+		return SpecScope{Scope: specScopeList, Root: &root}, nil
 	case root == issue:
-		return specScope{Scope: specScopeRoot, Root: &root}, nil
+		return SpecScope{Scope: specScopeRoot, Root: &root}, nil
 	case artifact.Kind == "doc" && (IsSpecDocument(artifact) || DocumentPlays(artifact, model.ArtifactRoleVerification)):
-		return specScope{Scope: specScopeCovered, Root: &root}, nil
+		return SpecScope{Scope: specScopeCovered, Root: &root}, nil
 	}
-	return specScope{Scope: specScopeNotSpec, Root: &root}, nil
+	return SpecScope{Scope: specScopeNotSpec, Root: &root}, nil
 }
 
 type SpecFormFinding struct {
@@ -120,21 +122,21 @@ type SpecFormSummary struct {
 	Unread []specFormUnread      `json:"unread"`
 }
 
-type specFormDocument struct {
-	artifact model.Artifact
-	version  int
-	specScope
+type SpecFormDocument struct {
+	artifact   model.Artifact
+	version    int
+	SpecScope  `dispatch:"private"`
 	Texts      map[specform.Kind]int `json:"-" dispatch:"private"`
 	Findings   []SpecFormFinding     `json:"-" dispatch:"private"`
 	List       SpecFormList          `json:"-" dispatch:"private"`
 	unreadable *SpecFormFinding
 }
 
-type specFormResult struct {
-	Documents []specFormDocument `json:"-" dispatch:"private"`
+type SpecFormResult struct {
+	Documents []SpecFormDocument `json:"-" dispatch:"private"`
 }
 
-func (r specFormResult) refusing() []SpecFormFinding {
+func (r SpecFormResult) refusing() []SpecFormFinding {
 	var findings []SpecFormFinding
 	for _, document := range r.Documents {
 		if document.InScope() {
@@ -144,7 +146,7 @@ func (r specFormResult) refusing() []SpecFormFinding {
 	return findings
 }
 
-func (r specFormResult) unread() []specFormUnread {
+func (r SpecFormResult) unread() []specFormUnread {
 	type version struct {
 		artifactID string
 		version    int
@@ -171,12 +173,12 @@ func (r specFormResult) unread() []specFormUnread {
 	return unread
 }
 
-func (r specFormResult) Refusal(act specform.Act) *specFormRefusal {
+func (r SpecFormResult) Refusal(act specform.Act) *SpecFormRefusal {
 	findings := r.refusing()
 	if len(findings) == 0 {
 		return nil
 	}
-	refusal := &specFormRefusal{act: act, findings: findings, unread: r.unread()}
+	refusal := &SpecFormRefusal{act: act, findings: findings, unread: r.unread()}
 	lists := "lists them all."
 	if len(findings) > SpecFormFindingsHeld {
 		lists = fmt.Sprintf("lists the first %d of them.", SpecFormFindingsHeld)
@@ -192,7 +194,7 @@ func (r specFormResult) Refusal(act specform.Act) *specFormRefusal {
 	return refusal
 }
 
-func (r specFormResult) summary(artifactID string) *SpecFormSummary {
+func (r SpecFormResult) summary(artifactID string) *SpecFormSummary {
 	var summary *SpecFormSummary
 	for _, document := range r.Documents {
 		if document.artifact.ID == artifactID && document.InScope() {
@@ -212,9 +214,9 @@ func (r specFormResult) summary(artifactID string) *SpecFormSummary {
 	return summary
 }
 
-func (r specFormResult) SummaryFor(ctx context.Context, q Queryer, artifactID string) (*SpecFormSummary, error) {
+func (r SpecFormResult) SummaryFor(ctx context.Context, q wirekit.Queryer, artifactID string) (*SpecFormSummary, error) {
 	summary := r.summary(artifactID)
-	if summary == nil || !ViewerHidesRows(ctx) {
+	if summary == nil || !sightkit.ViewerHidesRows(ctx) {
 		return summary, nil
 	}
 	var list SpecFormList
@@ -236,7 +238,7 @@ func (r specFormResult) SummaryFor(ctx context.Context, q Queryer, artifactID st
 }
 
 // specFormRefusal is the error refuseSpecForm answers: writeHandlerError writes its body whole,
-type specFormRefusal struct {
+type SpecFormRefusal struct {
 	act       specform.Act
 	findings  []SpecFormFinding
 	more      string
@@ -244,11 +246,11 @@ type specFormRefusal struct {
 	unread    []specFormUnread
 }
 
-func (r *specFormRefusal) heldTo(ctx context.Context, q Queryer) (*specFormRefusal, error) {
+func (r *SpecFormRefusal) heldTo(ctx context.Context, q wirekit.Queryer) (*SpecFormRefusal, error) {
 	return r.heldFrom(ctx, q, "you")
 }
 
-func (r *specFormRefusal) heldFrom(ctx context.Context, q Queryer, reader string) (*specFormRefusal, error) {
+func (r *SpecFormRefusal) heldFrom(ctx context.Context, q wirekit.Queryer, reader string) (*SpecFormRefusal, error) {
 	_, findings, list, err := specFormHeldFrom(ctx, q, "", nil, r.findings, SpecFormList{Unread: r.unread}, reader)
 	if err != nil {
 		return nil, err
@@ -256,7 +258,7 @@ func (r *specFormRefusal) heldFrom(ctx context.Context, q Queryer, reader string
 	held := *r
 	held.findings, held.unread = findings, list.Unread
 	if r.moreIssue != "" {
-		hidden, err := HiddenIssueKeys(ctx, q, []string{r.moreIssue})
+		hidden, err := sightkit.HiddenIssueKeys(ctx, q, []string{r.moreIssue})
 		if err != nil {
 			return nil, err
 		}
@@ -269,7 +271,7 @@ func (r *specFormRefusal) heldFrom(ctx context.Context, q Queryer, reader string
 
 const askReaders = "some readers of this request"
 
-func (r *specFormRefusal) HeldToAskReaders(ctx context.Context, q Queryer, askID string) (*specFormRefusal, error) {
+func (r *SpecFormRefusal) HeldToAskReaders(ctx context.Context, q wirekit.Queryer, askID string) (*SpecFormRefusal, error) {
 	facts, err := asks.FactsUnchecked(ctx, q, askID)
 	if err != nil {
 		return nil, fmt.Errorf("read the project of ask %s: %w", askID, err)
@@ -281,7 +283,7 @@ func (r *specFormRefusal) HeldToAskReaders(ctx context.Context, q Queryer, askID
 	return r.heldFrom(WithHeldViewer(ctx, reader), q, askReaders)
 }
 
-func (r *specFormRefusal) notes() []string {
+func (r *SpecFormRefusal) notes() []string {
 	notes := make([]string, len(r.unread))
 	for index, unread := range r.unread {
 		notes[index] = unread.Line
@@ -289,7 +291,7 @@ func (r *specFormRefusal) notes() []string {
 	return notes
 }
 
-func (r *specFormRefusal) plain() []specform.Finding {
+func (r *SpecFormRefusal) plain() []specform.Finding {
 	return PlainFindings(r.findings)
 }
 
@@ -301,15 +303,15 @@ func PlainFindings(findings []SpecFormFinding) []specform.Finding {
 	return plain
 }
 
-func (r *specFormRefusal) words() specform.Words {
+func (r *SpecFormRefusal) words() specform.Words {
 	return specform.Message(r.act, r.plain(), len(r.findings), r.more, r.notes()...)
 }
 
-func (r *specFormRefusal) Error() string {
+func (r *SpecFormRefusal) Error() string {
 	return r.words().String()
 }
 
-func (r *specFormRefusal) body(name string) SpecFormError {
+func (r *SpecFormRefusal) Body(name string) SpecFormError {
 	words := r.words()
 	body := SpecFormError{
 		Code:          name,
@@ -336,8 +338,8 @@ type TermsHold struct {
 // HoldTerms holds the terms until tx ends.
 func HoldTerms(tx pgx.Tx) TermsHold { return TermsHold{held: true, tx: tx} }
 
-func (f SpecForm) SpecFormOf(ctx context.Context, q Queryer, terms TermsHold, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
-	var result specFormResult
+func (f SpecForm) SpecFormOf(ctx context.Context, q wirekit.Queryer, terms TermsHold, documents []model.AskApprovalDocument, act specform.Act) (SpecFormResult, error) {
+	var result SpecFormResult
 	if len(f.Roots) == 0 && act != ActRead {
 		return result, nil
 	}
@@ -353,18 +355,18 @@ func (f SpecForm) SpecFormOf(ctx context.Context, q Queryer, terms TermsHold, do
 	for _, named := range documents {
 		artifact, err := ArtifactMetadata(ctx, q, named.ArtifactID)
 		if err != nil {
-			return specFormResult{}, err
+			return SpecFormResult{}, err
 		}
 		scope, err := f.specScopeOf(ctx, q, artifact)
 		if err != nil {
-			return specFormResult{}, err
+			return SpecFormResult{}, err
 		}
-		document := specFormDocument{artifact: artifact, version: named.Version, specScope: scope}
+		document := SpecFormDocument{artifact: artifact, version: named.Version, SpecScope: scope}
 		var extracted *specform.Extracted
 		if scope.InScope() || act == ActRead {
 			texts, err := judge.read(ctx, &document)
 			if err != nil {
-				return specFormResult{}, err
+				return SpecFormResult{}, err
 			}
 			extracted = &texts
 		}
@@ -374,7 +376,7 @@ func (f SpecForm) SpecFormOf(ctx context.Context, q Queryer, terms TermsHold, do
 	for index, extracted := range read {
 		if extracted != nil {
 			if err := judge.judge(ctx, &result.Documents[index], *extracted); err != nil {
-				return specFormResult{}, err
+				return SpecFormResult{}, err
 			}
 		}
 	}
@@ -382,15 +384,15 @@ func (f SpecForm) SpecFormOf(ctx context.Context, q Queryer, terms TermsHold, do
 }
 
 // refuseSpecForm judges documents (specFormOf) and answers the judgment, with a *specFormRefusal
-func (f SpecForm) RefuseSpecForm(ctx context.Context, q Queryer, terms TermsHold, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
+func (f SpecForm) RefuseSpecForm(ctx context.Context, q wirekit.Queryer, terms TermsHold, documents []model.AskApprovalDocument, act specform.Act) (SpecFormResult, error) {
 	result, err := f.SpecFormOf(ctx, q, terms, documents, act)
 	if err != nil {
-		return specFormResult{}, err
+		return SpecFormResult{}, err
 	}
 	if refusal := result.Refusal(act); refusal != nil {
 		held, err := refusal.heldTo(ctx, q)
 		if err != nil {
-			return specFormResult{}, err
+			return SpecFormResult{}, err
 		}
 		return result, held
 	}
@@ -398,7 +400,7 @@ func (f SpecForm) RefuseSpecForm(ctx context.Context, q Queryer, terms TermsHold
 }
 
 // (refuseSpecForm at ActApproval): a text of one of those documents that breaks the form refuses
-func (f SpecForm) ApprovalDocuments(ctx context.Context, q Queryer, terms TermsHold, request *model.AskApproval, document model.AskApprovalDocument, state string) ([]model.AskApprovalDocument, error) {
+func (f SpecForm) ApprovalDocuments(ctx context.Context, q wirekit.Queryer, terms TermsHold, request *model.AskApproval, document model.AskApprovalDocument, state string) ([]model.AskApprovalDocument, error) {
 	documents := []model.AskApprovalDocument{document}
 	if request != nil {
 		documents = make([]model.AskApprovalDocument, 0, len(request.Documents)+1)
@@ -422,7 +424,7 @@ func (f SpecForm) ApprovalDocuments(ctx context.Context, q Queryer, terms TermsH
 }
 
 func (f SpecForm) CarryBreaksForm(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument) (bool, error) {
-	if _, read := cachedViewerFrom(ctx, false); !read && len(f.Roots) != 0 {
+	if _, read := sightkit.CachedViewerFrom(ctx, false); !read && len(f.Roots) != 0 {
 		var err error
 		ctx, err = deferredCarryViewer(ctx, tx, document)
 		if err != nil {
@@ -430,7 +432,7 @@ func (f SpecForm) CarryBreaksForm(ctx context.Context, tx pgx.Tx, request *model
 		}
 	}
 	_, err := f.ApprovalDocuments(ctx, tx, HoldTerms(tx), request, document, "approved")
-	var refusal *specFormRefusal
+	var refusal *SpecFormRefusal
 	if errors.As(err, &refusal) {
 		return true, nil
 	}
@@ -439,7 +441,7 @@ func (f SpecForm) CarryBreaksForm(ctx context.Context, tx pgx.Tx, request *model
 
 type specFormJudge struct {
 	form           SpecForm
-	q              Queryer
+	q              wirekit.Queryer
 	terms          TermsHold
 	skip           map[string]bool
 	base           *specform.Context
@@ -454,7 +456,7 @@ type requestTerm struct {
 	specform.Term
 }
 
-func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (specform.Extracted, error) {
+func (j *specFormJudge) read(ctx context.Context, document *SpecFormDocument) (specform.Extracted, error) {
 	markdown, declared, err := specFormMarkdown(ctx, j.q, document.artifact, document.version)
 	if err != nil {
 		return specform.Extracted{}, err
@@ -479,7 +481,7 @@ func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (s
 	return extracted, nil
 }
 
-func (j *specFormJudge) judge(ctx context.Context, document *specFormDocument, extracted specform.Extracted) error {
+func (j *specFormJudge) judge(ctx context.Context, document *SpecFormDocument, extracted specform.Extracted) error {
 	context, err := j.baseContext(ctx, document.artifact.Project)
 	if err != nil {
 		return err
@@ -588,7 +590,7 @@ func (j *specFormJudge) baseContext(ctx context.Context, project string) (specfo
 	return base, nil
 }
 
-func specFormMarkdown(ctx context.Context, q Queryer, artifact model.Artifact, version int) (string, int, error) {
+func specFormMarkdown(ctx context.Context, q wirekit.Queryer, artifact model.Artifact, version int) (string, int, error) {
 	if tx, ok := q.(pgx.Tx); ok {
 		if markdown, queued := docs.QueuedVersionMarkdown(ctx, tx, artifact.ID, version); queued {
 			return markdown, 0, nil
@@ -596,7 +598,7 @@ func specFormMarkdown(ctx context.Context, q Queryer, artifact model.Artifact, v
 	}
 	stored, err := versions.Text(ctx, q, artifact.ID, version)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", 0, Errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, version)
+		return "", 0, wirekit.Errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, version)
 	}
 	if err != nil {
 		return "", 0, fmt.Errorf("read version %d of %s: %w", version, artifact.ID, err)
@@ -604,7 +606,7 @@ func specFormMarkdown(ctx context.Context, q Queryer, artifact model.Artifact, v
 	return stored.Text, stored.SchemaVersion, nil
 }
 
-func SpecFormStrings(ctx context.Context, q Queryer, query string) ([]string, error) {
+func SpecFormStrings(ctx context.Context, q wirekit.Queryer, query string) ([]string, error) {
 	rows, err := q.Query(ctx, query)
 	if err != nil {
 		return nil, err

@@ -1,4 +1,4 @@
-package core
+package speckit
 
 import (
 	"context"
@@ -6,18 +6,20 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func RestrictedPersonViewer(ctx context.Context) (model.Viewer, bool) {
-	viewer, carried := cachedViewerFrom(ctx, false)
+	viewer, carried := sightkit.CachedViewerFrom(ctx, false)
 	return viewer, carried && !viewer.Open
 }
 
-var projectNamedPeopleSQL = projectNamedPeopleQuery("$1", "$2", "$3")
+var projectNamedPeopleSQL = ProjectNamedPeopleQuery("$1", "$2", "$3")
 
-func projectNamedPeopleQuery(project, person, candidates string) string {
+func ProjectNamedPeopleQuery(project, person, candidates string) string {
 	return `
 with project_issues as (
 	select key, assignee from public.issues where project_key = ` + project + `
@@ -75,7 +77,7 @@ select distinct p.email from named join public.people p on p.email = named.email
 where ` + candidates + `::text[] is null or p.email = any(` + candidates + `)`
 }
 
-func ProjectNamedPeople(ctx context.Context, q Queryer, viewer model.Viewer, project string, candidates []string) ([]string, error) {
+func ProjectNamedPeople(ctx context.Context, q wirekit.Queryer, viewer model.Viewer, project string, candidates []string) ([]string, error) {
 	if project != "" && !viewer.Reads(project) {
 		project = ""
 	}
