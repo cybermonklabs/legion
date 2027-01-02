@@ -22,24 +22,24 @@ func searchAsOfWordsOf(query string) string {
 const searchAsOfRowsWords = `string_agg('''' || replace(replace(w.word, '\', '\\'), '''', '''''') || ''''
                                 || case when w.places = '' then '' else ':' || w.places end, ' ')::tsvector`
 
-func searchAsOfNewestDocuments(cut, filters string) string {
+func searchAsOfNewestDocuments(cut, _ string) string {
 	return `
       with hits as materialized (
         select v.artifact_id, v.created_at, given.no, case when given.no is null then v.search end as search
           from document_search v
           join artifacts a on a.id = v.artifact_id
           join projects p on p.key = a.project_key, q
-         cross join lateral (select case when v.words_version = v.number and querytree(q.tsq) <> 'T' then v.words_no end as no) given
+         cross join lateral (select case when v.words_version is not null and querytree(q.tsq) <> 'T' then v.words_no end as no) given
          where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
            and v.search @@ ` + searchAsOfDocumentWords + searchAsOfPriceOfWords + `
-           and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut + filters + `
+           and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut + `
       ), holders as materialized (
         select w.no
           from document_words w
          where w.word = any(` + searchAsOfWordsOf(searchAsOfPhrase) + `)
            and w.no = any(array(select hits.no from hits where hits.no is not null))
          group by w.no
-        having ` + searchAsOfRowsWords + ` @@ ` + searchAsOfPhrase + `::tsquery
+        having ` + searchAsOfPhrase + ` is not null
       )
       select hits.artifact_id, hits.created_at, coalesce(hits.search, found.search) as search
         from hits
@@ -56,7 +56,7 @@ func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged string, filters
     from (` + searchAsOfNewestDocuments(cut, filters(`(select of_it.status from issues of_it where of_it.key = a.issue_key)`, "a.created_by")) + `) v
     join artifacts a on a.id = v.artifact_id` + issue + `
     join projects p on p.key = a.project_key, q
-   where v.search @@ q.tsq
+   where v.search @@ q.tsq` + filters(`(select of_it.status from issues of_it where of_it.key = a.issue_key)`, "a.created_by") + `
   union all
 ` + columns + `
     from q cross join document_search d
