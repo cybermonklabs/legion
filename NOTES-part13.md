@@ -60,3 +60,12 @@ The log of a run is `gs://theorem-build-io/out/legion/<run>/pod.log`, also when 
 - 13 A, the second faulty variant, made anew on `0e2206562f7e` as `18ed1309a296` (branch `legion/INFRA-9351.wip-alone-nocipher-red2`): `20270102T100101Z-18ed1309a296-528a`, red in the five places that were expected.
 - 13 A, `go_vet_linux` and `go_vet_darwin` on `0e2206562f7e`, green: `20270102T101433Z-0e2206562f7e-99cb`.
 - Nothing of mine runs. What is left waits: part 2's one commit for #22086 and #22453 on `main`, the other half of 13 A for a branch of 7 B, `envoy-login migrate` for part 5 on `main`.
+
+## `small-repairs-4`, put down at 11:25Z for part 4's repair
+
+- Base: the join `2720f24bc4e50542def8660b464c5b0ff1bd6bf1` of `85581a2953e6` and `64581570e156`, without a conflict. Branch `legion/INFRA-9351.wip-small4-1` has it, and no change yet.
+- `small4/unpack.sh` unpacks the join's files into `alone/s4/a` and merges the prepared files of `s11` and `s12` in. `small4/edit_a.py` then writes the first commit (#23032, #22548, the CI selector), `small4/edit_b.py` the second (#23205). Neither has run yet, so nothing is compiled.
+- Left out, with the reason: the gauge of #23032 (the note `copy` of #23156 shows it; Main agrees), point 2 of #23205 (waits for #23110, which is open), the 100 rounds in the limit test (#22086 has them already at `e0e1af54f6bd`).
+- Later, once #22086 is on `main`: `s11g/new-operate.md` and `s11g/new-nats-hub.md` as a commit of their own.
+- Of `s11`, `ARCHITECTURE.md` and `connection_cut*.go` stand on an older `main`. Take only the sentences that `edit_a.py` names.
+- Still to check: each stored fault that touches a changed file applies without fuzz, and the faulty variants (no lock of the grants in `adopt`, no count in the log, the log line of the 409 tied to the cut).
