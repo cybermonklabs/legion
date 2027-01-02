@@ -33,7 +33,7 @@ func TestTheCandidateKeepsTheWorkerThePinnedBuildStartedLive(t *testing.T) {
 	fixtureenv.Live(t)
 	const repository = "acme/widgets"
 	nats := testnats.InProcessURL(t)
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, env: createsStaged})
 	cfg := workflowConfig(t, nats)
 	cfg.PostgresDSN = testdb.PlainDatabase(t, "legion_pinned_build_takeover")
 	cfg.DispatchURL = board.base
@@ -61,7 +61,7 @@ func TestTheCandidateKeepsTheWorkerThePinnedBuildStartedLive(t *testing.T) {
 		} `json:"artifact"`
 	}
 	dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
-		map[string]string{"name": "plan.md", "content": ":::plan_task{#work role=\"implementer\" merges=\"false\" workspace=\"worktree\"}\nImplement the change.\n:::\n"}, &document)
+		map[string]string{"name": "plan.md", "content": ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nImplement the change.\n:::\n"}, &document)
 	status, body := earlier.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
 		GrantID: earlier.grant(architect, key), Issue: key, ArtifactID: document.Artifact.ID, Version: 1}, false)
 	if status != http.StatusOK {
