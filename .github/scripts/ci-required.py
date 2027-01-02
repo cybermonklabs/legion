@@ -299,9 +299,12 @@ SERVER_FILES = {
         'bun_test': {
             *(DISPATCH + f'/text/testdata/dispatch-{name}.json' for name in (
                 'block-id-encodings', 'code-ranges', 'text-references')),
-            ENVOY + '/internal/contracts/dispatch_issue_status.go', PMDOC + '/block_views_generated.go',
-            PMDOC + '/testdata/ask-block-scanner.json', PMDOC + '/testdata/block-pointer-values.json'},
-        'check_go': {ENVOY + '/**/*generated.go', DISPATCH + '/text/dashboard-pages.json'},
+            PMDOC + '/block_views_generated.go', PMDOC + '/testdata/ask-block-scanner.json',
+            PMDOC + '/testdata/block-pointer-values.json'},
+        'check_go': {DISPATCH + '/' + name for name in (
+            'api/apitest/issue_tree_history_fields_generated.go', 'legion/state_wire_generated.go',
+            'pmdoc/schema_generated.go', 'rolesend/causes_generated.go', 'text/dashboard-pages.json',
+            'toolspec/dispatch_tool*_generated.go', 'webcaps/generated.go')},
     },
     PMDOC + '/gen': {'check': {BLOCK_SCHEMA, *(PMDOC + '/testdata/' + name for name in (
         'browser-attributes.json', 'corpus/*.md', 'engine-answers.json', 'fixtures.json', 'plan-with-pull-request.json',
@@ -323,16 +326,6 @@ for package, tests in SERVER_FILES.items():
     for test, files in tests.items():
         for file in files:
             PATH_READERS.setdefault(re.compile(fnmatch.translate(file)), {}).setdefault(package, set()).add(test)
-SERVER_FILE_PACKAGES = (
-    'packages/contracts', 'packages/envoy-client', 'packages/proof-editor',
-    *(ENVOY + '/' + name for name in (
-        'internal/bus', 'internal/cipherclient', 'internal/contracts', 'internal/contracts/keyshape', 'internal/prtext',
-        'launcherwire', 'listenerwire', 'listenerwire/native', 'natscred', 'rolecaller')),
-    *(DISPATCH + '/' + name for name in (
-        'api', 'api/apitest', 'asof', 'legion', 'model', 'pmdoc', 'pmdoc/gen', 'refs', 'rolesend', 'text', 'toolspec',
-        'webcaps')),
-)
-PATH_READERS[re.compile(rf'({"|".join(SERVER_FILE_PACKAGES)})/BUILD\.bazel')] = {'': {'ci_selector_server_files_test'}}
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 MUTANTS = tuple(f':(glob){tree}/**/testdata/mutants/*.patch' for tree in (ENVOY, DISPATCH_MODULE))
 # A pattern, so that the BUILD file alone holds the number of parts.
@@ -348,19 +341,22 @@ RELATED_TESTS = {
     'packages/daemon/cmd/legiond': {'legiond_test'},
     'packages/envoy/infra/core': {'core_test'},
     'packages/envoy/infra/gcp': {'gcp_test'},
-    CENSUS: {'issue_key_census_test'},
+    CENSUS: {'issue_key_census_test'} | MIGRATION_READERS[CENSUS],
     SIGHT_WALK: SIGHT_WALK_PARTS,
     DEAD_CODE: {'deadcode_test', 'unused_test'},
-    **dict.fromkeys(PLUGINS, SCHEMAS_AT_IMPORT),
-    **REMOVED_ROUTE_READERS,
+    **MODULE_READERS,
+    **API_DOCUMENT_READERS,
+    'scripts/e2e/lib': E2E_PROGRAM_READERS['scripts/e2e/lib'] | E2E_SCRIPT_READERS['scripts/e2e/lib'],
+    **{package: set(tests) for package, tests in SERVER_FILES.items()},
+    **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) | SERVER_FILES.get(plugin, {}).keys()
+       for plugin in PLUGINS},
+    ENVOY + '/cmd/dispatch': set().union(*(readers[ENVOY + '/cmd/dispatch'] for readers in (
+        API_DOCUMENT_READERS, MIGRATION_READERS, REMOVED_ROUTE_READERS))),
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
     STORE_CHECK: {'legion-store-check_test'},
     DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
 }
-for readers in PATH_READERS.values():
-    for package, names in readers.items():
-        RELATED_TESTS[package] = RELATED_TESTS.get(package, set()) | names
 
 
 def within(package, tree):
