@@ -242,17 +242,18 @@ func TestAConvertedMergersNextAttemptIsAConvertedMergerToo(t *testing.T) {
 // commit, which Dispatch accepts too.
 //
 // The daemon's import writes no GitHub ids into a placement (legacyTaskWorkflow.placement). When
-// the implementer's launch holds none, no observation delivers its work (R34), and the merger's
-// report with the merge commit is accepted when the merged head holds the implementer's report:
-// the merger's pass stands, and the work stays undelivered. When the implementer reported another
-// commit than the merged head, that report is refused.
+// the implementer's launch holds none, the merge delivers its work only when the project had
+// recorded the repository's id at the import. Without that id no observation delivers the work
+// (R34), and the merger's report with the merge commit is accepted when the merged head holds the
+// implementer's report: the merger's pass stands, and the work stays undelivered. When the
+// implementer reported another commit than the merged head, that report is refused.
 func TestAConvertedMergerReportsTheMergeCommitOfItsPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name              string
-		merge, unanchored bool
-		reported          string
-		want              int
+		name                        string
+		merge, unanchored, recorded bool
+		reported                    string
+		want                        int
 	}{
 		{name: "with the merge commit", merge: true, want: http.StatusOK},
 		{name: "with no merge commit", want: http.StatusOK},
@@ -260,6 +261,8 @@ func TestAConvertedMergerReportsTheMergeCommitOfItsPullRequest(t *testing.T) {
 		{name: "with no merge commit, from an implementer whose launch holds no GitHub ids", unanchored: true, want: http.StatusOK},
 		{name: "with the merge commit of a head without the report of an implementer whose launch holds no GitHub ids", merge: true,
 			unanchored: true, reported: apitest.LifecycleNextHead, want: http.StatusConflict},
+		{name: "with the merge commit, from an implementer whose launch holds no GitHub ids in a repository whose id the project recorded",
+			merge: true, unanchored: true, recorded: true, want: http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -274,6 +277,10 @@ func TestAConvertedMergerReportsTheMergeCommitOfItsPullRequest(t *testing.T) {
 				placement := attempts[0]["launches"].([]map[string]any)[0]["placement"].(map[string]any)
 				delete(placement, "repository_id")
 				delete(placement, "pull_id")
+				if !tc.recorded {
+					apitest.SeedExec(t, f.Database, "remove the id of the repository that the project recorded",
+						`delete from project_repository_ids where repo = $1`, apitest.SettlementRepo)
+				}
 			}
 			if tc.reported != "" {
 				attempts[0]["report"].(map[string]any)["commit"] = tc.reported
@@ -292,11 +299,12 @@ func TestAConvertedMergerReportsTheMergeCommitOfItsPullRequest(t *testing.T) {
 				return
 			}
 			receipt := f.ReportFor(t, merger, binding, worker, facts)
-			w := f.Workflow(t)
+			w, delivered := f.Workflow(t), !tc.unanchored || tc.recorded
 			if kept := apitest.TaskAttemptIn(t, w, merger); kept.Report == nil || kept.Report.ID != receipt.ID || !kept.PassStands ||
-				apitest.TaskAttemptIn(t, w, work).Delivered == tc.unanchored {
+				apitest.TaskAttemptIn(t, w, work).Delivered != delivered {
 				t.Fatalf("the converted merger's report %s left the merger %+v and the implementer's work %+v; want the merger's pass "+
-					"standing and the work delivered only when its launch holds GitHub ids (%t)", receipt.ID, kept, apitest.TaskAttemptIn(t, w, work), !tc.unanchored)
+					"standing and the work delivered only when its launch holds GitHub ids or the project recorded the repository's id (%t)",
+					receipt.ID, kept, apitest.TaskAttemptIn(t, w, work), delivered)
 			}
 		})
 	}
