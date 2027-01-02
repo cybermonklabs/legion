@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `internal/rolemove` holds the steps by which a group of roles moves between the listener and the
+  role service, in both directions: which write comes next, when a start ends, and why. It declares
+  an interface for a side and one for the groups' records, and `internal/rolemovetest` holds both as
+  fakes. No program uses it yet, so this release moves no group.
+time: 2027-01-02T04:35:00Z
+custom:
+  Issue: INFRA-8535

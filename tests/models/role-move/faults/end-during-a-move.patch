@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -108,7 +108,7 @@
+     else "done"
+ 
+   pure def mayEnd(side: str, byMover: bool, note: Note, cutoff: int): bool = and {
+-    note.side != MOVING, not(note.started), not(cutOff(note.side, note, cutoff)), byMover implies note.side == side,
++    note.side != MOVING, not(cutOff(note.side, note, cutoff)), byMover implies note.side == side,
+   }
+ 
+   pure def isDone(place: int, e: Entry): bool = e.era < place

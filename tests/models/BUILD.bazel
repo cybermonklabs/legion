@@ -42,6 +42,16 @@ _ROLE_SERVICE_LEGS = [
     "role-service/tests",
 ]
 
+# Their targets are in //packages/envoy/modelreplay/rolemove.
+_ROLE_MOVE_LEGS = [
+    "role-move",
+    "role-move-lost",
+    "role-move-plain",
+    "role-move-records",
+    "role-move-runs",
+    "role-move-small",
+]
+
 _MANIFEST_READS = _CATALOG_READS + [
     "//:go_work",
     "//bazel/go:nats_server_stamp.bzl",
@@ -91,6 +101,14 @@ filegroup(
 
 # keep
 filegroup(
+    name = "role_move_model_reads",
+    testonly = True,
+    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/modelreplay/rolemove:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "publish_order_model_reads",
     testonly = True,
     srcs = _CATALOG_VALIDATION_READS + [
@@ -124,7 +142,7 @@ with_tools_test(
         "validate",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
-    ] + AGENTSESSION_PART_IDS + _ROLE_SERVICE_LEGS + list(WAY_A_LEGS) + list(WAY_A_TLC_LEGS),
+    ] + AGENTSESSION_PART_IDS + _ROLE_SERVICE_LEGS + _ROLE_MOVE_LEGS + list(WAY_A_LEGS) + list(WAY_A_TLC_LEGS),
     data = _CATALOG_VALIDATION_READS + [
         "matrix-leg.sh",
         ":quint_pin_row",
@@ -415,6 +433,17 @@ exports_files(
 # keep
 exports_files(
     [
+        "role-move/role_move.qnt",
+        "role-move/role_move_checks.qnt",
+    ],
+    visibility = [
+        "//packages/envoy/modelreplay/rolemove:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
         "role-service/role_service.qnt",
         "role-service/role_service_checks.qnt",
     ],
@@ -501,6 +530,7 @@ filegroup(
         "lock-order/**",
         "notice-delivery/**",
         "role-epoch/**",
+        "role-move/**",
         "role-service/**",
         "stall-notice-envoy/**",
         "way-a/**",

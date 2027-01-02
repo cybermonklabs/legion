@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -587,7 +587,7 @@
+     val there = other(p.leaves)
+     val place = if (p.leaves == LISTENER) p.number + 1 else p.number
+     val w = opened(now, { number: p.number + 2, side: there, leaves: NOBODY, started: true })
+-    val rest = now.box.get(LISTENER).select(e => not(own(e)) or (not(isDone(place, e)) and not(voids(p).contains(e.of))))
++    val rest = now.box.get(LISTENER).select(e => not(own(e)) or not(isDone(place, e)))
+     val gone = now.box.get(LISTENER).select(e => own(e) and isDone(place, e))
+     val after = {
+       ...w, place: place, done: if (p.leaves == LISTENER and w.setting.loses.contains("roles")) gone else [], box: w.box.set(LISTENER, rest), apart: false,

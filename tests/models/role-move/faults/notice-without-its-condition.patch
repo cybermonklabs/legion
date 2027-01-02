@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -315,7 +315,7 @@
+     }
+ 
+   action notice(a: Act): bool = all {
+-    a.kind == "end", a.at == "tells", storeTakes(a.cutoff, standing(now.mailCut.get(LISTENER))),
++    a.kind == "end", a.at == "tells",
+     become(endedAt(now, LISTENER, a.of), withoutSends(a.of).exclude(Set(a)), movers),
+   }
+ 

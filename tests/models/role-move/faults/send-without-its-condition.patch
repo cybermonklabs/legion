@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -114,7 +114,7 @@
+   pure def isDone(place: int, e: Entry): bool = e.era < place
+ 
+   /// The store compares the cutoff that a message names with the one that stands.
+-  pure def storeTakes(named: int, stands: int): bool = named == stands
++  pure def storeTakes(named: int, stands: int): bool = true
+ 
+   /// The newest note that named the side is the best of all that did. After a loss no read at the leader is old. Before
+   /// one it can be, so that the cutoffs alone have to hold.

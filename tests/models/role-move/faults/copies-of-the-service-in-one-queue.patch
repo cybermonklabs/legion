@@ -1,0 +1,11 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -218,7 +218,6 @@
+     val b = w.box.get(side)
+     b.indices().filter(j => and {
+       j < i, b[j].at == b[i].at, b[j].ends == NO_MARK, not(w.seen.contains(b[j].of)),
+-      own(b[j]) == own(b[i]),
+     }).map(j => b[j])
+ 
+   /// A message comes to the holder that the store names, for the first time, or once more to a wrong one.

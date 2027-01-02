@@ -1,0 +1,11 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -103,7 +103,6 @@
+ 
+   pure def lookSays(act: str, sameCutoff: bool, cutoff: int, sameNote: bool, record: str): str =
+     if (not(sameCutoff)) "again"
+-    else if ((act != "renewal" or cutoff == 0) and not(sameNote)) "again"
+     else if (record == "replaced" or (record == "renewed" and act == "release")) "replaced"
+     else "done"
+ 

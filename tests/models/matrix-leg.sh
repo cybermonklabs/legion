@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='usage: matrix-leg.sh run <models> <leg id> [ci|deep] | matrix-leg.sh part <models> <model>/<leg> | matrix-leg.sh validate <models> <tool rows> <model>/<leg>...'
+usage='usage: matrix-leg.sh run <models> <leg id> [ci|deep] | matrix-leg.sh part <models> <model>/<leg> | matrix-leg.sh validate <models> <tool rows> <leg id>...'
 mode=${1:?$usage}
 models=${2:?$usage}
 shift 2
@@ -59,8 +59,8 @@ case $mode in
     cp "$1" .github/ci-tools.yaml
     shift
     "$models" validate
-    way_a=$(jq -r '.models[].id | select(startswith("way-a-"))' tests/models/manifest.json)
-    selected=$(for model in agentsession role-service $way_a; do
+    split=$(jq -r '.models[].id | select(startswith("way-a-") or startswith("role-move"))' tests/models/manifest.json)
+    selected=$(for model in agentsession role-service $split; do
       "$models" select --depth ci --model="$model" | jq -r '.[].id'
     done | LC_ALL=C sort)
     declared=$(printf '%s\n' "$@" | LC_ALL=C sort)
