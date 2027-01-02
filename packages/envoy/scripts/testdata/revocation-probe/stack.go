@@ -105,25 +105,20 @@ func standUp(dir string) (*issuer, string, error) {
 	return iss, path, err
 }
 
-// --- A Dispatch for the hold gate ------------------------------------------------------------------
+// --- A Dispatch for project-access checks ---------------------------------------------------------
 
-// dispatchStand answers the broker's project-access client as Dispatch's access routes answer it
-// (internal/cipher/projectaccess), as an IAP deployment's Dispatch does: every person a full
-// member who sees every project and is not held until an hour after the answer's as_of
-// (not_held_until). A person marked undeadlined is answered not held with no deadline, which a
-// broker under BROKER_HOLD_REQUIRES_DEADLINE holds uncheckable (internal/cipher/hold, notHeld,
-// errNoDeadline), as the in-process batch test sets its uncheckable person up
-// (internal/cipher/api, newBatchBroker with requireDeadline). It holds every caller to its one
-// bearer.
+// dispatchStand serves all projects and member kinds. It can also send a legacy held answer
+// for one person so the probe can check that the ordinary broker ignores that field.
+// Every caller must present the stand-in's bearer.
 type dispatchStand struct {
 	url, token string
 
-	mu          sync.Mutex
-	undeadlined map[string]bool
-	asOf        time.Time
+	mu   sync.Mutex
+	held map[string]bool
+	asOf time.Time
 }
 
-// notHeldFor is how long after its as_of the stand's not-held answer is served.
+// notHeldFor is the legacy deadline carried beside an unheld answer.
 const notHeldFor = time.Hour
 
 func newDispatchStand() (*dispatchStand, error) {
@@ -131,18 +126,18 @@ func newDispatchStand() (*dispatchStand, error) {
 	if err != nil {
 		return nil, fmt.Errorf("bind the Dispatch stand-in: %w", err)
 	}
-	s := &dispatchStand{url: "http://" + listener.Addr().String(), token: "dispatch-access-" + randomText(16), undeadlined: map[string]bool{}}
+	s := &dispatchStand{url: "http://" + listener.Addr().String(), token: "dispatch-access-" + randomText(16), held: map[string]bool{}}
 	server := &http.Server{Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = server.Serve(listener) }()
 	standTB{}.Cleanup(func() { _ = server.Close() })
 	return s, nil
 }
 
-// setNoDeadline makes the person route answer person not held with no deadline.
-func (s *dispatchStand) setNoDeadline(person string) {
+// setHeld adds a legacy hold to the person's project-access answer.
+func (s *dispatchStand) setHeld(person string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.undeadlined[person] = true
+	s.held[person] = true
 }
 
 func (s *dispatchStand) serve(w http.ResponseWriter, r *http.Request) {
@@ -176,10 +171,10 @@ func (s *dispatchStand) serve(w http.ResponseWriter, r *http.Request) {
 			asOf = s.asOf.Add(time.Microsecond)
 		}
 		s.asOf = asOf
-		undeadlined := s.undeadlined[person]
+		held := s.held[person]
 		s.mu.Unlock()
-		answer := map[string]any{"person": person, "member_kind": "full", "held": false, "as_of": asOf.Format(time.RFC3339Nano)}
-		if !undeadlined {
+		answer := map[string]any{"person": person, "member_kind": "full", "held": held, "as_of": asOf.Format(time.RFC3339Nano)}
+		if !held {
 			answer["not_held_until"] = asOf.Add(notHeldFor).Format(time.RFC3339Nano)
 		}
 		write(http.StatusOK, answer)

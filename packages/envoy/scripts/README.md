@@ -87,6 +87,11 @@ CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" REVOCATION_
   bash scripts/revocation-check.sh loss
 ```
 
+Tokens mode checks that the ordinary broker serves Lee in both scalar and batch introspection
+after the Dispatch stand-in reports a legacy hold. The API test
+`TestABatchMatchesSingleIntrospectionForEveryTokenShape` exercises per-item hold errors with
+a fake hold source.
+
 Loss mode is tenfold's load beside the real `dispatch` and `listener`, which the script builds from this checkout.
 In each phase three people lose access: one is taken off a private project, one project turns private, and one person becomes a restricted member.
 Both servers must refuse each of their tokens at most 10 s after the loss.
