@@ -208,7 +208,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_envoy_sessions"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_sessions"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_sessions.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_known_sessions"}
+      {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_known_sessions"}
       {"accounts": ["CLIENTS", "MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_known_sessions.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>"}
@@ -1002,6 +1002,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.wake"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.wake"}}
       {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.legion.wake"}}
+      {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.INFO.KV_envoy_known_sessions"}}
       {"stream": {"account": "ROLELEASES", "subject": "_INBOX_envoy.role-storage.service.roleleases.>"}}
     ]
   }

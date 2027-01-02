@@ -141,11 +141,11 @@ func TestTheRoleMoveCensusLoginListsConnectionsAndNothingElse(t *testing.T) {
 	var list server.ServerAPIConnzResponse
 	require.NoError(t, json.Unmarshal(answer.Data, &list))
 	require.NotNil(t, list.Data, "%s", answer.Data)
-	accounts := map[uint64]string{}
+	users := map[uint64]string{}
 	for _, connection := range list.Data.Conns {
-		accounts[connection.Cid] = connection.Account
+		users[connection.Cid] = connection.AuthorizedUser
 	}
-	require.Equal(t, config.GlobalNATSAccount, accounts[cid], "it reads the connections of another account: %s", answer.Data)
+	require.Equal(t, "role-move/"+placementAccountOf(config.NATSRoleMove), users[cid], "it reads the connections of another account: %s", answer.Data)
 
 	one := "$SYS.REQ.SERVER." + list.Server.ID + "."
 	requireRefused(t, census, []string{

@@ -183,6 +183,7 @@ func sizedSubjects(t *testing.T) []answerSubject {
 		for _, phase := range []natsgrant.OperatorPhase{"released", "prepare", "held"} {
 			subjects = append(subjects, answerSubject{kind: "operator", user: natscred.ServiceUser, phase: phase, step: step})
 		}
+		subjects = append(subjects, answerSubject{kind: "role-move", user: natscred.RoleMoveCensusUser, step: step})
 		held := []string{natscred.HoldCensusUser}
 		for user := range storeOperatorUsers[string(step)] {
 			held = append(held, user)

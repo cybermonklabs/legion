@@ -6,7 +6,10 @@ body: |-
   belong on the new servers. `role-move-census` sits in the hub's system account and may send the
   `CONNZ` request to all servers alone, so that no move starts while an older listener is connected. It
   cannot end a connection. Servers with the tag `envoy-layout-native` admit neither user.
-  Deploy a broker that knows the kind before you add an entry: an older broker refuses to start.
+  The file of a hub with an account layout step gets one new export, and the hub takes it by a restart
+  of its servers and not by a reload. Until then the tool's question for the known sessions is answered
+  at once with "no responders". Deploy the hubs and the brokers, in either order, before you add an
+  entry: an older broker refuses to start.
 time: 2027-01-02T04:05:00Z
 custom:
     Issue: INFRA-8535
