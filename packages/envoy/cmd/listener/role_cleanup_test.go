@@ -321,6 +321,47 @@ func TestASessionThatADamagedRowRefusesAndRenewsGivesItsPrivateRoleBack(t *testi
 	}
 }
 
+func TestARegistrationWithUnknownRightsLeavesItsSessionThePrivateRoleUntilTheNextOne(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	rig.cleansUp(t)
+	held := rig.takes(t, rig.register(t, sidesHolder, "epoch-1", "INFRA", "PRIV"), sidesHolder, sidesPrivate)
+	other := rig.register(t, sidesOther, "epoch-1", "INFRA")
+	rig.takes(t, other, sidesOther, sidesSecret)
+	rig.makePrivate(t, "PRIV")
+	entries, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := entries.Purge(sidesHolder); err != nil {
+		t.Fatal(err)
+	}
+	open := rig.deps.known
+	mailAuthorizationKnownStore(t, rig.privateRig, knownStoreNotOpen)
+	body, err := json.Marshal(registrationOf(sidesHolder))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rig.passAfter(t, func() {
+		requireStatus(t, rig.callShared(t, http.MethodPost, cleanupRegister, string(body)), http.StatusOK, "the registration without a token while its known record cannot be read")
+		rig.heartbeat(t, other, sidesOther, "epoch-1")
+	})
+	if entry := leaderEntry(t, rig.privateRig, sidesHolder); entry.ScopeRecorded() {
+		t.Fatalf("UNKNOWN: the registration recorded what its session may hold: %v", entry.Projects)
+	}
+	rig.requireLease(t, "after the registration with unknown rights", sidesPrivate, sidesHolder, held)
+	rig.requireFree(t, "after the registration beside it, whose token names other projects,", sidesSecret)
+
+	rig.deps.known = open
+	rig.rebuildRoutes()
+	rig.endPause(t, roleCleanupPause)
+	rig.passAfter(t, func() {
+		rig.heartbeat(t, signSidesSession(t, rig.broker, rig.caller.JKT(), sidesHolder, sidesPerson, "", "INFRA"), sidesHolder, "epoch-1")
+	})
+	rig.requireFree(t, "after the session's next registration, whose token names other projects,", sidesPrivate)
+}
+
 func TestARoleThatCannotBeGivenBackNowWaitsForItsSessionsNextRegistration(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

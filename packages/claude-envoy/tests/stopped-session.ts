@@ -1028,6 +1028,18 @@ export async function claudeProcess(
   )
   claude.refreshStopState?.()
   await nextTurn()
+  const holdSave = (isHeld: (record: SavedBatch[number]) => boolean) => {
+    const opening = openings.at(-1)
+    if (opening === undefined) throw new Error("the session has no records open")
+    const reached = Promise.withResolvers<void>()
+    const letIn = Promise.withResolvers<void>()
+    opening.beforeSave = async (batch) => {
+      if (!batch.some(isHeld)) return
+      reached.resolve()
+      await letIn.promise
+    }
+    return { reached: reached.promise, letIn: letIn.resolve }
+  }
   let relayed = 0
   const switchTo = async (next: string): Promise<void> => {
     await writeSessionHandoff(handoff, next)
@@ -1147,18 +1159,8 @@ export async function claudeProcess(
         },
       }
     },
-    holdHandOverSave() {
-      const opening = openings.at(-1)
-      if (opening === undefined) throw new Error("the session has no records open")
-      const reached = Promise.withResolvers<void>()
-      const letIn = Promise.withResolvers<void>()
-      opening.beforeSave = async (batch) => {
-        if (!batch.some(({ kind }) => kind === "hand-over")) return
-        reached.resolve()
-        await letIn.promise
-      }
-      return { reached: reached.promise, letIn: letIn.resolve }
-    },
+    holdSave,
+    holdHandOverSave: () => holdSave(({ kind }) => kind === "hand-over"),
     refuses(what: Opening["refuses"]) {
       const opening = openings.at(-1)
       if (opening === undefined) throw new Error("the session has no records open")
