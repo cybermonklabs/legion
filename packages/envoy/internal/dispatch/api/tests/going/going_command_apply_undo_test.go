@@ -627,11 +627,11 @@ func TestARowThatOutwaitedItsLimitIsCarriedOutOnTheIssueThatItFindsThen(t *testi
 	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
 	row := run.Rows[0]
 	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), issue)
-	ended := make(chan rowEnding, 1)
+	ended := make(chan e4PlanCallResult, 1)
 	go func() {
 		answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
 			Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
-		ended <- rowEnding{answer, err}
+		ended <- e4PlanCallResult{answer, err}
 	}()
 	testwait.Until(t, "the busy issue to refuse a try of the row", func() (int, bool) {
 		select {
