@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  An agent that starts without a token keeps its waiting private messages, its private topics and its
+  private roles also where the session's known-session record does not decode.
+  The listener leaves such a record as it is, and the private messages wait until the agent registers
+  with a token.
+  A topic pattern that such a start adds is left out where it cannot stand beside a private topic that
+  the agent follows, and the answer names the pattern.
+  A caller without a token is told that private topics were removed or private roles were released,
+  and the listener's log holds their names.
+time: 2027-01-02T07:30:00Z
+custom:
+  Issue: INFRA-9504

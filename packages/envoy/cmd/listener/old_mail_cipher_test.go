@@ -1147,6 +1147,19 @@ func TestAStartWithoutATokenWritesARecordThatDoesNotDecodeAgainWhereNothingIsPri
 	}
 }
 
+func TestAStartWithoutATokenOverARecordThatDoesNotDecodeIsJudgedByTheEntryTheLeaderHolds(t *testing.T) {
+	t.Parallel()
+	r := newCipherMailRig(t)
+	const id = "ses_mail_unread_leader"
+	requireStatus(t, r.startWithoutToken(t, id, infraEvent), http.StatusOK, id+"'s first registration, without a token")
+	r.deps.sessions.StopWatch()
+	rewriteWithout(t, r.harness.client.JS(), bus.SessionBucket, id, "credential_at")
+	requireUnchanged := r.breakRecord(t, id)
+
+	requireStatus(t, r.startWithoutToken(t, id), http.StatusOK, "a start without a token over a record that does not decode")
+	requireUnchanged("a start without a token where the leader's entry records no credential")
+}
+
 func TestAStartWithoutATokenKeepsAStoredPrivateTopicAndLeavesItsOwnWildcardOut(t *testing.T) {
 	t.Parallel()
 	r := newCipherMailRig(t)

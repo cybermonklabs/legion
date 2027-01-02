@@ -3974,6 +3974,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No listener recreates a copied bucket, but operator provisioning is not an atomic write fence.
   `RegistrationBucket` checks the incarnation after the write for optional proof metadata, not as a pre-write fence.
   A full registration admitted over unreadable metadata replaces it only at the exact admitted revision, using its supplied complete record and no unverified layout for chunk deletion.
+  A registration without a token leaves a record of which nothing decodes as it stands where a project is private ("A registration without a token says", below).
 
 - An unknown-outcome removal attempts forced reconciliation within its budget before returning `503`, including remove-all, administrator DELETE, named removal, private refusal and edge prune; a conclusively empty remove-all replay does not force a known-record write.
   An attempted repair that also fails can leave stale known topics beside an empty row under its truthful `503`; a later held registration whose own reconciliation also fails can retain that stale metadata until a successful reconciliation.
@@ -4088,9 +4089,20 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A registration without a token says that its session may see no private project only where the listener could read the session's known-session record, or where the entry that it replaces already says so.
   Where that record names a private project, the listener refuses the registration with 403, as it does where the record holds a key, so the session's waiting messages, topics and roles stay for its next registration with a token.
-  Where the listener cannot read the record, it admits the registration and records no credential on the entry (`session.SessionEntry.WithoutCredential`): private messages wait, public ones reach the session, and its private topics and roles stay and are left out of the answer.
-  In that state the listener refuses a role claim without a token, also of a public role: with 503 while it cannot read the record, and then with 404.
+  A damaged record whose head decodes names its projects and its key there, so the listener decides by it.
+  Where the listener cannot read the record, it admits the registration and records no credential on the entry (`session.SessionEntry.WithoutCredential`): private messages wait, public ones reach the session, and its private topics and roles stay.
+  Where a project is private, a record of which nothing decodes counts as one that the listener cannot read (`session.Admission.Unread`), and that registration leaves the record as it stands (`session.Admission.LeavingRecord`).
+  In that state the answer leaves out each stored topic that names a private project, the session's own inbox of that project too, and its folder is the one that the registration itself names.
+  Where the consumer's filter cannot carry a wildcard of the registration beside such a stored topic, the stored topic stays, and the wildcard is left out and named in a warning (`planWithoutLeftOut`).
+  A registration without a token that names a topic of a private project is answered 503 `known_record_unreadable` in that state.
+  Where a project is private, the listener refuses a role claim without a token in that state, also of a public role: with 503 while it cannot read its known-session store, and otherwise with 404.
+  Where no project is private, it takes the claim.
   The next registration after the record can be read ends that state: it is refused, or it brings a token, or it drops the private messages that waited.
+  Where the record does not decode, a registration with a token ends that state, since it writes the record again, and so does the end of the record, by an operator's deletion or the bucket's maximum age.
+
+- The listener tells a caller without a token that it removed private topics or released private roles in one warning each, without their names, and a release that failed is answered without the role's name too.
+  The listener's log holds the names.
+  A caller with a token that does not name the project is told each topic and role.
 
 - A listener ends a frame that a session may not have only once it has read that its copy of the session entries holds everything stored there before the frame (`storedEntries`, `cmd/listener/stored_entries.go`).
   A session can register through another edge, or another replica of an ordinary listener, and until this one's copy has that entry, it names the earlier projects, and at an edge the admission agrees with it, so nothing else here tells that the session may have the frame.

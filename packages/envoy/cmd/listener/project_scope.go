@@ -370,11 +370,19 @@ func roleNameOfProjects(role string, projects []string) (contracts.RoleClaimName
 	return claim, err == nil && slices.Contains(projects, claim.Project)
 }
 
-func (h *edgeTopicHold) releasedRoleWarning(role string) string {
-	if h.private != nil {
-		return fmt.Sprintf("role %s was released and not renewed: it works for a private project the access token does not name", role)
+func (h *edgeTopicHold) releasedRoleWarnings(released []string) []string {
+	if len(released) > 0 && h.tokenless {
+		return []string{"roles of private projects were released and not renewed: the registration carries no access token that names their projects"}
 	}
-	return fmt.Sprintf("role %s was released and not renewed: a session at the edge holds only roles of %s", role, strings.Join(h.projects, ", "))
+	warnings := make([]string, 0, len(released))
+	for _, role := range released {
+		if h.private != nil {
+			warnings = append(warnings, fmt.Sprintf("role %s was released and not renewed: it works for a private project the access token does not name", role))
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf("role %s was released and not renewed: a session at the edge holds only roles of %s", role, strings.Join(h.projects, ", ")))
+	}
+	return warnings
 }
 
 const edgeReleaseFailedPrefix = "envoy: a role claim of a project the session's token does not list could not be released and stands, so the session is not registered here"
@@ -383,6 +391,9 @@ func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http
 	if errors.Is(err, errPrivateProjectsUnknown) {
 		privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusal.PrivateProjectsUnknown)
 		return
+	}
+	if _, bound := brokerCaller(r); !bound {
+		err = &edgeHolderHidden{text: "the release of a private project's role failed", err: err}
 	}
 	if !storeAnswered(ctx, err) {
 		refusals.writeBusUnavailable(w, r, refusal.EdgeBusUnavailable, err)
@@ -472,10 +483,11 @@ type edgeTopicHold struct {
 	presence      *presenceWriter
 	scanCause     error
 	scopeUnknown  bool
+	tokenless     bool
 }
 
 func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, private *privateProjects, sessionID string, logger *logging.Logger, clk clock.Clock, budgetEnds time.Time) *edgeTopicHold {
-	caller, _ := brokerCaller(r)
+	caller, bound := brokerCaller(r)
 	projects, held := heldProjects(r)
 	if held {
 		return &edgeTopicHold{sessionID: sessionID, projects: projects, tokenProjects: caller.NamedProjects(), repositories: repositories, logger: logger, clock: clk, budgetEnds: budgetEnds}
@@ -484,7 +496,7 @@ func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, private *
 	if hold == nil {
 		return nil
 	}
-	return &edgeTopicHold{sessionID: sessionID, projects: hold.allowed, tokenProjects: hold.issued, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds}
+	return &edgeTopicHold{sessionID: sessionID, projects: hold.allowed, tokenProjects: hold.issued, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds, tokenless: !bound}
 }
 
 func edgeTopicRule(sessionID string, projects []string, topic string) (reason, owner, name string) {
@@ -600,11 +612,15 @@ func (h *edgeTopicHold) refusal(ctx context.Context, topics []string) (*edgeRefu
 
 func (h *edgeTopicHold) scopeIsUnknown() bool { return h != nil && h.scopeUnknown }
 
+func (h *edgeTopicHold) cannotTell(standing session.SessionEntry, now time.Time) bool {
+	return h != nil && h.tokenless && !mailScope(standing, now).known
+}
+
 func (h *edgeTopicHold) hides(topic string) bool {
-	if !h.scopeIsUnknown() {
+	if h == nil || !h.tokenless {
 		return false
 	}
-	refused, err := h.private.topicRefused(h.sessionID, topic)
+	refused, err := h.private.refusesAny(contracts.SubjectProjects(topic))
 	return err != nil || refused
 }
 
@@ -673,8 +689,15 @@ func (h *edgeTopicHold) followed() string {
 	return fmt.Sprintf("a session at the edge follows its own agent subject, exact subjects for its task subagents, the topics of %s, and the GitHub topics of one repository each that an issue of %s resolves to", list, list)
 }
 
-func (h *edgeTopicHold) droppedWarning(topic string) string {
-	return fmt.Sprintf("%s was removed from the session's interests: %s", topic, h.followed())
+func (h *edgeTopicHold) droppedWarnings(dropped []string) []string {
+	if len(dropped) > 0 && h.tokenless {
+		return []string{"topics of private projects were removed from the session's interests: " + h.followed()}
+	}
+	warnings := make([]string, 0, len(dropped))
+	for _, topic := range dropped {
+		warnings = append(warnings, fmt.Sprintf("%s was removed from the session's interests: %s", topic, h.followed()))
+	}
+	return warnings
 }
 
 func edgeShownTopics(repositories *edgeRepositories, projects []string, sessionID string, topics []string) []string {
