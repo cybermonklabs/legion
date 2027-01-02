@@ -2350,7 +2350,6 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
         "TestTwoBuildsRoomWritersExcludeEachOther",
     ],
     ["TestARunSurvivesTheReleaseBeforeIt"],
-    ["TestARunThePreviousReleaseQueuedGoesOnOnlyOnTheHead"],
 ]
 
 # keep
