@@ -2877,7 +2877,7 @@ test("Accept whose answer was lost and then stopped reads the thread again", asy
   const stub = stubLists({ comments: [root] });
   const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   const write = spyOn(api, "acceptComment").mockRejectedValue(
-    new NetworkError("/api/v1/comments/stopped-comment/accept", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/comments/stopped-comment/state", new TypeError("Failed to fetch"))
   );
   const client = newQueryClient();
   const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
@@ -2916,7 +2916,7 @@ test("a late read that takes a failed action's line away while its Retry has the
   const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   const reread = Promise.withResolvers<CommentThreadPage>();
   const write = spyOn(api, "resolveComment").mockRejectedValue(
-    new NetworkError("/api/v1/comments/lost-resolve/resolve", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/comments/lost-resolve/state", new TypeError("Failed to fetch"))
   );
   const client = newQueryClient();
   const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);

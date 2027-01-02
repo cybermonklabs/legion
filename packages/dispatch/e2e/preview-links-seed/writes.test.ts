@@ -50,7 +50,7 @@ describe("the seeder's writes to a stand-in preview", () => {
     expect(seen.every((request) => request.cookie === "dsession=seeder")).toBe(true);
     expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "POST /api/v1/issues",
-      "POST /api/v1/issues/ACME-90/comments",
+      "POST /api/v2/issues/ACME-90/comments",
       "POST /api/v1/issues/ACMEPRIV-1/artifacts",
       "POST /api/v1/issues/ACME-12/artifacts",
       "POST /api/v1/issues",
@@ -58,7 +58,7 @@ describe("the seeder's writes to a stand-in preview", () => {
       "POST /api/v1/issues/ACME-12/artifacts",
       "POST /api/v1/issues/ACME-90/asks",
       "POST /api/v1/issues/ACME-90/artifacts",
-      "POST /api/v1/issues/ACME-12/comments",
+      "POST /api/v2/issues/ACME-12/comments",
     ]);
     expect(seen[0]?.body).toMatchObject({ blocked_by: ["ACME-12"], project: "ACME" });
     expect(String(seen[3]?.body?.content).split("\n\n")).toEqual([

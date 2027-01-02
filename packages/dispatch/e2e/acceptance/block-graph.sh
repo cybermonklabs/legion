@@ -807,7 +807,7 @@ grep -qxF 'Re: block b2: Delta.' "$work/out" ||
     "$(<"$work/out")"
 pass A7 "dispatch read --ref <message reply naming b2> prints Re: block b2: Delta."
 
-send POST "/api/v1/issues/$key/comments" "$(jq -cn --arg x "$cx" --argjson a "$agent_actor" \
+send POST "/api/v2/issues/$key/comments" "$(jq -cn --arg x "$cx" --argjson a "$agent_actor" \
   '{body: "On a block X lacks.", reply_to: $x, reply_to_block: "b9", actor: $a}')"
 want_status 400 A7 "a reply_to_block of b9"
 expect A7 "a reply_to_block of b9 answers 400 INVALID_COMMENT naming b9" true \
@@ -875,7 +875,7 @@ if [[ -n "$dev_login" ]]; then
 fi
 
 person_comment() {
-  person_send POST "/api/v1/issues/$key/comments" "$(jq -cn --arg b "$3" '{body: $b}')"
+  person_send POST "/api/v2/issues/$key/comments" "$(jq -cn --arg b "$3" '{body: $b}')"
   want_status 201 "$1" "$2"
   expect "$1" "$2, as $dev_login" "$(jq -cn --arg l "$dev_login" '["user", $l]')" \
     '[.author.kind, .author.id]'
@@ -920,7 +920,7 @@ else
   expect A13 "GET …/blocks gives revision 1 and each block's id, UTF-16 range and text" \
     '[1,[["b1",0,6,"First."],["b2",8,15,"Second."],["b3",17,23,"Third."]]]' \
     '[.revision, [.blocks[] | [.id, .from, .to, .text]]]'
-  send POST "/api/v1/issues/$key/comments" \
+  send POST "/api/v2/issues/$key/comments" \
     "$(jq -cn --arg c "$person_cited" --argjson a "$agent_actor" \
       '{body: "On the second paragraph.", reply_to: $c, reply_to_block: "b2", actor: $a}')"
   want_status 201 A13 "an agent replies to block b2 of the person's comment"

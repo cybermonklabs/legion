@@ -921,34 +921,42 @@ export function keepDecision(
 
 export function createComment(
   issue: string,
-  input: Body<"/api/v1/issues/{key}/comments", "post">,
+  input: Body<"/api/v2/issues/{key}/comments", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/issues/{key}/comments", { body: input, params: { key: issue } }, options);
+  return post("/api/v2/issues/{key}/comments", { body: input, params: { key: issue } }, options);
+}
+
+function putCommentState(
+  id: string,
+  state: "accepted" | "rejected" | "resolved",
+  options: ApiOptions
+) {
+  return put("/api/v2/comments/{id}/state", { body: { state }, params: { id } }, options);
 }
 
 export function acceptSuggestion(id: string, options: ApiOptions = {}) {
-  return post("/api/v1/comments/{id}/accept", { body: {}, params: { id } }, options);
+  return putCommentState(id, "accepted", options);
 }
 
 export function rejectSuggestion(id: string, options: ApiOptions = {}) {
-  return post("/api/v1/comments/{id}/reject", { body: {}, params: { id } }, options);
+  return putCommentState(id, "rejected", options);
 }
 
 export function resolveComment(id: string, options: ApiOptions = {}) {
-  return post("/api/v1/comments/{id}/resolve", { body: {}, params: { id } }, options);
+  return putCommentState(id, "resolved", options);
 }
 
 export function editComment(
   id: string,
-  input: Body<"/api/v1/comments/{id}", "patch">,
+  input: Body<"/api/v2/comments/{id}", "patch">,
   options: ApiOptions = {}
 ) {
-  return patch("/api/v1/comments/{id}", { body: input, params: { id } }, options);
+  return patch("/api/v2/comments/{id}", { body: input, params: { id } }, options);
 }
 
 export function deleteComment(id: string, options: ApiOptions = {}) {
-  return del("/api/v1/comments/{id}", { body: {}, params: { id } }, options);
+  return del("/api/v2/comments/{id}", { body: {}, params: { id } }, options);
 }
 
 export function deleteArtifact(id: string, options: ApiOptions = {}) {
@@ -989,7 +997,7 @@ export function replyToCommentBlock(
   issue: string,
   comment: string,
   block: string,
-  input: Omit<Body<"/api/v1/issues/{key}/comments", "post">, "reply_to" | "reply_to_block">,
+  input: Omit<Body<"/api/v2/issues/{key}/comments", "post">, "reply_to" | "reply_to_block">,
   options: ApiOptions = {}
 ) {
   return createComment(issue, { ...input, reply_to: comment, reply_to_block: block }, options);
@@ -1499,11 +1507,11 @@ export function getArchitecture(project: string, options: ApiOptions = {}) {
 
 export function retryCommentDelivery(
   comment: string,
-  input: Body<"/api/v1/comments/{id}/deliveries", "post">,
+  input: Body<"/api/v2/comments/{id}/deliveries", "post">,
   options: ApiOptions = {}
 ) {
   return post(
-    "/api/v1/comments/{id}/deliveries",
+    "/api/v2/comments/{id}/deliveries",
     { body: input, params: { id: comment } },
     options
   );

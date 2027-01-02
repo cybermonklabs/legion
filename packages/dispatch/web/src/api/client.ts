@@ -8,6 +8,7 @@ import type {
   ArtifactVersionBlob,
   ArtifactVersionContent,
   AuthenticatedUser,
+  CommentDelivery,
   CommentWithTrees,
   CreateArtifactInput,
   DispatchEvent,
@@ -433,7 +434,10 @@ export function isPreconditionFailed(error: unknown): error is ApiError {
 }
 
 export function isCapExceeded(error: unknown): error is ApiError {
-  return error instanceof ApiError && error.code === "CAP_EXCEEDED";
+  return (
+    error instanceof ApiError &&
+    (error.code === "CAP_EXCEEDED" || error.code === "REQUEST_TOO_LARGE")
+  );
 }
 
 export function isSpecFormRefusal(error: unknown): error is ApiError {
@@ -710,16 +714,16 @@ export function createArtifactReviewRequest(
 
 export function createCommentRequest(
   key: string,
-  input: Body<"/api/v1/issues/{key}/comments", "post">
+  input: Body<"/api/v2/issues/{key}/comments", "post">
 ) {
-  return writeRequest("post", "/api/v1/issues/{key}/comments", { key }, input);
+  return writeRequest("post", "/api/v2/issues/{key}/comments", { key }, input);
 }
 
 export function createArtifactCommentRequest(
   id: string,
-  input: Body<"/api/v1/artifacts/{id}/comments", "post">
+  input: Body<"/api/v2/artifacts/{id}/comments", "post">
 ) {
-  return writeRequest("post", "/api/v1/artifacts/{id}/comments", { id }, input);
+  return writeRequest("post", "/api/v2/artifacts/{id}/comments", { id }, input);
 }
 
 export function askHandOnRequest(id: string, askedOf: string) {
@@ -761,6 +765,10 @@ export function askSnoozeRequest(id: string, snoozedUntil: string | null) {
 
 export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/agreement", "put">) {
   return writeRequest("put", "/api/v1/asks/{id}/agreement", { id: askId }, input);
+}
+
+function commentStateRequest(id: string, state: "open" | "resolved" | "accepted" | "rejected") {
+  return writeRequest("put", "/api/v2/comments/{id}/state", { id }, { state });
 }
 
 export function unsubscribeIssueRequest(key: string, sessionId: string): WriteRequest<void> {
@@ -2235,9 +2243,9 @@ export class DispatchApiClient {
 
   createComment(
     key: string,
-    input: Body<"/api/v1/issues/{key}/comments", "post">,
+    input: Body<"/api/v2/issues/{key}/comments", "post">,
     bounds: WriteBounds
-  ) {
+  ): Promise<CommentWithTrees> {
     return this.send(
       createCommentRequest(key, input),
       bounds,
@@ -2251,12 +2259,12 @@ export class DispatchApiClient {
     });
   }
 
-  resolveComment(id: string, bounds: WriteBounds) {
-    return this.post("/api/v1/comments/{id}/resolve", { id }, {}, bounds);
+  resolveComment(id: string, bounds: WriteBounds): Promise<CommentWithTrees> {
+    return this.send(commentStateRequest(id, "resolved"), bounds);
   }
 
-  reopenComment(id: string, bounds: WriteBounds) {
-    return this.post("/api/v1/comments/{id}/reopen", { id }, undefined, bounds);
+  reopenComment(id: string, bounds: WriteBounds): Promise<CommentWithTrees> {
+    return this.send(commentStateRequest(id, "open"), bounds);
   }
 
   async getCommentBody(
@@ -2277,12 +2285,15 @@ export class DispatchApiClient {
     return this.send(request, bounds);
   }
 
-  acceptComment(id: string, bounds: WriteBounds) {
-    return this.post("/api/v1/comments/{id}/accept", { id }, {}, bounds);
+  acceptComment(
+    id: string,
+    bounds: WriteBounds
+  ): Promise<CommentWithTrees & { readonly lost?: boolean | null }> {
+    return this.send(commentStateRequest(id, "accepted"), bounds);
   }
 
-  rejectComment(id: string, bounds: WriteBounds) {
-    return this.post("/api/v1/comments/{id}/reject", { id }, {}, bounds);
+  rejectComment(id: string, bounds: WriteBounds): Promise<CommentWithTrees> {
+    return this.send(commentStateRequest(id, "rejected"), bounds);
   }
 
   createCommentDelivery(
@@ -2290,9 +2301,9 @@ export class DispatchApiClient {
     target: string | undefined,
     delivery: "btw" | "aside" | "steer",
     bounds: WriteBounds
-  ) {
+  ): Promise<CommentDelivery> {
     return this.post(
-      "/api/v1/comments/{id}/deliveries",
+      "/api/v2/comments/{id}/deliveries",
       { id },
       { delivery, ...(target === undefined ? {} : { target }) },
       bounds
@@ -2609,9 +2620,9 @@ export class DispatchApiClient {
 
   createArtifactComment(
     id: string,
-    input: Body<"/api/v1/artifacts/{id}/comments", "post">,
+    input: Body<"/api/v2/artifacts/{id}/comments", "post">,
     bounds: WriteBounds
-  ) {
+  ): Promise<CommentWithTrees> {
     return this.send(createArtifactCommentRequest(id, input), bounds);
   }
 

@@ -253,7 +253,7 @@ async function withTree(
         editWords(store, { id, key, kind: "ask" }, body.question, body.words_revision)
       );
     }
-    const editing = /^\/api\/v1\/comments\/([^/]+)$/u.exec(request.path);
+    const editing = /^\/api\/v2\/comments\/([^/]+)$/u.exec(request.path);
     if (request.method === "PATCH" && editing !== null) {
       store.rewordTries = (store.rewordTries ?? 0) + 1;
       if (store.refuseReword !== undefined) throw store.refuseReword;

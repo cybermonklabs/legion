@@ -403,6 +403,7 @@ function outlineRefusalMessage(
   if (request !== undefined && refusal instanceof SendInterruptedError)
     return answers.stopped.interrupted[sendKind(request)];
   if (endedWithoutVerdict(refusal)) return outlineDoubt(refusal, answers.stopped);
+  if (isCapExceeded(refusal)) return answers.refused.CAP_EXCEEDED;
   if (refusal instanceof ApiError && isOutlineRefusalCode(refusal.code)) {
     return answers.refused[refusal.code];
   }

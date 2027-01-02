@@ -4195,7 +4195,7 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
         ? route.fulfill({ json: { error: "not found" }, status: 404 })
         : route.continue()
     );
-    const accept = "**/api/v1/comments/*/accept";
+    const accept = "**/api/v2/comments/*/state";
     await page.route(accept, (route) =>
       route.fulfill({ json: { code: "ROLE_HOLDER_FORBIDDEN", error: PLAN_REFUSAL }, status: 403 })
     );

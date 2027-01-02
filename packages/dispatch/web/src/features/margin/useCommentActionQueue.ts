@@ -118,7 +118,7 @@ export function useCommentActionQueue<TContext = undefined>({
     issue,
     label: ({ kind }) => ACTION_LABELS[kind],
     holds,
-    method: "POST",
+    method: "PUT",
     write: submitCommentAction,
     onError,
     onMutate,

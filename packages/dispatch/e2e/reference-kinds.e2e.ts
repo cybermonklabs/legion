@@ -291,7 +291,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
     const sent = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${world.host.key}/comments`
+        new URL(response.url()).pathname === `/api/v2/issues/${world.host.key}/comments`
     );
     await page
       .getByRole("form", { name: "Comment composer" })

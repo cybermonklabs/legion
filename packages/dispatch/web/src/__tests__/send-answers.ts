@@ -259,7 +259,7 @@ export const answerAskHandOns = () =>
 export const answerIssueComments = () =>
   answerRoute<(key: string, input: CreateCommentInput, bounds: WriteBounds) => Promise<Comment>>(
     "POST",
-    "/api/v1/issues/*/comments"
+    "/api/v2/issues/*/comments"
   );
 
 export const answerArtifactComments = () =>

@@ -777,7 +777,7 @@ test("on a phone a marked question another session withdraws while the reader's 
     await pane.getByRole("textbox", { name: "Reply" }).fill("Then I take it from six.");
     const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
     await send.focus();
-    const post = await holdFirstRequest(page, new RegExp(`/api/v1/issues/${issue.key}/comments$`), {
+    const post = await holdFirstRequest(page, new RegExp(`/api/v2/issues/${issue.key}/comments$`), {
       method: "POST",
     });
     await page.keyboard.press("Enter");

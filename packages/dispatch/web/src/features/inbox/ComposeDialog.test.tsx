@@ -1098,7 +1098,7 @@ test.each(["broadcast", "two-recipient issue comment", "one-recipient issue comm
       expect(send).toHaveBeenCalledTimes(1);
       const [request, bounds] = send.mock.calls[0] ?? [];
       expect(request?.path).toBe(
-        kind === "broadcast" ? "/api/v2/broadcasts" : "/api/v1/issues/CORE-1/comments"
+        kind === "broadcast" ? "/api/v2/broadcasts" : "/api/v2/issues/CORE-1/comments"
       );
       const client = reloadAfterSend(dialog);
       reload = render(
@@ -1596,7 +1596,7 @@ test.each(["a direct message", "an issue comment"] as const)(
       );
       expect(send).toHaveBeenCalledTimes(2);
       expect(send.mock.calls[1]?.[0].path).toBe(
-        onIssue ? "/api/v1/issues/CORE-1/comments" : "/api/v2/agents/planner-session/comments"
+        onIssue ? "/api/v2/issues/CORE-1/comments" : "/api/v2/agents/planner-session/comments"
       );
       expect(send.mock.calls[1]?.[0].body).toMatchObject({
         body: expect.stringContaining(edited),
@@ -2050,7 +2050,7 @@ test.each([
     expect(wire).toMatchObject({
       body: { body: original, delivery: "steer" },
       method: "POST",
-      path: "/api/v1/issues/CORE-1/comments",
+      path: "/api/v2/issues/CORE-1/comments",
     });
     expect(pane.getByText(note)).toBeVisible();
     expect(field).toHaveValue(original);
@@ -2097,7 +2097,7 @@ test.each([
     expect(resent).toEqual({
       ...wire,
       body: { anchor: undefined, body: text, delivery: "steer" },
-      path: `/api/v1/issues/${destination}/comments`,
+      path: `/api/v2/issues/${destination}/comments`,
     });
     if (retry) expect(resentBounds.key).toBe(bounds.key);
     else expect(resentBounds.key).not.toBe(bounds.key);
@@ -2285,7 +2285,7 @@ test.each([
     expect(pending()).not.toBeInTheDocument();
     const first = send.mock.calls[0];
     if (first === undefined) throw new Error("the comment was not attempted");
-    expect(first[0].path).toBe("/api/v1/issues/CORE-1/comments");
+    expect(first[0].path).toBe("/api/v2/issues/CORE-1/comments");
 
     if (exit === "reload") {
       const client = reloadAfterSend(dialog);
@@ -2452,7 +2452,7 @@ test("a returning recipient can send to another issue and still retry the origin
     expect(pane.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
     const changed = send.mock.calls[changedAt];
     if (changed === undefined) throw new Error("the comment to the new issue was not attempted");
-    expect(changed[0].path).toBe("/api/v1/issues/CORE-2/comments");
+    expect(changed[0].path).toBe("/api/v2/issues/CORE-2/comments");
     expect(changed[1].key).not.toBe(first[1].key);
 
     await pickIssue(user);

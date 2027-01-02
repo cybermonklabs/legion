@@ -426,7 +426,7 @@ test("a comment the page gives up on while Dispatch still writes it is answered 
 }) => {
   test.setTimeout(120_000);
   const issueKey = await seedAgents();
-  const path = `/api/v1/issues/${issueKey}/comments`;
+  const path = `/api/v2/issues/${issueKey}/comments`;
   const alice = await asUser(browser, "alice");
   try {
     await slowWrites("POST", path, IDEMPOTENCY_RUN_LIMIT_MS);
@@ -484,7 +484,7 @@ test("a comment whose @-mention's send is slow is answered before the send, with
 }) => {
   test.setTimeout(120_000);
   const issueKey = await seedAgents();
-  const path = `/api/v1/issues/${issueKey}/comments`;
+  const path = `/api/v2/issues/${issueKey}/comments`;
   await setSessionSendDelay(plannerSession.session_id, 4_000);
   const alice = await asUser(browser, "alice");
   try {

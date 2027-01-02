@@ -316,7 +316,7 @@ linked() {
 comment_on() {
   case "$1" in
     issue:*)
-      send POST "/api/v1/issues/${1#issue:}/comments" "$(jq -cn --arg s "$3" --argjson w "$(writer)" \
+      send POST "/api/v2/issues/${1#issue:}/comments" "$(jq -cn --arg s "$3" --argjson w "$(writer)" \
         '{body: "The second version reads well.", anchor: {artifact: $s, quote: "second version"}, actor: $w}')"
       ;;
     project:*)
@@ -969,7 +969,7 @@ walk_reaching() {
     '{"state": "accepted"}'
   route "PUT /api/v2/comments/{id}/state rejected" person PUT "/api/v2/comments/$suggestion/state" \
     '{"state": "rejected"}'
-  route "POST /api/v1/issues/{key}/comments anchored to the document" agent POST "/api/v1/issues/$key/comments" \
+  route "POST /api/v2/issues/{key}/comments anchored to the document" agent POST "/api/v2/issues/$key/comments" \
     "$(jq -cn --arg s "$slug" --argjson w "$w" \
       '{body: "A comment the walk anchors.", anchor: {artifact: $s, quote: "which the review reads"}, actor: $w}')"
   route "PATCH /api/v1/asks/{id} of its block ask" agent PATCH "/api/v1/asks/$ask" \
@@ -1026,7 +1026,7 @@ walk_reaching() {
 }
 
 suggest() {
-  send POST "/api/v1/issues/$1/comments" "$(jq -cn --arg s "$2" --argjson w "$(writer)" \
+  send POST "/api/v2/issues/$1/comments" "$(jq -cn --arg s "$2" --argjson w "$(writer)" \
     '{body: "Say it plainly.", anchor: {artifact: $s, quote: "second version"},
       suggestion: {replace_with: "next version"}, actor: $w}')"
   want_status 201 "$row" "suggest a change to $2"

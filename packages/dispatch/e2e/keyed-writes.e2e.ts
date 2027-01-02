@@ -140,7 +140,7 @@ test("a comment whose answer is lost lands once, under one key @webkit @firefox"
 }) => {
   await createProject({ key: "KW", name: "Keyed writes" });
   const issue = await createIssue({ project: "KW", title: "A comment once" });
-  const path = `/api/v1/issues/${issue.key}/comments`;
+  const path = `/api/v2/issues/${issue.key}/comments`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -177,7 +177,7 @@ test("a comment whose answer the browser cannot read is written once @webkit @fi
 }) => {
   await createProject({ key: "KW", name: "Keyed writes" });
   const issue = await createIssue({ project: "KW", title: "A comment the browser cannot read" });
-  const path = `/api/v1/issues/${issue.key}/comments`;
+  const path = `/api/v2/issues/${issue.key}/comments`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -221,6 +221,7 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
   const issue = await createIssue({ project: "KW", title: "A key that runs out" });
   const before = (await getIssue(issue.key)).status;
   const path = `/api/v1/issues/${issue.key}`;
+  const comments = `/api/v2/issues/${issue.key}/comments`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -228,10 +229,10 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
     page.on("request", (request) => {
       const { pathname } = new URL(request.url());
       const write = request.method() === "PATCH" || request.method() === "POST";
-      if (write && pathname.startsWith(path)) attempts.push(pathname);
+      if (write && (pathname.startsWith(path) || pathname === comments)) attempts.push(pathname);
     });
     await outage(page, `**${path}`, "PATCH");
-    await outage(page, `**${path}/comments`, "POST");
+    await outage(page, `**${comments}`, "POST");
     await page.clock.install();
     await page.goto(`/issues/${issue.key}/conversation`);
     await pickFromList(headerStatus(page), "Todo");
@@ -818,7 +819,7 @@ test("a repeat while the first is still running is answered 409 KEY_IN_FLIGHT, a
 }) => {
   await createProject({ key: "KW", name: "Keyed writes" });
   const issue = await createIssue({ project: "KW", title: "In flight" });
-  const path = `/api/v1/issues/${issue.key}/comments`;
+  const path = `/api/v2/issues/${issue.key}/comments`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -880,7 +881,7 @@ test("a comment Dispatch takes 20 s to make lands once from the page, every repe
 }) => {
   await createProject({ key: "KW", name: "Keyed writes" });
   const issue = await createIssue({ project: "KW", title: "A slow comment" });
-  const path = `/api/v1/issues/${issue.key}/comments`;
+  const path = `/api/v2/issues/${issue.key}/comments`;
   const alice = await asUser(browser, "alice");
   try {
     await slowWrites("POST", path, 4_000);

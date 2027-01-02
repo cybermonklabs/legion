@@ -540,7 +540,7 @@ export function editRequest(stored: StoredNode, text: string): WriteRequest | un
     return {
       body: { body: text.trim(), ...named },
       method: "PATCH",
-      path: `/api/v1/comments/${id}`,
+      path: `/api/v2/comments/${id}`,
     };
   }
   if (stored.kind === "ask") {
