@@ -104,9 +104,10 @@ func TestACountOfReferencesIsTheListOfItsReader(t *testing.T) {
 		if err != nil || len(events) != 1 {
 			t.Fatalf("read the event that opened the ask: %d events, %v", len(events), err)
 		}
+		raw, _ := events[0].Payload.(json.RawMessage)
 		var payload counted
-		if err := json.Unmarshal(events[0].Payload, &payload); err != nil || payload.Count == nil {
-			t.Fatalf("the event that opened the ask carries no count, %v: %s", err, events[0].Payload)
+		if err := json.Unmarshal(raw, &payload); err != nil || payload.Count == nil {
+			t.Fatalf("the event that opened the ask carries no count, %v: %s", err, raw)
 		}
 		return *payload.Count
 	}
