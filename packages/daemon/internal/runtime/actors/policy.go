@@ -29,7 +29,7 @@ const (
 // Service for an access token with the cloud-platform scope, which STS requires.
 const (
 	googleTokenURL   = "https://sts.googleapis.com/v1/token"
-	googleScope      = "https://www.googleapis.com/auth/cloud-platform"
+	googleScope      = "https://www.googleapis.com/auth/devstorage.read_only"
 	googleAccessType = "urn:ietf:params:oauth:token-type:access_token"
 )
 
