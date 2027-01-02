@@ -590,9 +590,7 @@ test("the controller stops and retries an agent it names by claim", async () => 
         "/legion/v1/agents/retry",
         409,
         "CLAIM_IN_A_TURN",
-        "legion-omp-legion-209-tester is stored working, and a retry reaches no agent in a turn",
-        true,
-        0
+        "legion-omp-legion-209-tester is stored working, and a retry reaches no agent in a turn"
       ),
     },
   });
@@ -696,9 +694,7 @@ test("the controller asks for the replacement of an issue's pod with its own gra
         "/legion/v1/issues/pod-update",
         409,
         "POD_UPDATE_LIMITED",
-        "the project's pod_update_max_open_rounds (2) holds back the update round of LEGION-209",
-        true,
-        0
+        "the project's pod_update_max_open_rounds (2) holds back the update round of LEGION-209"
       ),
     },
   });
