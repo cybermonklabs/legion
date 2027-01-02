@@ -73,7 +73,10 @@ func ReadHead(ctx context.Context, q store.Queryer, issue string) (Head, bool, e
 // issue's nodes take one revision. It runs under READ COMMITTED, whose each statement reads what
 // committed before it began.
 func Advance(ctx context.Context, tx pgx.Tx, issues []graphstore.WrittenIssue) error {
-	at := time.Now().UTC()
+	at, err := transactionTime(ctx, tx)
+	if err != nil {
+		return err
+	}
 	var tuples []graphstore.Tuple
 	for _, issue := range issues {
 		head, held, err := ReadHead(ctx, tx, issue.Key)
@@ -96,6 +99,14 @@ func Advance(ctx context.Context, tx pgx.Tx, issues []graphstore.WrittenIssue) e
 		return fmt.Errorf("advance the spec revisions of %v: %w", issues, err)
 	}
 	return nil
+}
+
+func transactionTime(ctx context.Context, tx pgx.Tx) (time.Time, error) {
+	var at time.Time
+	if err := tx.QueryRow(ctx, `select now()`).Scan(&at); err != nil {
+		return time.Time{}, fmt.Errorf("read the time of the transaction: %w", err)
+	}
+	return at.UTC(), nil
 }
 
 func recordDigest(ctx context.Context, q store.Queryer, issue string) (string, error) {
@@ -172,7 +183,10 @@ func reconcileHead(ctx context.Context, pool *store.Pool, issue string) (bool, e
 	if err != nil || held && digest == head.Digest {
 		return false, err
 	}
-	at := time.Now().UTC()
+	at, err := transactionTime(ctx, tx)
+	if err != nil {
+		return false, err
+	}
 	tuples := []graphstore.Tuple{
 		value(issue, ValueRevision, strconv.FormatInt(head.Revision+1, 10), at),
 		value(issue, ValueDigest, digest, at),
