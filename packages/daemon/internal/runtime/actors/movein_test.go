@@ -163,10 +163,12 @@ func TestAMovingRuntimeMovesTheIssuesOldSandboxBeforeItsActorAndHoldsTheStartOnA
 	t.Parallel()
 	g, move := movingRig(t)
 	prev := sandboxProcess(g.claimOf(testIssue, claim.Agent(claim.RoleTester)), "pod-old-issue", 4)
+	spec := g.spec(testIssue, claim.RoleTester, 5)
+	spec.ResumeSession = "0194c3a0-7e21-7f00-8000-00000000a208"
 	move.mu.Lock()
 	move.issueErr = errors.New("the old Sandbox holds a saved report with no answer")
 	move.mu.Unlock()
-	_, err := g.r.Resume(g.ctx, &prev, g.spec(testIssue, claim.RoleTester, 5))
+	_, err := g.r.Resume(g.ctx, &prev, spec)
 	if err == nil || !strings.Contains(err.Error(), "saved report with no answer") || !errors.Is(err, runtime.ErrNoProcessStarted) {
 		t.Fatalf("Resume while the move holds = %v, want the move's hold, with no process started", err)
 	}
@@ -176,7 +178,7 @@ func TestAMovingRuntimeMovesTheIssuesOldSandboxBeforeItsActorAndHoldsTheStartOnA
 	move.mu.Lock()
 	move.issueErr = nil
 	move.mu.Unlock()
-	loc, err := g.r.Resume(g.ctx, &prev, g.spec(testIssue, claim.RoleTester, 5))
+	loc, err := g.r.Resume(g.ctx, &prev, spec)
 	if err != nil || loc.Runtime != runtime.RuntimeActors {
 		t.Fatalf("Resume after the move = %+v, %v; want a start in an actor", loc, err)
 	}
@@ -199,6 +201,7 @@ func TestAMovingRuntimeSeedsTheControllersActorBeforeItsAdoption(t *testing.T) {
 	}
 	spec := g.spec(testIssue, claim.RoleTester, 3)
 	spec.Claim, spec.Role, spec.Issue = claim.ControllerToken(project), claim.RoleController, ""
+	spec.ResumeSession = "0194c3a0-7e21-7f00-8000-0000000c0001"
 	prev := sandboxProcess(spec.Claim, "pod-old-controller", 2)
 
 	move.mu.Lock()
