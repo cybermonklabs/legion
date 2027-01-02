@@ -37,7 +37,7 @@ const concurrentDecisions = 64
 
 const maxWaiting = 1024
 
-const maxWaitingSessions = 1536
+const maxWaitingSessions = 1024
 
 const maxRefusing = 1024
 
