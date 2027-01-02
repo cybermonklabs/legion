@@ -4341,7 +4341,7 @@
       "text": [
         "revision 0",
         "acme/widgets#12 at 1111111111: fail (DSP-1, Legion)",
-        "counted check k1 at 1111111111 by ci/test: pass (carried from 2222222222)",
+        "counted check k1 at 1111111111 by ci/test: pass (carried from 2222222222: agent)",
         "missing acceptance: no acceptance step record"
       ]
     },

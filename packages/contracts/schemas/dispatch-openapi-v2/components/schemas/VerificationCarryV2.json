@@ -1,12 +1,16 @@
 {
   "additionalProperties": false,
   "properties": {
+    "answer": {
+      "type": "string"
+    },
     "from": {
       "type": "string"
     }
   },
   "required": [
-    "from"
+    "from",
+    "answer"
   ],
   "type": "object"
 }

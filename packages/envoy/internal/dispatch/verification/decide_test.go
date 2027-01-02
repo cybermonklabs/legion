@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -18,6 +19,7 @@ const (
 	headA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	headB  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	other  = "cccccccccccccccccccccccccccccccccccccccc"
+	trunk  = "dddddddddddddddddddddddddddddddddddddddd"
 	issue  = "ACME-1"
 	repo   = "acme/widgets"
 	number = 7
@@ -36,6 +38,12 @@ type fakeReader struct {
 	workflow     *workflowstore.TaskWorkflow
 	fail         string
 	reads        map[string]int
+	// base is the carry base; its zero value reads main at trunk. answers holds the worker's answer
+	// for a range; a range it lacks is answered as an ordinary commit: it does not carry. asked holds
+	// the pairs of each Carries call.
+	base    *Base
+	answers map[conflicts.ForwardMergePair]CarryAnswer
+	asked   [][]conflicts.ForwardMergePair
 }
 
 func (f *fakeReader) err(read string) error {
@@ -75,6 +83,22 @@ func (f *fakeReader) TaskWorkflow(context.Context, string) (*workflowstore.TaskW
 		return &workflowstore.TaskWorkflow{Plan: f.plan}, f.err("task workflow")
 	}
 	return f.workflow, f.err("task workflow")
+}
+
+func (f *fakeReader) CarryBase(context.Context, PR) (Base, error) {
+	if f.base == nil {
+		return Base{Ref: "main", SHA: trunk}, f.err("carry base")
+	}
+	return *f.base, f.err("carry base")
+}
+
+func (f *fakeReader) Carries(_ context.Context, _, _ string, pairs []conflicts.ForwardMergePair) (map[conflicts.ForwardMergePair]CarryAnswer, error) {
+	f.asked = append(f.asked, slices.Clone(pairs))
+	answers := make(map[conflicts.ForwardMergePair]CarryAnswer, len(pairs))
+	for _, pair := range pairs {
+		answers[pair] = f.answers[pair]
+	}
+	return answers, f.err("carries")
 }
 
 func needs(ids ...string) *[]string {
@@ -171,9 +195,9 @@ func TestDecidePassesALegionPRWithEveryRecordAtItsHead(t *testing.T) {
 	want := []Record{
 		{Kind: KindDesignGate, ID: issue, Commit: headA, Source: "the design gate the daemon published", Detail: "open"},
 		{Kind: KindCheck, ID: "k1", Commit: headA, Source: "session s1 (tester)", Detail: "pass"},
-		{Kind: KindAttestation, ID: "base/base.2", Commit: headA, Source: "session session-base.2 (step step-base.2)", Detail: "task base, step 2 of task base, pass"},
-		{Kind: KindAttestation, ID: "impl/impl.2", Commit: headA, Source: "session session-impl.2 (step step-impl.2)", Detail: "task impl, step 2 of task impl, pass"},
-		{Kind: KindAcceptance, ID: "accept-1", Commit: headA, Source: "session legion-daemon:ACME, acting through session-accept", Detail: "role acceptance, passed"},
+		{Kind: KindAttestation, ID: "base/base.2", Commit: headA, Source: "session session-base.2 (step step-base.2, plan generation 1)", Detail: "task base, step 2 of task base, pass"},
+		{Kind: KindAttestation, ID: "impl/impl.2", Commit: headA, Source: "session session-impl.2 (step step-impl.2, plan generation 1)", Detail: "task impl, step 2 of task impl, pass"},
+		{Kind: KindAcceptance, ID: "accept-1", Commit: headA, Source: "session legion-daemon:ACME, acting through session-accept (task none, plan generation 1)", Detail: "role acceptance, passed"},
 	}
 	if !reflect.DeepEqual(d.Counted, want) {
 		t.Fatalf("Decide counted %+v\nwant %+v", d.Counted, want)
@@ -213,9 +237,9 @@ func TestDecideCountsNoRecordOfAnotherCommit(t *testing.T) {
 	d := decide(t, r, headB)
 	wantMissing(t, d,
 		"check: k1 reads no (no_result) at bbbbbbbbbb",
-		"attestation: task base: step 2 of task base has no attestation record at bbbbbbbbbb",
-		"attestation: task impl: step 2 of task impl has no attestation record at bbbbbbbbbb",
-		"acceptance: the acceptance of #7 is at aaaaaaaaaa, not at bbbbbbbbbb")
+		"attestation: task base: step 2 of task base: the attestation at aaaaaaaaaa does not reach bbbbbbbbbb by merges of main alone",
+		"attestation: task impl: step 2 of task impl: the attestation at aaaaaaaaaa does not reach bbbbbbbbbb by merges of main alone",
+		"acceptance: the acceptance of #7 at aaaaaaaaaa does not reach bbbbbbbbbb by merges of main alone")
 }
 
 // TestDecideRequiresEveryAttesterOfEveryCarriedTask carries needs two deep: impl, the only task a run
@@ -308,7 +332,7 @@ func TestDecideComparesANamedAttestationsReadHeadWithThePRsHead(t *testing.T) {
 		t.Fatalf("Decide counted %+v; want the named attestations counted at read_head %s", d.Counted, headA)
 	}
 	r.attestations[0].SourceHead, r.attestations[0].ReadHead = headA, other
-	wantMissing(t, decide(t, r, headA), "attestation: task impl: step 2 of task impl has no attestation record at aaaaaaaaaa")
+	wantMissing(t, decide(t, r, headA), "attestation: task impl: step 2 of task impl: the attestation at cccccccccc does not reach aaaaaaaaaa by merges of main alone")
 }
 
 // TestDecideListsAMissingNamedAttestationBesideAMissingAcceptance needs base's attestation for impl's
@@ -373,7 +397,7 @@ func TestDecidePassesAnOffLegionPRWithItsChecksAndTheAssigneesAcceptance(t *test
 	wantMissing(t, d)
 	want := []Record{
 		{Kind: KindCheck, ID: "k1", Commit: headA, Source: "session s1 (tester)", Detail: "pass"},
-		{Kind: KindAcceptance, ID: "accept-1", Commit: headA, Source: "user owner@example.com, acting through session-accept", Detail: "role acceptance, passed"},
+		{Kind: KindAcceptance, ID: "accept-1", Commit: headA, Source: "user owner@example.com, acting through session-accept (task none, plan generation 1)", Detail: "role acceptance, passed"},
 	}
 	if !reflect.DeepEqual(d.Counted, want) {
 		t.Fatalf("Decide counted %+v\nwant %+v", d.Counted, want)
@@ -397,7 +421,7 @@ func TestDecideNamesTheSourceOfEachCountedRecord(t *testing.T) {
 		}
 	}
 	want := []Record{
-		{Kind: KindCheck, ID: "k1", Commit: headA, Source: "session s2 (merger)", Detail: "carried from " + other + ": the merge changed no file the check reads", Carried: &Carry{From: other}},
+		{Kind: KindCheck, ID: "k1", Commit: headA, Source: "session s2 (merger)", Detail: "carried from " + other + ": the merge changed no file the check reads", Carried: &Carry{From: other, Answer: CarryAgent}},
 		{Kind: KindCheck, ID: "k2", Commit: headA, Source: "ci job build", Detail: "run 9 https://ci.example/9"},
 	}
 	if !reflect.DeepEqual(checks, want) {

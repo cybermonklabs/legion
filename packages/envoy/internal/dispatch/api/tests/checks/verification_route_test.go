@@ -34,14 +34,17 @@ type verificationAnswer struct {
 }
 
 type verificationCounted struct {
-	Kind    string `json:"kind"`
-	ID      string `json:"id"`
-	Commit  string `json:"commit"`
-	Source  string `json:"source"`
-	Detail  string `json:"detail"`
-	Carried *struct {
-		From string `json:"from"`
-	} `json:"carried"`
+	Kind    string               `json:"kind"`
+	ID      string               `json:"id"`
+	Commit  string               `json:"commit"`
+	Source  string               `json:"source"`
+	Detail  string               `json:"detail"`
+	Carried *verificationCarried `json:"carried"`
+}
+
+type verificationCarried struct {
+	From   string `json:"from"`
+	Answer string `json:"answer"`
 }
 
 type verificationMissing struct {
@@ -629,8 +632,8 @@ func TestTheVerificationRouteCountsAPassAtANewHeadOnlyThroughAResultRecordedTher
 			continue
 		}
 		carries++
-		if keys := slices.Sorted(maps.Keys(record.Carried)); !slices.Equal(keys, []string{"from"}) {
-			t.Errorf("a carried record answers %v; want from alone, as nothing fills a conflict worker's answer", record.Carried)
+		if keys := slices.Sorted(maps.Keys(record.Carried)); !slices.Equal(keys, []string{"answer", "from"}) || record.Carried["answer"] != "agent" {
+			t.Errorf("a carried record answers %v; want from and the answer agent, as an agent's carry names no conflict worker's answer", record.Carried)
 		}
 	}
 	if carries == 0 {
@@ -803,9 +806,7 @@ func TestTheVerificationRouteRedactsAStoredDecisionOfAPrivateProject(t *testing.
 	t.Parallel()
 	r := newVerificationRig(t, gateCheck)
 	counted := []verificationCounted{{Kind: "check", ID: "k-secret", Commit: apitest.HeadCommit, Source: "session ses-secret (implementer)",
-		Detail: "pass", Carried: &struct {
-			From string `json:"from"`
-		}{From: apitest.NewHeadCommit}}}
+		Detail: "pass", Carried: &verificationCarried{From: apitest.NewHeadCommit, Answer: "agent"}}}
 	missing := []verificationMissing{{Kind: "acceptance", Detail: "no acceptance names #70 in the hidden plan"}}
 	revision := storeVerification(t, r, storedVerification{repo: r.repo, number: 70, head: apitest.HeadCommit, issue: r.issue, legion: true,
 		counted: counted, missing: missing})

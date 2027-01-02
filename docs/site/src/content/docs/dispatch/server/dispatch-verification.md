@@ -43,12 +43,13 @@ Each before-merge check that applies to the pull request needs a standing pass a
 The stored head row places the pull request among its issue's heads, open or merged, with no filter by the merge bot's claim of the pull request, which filters only the merge gate's own read.
 The check read takes CI at the pull request's head alone, so it asks no order of the issue's merged pull requests.
 That check read is read-only: it refreshes no stored head, and it asks GitHub only for a fact the stored records lack.
-A pass counts at the head only through a result recorded there: a new run, or an agent's carry from an earlier commit, whose commit the decision names in `carried.from`.
-This also holds after a merge of `main`.
+A pass counts at the head only through a result recorded there: a new run, or an agent's carry from an earlier commit, whose commit the decision names in `carried.from`, with `agent` in `carried.answer`.
+This also holds after a merge of `main`: the decision carries no check's pass by itself.
 A Legion pull request is one whose stored head branch is its issue's Legion branch, that a proven daemon run's step record names, or that a task run of the issue names: a launch placed on it, or a report, in any state, whose result names it, in any plan generation and whether or not the run has ended.
 On a Legion pull request the issue's design gate must also be open.
-Under a plan of steps, each task that the pull request carries must hold a passing attestation record at the head from each of its attesters, and the daemon's acceptance step record must accept the head.
-Under a task plan, the decision reads the task evidence that the merge gate reads, with no carry, so a task's report counts only at the head.
+Under a plan of steps, each task that the pull request carries must hold a passing attestation record from each of its attesters, and the daemon's acceptance step record must accept the pull request, each at the head or carried to it.
+There an attestation record that names another pull request counts only for a task that the pull request's own tasks need, that is none of them, and that a daemon run names on that pull request: the needed task's own pull request.
+Under a task plan, the decision reads the task evidence that the merge gate reads, so a task's report counts at the head or carried to it.
 Only a testing or review task attests: its report counts as an attestation, an acceptance task's report as the acceptance, and the passing report of any other checking task that the merge gate needs as a check.
 A report counts only where the merge gate counts it.
 A checking task's report other than an acceptance is missing where its attempt was made for another role or type than its task has now, where the attempt did not have as attested inputs the work that its task attests now, or where the report or its launch names another pull request.
@@ -56,13 +57,31 @@ An acceptance task's report counts only where its attempt was made for its task'
 Each other acceptance report that the merge gate counts is missing, whether or not another acceptance counts.
 An acceptance report that counts is counted also where the merge gate's acceptance fails, because it needs another acceptance task.
 Where the merge gate decided the work and its acceptance fails, the decision lists `an acceptance task the merge gate needs has no standing pass`, whether or not an acceptance counts; where none counts, it also lists `no acceptance names #N`.
-A work task that no testing or review task of the plan attests is missing, even where the plan's group needs no independent pass, and the pull request needs an acceptance task's report at the head, even where the plan has no acceptance task.
-On any other pull request, the assignee's acceptance step record must accept the head.
+A work task that no testing or review task of the plan attests is missing, even where the plan's group needs no independent pass, and the pull request needs an acceptance task's report at the head or carried to it, even where the plan has no acceptance task.
+On any other pull request, the assignee's acceptance step record must accept the head or an earlier commit carried to it.
 
 Each counted record names its source: a check result its recording session and role, or its CI job, run, result and repository, and the App where one run made the result; an attestation its task, step and session, or a task's report its session, attempt and report; the acceptance its writer and the session it acted through, or an acceptance task's report its session, attempt and report.
 Each missing item names what is missing, such as `the plan records no attesters for task a` or `no acceptance names #12`.
 To a caller who cannot see the project of the decision's issue, `issue` is null, each item gives its kind alone, and a counted item also its commit; for a stored decision, that issue is the one it was stored with.
 A decision that fails to read answers that caller `500 INTERNAL` and no detail of the failure.
+
+## The carry across a merge of the base
+
+An attestation or acceptance made at an earlier commit counts at the head only where the conflict worker answers that only merges of the base lead from that commit to the head.
+The decision asks the worker once for every such range, through the forward-merge read that the merge gate and the merge window use, with a contents token of the repository.
+The base is the repository's default branch at the commit that Dispatch holds for it (the merge window's `base_sha`, unless a newer pushed tip of that branch is kept), or, for a pull request whose base is another branch, the stored head of the one open pull request of the same repository whose head branch is that branch and whose head repository Dispatch has proven, where no newer push of that branch is kept.
+A carried record names the earlier commit in `carried.from` and the answer in `carried.answer`: `forward_merge_only` for clean merges of the base, or `base_merges_only` where a merge of the base resolved a conflict.
+A task's report on a joined input counts only where the worker's answer carries it to the head.
+A testing or review task's report that names the own pull request of the task it attests counts for the pull request that joins that task, as a task the joined work needs.
+The decision reads no joined head or merge candidate from GitHub, and it does not ask for the merge candidate's tree that the merge gate compares with a joined delivery's inputs: the worker's answer alone decides whether a joined input's report counts.
+Only attestations and acceptances carry.
+A passing report of a checking task that attests nothing counts as a check only at the commit it reports: at a later head it is missing, as no check's pass carries.
+An acceptance carries only where its report or its launch names the pull request.
+An acceptance that names no pull request counts only at the head it reports, where its attempt took the work that binds the pull request.
+Where the delivery task's report does not reach the head, the decision still judges every other report, so each missing item is named.
+An ordinary commit carries nothing.
+A carry that the worker refuses, leaves unanswered or cannot read, an answer that lacks `conflict_merges`, an older worker's answer that is not a clean merge, no worker, and a base that Dispatch cannot read all carry nothing, and the missing item names why, such as `the carry of the attestation from 1111111111 to 2222222222 is unread: the base main is unread: Dispatch holds no commit of main`.
+Dispatch asks the worker nothing when it cannot read the base.
 
 ## The verification writer
 

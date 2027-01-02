@@ -190,9 +190,20 @@ type MergeEvidenceReads interface {
 	JoinedTree(ctx context.Context, head, joinedHead string, scopes []JoinedContentScope) (string, error)
 }
 
+// EachItemReads is the MergeEvidenceReads of a decision that names each missing item, as Dispatch
+// verification must (its spec's R25). Past a delivery head that does not reach head, MergeEvidence
+// still decides every other report with them. The merge gate's reads do not implement it: the
+// gate needs only to fail there, so it stops at that head as before and makes no further read.
+type EachItemReads interface {
+	MergeEvidenceReads
+	EachItem()
+}
+
 // MergeEvidence is the decision on the task evidence of one pull request at one head.
 // Producer is nil when the decision stopped at the binding or at the delivery head; Basis is then
-// empty. Basis is what the decision was made from, with the identity of each report it used.
+// empty. With EachItemReads the decision does not stop at the delivery head: Producer is set,
+// Missing holds the delivery head item first, and Basis names the other reports it counted.
+// Basis is what the decision was made from, with the identity of each report it used.
 type MergeEvidence struct {
 	Head        string
 	Producer    *TaskAttempt
@@ -532,9 +543,15 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 		}
 		return pass, nil
 	}
+	// With EachItemReads, a delivery head that does not reach head is one missing item among the
+	// others, which the decision still reads, so each is named.
+	var headMissed []MissingEvidence
 	if pass, err := carries(producer, false); err != nil || !pass {
 		decided.Missing = []MissingEvidence{NewMissingDeliveryHead(producer.TaskKey, head, producer.Report.Commit)}
-		return decided, err
+		if _, each := reads.(EachItemReads); err != nil || !each {
+			return decided, err
+		}
+		headMissed = decided.Missing
 	}
 	accepted := true
 	componentPass := make(map[string]bool, len(contributors)-1)
@@ -563,9 +580,7 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 		}
 		a := w.TaskResultAttempt(slot)
 		if task.Role == RoleAcceptance {
-			if w.Plan.Group != "owner-alone" && (a == nil || a.LatestLaunch() == nil || a.LatestLaunch().Placement == nil ||
-				a.LatestLaunch().Placement.PullRequest != number || !strings.EqualFold(a.LatestLaunch().Placement.Repository, repo)) &&
-				!slices.ContainsFunc(plannedChecks, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() }) {
+			if !w.MergeReadsAcceptance(task, a, plannedChecks, repo, number) {
 				continue
 			}
 			pass, err := carries(a, false)
@@ -629,7 +644,7 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 		}
 	}
 	var joinedProof *JoinedMergeProof
-	if accepted && len(missing) == 0 && len(joinedScopes) != 0 {
+	if headMissed == nil && accepted && len(missing) == 0 && len(joinedScopes) != 0 {
 		tree, err := reads.JoinedTree(ctx, head, joinedHead, joinedScopes)
 		if err != nil {
 			return MergeEvidence{}, err
@@ -640,16 +655,26 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 			joinedProof = &JoinedMergeProof{Scopes: joinedScopes, Tree: tree}
 		}
 	}
-	if len(carried) > 0 && !slices.Contains(carried, producer.Report.ID) {
+	if headMissed == nil && len(carried) > 0 && !slices.Contains(carried, producer.Report.ID) {
 		carried = append(carried, producer.Report.ID)
 	}
 	if joinedHead != head {
 		decided.ForwardFrom = joinedHead
 	}
-	decided.Producer, decided.Accepted, decided.Missing = producer, accepted, missing
+	decided.Producer, decided.Accepted, decided.Missing = producer, accepted, append(headMissed, missing...)
 	decided.Carried, decided.JoinedProof = carried, joinedProof
 	decided.Basis = w.EvidenceBasis(repo, number, deciding)
 	return decided, nil
+}
+
+// MergeReadsAcceptance reports whether MergeEvidence reads the acceptance task task, whose result
+// attempt is a, for repo#number, where planned is the producer's planned checks (MergePlanChecks):
+// under an owner-alone plan always, and otherwise where a's latest launch was placed on that pull
+// request or the producer's plan checks name the task.
+func (w *TaskWorkflow) MergeReadsAcceptance(task PlanTask, a *TaskAttempt, planned []PlanTask, repo string, number int) bool {
+	return w.Plan.Group == "owner-alone" || (a != nil && a.LatestLaunch() != nil && a.LatestLaunch().Placement != nil &&
+		a.LatestLaunch().Placement.PullRequest == number && strings.EqualFold(a.LatestLaunch().Placement.Repository, repo)) ||
+		slices.ContainsFunc(planned, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() })
 }
 
 // checksJoinedComponents reports whether check attests only joined inputs of producer, each

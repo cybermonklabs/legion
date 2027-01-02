@@ -4,6 +4,7 @@ package checks_test
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
@@ -94,6 +95,14 @@ func (r taskVerificationRig) gated(t *testing.T) mergebot.IssueResults {
 		t.Fatalf("the merge gate at %s: %v", taskVerificationHead, err)
 	}
 	return results
+}
+
+// gatedAt is the merge gate at head against base, asking the conflict worker that Dispatch holds
+// now, as the served gate does; the rig's own gate has no worker.
+func (r taskVerificationRig) gatedAt(t *testing.T, head, base string) (mergebot.IssueResults, error) {
+	t.Helper()
+	deps := api.ServerDepsForTest(r.Served)
+	return delivery.NewGateReader(*deps, deps.ConflictWorker).ResultsAt(t.Context(), r.Issue.Key, head, apitest.SettlementRepo, base, apitest.SettlementPull)
 }
 
 func (r taskVerificationRig) decided(t *testing.T) verificationAnswer {
@@ -198,7 +207,7 @@ func TestTheVerificationDecisionReadsTheTaskEvidenceTheGateReads(t *testing.T) {
 	reviewed := r.ReportReview(t, review, binding, reviewer, "pass")
 	gated, decided = r.gated(t), r.decided(t)
 	wantAttestation := []verificationCounted{{Kind: "attestation", ID: reviewed.ID, Commit: taskVerificationHead,
-		Source: "session " + reviewer.Token + " (attempt " + review + ", report " + reviewed.ID + ")", Detail: "task review (reviewer) attests join: pass"}}
+		Source: r.sourceOf(t, review, reviewed.ID, reviewer.Token), Detail: "task review (reviewer) attests join: pass"}}
 	if !gatePasses(gated) || decided.Pass || !decided.LegionPR || !slices.Equal(decided.Missing, []verificationMissing{noTaskAcceptance}) ||
 		!slices.Equal(countedKinds(decided, "attestation"), wantAttestation) || len(countedKinds(decided, "acceptance")) != 0 {
 		t.Fatalf("after review passes: the gate answers %+v and the decision %+v; want the gate passing, and the decision counting %+v, no acceptance, and missing %+v",
@@ -224,7 +233,7 @@ func TestTheVerificationDecisionCountsTheAcceptanceTasksReport(t *testing.T) {
 	accept, accepted, owner := r.accept(t)
 	gated, decided := r.gated(t), r.decided(t)
 	want := []verificationCounted{{Kind: "acceptance", ID: accepted.ID, Commit: taskVerificationHead,
-		Source: "session " + owner.Token + " (attempt " + accept + ", report " + accepted.ID + ")", Detail: "task accept (acceptance): pass"}}
+		Source: r.sourceOf(t, accept, accepted.ID, owner.Token), Detail: "task accept (acceptance): pass"}}
 	if !gatePasses(gated) || !decided.Pass || !decided.LegionPR || len(decided.Missing) != 0 || !slices.Equal(countedKinds(decided, "acceptance"), want) {
 		t.Fatalf("after accept passes: the gate answers %+v and the decision %+v; want both passing, with %+v counted", gated, decided, want)
 	}
@@ -498,8 +507,20 @@ func TestTheVerificationDecisionCountsNoAcceptanceOfWorkItDidNotTake(t *testing.
 	}
 }
 
-// atTheHeadAlone answers each revision question of the task evidence no, as the decision does: a
-// report counts only at the head.
+// sourceOf is the source the decision names for the report receipt of attempt, made in session: the
+// plan and the version of it that the attempt was made from, its first launch, the attempt and the
+// receipt (spec R31).
+func (r taskVerificationRig) sourceOf(t *testing.T, attempt, receipt, session string) string {
+	t.Helper()
+	a := apitest.TaskAttemptIn(t, r.Workflow(t), attempt)
+	if a.PlanID == "" {
+		t.Fatalf("attempt %s names no plan", attempt)
+	}
+	return fmt.Sprintf("session %s (plan %s version %d, launch 1, attempt %s, report %s)", session, a.PlanID, a.PlanVersion, attempt, receipt)
+}
+
+// atTheHeadAlone answers each revision question of the task evidence no, so a report counts only at
+// the head, as the decision counts it where no answer of the conflict worker carries it.
 type atTheHeadAlone struct{}
 
 func (atTheHeadAlone) Carries(context.Context, string, string) (bool, error) { return false, nil }
@@ -524,9 +545,15 @@ func (r taskVerificationRig) workflow(t *testing.T) *workflowstore.TaskWorkflow 
 // evidence is the merge gate's task evidence of #70 at the head, read as the decision reads it.
 func (r taskVerificationRig) evidence(t *testing.T) workflowstore.MergeEvidence {
 	t.Helper()
-	evidence, err := r.workflow(t).MergeEvidence(t.Context(), atTheHeadAlone{}, taskVerificationHead, apitest.SettlementRepo, "", apitest.SettlementPull)
+	return r.evidenceAt(t, taskVerificationHead)
+}
+
+// evidenceAt is the task evidence of #70 at head with no carry.
+func (r taskVerificationRig) evidenceAt(t *testing.T, head string) workflowstore.MergeEvidence {
+	t.Helper()
+	evidence, err := r.workflow(t).MergeEvidence(t.Context(), atTheHeadAlone{}, head, apitest.SettlementRepo, "", apitest.SettlementPull)
 	if err != nil {
-		t.Fatalf("decide the task evidence at the head: %v", err)
+		t.Fatalf("decide the task evidence at %s: %v", head, err)
 	}
 	return evidence
 }

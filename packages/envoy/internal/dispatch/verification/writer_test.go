@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -127,6 +128,16 @@ func (r *writerReader) Attestations(context.Context, string) ([]workflowstore.At
 
 func (r *writerReader) TaskWorkflow(context.Context, string) (*workflowstore.TaskWorkflow, error) {
 	return &workflowstore.TaskWorkflow{}, nil
+}
+
+// CarryBase answers no base: each of the writer's pull requests passes at its head, so its
+// decision reads no carry, and a record at an earlier head counts nothing.
+func (r *writerReader) CarryBase(context.Context, PR) (Base, error) {
+	return Base{Unread: "the writer's test reads no base"}, nil
+}
+
+func (r *writerReader) Carries(context.Context, string, string, []conflicts.ForwardMergePair) (map[conflicts.ForwardMergePair]CarryAnswer, error) {
+	return nil, nil
 }
 
 // recordingPublisher wraps the real publisher and keeps each batch the writer hands it. before,
