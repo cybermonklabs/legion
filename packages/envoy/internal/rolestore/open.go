@@ -46,7 +46,7 @@ func Open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *role
 // OpenLog is Open for the stores that topology.ServersOf gives to the servers of the log. Every call to one of the
 // others is an error after which the caller can try again, until OpenNative opens them.
 func OpenLog(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-	stores := roleservice.Stores{Leases: away{}, Links: away{}, Outcomes: away{}, Held: away{}, Mail: mailAway{}, LeasesTime: away{}.time}
+	stores := roleservice.Stores{Leases: away{}, Links: away{}, Outcomes: away{}, Held: away{}, Mail: mailAway{}, LeasesTime: away{}.time, LeasesCutoff: away{}.cutoff}
 	if err := openLog(ctx, &stores, conn, calls, seen, signals, logger); err != nil {
 		return roleservice.Stores{}, nil, fmt.Errorf("open the stores of the role service: the servers of the log: %w", err)
 	}
@@ -126,7 +126,7 @@ func openNative(ctx context.Context, stores *roleservice.Stores, conn *nats.Conn
 	leases := buckets[bus.RoleLeasesBucket]
 	leases.memory = seen
 	stores.Leases, stores.Links, stores.Outcomes = leases, buckets[bus.RoleSuccessionBucket], buckets[bus.RoleOutcomesBucket]
-	stores.Mail = mail
+	stores.Mail, stores.LeasesCutoff = mail, leases.cutoff
 	return leases, nil
 }
 

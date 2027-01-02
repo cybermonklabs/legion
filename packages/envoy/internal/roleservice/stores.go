@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -19,6 +20,9 @@ var ErrAway = errors.New("the servers of the store are away")
 // Stores are the records of the role service over the connections of which Stands says whether each of them still
 // stands. One that ends takes them all with it: a write under an old revision must not land in a store that was made
 // again, and nobody may act on what was read before. Stores without a connection leave Stands nil.
+//
+// LeasesCutoff reads the last cutoff of a group among the leases at the leader, and changes nothing. It is an error
+// while nobody can say which one stands.
 //
 // LeasesTime asks for the clock of the servers of the leases, which date the mail too. It is nil where these are the
 // servers of the groups, whose records come with their clock.
@@ -39,7 +43,8 @@ type Stores struct {
 	Notices   Notices
 	Stands    func() bool
 
-	LeasesTime func(ctx context.Context) (time.Time, error)
+	LeasesCutoff func(ctx context.Context, group contracts.CutoffGroup) (rolelease.Cutoff, error)
+	LeasesTime   func(ctx context.Context) (time.Time, error)
 }
 
 // Bucket holds one record for each key. The leader of its stream answers each read.
@@ -112,6 +117,8 @@ type Group struct {
 	LeasesLostAt time.Time
 	RestoredAt   time.Time
 	Number       uint64
+
+	name contracts.CutoffGroup
 }
 
 // Presence says when a process of a session was last seen. Known lists the processes that have a record, and

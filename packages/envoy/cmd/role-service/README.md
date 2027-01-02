@@ -138,7 +138,7 @@ Go back in the other order:
 
 2. The role service: stop it.
    A release that does not know unnamed senders cannot read a message that one of them left for a role, and counts it in `envoy_role_service_unreadable_copies`.
-   A release that does not know the fields `words` and `event_id` of an outcome cannot read an outcome that has one of them, and holds its message back for up to 72 hours.
+   A release that does not know the fields `words`, `event_id` and `sent` of an outcome cannot read an outcome that has one of them, and holds its message back for up to 72 hours.
    So once a group has moved to the role service, move the group back before you start such a release.
    Leave its stores where they are.
 
@@ -250,10 +250,22 @@ Each group's record (`roles.Group`) names a side:
   What a listener passed on goes to no second listener: a send, a claim, a release or a `read` of one hears `unavailable`, and nothing is stored or changed.
 
 - `moving`, or no record that counts: neither side takes anything, and each send and each call about a role hears `unavailable`.
+  A receipt or a refusal is still taken while the group leaves this service, since it ends a message that lies here.
 
 - `service`: this service serves the group.
 
 A replica may use the answer for 10 seconds, and an act ends 30 seconds after that read.
+
+A move of a group leaves a cutoff with its number in the leases and in each stream of role mail.
+A replica does nothing for a role while the group's record has no higher number than the cutoff.
+So a replica that stood still, or a write that was long on its way, changes nothing after the group has left:
+
+- A stream of role mail refuses a message that was sent under an older cutoff.
+- After each claim and each release the replica reads the lease, the cutoff and the group's record again, and says that it is done only if all three still hold.
+- A page, the holder of a role, the list of all holders and each refusal rest on the cutoff too, and where none stands on the group's record as its leader has it at that moment.
+
+The caller hears `unavailable` otherwise, and repeats the call.
+Nobody deletes a cutoff: without one each late write would count again.
 
 A message that nobody confirmed for 72 hours ends, and its sender is told, also where a listener serves its role: what this service keeps for a role stays here when the group of the role goes back.
 While a group moves, has no record or still has `started_at`, no message of its roles ends by its age, because a copy can lie on the other side too.

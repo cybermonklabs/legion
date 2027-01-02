@@ -78,6 +78,7 @@ func (w *World) Stores() roleservice.Stores {
 	return roleservice.Stores{
 		Leases: &w.Leases, Links: &w.Links, Outcomes: &w.Outcomes, Held: &w.Leases, Mail: w.Mail, MaxAnswer: maxAnswer,
 		Groups: groups{w}, Presence: presences{w}, Projects: projects{w}, Notices: notices{w}, LeasesTime: w.leasesTime,
+		LeasesCutoff: w.leasesCutoff,
 	}
 }
 
@@ -115,6 +116,17 @@ func (w *World) LeasesBehind(d time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.leasesBehind = d
+}
+
+// CutOff writes a cutoff of a group into the leases and into every part of the mail, as a mover does.
+func (w *World) CutOff(group contracts.CutoffGroup, number uint64) {
+	w.Leases.Put(contracts.CutoffKey(group), contracts.CutoffValue(number))
+	w.Mail.CutOff(group, number)
+}
+
+func (w *World) leasesCutoff(ctx context.Context, group contracts.CutoffGroup) (rolelease.Cutoff, error) {
+	record, err := w.Leases.Read(ctx, contracts.CutoffKey(group))
+	return rolelease.Cutoff{Known: err == nil, Number: contracts.ReadCutoff(record.Value).Number}, err
 }
 
 func (w *World) leasesTime(context.Context) (time.Time, error) {

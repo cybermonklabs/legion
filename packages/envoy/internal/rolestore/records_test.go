@@ -49,6 +49,7 @@ func TestRecordsOfOthers(t *testing.T) {
 	t.Run("a kept answer", func(t *testing.T) { answerIsKept(t, r) })
 	t.Run("notices", func(t *testing.T) { noticeWithoutItsStream(t, r, r.open(t, client).Notices) })
 	t.Run("a cutoff", func(t *testing.T) { cutoffStands(t, r) })
+	t.Run("the number of a cutoff", func(t *testing.T) { cutoffIsRead(t, r) })
 	t.Run("open", func(t *testing.T) { openRefuses(t, r, client) })
 	t.Run("a stream that is away", func(t *testing.T) { refusalWritesItsLine(t, r) })
 }
