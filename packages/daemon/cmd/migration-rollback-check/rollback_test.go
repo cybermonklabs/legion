@@ -4510,3 +4510,45 @@ func TestTheOverlayStartsThePreviousChainWithTheCandidatesWaysBack(t *testing.T)
 		t.Errorf("injectReplayWaysBack of a Run with no t.Helper() = %v, want its refusal", err)
 	}
 }
+
+// red8, not for merge: the index-count tests on the commit before the fix. That commit's
+// checkReplayIndexes takes no count, and runReplayPackage gives the test process none.
+func TestTheIndexCheckRefusesAListThatHoldsAnotherNumberOfChecks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, list, refusal string
+		found               int
+	}{
+		{name: "an empty list where the check found 1", list: "[]", found: 1,
+			refusal: "the list of index checks for rollback replay holds 0, and the check found 1"},
+		{name: "an empty list where the check found none", list: "[]"},
+		{name: "a null list where the check found none", list: "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			writeTree(t, dir, map[string]string{replayIndexManifest: tc.list})
+			err := checkReplayIndexes(t.Context(), nil, dir)
+			if tc.refusal == "" && err != nil || tc.refusal != "" && (err == nil || err.Error() != tc.refusal) {
+				t.Errorf("checkReplayIndexes with %s = %v, want %q", tc.name, err, tc.refusal)
+			}
+		})
+	}
+}
+
+func TestEachTestProcessGetsTheNumbersThatTheCheckFound(t *testing.T) {
+	t.Parallel()
+	tree, build, numbers := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "numbers")
+	pkg := replayPackages[0]
+	if err := os.MkdirAll(filepath.Join(tree, strings.TrimPrefix(pkg, replayModule)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\necho \"$LEGION_ROLLBACK_EXPECTED $LEGION_ROLLBACK_INDEX_CHECKS\" > '" + numbers + "'\necho PASS\n"
+	if err := testexec.WriteFile(filepath.Join(build, filepath.Base(pkg)+".test"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = runReplayPackage(io.Discard, tree, build, "", t.TempDir(), pkg, 3, nil)
+	if got, err := os.ReadFile(numbers); err != nil || string(got) != "3 2\n" {
+		t.Errorf("the test process holds new migrations and index checks %q (%v), want %q", got, err, "3 2\n")
+	}
+}
