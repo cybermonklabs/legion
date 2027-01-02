@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// TestAReadStillSeesWhatItsReaderSawAtTheReadAfterTheyLostIt: a name that the reader could see at
+// the read stays seen after they lose sight of it, and with the viewer of now alone it is lost.
 func TestAReadStillSeesWhatItsReaderSawAtTheReadAfterTheyLostIt(t *testing.T) {
 	t.Parallel()
 	ctx, w := t.Context(), testserver.NewCommandWitness(t)
@@ -24,15 +26,19 @@ func TestAReadStillSeesWhatItsReaderSawAtTheReadAfterTheyLostIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if seen, _, _, err := going.ServerNamesSeenForTest(server, ctx, alice, []string{private}); err != nil || !slices.Equal(seen, []string{private}) {
+	if seen, _, _, err := going.ServerNamesSeenForTest(server, ctx, alice, []string{private}, atRead); err != nil || !slices.Equal(seen, []string{private}) {
 		t.Fatalf("control: alice, a member of VAULT, sees %v of %s (%v)", seen, private, err)
 	}
 	w.LeaveVault(t, private)
+	now, err := server.ViewerOf(ctx, alice)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if seen, _, _, err := going.ServerNamesSeenForTest(server, ctx, alice, []string{private}, atRead); err != nil || !slices.Equal(seen, []string{private}) {
 		t.Errorf("alice saw %s at the read and lost VAULT since, and the read sees %v (%v), want it seen", private, seen, err)
 	}
-	if seen, _, lost, err := going.ServerNamesSeenForTest(server, ctx, alice, []string{private}); err != nil || len(seen) != 0 || !slices.Equal(lost, []string{private}) {
-		t.Fatalf("control: with no viewer of the read, alice sees %v and lost %v (%v), want %s lost", seen, lost, err, private)
+	if seen, _, lost, err := going.ServerNamesSeenForTest(server, ctx, alice, []string{private}, now); err != nil || len(seen) != 0 || !slices.Equal(lost, []string{private}) {
+		t.Fatalf("control: with the viewer of now in place of the viewer of the read, alice sees %v and lost %v (%v), want %s lost", seen, lost, err, private)
 	}
 }
 
