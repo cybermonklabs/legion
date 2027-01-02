@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  At `DISPATCH_NATIVE_FOLLOWERS=on` Dispatch answers about a live session from its presence alone. Before,
+  it read the record that Envoy's read service keeps of itself first, and waited up to one second where
+  that read got no answer. A list of sessions now reads that record once. Before, the listener read it
+  again for each session that Dispatch asked it about.
+time: 2027-01-02T11:30:00Z
+custom:
+  Issue: INFRA-9354

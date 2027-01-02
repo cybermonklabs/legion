@@ -141,7 +141,7 @@ func (d *Direct) Role(ctx context.Context, role string) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	holder, _, err := d.running(ctx, held.SessionID, &held.ClientInstanceID, d.absenceKnown(ctx))
+	holder, _, err := d.lookUp(ctx, held.SessionID, &held.ClientInstanceID)
 	err = d.sessionFailure(held.SessionID, err)
 	if errors.Is(err, ErrNotFound) {
 		holder, err = Session{SessionID: held.SessionID, State: StateGone}, nil
