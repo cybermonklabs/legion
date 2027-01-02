@@ -131,12 +131,8 @@ func TestComponentTimesMoveBetweenTheBuildsThatImportAndRemoveThem(t *testing.T)
 			for _, turn := range []struct{ remover, adder *dispatchProcess }{{previous, previous}, {previous, current}, {current, current}, {current, previous}} {
 				when := "after the " + b.buildName(turn.remover) + " removed the source"
 				turn.remover.call(t, http.MethodDelete, componentSourcePath(componentTimesRepo), "", http.StatusNoContent)
-				if left := migrateRead[[]string](t, b.database, `
-					select array_agg(held order by held) from (
-						select 'components ' || id as held from components where project_key = '`+componentTimesProject+`'
-						union all select 'component_facts ' || id from component_facts where project_key = '`+componentTimesProject+`') both_tables`,
-				); !slices.Equal(left, []string{"component_facts queue", "components queue"}) {
-					t.Fatalf("%s, the two tables hold %q, want the other source's queue alone", when, left)
+				if left := migrateRead[[]string](t, b.database, `select array_agg(id order by id) from components where project_key = '`+componentTimesProject+`'`); !slices.Equal(left, []string{"queue"}) {
+					t.Fatalf("%s, components holds %q, want the other source's queue alone", when, left)
 				}
 				b.requireComponentTimes(t, when, map[string]componentTimes{"queue": want["queue"]}, both...)
 

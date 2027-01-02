@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The tables `component_facts` and `spec_sources` are gone, with the triggers that copied the times of a component to and from `component_facts`, and so is the column `architecture_sources.enabled`. `components` holds the times and the digest of each component, as it has since `legion-envoy-vX.Y.Z`. Before you deploy this release, let every serving Dispatch process run that release or a later one. The migration fails and changes nothing if `spec_sources` holds a row, if the two tables hold different values for a component, or if a source has `enabled` false.
+time: 2027-01-02T03:20:00Z
+custom:
+  Issue: INFRA-10507

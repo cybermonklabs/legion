@@ -451,7 +451,7 @@ func TestAnOldPushMarkSurvivesAnOverlappingNewRead(t *testing.T) {
 	var project, repo string
 	if err := database.Pool.QueryRow(ctx, `
 		update architecture_sources set succeeded_at = null
-		where enabled and lower(repo) = lower($1) and branch = $2
+		where lower(repo) = lower($1) and branch = $2
 		returning project_key, repo
 	`, archRepo, "main").Scan(&project, &repo); err != nil || project != "CORE" || repo != archRepo {
 		t.Fatalf("old push mark returned %q/%q, %v; want CORE/%s", project, repo, err, archRepo)

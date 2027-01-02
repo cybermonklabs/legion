@@ -101,10 +101,6 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 	fake.Installations["legion/arch"] = "write"
 	handler, database := testserver.NewArchitectureSourceServer(t, fake)
 	apitest.CreateTestProject(t, handler, "CORE")
-	// No write or read of a source needs the column enabled, which holds true on every row for the releases before this one.
-	if _, err := database.Pool.Exec(t.Context(), `alter table architecture_sources drop column enabled`); err != nil {
-		t.Fatalf("drop architecture_sources.enabled: %v", err)
-	}
 
 	if empty := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/CORE/architecture-sources", nil, "alice"); empty.Code != http.StatusOK ||
 		strings.TrimSpace(empty.Body.String()) != "[]" {
@@ -186,8 +182,8 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 
 // Removing one source retires only the components it projected: another source's components and
 // edges stay, and an issue attached to one of each keeps the removed one as unknown. The times
-// recorded for the removed components go with them, in component_facts too, which the release before
-// reads; the other source's stay. A source that is added again brings its components new times.
+// recorded for the removed components go with them, and the other source's stay. A source that is added
+// again brings its components new times.
 func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewArchitectureSourceServer(t, apitest.TwoSourceFake())
@@ -230,24 +226,16 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 		ID, Digest      string
 		Made, ChangedAt time.Time
 	}
-	recorded := func(table string) []times {
+	facts := func(step string, want ...string) map[string]times {
 		t.Helper()
 		rows, err := database.Pool.Query(context.Background(),
-			`select id, digest, made_at, changed_at from `+table+` where project_key = 'CORE' order by id`)
+			`select id, digest, made_at, changed_at from components where project_key = 'CORE'`)
 		if err != nil {
-			t.Fatalf("read the times in %s: %v", table, err)
+			t.Fatalf("%s, read the times: %v", step, err)
 		}
 		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[times])
 		if err != nil {
-			t.Fatalf("read the times in %s: %v", table, err)
-		}
-		return found
-	}
-	facts := func(step string, want ...string) map[string]times {
-		t.Helper()
-		found := recorded("components")
-		if older := recorded("component_facts"); !reflect.DeepEqual(older, found) {
-			t.Fatalf("%s, component_facts holds %+v and components %+v, want the same", step, older, found)
+			t.Fatalf("%s, read the times: %v", step, err)
 		}
 		byID := map[string]times{}
 		for _, component := range found {

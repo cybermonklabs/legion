@@ -47,7 +47,7 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 		contentIssueTargetsKeyCase(),
 	}
 	for _, family := range []contentCatalogFamily{
-		{"self-stated-projects", []string{"architecture_snapshots", "architecture_sources", "component_depends", "component_facts", "components", "core_outage_effects", "core_outage_items", "legion_current", "legion_event_cursors", "legion_event_parts", "legion_fences", "legion_observations", "legion_reads", "legion_settings", "project_access", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "project_role_holder_marks", "projects", "question_project_revisions", "search_text_versions", "spec_check_results", "spec_check_run_reads", "spec_sources"}, contentSeedOverrides, nil, "These rows state the project in their original project identity column; no parent or writing credential can move that identity.", ""},
+		{"self-stated-projects", []string{"architecture_snapshots", "architecture_sources", "component_depends", "components", "core_outage_effects", "core_outage_items", "legion_current", "legion_event_cursors", "legion_event_parts", "legion_fences", "legion_observations", "legion_reads", "legion_settings", "project_access", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "project_role_holder_marks", "projects", "question_project_revisions", "search_text_versions", "spec_check_results", "spec_check_run_reads"}, contentSeedOverrides, nil, "These rows state the project in their original project identity column; no parent or writing credential can move that identity.", ""},
 		{"fixed-issue-message-and-project-document-parents", []string{"artifact_reviews", "artifact_version_forms", "check_ins", "check_result_retractions", "check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "decision_keeps", "design_gate_changes", "design_gate_publications", "design_gates", "embedding_issue_sources", "embeddings", "event_write_ids", "handoffs", "issue_component_members", "issue_components", "issue_sessions", "message_block_state", "message_blocks", "message_send_request_keys", "question_owner_revisions", "search_coverage_issues", "user_agent_thread_dismissed", "user_document_reads", "user_issue_state", "user_threads"}, contentSeedOverrides, nil, "No request changes the project of an issue, of a message or of a project's document, so a row below one keeps the project it was written with.", ""},
 		{"live-conversation-document-parents", []string{"artifact_deletions", "artifact_retirements", "artifact_version_counts", "doc_ask_block_authors", "doc_closed_edit_sources", "doc_conditional_edit_queue", "doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "doc_room_state", "document_block_versions", "document_edit_notices", "embedding_window_states", "file_text", "question_document_revisions", "question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed"}, conversationSeedOverrides, moveContentConversationDocument, "", ""},
 		{"fixed-post-parents", []string{"agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "definitions", "item_person_mentions", "kept_delivery_expiries", "user_ask_snooze", "word_questions", "write_suggestions"}, contentSeedOverrides, nil, "No request gives a comment, an ask or a message another issue or document, so what is made from one keeps its project.", ""},
@@ -88,9 +88,6 @@ func contentCatalogKeyCase(family contentCatalogFamily) rowSecurityKeyCase {
 			identities = contentCatalogIdentities(t, database, tables, owner)
 		},
 		WriteOld: func(t *testing.T, database *Store) {
-			if slices.Contains(tables, "component_facts") {
-				written = map[string]string{"components": `{"digest":"writer update"}`}
-			}
 			for _, table := range tables {
 				if RowSecurityClasses[table].PartitionOf != "" {
 					continue
@@ -208,7 +205,6 @@ var contentOldAssignments = map[string]string{
 	"comment_thread_follows":       "session_id = session_id || '-updated'",
 	"comment_watermarks":           "seq = seq + 1",
 	"component_depends":            "kind = case when kind = 'runtime' then 'build' else 'runtime' end",
-	"component_facts":              "digest = 'writer update'",
 	"components":                   "title = title || ' writer update'",
 	"core_outage_effects":          "last_error = last_error || ' writer update'",
 	"core_outage_items":            "dispatch_issue = dispatch_issue || ' writer update'",
@@ -282,7 +278,6 @@ var contentOldAssignments = map[string]string{
 	"search_text_versions_spec":    "spec_vector_bytes = coalesce(spec_vector_bytes, 0) + 1",
 	"spec_check_results":           "attestation = attestation || '{\"writer_update\":true}'::jsonb",
 	"spec_check_run_reads":         "read_at = read_at + interval '1 microsecond'",
-	"spec_sources":                 "branch = 'updated-branch'",
 	"user_agent_pin":               "pinned_at = pinned_at + interval '1 microsecond'",
 	"user_agent_read":              "read_through = read_through + interval '1 microsecond'",
 	"user_agent_reply_read":        "reply_id = '55000000-0000-4000-8000-000000000001'",
@@ -763,7 +758,6 @@ func contentSeedOverrides(table string) map[string]string {
 		"search_text_versions_spec":   {"id": issue, "event_seq": "1"},
 		"search_coverage_issues":      {"key": issue},
 		"related_checks":              {"source_kind": "'issue'", "source_issue_key": issue, "source_artifact_id": "null", "source_ask_id": "null", "source_block_id": "null", "actor_kind": "'user'", "actor_id": "'carol'", "outcome": "'found'", "search": "'meaning_and_keywords'", "reason": "null", "terms": "'{catalog,control}'", "keyword_ms": "1", "meaning_ms": "2", "total_ms": "3", "related_count": "1"},
-		"spec_sources":                {"repo": "'example/specs'", "branch": "'main'", "created_by": `'{"kind":"user","id":"carol"}'`},
 		"embedding_issue_sources":     {"key": issue},
 		"issues_never_appended":       {"key": issue},
 		"workflow_run_launch_seals":   {"issue_key": issue},

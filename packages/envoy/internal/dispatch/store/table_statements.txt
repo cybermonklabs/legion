@@ -116,7 +116,6 @@ comments text | the comments: what was written, where it stands and what it answ
 commit_holds observation | whether a merge contains a commit
 commit_pull_reads duty | when GitHub may next be asked which pull requests hold a commit
 component_depends link | which component of the architecture uses which other one
-component_facts duty | when each component of the architecture was made and last changed, with the digest that shows a change | until components holds its values, then INFRA-10507 deletes it | into components
 components node | the components of the architecture, with their text, their paths and the component above them
 core_outage_effects event | each report of the Legion daemon that a piece of undelivered work joined an outage, or that the outage ended
 core_outage_items node | each outage that the Legion daemon of a project reported, with the issue that was opened for it
@@ -441,7 +440,6 @@ session_titles view | the newest title of a session | from events
 session_tuple_marks duty | the sessions named by more than 200 links whose links still wait for the session's projects, and how far each is
 spec_check_results observation | the results of tests that CI reported for the checks of a repository's specification
 spec_check_run_reads event | each CI run that was read for results of the specification's checks, and how the reading ended | until no running release reads it, then INFRA-10507 deletes it
-spec_sources setting | the repositories whose specification is read | until no running build reads it, then INFRA-10507 deletes it
 suggestion_outcome_cursor duty | how far in the event log it is judged whether authors took their hints
 table_copies duty | how far each one-time copy from an old table into a new one is, and whether both were equal at its end | nearest key_fills: each row there is a step of the key fill, so a copy there would keep that fill open
 table_copy_open duty | each text or row that such a copy does not have right yet, and why | nearest refs_forms_owed: it asks for a text to be read again, and a copy that differs must wait for a person

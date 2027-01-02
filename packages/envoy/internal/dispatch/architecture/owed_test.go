@@ -829,43 +829,14 @@ func reachTheSaveHold(t *testing.T, database *store.Store) {
 	}
 }
 
-// The column enabled holds true on every row, for the releases before this one. Each mark, claim and
-// store of a source works in a database without it.
-func TestNoMarkOrReadOfASourceNeedsTheColumnEnabled(t *testing.T) {
-	t.Parallel()
-	fake := &fakeSource{t: t, files: validFiles()}
-	importer, database := newImporterFixture(t, fake)
-	if _, err := database.Pool.Exec(t.Context(), `alter table architecture_sources drop column enabled`); err != nil {
-		t.Fatalf("drop architecture_sources.enabled: %v", err)
-	}
-	startReads(t, importer)
-	if got := lastCommitOf(t, database, archRepo); got != commitOne {
-		t.Fatalf("the read the start mark owes stored %q, want %q", got, commitOne)
-	}
-
-	saveInSettings(t, database)
-	requireTheSaveHold(t, database, 5*time.Minute)
-	grantReaches(t, importer, database, 11, "")
-	if !grantMarked(t, database, archRepo) {
-		t.Fatal("the grant left no mark on the source")
-	}
-	fake.commit = commitTwo
-	pushImport(t, importer)
-	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
-		t.Fatalf("the read the push owes stored %q, want %q", got, commitTwo)
-	}
-	requireNothingOwed(t, database, "the read of the push")
-}
-
 func saveArchitectureSourceAsOldReplica(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
 	saved, err := ScanSource(database.Pool.QueryRow(ctx, `
-		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-		values ($1, $2, $3, true, $4, $5)
+		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+		values ($1, $2, $3, $4, $5)
 		on conflict (project_key, repo) do update set
 			branch = excluded.branch,
-			enabled = true,
 			installation_id = excluded.installation_id,
 			created_by = excluded.created_by,
 			last_sync_at = null,

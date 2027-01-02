@@ -82,3 +82,7 @@
 20270101182000_component_time_columns.up.sql
 20270101182001_components_hold_their_facts.up.sql
 20270102031000_architecture_sources_read_without_enabled.up.sql
+20270102032001_drop_spec_sources.up.sql
+20270102032003_components_end_their_mirror.up.sql
+20270102032004_drop_component_facts.up.sql
+20270102032005_drop_architecture_sources_enabled.up.sql
