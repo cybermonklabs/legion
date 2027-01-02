@@ -1,0 +1,3 @@
+package docs
+
+const rewriteWork = 16 << 20

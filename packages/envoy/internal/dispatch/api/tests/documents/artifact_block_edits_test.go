@@ -294,11 +294,25 @@ func newAskBesideDocument(t *testing.T) blockEditsDocument {
 	issue := apitest.CreateInteractionIssue(t, w.Alice, apitest.CommandWitnessProject, "Harbour gates",
 		"Harbour access.\n\n"+gateAsk+"\n\nNorth gate opens at eight.\n\nKeep the tide notice here.\n")
 	d := blockEditsDocument{w: w, issue: issue.Key, artifact: issue.PrimaryArtifactID}
-	d.blocks = apitest.ReadDocumentPreconditionBlocks(t, w.Alice, d.artifact)
-	if len(d.blocks) != 4 {
-		t.Fatalf("the seed has %d blocks, want 4: %+v", len(d.blocks), d.blocks)
+	d.blocks = d.topLevelBlocks(t)
+	if len(d.blocks) != 4 || d.blocks[1].ID != "gate" {
+		t.Fatalf("the seed has the top-level blocks %+v, want four with the ask block gate second", d.blocks)
 	}
 	return d
+}
+
+func (d blockEditsDocument) topLevelBlocks(t *testing.T) []apitest.DocumentPreconditionBlock {
+	t.Helper()
+	res := apitest.DispatchRequest(t, d.w.Alice, http.MethodGet, "/api/v1/artifacts/"+d.artifact+"/blocks", nil, "alice")
+	apitest.RequireCommandStatus(t, "read the blocks", res, http.StatusOK)
+	var tops []apitest.DocumentPreconditionBlock
+	end := -1
+	for _, block := range apitest.DecodeBody[[]model.ArtifactBlock](t, res) {
+		if block.From >= end {
+			tops, end = append(tops, apitest.DocumentPreconditionBlock{ID: block.ID, Token: block.Token}), block.To
+		}
+	}
+	return tops
 }
 
 func TestABlockEditBesideAnAskBlockOpensNoAskAndChangesNoneThatStands(t *testing.T) {
@@ -336,7 +350,7 @@ func TestTheUndoOfABlockTakenOutAfterAnAskBlockPutsItBack(t *testing.T) {
 	if got, _ := d.Read(t); got != seeded {
 		t.Fatalf("after the Undo the document holds %q, want %q as before the edit", got, seeded)
 	}
-	if blocks := apitest.ReadDocumentPreconditionBlocks(t, d.w.Alice, d.artifact); len(blocks) != 4 || blocks[1].ID != d.blocks[1].ID {
+	if blocks := d.topLevelBlocks(t); len(blocks) != 4 || blocks[1].ID != d.blocks[1].ID {
 		t.Fatalf("after the Undo the document has the blocks %+v, want four with the ask block %s as it was", blocks, d.blocks[1].ID)
 	}
 }
