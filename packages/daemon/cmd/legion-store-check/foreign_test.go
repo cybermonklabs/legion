@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func requireNotRestored(t *testing.T, o outcome, step, last string, definitions ...string) {
@@ -132,6 +133,43 @@ func TestADumpWithOtherDefinitionsThanTheBuildMakesIsNotRestored(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTheIndexesThatTheDaemonBuildsWhileItServesAreTheBuilds(t *testing.T) {
+	t.Parallel()
+	const architect = "create index claims_architect on claims (tree) with (deduplicate_items = off) where role = "
+	restored := func(t *testing.T, store string) {
+		t.Helper()
+		if o := checkStore(t, store, options{}); !strings.HasPrefix(o.step("schema"), "step schema: ok") {
+			t.Errorf("step line %q; want the definitions to be those of the build", o.step("schema"))
+		}
+	}
+	t.Run("of a daemon before claims_over", func(t *testing.T) {
+		t.Parallel()
+		store := seededStore(t)
+		alter(t, store, architect+"'architect' and not retired")
+		restored(t, store)
+	})
+	t.Run("of this build", func(t *testing.T) {
+		t.Parallel()
+		name := migratedStore(t)
+		st, err := store.Open(t.Context(), storesServer(t).address(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = st.BuildClaimIndexes(t.Context())
+		st.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		restored(t, name)
+	})
+	t.Run("another index under the name", func(t *testing.T) {
+		t.Parallel()
+		store := seededStore(t)
+		alter(t, store, architect+"'planner' and not retired")
+		requireNotRestored(t, checkStore(t, store, options{}), "schema", foreignDefinitions, "definition index claims.claims_architect: differs")
+	})
 }
 
 func TestAnExtensionInTheDumpIsRefusedBeforeTheRestore(t *testing.T) {

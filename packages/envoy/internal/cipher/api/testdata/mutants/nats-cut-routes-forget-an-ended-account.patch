@@ -3,12 +3,17 @@
 # must fail: TestAMoversEndedAccountNeedsATokenMadeSince
 --- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
 +++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
-@@ -58,7 +58,7 @@
- 	if !s.deps.NATSEnds.On {
- 		return false, nil
- 	}
--	return s.deps.NATSEnds.Store.IsEnded(ctx, who.Pod, who.Account.Address, who.IssuedAt)
-+	return s.deps.NATSEnds.Store.IsEnded(ctx, who.Pod, "", who.IssuedAt)
+@@ -85,11 +85,11 @@
  }
  
- func (s *server) admitOperator(w http.ResponseWriter, r *http.Request, who identity.Caller) (caller, bool) {
+ func (s *server) hasEnded(ctx context.Context, pool *pgxpool.Pool, who identity.Caller) (bool, error) {
+-	ended, err := serviceends.Store{Pool: pool}.Ended(ctx, callerOrigin(who))
++	ended, err := serviceends.Store{Pool: pool}.Ended(ctx, serviceends.Origin{Pod: who.Pod})
+ 	if err != nil || ended[0] || !s.deps.NATSEnds.On {
+ 		return err == nil && ended[0], err
+ 	}
+-	return s.hubEnds(pool).IsEnded(ctx, who.Pod, who.Account.Address, who.IssuedAt)
++	return s.hubEnds(pool).IsEnded(ctx, who.Pod, "", who.IssuedAt)
+ }
+ 
+ func (s *server) admitOperator(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, who identity.Caller) (caller, bool) {
