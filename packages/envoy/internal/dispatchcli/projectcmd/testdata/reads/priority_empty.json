@@ -1,0 +1,15 @@
+{
+ "items": [],
+ "total": 0,
+ "work_under_no_priority": {
+  "count": 0,
+  "by_project": {},
+  "issues": []
+ },
+ "priority_work_parked": {
+  "count": 0,
+  "by_priority": {},
+  "issues": []
+ },
+ "empty": "No live priorities. Open one in the Priorities page of Dispatch."
+}

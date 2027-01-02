@@ -1,0 +1,105 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch GET /api/v2/me me.route
+fake-route dispatch GET /api/v2/credential-requests requests.route
+fake-route dispatch GET /api/v2/me/inbox reply.route
+
+# help, completion, an unknown flag and a typo suggestion
+fake-mark dispatch
+dispatch-exit 0 inbox view --help
+stdout 'inbox view'
+dispatch-exit 0 __complete inbox view --as
+stdout --as-of
+dispatch-exit 2 inbox view --asof 2026-12-31T00:00:00Z
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 inbx view
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'inbox'
+fake-idle dispatch
+
+# GET /api/v2/me reads the caller's historical cut, which no output line names, so fake-fed leaves it out.
+# leaf: inbox view output,whole
+dispatch-exit 0 inbox view
+cmp stdout want.txt
+fake-fed dispatch stdout GET /api/v2/openapi GET /api/v2/me
+
+# leaf: inbox view json
+dispatch-exit 0 inbox view --json
+stdout '"credential_requests"'
+stdout '"INFRA-1"'
+fake-fed dispatch stdout GET /api/v2/me
+
+# leaf: inbox view fields
+dispatch-exit 0 inbox view --fields credential_requests
+stdout 'GITHUB_TOKEN'
+! stdout 'INFRA-1'
+
+# leaf: inbox view refused-field
+fake-mark dispatch
+dispatch-exit 2 inbox view --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# a dry run sends nothing
+fake-mark dispatch
+dispatch-exit 0 inbox view --as-of 2026-12-31T00:00:00Z --dry-run
+stdout '"as_of"'
+fake-idle dispatch
+
+# leaf: inbox view stderr
+fake-mark dispatch
+fake-route dispatch GET /api/v2/me/inbox refused.route
+dispatch-exit 1 inbox view --json
+! stdout .
+stderr 'FORBIDDEN'
+fake-fed dispatch stderr GET /api/v2/me GET /api/v2/credential-requests
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/me": {"get": {}}, "/api/v2/credential-requests": {"get": {"parameters": [{"in": "query", "name": "limit"}, {"in": "query", "name": "offset"}]}}, "/api/v2/me/inbox": {"get": {"parameters": [{"in": "query", "name": "state"}, {"in": "query", "name": "as_of"}]}}}}
+
+-- me.route --
+[{"body_file": "me.json"}]
+
+-- me.json --
+{"kind": "user", "login": "Alice", "cut": null}
+
+-- requests.route --
+[{"body_file": "requests.json"}]
+
+-- requests.json --
+{"items": [{"record_id": "r1", "kind": "secret", "identifiers": ["GITHUB_TOKEN"], "dispatch_scopes": null, "requested_at": "2027-01-02T08:00:00Z", "state": "pending", "approve_url": "https://dispatch.example/approve/r1"}], "total": 1}
+
+-- reply.route --
+[{"body_file": "reply.json"}]
+
+-- reply.json --
+{"items": [{"kind": "ask", "ask": {"id": "a1", "kind": "question", "question": "Should we ship the Go dispatch now?", "issue": {"key": "INFRA-1"}, "issue_key": "INFRA-1", "waiting_on": "human", "snoozed_until": null, "priority": 2}}, {"kind": "ask", "ask": {"id": "a2", "kind": "question", "question": "Later one", "issue": null, "issue_key": "DSP-4", "waiting_on": "human", "snoozed_until": "2099-01-01T00:00:00Z", "priority": 3}}, {"kind": "thread", "thread": {"kind": "reply", "thread_id": "th1", "subject": "Cache design notes", "edited_at": null, "deleted_at": null, "issue": {"key": "INFRA-2"}, "document": null, "reply": {"author": {"kind": "user", "id": "bob"}, "created_at": "2099-01-01T00:00:00Z"}, "ref": "dispatch://INFRA-2/comment/c1"}}], "total": 3}
+
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This caller cannot read this record"}
+
+-- want.txt --
+Needs you 2
+- INFRA-1 · P2 · question · Should we ship the Go dispatch now? · dispatch://INFRA-1/ask/a1
+
+Waiting on agents 0
+
+Later 1
+- DSP-4 · P3 · question · Later one · dispatch://DSP-4/ask/a2
+
+Unread threads 1
+- INFRA-2 · reply · Cache design notes · user bob · <1m · dispatch://INFRA-2/comment/c1
+
+Credential requests 1
+- secret · GITHUB_TOKEN · 2027-01-02T08:00:00Z · https://dispatch.example/approve/r1

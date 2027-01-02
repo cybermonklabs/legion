@@ -1,0 +1,96 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+env DISPATCH_SESSION_ID=0b8f8c1e-1111-4222-8333-444455556666
+fake-route dispatch POST /api/v2/issues/DSP-1/handoffs reply.route
+
+# help, completion, an unknown flag and a typo suggestion
+fake-mark dispatch
+dispatch-exit 0 handoff record --help
+stdout 'handoff record'
+dispatch-exit 0 __complete handoff record --ph
+stdout --phase
+dispatch-exit 2 handoff record --issue DSP-1 --phasez implement
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 hanoff record
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'handoff'
+fake-idle dispatch
+
+# a stdin path in the inline body, a bad phase and a body that is not one JSON object are refused before any request
+fake-mark dispatch
+dispatch-exit 2 handoff record --issue DSP-1 --phase implement --body /dev/stdin
+! stdout .
+stderr '--body-file -'
+dispatch-exit 2 handoff record --issue DSP-1 --phase Implement --body '{}'
+! stdout .
+stderr 'phase is not a handoff phase'
+dispatch-exit 2 handoff record --issue DSP-1 --phase implement --body '[1]'
+! stdout .
+stderr 'body is not one JSON object'
+fake-idle dispatch
+
+# a dry run prints the parsed input and sends nothing
+fake-mark dispatch
+dispatch-exit 0 handoff record --issue DSP-1 --phase implement --body '{"head":"abc"}' --dry-run
+stdout '"phase": "implement"'
+fake-idle dispatch
+
+# leaf: handoff record output,whole
+fake-mark dispatch
+dispatch-exit 0 handoff record --issue DSP-1 --phase implement --body-file body.json
+cmp stdout want.txt
+fake-field dispatch POST /api/v2/issues/DSP-1/handoffs /body 1 'head.*note'
+fake-field dispatch POST /api/v2/issues/DSP-1/handoffs /phase 1 'implement'
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: handoff record json
+dispatch-exit 0 handoff record --issue DSP-1 --phase implement --body '{"head":"abc"}' --json
+stdout '"id": *"h-1"'
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: handoff record fields
+dispatch-exit 0 handoff record --issue DSP-1 --phase implement --body '{"head":"abc"}' --fields version
+stdout '3'
+! stdout 'h-1'
+
+# leaf: handoff record refused-field
+fake-mark dispatch
+dispatch-exit 2 handoff record --issue DSP-1 --phase implement --body '{"head":"abc"}' --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# leaf: handoff record stderr
+fake-mark dispatch
+fake-route dispatch POST /api/v2/issues/DSP-1/handoffs refused.route
+dispatch-exit 1 handoff record --issue DSP-1 --phase implement --body '{"head":"abc"}' --json
+! stdout .
+stderr 'FORBIDDEN'
+fake-fed dispatch stderr GET /api/v2/openapi
+
+-- body.json --
+{"head":"abc123","note":"Ready for review."}
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/issues": {"get": {"parameters": [{"in": "query", "name": "ref"}]}}, "/api/v2/issues/{key}/handoffs": {"post": {"requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {"actor": {}, "phase": {}, "body": {}}}}}}}}}}
+
+-- reply.route --
+[{"status": 201, "body_file": "reply.json"}]
+
+-- reply.json --
+{"id": "h-1", "issue_key": "DSP-1", "phase": "implement", "version": 3, "author": {"kind": "session", "id": "0b8f8c1e-1111-4222-8333-444455556666"}, "created_at": "2027-01-02T12:00:00Z"}
+
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This caller cannot read this record"}
+
+-- want.txt --
+Recorded the implement handoff of DSP-1, version 3 (id h-1)

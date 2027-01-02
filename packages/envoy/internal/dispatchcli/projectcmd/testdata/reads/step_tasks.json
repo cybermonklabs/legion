@@ -1,0 +1,140 @@
+{
+ "items": [
+  {
+   "document": "plan-1",
+   "task": "build",
+   "needs": [
+    "design",
+    "spec"
+   ],
+   "planned": [
+    {
+     "step": 1,
+     "name": "implement",
+     "state": "passed"
+    },
+    {
+     "step": 2,
+     "name": "review",
+     "state": "running"
+    }
+   ],
+   "steps": [
+    {
+     "task": "build",
+     "step": 1,
+     "kind": "step",
+     "role": "implementer",
+     "type": "code",
+     "agent": "sess-aaaa",
+     "model": "openai/gpt",
+     "set_model": "openai/gpt",
+     "answers": [
+      {
+       "model": "openai/gpt",
+       "calls": 2
+      },
+      {
+       "model": "anthropic/claude",
+       "calls": 1
+      }
+     ],
+     "profile": "deep",
+     "generation": 2,
+     "attempt": 1,
+     "started_at": "2027-01-01T10:00:00Z",
+     "ended_at": "2027-01-01T11:00:00Z",
+     "result": "passed",
+     "experiment": "exp-1",
+     "variant": "b",
+     "start_commit": "0123456789abcdef",
+     "end_commit": "fedcba9876543210",
+     "fix_check": "ci / lint",
+     "repo": "cybermonklabs/legion",
+     "pull_request": 42
+    },
+    {
+     "task": "build",
+     "step": 2,
+     "kind": "step",
+     "role": null,
+     "type": null,
+     "agent": null,
+     "model": null,
+     "set_model": null,
+     "answers": null,
+     "profile": null,
+     "generation": 2,
+     "attempt": 1,
+     "started_at": "2027-01-01T11:05:00Z",
+     "ended_at": null,
+     "result": null,
+     "experiment": null,
+     "variant": null,
+     "start_commit": null,
+     "end_commit": "abc",
+     "fix_check": "lint",
+     "repo": null,
+     "pull_request": null
+    }
+   ]
+  },
+  {
+   "document": "plan-1",
+   "task": "merge",
+   "needs": null,
+   "planned": [],
+   "steps": [
+    {
+     "task": null,
+     "step": 0,
+     "kind": "merge",
+     "role": "merger",
+     "type": null,
+     "agent": "legion-daemon:x",
+     "model": "m",
+     "set_model": "",
+     "answers": [],
+     "profile": "",
+     "generation": 1,
+     "attempt": 2,
+     "started_at": null,
+     "ended_at": "2027-01-01T12:00:00Z",
+     "result": "stopped",
+     "experiment": "exp-0",
+     "variant": "a",
+     "start_commit": null,
+     "end_commit": null,
+     "fix_check": "checḱx",
+     "repo": "r",
+     "pull_request": null
+    },
+    {
+     "task": null,
+     "step": 0,
+     "kind": "retro",
+     "role": "merger",
+     "type": null,
+     "agent": "legion-daemon:x",
+     "model": "m",
+     "set_model": "",
+     "answers": null,
+     "profile": "",
+     "generation": 1,
+     "attempt": 1,
+     "started_at": null,
+     "ended_at": "2027-01-01T12:30:00Z",
+     "result": null,
+     "experiment": "exp-0",
+     "variant": "a",
+     "start_commit": null,
+     "end_commit": null,
+     "fix_check": null,
+     "repo": "r",
+     "pull_request": null
+    }
+   ]
+  }
+ ],
+ "total": 2
+}

@@ -1,0 +1,65 @@
+{
+ "items": [
+  {
+   "kind": "ask",
+   "ask": {
+    "id": "a1",
+    "kind": "question",
+    "question": "Should we\n  ship   the Go dispatch now?",
+    "issue": {
+     "key": "INFRA-1"
+    },
+    "issue_key": "INFRA-1",
+    "waiting_on": "human",
+    "snoozed_until": null,
+    "priority": 2
+   }
+  },
+  {
+   "kind": "ask",
+   "ask": {
+    "id": "a2",
+    "kind": "approval",
+    "question": "Approve the rollout plan for every region, including the ones with the older brokers 🚀 and their pods.",
+    "issue": null,
+    "issue_key": null,
+    "document": {
+     "project": "INFRA",
+     "slug": "go-plan"
+    },
+    "waiting_on": "agent",
+    "snoozed_until": "2020-01-01T00:00:00Z",
+    "priority": null,
+    "resolved_priority": 1,
+    "priority_from": "INFRA-7"
+   }
+  },
+  {
+   "kind": "ask",
+   "ask": {
+    "id": "a3",
+    "kind": "question",
+    "question": "Later one",
+    "issue": null,
+    "issue_key": "DSP-4",
+    "waiting_on": "human",
+    "snoozed_until": "2099-01-01T00:00:00Z",
+    "priority": 3,
+    "resolved_priority": null
+   }
+  },
+  {
+   "kind": "ask",
+   "ask": {
+    "id": "a4",
+    "kind": "question",
+    "issue": null,
+    "issue_key": null,
+    "waiting_on": "human",
+    "snoozed_until": null,
+    "priority": null
+   }
+  }
+ ],
+ "total": 4
+}

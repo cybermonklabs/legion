@@ -1,0 +1,84 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch GET /api/v2/priorities reply.route
+
+# help, completion, an unknown flag and a typo suggestion
+fake-mark dispatch
+dispatch-exit 0 priority list --help
+stdout 'priority list'
+dispatch-exit 0 __complete priority list --pro
+stdout --project
+dispatch-exit 2 priority list --projectz INFRA
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 priorty list
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'priority'
+fake-idle dispatch
+
+# leaf: priority list output,whole
+dispatch-exit 0 priority list --project INFRA
+cmp stdout want.txt
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: priority list json
+dispatch-exit 0 priority list --json
+stdout '"PRI-1"'
+fake-fed dispatch stdout
+
+# leaf: priority list fields
+dispatch-exit 0 priority list --fields id,owner
+stdout 'PRI-1'
+stdout 'alice'
+! stdout 'Ship the Go dispatch'
+
+# leaf: priority list refused-field
+fake-mark dispatch
+dispatch-exit 2 priority list --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# a dry run prints the parsed input and sends nothing
+fake-mark dispatch
+dispatch-exit 0 priority list --project INFRA --dry-run
+stdout '"project"'
+fake-idle dispatch
+
+# leaf: priority list stderr
+fake-mark dispatch
+fake-route dispatch GET /api/v2/priorities refused.route
+dispatch-exit 1 priority list --json
+! stdout .
+stderr 'FORBIDDEN'
+fake-fed dispatch stderr
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/priorities": {"get": {"parameters": [{"in": "query", "name": "project"}, {"in": "query", "name": "include"}, {"in": "query", "name": "limit"}, {"in": "query", "name": "offset"}]}}, "/api/v2/agents/states": {"get": {"parameters": [{"in": "query", "name": "id"}]}}}}
+
+-- reply.route --
+[{"body_file": "reply.json"}]
+
+-- reply.json --
+{"items": [{"id": "PRI-1", "title": "Ship the Go dispatch", "description": "d", "owner": "alice", "rank": 1, "state": "live", "made_at": "2026-12-01T00:00:00Z", "made_by": "alice", "work": {"by_status": {"todo": 2}, "claimed": 1, "open_asks": 0, "closed_last_7_days": 3, "newest_event_at": "2027-01-01T10:00:00Z"}}], "total": 1, "work_under_no_priority": {"count": 0, "by_project": {}, "issues": []}, "priority_work_parked": {"count": 0, "by_priority": {}, "issues": []}}
+
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This caller cannot read this record"}
+
+-- want.txt --
+1 priority.
+PRI-1 · Ship the Go dispatch · owner alice
+  2 open (todo 2) · 1 claimed · 0 open asks · 3 closed in the last 7 days · newest event 2027-01-01T10:00:00Z
+
+Work under no priority: none
+
+Priority work in backlog or icebox: none

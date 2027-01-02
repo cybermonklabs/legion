@@ -1,0 +1,17 @@
+{
+ "limits": {
+  "block_units": 20000,
+  "item_blocks": 400,
+  "ask_options": 8,
+  "ask_units": 4000,
+  "ask_question_units": 2000,
+  "approval_summary_units": 600,
+  "event_body_units": 16384,
+  "request_bytes": 2097152,
+  "document_bytes": 1048576,
+  "handoff_bytes": 262144,
+  "file_bytes": 104857600,
+  "file_too_large": "Files over 100 MiB are refused."
+ },
+ "version": "v2"
+}

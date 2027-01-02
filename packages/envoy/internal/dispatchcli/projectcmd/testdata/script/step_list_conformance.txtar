@@ -1,0 +1,83 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch GET /api/v2/issues/DSP-1/step-tasks reply.route
+
+# help, completion, an unknown flag and a typo suggestion
+fake-mark dispatch
+dispatch-exit 0 step list --help
+stdout 'step list'
+dispatch-exit 0 __complete step list --iss
+stdout --issue
+dispatch-exit 2 step list --issue DSP-1 --issuez
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 stpe list
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'step'
+fake-idle dispatch
+
+# leaf: step list output,whole
+dispatch-exit 0 step list --issue DSP-1
+cmp stdout want.txt
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: step list json
+dispatch-exit 0 step list --issue DSP-1 --json
+stdout '"issue": *"DSP-1"'
+stdout '"sess-aaaa"'
+fake-fed dispatch stdout
+
+# leaf: step list fields
+dispatch-exit 0 step list --issue DSP-1 --fields task
+stdout 'build'
+! stdout 'sess-aaaa'
+
+# leaf: step list refused-field
+fake-mark dispatch
+dispatch-exit 2 step list --issue DSP-1 --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# a missing issue is refused before any request, and a dry run sends nothing
+fake-mark dispatch
+dispatch-exit 2 step list
+! stdout .
+stderr 'issue'
+dispatch-exit 0 step list --issue DSP-1 --dry-run
+stdout '"issue": "DSP-1"'
+fake-idle dispatch
+
+# leaf: step list stderr
+fake-mark dispatch
+fake-route dispatch GET /api/v2/issues/DSP-1/step-tasks refused.route
+dispatch-exit 1 step list --issue DSP-1 --json
+! stdout .
+stderr 'FORBIDDEN'
+fake-fed dispatch stderr
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/issues": {"get": {"parameters": [{"in": "query", "name": "ref"}]}}, "/api/v2/issues/{key}/step-tasks": {"get": {"parameters": [{"in": "query", "name": "limit"}, {"in": "query", "name": "offset"}]}}}}
+
+-- reply.route --
+[{"body_file": "reply.json"}]
+
+-- reply.json --
+{"items": [{"document": "plan-1", "task": "build", "needs": ["design"], "planned": [{"step": 1, "name": "implement", "state": "passed"}], "steps": [{"task": "build", "step": 1, "kind": "step", "role": "implementer", "type": "code", "agent": "sess-aaaa", "model": "openai/gpt", "set_model": "openai/gpt", "answers": [{"model": "openai/gpt", "calls": 4}], "profile": "deep", "generation": 1, "attempt": 1, "started_at": "2027-01-01T10:00:00Z", "ended_at": "2027-01-01T11:00:00Z", "result": "passed", "experiment": null, "variant": null, "start_commit": null, "end_commit": null, "fix_check": null, "repo": null, "pull_request": null}]}], "total": 1}
+
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This caller cannot read this record"}
+
+-- want.txt --
+DSP-1: 1 steps in 1 tasks
+task build needs [design]: 1 implement passed
+build 1 step implementer code attempt 1 sess-aaaa openai/gpt 2027-01-01T10:00:00Z 2027-01-01T11:00:00Z passed set openai/gpt answered openai/gpt=4(100%) profile deep

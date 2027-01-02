@@ -1,0 +1,88 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch GET /api/v2/schema reply.route
+
+# help, completion, an unknown flag and a typo suggestion
+fake-mark dispatch
+dispatch-exit 0 limit list --help
+stdout 'limit list'
+dispatch-exit 0 __complete limit list --js
+stdout --json
+dispatch-exit 2 limit list --limitz
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 limt list
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'limit'
+fake-idle dispatch
+
+# leaf: limit list output,whole
+dispatch-exit 0 limit list
+cmp stdout want.txt
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: limit list json
+dispatch-exit 0 limit list --json
+stdout '"handoff_bytes": *262144'
+! stdout 'version'
+fake-fed dispatch stdout
+
+# leaf: limit list fields
+dispatch-exit 0 limit list --fields handoff_bytes
+stdout '262144'
+! stdout 'block_units'
+
+# leaf: limit list refused-field
+fake-mark dispatch
+dispatch-exit 2 limit list --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# a dry run sends nothing
+fake-mark dispatch
+dispatch-exit 0 limit list --dry-run
+stdout '\{\}'
+fake-idle dispatch
+
+# leaf: limit list stderr
+fake-mark dispatch
+fake-route dispatch GET /api/v2/schema refused.route
+dispatch-exit 1 limit list --json
+! stdout .
+stderr 'FORBIDDEN'
+fake-fed dispatch stderr
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/schema": {"get": {}}}}
+
+-- reply.route --
+[{"body_file": "reply.json"}]
+
+-- reply.json --
+{"limits": {"block_units": 20000, "item_blocks": 400, "ask_options": 8, "ask_units": 4000, "ask_question_units": 2000, "approval_summary_units": 600, "event_body_units": 16384, "request_bytes": 2097152, "document_bytes": 1048576, "handoff_bytes": 262144, "file_bytes": 104857600, "file_too_large": "Files over 100 MiB are refused."}, "version": "v2"}
+
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This caller cannot read this record"}
+
+-- want.txt --
+One block of a body - a paragraph, list, quote, table or code block: 20,000 characters (UTF-16 units).
+Blocks in one body: 400.
+An ask's question and its options together: 4,000 characters (UTF-16 units).
+An ask question when opened through the API: 2,000 characters (UTF-16 units).
+An approval request's summary: 600 characters (UTF-16 units).
+Options on one ask: 8.
+The body an event carries whole: 16,384 characters (UTF-16 units); a longer body reaches a reader cut, and the item itself holds the rest.
+One request: 2,097,152 bytes.
+One markdown document: 1,048,576 bytes.
+One handoff body: 262,144 bytes.
+Dispatch holds every write to these bounds and refuses a longer text, naming the block or the field that passed one.

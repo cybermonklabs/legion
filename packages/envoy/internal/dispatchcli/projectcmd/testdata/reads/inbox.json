@@ -1,0 +1,145 @@
+{
+ "items": [
+  {
+   "kind": "ask",
+   "ask": {
+    "id": "a1",
+    "kind": "question",
+    "question": "Should we\n  ship   the Go dispatch now?",
+    "issue": {
+     "key": "INFRA-1"
+    },
+    "issue_key": "INFRA-1",
+    "waiting_on": "human",
+    "snoozed_until": null,
+    "priority": 2
+   }
+  },
+  {
+   "kind": "ask",
+   "ask": {
+    "id": "a2",
+    "kind": "approval",
+    "question": "Approve the rollout plan for every region, including the ones with the older brokers 🚀 and their pods.",
+    "issue": null,
+    "issue_key": null,
+    "document": {
+     "project": "INFRA",
+     "slug": "go-plan"
+    },
+    "waiting_on": "agent",
+    "snoozed_until": "2020-01-01T00:00:00Z",
+    "priority": null,
+    "resolved_priority": 1,
+    "priority_from": "INFRA-7"
+   }
+  },
+  {
+   "kind": "ask",
+   "ask": {
+    "id": "a3",
+    "kind": "question",
+    "question": "Later one",
+    "issue": null,
+    "issue_key": "DSP-4",
+    "waiting_on": "human",
+    "snoozed_until": "2099-01-01T00:00:00Z",
+    "priority": 3,
+    "resolved_priority": null
+   }
+  },
+  {
+   "kind": "ask",
+   "ask": {
+    "id": "a4",
+    "kind": "question",
+    "issue": null,
+    "issue_key": null,
+    "waiting_on": "human",
+    "snoozed_until": null,
+    "priority": null
+   }
+  },
+  {
+   "kind": "thread",
+   "thread": {
+    "kind": "reply",
+    "thread_id": "th1",
+    "subject": "Cache  design\tnotes",
+    "edited_at": "2027-01-02T10:00:00Z",
+    "deleted_at": null,
+    "deleted_by": null,
+    "issue": {
+     "key": "INFRA-2"
+    },
+    "document": null,
+    "reply": {
+     "author": {
+      "kind": "user",
+      "id": "bob",
+      "act": {
+       "agent": "command-bar",
+       "token_name": "laptop"
+      }
+     },
+     "created_at": "2027-01-02T11:30:00Z"
+    },
+    "ref": "dispatch://INFRA-2/comment/c1"
+   }
+  },
+  {
+   "kind": "thread",
+   "thread": {
+    "kind": "agent",
+    "thread_id": "th2",
+    "subject": "ignored",
+    "edited_at": null,
+    "deleted_at": "2027-01-01T00:00:00Z",
+    "deleted_by": {
+     "kind": "session",
+     "id": "s-1",
+     "service": "system:serviceaccount:legion:daemon"
+    },
+    "session": {
+     "name": "Cache fixer"
+    },
+    "reply": {
+     "author": {
+      "kind": "session",
+      "id": "s-1",
+      "service": "system:serviceaccount:legion:daemon"
+     },
+     "created_at": "2026-12-30T12:00:00Z"
+    },
+    "ref": "dispatch://agent/s-1/m1"
+   }
+  },
+  {
+   "kind": "thread",
+   "thread": {
+    "kind": "reply",
+    "thread_id": "th3",
+    "subject": "Plan review",
+    "edited_at": null,
+    "deleted_at": null,
+    "issue": null,
+    "document": {
+     "project": "INFRA",
+     "slug": "go-plan"
+    },
+    "reply": {
+     "author": {
+      "kind": "user",
+      "id": "dana",
+      "act": {
+       "session": "sess-9"
+      }
+     },
+     "created_at": "2027-01-02T07:00:00Z"
+    },
+    "ref": "dispatch://INFRA/artifact/go-plan/comment/c2"
+   }
+  }
+ ],
+ "total": 7
+}

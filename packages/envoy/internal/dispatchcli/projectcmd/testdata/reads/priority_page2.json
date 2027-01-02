@@ -1,0 +1,89 @@
+{
+ "items": [
+  {
+   "id": "PRI-2",
+   "title": "Second",
+   "description": "",
+   "owner": "",
+   "rank": 2,
+   "state": "live",
+   "made_at": "2026-12-02T00:00:00Z",
+   "made_by": "bob",
+   "work": {
+    "by_status": {},
+    "claimed": 0,
+    "open_asks": 2,
+    "closed_last_7_days": 0,
+    "newest_event_at": null
+   }
+  }
+ ],
+ "total": 2,
+ "work_under_no_priority": {
+  "count": 3,
+  "by_project": {
+   "INFRA": 2,
+   "DSP": 2,
+   "abc": 2,
+   "Abc": 1
+  },
+  "issues": [
+   {
+    "key": "INFRA-9",
+    "title": "Fix the cache",
+    "project": "INFRA",
+    "status": "in_progress",
+    "assignee": "bob",
+    "claim": {
+     "actor": {
+      "kind": "session",
+      "id": "0b8f8c1e-1111-4222-8333-444455556666"
+     },
+     "at": "2027-01-01T09:00:00Z"
+    },
+    "changed_at": "2027-01-01T11:00:00Z",
+    "advances": [
+     {
+      "id": "PRI-1",
+      "inherited": false
+     },
+     {
+      "id": "PRI-2",
+      "inherited": true
+     }
+    ],
+    "moved_at": "2027-01-01T08:00:00Z",
+    "moved_by": {
+     "kind": "session",
+     "id": "0b8f8c1e-1111-4222-8333-444455556666"
+    }
+   }
+  ]
+ },
+ "priority_work_parked": {
+  "count": 1,
+  "by_priority": {
+   "PRI-1": 1
+  },
+  "issues": [
+   {
+    "key": "DSP-3",
+    "title": "Parked work",
+    "project": "DSP",
+    "status": "backlog",
+    "assignee": null,
+    "claim": {
+     "actor": {
+      "kind": "user",
+      "id": "carol"
+     },
+     "at": "2027-01-01T07:00:00Z"
+    },
+    "changed_at": "2027-01-01T07:30:00Z",
+    "advances": [],
+    "moved_at": null,
+    "moved_by": null
+   }
+  ]
+ }
+}
