@@ -3,6 +3,7 @@ package hookkit
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"strconv"
 	"strings"
@@ -85,7 +86,7 @@ func decodeJSValue(decoder *json.Decoder) (any, error) {
 		return object.sorted(), err
 	case json.Number:
 		f, err := strconv.ParseFloat(t.String(), 64)
-		if err != nil {
+		if err != nil && !errors.Is(err, strconv.ErrRange) {
 			return nil, err
 		}
 		return f, nil

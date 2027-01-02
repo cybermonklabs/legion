@@ -1,0 +1,69 @@
+{
+  "name": "h24-ok-asks",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "probe-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s1",
+      "status": 200,
+      "body": {
+        "count": 1,
+        "asks": [
+          {
+            "id": "ask-1",
+            "issue": "LEGION-9",
+            "owner": {
+              "issue": "LEGION-9",
+              "title": "Port hooks"
+            },
+            "age_seconds": 7200,
+            "priority": 1,
+            "question": "Which?",
+            "href": "/issues/LEGION-9#ask-ask-1",
+            "to": {
+              "kind": "human",
+              "name": "sami"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "timing": true,
+  "note": "a summary with one ask read over HTTP",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary:\n1 unanswered ask you authored on active issues and project documents.\n\nWaiting on human (0):\n\nWaiting on agent (0):\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer probe-token-0001",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}
