@@ -1598,7 +1598,7 @@ func (c *campaign) check(ctx context.Context) error {
 	if err := c.refuseUnheldRuns(ctx, firsts, checks.Room); err != nil {
 		return err
 	}
-	if !cfg.DryRun && c.table.holds(shapeShared) {
+	if !cfg.DryRun {
 		degraded, err := readCampaignDryRunShared(cfg.DryRunShared)
 		if err != nil {
 			return err
@@ -9753,7 +9753,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if err != nil {
 		return err
 	}
-	if !cfg.DryRun && table.holds(shapeShared) {
+	if !cfg.DryRun {
 		if _, err := readCampaignDryRunShared(cfg.DryRunShared); err != nil {
 			return err
 		}
