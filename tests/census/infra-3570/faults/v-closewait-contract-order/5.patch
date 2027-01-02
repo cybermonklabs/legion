@@ -1,0 +1,10 @@
+Fault: the close-wait inFlight band still takes closeWait.inFlight from an older caller but reports that it took nothing, so the daemon writes no narrowing record for it
+Expect: the daemon wrote [0-9]+ narrowing lines for a caller at [0-9]+, want [0-9]+, one for each contract above it
+diff --git a/packages/daemon/internal/api/contract_20261227122158_close-wait-in-flight-heads.go b/packages/daemon/internal/api/contract_20261227122158_close-wait-in-flight-heads.go
+--- a/packages/daemon/internal/api/contract_20261227122158_close-wait-in-flight-heads.go
++++ b/packages/daemon/internal/api/contract_20261227122158_close-wait-in-flight-heads.go
+@@ -32,3 +32,3 @@ func withoutInFlightHeads(issue Issue) (Issue, bool) {
+ 	issue.CloseWait = &wait
+-	return issue, true
++	return issue, false
+ }

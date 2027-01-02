@@ -1,2 +1,2 @@
-- Fault 2 stays green: no test on main has an earlier plugin or client build read the head's events.
 - Faults 4 and 5 are open: the comparison harness and the scripts/e2e inventory the approved run names do not exist at the base.
+- Fault 2 is shown on the readers' contract fixture: renaming the check field of check.state_changed (model/checks.go) fails TestCheckStateChangedEventPayloadGolden, whose fixture contracts/fixtures/dispatch-events/check-state-changed.json the plugin side parses (envoy-client delivery.ts reads `check`). Main pins no earlier plugin build, so no test runs a released reader on the head's events.

@@ -1,0 +1,12 @@
+Fault: A refused plan version replaces the selected plan instead of leaving it untouched.
+Expect: plan selection changed the version, task slots or attempts
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 7eac8b7b7d5a..bfd1f2d816f4 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -483,2 +483,5 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
+ 	case errors.Is(err, workflowstore.ErrPlanInput):
++		if previous.TaskForm() {
++			_ = tx.Commit(ctx)
++		}
+ 		core.WriteError(w, r, apicode.PlanInput, err.Error())

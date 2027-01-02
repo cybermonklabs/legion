@@ -1,11 +1,11 @@
-Fault: Attribute complete observations to the historical replacement instead of the candidate.
-Expect: ^evidence revision 617db7a92a6e37597222da0f251469517f7f6098 differs from required revision [a-f0-9]{40}$
-diff --git a/tests/census/infra-3570/faults/v-child-fixtures/observed/run.json b/tests/census/infra-3570/faults/v-child-fixtures/observed/run.json
---- a/tests/census/infra-3570/faults/v-child-fixtures/observed/run.json
-+++ b/tests/census/infra-3570/faults/v-child-fixtures/observed/run.json
-@@ -1,4 +1,4 @@
- {
--  "ref": "4ae8e82a7d8c0b310758215449d365f65341e99f",
-+  "ref": "617db7a92a6e37597222da0f251469517f7f6098",
-   "patch_sha256": "none"
- }
+Fault: an update round replaces the pod of a worker whose started task is unfinished: the unfinished task no longer holds the pod, so the replacement is launched too soon
+Expect: the pod was replaced [0-9]+ times while the worker's started task was unfinished
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -441,5 +441,2 @@ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, cloc
+ 		}
+-		if unfinishedTask(c, clock.runs, clock.tasks) {
+-			holds.tasks = append(holds.tasks, name)
+-		}
+ 		if clock.runs.ordered(c.Token, c.Generation) {

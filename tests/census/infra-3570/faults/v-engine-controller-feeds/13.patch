@@ -1,5 +1,5 @@
 Fault: the controller's pod delete succeeds for an issue of another project
-Expect: issuepoddelete_test.go:96: status = 200, want 404
+Expect: status = 200, want 404
 diff --git a/packages/daemon/internal/api/issuepoddelete.go b/packages/daemon/internal/api/issuepoddelete.go
 index 8435b6bd86ee..f481b10a8202 100644
 --- a/packages/daemon/internal/api/issuepoddelete.go

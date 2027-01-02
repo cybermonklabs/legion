@@ -1,0 +1,16 @@
+Fault: the selector applies one generation cutoff (the newest across all tasks) to every task, so a task whose newest work is older loses its unique result
+Expect: generation 2 run [0-9a-f-]+ imported as .*Task:docs.*Result:false.*want historical task docs with result=true
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index fe2227631671..893833f9931b 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -581,2 +581,9 @@ func (s legacyTaskWorkflow) selectEarlierImportResults(runs []importedTaskRun, a
+ 	results := make(map[string]int)
++	newest := int64(0)
++	for _, generation := range generations {
++		newest = max(newest, generation)
++	}
++	for task := range generations {
++		generations[task] = newest
++	}
+ 	for i, attempt := range attempts {

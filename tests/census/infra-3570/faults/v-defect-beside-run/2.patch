@@ -1,0 +1,16 @@
+Fault: A's retro launch is ended when the next change (a plan version with a task that fixes a defect) is recorded while B runs, so the retro of A ends early
+Expect: the retro of A did not go on (when the next change was recorded|after a take of the next change) while B runs: its launch ended or moved|A.s retro ended early when trying to take the next change while B runs
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..2aba78dc15d1 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -682,2 +682,9 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
+ 	}
++	if slices.ContainsFunc(selected.Tasks, func(task PlanTask) bool { return task.FixesDefect != "" }) {
++		if _, err := tx.Exec(ctx, `update workflow_run_launches l set retired = true from workflow_task_attempts a
++			where a.issue_key = $1 and a.task_key like $2 and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`,
++			issue, generatedTaskPrefix+generatedRetro+"/%"); err != nil {
++			return err
++		}
++	}
+ 	if len(old) > 0 {

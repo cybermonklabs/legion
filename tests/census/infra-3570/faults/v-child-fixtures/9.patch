@@ -1,0 +1,26 @@
+Fault: The former design-gate route reads the named approval before returning 410
+Expect: the refusals read [approval:d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093] of Dispatch, want nothing
+diff --git a/packages/daemon/internal/api/architect.go b/packages/daemon/internal/api/architect.go
+--- a/packages/daemon/internal/api/architect.go
++++ b/packages/daemon/internal/api/architect.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"context"
+ 	"crypto/rand"
++	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"net/http"
+@@ -183,6 +184,12 @@
+ 	"Request approval of the issue's documents in Dispatch. Legion starts the work that needs the approval when a person approves."
+ 
+ func (s *server) removedGateRoute(w http.ResponseWriter, r *http.Request) {
++	if s.dispatch != nil && r.Body != nil {
++		var request struct { ArtifactID string `json:"artifactId"` }
++		if err := json.NewDecoder(r.Body).Decode(&request); err == nil && request.ArtifactID != "" {
++			_, _ = s.dispatch.Approval(r.Context(), request.ArtifactID)
++		}
++	}
+ 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", gateRouteRemoved)
+ }
+ 

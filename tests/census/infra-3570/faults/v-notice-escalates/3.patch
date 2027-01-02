@@ -1,5 +1,5 @@
 Fault: The daemon drops the controller's notice that a root's architect cannot start
-Expect: -2 has 1 notice rows while the controller is vacant, want one for each role
+Expect: .+-2 has 1 notice rows while the controller is vacant, want one for each role
 diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
 index 5a28a02bb325..c32bd60c0ae3 100644
 --- a/packages/daemon/internal/daemon/pod_cannot_start.go

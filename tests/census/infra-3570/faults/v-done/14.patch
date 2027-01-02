@@ -1,0 +1,11 @@
+Fault: The daemon drops the trigger that reads the outstanding checks when the architect records a signed direct result, keeping only the other trigger.
+Expect: mailbox after first-pass has 0 notices \[\], want 1 notices \["acme/widgets#42 at [0-9a-f]+ still needs a passing result for merge-storage."\]
+diff --git a/packages/daemon/internal/workflow/engine.go b/packages/daemon/internal/workflow/engine.go
+index 15df265d0387..2f85a7698f73 100644
+--- a/packages/daemon/internal/workflow/engine.go
++++ b/packages/daemon/internal/workflow/engine.go
+@@ -224,3 +224,3 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
+ 		}
+-		return intake.Result{}, e.readDeliveryChecks(ctx, tx, fact.Key, record.OutstandingDeliveryCheckRead{Result: fact.ResultID})
++		return intake.Result{}, nil
+ 	case intake.DispatchPullRequestFinalized:

@@ -13,14 +13,52 @@
   "image_digest": "sha256:0123456789abcdef",
   "go": "go1.26.0",
   "bazel": "9.0.0",
-  "run": {"id": 1, "job": 2, "attempt": 1},
+  "run": {
+    "id": 1,
+    "job": 2,
+    "attempt": 1
+  },
   "cases": [
-    {"name": "TestExample/accepts", "role": "treatment", "fault_id": "-", "terminal": "pass"},
-    {"name": "TestExample/rejects", "role": "control", "fault_id": "1", "terminal": "fail"},
-    {"name": "TestExample", "role": "treatment", "fault_id": "-", "terminal": "pass"},
-    {"name": "TestExample/rejects", "role": "control", "fault_id": "1", "phase": "baseline", "terminal": "pass"}
+    {
+      "name": "TestExample/accepts",
+      "role": "treatment",
+      "fault_id": "-",
+      "terminal": "pass",
+      "target": "./example"
+    },
+    {
+      "name": "TestExample/rejects",
+      "role": "control",
+      "fault_id": "1",
+      "terminal": "fail",
+      "target": "./example",
+      "phase": "fault",
+      "first_failing_line": "example_test.go:12: accepted rejected input"
+    },
+    {
+      "name": "TestExample",
+      "role": "treatment",
+      "fault_id": "-",
+      "terminal": "pass",
+      "target": "./example"
+    },
+    {
+      "name": "TestExample/rejects",
+      "role": "control",
+      "fault_id": "1",
+      "phase": "baseline",
+      "terminal": "pass",
+      "target": "./example"
+    }
   ],
-  "faults": [{"fault_id": "1", "applied": true, "first_failing_line": "example_test.go:12: accepted rejected input"}],
+  "faults": [
+    {
+      "fault_id": "1",
+      "applied": true,
+      "patch": "faults/v-example/1.patch",
+      "patch_sha256": "8fe4c99f5f8b0c872cf59104bc458fd44641b52c5bacb58ca5235686d060b35b"
+    }
+  ],
   "log_ref": "logs/example",
   "runner_session": "fixture-runner",
   "outcome": "passed"

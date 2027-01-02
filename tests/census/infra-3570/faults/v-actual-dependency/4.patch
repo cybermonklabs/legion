@@ -1,0 +1,10 @@
+Fault: A merge into an intermediate base is recorded as a protected integration once the default branch is known
+Expect: the outcome of \S+#71 is event "\d+" protected=true, want an event protected=false
+diff --git a/packages/envoy/internal/dispatch/store/pull_request_merge.go b/packages/envoy/internal/dispatch/store/pull_request_merge.go
+--- a/packages/envoy/internal/dispatch/store/pull_request_merge.go
++++ b/packages/envoy/internal/dispatch/store/pull_request_merge.go
+@@ -209,3 +209,3 @@
+ 
+-var ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.base_ref, false)
++var ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` is not null, false)
+ 	and h.state = 'merged' and h.merge_commit_sha <> '' and not ` + PullRequestMergedThrough

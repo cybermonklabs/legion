@@ -1,0 +1,13 @@
+Fault: the merge gate counts only the merging task's own attestations, so the joined contribution A can merge before its tester's pass counts
+Expect: merge before an independent pass of A: \{Read:true .*Failing:\[\]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+index 66835125cf54..b849fabb38c7 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+@@ -663,5 +663,5 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
+ 		return decided, nil
+ 	}
+-	contributors := w.MergeContributors(producer)
++	contributors := map[string]*TaskAttempt{producer.TaskKey: producer}
+ 	joinedHead := producer.Report.Commit
+ 	type checkHead struct {

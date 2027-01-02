@@ -1,0 +1,12 @@
+Fault: the worker's launcher deletes its saved report (the durable intent of the Dispatch record) when the send fails, after the save and before Dispatch records it, so the restarted launcher has no report to replay.
+Expect: gave up waiting for the launcher's first final answer with no daemon up
+diff --git a/packages/daemon/internal/agentrun/saved.go b/packages/daemon/internal/agentrun/saved.go
+index dfaae94f4f44..17ae92f78c01 100644
+--- a/packages/daemon/internal/agentrun/saved.go
++++ b/packages/daemon/internal/agentrun/saved.go
+@@ -383,2 +383,5 @@ func (r *runner) sendRequest(ctx context.Context, request savedRequest) (launche
+ 	}
++	if err != nil {
++		_ = rolefile.Remove(request.path)
++	}
+ 	answer := launcherwire.SavedAnswer{Status: status, Body: body, At: time.Now().UTC().Truncate(time.Second)}

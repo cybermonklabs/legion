@@ -1,0 +1,11 @@
+Fault: a forbidden report answer is treated as unanswered, so an obsolete report keeps the pod and the next start waits
+Expect: the next start waits: true .*want false
+diff --git a/packages/daemon/internal/launcher/agentdispatch.go b/packages/daemon/internal/launcher/agentdispatch.go
+index 87bb8a7f76f3..31614cf32f66 100644
+--- a/packages/daemon/internal/launcher/agentdispatch.go
++++ b/packages/daemon/internal/launcher/agentdispatch.go
+@@ -170,3 +170,3 @@ func undecidedAnswer(answer dispatch.ReportAnswer) error {
+ 	case answer.Status == http.StatusForbidden && said.Code != "", said.Code == dispatch.IdempotencyAnswerNotKept:
+-		return fmt.Errorf("%w: %w", agentrun.ErrNotYet, why)
++		return why
+ 	case verdict == dispatch.Landed, verdict == dispatch.Refused:

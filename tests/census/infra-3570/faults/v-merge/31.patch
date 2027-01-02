@@ -1,0 +1,13 @@
+Fault: a verified close lets one delivery's standing pass stand for the other delivery of the same check, so the two-merge issue closes with the later merge's result missing
+Expect: the close answered 200 \{.*"outcome":"closed"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -821,4 +821,7 @@
+ 			subject.ResultID = newestOutstandingResult(check, stands)
+ 			add(check, stands, subject)
++			if stands.Answer == model.PassStandsYes {
++				break
++			}
+ 		}
+ 		if len(judging) == 0 {

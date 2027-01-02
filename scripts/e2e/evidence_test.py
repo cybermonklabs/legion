@@ -72,7 +72,170 @@ class EvidenceTest(unittest.TestCase):
             self.assertIn("head", row)
 
     def test_positive_control(self):
-        self.assert_comparison(warnings=[])
+        rows = self.findings(self.compare("--require-proved", "v-example", "--require-proved", "v-second"), 0)
+        self.assertEqual([(row["check_id"], row["verdict"]) for row in rows if row["type"] == "verdict"],
+                         [("v-example", "proved"), ("v-second", "proved")])
+
+    def test_required_verdict_lists_a_check_with_no_leg(self):
+        (self.root / "legs" / "second.json").unlink()
+        rows = self.findings(self.compare("--require-proved", "v-second"), 1)
+        verdict = next(row for row in rows if row.get("type") == "verdict" and row["check_id"] == "v-second")
+        self.assertEqual(verdict["verdict"], "not_proved")
+        self.assertIn("no_leg", verdict["reasons"])
+
+    def test_required_verdict_rejects_a_nonstanding_pass(self):
+        results = self.read("results.json")
+        results["checks"][1]["pass_stands"]["answer"] = "no"
+        self.write("results.json", results)
+        rows = self.findings(self.compare("--require-proved", "v-second"), 1)
+        self.assertTrue(any(row.get("kind") == "no_standing_pass" for row in rows))
+
+    def test_head_snapshot_differences_block_proof(self):
+        for entry, kind in (
+            ({"state": "OPEN", "head": PREVIOUS_HEAD}, "stale_head"),
+            ({"state": "MERGED", "head": PREVIOUS_HEAD}, "merged_head_mismatch"),
+            (None, "missing_github_head"),
+        ):
+            with self.subTest(kind=kind):
+                heads = self.read("heads.json")
+                if entry is None:
+                    del heads["cybermonklabs/legion#42"]
+                else:
+                    heads["cybermonklabs/legion#42"] = entry
+                self.write("comparison-heads.json", heads)
+                selected = self.subjects("--heads", str(self.root / "comparison-heads.json"))
+                self.assertEqual(selected.returncode, 0, selected.stderr)
+                (self.root / "subjects.jsonl").write_text(selected.stdout)
+                rows = self.findings(self.compare(), 1)
+                self.assertTrue(any(row.get("kind") == kind and row["check_id"] == "v-second" for row in rows))
+
+    def test_unlisted_and_missing_publishers_are_errors(self):
+        for session in ("unlisted-publisher", None):
+            with self.subTest(session=session):
+                results = self.read("results.json")
+                results["checks"][1]["results"][0]["session"] = session
+                self.write("results.json", results)
+                rows = self.findings(self.compare(), 1)
+                self.assertTrue(any(row.get("kind") == "untrusted_publisher" for row in rows))
+
+    def test_top_level_standing_id_cannot_use_an_earlier_basis(self):
+        results = self.read("results.json")
+        check = results["checks"][1]
+        check["pass_stands"] = {"answer": "yes", "results": ["publisher-pass"]}
+        check["results"][0]["commit_stands"]["basis"] = {
+            "kind": "pull_request", "pull_request": 42, "commit": PREVIOUS_HEAD,
+        }
+        self.write("results.json", results)
+        rows = self.findings(self.compare(), 1)
+        self.assertTrue(any(row.get("kind") == "earlier_sha" and row["check_id"] == "v-second" for row in rows))
+
+    def test_a_citation_must_name_the_exact_repository_run_job_and_attempt(self):
+        for citation in (
+            "https://github.com/other/legion/actions/runs/1/attempts/1/job/3",
+            "https://github.com/cybermonklabs/legion/actions/runs/1",
+            "https://github.com/cybermonklabs/legion/actions/runs/7/attempts/1/job/3",
+            "workflow with an unparseable citation",
+        ):
+            with self.subTest(citation=citation):
+                results = self.read("results.json")
+                results["checks"][1]["results"][0]["run"] = citation
+                self.write("results.json", results)
+                rows = self.findings(self.compare(), 1)
+                self.assertTrue(any(row.get("kind") == "pass_without_green_leg" for row in rows))
+
+    def test_leg_requires_matching_target_and_terminal_fields(self):
+        self.edit_example(lambda leg: leg["cases"][0].update(terminal="pass", end="skip"))
+        rows = self.findings(self.compare(), 1)
+        self.assertTrue(any(row.get("kind") == "conflicting_case_terminal" for row in rows))
+        self.edit_example(lambda leg: (leg["cases"][0].pop("target", None), leg["cases"][0].pop("end")))
+        rows = self.findings(self.compare(), 1)
+        self.assertTrue(any(row.get("kind") == "wrong_case_target" for row in rows))
+
+    def test_patch_without_bound_digest_cannot_back_a_control(self):
+        self.edit_example(lambda leg: leg["faults"][0].pop("patch_sha256", None))
+        rows = self.findings(self.compare(), 1)
+        self.assertTrue(any(row.get("reason") == "control_patch_mismatch" for row in rows))
+
+    def test_patch_expectation_must_omit_source_line_numbers(self):
+        patch = self.root / "cases" / "faults" / "v-example" / "1.patch"
+        patch.write_text("Fault: fixture\nExpect: example_test.go:12: accepted rejected input\n"
+                         "diff --git a/example_test.go b/example_test.go\n")
+        rows = self.findings(self.compare(), 1)
+        self.assertTrue(any(row.get("kind") == "invalid_patch_expect" for row in rows))
+
+    def test_empty_subject_set_and_empty_scope_are_errors(self):
+        (self.root / "subjects.jsonl").write_text("")
+        rows = self.findings(self.compare(), 1)
+        self.assertTrue(any(row.get("kind") == "empty_subject_set" for row in rows))
+        self.write("results.json", {"checks": []})
+        rows = self.findings(self.compare(), 1)
+        self.assertTrue(any(row.get("kind") == "empty_scope" for row in rows))
+
+    def test_map_only_check_gets_a_verdict(self):
+        (self.root / "cases" / "v-map-only.tsv").write_text("")
+        rows = self.findings(self.compare("--require-proved", "v-map-only"), 1)
+        verdict = next(row for row in rows if row.get("type") == "verdict" and row["check_id"] == "v-map-only")
+        self.assertEqual(verdict["verdict"], "not_proved")
+        self.assertIn("no_dispatch_check", verdict["reasons"])
+
+    def test_dispatch_pass_requires_its_check_id_digest_and_successful_execution(self):
+        for field, value, kind in (
+            ("check_block_id", "v-example", "result_check_mismatch"),
+            ("check_sha256", "c" * 64, "result_check_mismatch"),
+            ("failed", 1, "ineligible_dispatch_pass"),
+            ("skipped", 1, "ineligible_dispatch_pass"),
+            ("excluded", 1, "ineligible_dispatch_pass"),
+            ("ran", False, "ineligible_dispatch_pass"),
+        ):
+            with self.subTest(field=field):
+                results = json.loads((FIXTURE / "results.json").read_text())
+                results["checks"][1]["results"][0][field] = value
+                self.write("results.json", results)
+                self.assert_comparison(errors=[kind], args=("--require-proved", "v-second"))
+
+    def test_conflicting_results_for_one_attempt_cannot_back_a_pass(self):
+        leg = self.read("legs/second.json")
+        leg["outcome"] = "failed"
+        self.write("legs/conflict.json", leg)
+        self.assert_comparison(errors=["conflicting_run_outcomes", "pass_without_green_leg"])
+
+    def test_leg_tree_must_match_the_checked_commit(self):
+        git_dir = self.root / "git"
+        subprocess.run(["git", "init", "--bare", "-q", str(git_dir)], check=True)
+        git = ["git", "--git-dir", str(git_dir)]
+        tree = subprocess.check_output([*git, "mktree"], input="", text=True).strip()
+        commit = subprocess.check_output(
+            [*git, "-c", "user.name=Evidence Fixture", "-c", "user.email=fixture@example.test", "commit-tree", tree],
+            input="Fixture commit\n", text=True,
+        ).strip()
+        results = self.read("results.json")
+        subjects = [json.loads(line) for line in (self.root / "subjects.jsonl").read_text().splitlines()]
+        for check, subject, name in zip(results["checks"], subjects, ("example.json", "second.json"), strict=True):
+            check["compared_with"][0]["commit"] = commit
+            check["pass_stands"]["subjects"][0]["basis"]["commit"] = commit
+            check["results"][0]["commit_stands"]["basis"]["commit"] = commit
+            check["results"][0]["commit_sha"] = commit
+            subject.update(head=commit, github_head=commit)
+            leg = self.read("legs/" + name)
+            leg["subject"].update(head=commit, tree=tree)
+            self.write("legs/" + name, leg)
+        self.write("results.json", results)
+        (self.root / "subjects.jsonl").write_text("\n".join(map(json.dumps, subjects)))
+        args = ("--git-dir", str(git_dir), "--require-proved", "v-example")
+        self.assert_comparison(args=args, warnings=[])
+        self.edit_example(lambda leg: leg["subject"].update(tree="0" * len(tree)))
+        self.assert_comparison(args=args, errors=["wrong_leg_tree"])
+
+    def test_fault_phase_baseline_and_diagnostic_belong_to_the_same_case(self):
+        for index, change, reason in (
+            (1, {"phase": "cleanup"}, "control_not_shown"),
+            (3, {"fault_id": "other"}, "control_not_shown"),
+            (1, {"first_failing_line": None}, "control_expect_mismatch"),
+        ):
+            with self.subTest(change=change):
+                self.write("legs/example.json", json.loads((FIXTURE / "legs/example.json").read_text()))
+                self.edit_example(lambda leg: leg["cases"][index].update(change))
+                self.assert_missing_control(reason)
 
     def test_missing_named_case(self):
         self.edit_example(lambda leg: leg["cases"][0].pop("terminal"))
@@ -90,11 +253,11 @@ class EvidenceTest(unittest.TestCase):
 
     def test_wrong_subject(self):
         self.edit_example(lambda leg: leg["subject"].update(head=SECOND_HEAD))
-        self.assert_comparison(errors=["wrong_subject"])
+        self.assert_comparison(errors=["wrong_subject", "pass_without_green_leg"])
 
     def test_earlier_sha(self):
         self.edit_example(lambda leg: leg["subject"].update(head=PREVIOUS_HEAD))
-        self.assert_comparison(errors=["earlier_sha"])
+        self.assert_comparison(errors=["earlier_sha", "pass_without_green_leg"])
 
     def test_swapped_case(self):
         donor = self.read("legs/second.json")
@@ -111,7 +274,8 @@ class EvidenceTest(unittest.TestCase):
         digest = self.read("legs/second.json")["sha256"]
         table.write_text(table.read_text() + f"{digest}\tgo\t./second\tTestExample\t-\ttreatment\t-\t-\n")
         second_leg = self.read("legs/second.json")
-        second_leg["cases"].append({"name": "TestExample", "role": "treatment", "fault_id": "-", "terminal": "pass"})
+        second_leg["cases"].append({"name": "TestExample", "target": "./second", "role": "treatment",
+                                    "fault_id": "-", "terminal": "pass"})
         self.write("legs/second.json", second_leg)
         self.assert_comparison(warnings=[])
 
@@ -128,7 +292,10 @@ class EvidenceTest(unittest.TestCase):
 
     def test_absent_recorded_as_fail(self):
         self.edit_example(lambda leg: leg.update(outcome="absent"))
-        self.assert_comparison(errors=["absent_recorded_as_fail"], warnings=["unbacked_manual_pass"])
+        results = self.read("results.json")
+        results["checks"][0]["results"][0]["verdict"] = "fail"
+        self.write("results.json", results)
+        self.assert_comparison(errors=["absent_recorded_as_fail"], warnings=["no_passed_leg", "no_standing_pass"])
 
     def test_pass_without_green_leg(self):
         leg = self.read("legs/second.json")
@@ -144,7 +311,7 @@ class EvidenceTest(unittest.TestCase):
         leg["run"]["attempt"] = 2
         self.write("legs/retry.json", leg)
         results = self.read("results.json")
-        results["checks"][1]["results"][0]["run"] = "https://github.com/cybermonklabs/legion/actions/runs/1/attempts/1"
+        results["checks"][1]["results"][0]["run"] = "https://github.com/cybermonklabs/legion/actions/runs/1/attempts/1/job/3"
         self.write("results.json", results)
         self.assert_comparison(errors=["pass_without_green_leg"])
 
@@ -179,8 +346,9 @@ class EvidenceTest(unittest.TestCase):
         gap = f"{digest}\tnone\tNeeds a running browser\t-\t-\ttreatment\t-\t-\n"
         table.write_text(header + table.read_text() + gap)
         rows = self.findings(self.compare(), 0)
-        self.assertEqual([row["kind"] for row in rows[:-1]], ["no_test"])
-        self.assertEqual(rows[0]["reason"], "Needs a running browser")
+        warnings = [row for row in rows if row.get("severity") == "warn"]
+        self.assertEqual([row["kind"] for row in warnings], ["no_test"])
+        self.assertEqual(warnings[0]["reason"], "Needs a running browser")
 
     def test_header_only_map_is_unmapped(self):
         table = self.root / "cases" / "v-example.tsv"
@@ -193,14 +361,15 @@ class EvidenceTest(unittest.TestCase):
 
     def test_patch_applied_under_another_fault_id(self):
         self.edit_example(lambda leg: leg["faults"][0].update(fault_id="another-fault"))
-        self.assert_missing_control("control_not_shown")
+        self.assert_missing_control("control_patch_mismatch")
 
     def test_planted_negative_must_pass_its_assertion(self):
         table = self.root / "cases" / "v-example.tsv"
         digest = self.read("legs/example.json")["sha256"]
         table.write_text(table.read_text() +
                          f"{digest}\tgo\t./example\tTestPlanted\t-\tcontrol_case\tplanted\t-\n")
-        planted = {"name": "TestPlanted", "role": "control_case", "fault_id": "planted", "terminal": "pass"}
+        planted = {"name": "TestPlanted", "target": "./example", "role": "control_case", "fault_id": "planted",
+                   "terminal": "pass"}
         self.edit_example(lambda leg: leg["cases"].append(planted))
         self.assert_comparison(warnings=[])
         self.edit_example(lambda leg: leg["cases"][-1].update(terminal="fail"))
@@ -224,7 +393,7 @@ class EvidenceTest(unittest.TestCase):
         self.assert_missing_control("control_stays_green")
 
     def test_patch_control_must_fail_with_the_expected_message(self):
-        self.edit_example(lambda leg: leg["faults"][0].update(first_failing_line="other_test.go:4: unrelated failure"))
+        self.edit_example(lambda leg: leg["cases"][1].update(first_failing_line="unrelated failure"))
         self.assert_missing_control("control_expect_mismatch")
 
     def test_flat_runner_artifact(self):
@@ -243,17 +412,33 @@ class EvidenceTest(unittest.TestCase):
         results = self.read("results.json")
         results["checks"][0]["results"][0]["commit_stands"]["answer"] = "other_commit"
         self.write("results.json", results)
-        self.assert_comparison(errors=["earlier_sha"], warnings=["unpublished_green"])
+        self.assert_comparison(errors=["earlier_sha"], warnings=["no_standing_pass"])
 
-    def test_unpublished_green(self):
+    def test_a_leg_that_names_another_branch_cannot_back_a_branch_pass(self):
         results = self.read("results.json")
-        results["checks"][1]["results"][0]["currency"] = "older"
+        check = results["checks"][1]
+        basis = {"kind": "branch", "branch": "main", "merge_commit": SECOND_HEAD}
+        check["compared_with"] = [basis]
+        check["pass_stands"]["subjects"][0]["basis"] = basis
+        check["results"][0]["commit_stands"]["basis"] = basis
+        subjects = [json.loads(line) for line in (self.root / "subjects.jsonl").read_text().splitlines()]
+        subjects[1].update(pr=None, branch="main")
+        (self.root / "subjects.jsonl").write_text("\n".join(map(json.dumps, subjects)))
         self.write("results.json", results)
-        self.assert_comparison(warnings=["unpublished_green"])
+        leg = self.read("legs/second.json")
+        leg["subject"].update(pr=None, base="release")
+        self.write("legs/second.json", leg)
+        self.assert_comparison(errors=["wrong_subject", "pass_without_green_leg"], warnings=["no_leg"])
+
+    def test_green_leg_without_a_publication_is_unproved(self):
+        results = self.read("results.json")
+        results["checks"][1]["results"] = []
+        self.write("results.json", results)
+        self.assert_comparison(warnings=["no_standing_pass"])
 
     def test_no_leg(self):
         (self.root / "legs" / "example.json").unlink()
-        self.assert_comparison(warnings=["no_leg", "unbacked_manual_pass"])
+        self.assert_comparison(errors=["pass_without_green_leg"], warnings=["no_leg"])
 
     def subjects(self, *args):
         return self.command(
@@ -277,15 +462,16 @@ class EvidenceTest(unittest.TestCase):
         heads["cybermonklabs/legion#41"]["state"] = "MERGED"
         self.write("heads.json", heads)
         rows = self.findings(self.subjects(), 0)
-        self.assertEqual(rows[1]["kind"], "merged_head_mismatch")
+        self.assertEqual(next(row["kind"] for row in rows if row["type"] == "difference"), "merged_head_mismatch")
 
     def test_merged_state_from_github_when_dispatch_omits_it(self):
         heads = self.read("heads.json")
         heads["cybermonklabs/legion#41"].update(state="MERGED", head=EXAMPLE_HEAD)
         self.write("heads.json", heads)
         rows = self.findings(self.subjects(), 0)
-        self.assertTrue(rows[0]["merged"])
-        self.assertNotIn("kind", rows[0])
+        subject = next(row for row in rows if row["type"] == "subject")
+        self.assertTrue(subject["merged"])
+        self.assertNotIn("kind", subject)
 
     def test_no_subject(self):
         results = self.read("results.json")
@@ -293,15 +479,16 @@ class EvidenceTest(unittest.TestCase):
         check["compared_with"] = []
         self.write("results.json", results)
         rows = self.findings(self.subjects(), 0)
-        self.assertEqual(rows[0]["kind"], "no_subject")
-        self.assertEqual(rows[0]["check_id"], "v-example")
+        difference = next(row for row in rows if row["type"] == "difference")
+        self.assertEqual(difference["kind"], "no_subject")
+        self.assertEqual(difference["check_id"], "v-example")
 
     def test_no_subject_reason_is_reported_with_remaining_entries(self):
         results = self.read("results.json")
         results["checks"][0]["pass_stands"]["reason"] = "no_pull_request_on_branches"
         self.write("results.json", results)
         rows = self.findings(self.subjects(), 0)
-        self.assertEqual(rows[0]["kind"], "no_subject")
+        self.assertEqual(next(row["kind"] for row in rows if row["type"] == "difference"), "no_subject")
 
     def test_branch_subject_uses_entry_repository_and_merge_commit(self):
         results = self.read("results.json")
@@ -312,7 +499,7 @@ class EvidenceTest(unittest.TestCase):
         ]
         self.write("results.json", results)
         rows = self.findings(self.subjects(), 0)
-        subject = rows[0]
+        subject = next(row for row in rows if row["type"] == "subject")
         self.assertEqual((subject["repo"], subject["pr"], subject["head"], subject["branch"], subject["merged"]),
                          ("theorem-labs/agent-infra", None, EXAMPLE_HEAD, "main", True))
 

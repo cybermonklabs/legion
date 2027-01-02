@@ -1,7 +1,16 @@
 Fault: the dispatch check with no result is given the passing staging job's result, so a green group merges without it
 Expect: assertion green-group-leaves-dispatch-check-unsatisfied \(v-merge-group-check\)
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/BUILD.bazel b/packages/envoy/internal/dispatch/api/core/checkkit/BUILD.bazel
+index 6cc9de368354..2f8eab8a658f 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/BUILD.bazel
+@@ -72,2 +72,4 @@ go_library(
+         "//packages/envoy/internal/dispatch/mergebot",
++        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
++        "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
+         "//packages/envoy/internal/dispatch/model",
 diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go
-index a91dbb384e5..cdc5b7c7fbd 100644
+index a91dbb384e55..cdc5b7c7fbd2 100644
 --- a/packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go
 +++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go
 @@ -23,2 +23,4 @@ import (

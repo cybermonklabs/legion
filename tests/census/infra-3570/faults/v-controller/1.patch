@@ -1,0 +1,11 @@
+Fault: the daemon waits for the model call statistics read to finish before it applies a Dispatch event, so an event cannot commit while the response is held.
+Expect: did not commit .* while the daemon.s statistics read was pending
+diff --git a/packages/daemon/internal/daemon/workflow_agent_reads.go b/packages/daemon/internal/daemon/workflow_agent_reads.go
+index 01566ab5bbd..273cda739a7 100644
+--- a/packages/daemon/internal/daemon/workflow_agent_reads.go
++++ b/packages/daemon/internal/daemon/workflow_agent_reads.go
+@@ -145,3 +145,3 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
+ 	}
+-	go func() {
++	func() {
+ 		defer func() {

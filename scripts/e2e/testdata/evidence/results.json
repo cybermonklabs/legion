@@ -6,38 +6,55 @@
       "sha256": "a123456789abaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "when": "before_merge",
       "compared_with": [
-        {"kind": "pull_request", "pull_request": 41, "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+        {
+          "kind": "pull_request",
+          "pull_request": 41,
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
       ],
       "pass_stands": {
         "answer": "yes",
         "subjects": [
           {
-            "basis": {"kind": "pull_request", "pull_request": 41, "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+            "basis": {
+              "kind": "pull_request",
+              "pull_request": 41,
+              "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
             "answer": "yes",
-            "results": ["manual-pass"]
+            "results": [
+              "example-pass"
+            ]
           }
         ]
       },
       "results": [
         {
-          "id": "manual-pass",
+          "id": "example-pass",
           "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "check_sha256": "a123456789abaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "verdict": "pass",
           "currency": "current",
-          "commit_stands": {"answer": "at_basis"},
-          "actor": {"kind": "person", "id": "fixture-reviewer"},
-          "session": "fixture-reviewer"
-        },
-        {
-          "id": "recorded-fail",
-          "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          "check_sha256": "a123456789abaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          "verdict": "fail",
-          "currency": "current",
-          "commit_stands": {"answer": "at_basis"},
-          "actor": {"kind": "agent", "id": "fixture-publisher"},
-          "session": "fixture-publisher"
+          "commit_stands": {
+            "answer": "at_basis",
+            "basis": {
+              "kind": "pull_request",
+              "pull_request": 41,
+              "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          },
+          "actor": {
+            "kind": "agent",
+            "id": "fixture-publisher"
+          },
+          "session": "fixture-publisher",
+          "check_block_id": "v-example",
+          "run": {
+            "repo": "cybermonklabs/legion",
+            "id": 1,
+            "job": 2,
+            "attempt": 1
+          }
         }
       ]
     },
@@ -47,15 +64,25 @@
       "sha256": "b123456789abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "when": "before_merge",
       "compared_with": [
-        {"kind": "pull_request", "pull_request": 42, "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+        {
+          "kind": "pull_request",
+          "pull_request": 42,
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
       ],
       "pass_stands": {
         "answer": "yes",
         "subjects": [
           {
-            "basis": {"kind": "pull_request", "pull_request": 42, "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+            "basis": {
+              "kind": "pull_request",
+              "pull_request": 42,
+              "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
             "answer": "yes",
-            "results": ["publisher-pass"]
+            "results": [
+              "publisher-pass"
+            ]
           }
         ]
       },
@@ -66,9 +93,26 @@
           "check_sha256": "b123456789abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
           "verdict": "pass",
           "currency": "current",
-          "commit_stands": {"answer": "at_basis"},
-          "actor": {"kind": "agent", "id": "fixture-publisher"},
-          "session": "fixture-publisher"
+          "commit_stands": {
+            "answer": "at_basis",
+            "basis": {
+              "kind": "pull_request",
+              "pull_request": 42,
+              "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          },
+          "actor": {
+            "kind": "agent",
+            "id": "fixture-publisher"
+          },
+          "session": "fixture-publisher",
+          "check_block_id": "v-second",
+          "run": {
+            "repo": "cybermonklabs/legion",
+            "id": 1,
+            "job": 3,
+            "attempt": 1
+          }
         }
       ]
     }

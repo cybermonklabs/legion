@@ -1,0 +1,13 @@
+Fault: The re-parent seed reads the new parent from Dispatch before composing the message
+Expect: the re-parent seed called Dispatch: GET
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -5639,6 +5639,7 @@
+ }
+ 
+ func (r *outbox) seedReparent(ctx context.Context, row record.OutboxRow, payload record.ReparentSeed) error {
++	_, _ = r.dispatch.IssueRow(ctx, payload.Parent)
+ 	id := fmt.Sprintf("reparent-seed:%s:%d", row.Issue, row.ID)
+ 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", id, intake.ReparentRead{Issue: row.Issue, Parent: payload.Parent, Tree: payload.Tree,
+ 		Ran: payload.Ran}, r.handlers...); err != nil {

@@ -1,7 +1,7 @@
-Fault: a current task whose attempt is running does not hold the next change, so the fix of a defect recorded while B runs starts at once
-Expect: the next change started early while B runs: its fix is ready true
+Fault: a current task whose attempt is running does not hold the next change, so the fix of a defect recorded while B runs is taken and launched at once
+Expect: the next change started while B runs: the take answered 200 and the launch 200, and Dispatch holds the fix.s attempt "[0-9a-f-]+"
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
-index 426c680b647..f866729e0ac 100644
+index 426c680b647c..f866729e0ac6 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
 +++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
 @@ -334,2 +334,3 @@ func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {

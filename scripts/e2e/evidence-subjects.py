@@ -19,38 +19,48 @@ def entry_repo(check, entry):
 
 
 def live_heads(checks):
-    pull_requests = sorted({
-        (entry_repo(check, entry), entry["pull_request"])
+    refs = sorted({
+        (entry_repo(check, entry), entry["kind"],
+         str(entry["pull_request"]) if entry["kind"] == "pull_request" else entry["branch"])
         for check in checks
         for entry in check.get("compared_with") or []
-        if entry["kind"] == "pull_request"
+        if entry["kind"] in {"pull_request", "branch"}
     })
     heads = {}
-    for offset in range(0, len(pull_requests), 25):
-        batch = pull_requests[offset:offset + 25]
+    for offset in range(0, len(refs), 25):
+        batch = refs[offset:offset + 25]
         queries = []
-        for index, (repo, pr) in enumerate(batch):
+        for index, (repo, kind, ref) in enumerate(batch):
             owner, name = map(json.dumps, repo.split("/", 1))
-            queries.append(
-                f"r{index}:repository(owner:{owner},name:{name})"
-                f"{{pullRequest(number:{int(pr)}){{headRefOid state headRefName}}}}"
-            )
+            if kind == "pull_request":
+                field = f"pullRequest(number:{int(ref)}){{headRefOid state headRefName}}"
+            else:
+                field = f"ref(qualifiedName:{json.dumps('refs/heads/' + ref)}){{target{{oid}}}}"
+            queries.append(f"r{index}:repository(owner:{owner},name:{name}){{{field}}}")
         data = command_json("gh", "api", "graphql", "-f", f"query={{{' '.join(queries)}}}")["data"]
-        for index, (repo, pr) in enumerate(batch):
-            repository = data[f"r{index}"]
-            value = repository and repository["pullRequest"]
-            if not value:
-                raise ValueError(f"GitHub did not return {repo}#{pr}")
-            heads[f"{repo}#{pr}"] = {
-                "head": value["headRefOid"], "state": value["state"], "branch": value["headRefName"],
-            }
+        for index, (repo, kind, ref) in enumerate(batch):
+            repository = data.get(f"r{index}")
+            if not repository:
+                continue
+            if kind == "pull_request":
+                value = repository.get("pullRequest")
+                if value:
+                    heads[f"{repo}#{ref}"] = {
+                        "head": value["headRefOid"], "state": value["state"], "branch": value["headRefName"],
+                    }
+            else:
+                value = repository.get("ref")
+                if value:
+                    heads[f"{repo}:{ref}"] = {"head": value["target"]["oid"], "state": "OPEN", "branch": ref}
     return heads
 
 
 def difference(subject, github):
-    state = github["state"]
+    if github is None or not github.get("head"):
+        return {**subject, "type": "difference", "kind": "missing_github_head"}
+    state = github.get("state", "OPEN")
     if state not in {"OPEN", "CLOSED", "MERGED"}:
-        raise ValueError(f"unknown GitHub pull request state {state!r}")
+        raise ValueError(f"unknown GitHub subject state {state!r}")
     if state == "CLOSED":
         kind = "closed_unmerged_subject"
     elif github["head"] == subject["head"]:
@@ -70,33 +80,41 @@ def difference(subject, github):
 
 def rows(checks, heads):
     for check in checks:
-        entries = check.get("compared_with") or []
+        entries = [entry for entry in check.get("compared_with") or []
+                   if entry["kind"] in {"pull_request", "branch"}]
         context = {"check_id": check["block_id"], "sha256": check["sha256"], "when": check["when"]}
-        if not entries or (check.get("pass_stands") or {}).get("reason") == "no_pull_request_on_branches":
+        standing = check.get("pass_stands") or {}
+        if standing.get("answer") == "yes":
+            yield {"type": "standing_pass", **context}
+        if not entries or standing.get("reason") == "no_pull_request_on_branches":
             yield {"type": "difference", "kind": "no_subject", **context}
+        seen = set()
         for entry in entries:
             repo = entry_repo(check, entry)
-            if entry["kind"] == "branch":
-                yield {
-                    "type": "subject", **context, "repo": repo, "pr": None,
-                    "head": entry["merge_commit"], "merged": True, "branch": entry["branch"],
-                }
-            elif entry["kind"] == "pull_request":
-                pr = entry["pull_request"]
-                github = heads.get(f"{repo}#{pr}")
-                if github is not None and not isinstance(github, dict):
-                    raise ValueError(f"invalid GitHub head record for {repo}#{pr}")
-                branch = entry.get("branch") or (github.get("branch") if github else None)
-                merged = entry.get("merged", bool(github and github["state"] == "MERGED"))
-                subject = {
-                    "type": "subject", **context, "repo": repo, "pr": pr,
-                    "head": entry["commit"], "merged": merged, "branch": branch,
-                }
-                yield subject
-                if github is not None:
-                    row = difference(subject, github)
-                    if row:
-                        yield row
+            pr = entry.get("pull_request")
+            branch = entry.get("branch")
+            head = entry["commit"] if pr is not None else entry["merge_commit"]
+            key = repo, pr, head, branch if pr is None else None
+            if key in seen:
+                continue
+            seen.add(key)
+            ref = f"{repo}#{pr}" if pr is not None else f"{repo}:{branch}"
+            github = heads.get(ref) if heads is not None else None
+            if github is not None and not isinstance(github, dict):
+                raise ValueError(f"invalid GitHub head record for {ref}")
+            subject = {
+                "type": "subject", **context, "repo": repo, "pr": pr, "head": head,
+                "merged": pr is None or entry.get("merged", bool(github and github.get("state") == "MERGED")),
+                "branch": branch or (github.get("branch") if github else None),
+            }
+            if heads is not None:
+                subject["github_head"] = github.get("head") if github else None
+                subject["github_state"] = github.get("state", "OPEN") if github else None
+            yield subject
+            if heads is not None:
+                row = difference(subject, github)
+                if row:
+                    yield row
 
 
 def main():
@@ -121,8 +139,8 @@ def main():
         elif args.heads:
             snapshot = json.loads(args.heads.read_text(encoding="utf-8"))
         else:
-            snapshot = {}
-        if not isinstance(snapshot, dict):
+            snapshot = None
+        if snapshot is not None and not isinstance(snapshot, dict):
             raise ValueError("GitHub heads must be a JSON object")
         output = list(rows(checks, snapshot))
     except subprocess.CalledProcessError as exc:

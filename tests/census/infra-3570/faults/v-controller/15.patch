@@ -1,0 +1,12 @@
+Fault: when Dispatch cannot be reached, the daemon ends the running turns of the issue.
+Expect: during the outage: the writer is .*, want the same process of generation 1 in the same turn
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f80423..f3bbcfa34192 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -346,2 +346,5 @@ func (w *workflowRuntime) launchRefused(ctx context.Context, client dispatch.Tas
+ 	if !errors.As(err, &refusal) {
++		for _, m := range w.outbox.claimsOfIssue(issue) {
++			_ = m.Handle(ctx, supervise.RequestEnd{Claim: m.View().Claim.Token, Reason: "Dispatch is out of contact", CutsTurn: true})
++		}
+ 		return errors.Join(err, w.custodyRefusals.refused(ctx, launch.Claim, launch, err))

@@ -1,5 +1,5 @@
 Fault: the whole-issue delivery counts a merging task's pass without a commit only after a protected write, so the unchanged result of a merge task blocks its consumers on a protected write
-Expect: plan_dependency_graph_test.go:1711: TOUR[0-9]+-1 readiness/evidence = \{ID:work [^}]*State:waiting.*want revisions \[e{40}\]
+Expect: TOUR[0-9]+-1 readiness/evidence = \{ID:work [^}]*State:waiting.*want revisions \[e{40}\]
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
 index 72f0b4f46761..474b69155772 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go

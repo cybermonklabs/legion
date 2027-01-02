@@ -1,0 +1,11 @@
+Fault: An amendment of a selected plan may add an implementation task that no task attests.
+Expect: , want 400 PLAN_INPUT
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..19309579369d 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -403,3 +403,3 @@ func ValidateSavedTaskPullBindings(ctx context.Context, q store.Queryer, previou
+ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWorkflow, cancellations map[string]string) error {
+-	if selected.Group == "owner-alone" || previous != nil &&
++	if selected.Group == "owner-alone" || previous.TaskForm() || previous != nil &&
+ 		(previous.Group == "default" || previous.ID == selected.ID && reflect.DeepEqual(previous.Document, selected.Document)) {

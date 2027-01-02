@@ -1,0 +1,11 @@
+Fault: the end on the Backlog move records the stop of the process but never asks the launcher to stop it.
+Expect: Stop calls = 0, want 1
+diff --git a/packages/daemon/internal/supervise/end.go b/packages/daemon/internal/supervise/end.go
+index a35a418bb7d9..06ebe4cf3f1b 100644
+--- a/packages/daemon/internal/supervise/end.go
++++ b/packages/daemon/internal/supervise/end.go
+@@ -82,3 +82,3 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
+ 			}
+-			return m.endNow(ctx, kind, release)
++			return m.ended(ctx, kind, stopMade)
+ 		}

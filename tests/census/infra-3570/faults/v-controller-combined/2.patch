@@ -1,0 +1,27 @@
+Fault: a task delivered to a ready agent waits while another claim of the same issue is in a turn (dependency on an unrelated turn)
+Expect: the tester was prompted \[\] while the implementer's turn was open, want its own task at once, once
+diff --git a/packages/daemon/internal/supervise/table.go b/packages/daemon/internal/supervise/table.go
+index 3abc89482023..546c808ae0b9 100644
+--- a/packages/daemon/internal/supervise/table.go
++++ b/packages/daemon/internal/supervise/table.go
+@@ -11,2 +11,3 @@ import (
+ 	"strings"
++	"sync"
+ 	"time"
+@@ -2361,2 +2362,4 @@ func deliverLater(m *Machine, ctx context.Context, ev Event) error {
+ 
++var deliveringMachines sync.Map
++
+ func deliverNow(m *Machine, ctx context.Context, ev Event) error {
+@@ -2365,2 +2368,11 @@ func deliverNow(m *Machine, ctx context.Context, ev Event) error {
+ 	}
++	busy := false
++	deliveringMachines.Store(m, m.claim.Issue)
++	deliveringMachines.Range(func(other, issue any) bool {
++		busy = other != m && issue == m.claim.Issue && other.(*Machine).View().State == StateWorking
++		return !busy
++	})
++	if busy {
++		return nil
++	}
+ 	return m.sendPending(ctx)

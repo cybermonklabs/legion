@@ -1,0 +1,16 @@
+Fault: Child admission publishes the former informational child-status notice
+Expect: want no notice of the start of LEGION-2: it asks nothing
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -3066,6 +3066,10 @@
+ 					if err := a.engine.StartAdmittedChildArchitect(ctx, tx, issue); err != nil {
+ 						return admitted, released, fmt.Errorf("start the architect of admitted child %s: %w", issue.Key, err)
+ 					}
++					if err := a.enqueue(ctx, tx, issue.Key, record.Notice{Kind: "child-status", Role: claim.RoleArchitect,
++						Reason: fmt.Sprintf("%s was admitted", issue.Key)}, now); err != nil {
++						return admitted, released, err
++					}
+ 					a.logOnCommit(ctx, "admission: a child was admitted and its architect is queued", "issue", issue.Key, "tree", issue.Tree,
+ 						"waited_on", rows[issue.Key].Blockers)
+ 				}
