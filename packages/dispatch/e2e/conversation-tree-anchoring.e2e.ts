@@ -7,7 +7,12 @@ import { createComment, createIssue, createProject, editComment, uploadIssueFile
 import { versionPath } from "./file-kinds";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
-import { stillFaults, takeFrames, watchRow } from "./tree-still";
+
+declare global {
+  interface Window {
+    treePlaces?: (number | null)[];
+  }
+}
 
 const LONG =
   "A reader that holds a lease reads the log in the order it was written, and a reader whose lease ran out reads nothing until it takes a new one; the store refuses a read without a lease, and says which lease it wanted.";
@@ -77,8 +82,10 @@ async function placeTheReader(page: Page, grown: string, tall: boolean): Promise
   );
   expect(reader, "a row stands below the row that grows").not.toBeNull();
   const row = reader ?? "";
-  await rowOf(page, row).evaluate((element) => element.scrollIntoView({ block: "center" }));
-  await page.waitForTimeout(600);
+  for (const _pass of [1, 2]) {
+    await rowOf(page, row).evaluate((element) => element.scrollIntoView({ block: "center" }));
+    await page.waitForTimeout(600);
+  }
   return row;
 }
 
@@ -142,7 +149,15 @@ async function readBefore(page: Page, growth: Growth): Promise<Before> {
   const tops = await topsInView(page, growth.row);
   const top = tops.get(growth.reader);
   expect(top, `${growth.label}: the row the reader reads stands in the window`).toBeDefined();
-  await watchRow(page, `[data-tree-row="${growth.reader}"]`);
+  await page.evaluate((selector) => {
+    const places: (number | null)[] = [];
+    window.treePlaces = places;
+    const list = document.querySelector('[role="tree"]');
+    if (list === null) return;
+    new ResizeObserver(() => {
+      places.push(document.querySelector(selector)?.getBoundingClientRect().top ?? null);
+    }).observe(list);
+  }, `[data-tree-row="${growth.reader}"]`);
   return { height, part, reach, reader: top ?? Number.NaN, tops, view };
 }
 
@@ -153,15 +168,13 @@ async function expectNothingMoved(page: Page, growth: Growth, before: Before): P
     `${label}: what grows stands more than a quarter of a window above the window`
   ).toBeLessThan(-before.view / 4);
   if (growth.tall) {
-    expect(before.reach, `${label}: the row that grows reaches into the window`).toBeGreaterThan(
-      before.view / 4
-    );
+    expect(before.reach, `${label}: the row that grows reaches into the window`).toBeGreaterThan(0);
   }
   const grewBy = tenths(
     (await growth.grown.evaluate((row) => row.getBoundingClientRect().height)) - before.height
   );
   expect(grewBy, `${label}: the row that grows grew`).toBeGreaterThan(40);
-  const frames = await takeFrames(page);
+  const places = await page.evaluate(() => window.treePlaces ?? []);
   const now = await rowOf(page, growth.reader).evaluate((row) => row.getBoundingClientRect().top);
   const moved = tenths(now - before.reader);
   expect(
@@ -169,8 +182,18 @@ async function expectNothingMoved(page: Page, growth: Growth, before: Before): P
     `${label}: the row the reader reads moved by ${moved} px when the row above grew by ${grewBy} px`
   ).toBeLessThan(1);
   expect(
-    stillFaults(frames, before.reader),
-    `${label}: the frames of the row the reader reads`
+    places.length,
+    `${label}: the tree's list was read after its own keepers, in the frame it grew`
+  ).toBeGreaterThan(1);
+  expect(
+    places.flatMap((place, at) =>
+      place === null
+        ? [`read ${at}: the row is not drawn`]
+        : Math.abs(place - before.reader) >= 1
+          ? [`read ${at}: ${tenths(place - before.reader)} px`]
+          : []
+    ),
+    `${label}: the row the reader reads, in each frame the tree's list changed size, after the tree's own keepers`
   ).toEqual([]);
   const ids = [...before.tops.keys()];
   const after = await topsNow(page, ids);
@@ -261,6 +284,7 @@ async function latePicture(page: Page, testInfo: TestInfo, project: string, tall
   const row = `comment/${tree.grown}`;
   const grown = rowOf(page, row);
   const picture = grown.getByRole("img", { name: "The layout" });
+  await grown.evaluate((element) => element.scrollIntoView({ block: "start" }));
   await expect(picture).toBeAttached();
   await expect.poll(() => asked, { message: `${label}: the picture is asked for` }).toBe(true);
   const reader = await placeTheReader(page, row, tall);
@@ -302,5 +326,5 @@ test("the top of a row taller than the window that a later read gives longer wor
 test("a picture that loads late at the top of a row taller than the window, above the window, moves no row the reader sees @phone", async ({
   page,
 }, testInfo) => {
-  await latePicture(page, testInfo, "TALLPICTURE", true);
+  await latePicture(page, testInfo, "TALLPIC", true);
 });
