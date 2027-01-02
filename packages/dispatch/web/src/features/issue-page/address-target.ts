@@ -1,26 +1,13 @@
 import type { Ask, Comment, IssueDetails } from "@legion/contracts";
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import {
   type FetchStatus,
   notifyManager,
   type QueryKey,
   useQueryClient,
 } from "@tanstack/react-query";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-} from "react";
-import { useNavigate } from "react-router-dom";
-=======
-import { notifyManager, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { ambiguousItems } from "../../api/client";
 import {
   type ItemLanding,

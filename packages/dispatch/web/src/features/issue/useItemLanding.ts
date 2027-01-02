@@ -5,13 +5,8 @@ import { useQuery } from "@tanstack/react-query";
 import { ApiError, ambiguousItems } from "../../api/client";
 import { type PageRead, usePageRead } from "../../api/page-error";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import { referenceNodeQuery, useWholeRouteRead } from "../refs/reference-queries";
-import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
-=======
-import { useWholeRouteRead } from "../refs/reference-queries";
 import { askQuery, commentQuery } from "../refs/reference-target";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import {
   askInDocument,
   commentInDocument,
@@ -62,28 +57,13 @@ export function useItemLanding(
   const id = whole?.id;
   const commentRead = commentQuery(id);
   const comment = useQuery({
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
     ...commentRead,
-    enabled: route.kind === "comment" && id !== undefined,
+    enabled: route.kind !== "ask" && id !== undefined,
   });
   const askRead = askQuery(id);
   const ask = useQuery({ ...askRead, enabled: route.kind === "ask" && id !== undefined });
-  const messageRead = messageQuery(route.key, id);
-  const message = useQuery({
-    ...messageRead,
-    enabled: route.kind === "message" && id !== undefined,
-  });
-  const kind = isItemRoute(route) ? route.kind : "comment";
-  const itemRead = usePageRead(
-    { ask: askRead, comment: commentRead, message: messageRead }[kind].queryKey,
-    { ask, comment, message }[kind]
-  );
-=======
-    ...commentQuery(id),
-    enabled: route.kind !== "ask" && id !== undefined,
-  });
-  const ask = useQuery({ ...askQuery(id), enabled: route.kind === "ask" && id !== undefined });
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
+  const ofAsk = route.kind === "ask";
+  const itemRead = usePageRead((ofAsk ? askRead : commentRead).queryKey, ofAsk ? ask : comment);
 
   if (!isItemRoute(route)) {
     return undefined;
@@ -105,29 +85,11 @@ export function useItemLanding(
       ? { kind: "missing" }
       : { kind: "rewrite", to: buildIssuePath(whole) };
   }
-  const resolved =
-    route.kind === "ask"
-      ? {
-          inDocument: askInDocument(ask.data?.ask),
-          item: ask.data?.ask,
-          query: ask,
-        }
-      : {
-          inDocument: commentInDocument(comment.data?.comment),
-          item: comment.data?.comment,
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-        }
-      : route.kind === "ask"
-        ? { inDocument: askInDocument(ask.data?.ask), item: ask.data?.ask }
-        : { inDocument: undefined, item: message.data?.message };
+  const resolved = ofAsk
+    ? { inDocument: askInDocument(ask.data?.ask), item: ask.data?.ask }
+    : { inDocument: commentInDocument(comment.data?.comment), item: comment.data?.comment };
   const { inDocument, item } = resolved;
   if (itemRead.kind === "loading") {
-=======
-          query: comment,
-        };
-  const { inDocument, item, query } = resolved;
-  if (query.isPending) {
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     return { kind: "pending" };
   }
   if (itemRead.replaced) {

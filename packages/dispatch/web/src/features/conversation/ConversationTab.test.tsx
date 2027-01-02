@@ -5460,81 +5460,6 @@ test("a reply's targeted-message retry checks the thread's current role holder a
   }
 });
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-test.each([
-  {
-    beside: ["Use BTW instead", "Use Send instead"],
-    busy: "Retrying…",
-    name: "Retry",
-    state: "failed",
-  },
-  {
-    beside: ["Retry", "Use Send instead"],
-    busy: "Sending as BTW…",
-    name: "Use BTW instead",
-    state: "failed",
-  },
-  {
-    beside: ["Retry", "Use BTW instead"],
-    busy: "Sending as Send…",
-    name: "Use Send instead",
-    state: "failed",
-  },
-  { beside: ["Send again as BTW"], busy: "Sending again…", name: "Send again", state: "sent" },
-  {
-    beside: ["Send again"],
-    busy: "Sending again as BTW…",
-    name: "Send again as BTW",
-    state: "sent",
-  },
-] as const)(
-  "$name of a targeted message alone says $busy while its send is out, and has its own words again once Dispatch refuses it",
-  async ({ beside, busy, name, state }) => {
-    const user = userEvent.setup();
-    const stub = stubLists({
-      agents: [agent("s1", "Planner", ["aside", "btw", "steer"])],
-      messages: [
-        thread(
-          message("message-1", {
-            deliveries: [
-              attempt({
-                delivery: "aside",
-                error: state === "failed" ? `${NO_LIVE_SESSION} s1` : null,
-                state,
-              }),
-            ],
-            target: "session:s1",
-          })
-        ),
-      ],
-    });
-    const refused = Promise.withResolvers<MessageDelivery>();
-    const send = spyOn(api, "createMessageDelivery").mockReturnValue(refused.promise);
-    const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
-    try {
-      const pressed = await screen.findByRole("button", { name });
-      await pressHeld(user, pressed, {
-        busy: { words: busy },
-        name,
-        sent: () => send.mock.calls.length,
-      });
-      for (const words of beside) {
-        const held = screen.getByRole("button", { name: words });
-        expect(held).toHaveAttribute("aria-disabled", "true");
-        expectWords(held, { words });
-      }
-
-      await act(async () => refused.reject(new ApiError(409, { error: "Planner is gone." })));
-      await waitFor(() => expect(pressed).not.toHaveAttribute("aria-disabled"));
-      expectWords(pressed, { words: name });
-    } finally {
-      view.unmount();
-      send.mockRestore();
-      stub.restore();
-    }
-  }
-);
-=======
 test("a comment keeps each target's attempts but offers Retry only on its latest failed one", async () => {
   const failed = (session: string, attempt: number) =>
     mentionAttempt({
@@ -5571,7 +5496,6 @@ test("a comment keeps each target's attempts but offers Retry only on its latest
     stub.restore();
   }
 });
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 
 for (const location of ["root", "reply"] as const) {
   for (const [control, mode] of [

@@ -35,7 +35,7 @@ export function PhaseTrack({
   const focus = useReadAgainFocus({
     attribute: "data-track-step",
     holder: heading,
-    readingAgain: handoffs === undefined,
+    readingAgain: handoffs === undefined && lost === undefined,
     rows: steps,
   });
   const track = phaseTrack(legion);

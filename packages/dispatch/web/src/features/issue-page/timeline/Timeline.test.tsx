@@ -22,12 +22,13 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { displayTree } from "../../../__tests__/display-trees";
 import { jump, onFakeClock } from "../../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { graphNode } from "../../../__tests__/graph-fixture";
 import { ApiError, api } from "../../../api/client";
 import { noteDispatchTime } from "../../../api/dispatch-clock";
-import { lostConnectionReads } from "../../../api/event-refresh";
+import { accessChangeReads, lostConnectionReads } from "../../../api/event-refresh";
 import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
-import { refreshQueries } from "../../../api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../../api/query-refresh";
 import { KeymapProvider } from "../../../components/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../../hooks/keymap";
 import { PAGE_COLORS, pageFocusedRow, pageTimelineMeter } from "../../../theme/classes";
@@ -930,6 +931,37 @@ test("a timeline read again without the row that held the focus leaves the focus
   }
 });
 
+test.each([
+  ["an ordinary read", [{ queryKey: issueTimelineQuery(TIMELINE_KEY).queryKey }]],
+  ["a change of access", accessChangeReads],
+])(
+  "a row that %s takes away leaves the focus alone, also after a lost connection took none",
+  async (_what, reads) => {
+    const user = userEvent.setup();
+    const client = freshClient();
+    const view = renderTimeline(READ_AGAIN, {}, client);
+    const fetched = spyOn(api, "getIssueTimeline").mockResolvedValue({ ...READ_AGAIN });
+    const row = () => view.container.querySelector('[data-timeline-task="z"]');
+    try {
+      await user.click(rowOf(view, "z"));
+      act(() => refreshQueries(client, lostConnectionReads));
+      await waitFor(() => expect(fetched).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(focusedRow()).toBe("z");
+
+      fetched.mockResolvedValue(timelineRead(READ_AGAIN.tasks.filter((task) => task.key !== "z")));
+      setSystemTime(TIMELINE_NOW + 2 * MIN_REFETCH_INTERVAL_MS);
+      act(() => refreshQueries(client, reads));
+      await waitFor(() => expect(row()).toBeNull());
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      view.unmount();
+      fetched.mockRestore();
+    }
+  }
+);
+
 test("a child issue that finished while the timeline was read again gives the focus to the shut fold of the finished children", async () => {
   const user = userEvent.setup();
   const client = freshClient();
@@ -1062,6 +1094,26 @@ test("a timeline read again that is refused draws no row of the answer before, o
       view.container.querySelectorAll("[data-timeline-task], [data-timeline-run]")
     ).toHaveLength(0);
     expect(pageSays(view)).not.toContain("Write the parser");
+  } finally {
+    view.unmount();
+    fetched.mockRestore();
+  }
+});
+
+test("a timeline that an ordinary read finds refused, with nothing saved, leaves the focus of its row alone", async () => {
+  const user = userEvent.setup();
+  const client = freshClient();
+  const view = renderTimeline(READ_AGAIN, {}, client);
+  const fetched = spyOn(api, "getIssueTimeline").mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })
+  );
+  try {
+    await user.click(rowOf(view, "z"));
+    await afterFrameAndTasks();
+    act(() => refreshQueries(client, [{ queryKey: issueTimelineQuery(TIMELINE_KEY).queryKey }]));
+    await view.findByRole("button", { name: "Retry" });
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(document.body);
   } finally {
     view.unmount();
     fetched.mockRestore();

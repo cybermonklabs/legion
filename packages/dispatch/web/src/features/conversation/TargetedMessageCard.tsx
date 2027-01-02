@@ -74,16 +74,18 @@ export function takesMode(
   return capabilities?.includes(mode) !== false;
 }
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-function otherModeSending(mode: MessageDeliveryMode, again: boolean): string {
-  if (!again) return `Sending as ${MODE_LABELS[mode]}…`;
-  return mode === "steer" ? "Sending again…" : `Sending again as ${MODE_LABELS[mode]}…`;
-}
-
-=======
 function resendLabel(mode: MessageDeliveryMode, used: MessageDeliveryMode, again: boolean): string {
   if (!again) return `Use ${MODE_LABELS[mode]} instead`;
   return mode === used ? "Send again" : `Send again as ${MODE_LABELS[mode]}`;
+}
+
+function resendingLabel(
+  mode: MessageDeliveryMode,
+  used: MessageDeliveryMode,
+  again: boolean
+): string {
+  if (!again) return `Sending as ${MODE_LABELS[mode]}…`;
+  return mode === used ? "Sending again…" : `Sending again as ${MODE_LABELS[mode]}…`;
 }
 
 function resendRefusal(
@@ -101,7 +103,6 @@ const MODE_BUTTON_BOX = {
   secondary: "flex items-center max-xl:any-pointer-coarse:min-h-11",
 } as const;
 
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 function DeliveryModeRetry({
   children,
   description,
@@ -160,6 +161,7 @@ export function ResendModes({
   capabilities,
   onRetry,
   retrying,
+  sending,
   state,
   targetName,
   used,
@@ -169,6 +171,7 @@ export function ResendModes({
   capabilities: readonly string[] | undefined;
   onRetry: (delivery: MessageDeliveryMode) => void;
   retrying: boolean;
+  sending: MessageDeliveryMode | undefined;
   state: DeliveryAttemptState | undefined;
   targetName: AgentPart;
   used: MessageDeliveryMode;
@@ -187,7 +190,7 @@ export function ResendModes({
       targetName={targetName}
       variant={variant}
     >
-      {resendLabel(mode, used, again)}
+      {(sending === mode ? resendingLabel : resendLabel)(mode, used, again)}
     </DeliveryModeRetry>
   ));
 }
@@ -222,13 +225,8 @@ export function DeliveryRetry({
     <div className="mt-3 flex flex-wrap gap-3 xl:any-pointer-coarse:gap-y-4">
       {latest?.state !== "failed" && !withdrawn ? null : (
         <DeliveryModeRetry
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
           onRetry={() => retry(mode)}
-          refusal={supports[mode] ? undefined : `does not support ${MODE_LABELS[mode]}.`}
-=======
-          onRetry={() => onRetry(mode)}
           refusal={takesMode(taken, mode) ? undefined : `does not support ${MODE_LABELS[mode]}.`}
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
           retrying={retrying}
           targetName={targetName}
           variant="secondary"
@@ -236,45 +234,17 @@ export function DeliveryRetry({
           {sending === mode ? RETRYING : "Retry"}
         </DeliveryModeRetry>
       )}
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-      {mode === "btw" ? null : (
-        <DeliveryModeRetry
-          description={otherModeDescription}
-          onRetry={() => retry("btw")}
-          refusal={supports.btw ? undefined : `does not support ${MODE_LABELS.btw}.`}
-          retrying={retrying}
-          targetName={targetName}
-        >
-          {sending === "btw" ? otherModeSending("btw", again) : otherModeLabel("btw", again)}
-        </DeliveryModeRetry>
-      )}
-      {mode === "steer" ? null : (
-        <DeliveryModeRetry
-          description={otherModeDescription}
-          onRetry={() => retry("steer")}
-          refusal={
-            supports.steer
-              ? undefined
-              : `does not support ${MODE_LABELS.steer}${supports.btw ? ` — use ${MODE_LABELS.btw}.` : "."}`
-          }
-          retrying={retrying}
-          targetName={targetName}
-        >
-          {sending === "steer" ? otherModeSending("steer", again) : otherModeLabel("steer", again)}
-        </DeliveryModeRetry>
-      )}
-=======
       <ResendModes
         capabilities={taken}
-        onRetry={onRetry}
+        onRetry={retry}
         retrying={retrying}
+        sending={sending}
         state={latest?.state}
         targetName={targetName}
         used={mode}
         variant="secondary"
         withdrawn={withdrawn}
       />
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     </div>
   );
 }

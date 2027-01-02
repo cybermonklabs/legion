@@ -911,9 +911,6 @@ test("after the connection is lost in the tabbed layout, a pinned ask that both 
   }
 });
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-test("once the reader leaves the Pinned tab, a lost connection reads none of its questions, comments and messages again", async () => {
-=======
 test("after the connection is lost, the Pinned tab draws none of a message's words read before until the message's own read answers, though that read keeps them for other views", async () => {
   const tab = openPinnedTab([`message:${PINNED_MESSAGE}`], []);
   try {
@@ -943,7 +940,6 @@ test("after the connection is lost, the Pinned tab draws none of a message's wor
 });
 
 test("a refresh that is not a gap keeps the pinned words with no line that they load, and the gap after it draws none of them until each is read again", async () => {
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const tab = openPinnedTab(
     [`comment:${PINNED_COMMENT}`, `message:${PINNED_MESSAGE}`, `ask:${PINNED_ASK}`],
     [],
@@ -963,8 +959,6 @@ test("a refresh that is not a gap keeps the pinned words with no line that they 
     tab.restore();
   }
 });
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-=======
 
 test("after the connection is lost, a pinned comment whose read fails draws no words and no line that it loads, and keeps its Unpin", async () => {
   const tab = openPinnedTab([`comment:${PINNED_COMMENT}`], []);
@@ -1077,7 +1071,6 @@ test("after the connection is lost, pinned events whose batch of reads fails dra
   }
 });
 
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 test.each([
   ["the list of every question", true],
   ["a list of its own", false],

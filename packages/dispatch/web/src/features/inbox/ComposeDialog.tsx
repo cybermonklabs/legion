@@ -12,12 +12,8 @@ import {
   useState,
 } from "react";
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import { usePageReads } from "../../api/page-error";
-import { agentMessageThreadQuery, broadcastQuery } from "../../api/queries";
-=======
 import { broadcastQuery } from "../../api/queries";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { signedInLogin } from "../../api/query-client";
 import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
@@ -213,24 +209,13 @@ function SentOutcomes({
 }): ReactNode {
   const commentId = sent.kind === "broadcast" ? undefined : sent.answer?.id;
   const broadcastId = sent.kind === "broadcast" ? sent.answer?.id : undefined;
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-  const messageOf = agentMessageThreadQuery(one?.sessionId ?? "", messageId);
   const commentOf = commentQuery(commentId);
   const broadcastOf = broadcastQuery(broadcastId ?? "");
-  const message = useQuery(messageOf);
   const comment = useQuery({ ...commentOf, enabled: commentId !== undefined });
   const broadcast = useQuery({ ...broadcastOf, enabled: broadcastId !== undefined });
-  const read = usePageReads(
-    [messageOf.queryKey, commentOf.queryKey, broadcastOf.queryKey],
-    [message, comment, broadcast]
-  ).find(({ error }) => error !== undefined);
-=======
-  const comment = useQuery({ ...commentQuery(commentId), enabled: commentId !== undefined });
-  const broadcast = useQuery({
-    ...broadcastQuery(broadcastId ?? ""),
-    enabled: broadcastId !== undefined,
-  });
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
+  const read = usePageReads([commentOf.queryKey, broadcastOf.queryKey], [comment, broadcast]).find(
+    ({ error }) => error !== undefined
+  );
 
   let rows: OutcomeRow[];
   if (sent.kind === "broadcast") {
@@ -256,10 +241,6 @@ function SentOutcomes({
     const deliveries = comment.data?.comment.deliveries ?? sent.answer?.deliveries ?? [];
     rows = [{ outcome: attemptOutcome(deliveries.at(-1)), sessionId: sent.sessionId }];
   }
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-=======
-  const read = [comment, broadcast].find((each) => each.isError);
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 
   return (
     <section aria-label="Where your message went" className="space-y-3">

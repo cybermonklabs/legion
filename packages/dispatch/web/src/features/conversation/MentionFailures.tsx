@@ -34,7 +34,7 @@ export function MentionFailures({
         fit={fit}
         hasPost={(attempt) => targetHasPost({ id: attempt.comment_id }, attempt, thread)}
         onRetry={retry.press}
-        retrying={retry.retrying}
+        sending={retry.sending}
       />
     </TabValuesContext.Provider>
   );

@@ -178,16 +178,6 @@ test("after the connection is lost, an event pin keeps its words and the focus o
   }
 });
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-test.each([
-  ["is refused", new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })],
-  ["gets no answer", new Error("the batch of event 51 gets no answer")],
-] as const)(
-  "after the connection is lost, one batch of event pins that %s leaves every pin its words",
-  async (_ending, failure) => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-=======
 test("after the connection is lost, one refused batch of event pins leaves the other pins' words, and its own pin keeps its Unpin", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -233,7 +223,6 @@ test("after the connection is lost, one refused batch of event pins leaves the o
       gap.lost = true;
       refreshQueries(client, lostConnectionReads);
       client.setQueryData(historyLogKey(KEY), log);
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     });
     client.setQueryData(issueAsksQuery(KEY).queryKey, []);
     client.setQueryData(issueCommentsQuery(KEY).queryKey, []);

@@ -19,6 +19,7 @@ import {
   accessChangeReads,
   askThreadsIssue,
   eventRefreshTargets,
+  lostConnectionReads,
   readsAfterGap,
   readsKeptWhileDrawn,
   unknownEventTargets,
@@ -212,7 +213,7 @@ export function useEventFeed({
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
           forgetUndrawnReads(queryClient, readsKeptWhileDrawn);
-          refreshQueries(queryClient, accessChangeReads);
+          refreshQueries(queryClient, [...lostConnectionReads, ...accessChangeReads]);
           refreshEverything();
         } else if (afterGap) {
           // `onGap` read these again while Dispatch may have been out of reach. A read that failed

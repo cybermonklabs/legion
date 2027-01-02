@@ -19,6 +19,7 @@ import { questionMapTargets } from "./event-refresh";
 import { GITHUB } from "./queries";
 import { replaceQueryData } from "./query-client";
 import {
+  answerAfterGap,
   MIN_REFETCH_INTERVAL_MS,
   ownQuery,
   refreshQueries,
@@ -783,3 +784,31 @@ for (const left of ["off screen", "unmounted"] as const) {
     }
   });
 }
+
+test("a read that is out when the connection is lost is no answer after it, and each read begun after it is one, up to the last that a gap asked for", async () => {
+  const queryClient = newClient();
+  const queryKey = ["issue", "CORE-1", "timeline"];
+  const read = servedQuery(queryClient, queryKey, 400);
+  const answers: (number | undefined)[] = [];
+  const gap = () => refreshQueries(queryClient, [{ afterGap: true, queryKey }]);
+  const next = async () => {
+    const before = queryClient.getQueryState(queryKey)?.dataUpdateCount;
+    while (queryClient.getQueryState(queryKey)?.dataUpdateCount === before) await advance(10);
+    answers.push(answerAfterGap(queryClient, queryKey));
+  };
+  try {
+    gap();
+    await next();
+    await advance(MIN_REFETCH_INTERVAL_MS - 400);
+    expect(read.starts).toHaveLength(2);
+    gap();
+    await next();
+    await next();
+    refreshQueries(queryClient, [{ queryKey }]);
+    await next();
+    expect(answers).toEqual([undefined, 2, 3, undefined]);
+  } finally {
+    read.stop();
+    queryClient.clear();
+  }
+});

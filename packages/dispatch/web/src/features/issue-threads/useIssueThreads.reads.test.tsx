@@ -31,11 +31,7 @@ import { HttpResponse, http } from "msw";
 import { type ReactNode, use, useRef } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-import { appQueryClient } from "../../__tests__/app-query-client";
-=======
 import { movedThreadPage } from "../../__tests__/comment-fixture";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import {
@@ -1577,55 +1573,8 @@ test("rows a refetch pushes past the loaded pages come back with the next page, 
   }
 });
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-test("the next page that a refetch calls for is asked once while the network is away, and read once when it is back", async () => {
-  const next = spyOn(api, "listCommentThreads").mockResolvedValue({
-    before: null,
-    remaining: 0,
-    threads: [commentThread("c-3", 3)],
-  });
-  restores.push(next);
-  const { queryKey } = issueCommentThreadsQuery(ISSUE.key);
-  const client = seededClient({});
-  client.setQueryData(
-    queryKey,
-    page([commentThread("c-4", 4), commentThread("c-3", 3)], true, positionOf("c-3", 3))
-  );
-  const { rerender, result: list } = renderHook(
-    () => useIssueThreads(ISSUE, "all", "alice"),
-    within(client)
-  );
-  let started = 0;
-  const stop = client.getQueryCache().subscribe((event) => {
-    if (event.type === "updated" && event.action.type === "fetch") started += 1;
-  });
-  restores.push({ mockRestore: stop });
-
-  act(() => onlineManager.setOnline(false));
-  await act(async () => {
-    client.setQueryData(
-      queryKey,
-      page([commentThread("c-5", 5), commentThread("c-4", 4)], true, positionOf("c-4", 4))
-    );
-  });
-  for (const _redraw of [1, 2, 3]) await act(async () => rerender());
-  expect(started).toBe(1);
-  expect(next).not.toHaveBeenCalled();
-  expect(list.current.moreReads.some(readOut)).toBe(true);
-  expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4", "c-3"]);
-
-  await act(async () => onlineManager.setOnline(true));
-  await waitFor(() => expect(list.current.moreReads.some(readOut)).toBe(false));
-  expect(next).toHaveBeenCalledTimes(1);
-  expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4", "c-3"]);
-});
-
-test("Agents draws its handoffs when its message read fails, and its messages when its handoff read fails", async () => {
-  const lostMessages = spyOn(api, "listMessageThreads").mockRejectedValue(absent());
-=======
 test("Agents draws its handoffs when its thread read fails, and its threads when its handoff read fails", async () => {
   const lostThreads = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   try {
     const client = seededClient({ handoffs: [handoff("handoff-kept", "2026-11-26T12:00:00Z")] });
     client.removeQueries({
@@ -3341,11 +3290,6 @@ test("a refresh that fails while Show more waits keeps its line, Retry and no re
   }
 });
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-test("after a refresh of the cached list that failed, an older page that is refused takes no row, and the line offers Retry", async () => {
-  const reads = spyOn(api, "listCommentThreads").mockImplementation(async (_key, input) => {
-    throw input?.before === undefined ? unavailable() : absent();
-=======
 for (const [refresh, older, retries] of [
   ["refused", "answered", 0],
   ["failed", "refused", 1],
@@ -3383,7 +3327,6 @@ for (const [refresh, older, retries] of [
     } finally {
       reads.mockRestore();
     }
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   });
   try {
     const client = seededClient({
@@ -3581,15 +3524,9 @@ test("under Agents, a refresh of the handoffs that fails keeps every handoff row
   }
 });
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-test("under Agents, the handoffs stay in the list while they are read again, an answer takes out the one it lacks, and the row in focus keeps its place", async () => {
-  const message = AGENT_MESSAGES[0];
-  if (message === undefined) throw new Error("the recorded page holds no agent thread");
-=======
 test("under Agents, a lost connection takes only the handoffs out of the list until they are read again, and the row in focus keeps its place", async () => {
   const thread = AGENT_THREADS[0];
   if (thread === undefined) throw new Error("the recorded page holds no agent thread");
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const again = Promise.withResolvers<HandoffSummary[]>();
   const reads = spyOn(api, "listHandoffs").mockImplementation(() => again.promise);
   try {
@@ -3611,12 +3548,8 @@ test("under Agents, a lost connection takes only the handoffs out of the list un
     await waitFor(() =>
       expect(document.querySelector('[data-inbox-row="handoff:handoff-5"]')).toBeNull()
     );
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-    expect(await rowDrawn(`reply:${message.message.id}`)).toBe(row);
-=======
     expect(screen.queryByText("Loading threads…")).toBeNull();
     expect(await rowDrawn(`reply:${thread.comment.id}`)).toBe(row);
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     expect(row).toHaveFocus();
   } finally {
     reads.mockRestore();
@@ -3636,12 +3569,7 @@ test("under Agents, an open handoff stays while the handoffs are read again and 
     expect(records()).toContain("handoff-5");
 
     act(() => refreshQueries(client, lostConnectionReads));
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-    await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
-    expect(records()).toContain("handoff-5");
-=======
     expect(records()).toEqual(AGENT_THREADS.map((thread) => thread.comment.id));
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     expect(list.current.pending).toBe(false);
 
     await act(async () => again.reject(absent()));
@@ -3656,26 +3584,16 @@ const NEWEST_HANDOFFS = Array.from({ length: 20 }, (_, index) =>
   handoff(`handoff-${index + 5}`, `2026-11-26T12:${String(59 - index).padStart(2, "0")}:00Z`)
 );
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-for (const [name, { empty, messages = true, search = "" }] of Object.entries<{
-  readonly empty: string;
-  readonly messages?: boolean;
-=======
 for (const [name, { empty, handoffs, search = "", threads = true }] of Object.entries<{
   readonly empty: string;
   readonly handoffs: readonly HandoffSummary[];
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   readonly search?: string;
   readonly threads?: boolean;
 }>({
   "a list of nothing but handoffs": {
     empty: "No thread between agents on this issue.",
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-    messages: false,
-=======
     handoffs: NEWEST_HANDOFFS.slice(0, 1),
     threads: false,
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   },
   "a search that only a handoff matches": {
     empty: "Nothing matches this text",

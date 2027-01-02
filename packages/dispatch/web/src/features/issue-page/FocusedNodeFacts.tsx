@@ -337,6 +337,9 @@ function ItemControls({
     write: ({ delivery, mode }: { delivery: Delivery; mode: MessageDeliveryMode }, bounds) =>
       delivery.retry(mode, bounds),
   });
+  const resend = (delivery: Delivery, mode: MessageDeliveryMode) => {
+    if (!retry.isPending) retry.mutate({ delivery, mode });
+  };
   const pinId = conversationItemId(item.kind, item.id);
   const pinned = isPinnedConversation(stateForIssue(state, issueKey).dismissed ?? [], pinId);
   const comment =
@@ -353,59 +356,14 @@ function ItemControls({
   const anchored = comment?.anchor !== null && comment?.anchor !== undefined;
   const own = isReader(comment?.author, viewer);
   const deleted = postDeletion(comment) !== null;
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   const acting =
     actions.pendingActions.get(item.id) ?? reading.find(({ id }) => id === item.id)?.kind;
   const pending = acting !== undefined;
   const actWords = (kind: CommentAction, idle: string) =>
     acting === kind ? ACTING_LINES[kind] : idle;
-  const deliveries: Delivery[] = [
-    ...(comment?.deliveries ?? []).map((row) => {
-      const mode = deliveryMode(row.delivery) ?? "steer";
-      return {
-        answeredWithError: rowAnsweredWithError(row),
-        createdAt: row.created_at,
-        duplicate: row.duplicate,
-        error: row.error,
-        failure: row.error === null ? null : failedSendWords(row.error, row),
-        key: `${row.target}:${row.attempt}`,
-        keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
-        neverTried: sendNeverTried(row),
-        takenLater: takenLater(row, comment?.deliveries ?? []),
-        reached: row.session_id,
-        recipient: deliveryRecipient(row, row.target),
-        retry: (bounds: WriteBounds) =>
-          api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
-        state: deliveryOutcomeState(row.state),
-        surface: "mention" as const,
-      };
-    }),
-    ...(message?.deliveries ?? []).map((row, index) => {
-      const mode = deliveryMode(row.delivery) ?? "steer";
-      const target = message?.target ?? undefined;
-      return {
-        answeredWithError: rowAnsweredWithError(row),
-        createdAt: row.created_at,
-        duplicate: row.duplicate,
-        error: row.error,
-        failure: row.error === null ? null : failedSendWords(row.error, row),
-        key: `${row.message_id}:${index}`,
-        keptFor: keptForRole(target, row.session_id) ? target : undefined,
-        neverTried: sendNeverTried(row),
-        takenLater: takenLater(row, message?.deliveries ?? []),
-        reached: row.session_id,
-        recipient: deliveryRecipient(row, target),
-        retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
-        state: deliveryOutcomeState(row.state),
-        surface: "card" as const,
-      };
-    }),
-  ];
-=======
   const latest = latestAttempts(comment?.deliveries ?? []);
   const { agents, current } = useAgentStates(addressNames(latest.keys()), latest.size > 0);
   const listed = current ? agents : undefined;
-  const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
   const deliveries: Delivery[] = (comment?.deliveries ?? []).map((row) => ({
     answeredWithError: rowAnsweredWithError(row),
     capabilities: capabilitiesForTarget(row.target, listed),
@@ -425,8 +383,6 @@ function ItemControls({
     state: deliveryOutcomeState(row.state),
     withdrawn: row.withdrawn_at != null,
   }));
-
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const pinControl = useRef<HTMLButtonElement>(null);
   const threadControl = useRef<HTMLButtonElement>(null);
   const failureLeft = useFocusHandOff(() => threadControl.current ?? pinControl.current);
@@ -532,6 +488,10 @@ function ItemControls({
             const guidance = delivery.offered ? failureGuidance(delivery) : undefined;
             const retried = delivery.offered && (delivery.state === "failed" || delivery.withdrawn);
             const canRetry = takesMode(delivery.capabilities, delivery.mode);
+            const sending =
+              retry.isPending && retry.variables?.delivery.key === delivery.key
+                ? retry.variables.mode
+                : undefined;
             return (
               <li
                 className={`flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere] ${pressClearance}`}
@@ -565,24 +525,19 @@ function ItemControls({
                   <PageButton
                     onClick={(event) => {
                       armHeldClick(event);
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-                      if (!retry.isPending) retry.mutate(delivery);
-=======
-                      retry.mutate({ delivery, mode: delivery.mode });
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
+                      resend(delivery, delivery.mode);
                     }}
                     pending={retry.isPending}
                   >
-                    {retry.isPending && retry.variables?.key === delivery.key
-                      ? RETRYING
-                      : CONTROL_LABELS.retry}
+                    {sending === delivery.mode ? RETRYING : CONTROL_LABELS.retry}
                   </PageButton>
                 ) : null}
                 {delivery.offered ? (
                   <ResendModes
                     capabilities={delivery.capabilities}
-                    onRetry={(mode) => retry.mutate({ delivery, mode })}
+                    onRetry={(mode) => resend(delivery, mode)}
                     retrying={retry.isPending}
+                    sending={sending}
                     state={delivery.state}
                     targetName={delivery.recipient}
                     used={delivery.mode}

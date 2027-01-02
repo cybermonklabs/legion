@@ -7,6 +7,7 @@ import { type ReactNode, useLayoutEffect, useState } from "react";
 import { api } from "../../api/client";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick, heldPress } from "../../components/held-press";
+import { RETRYING } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { type AgentPart, AgentParts, type AgentText } from "../refs/AgentName";
@@ -75,7 +76,7 @@ export function CommentDeliveryList({
   fit = "whole",
   hasPost,
   onRetry,
-  retrying,
+  sending,
 }: {
   comment: MentionedPost;
   deleted: PostDeletion | null;
@@ -83,9 +84,10 @@ export function CommentDeliveryList({
   fit?: "whole" | "line";
   hasPost: (delivery: CommentDeliveryAttempt) => boolean;
   onRetry: MentionRetryPress;
-  retrying: boolean;
+  sending: CommentDeliveryAttempt | undefined;
 }): ReactNode {
   const agents = useTabAgents();
+  const retrying = sending !== undefined;
   const [mentionTitles, setMentionTitles] = useState<ReadonlyMap<string, string>>();
   useLayoutEffect(
     () =>
@@ -111,6 +113,11 @@ export function CommentDeliveryList({
         const actionable =
           offered && latest.get(delivery.target) === delivery.attempt && !hasPost(delivery);
         const canRetry = takesMode(capabilities, delivery.delivery);
+        const sendingMode =
+          sending !== undefined && attemptKey(sending) === attemptKey(delivery)
+            ? sending.delivery
+            : undefined;
+        const retryWords = sendingMode === delivery.delivery ? RETRYING : "Retry";
         const guidance = actionable && !line ? failureGuidance(delivery) : undefined;
         const recipient = targetPart(delivery.target, mentionTitles);
         const ended = delivery.state === "failed" && delivery.error === DELETED_POST_DELIVERY_ERROR;
@@ -159,7 +166,7 @@ export function CommentDeliveryList({
                   presentation="retry"
                   variant="inline"
                 >
-                  {retrying ? "Retrying…" : "Retry"}
+                  {retryWords}
                 </Button>
               </>
             ) : (
@@ -173,7 +180,7 @@ export function CommentDeliveryList({
                   variant="link"
                   wrap
                 >
-                  {retrying ? "Retrying…" : "Retry"}
+                  {retryWords}
                 </Button>
               </div>
             )}
@@ -182,6 +189,7 @@ export function CommentDeliveryList({
                 capabilities={capabilities}
                 onRetry={(mode) => onRetry({ ...delivery, delivery: mode }, recipient)}
                 retrying={retrying}
+                sending={sendingMode}
                 state={delivery.state}
                 targetName={recipient}
                 used={delivery.delivery}
@@ -206,6 +214,10 @@ export function CommentDeliveryList({
   );
 }
 
+function attemptKey({ attempt, comment_id, target }: CommentDeliveryAttempt): string {
+  return `${comment_id} ${target} ${attempt}`;
+}
+
 interface RetryPress {
   readonly delivery: CommentDeliveryAttempt;
   readonly recipient: AgentPart;
@@ -213,7 +225,7 @@ interface RetryPress {
 
 export interface MentionRetry {
   readonly press: MentionRetryPress;
-  readonly retrying: boolean;
+  readonly sending: CommentDeliveryAttempt | undefined;
 }
 
 export function useMentionRetry(
@@ -233,6 +245,6 @@ export function useMentionRetry(
   });
   return {
     press: (delivery, recipient) => guard.guard(() => retry.mutate({ delivery, recipient })),
-    retrying: retry.isPending,
+    sending: retry.isPending ? retry.variables?.delivery : undefined,
   };
 }

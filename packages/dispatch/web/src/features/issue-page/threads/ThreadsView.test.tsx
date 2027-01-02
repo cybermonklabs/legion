@@ -1,19 +1,11 @@
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-import { describe, expect, spyOn, test } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
-=======
 import { describe, expect, test } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-=======
 
 import { movedThreadPage } from "../../../__tests__/comment-fixture";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { noAnswer, refusal } from "../../../__tests__/kept-page";
@@ -36,14 +28,6 @@ import asksThreadBody from "./fixtures/asks-thread.json";
 import commentReplyToBody from "./fixtures/comment-reply-to.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-import commentsInBeforeBody from "./fixtures/comments-in-before.json";
-import messagesInBody from "./fixtures/messages-in.json";
-import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import repliesUnreadBody from "./fixtures/replies-unread.json";
-import { commentThreadsQuery, messageThreadsQuery } from "./thread-reads";
-import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
-=======
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import { commentThreadsQuery } from "./thread-reads";
 import {
@@ -54,7 +38,6 @@ import {
   stubWindow,
   threadsAt,
 } from "./threads-view-fixture";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 
 const FIRST = (commentsInBody as unknown as CommentThreadPage).threads?.[0]?.comment.id ?? "";
 

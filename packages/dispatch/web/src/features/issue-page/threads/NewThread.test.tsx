@@ -6,15 +6,9 @@ import { http } from "msw";
 
 import { movedMessage } from "../../../__tests__/comment-fixture";
 import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-import { afterFrameAndTasks } from "../../../__tests__/frames";
-import { heldNotDisabled } from "../../../__tests__/held-press";
-import { noAnswer } from "../../../__tests__/kept-page";
-=======
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { heldNotDisabled } from "../../../__tests__/held-press";
 import { lostThenRefused } from "../../../__tests__/late-endings";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { answerRequests } from "../../../__tests__/network";
 import { refusedBeforeKey } from "../../../__tests__/refused-before-key";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
@@ -22,11 +16,7 @@ import { userOnFakeClock } from "../../../__tests__/user";
 import { api } from "../../../api/client";
 import { relativeTimeLabel } from "../../../components/list/relative-time";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
-=======
 import { leftOpenBy, stoppedWriteNote } from "../../writes/keyed-write";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";

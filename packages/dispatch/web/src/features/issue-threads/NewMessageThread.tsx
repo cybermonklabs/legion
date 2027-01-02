@@ -33,7 +33,6 @@ export function NewMessageThread({
   const [chosen, setChosen] = useState<string>();
   const listId = useId();
   const settled = !live.isPending && !collaborators.isPending;
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   const stoppedNow = useMemo(
     () =>
       settled && live.current
@@ -44,9 +43,7 @@ export function NewMessageThread({
   const lastStopped = useRef<readonly MentionOption[]>([]);
   if (stoppedNow !== undefined) lastStopped.current = stoppedNow;
   const stopped = lastStopped.current;
-=======
   const options = useMemo(() => mentionOptions(live.agents, text), [live.agents, text]);
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const parties = useMemo((): ReadonlyMap<string, Party> => {
     if (!settled) return new Map();
     const listed: readonly Party[] = [
@@ -54,11 +51,7 @@ export function NewMessageThread({
       ...stopped.map((option) => ({ delivery: "aside" as const, option })),
     ];
     return new Map(listed.map((one) => [one.option.target, one]));
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-  }, [live.agents, settled, stopped, text]);
-=======
-  }, [collaborators.data, live.agents, live.current, options, settled, text]);
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
+  }, [options, settled, stopped]);
   const party = chosen === undefined ? undefined : parties.get(chosen);
   const rowId = (target: string) => `${listId}-option-${encodeURIComponent(target)}`;
   const list = useListbox({

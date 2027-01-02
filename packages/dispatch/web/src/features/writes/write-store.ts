@@ -1209,18 +1209,11 @@ export class Writes {
       if (write.stored !== standsFor) entry.write = { ...write, stored: standsFor };
       return;
     }
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-    const carried = this.#carried.get(write.key)?.method ?? null;
+    const carried = this.carried(write.key);
     const kind = kindNamed(write.kind);
     const row = keptOf(entry, { carried, login: write.login, state });
     const kept = this.#kept.keep(kind?.storedAs?.(row) ?? row);
     const stored = kept && (entry.request !== null || kind?.resume !== undefined);
-=======
-    const carried = this.carried(write.key);
-    const kept = this.#kept.keep(keptOf(entry, { carried, login: write.login, state }));
-    const resumable = kindNamed(write.kind)?.resume !== undefined;
-    const stored = kept && (entry.request !== null || resumable);
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     if (write.stored !== stored) entry.write = { ...write, stored };
     if (!kept) return;
     const replaced =

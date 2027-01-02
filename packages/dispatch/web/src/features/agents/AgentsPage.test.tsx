@@ -1868,12 +1868,7 @@ test.each([
     which: "message's",
   },
   {
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-    busy: "Retrying…",
-    drawn: ["Retry", "Use BTW instead"],
-=======
     drawn: ["Retry", "Use Aside instead", "Use BTW instead"],
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     exchange: {
       message: message("Can this ship?"),
       replies: [
@@ -1933,10 +1928,6 @@ test.each([
       act(() => pressed.focus());
       await onClock.keyboard("{Enter}");
       await tick(0);
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-      expect(page.createMessageDelivery).toHaveBeenCalledWith(retried, mode, keyedAttempt);
-      expect(row(drawnWhileHeld)).toEqual(held);
-=======
       expect(page.createCommentDelivery).toHaveBeenCalledWith(
         retried,
         "session:planner-session",
@@ -1944,7 +1935,6 @@ test.each([
         keyedAttempt
       );
       expect(row()).toEqual(held);
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
       await pressAgain();
       expect(page.createCommentDelivery).toHaveBeenCalledTimes(1);
 
