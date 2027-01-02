@@ -7,13 +7,18 @@ import type {
   LegionIssueResponse,
   MyAgreementRow,
   MyAgreementsResponse,
+  MyAnswerRow,
+  MyAnswersResponse,
   MyRepliesResponse,
+  MyReplyRow,
   ReferenceTarget,
 } from "@legion/contracts";
-import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
+import { INBOX_DISMISSED_PAGE, INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import type {
   ArtifactV2,
+  MyThreadsV2,
   PageOfArtifactV2,
+  PageOfMyAnswerRow,
   PrioritiesV2,
   PriorityAct,
   PriorityRow,
@@ -550,17 +555,39 @@ export const inboxThreadsQuery = () =>
     meta: { inboxListHalf: true },
   });
 
-export const dismissedThreadsQuery = () =>
+const doneLabelKey = (labels: readonly string[]) =>
+  labels.length === 0 ? [] : [{ label: labels }];
+
+export function dismissedPageOf(page: MyThreadsV2): MyRepliesResponse {
+  const rows: MyReplyRow[] = page.items ?? [];
+  const last = rows.at(-1);
+  const full =
+    last !== undefined && rows.length === page.limit && typeof last.dismissed_at === "string";
+  return {
+    as_of: page.as_of,
+    limit: page.limit,
+    offset: page.offset,
+    rows,
+    total: page.total ?? rows.length,
+    ...(full ? { next_cursor: `${last.dismissed_at},${last.thread_id}` } : {}),
+  };
+}
+
+export const dismissedThreadsQuery = (labels: readonly string[] = []) =>
   infiniteQueryOptions({
-    queryKey: [...inboxThreadsKey, "dismissed"],
-    queryFn: ({ pageParam, signal }) =>
-      api.listMyReplies(
-        {
-          kind: INBOX_THREAD_KINDS,
-          state: "dismissed",
-          ...(pageParam === undefined ? {} : { cursor: pageParam }),
-        },
-        signal
+    queryKey: [...inboxThreadsKey, "dismissed", ...doneLabelKey(labels)],
+    queryFn: async ({ pageParam, signal }) =>
+      dismissedPageOf(
+        await api.listMyThreadsV2(
+          {
+            kind: [...INBOX_THREAD_KINDS],
+            limit: INBOX_DISMISSED_PAGE,
+            state: "dismissed",
+            ...(labels.length === 0 ? {} : { label: [...labels] }),
+            ...(pageParam === undefined ? {} : { before: pageParam }),
+          },
+          signal
+        )
       ),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last: MyRepliesResponse) => last.next_cursor,
@@ -845,14 +872,31 @@ export const nextOffsetPage = (last: {
   return read < last.total ? read : undefined;
 };
 
+export function answersPageOf(page: PageOfMyAnswerRow): MyAnswersResponse {
+  const rows = (page.items ?? []).map(({ answer_event_id, ...item }): MyAnswerRow => {
+    const row: MyAnswerRow = item;
+    return answer_event_id === undefined ? row : { ...row, event_id: answer_event_id };
+  });
+  return { limit: page.limit, offset: page.offset, rows, total: page.total };
+}
+
 const MY_ANSWERS_PAGE = 50;
-export const myAnswersQuery = () =>
+export const myAnswersQuery = (labels: readonly string[] = []) =>
   infiniteQueryOptions({
     getNextPageParam: nextOffsetPage,
     initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) =>
-      api.listMyAnswers({ limit: MY_ANSWERS_PAGE, offset: pageParam }, signal),
-    queryKey: ["me", "answers"],
+    queryFn: async ({ pageParam, signal }) =>
+      answersPageOf(
+        await api.listMyAnswersV2(
+          {
+            limit: MY_ANSWERS_PAGE,
+            offset: pageParam,
+            ...(labels.length === 0 ? {} : { label: [...labels] }),
+          },
+          signal
+        )
+      ),
+    queryKey: ["me", "answers", ...doneLabelKey(labels)],
   });
 
 export const myAgreementsKey = ["me", "agreements"] as const;

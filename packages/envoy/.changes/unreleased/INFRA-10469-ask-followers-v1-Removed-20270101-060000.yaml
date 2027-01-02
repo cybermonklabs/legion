@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves `GET /api/v1/asks/{id}/followers`: it answers `410 API_V1_ENDED`. Read `thread.followers` of `GET /api/v2/asks/{id}?include=thread`, which the `409 ASK_THREAD` of `GET /comments/{id}/followers` now names. `PUT` and `DELETE /api/v1/asks/{id}/followers/{session_id}` still answer.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10469

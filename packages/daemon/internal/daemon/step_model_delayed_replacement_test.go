@@ -279,7 +279,7 @@ func TestAnEndedStepCountsADelayedReplyFromItsReplacedLaunch(t *testing.T) {
 	if err := peer.conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got := testwait.Receive(t, "the original stream to close", listener.Events()); got != (stream.Closed{Claim: planner}) {
+	if got := testwait.Receive(t, "the original stream to close", listener.Events()); got != (stream.Closed{Claim: planner, Generation: original.Generation}) {
 		t.Fatalf("stream close = %#v, want the original planner", got)
 	}
 	activate(replacement)

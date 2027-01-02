@@ -55,7 +55,7 @@ func newTestReportKeeper(t testing.TB, clk clock.Clock) *reportKeeper {
 
 func newTestWakeReporter(t testing.TB, client *bus.Client) *wakeReporter {
 	t.Helper()
-	return newWakeReporter(newTestReportKeeper(t, clock.Real()), client)
+	return newWakeReporter(newTestReportKeeper(t, clock.Real()), client, wakeStore{})
 }
 
 func publishTestException(client *bus.Client, item contracts.Envelope, reason, recipientSession string) error {
@@ -72,7 +72,7 @@ func publishTestException(client *bus.Client, item contracts.Envelope, reason, r
 }
 
 func publishWakeReport(keeper *reportKeeper, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) {
-	if wake, ok := (wakeStore{}).newWakeReport(keeper, client, logger, report, key, func(context.Context) wakeProject { return project }); ok {
+	if wake, ok := (wakeStore{}).newWakeReport(keeper, client, logger, report, key, func(context.Context) wakeProject { return project }, nil); ok {
 		keeper.send(keeper.lifetime, wake)
 	}
 }
@@ -146,7 +146,7 @@ func newKeptRig(t *testing.T, client *bus.Client) *keptRig {
 		clock:  fake,
 		keeper: keeper,
 		cfg:    listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug)), reports: keeper, ledger: dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)},
-		deps:   &listenerDeps{client: client, wakes: newWakeReporter(keeper, client)},
+		deps:   &listenerDeps{client: client, wakes: newWakeReporter(keeper, client, wakeStore{})},
 		logs:   logs,
 	}
 }
@@ -373,7 +373,7 @@ func TestTheListenersReportsOutlastAStopOfNATS(t *testing.T) {
 		}
 		t.Run("a wake is stored, made "+when+" the stop", func(t *testing.T) {
 			requireOneWakeOnEachSubject(t, "the wake", storedWakeCopies(t, rig.client, wakeKindRole, raised.wake),
-				wakeRaised{kind: wakeKindRole, name: raised.wake, key: "legion.wake.", keyPrefix: true}, wakeRowProjectSubject)
+				wakeRaised{kind: wakeKindRole, name: raised.wake}, wakeRowProjectSubject)
 		})
 		t.Run("an agent's wake is stored, made "+when+" the stop", func(t *testing.T) {
 			requireOneWakeOnEachSubject(t, "the agent's wake", storedWakeCopies(t, rig.client, wakeKindAgent, raised.agent),
@@ -646,6 +646,7 @@ func TestAFullKeeperNamesWhatItDropsAndClearsItsAttempt(t *testing.T) {
 	}
 }
 
+// A kept wake holds a hash for its key, so however long the sender's key is, the keeper has room for every wake.
 func TestTheKeepersBytesHoldTheKeysOfItsWakes(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
@@ -671,7 +672,7 @@ func TestTheKeepersBytesHoldTheKeysOfItsWakes(t *testing.T) {
 	if held == 0 || held > most {
 		t.Errorf("the keeper holds keys of %d bytes, want some and at most the %d it may hold in all", held, most)
 	}
-	requireDropped(t, rig.keeper, map[string]int64{wakeKindAgent + "/" + reportDroppedFull: int64(lost())})
+	requireDropped(t, rig.keeper, map[string]int64{})
 }
 
 // A report that NATS refuses at a later try clears the delivery-ledger attempt it kept, and no other:
@@ -1335,7 +1336,7 @@ func TestAListenerThatEndsItselfNamesTheReportsItKeeps(t *testing.T) {
 		t.Fatalf("the listener ended with %d, want 1 and the line of the naming's stop; its log:\n%s", code, text)
 	}
 	lines := linesIn(text, wakeReportLostLine, map[string]any{"role": role, "report_topic": bus.LegionWakeTopic, "cause": reportDroppedStopped})
-	if len(lines) != 1 || !strings.HasPrefix(fmt.Sprint(lines[0]["dedupe_key"]), "legion.wake.") {
+	if len(lines) != 1 || len(fmt.Sprint(lines[0]["dedupe_key"])) != len(id.New()) {
 		t.Errorf("the lines that name the kept wake at the listener's end are %v, want one with its topic and its key; its log:\n%s", lines, text)
 	}
 }
@@ -1513,7 +1514,7 @@ func TestTheListenersStopWaitsForARequestThatOwesAReport(t *testing.T) {
 			goOn()
 			testwait.Receive(t, "the listener's stop", stopped)
 			lines := linesIn(rig.logs.String(), wakeReportLostLine, map[string]any{"role": role, "report_topic": bus.LegionWakeTopic, "cause": reportDroppedStopped})
-			if len(lines) != 1 || !strings.HasPrefix(fmt.Sprint(lines[0]["dedupe_key"]), "legion.wake.") {
+			if len(lines) != 1 || len(fmt.Sprint(lines[0]["dedupe_key"])) != len(id.New()) {
 				t.Errorf("the lines that name the wake which the request owed are %v, want one with its topic and its key", lines)
 			}
 			requireDropped(t, rig.keeper, map[string]int64{wakeKindRole + "/" + reportDroppedStopped: 1})
@@ -1569,7 +1570,9 @@ func TestListenerReadyWaitsUntriedWhileEveryFirstTryIsTaken(t *testing.T) {
 		rig.deps.wakes.slots <- struct{}{}
 	}
 	next := rig.clock.Now().Add(interval)
-	startListenerReadyReports(t.Context(), rig.deps.wakes, rig.cfg.logger, interval)
+	raising, stopRaising := context.WithCancel(t.Context())
+	defer stopRaising()
+	startListenerReadyReports(raising, rig.deps.wakes, rig.cfg.logger, interval)
 	key := ""
 	for tick := range ticks {
 		rig.clock.AwaitArmedAt(t, fmt.Sprintf("the loop's wait after tick %d", tick), next)
@@ -1581,6 +1584,14 @@ func TestListenerReadyWaitsUntriedWhileEveryFirstTryIsTaken(t *testing.T) {
 		rig.clock.Set(next)
 		next = next.Add(interval)
 	}
+	// A loop that looks once the keeper has sent the report raises another, which waits for a pass
+	// that no later move of the clock brings.
+	rig.clock.AwaitArmedAt(t, "the loop's wait after the last tick", next)
+	stopRaising()
+	testwait.Until(t, "the loop to end", func() ([]time.Time, bool) {
+		armed := rig.clock.Armed()
+		return armed, !slices.ContainsFunc(armed, next.Equal)
+	})
 	rig.nextPass(t)
 	awaitNothingUnsent(t, rig.keeper)
 	if stored := storedWakeCopies(t, rig.client, wakeKindReady, "")[bus.LegionWakeTopic]; len(stored) == 0 || stored[0].msgID != key {
@@ -1741,13 +1752,13 @@ func TestAReportThatKeepsFailingHoldsBackNoOther(t *testing.T) {
 	var mu sync.Mutex
 	var tried []string
 	up := false
-	keep := func(name string, core, broken bool) {
+	keep := func(name string, core bool, broken error) {
 		report := &listenerReport{kind: reportKindDelivery, key: name, core: core, logger: logging.NewWithWriter("test", io.Discard), send: func(context.Context) error {
 			mu.Lock()
 			defer mu.Unlock()
-			if !up || broken {
+			if !up || broken != nil {
 				tried = append(tried, name+" failed")
-				return errors.New("no answer")
+				return cmp.Or(broken, errors.New("no answer"))
 			}
 			tried = append(tried, name)
 			return nil
@@ -1756,13 +1767,14 @@ func TestAReportThatKeepsFailingHoldsBackNoOther(t *testing.T) {
 			t.Fatalf("the report %s is not kept", name)
 		}
 	}
-	keep("broken", false, true)
-	keep("stored", false, false)
-	keep("role", true, false)
+	keep("listless", false, errPrivateProjectsUnknown)
+	keep("broken", false, errors.New("no answer"))
+	keep("stored", false, nil)
+	keep("role", true, nil)
 	mu.Lock()
 	up, tried = true, nil
 	mu.Unlock()
-	for _, want := range []string{"broken failed, role", "stored, broken failed"} {
+	for _, want := range []string{"listless failed, broken failed, role", "stored, listless failed, broken failed"} {
 		fake.Set(testwait.Until(t, "the keeper to wait for its next pass", fake.pausing))
 		testwait.Until(t, "the pass to try "+want, func() (string, bool) {
 			mu.Lock()

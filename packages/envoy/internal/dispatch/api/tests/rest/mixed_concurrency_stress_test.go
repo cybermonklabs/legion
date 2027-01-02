@@ -41,7 +41,7 @@ func TestConditionalEditFloodDoesNotStarveSmallPool(t *testing.T) {
 					"precondition": map[string]string{"document": read.Token},
 				}
 				apitest.DispatchRequest(t, handler, http.MethodPost,
-					"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", body, "alice")
+					"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", body, "alice")
 			}(index)
 		}
 		finished := make(chan struct{})
@@ -76,7 +76,7 @@ func TestConcurrentConditionalAndUnconditionalEditsDoNotWedge(t *testing.T) {
 					body["precondition"] = map[string]string{"document": read.Token}
 				}
 				apitest.DispatchRequest(t, handler, http.MethodPost,
-					"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", body, "alice")
+					"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", body, "alice")
 			}(index)
 		}
 		finished := make(chan struct{})

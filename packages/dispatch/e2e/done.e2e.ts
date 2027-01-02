@@ -1,6 +1,6 @@
 /** @stack real Done lists answered asks and dismissed threads, with filters, answer
  *  changes, agreement marks and pagination read against a real server. */
-import type { Frame } from "@playwright/test";
+import { devices, type Frame } from "@playwright/test";
 
 import { answerAsk, createAsk, createIssue, createProject, getAsk, listMyReplies } from "./api";
 import { coveredPresses } from "./design-audits";
@@ -15,12 +15,15 @@ import {
   seedCensus,
   seedDoneItems,
   seedDoneMembers,
+  seedLabeledAnswers,
 } from "./done-seed";
+import { optionsSheet } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
 import {
   closeAssigneeFilter,
   hidePhoneOptions,
   openAssigneeFilter,
+  openFilterFields,
   pickAssignee,
   searchInbox,
   showPhoneOptions,
@@ -40,7 +43,7 @@ import { loadedDoneIds, showLoadedRow } from "./inbox-window";
 import { hasItemStrip, hasReadingPane, isPhone, SPLIT_WIDTH } from "./reading-pane";
 import { setExpanded, settledState, settledValue } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
-import { asUser } from "./users";
+import { asUser, withAlice } from "./users";
 
 interface Size {
   readonly height: number;
@@ -958,10 +961,10 @@ test("Done's Show more reaches the next answers and dismissed threads, even afte
       const read = page.waitForRequest((request) => {
         const url = new URL(request.url());
         return next === "answers"
-          ? url.pathname === "/api/v1/me/answers" && url.searchParams.get("offset") === "50"
-          : url.pathname === "/api/v1/me/replies" &&
+          ? url.pathname === "/api/v2/me/answers" && url.searchParams.get("offset") === "50"
+          : url.pathname === "/api/v2/me/threads" &&
               url.searchParams.get("state") === "dismissed" &&
-              url.searchParams.has("cursor");
+              url.searchParams.has("before");
       });
       await expect(showMore).toHaveText("Show more");
       await showMore.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
@@ -979,6 +982,116 @@ test("Done's Show more reaches the next answers and dismissed threads, even afte
     await expect(showMore).toHaveText("Show more");
     await showMore.click();
     await expect(row(page, seed.oldest)).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+async function doneLabelOptions(page: Page): Promise<Locator> {
+  const fields = await openFilterFields(page);
+  await setExpanded(
+    "the Labels filter",
+    fields.getByRole("button", { exact: true, name: "Filter by label" }),
+    "open"
+  );
+  const options = page.getByRole("listbox", { name: "Labels options" });
+  await expect(options).toHaveCount(1);
+  return options;
+}
+
+const doneShown = (page: Page) => drawnIds(inboxList(page));
+
+// SLOW(>=2s): fifty-two answers seeded, Done read at 1440 px by the field and by the address, then on a phone by touch.
+test("Done's Labels field finds the answer under a label that stands past Done's first page, and says what to clear when nothing matches, at 1440 px and at 390 px by touch", async ({
+  browser,
+}) => {
+  const seed = await seedLabeledAnswers();
+  const { context, page } = await aliceAt(browser, WIDE);
+  try {
+    await page.goto("/?show=done");
+    await expect(row(page, seed.newest)).toBeVisible();
+    const options = await doneLabelOptions(page);
+    await expect(
+      options.getByRole("option"),
+      "1440 px: the labels of Done's first page, with no count beside them"
+    ).toHaveText(["ops"]);
+    await options.getByRole("option", { name: /^ops$/i }).click();
+    await expect(page).toHaveURL(/[?&]label=ops(&|$)/);
+    await expect
+      .poll(() => doneShown(page), {
+        message: "1440 px: under ops, the newest answer and the one past Done's first page",
+      })
+      .toEqual([seed.newest, seed.beyond]);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+
+    await page.goto("/?show=done&label=frontend");
+    await expect
+      .poll(() => doneShown(page), {
+        message: "1440 px: under Frontend, in any case, only the answer past Done's first page",
+      })
+      .toEqual([seed.beyond]);
+
+    await page.goto("/?show=done&label=frontend&label=missing");
+    await expect(
+      page.getByRole("region", { name: "Inbox empty state" }),
+      "1440 px: no answer carries Frontend and missing"
+    ).toContainText("Nothing matches these filters");
+  } finally {
+    await context.close();
+  }
+
+  await withAlice(
+    browser,
+    async (phone) => {
+      await phone.goto("/?show=done");
+      await expect(row(phone, seed.newest)).toBeVisible();
+      await phone.getByRole("button", { exact: true, name: "Inbox options" }).tap();
+      await optionsSheet(phone).getByRole("button", { exact: true, name: "Filter by label" }).tap();
+      const list = phone.getByRole("listbox", { name: "Labels options" });
+      await list.getByRole("option", { name: /^ops$/i }).tap();
+      await expect(phone).toHaveURL(/[?&]label=ops(&|$)/);
+      await expect
+        .poll(() => doneShown(phone), {
+          message: "390 px: under ops, the newest answer and the one past Done's first page",
+        })
+        .toEqual([seed.newest, seed.beyond]);
+    },
+    devices["iPhone 13"]
+  );
+});
+
+// SLOW(>=2s): fifty-two answers seeded and Done read once at 1440 px through answers stripped of their labels.
+test("Done on an older server, whose rows carry no labels, offers no Labels field, sends no label=, and lists its rows as before, with a label in the address too", async ({
+  browser,
+}) => {
+  const seed = await seedLabeledAnswers();
+  const { context, page } = await aliceAt(browser, WIDE);
+  const labeled: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith("/api/") && url.searchParams.has("label")) {
+      labeled.push(`${url.pathname}${url.search}`);
+    }
+  });
+  for (const address of ["**/api/v2/me/answers**", "**/api/v2/me/threads**"]) {
+    await page.route(address, async (route) => {
+      const response = await route.fetch();
+      const body: { items?: Record<string, unknown>[] | null } = await response.json();
+      const items = (body.items ?? []).map(({ labels: _older, ...item }) => item);
+      await route.fulfill({ json: { ...body, items }, response });
+    });
+  }
+  try {
+    await page.goto("/?show=done&label=ops");
+    await expect(row(page, seed.newest)).toBeVisible();
+    await expect(
+      inboxList(page).locator("[data-inbox-row]").first(),
+      "the first page of answers, as before, with the label in the address set aside"
+    ).toHaveAttribute("aria-setsize", "50");
+    const fields = await openFilterFields(page);
+    await expect(fields.getByRole("button", { name: "Filter by label" })).toHaveCount(0);
+    expect(labeled, "no read sent label=").toEqual([]);
   } finally {
     await context.close();
   }

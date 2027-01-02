@@ -374,7 +374,7 @@ func roomProofHTTPAppend(t *testing.T, process *dispatchProcess, artifactID, mar
 	if err != nil {
 		t.Fatalf("encode the HTTP edit: %v", err)
 	}
-	process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", string(body), http.StatusOK)
+	process.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", string(body), http.StatusOK)
 }
 
 type processRoomFaults struct {

@@ -87,20 +87,11 @@ func IssueCandidateChildren(parent, columns, alias, seen string) string {
 
 const IssueAdvancesColumns = `coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(advances.inherited, '{}')`
 
-var IssueAdvancesTerms = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, prioritystore.AdvancesLiveJoin)
+var IssueAdvancesTerms = core.AdvancesTerms(prioritystore.AdvancesLiveJoin)
 
-var issueAdvancesTermsAtCut = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, IssueAdvancesLiveAtCut)
+var issueAdvancesTermsAtCut = core.AdvancesTerms(IssueAdvancesLiveAtCut)
 
 const IssueAdvancesLiveAtCut = `priorities_live_at_cut live on live.id = cu.to_id`
-
-var issueAdvancesWalk = `advances_chain as (
-		select s.key as start, s.key as issue_key, 0 as depth
-		from subjects s
-		union all
-		select c.start, p.parent_key, c.depth + 1
-		from advances_chain c join issues p on p.key = c.issue_key
-		where p.parent_key is not null and c.depth < ` + core.ParentDepthCapSQL + `
-	)`
 
 const PrioritiesLiveAtCutTerm = `priorities_live_at_cut as (
 		select stated.id from (
@@ -367,6 +358,11 @@ var IssueRowStatements = func() map[IssueRowForm]string {
 		if form.Visible {
 			viewerParam = "$2"
 			progress = IssueProgressLateralOf(form.AtCut, IssueChildSeen(viewerParam))
+			advances = core.AdvancesTermsSeen(prioritystore.AdvancesLiveJoin, viewerParam)
+			if form.AtCut {
+				advances = PrioritiesLiveAtCutTerm + `,
+		` + core.AdvancesTermsSeen(IssueAdvancesLiveAtCut, viewerParam)
+			}
 		}
 		if !form.Progress {
 			progress = ""

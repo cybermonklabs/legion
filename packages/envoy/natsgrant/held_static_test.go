@@ -57,7 +57,8 @@ func underJetStream(entry string) bool {
 }
 
 func heldDaemonCut(entry string) bool {
-	return underJetStream(entry) || strings.HasPrefix(entry, "notifications.envoy.github_rate.")
+	return underJetStream(entry) || strings.HasPrefix(entry, "notifications.envoy.github_rate.") ||
+		slices.Contains([]string{"notifications.legion.*.state", "notifications.legion.*.worker"}, entry)
 }
 
 // Each held grant against the grant it replaces: the held daemon grant against Daemon(), the held
@@ -65,7 +66,7 @@ func heldDaemonCut(entry string) bool {
 // request, a daemon configured through explicit permissions (Daemon()'s rules and its project's
 // consumer delete) and the measuring job's, the JetStream reader's and the step-down tool's among
 // them. No held grant admits a JetStream request or an acknowledgement, judged by overlap and by
-// literal subjects on the server's matcher, the held daemon grants publish no github_rate subject,
+// literal subjects on the server's matcher, the held daemon grants publish no subject that a stream stores,
 // the held session grant admits no reply inbox, every
 // other rule the replaced grant holds stays, a held grant publishes nothing it did not, but
 // HeldNoPublish when it keeps no publish, and HeldAPI leaves the grant it was given as it was, so

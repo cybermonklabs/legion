@@ -112,6 +112,24 @@ test.each([
   expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
 });
 
+test.each([
+  ["CORE-12", "Lease handover"],
+  ["CORE-40", "Readable sync log"],
+])("the check-in reminders read for %s gives no reminder, and no check-in", async (key, title) => {
+  const running = documentPanelFake();
+  const read = await call(
+    running,
+    "GET",
+    `/api/v2/issues/${key}?include=check_in_reminders&exclude=artifacts`
+  );
+
+  expect(read.status).toBe(200);
+  expect(read.body).toMatchObject({ check_in_reminders: [], key, title });
+  expect(read.body).not.toHaveProperty("artifacts");
+  expect(read.body).not.toHaveProperty("check_in");
+  expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
+});
+
 test("the issue check-in read leaves unsupported forms in the fake report", async () => {
   const { running } = shell();
   const path = `/api/v2/issues/CORE-12${CHECK_IN_QUERY}&unsupported_check_in_probe=1`;
@@ -123,7 +141,7 @@ test("the issue check-in read leaves unsupported forms in the fake report", asyn
 
   const unsupportedPaths = [
     "/api/v2/issues/CORE-12?include=check_in",
-    "/api/v2/issues/CORE-12?include=check_in_reminders&exclude=artifacts",
+    "/api/v2/issues/CORE-12?include=check_in_reminders",
     `/api/v2/issues/CORE-12${CHECK_IN_QUERY}&include=check_in`,
     `/api/v2/issues/CORE-40${CHECK_IN_QUERY}`,
   ];
@@ -1285,6 +1303,78 @@ test("the Dashboard and Spec tab reads answer each issue of the shell that has a
     });
   }
   expect(await report(running)).toEqual({ checked: 24, offContract: [], unanswered: [] });
+});
+
+test("the Decisions tab reads the stock lease question and its saved selection", async () => {
+  const { running, world: held } = shell();
+  const question = "The lease handover passed its checks. Ship it to the merge queue now?";
+  const ref = `dispatch://CORE-12/ask/${LEASE_ASK}`;
+  const path = "/api/v1/issues/CORE-12/decisions";
+  const read = await call(running, "GET", path);
+  expect(read.status).toBe(200);
+  expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
+
+  changeIssueState(held, "CORE-12", { conversationNodes: true });
+  const switched = await call(running, "GET", path);
+  expect(switched.status).toBe(501);
+  expect(switched.body).toMatchObject({ code: "FAKE_UNANSWERED" });
+  expect((await report(running)).unanswered).toHaveLength(1);
+
+  expect(read).toMatchObject({
+    body: {
+      decisions: [{ asks: [LEASE_ASK], kind: "person", ref, text: question }],
+      document: null,
+      entries: [
+        {
+          answer_state: "answered",
+          answered_by: "alice",
+          document: null,
+          node: { id: LEASE_ASK, kind: "ask" },
+          question,
+          ref,
+          selected: ["Ship"],
+          state: "live",
+        },
+      ],
+      open_questions: [],
+    },
+    status: 200,
+  });
+});
+
+test("full Decisions keeps issue questions separate from Spec marks and refuses unsupported reads", async () => {
+  const running = twoQuestions();
+  const path = "/api/v1/issues/CORE-21/decisions";
+  expect(await call(running, "GET", path)).toMatchObject({
+    body: {
+      decisions: [{ asks: ["q-answered"], kind: "person" }],
+      document: null,
+      entries: [
+        { answer_state: "open", node: { id: "q-open", kind: "ask" }, question: "Open?" },
+        {
+          answer_state: "answered",
+          node: { id: "q-answered", kind: "ask" },
+          question: "Answered?",
+          selected: ["Yes"],
+        },
+      ],
+      open_questions: [],
+    },
+    status: 200,
+  });
+  expect(await call(running, "GET", `${path}?view=spec-marks`)).toEqual({
+    body: { decisions: [], document: null, entries: [], open_questions: [] },
+    status: 200,
+  });
+  for (const unsupported of [`${path}?limit=1`, "/api/v1/issues/CORE-404/decisions"]) {
+    expect(await call(running, "GET", unsupported)).toMatchObject({
+      body: { code: "FAKE_UNANSWERED" },
+      status: 501,
+    });
+  }
+  const seen = await report(running);
+  expect(seen.offContract).toEqual([]);
+  expect(seen.unanswered).toHaveLength(2);
 });
 
 test("the Dashboard and Spec tab reads leave unanswered what the world does not hold", async () => {

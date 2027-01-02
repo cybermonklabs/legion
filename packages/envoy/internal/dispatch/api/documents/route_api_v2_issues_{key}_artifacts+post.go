@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		WritesContent:      true,
 		RefusesClosedOwner: true,
-		Refusals: DocumentUploadRefusals(core.PlanDocumentWriteRefusals(core.StaleContentRefusals(documentkit.IssueMissingRefusal, documentkit.DocumentPreconditionRefusal, documentkit.RevisionMissingRefusal, roleDocumentNameRefusal,
+		Refusals: DocumentUploadRefusals(core.PlanDocumentWriteRefusals(core.StaleContentRefusals(documentkit.IssueMissingRefusal, documentkit.DocumentPreconditionRefusal, documentkit.RevisionMissingRefusal, core.RoleDocumentNameRefusal,
 			core.DocumentDeletedRefusal, core.AnsweredAskKeptRefusal, core.OwnerBusyRefusal,
 			apicode.Refusal{Condition: apicode.IssueDocumentNamedDecisions, Code: apicode.DecisionsAreNodes}, core.RetiredDecisionsWrittenRefusal,
 			apicode.Refusal{Condition: apicode.IssueMissing, Code: apicode.NotFound}, core.IssueClosedRefusal,
