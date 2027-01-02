@@ -36,6 +36,7 @@ var (
 // repositoryFactsTriggers names the table of each trigger that brings the earlier build's writes to the place that stays.
 var repositoryFactsTriggers = map[string]string{
 	"github_repository_decision_from_old": "github_repository_visibility",
+	"github_repository_decision_to_old":   "github_repository_generations",
 }
 
 const (
@@ -83,7 +84,9 @@ func bothBuildsShareTheFactsOfARepository(t *testing.T, build previousBuild) {
 			facts.takeOut(t, *repositoryFactsControl)
 		}
 		current = b.startCurrent(t, env)
+		facts.mu.Lock()
 		facts.migrated = true
+		facts.mu.Unlock()
 	})
 	both := func() []*dispatchProcess { return []*dispatchProcess{previous, current} }
 	together := func() {
@@ -105,6 +108,9 @@ func bothBuildsShareTheFactsOfARepository(t *testing.T, build previousBuild) {
 	t.Logf("%d rounds, the slowest answer after %v", facts.rounds, facts.slowest)
 }
 
+// repositoryFacts is the state of the test. named holds each repository that got an answer with its id since the
+// migration. A refusal that the earlier build stored before it can stand without an id. The first answer after such a
+// refusal counts as one about another repository, so the build that gets it ends the evidence and asks GitHub again.
 type repositoryFacts struct {
 	database *store.Store
 	github   *repositoryFactsGitHub
@@ -113,6 +119,7 @@ type repositoryFacts struct {
 	mu      sync.Mutex
 	rounds  int
 	next    map[string]int
+	named   []string
 	slowest time.Duration
 	faults  []error
 }
@@ -195,24 +202,38 @@ func (f *repositoryFacts) round(ctx context.Context, repository string, builds [
 	round := f.next[repository]
 	f.next[repository]++
 	f.rounds++
+	migrated, named := f.migrated, slices.Contains(f.named, repository)
 	f.mu.Unlock()
 	readable := round%2 == 0
 	before := f.github.answerFrom(repository, readable)
+	started := time.Now()
 	if err := pgx.BeginFunc(ctx, f.database.Pool, func(tx pgx.Tx) error {
 		_, err := dispatchgithub.EndAuthority(ctx, tx, dispatchgithub.AuthorityChange{Repositories: []string{repository}})
 		return err
 	}); err != nil {
 		return fmt.Errorf("end the authority over the repository: %w", err)
 	}
+	if took := time.Since(started); took > repositoryFactsWithin {
+		return fmt.Errorf("the end of the authority over the repository took %v, want at most %v", took, repositoryFactsWithin)
+	}
+	asked := 0
 	for at := range builds {
 		build := builds[(round/2+at)%len(builds)]
 		if err := f.ask(ctx, build, repository, readable); err != nil {
 			return fmt.Errorf("round %d, answer %d of %d: %w", round, at+1, len(builds), err)
 		}
-		if asked := f.github.questions(repository) - before; asked != 1 {
-			return fmt.Errorf("round %d: GitHub was asked %d times after %d answers, want once: the next build answers by the decision that the first one stored",
-				round, asked, at+1)
+		now := f.github.questions(repository) - before
+		again := now == 2 && readable && migrated && !named
+		if at == 0 && now != 1 && !again || at > 0 && now != asked {
+			return fmt.Errorf("round %d: GitHub was asked %d times for %d answers, and %d times before the last one: the first build asks once, and the next one answers by the decision that the first one stored",
+				round, now, at+1, asked)
 		}
+		asked = now
+	}
+	if readable && migrated && !named {
+		f.mu.Lock()
+		f.named = append(f.named, repository)
+		f.mu.Unlock()
 	}
 	return nil
 }
@@ -255,21 +276,27 @@ func (f *repositoryFacts) ask(ctx context.Context, build *dispatchProcess, repos
 	return nil
 }
 
-// requireStored compares the place that stays with what GitHub said last.
+// requireStored compares the place that stays with what GitHub said last. A refusal names no repository, so the row keeps
+// the id of the answer before it. The id that the evidence is confirmed for is never another one than the decision's.
 func (f *repositoryFacts) requireStored(t *testing.T, phase string) {
 	t.Helper()
 	for repository, id := range repositoryFactsIDs {
-		want := fmt.Sprintf("PUBLIC of repository %d", id)
+		want := []string{fmt.Sprintf("PUBLIC of repository %d", id)}
 		if !f.github.reads(repository) {
-			want = " of repository 0"
+			want = []string{fmt.Sprintf(" of repository %d", id)}
+			if !slices.Contains(f.named, repository) {
+				want = append(want, " of repository 0")
+			}
 		}
 		var got string
-		if err := f.database.Pool.QueryRow(testwait.Context(t), `select coalesce(visibility, 'no decision') || ' of repository ' || coalesce(repository_id, 0)
-			from github_repository_generations where repository = $1`, repository).Scan(&got); err != nil {
+		var confirmed bool
+		if err := f.database.Pool.QueryRow(testwait.Context(t), `select coalesce(visibility, 'no decision') || ' of repository ' || coalesce(visibility_repository_id, 0),
+			repository_id is null or repository_id is not distinct from visibility_repository_id
+			from github_repository_generations where repository = $1`, repository).Scan(&got, &confirmed); err != nil {
 			t.Fatalf("%s: read the decision on %s: %v", phase, repository, err)
 		}
-		if got != want {
-			t.Errorf("%s: the stored decision on %s is %q, want %q", phase, repository, got, want)
+		if !slices.Contains(want, got) || !confirmed {
+			t.Errorf("%s: the stored decision on %s is %q (the evidence is of the same repository: %t), want one of %q", phase, repository, got, confirmed, want)
 		}
 	}
 }
