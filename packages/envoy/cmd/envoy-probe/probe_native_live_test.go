@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -372,25 +373,51 @@ func TestTheNativeSessionDialsTheServersOfItsOwnSetting(t *testing.T) {
 // The third session starts on the old path, where the listener takes its registration and brings its first
 // message. Its second message is under way when the broker moves it to the native path: the probe holds the
 // copy that the listener brought, and the one that the native path brings is the receipt. The message is
-// received once, and its time alone stands among the native path's. Then the broker moves the session back,
-// and the listener brings its third message.
+// received once, and its time alone stands among the native path's. Then the broker moves the session back
+// while its third message is open. The probe finishes that message once its last native connection has closed,
+// so the read service gets no receipt for it. The listener goes on from its own place and brings the message
+// again, and the probe receives it once. The listener brings the fourth message.
 func TestTheThirdSessionMovesToTheNativePathAndBackWhileMessagesAreUnderWay(t *testing.T) {
 	t.Parallel()
 	const session, sender, nativeSession = "ses_probe_moves", "ses_probe_moves_sender", "ses_probe_moves_third"
 	const topic = "notifications.team.envoy-probe." + nativeSession
+	const stopWaitsForAnswers = 10 * time.Second
 	contextID := nativeContext(t, nativeSession)
 	broker := ciphertokentest.NewTradeBroker(t, clock.Real())
-	var moved atomic.Bool
+	var moved, wentNative atomic.Bool
 	path := func() sessionpath.Path {
 		if moved.Load() {
 			return sessionpath.Native
 		}
 		return sessionpath.Legacy
 	}
-	s := startBrokerStack(t, "probe-moves", broker, admitsOn(broker, nativeSession, path))
+	var back sync.Map
+	signsInAgain, letIn := make(chan struct{}, 1), make(chan struct{})
+	admits := admitsOn(broker, nativeSession, path)
+	introspect := admits.Introspect
+	admits.Introspect = func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+		if _, isBack := back.Load(token); isBack {
+			select {
+			case signsInAgain <- struct{}{}:
+			default:
+			}
+			select {
+			case <-letIn:
+			case <-ctx.Done():
+			}
+		}
+		return introspect(ctx, token)
+	}
+	s := startBrokerStack(t, "probe-moves", broker, admits)
 	service := startReadService(t, s.brokerHub, nativeSession, contextID)
 	answer := func(w http.ResponseWriter, traded map[string]any) {
-		traded["envoy_path"], traded["authority"], traded["expires_in"] = path(), json.RawMessage(nativeAuthority), 4
+		now := path()
+		traded["envoy_path"], traded["authority"], traded["expires_in"] = now, json.RawMessage(nativeAuthority), 4
+		if now == sessionpath.Native {
+			wentNative.Store(true)
+		} else if wentNative.Load() {
+			back.Store(traded["access_token"], true)
+		}
 		_ = json.NewEncoder(w).Encode(traded)
 	}
 	p := startProbe(t, probeOptions{
@@ -444,14 +471,32 @@ func TestTheThirdSessionMovesToTheNativePathAndBackWhileMessagesAreUnderWay(t *t
 	p.controlDo(t, "/test/holds/release", map[string][]string{"paths": {probe.PathNativeSession}})
 	arrives(2, probe.MailPathNative, 1)
 
-	moved.Store(false)
-	topics(probe.MailPathLegacy, 3, probe.TopicFollowed)
+	p.controlDo(t, "/test/holds", map[string][]string{"paths": {probe.PathNativeSession}})
 	p.step(t, start.Add(3*probe.DefaultInterval))
-	arrives(3, probe.MailPathLegacy, 1)
+	p.await(t, "that it holds the third message", held(probe.PathNativeSession, 3))
+	moved.Store(false)
+	p.step(t, start.Add(3*probe.DefaultInterval+stopWaitsForAnswers))
+	testwait.Receive(t, "the third session's sign-in on the old path, after its last native connection", signsInAgain)
+	p.controlDo(t, "/test/holds/release", map[string][]string{"paths": {probe.PathNativeSession}})
+	close(letIn)
+	arrives(3, probe.MailPathNative, 2)
+	topics(probe.MailPathLegacy, 3, probe.TopicFollowed)
+	testwait.Until(t, "the listener to bring the third message again", func() ([]probeLine, bool) {
+		p.requireRunning(t)
+		again := p.matching(func(l probeLine) bool {
+			return (l.Event == "duplicate" || l.Event == "receipt") && l.MailPath == probe.MailPathLegacy && strings.HasSuffix(l.ID, "-"+probe.PathNativeSession+"-3")
+		})
+		return again, len(again) > 0
+	})
+	if got := service.Handled(); got != 2 {
+		t.Errorf("the read service has the messages confirmed up to %d, want 2: the third was still open when the last native connection ended", got)
+	}
+	p.step(t, start.Add(4*probe.DefaultInterval))
+	arrives(4, probe.MailPathLegacy, 2)
 	if got := service.Topics(); !slices.Equal(got, []string{topic}) {
 		t.Errorf("after the move back the read service has the topics %q, want them as they were", got)
 	}
-	for n := 1; n <= 3; n++ {
+	for n := 1; n <= 4; n++ {
 		if got := p.matching(received(probe.PathNativeSession, n)); len(got) != 1 {
 			t.Errorf("message %d of the third session has %d receipts, want one: %+v", n, len(got), got)
 		}
