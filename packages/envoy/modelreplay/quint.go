@@ -44,14 +44,6 @@ func Quint(t testing.TB) QuintRunner {
 	return runner
 }
 
-// QuintForModelRoot runs Quint on a test's separately prepared model tree.
-func QuintForModelRoot(t testing.TB, root string) QuintRunner {
-	t.Helper()
-	runner := liveQuint(t)
-	runner.root = root
-	return runner
-}
-
 func liveQuint(t testing.TB) QuintRunner {
 	t.Helper()
 	runner, err := findQuint(t.Context())

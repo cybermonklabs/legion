@@ -732,102 +732,6 @@
     "Source": "INFRA-8447"
   },
   {
-    "Package": "internal/kvchunk",
-    "Function": "Collect",
-    "Helper": "BoundedOn",
-    "Calls": 1,
-    "RecoversIn": "the store or known-session collection pass; tries the collection on the next pass",
-    "Kind": "write-twice-safe",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/kvchunk.TestEveryChunkCallLostWithItsConnectionAnswersTheLoss",
-    "Source": "main"
-  },
-  {
-    "Package": "internal/kvchunk",
-    "Function": "Collect",
-    "Helper": "KeyValue.DeleteWithin",
-    "Calls": 1,
-    "RecoversIn": "the store or known-session collection pass; tries the collection on the next pass",
-    "Kind": "write-twice-safe",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/kvchunk.TestEveryChunkCallLostWithItsConnectionAnswersTheLoss",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/kvchunk",
-    "Function": "Delete",
-    "Helper": "BoundedOn",
-    "Calls": 1,
-    "RecoversIn": "Delete; warns and leaves the chunks to collection",
-    "Kind": "write-twice-safe",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/kvchunk.TestEveryChunkCallLostWithItsConnectionAnswersTheLoss",
-    "Source": "main"
-  },
-  {
-    "Package": "internal/kvchunk",
-    "Function": "Delete",
-    "Helper": "KeyValue.DeleteWithin",
-    "Calls": 1,
-    "RecoversIn": "Delete; warns and leaves the chunks to collection",
-    "Kind": "write-twice-safe",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/kvchunk.TestEveryChunkCallLostWithItsConnectionAnswersTheLoss",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/kvchunk",
-    "Function": "PurgeMarkers",
-    "Helper": "BoundedOn",
-    "Calls": 2,
-    "RecoversIn": "known-session chunk purge; keeps the unpurged markers for the next pass",
-    "Kind": "write-twice-safe",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/kvchunk.TestEveryChunkCallLostWithItsConnectionAnswersTheLoss",
-    "Source": "main"
-  },
-  {
-    "Package": "internal/kvchunk",
-    "Function": "Read",
-    "Helper": "BoundedOn",
-    "Calls": 1,
-    "RecoversIn": "store.decodeEntry or known-session clearPrincipal; returns the failed chunk read",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/kvchunk.TestEveryChunkCallLostWithItsConnectionAnswersTheLoss",
-    "Source": "main"
-  },
-  {
-    "Package": "internal/kvchunk",
-    "Function": "Write",
-    "Helper": "BoundedOn",
-    "Calls": 2,
-    "RecoversIn": "store.putInterestAt or known-session writeRecord; answers the failure and leaves chunks to collection",
-    "Kind": "write",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/kvchunk.TestEveryChunkCallLostWithItsConnectionAnswersTheLoss",
-    "Source": "main"
-  },
-  {
-    "Package": "internal/kvchunk",
-    "Function": "Write",
-    "Helper": "KeyValue.CreateWithin",
-    "Calls": 1,
-    "RecoversIn": "store.putInterestAt or known-session writeRecord; answers the failure and leaves chunks to collection",
-    "Kind": "write",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/kvchunk.TestEveryChunkCallLostWithItsConnectionAnswersTheLoss",
-    "Source": "INFRA-8447"
-  },
-  {
     "Package": "internal/kvwatch",
     "Function": "Watcher.Check",
     "Helper": "KeyValue.ReadStreamState",
@@ -897,18 +801,6 @@
     "OnLoss": "answers-loss",
     "Holds": "none",
     "Test": "internal/kvwatch.TestAStopARunningClientsCloseCutOffIsLeftToTheServer",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/legionagents",
-    "Function": "Store.Project",
-    "Helper": "KeyValue.Get",
-    "Calls": 1,
-    "RecoversIn": "listener.legionProjectAnswers; returns the route's failed read",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/legionagents.TestEveryAgentBucketCallLostWithItsConnectionRecoversOnTheNextRequest",
     "Source": "INFRA-8447"
   },
   {

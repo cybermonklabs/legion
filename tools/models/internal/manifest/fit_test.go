@@ -37,6 +37,26 @@ func fixtureModel(t *testing.T, f *fixture) Model {
 	return m
 }
 
+func queuedModel(t *testing.T) Model {
+	t.Helper()
+	f := newFixture(t)
+	f.model["quint"].(fields)["tests"] = []any{"fixture.qnt"}
+	f.model["properties"] = []fields{
+		{"name": "first", "kind": "hold"}, {"name": "second", "kind": "hold"}, {"name": "third", "kind": "hold"},
+		{"name": "sawFirst", "kind": "witness"}, {"name": "sawSecond", "kind": "witness"}, {"name": "sawThird", "kind": "witness"}, {"name": "sawFourth", "kind": "witness"},
+	}
+	f.model["faults"] = []fields{
+		{"name": "no-first", "patch": fixturePatch, "violates": "first"}, {"name": "late-first", "patch": fixturePatch, "violates": "first"}, {"name": "no-third", "patch": fixturePatch, "violates": "third"},
+	}
+	for _, name := range []string{"replay", "model"} {
+		f.addGo(f.model, name)
+		addComparison(f.model, name+"Agrees", name)
+	}
+	f.depth("deep")["simulate"] = fields{"samples": 200000, "steps": 40}
+	f.depth("deep")["exhaustive"] = fields{"workers": 2, "heap": "4G"}
+	return fixtureModel(t, f)
+}
+
 // The serial cap includes 27 patch applications. Four slots keep the leg well within the hosted
 // time limit, even when the commands take their full caps.
 func TestFitReplacesSerialCap(t *testing.T) {
@@ -57,14 +77,14 @@ func TestFitReplacesSerialCap(t *testing.T) {
 }
 
 func TestFitAllowsBaselineToQueueBeforeFaults(t *testing.T) {
-	m := fitCatalogModel(t, "role-epoch")
+	m := queuedModel(t)
 	if got := FitAt(m, "deep", "", HostedRunner, 4); got.WorstMinutes < 240 {
 		t.Fatalf("FitAt(4) = %+v, does not cover the legal 240-minute queue order", got)
 	}
 }
 
 func TestFitCoversInterleavedWorkerRequests(t *testing.T) {
-	m := fitCatalogModel(t, "role-epoch")
+	m := queuedModel(t)
 	want := (422*time.Minute + 15*time.Second).Minutes()
 	if got := FitAt(m, "deep", "", HostedRunner, 2); got.WorstMinutes < want {
 		t.Fatalf("FitAt(2) = %+v, below %g minutes with the two Go requests interleaved", got, want)
@@ -202,7 +222,7 @@ func TestFitAllowanceCoversZeroGitOrderingAndReplay(t *testing.T) {
 }
 
 func TestFitExplainsFamilySerialBound(t *testing.T) {
-	m := fitCatalogModel(t, "role-epoch")
+	m := queuedModel(t)
 	m.Inputs = append(m.Inputs, Input{Depth: "deep", Family: "sharded", Timeout: "1m"})
 	got := FitAt(m, "deep", "", HostedRunner, 4)
 	if got.Fits || !strings.Contains(got.Reason, "the leg includes a family deadline shared by several commands") ||

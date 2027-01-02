@@ -959,7 +959,6 @@
 //packages/envoy/loadtest:loadtest_dashboard_stream_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_poll_workload_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_replay_archive_test	medium	moderate	-
-//packages/envoy/modelreplay/roleepoch:formal_model_role-epoch	medium	eternal	1500
 //packages/envoy/natscred:natscred_test	medium	moderate	300
 //packages/envoy/presence:presence_test_shard_1	medium	moderate	-	//packages/envoy/presence:presence_test
 //packages/envoy/scripts:e2e_local	medium	moderate	-

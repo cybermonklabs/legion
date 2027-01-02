@@ -131,7 +131,7 @@ go -C tools run ./models/cmd/models validate
 go -C tools run ./models/cmd/models list
 go -C tools run ./models/cmd/models list --json
 go -C tools run ./models/cmd/models select --depth ci --all
-go -C tools run ./models/cmd/models select --depth deep --model role-epoch
+go -C tools run ./models/cmd/models select --depth deep --model stall-notice-envoy
 go -C tools run ./models/cmd/models build-go
 go -C tools run ./models/cmd/models cpus
 ```
@@ -141,7 +141,6 @@ Run model checks through Bazel so the declared tools are available:
 ```sh
 bazel test --config=ci \
   //tests/models:formal_models_validate \
-  //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch \
   //packages/envoy/modelreplay/roleservice:formal_model_role_service_searches \
   //packages/envoy/modelreplay/roleservice:formal_model_role_service_tests \
   //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
@@ -235,7 +234,7 @@ Ordinary Go tests of different packages run side by side, up to `--jobs`, and th
 The entries of one module, package and tag set run one after another in one scratch tree, so `go test` compiles their package once and each later entry finds it in Go's cache: four entries of one package, compiled side by side from a cold cache, can take CI's four CPUs past a five-minute limit.
 An entry whose test executable is declared (below) builds nothing, so it keeps a slot of its own.
 By default each check invokes `go test` in that tree, with the flags of the checkout's `packages/envoy/scripts/nats-server-stamp.sh`, since some of these tests link nats-server.
-The Bazel stall-notice, role-epoch, dispatch-fence and airlock targets each declare one test
+The Bazel stall-notice, dispatch-fence and airlock targets each declare one test
 executable and run it once per selected test with the declared `test2json` converter.
 A Go fault of a Quint model that the `faults` object of that declaration (`MODELS_GO_TEST_BINARY`) names runs the executable the object gives it in the same way, in the checkout's package directory rather than a patched tree, so its patch reaches the run only through that executable's build.
 The source build runs a test, and with it each of the test's faults that the object names, where the test is of another model, module or package than the declaration names, the test's tags are not the declaration's `tags`, the test has a fuzz target, or its `run` is no plain list of names (`^TestA$` or `^(TestA|TestB)$`); the source build also runs every other patched test, every fuzz test and the tests of a linked Lean model.
@@ -516,7 +515,7 @@ Without `MODELS_JAVA=1`, inductive checks and checks that still need TLC report 
 
 ## Add a model
 
-1. Use [role-epoch](role-epoch/) as an example and put the new model in the directory that matches its scope.
+1. Use [role-service](role-service/) as an example and put the new model in the directory that matches its scope.
 2. Give the new model a README that says what it covers and what it leaves out.
 3. Add the protocol, owner, properties, fault patches and bounds to the manifest.
 4. Run `go -C tools run ./models/cmd/models validate`.
@@ -532,10 +531,10 @@ With a wide disjunction, Quint can spend most of a five-minute fast check parsin
 For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages/envoy/modelreplay/quint.go) to generate traces with a fixed seed and explicit bounds.
 Use `modelreplay.Replay` to apply each recorded action in Go and compare the result with the model state.
 Traces contain only the actions that the model took, so test refused actions separately if Go could allow more actions than the model.
-See the [role epoch replay](../../packages/envoy/modelreplay/roleepoch/role_epoch_replay_test.go) for a Go comparison.
+See the [merge state replay](../../packages/envoy/internal/mergestate/replay_test.go) for a Go comparison.
 [`modelreplay/waya`](../../packages/envoy/modelreplay/waya/trace.go) gives each variable of the module `wayA` of the [way-a](way-a/) model a Go type, and can share the steps of one trace between several parts of the code; [the read service's call `list`](../../packages/envoy/internal/catchup/calls/way_a_replay_live_test.go) is attached.
 Declare each repository file the test reads in the `data` of its `go_test` in the package's `BUILD.bazel`, so a change to that file reaches the test.
 The package that holds the file makes it visible to the test's package: an `exports_files` entry for one file or a `filegroup` for several, with the test's package in its `visibility`.
 A file of the root package needs neither: the root `BUILD.bazel` exports every file of its own to every package.
-The [role epoch test target](../../packages/envoy/modelreplay/roleepoch/BUILD.bazel) names `//tests/models:role-epoch/role_epoch.qnt`, which [`tests/models/BUILD.bazel`](BUILD.bazel) exports to `//packages/envoy/modelreplay/roleepoch`.
+The [merge state test target](../../packages/envoy/internal/mergestate/BUILD.bazel) names `//tests/models:stall_notice_envoy`, a `filegroup` that [`tests/models/BUILD.bazel`](BUILD.bazel) makes visible to `//packages/envoy/internal/mergestate`.
 Name the Go check in `go_tests` and refer to it from a `hold` property's `go_test` field.

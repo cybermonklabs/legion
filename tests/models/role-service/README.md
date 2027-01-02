@@ -2,7 +2,6 @@
 
 This model states the rules by which Envoy's role service gives a role one holder, keeps the role's messages until the holder confirms them, and tells the sender of each message that ends unread.
 It covers ordinary running and the loss of one store, for one role, two sessions, two replicas, two messages and one destination.
-The listener's own claims have a model of their own, [role-epoch](../role-epoch/).
 
 ## What stands for what
 

@@ -123,7 +123,10 @@ go_test_part(
 go_srcs(
     name = "formal_model_go_srcs",
     testonly = True,
-    visibility = ["//tests/models:__pkg__"],
+    visibility = [
+        "//tests/models:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
     deps = [":ciphertoken_test_shard_1"],
 )
 
