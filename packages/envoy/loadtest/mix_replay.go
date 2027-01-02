@@ -326,6 +326,7 @@ const mixNoWorkloadRoute = "no workload route (family none)"
 
 type mixSetup struct {
 	opt              mixReplayOptions
+	searches         *searchMemory
 	doc              mixDocument
 	copy             copyRecord
 	mixSHA           string

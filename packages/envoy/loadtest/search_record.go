@@ -54,6 +54,7 @@ type searchRecord struct {
 	Missing            []searchMissing      `json:"missing"`
 	Replacements       []searchReplacement  `json:"replacements,omitempty"`
 	Projects           []searchProjectCount `json:"project_sizes,omitempty"`
+	Times              []searchKindTimes    `json:"times,omitempty"`
 }
 
 type searchLedger struct {
@@ -65,11 +66,13 @@ type searchLedger struct {
 	input              *searchProfileInput
 	oneProjectKeys     int64
 	keysOutsideProject int64
+	times              map[[2]string][]int64
 }
 
 func newSearchLedger(input *searchProfileInput) *searchLedger {
 	l := &searchLedger{counts: map[[2]string]*searchCount{}, missing: map[string]*searchMissing{}, replaced: map[string]*searchReplacement{}, input: input}
 	l.projects = map[string]*searchProjectCount{}
+	l.times = map[[2]string][]int64{}
 	if input != nil {
 		p := input.Profile
 		for _, row := range p.Mix {
@@ -80,6 +83,12 @@ func newSearchLedger(input *searchProfileInput) *searchLedger {
 		}
 		for _, row := range p.Words {
 			l.row([2]string{"words", fmt.Sprint(row.Words)}).ProductionShare += float64(row.Searches) / float64(p.Sample)
+		}
+		if p.Quotes != nil {
+			l.expectQuotes(*p.Quotes, p.Sample)
+		}
+		if p.Repeats != nil {
+			l.row(searchRepeatDimension).ProductionShare = p.Repeats.Share
 		}
 	}
 	return l
@@ -127,7 +136,7 @@ func (l *searchLedger) observe(d *searchDraw, sent bool) {
 			l.keysOutsideProject++
 		}
 	}
-	for _, kv := range [][2]string{{"scope", d.Scope}, {"form", d.Form}, {"kinds", d.Kinds}, {"words", fmt.Sprint(d.Words)}, {"class", fmt.Sprint(d.Class)}} {
+	for _, kv := range d.dimensions() {
 		row := l.row(kv)
 		if sent {
 			row.Sent++
@@ -169,6 +178,13 @@ func (l *searchLedger) cellShare(cell searchCell) float64 {
 		return 0
 	}
 	share := 0.0
+	if cell.Form == searchQuotesOrOR {
+		for _, row := range l.input.Profile.Quotes.Searches {
+			if row.Scope == cell.Scope && row.Class == cell.Class {
+				share += float64(row.Searches) / float64(l.input.Profile.Sample)
+			}
+		}
+	}
 	for _, row := range l.input.Profile.Joint {
 		if row.searchCell == cell {
 			share += float64(row.Searches) / float64(l.input.Profile.Sample)
@@ -187,6 +203,7 @@ func (l *searchLedger) record(pools *searchPools) *searchRecord {
 	if l.input != nil {
 		out.Qualification = "The search-text profile is newer than the replayed day and models what that day's mix does not record; the named day's routes, rate multiple and recorded search scopes stay unchanged."
 		out.Qualification += " Project filters and issue keys are drawn independently because the profile records their distributions separately; a key can name another copy project."
+		out.Qualification += l.input.Profile.quotesQualification(pools)
 		if len(l.input.Profile.Other) == 0 {
 			out.Qualification += " Other words are uniformly drawn from eligible terms at or below the maximum class; their weights are modeled."
 		} else {
@@ -226,6 +243,7 @@ func (l *searchLedger) record(pools *searchPools) *searchRecord {
 			}
 		}
 	}
+	out.Times = l.kindTimes()
 	keys := l.countKeys()
 	for _, key := range sortedKeys(keys) {
 		out.Counts = append(out.Counts, *l.counts[keys[key]])
@@ -269,6 +287,7 @@ func renderSearchMarkdown(b *strings.Builder, s *searchRecord) {
 	for _, row := range s.Counts {
 		fmt.Fprintf(b, "| %s | %s | %.4f | %d | %d | %d |\n", row.Dimension, row.Value, row.ProductionShare, row.Offered, row.Sent, row.Replaced)
 	}
+	renderSearchTimes(b, s.Times)
 	for _, row := range s.Missing {
 		fmt.Fprintf(b, "\nUnavailable %s / %s / %d words / class %d: production share %.6f, offered %d; %s.\n", row.Scope, row.Form, row.Words, row.Class, row.Share, row.Count, row.Why)
 	}

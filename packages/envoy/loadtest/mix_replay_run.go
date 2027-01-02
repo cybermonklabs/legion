@@ -138,6 +138,7 @@ func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
 		docCouplings: s.docTallies(), events: newMixEventCursors(s.pools.newestEvent), lg: lg}
 	mr.sessionTraffic = newSessionTraffic(s)
 	mr.search = newSearchLedger(s.opt.searchProfile)
+	s.searches = &searchMemory{now: time.Now}
 	if s.opt.phaseCopies > 0 {
 		mr.phaseReceipts = newPhaseReceiptCollector("run")
 	}
@@ -613,6 +614,9 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 		decodedBytes: res.decoded,
 	}
 	load.recs.add(rec)
+	if res.err == nil && res.status/100 == 2 {
+		mr.search.answered(req.search, rec.latency)
+	}
 	mr.failed.add(req.entry, req.sentRoute(), address, res.process, res.arrival(), rec)
 }
 

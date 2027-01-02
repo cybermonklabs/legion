@@ -31,25 +31,17 @@ func (s *searchSampler) availability() []searchAvailability {
 	p := s.input.Profile
 	var out []searchAvailability
 	for _, scope := range []string{"every", "one"} {
-		scopeCount := 0
-		for _, row := range p.Mix {
-			if row.Scope == scope {
-				scopeCount += row.Searches
-			}
-		}
+		quoted, plain := p.scopeSearches(scope)
+		scopeCount := quoted + plain
 		if scopeCount == 0 {
 			continue
 		}
 		result := searchAvailability{Scope: scope, TrialsPerCell: trials}
-		for i, cell := range p.Joint {
-			if cell.Scope != scope {
-				continue
-			}
-			r := rand.New(rand.NewPCG(uint64(i+1), 157))
-			weight := float64(cell.Searches) / float64(scopeCount*trials)
+		try := func(cell searchCell, searches int, draw func() searchDraw) {
+			weight := float64(searches) / (scopeCount * trials)
 			shortfalls := map[string]*searchShortfall{}
 			for range trials {
-				actual := s.fill(r, searchDraw{searchCell: cell.searchCell, Kinds: "all"}, float64(cell.Searches))
+				actual := draw()
 				reason := actual.Replaced
 				if actual.Missing != "" {
 					reason = actual.Missing
@@ -59,7 +51,7 @@ func (s *searchSampler) availability() []searchAvailability {
 				}
 				row := shortfalls[reason]
 				if row == nil {
-					row = &searchShortfall{searchCell: cell.searchCell, Why: reason}
+					row = &searchShortfall{searchCell: cell, Why: reason}
 					shortfalls[reason] = row
 				}
 				if actual.Missing != "" {
@@ -72,6 +64,22 @@ func (s *searchSampler) availability() []searchAvailability {
 			}
 			for _, reason := range sortedKeys(shortfalls) {
 				result.Shortfalls = append(result.Shortfalls, *shortfalls[reason])
+			}
+		}
+		for i, cell := range p.Joint {
+			if cell.Scope == scope {
+				r := rand.New(rand.NewPCG(uint64(i+1), 157))
+				try(cell.searchCell, cell.Searches, func() searchDraw {
+					return s.fill(r, searchDraw{searchCell: cell.searchCell, Kinds: "all"}, float64(cell.Searches))
+				})
+			}
+		}
+		if p.Quotes != nil {
+			for i, row := range p.Quotes.Searches {
+				if row.Scope == scope {
+					r := rand.New(rand.NewPCG(uint64(i+1), 173))
+					try(searchCell{Scope: scope, Form: searchQuotesOrOR, Words: row.WordsOutside, Class: row.Class}, row.Searches, func() searchDraw { return s.fillQuotes(r, row) })
+				}
 			}
 		}
 		out = append(out, result)
