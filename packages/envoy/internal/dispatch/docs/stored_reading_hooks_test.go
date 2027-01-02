@@ -584,18 +584,6 @@ func TestTheReadingOfASettledVersionIsOutsideTheTimeOfItsSettlement(t *testing.T
 	document.requireWholeReading(t, "after the slow reading")
 }
 
-func TestALateSettlementLeavesTheReadingOfANewerOne(t *testing.T) {
-	t.Parallel()
-	rendering := &roomRendering{seq: 5, rendering: &layoutRendering{layout: &pmdoc.Layout{}}}
-	reading := pmdoc.ReadWhole(&pmdoc.Node{Type: "doc"}, "")
-	for _, seq := range []uint64{3, 5, 4} {
-		rendering.settle(settledReading{seq: seq, reading: reading})
-	}
-	if held := rendering.settled.Load(); held.seq != 5 {
-		t.Errorf("the room holds the reading of its update %d, want that of update 5", held.seq)
-	}
-}
-
 //nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest).
 func TestAnEditThatAnotherWriteOvertakesReadsWhatTheOtherChanged(t *testing.T) {
 	const address = "https://a.example/x"

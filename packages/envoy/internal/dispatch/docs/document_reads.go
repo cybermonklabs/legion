@@ -284,7 +284,7 @@ type renderedDocument struct {
 	loaded   DocumentStamp
 }
 
-func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow, rendered *layoutRendering) (renderedDocument, error) {
+func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow, rendered *pmdoc.RenderedDocument) (renderedDocument, error) {
 	tableDescendants, err := tree.TableDescendantIDs()
 	if err != nil {
 		return renderedDocument{}, documentSchemaError(err)
@@ -296,7 +296,7 @@ func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.Ta
 	var markdown string
 	var offsets []pmdoc.BlockOffset
 	if rendered != nil {
-		markdown, offsets = rendered.markdown, rendered.offsets
+		markdown, offsets = rendered.Markdown, rendered.Offsets
 	} else {
 		markdown, offsets, err = documentMarkdownValidWithOffsets(tree)
 		if err != nil {

@@ -24,6 +24,7 @@ func fitWithoutImageLinks(refused error, before, after renderedTree, working sti
 	if err = working(); err != nil {
 		return before, after, err
 	}
+	fitted.writer = pmdoc.RendererVersion
 	if fitted.markdown, fitted.offsets, fitted.layout, err = renderTreeWithLayout(fitted.tree); err != nil {
 		return before, after, err
 	}
@@ -87,7 +88,7 @@ func (op *liveOperation) dropImageLinks(refused error, before, after renderedTre
 	}
 	if answered != nil && answered.tree != nil {
 		tree, links := pmdoc.WithoutImageLinks(answered.tree)
-		*answered = renderedTree{tree: tree, markdown: fitted.markdown, offsets: fitted.offsets, layout: fitted.layout, droppedLinks: links}
+		*answered = renderedTree{tree: tree, writer: fitted.writer, markdown: fitted.markdown, offsets: fitted.offsets, layout: fitted.layout, droppedLinks: links}
 	}
 	return previous, fitted, nil
 }

@@ -22,6 +22,7 @@ import (
 	ygws "github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomtext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
@@ -54,8 +55,8 @@ func renderReuseDocument() string {
 }
 
 type renderPaths struct {
-	noteReused, noteRendered                        uint64
-	noteIncremental, noteUntouched                  uint64
+	noteReused, noteWhole                           uint64
+	noteTouched, noteUntouched                      uint64
 	beforeFromRoom, beforeFromWrite, beforeRendered uint64
 }
 
@@ -63,8 +64,8 @@ func readRenderPaths(service *Service) renderPaths {
 	counts := &service.renderPaths
 	return renderPaths{
 		noteReused:      counts.noteReused.Load(),
-		noteRendered:    counts.noteRendered.Load(),
-		noteIncremental: counts.noteIncremental.Load(),
+		noteWhole:       counts.noteWhole.Load(),
+		noteTouched:     counts.noteTouched.Load(),
 		noteUntouched:   counts.noteUntouched.Load(),
 		beforeFromRoom:  counts.beforeFromRoom.Load(),
 		beforeFromWrite: counts.beforeFromWrite.Load(),
@@ -75,8 +76,8 @@ func readRenderPaths(service *Service) renderPaths {
 func (p renderPaths) minus(base renderPaths) renderPaths {
 	return renderPaths{
 		noteReused:      p.noteReused - base.noteReused,
-		noteRendered:    p.noteRendered - base.noteRendered,
-		noteIncremental: p.noteIncremental - base.noteIncremental,
+		noteWhole:       p.noteWhole - base.noteWhole,
+		noteTouched:     p.noteTouched - base.noteTouched,
 		noteUntouched:   p.noteUntouched - base.noteUntouched,
 		beforeFromRoom:  p.beforeFromRoom - base.beforeFromRoom,
 		beforeFromWrite: p.beforeFromWrite - base.beforeFromWrite,
@@ -85,7 +86,7 @@ func (p renderPaths) minus(base renderPaths) renderPaths {
 }
 
 func (p renderPaths) observed() int {
-	return int(p.noteReused + p.noteRendered + p.noteIncremental + p.noteUntouched)
+	return int(p.noteReused + p.noteWhole + p.noteTouched + p.noteUntouched)
 }
 
 type renderShadow struct {
@@ -200,12 +201,25 @@ func sameRendering(a, b *string) bool {
 }
 
 func renderingMarkdown(live *crdt.Doc, rendering *roomRendering) (markdown *string) {
-	live.View(func(*crdt.ApplyView) {
-		if rendering.rendering != nil {
-			markdown = &rendering.rendering.markdown
-		}
-	})
+	live.View(func(view *crdt.ApplyView) { markdown = markdownInView(view, rendering) })
 	return markdown
+}
+
+func markdownInView(view *crdt.ApplyView, rendering *roomRendering) *string {
+	tree, err := pmdoc.ReadInView(view, rendering.fragment)
+	if err != nil {
+		return nil
+	}
+	return markdownAt(rendering.textPoint(), tree)
+}
+
+func markdownAt(point textPoint, tree *pmdoc.Node) *string {
+	step := roomtext.Behind(point.room.text.Newest(), point.blocks)
+	text, err := step.Make(context.Background(), point.room.codec, point.seq, tree.Children)
+	if err != nil {
+		return nil
+	}
+	return &text.Document.Markdown
 }
 
 func describeRendering(markdown *string) string {
@@ -317,14 +331,11 @@ func (sh *renderShadow) alignLocked(room *shadowRoom, log *crdt.UpdateLog, live 
 	room.take(sh, log)
 	aligned := false
 	var markdown *string
-	live.View(func(*crdt.ApplyView) {
+	live.View(func(view *crdt.ApplyView) {
 		if log.Pending() > 0 {
 			return
 		}
-		aligned = true
-		if rendering.rendering != nil {
-			markdown = &rendering.rendering.markdown
-		}
+		aligned, markdown = true, markdownInView(view, rendering)
 	})
 	if !aligned {
 		return
@@ -353,10 +364,13 @@ func (sh *renderShadow) forkRead() {
 	if markdown != nil {
 		read.markdown = *markdown
 	}
-	if write.forkRendering != nil {
+	if write.before.blocks != nil {
 		sh.forkRenderingChecks++
-		if markdown == nil || write.forkRendering.markdown != *markdown {
-			sh.failf("forkRendering (%d bytes) is not the fork's rendering (%s)", len(write.forkRendering.markdown), describeRendering(markdown))
+		tree, err := treeOf(copied)
+		if err != nil {
+			sh.failf("read the fork's tree: %v", err)
+		} else if text := markdownAt(write.before, tree); !sameRendering(text, markdown) {
+			sh.failf("the room's text for the fork is %s, and the fork's rendering %s", describeRendering(text), describeRendering(markdown))
 		}
 	}
 	if write.rendered != nil && (markdown == nil || write.rendered.Markdown != *markdown) {
@@ -761,7 +775,7 @@ func TestRenderReuseABrowserEditAfterTheForkReadIsRendered(t *testing.T) {
 			}
 			waitForLandedAppends(t, service, artifactID)
 			sh.check(t)
-			m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 2})
+			m.expect(t, renderPaths{beforeFromRoom: 1, noteTouched: 2})
 			sh.versions(t, write)
 		})
 	}
@@ -806,7 +820,7 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 			t.Fatal("the write never read its fork")
 		}
 		sh.check(t)
-		m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 2})
+		m.expect(t, renderPaths{beforeFromRoom: 1, noteTouched: 2})
 		sh.versions(t, write)
 	})
 	t.Run("identity repair", func(t *testing.T) {
@@ -841,7 +855,7 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 		}
 		waitForLandedAppends(t, service, artifactID)
 		sh.check(t)
-		m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 3})
+		m.expect(t, renderPaths{beforeFromRoom: 1, noteTouched: 3})
 		sh.versions(t, write)
 	})
 }
@@ -908,7 +922,7 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 			}
 			ledger.publish()
 			sh.check(t)
-			m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 1})
+			m.expect(t, renderPaths{beforeFromRoom: 1, noteTouched: 1})
 			sh.versions(t, write)
 		})
 	}
@@ -943,7 +957,7 @@ func TestRenderReuseAForeignCommitBetweenOperations(t *testing.T) {
 			service.beforeObserveUpdate = nil
 			waitForLandedAppends(t, service, artifactID)
 			sh.check(t)
-			m.expect(t, renderPaths{beforeFromRoom: 1, beforeFromWrite: 1, noteIncremental: 3})
+			m.expect(t, renderPaths{beforeFromRoom: 1, beforeFromWrite: 1, noteTouched: 3})
 			sh.versions(t, write)
 		})
 	}
@@ -1049,7 +1063,7 @@ func TestRenderReuseAColdWriteAppendedDuringALoadIsRendered(t *testing.T) {
 	}
 	ledger.publish()
 	sh.check(t)
-	m.expect(t, renderPaths{beforeRendered: 1, noteIncremental: 1})
+	m.expect(t, renderPaths{beforeRendered: 1, noteTouched: 1})
 	sh.versions(t, write)
 }
 
@@ -1104,7 +1118,7 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 		t.Fatal("the write forked the room behind the head, so nothing here is tested")
 	}
 	sh.check(t)
-	m.expect(t, renderPaths{beforeFromWrite: 1, noteIncremental: 1})
+	m.expect(t, renderPaths{beforeFromWrite: 1, noteTouched: 1})
 	sh.versions(t, write)
 }
 
@@ -1188,7 +1202,7 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 	if guardedMarkerCount(t, service.store, artifactID) != 0 {
 		t.Error("the landing left a guarded marker")
 	}
-	m.expect(t, renderPaths{noteUntouched: 1, noteIncremental: 2})
+	m.expect(t, renderPaths{noteUntouched: 1, noteTouched: 2})
 }
 
 func peerAppendsBlock(t *testing.T, peer *roomPeer, markdown string) {
@@ -1430,10 +1444,10 @@ func TestRenderReuseABrowserTypingScript(t *testing.T) {
 	waitForLandedAppends(t, service, artifactID)
 	sh.check(t)
 	m.expect(t, renderPaths{
-		noteIncremental: uint64(spliced + enters + blockEdits),
-		noteUntouched:   uint64(untouched),
-		noteReused:      uint64(agentWrites),
-		beforeFromRoom:  uint64(agentWrites),
+		noteTouched:    uint64(spliced + enters + blockEdits),
+		noteUntouched:  uint64(untouched),
+		noteReused:     uint64(agentWrites),
+		beforeFromRoom: uint64(agentWrites),
 	})
 	state := service.room(artifactID)
 	state.mu.Lock()
@@ -1477,8 +1491,8 @@ func TestRenderReuseAnUnreadableAskBlockKeepsTheRoomsAskAuthors(t *testing.T) {
 	text := browser.text("The last paragraph")
 	browser.send(func(txn *crdt.Transaction) { text.Insert(txn, len("The last paragraph"), " still", nil) })
 	waitForLandedAppends(t, service, artifactID)
-	if paths := readRenderPaths(service).minus(before); paths != (renderPaths{noteRendered: 2}) {
-		t.Fatalf("the chain and the keystroke took the paths %+v, want two whole renders", paths)
+	if paths := readRenderPaths(service).minus(before); paths != (renderPaths{noteTouched: 2}) {
+		t.Fatalf("the chain and the keystroke took the paths %+v, want two commits that each read what they touched", paths)
 	}
 	state.mu.Lock()
 	keptBlocks, keptAuthors := maps.Clone(state.askBlocks), maps.Clone(state.askAuthors)
@@ -1522,7 +1536,7 @@ func TestRenderReuseACatchUpTakesTheLoadsRendering(t *testing.T) {
 			editAsConnectedPeer(t, service, artifactID, 1, reuseBob, replaceRun("Paragraph 0 opens", "Paragraph 0 first opens"))
 			waitForLandedAppends(t, service, artifactID)
 			sh.check(t)
-			m.expect(t, renderPaths{noteIncremental: 1})
+			m.expect(t, renderPaths{noteTouched: 1})
 		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomtext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -52,10 +53,8 @@ type settlement struct {
 	issueClosed    bool
 	first          settlementRead
 	read           *pmdoc.Node
-	markdown       string
-	offsets        []pmdoc.BlockOffset
-	layout         *pmdoc.Layout
-	renderErr      error
+	text           *roomtext.Text
+	textErr        error
 	credit         settlementVersionCredit
 	slots          []*suppressSlot
 	updates        [][]byte
@@ -70,6 +69,7 @@ type settlement struct {
 	reconciledAt   settlementRead
 	versioned      *pmdoc.Node
 	versionedAt    uint64
+	versionedText  textPoint
 	staged         stagedVersion
 	reconciliation settlementReconciliation
 	readHead       int64
@@ -723,7 +723,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 
 func (st *settlement) readVersion(ctx context.Context, fromRoom bool) error {
 	s, room, tx := st.service, st.room, st.tx
-	st.versioned = st.reconciled
+	st.versioned, st.versionedText = st.reconciled, st.first.at.another()
 	read := st.reconciledAt
 	if fromRoom {
 		st.ledger.tookSchema(room, pmdoc.ServedSchema())
@@ -734,7 +734,7 @@ func (st *settlement) readVersion(ctx context.Context, fromRoom bool) error {
 		if err := st.ledger.flushThrough(ctx, tx, room, read.point); err != nil {
 			return fmt.Errorf("store the room's updates through the settlement's version read: %w", err)
 		}
-		st.versioned = read.tree
+		st.versioned, st.versionedText = read.tree, read.at
 	}
 	credit, err := s.settlementCredit(ctx, tx, st.state, room, read)
 	if err != nil {

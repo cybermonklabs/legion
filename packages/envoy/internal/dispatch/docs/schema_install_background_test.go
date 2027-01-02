@@ -316,33 +316,29 @@ func TestTheAskBlocksARoomHoldsAtItsLoadAreTheLoadsOwn(t *testing.T) {
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAResidentReadAfterAnInstallWritesNothingBackIntoTheRoomsRendering(t *testing.T) {
+func TestAResidentReadAfterAnInstallMakesTheRoomsTextUnderTheInstalledSchema(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	service, id := newResidentReadService(t, calloutsDocument)
 	room := newRoomPeer(t, service, id, 1, reuseAlice, nil).room()
 	waitForLandedAppends(t, service, id)
 	rendering := service.renderingOf(room)
-	held := func() (*layoutRendering, *layoutRendering) {
-		var own, cached *layoutRendering
-		room.View(func(*crdt.ApplyView) {
-			own = rendering.rendering
-			rendering.resident.mu.Lock()
-			cached = rendering.resident.rendering
-			rendering.resident.mu.Unlock()
-		})
-		return own, cached
-	}
-	loaded, cachedBefore := held()
-	if loaded == nil || cachedBefore != loaded {
-		t.Fatalf("after the load the room holds %v and its reads %v, want the load's rendering in both", loaded, cachedBefore)
+	loaded := rendering.text.Newest()
+	if loaded == nil || loaded.Document.Schema != pmdoc.ServedSchema() || loaded.Document.Markdown != calloutsDocument {
+		t.Fatalf("after the load the room's text is %+v, want the load's", loaded)
 	}
 	installRespellingSchema(t)
-	if markdown, _, err := service.TextWithBlocks(context.Background(), id); err != nil || strings.Count(markdown, calloutKindDefault) != 2 {
+	markdown, _, err := service.TextWithBlocks(context.Background(), id)
+	if err != nil || strings.Count(markdown, calloutKindDefault) != 2 {
 		t.Fatalf("the resident read after the install answered %q (%v), want the installed schema's spelling", markdown, err)
 	}
-	if own, cached := held(); own != loaded || cached != loaded {
-		t.Errorf("after the read the room holds %p and its reads %p, want the load's %p in both: the read keeps its layout in its entry", own, cached, loaded)
+	if text := rendering.text.Newest(); text.Document.Schema != pmdoc.ServedSchema() || text.Document.Markdown != markdown || text.Position != loaded.Position {
+		t.Errorf("after the read the room's text is %q at change %d, want what the read answered at change %d", text.Document.Markdown, text.Position, loaded.Position)
 	}
+	room.View(func(*crdt.ApplyView) {
+		if rendering.schema == pmdoc.ServedSchema() {
+			t.Error("the read changed what the room's next commit compares with")
+		}
+	})
 }
 
 func sharedWriteState(t *testing.T, l *Ledger) string {

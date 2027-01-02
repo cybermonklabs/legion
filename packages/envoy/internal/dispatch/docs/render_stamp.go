@@ -42,7 +42,7 @@ func renderStampOf(logger *slog.Logger, artifactID string, rendered renderedTree
 			return RenderStamp{}
 		}
 	}
-	renderer := pmdoc.RendererVersion
+	renderer := rendered.writer
 	return RenderStamp{Token: &token, Renderer: &renderer, schema: schema.Digest()}
 }
 

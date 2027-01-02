@@ -254,9 +254,9 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 	waitForLandedAppends(t, service, artifactID)
 	sh.check(t)
 	paths := m.since()
-	t.Logf("seed %d: edits %v; paths incremental %d, whole %d, untouched %d, reused %d",
-		seed, kinds, paths.noteIncremental, paths.noteRendered, paths.noteUntouched, paths.noteReused)
-	if paths.noteIncremental == 0 {
-		t.Errorf("seed %d spliced no update: the storm proved nothing about the incremental path", seed)
+	t.Logf("seed %d: edits %v; paths touched %d, whole %d, untouched %d, reused %d",
+		seed, kinds, paths.noteTouched, paths.noteWhole, paths.noteUntouched, paths.noteReused)
+	if paths.noteTouched == 0 {
+		t.Errorf("seed %d has no commit that read only what it touched, so the storm proved nothing", seed)
 	}
 }

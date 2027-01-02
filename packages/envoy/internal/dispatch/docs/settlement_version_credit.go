@@ -36,6 +36,7 @@ func (credit settlementVersionCredit) versionActor() model.Actor {
 
 type settlementRead struct {
 	tree    *pmdoc.Node
+	at      textPoint
 	point   roomPoint
 	through uint64
 }
@@ -43,14 +44,14 @@ type settlementRead struct {
 func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room string, followUp bool) (settlementRead, error) {
 	through := state.creditSeq.Load()
 	s.serviceSeams.runAfterSettleAuthorsTake(room)
-	tree, point, settles, err := s.treePoint(room, doc)
+	tree, point, at, settles, err := s.treePoint(room, doc)
 	if settles && followUp {
 		s.scheduleSettle(room)
 	}
 	if err != nil {
 		return settlementRead{}, err
 	}
-	return settlementRead{tree: tree, point: point, through: through}, nil
+	return settlementRead{tree: tree, at: at, point: point, through: through}, nil
 }
 
 func (s *Service) settlementCredit(ctx context.Context, tx pgx.Tx, state *roomState, room string, read settlementRead) (settlementVersionCredit, error) {

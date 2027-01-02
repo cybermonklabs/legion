@@ -165,9 +165,9 @@ func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.
 	s.commitHooks.openCopyFollows(edit.artifactID)
 	var seq uint64
 	loaded := LoadedDocument{Stamp: DocumentStamp{Version: room.cursor.heldInDocument()}, Generation: room.cursor.historyGeneration()}
-	var laid *layoutRendering
+	var at textPoint
 	live.View(func(view *crdt.ApplyView) {
-		seq, laid = rendering.seq, rendering.withSettledReading()
+		seq, at = rendering.seq, rendering.textPoint()
 		loaded.Doc = view.Clone(forkOptions(crdt.NewClientID())...)
 	})
 	if parks(loaded.Doc) {
@@ -183,10 +183,8 @@ func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.
 		return true
 	}
 	edit.read = read
-	if laid.madeUnder(read.schema) {
-		edit.rendered = laid.of(read.tree.Node())
-	} else if rendered, err := renderedDocumentOf(read.schema, read.tree); err == nil {
-		edit.rendered = rendered
+	if text, err := at.text(ctx, read.tree.Node()); err == nil {
+		edit.rendered = documentOf(text, read.tree.Node())
 	}
 	return true
 }
@@ -314,9 +312,7 @@ func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, p
 		return roomPoint{}, pointRead{}, err
 	}
 	if whole {
-		if read.rendering != nil {
-			edit.rendered = nil
-		}
+		edit.rendered = nil
 		whole, _ = edit.bringForward(func(doc *crdt.Doc) (bool, error) {
 			for _, update := range updates {
 				if err := crdt.ApplyUpdateV1With(doc, update, nil, crdt.WithoutFormatCleanup()); err != nil {
@@ -371,10 +367,8 @@ func (s *Service) returnCopy(ctx context.Context, write *liveWrite) {
 	}
 	*edit = write.copied
 	edit.read = write.prepared
-	if tree := write.prepared.tree.Node(); tree != nil {
-		if rendered := write.renderingOf(tree); rendered != nil && rendered.Schema == write.prepared.schema {
-			edit.rendered = rendered
-		}
+	if write.prepared.tree.Node() != nil && write.rendered != nil && write.rendered.Schema == write.prepared.schema {
+		edit.rendered = write.rendered
 	}
 }
 

@@ -8,6 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+const maxTouchedBlocks = 64
+
 type touchedBlocks struct {
 	blocks []crdt.SharedType
 	whole  bool

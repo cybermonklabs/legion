@@ -651,8 +651,8 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 	held := false
 	var renderErr error
 	live.View(func(view *crdt.ApplyView) {
-		if rendering.rendering != nil {
-			kept, held = rendering.rendering.markdown, true
+		if markdown := markdownInView(view, rendering); markdown != nil {
+			kept, held = *markdown, true
 		}
 		tree, err := pmdoc.ReadInView(view, rendering.fragment)
 		if err != nil {
@@ -679,11 +679,11 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 // which it loaded while the document was closed and which takes that deletion in, and publishes
 // into a room that does not hold it. The publish brings the
 // margin record and nothing of the fork's text: the room keeps "Second." until the catch-up or its
-// settlement loads it again at the head. A cold fork carries no rendering of the room, so the
-// room's commit note renders the publish as it renders any other update: it records no
-// content change, and the rendering the room keeps is the room's own. A note that took
-// the fork's rendering, which lacks "Second.", for the room's would record the publish as a
-// content change and then measure the next browser update against that rendering: a browser's
+// settlement loads it again at the head. A cold fork carries no point of the room, so the
+// room's commit note reads the publish as it reads any other update: it records no
+// content change, and the text the room gives is the room's own. A note that took
+// the fork's text, which lacks "Second.", for the room's would record the publish as a
+// content change and then measure the next browser update against that text: a browser's
 // margin note alone would count as a content change, credited to that browser's person and settled
 // as their edit.
 func TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto(t *testing.T) {

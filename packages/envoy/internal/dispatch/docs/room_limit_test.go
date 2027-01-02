@@ -66,21 +66,25 @@ func loadedCharge(t *testing.T, service *Service, id string) int64 {
 	if err := joinGuardedPart(live, loaded.guarded); err != nil {
 		t.Fatalf("decode the guarded part of document %s: %v", id, err)
 	}
-	return openCharge(live, int64(len(loaded.Update)+len(loaded.guarded)), storedLogOf(t, service, id).clients) + blocksCharge(live)
+	return openCharge(live, int64(len(loaded.Update)+len(loaded.guarded)), storedLogOf(t, service, id).clients) + blocksCharge(t, live)
 }
 
-func blocksCharge(live *crdt.Doc) (charge int64) {
-	live.GetXmlFragment(fragmentName).EachChild(func(int, crdt.XMLNode) bool {
-		charge += roomHeapPerBlock
-		return true
-	})
+func blocksCharge(t *testing.T, live *crdt.Doc) (charge int64) {
+	t.Helper()
+	tree, err := treeOf(live)
+	if err != nil {
+		t.Fatalf("read the blocks of a document: %v", err)
+	}
+	for _, block := range shownBy(tree) {
+		charge += roomHeapPerBlock + int64(block.HeapBytes())
+	}
 	return charge
 }
 
 func openDocumentCharge(t *testing.T, service *Service, id string) int64 {
 	t.Helper()
 	stored, live := storedLogOf(t, service, id), service.srv.GetDoc(id)
-	return openCharge(live, stored.bytes, stored.clients) + blocksCharge(live)
+	return openCharge(live, stored.bytes, stored.clients) + blocksCharge(t, live)
 }
 
 const mostThatARootTakes = 512
@@ -798,7 +802,7 @@ func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 	id, closed := ids[0], ids[1]
 	admitSocket(t, hereServer.URL, id, "a page of the first process")
 	live, opened := here.srv.GetDoc(id), chargeOf(here, id)
-	cursor := here.cursorOf(live)
+	cursor, blocks := here.cursorOf(live), blocksCharge(t, live)
 
 	writer := connectBrowser(t, thereServer.URL, id, "bob")
 	const typed = 400
@@ -828,7 +832,7 @@ func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 	if held := strings.Count(liveMarkdown(t, here, id), "x"); held != typed {
 		t.Fatalf("the first process holds %d of the %d relayed edits", held, typed)
 	}
-	want := opened + typed*roomHeapPerBlock
+	want := opened + blocksCharge(t, live) - blocks
 	for _, update := range relay.Updates {
 		want += takenCharge(update)
 	}

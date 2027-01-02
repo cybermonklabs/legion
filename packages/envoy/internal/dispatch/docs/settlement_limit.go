@@ -260,10 +260,10 @@ func (state *roomState) onlyEditsSinceLocked(generation uint64) bool {
 func (r *roomRendering) blockCount(live *crdt.Doc) (blocks int) {
 	live.View(func(*crdt.ApplyView) {
 		blocks = len(r.blocks)
-		if r.rendering != nil {
-			blocks = max(blocks, len(r.rendering.offsets))
-		}
 	})
+	if text := r.text.Newest(); text != nil {
+		blocks = max(blocks, len(text.Document.Offsets))
+	}
 	return blocks
 }
 

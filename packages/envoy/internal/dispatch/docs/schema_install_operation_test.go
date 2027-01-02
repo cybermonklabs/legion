@@ -490,7 +490,7 @@ func TestAnUnchangedInstallDuringAnEditRefusesNothingAndRendersNothingWhole(t *t
 		}
 	})
 	testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
-	whole := service.renderPaths.noteRendered.Load()
+	whole := service.renderPaths.noteWhole.Load()
 	if err := joinedWrite(service, applyOps(service, id, reuseAgent,
 		model.EditOp{Op: "replace", Find: "Last paragraph.", With: "Last paragraph, edited by an agent."})); err != nil {
 		t.Fatalf("an edit an unchanged install overtook: %v", err)
@@ -499,8 +499,8 @@ func TestAnUnchangedInstallDuringAnEditRefusesNothingAndRendersNothingWhole(t *t
 	if pmdoc.ServedSchema() != served {
 		t.Error("an install of the served schema replaced the served schema")
 	}
-	if rendered := service.renderPaths.noteRendered.Load() - whole; rendered != 0 {
-		t.Errorf("the room rendered the document whole %d times for the edit, want none", rendered)
+	if rendered := service.renderPaths.noteWhole.Load() - whole; rendered != 0 {
+		t.Errorf("the room took the whole document as changed %d times for the edit, want none", rendered)
 	}
 }
 

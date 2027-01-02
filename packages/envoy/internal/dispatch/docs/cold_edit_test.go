@@ -61,7 +61,7 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 			if err != nil {
 				t.Fatalf("apply the edit: %v", err)
 			}
-			if write.fork != nil || write.rendered != nil || write.updates != nil || write.renderings != nil || write.forkRendering != nil {
+			if write.fork != nil || write.rendered != nil || write.updates != nil || write.renderings != nil || write.before.blocks != nil {
 				t.Error("the committed write kept its fork, its rendering, its updates or the renderings beside them")
 			}
 			if service.roomHeld(artifactID) {

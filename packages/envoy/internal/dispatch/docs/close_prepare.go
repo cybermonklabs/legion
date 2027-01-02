@@ -205,12 +205,17 @@ func (s *Service) stampClose(ctx context.Context, op *liveOperation, mint func()
 	return made, err
 }
 
-func renderBeforeClose(stamp closeStamp, schema pmdoc.Schema) (string, error) {
-	markdown, _, err := renderTreeWithOffsets(stamp.read)
-	if err != nil && (stamp.schema != schema || pmdoc.BlockIDRepairCount(stamp.read) > 0) {
+func renderBeforeClose(ctx context.Context, at textPoint, stamp closeStamp, schema pmdoc.Schema) (string, error) {
+	text, err := textInTransaction(ctx, at, stamp.read)
+	switch {
+	case err == nil:
+		return text.Document.Markdown, nil
+	case errors.Is(err, ErrServiceUnavailable):
+		return "", err
+	case stamp.schema != schema || pmdoc.BlockIDRepairCount(stamp.read) > 0:
 		return "", nil
 	}
-	return markdown, err
+	return "", err
 }
 
 type closeVersion struct {
@@ -219,10 +224,13 @@ type closeVersion struct {
 	rendering *layoutRendering
 }
 
-func (s *Service) stageCloseVersion(op *liveOperation, stamp closeStamp) (closeVersion, error) {
+func (s *Service) stageCloseVersion(ctx context.Context, op *liveOperation, stamp closeStamp) (closeVersion, error) {
 	schema := pmdoc.ServedSchema()
 	var made closeVersion
-	tree := stamp.stamped
+	tree, at := stamp.stamped, op.write.before
+	if at.room == nil {
+		at = textPoint{room: s.withoutRoom()}
+	}
 	if len(op.updates) > 0 || stamp.schema != schema {
 		valid, err := s.readForkTree(op.fork)
 		if err != nil {
@@ -232,16 +240,16 @@ func (s *Service) stageCloseVersion(op *liveOperation, stamp closeStamp) (closeV
 	}
 	if len(op.updates) > 0 {
 		var err error
-		if made.before, err = renderBeforeClose(stamp, schema); err != nil {
+		if made.before, err = renderBeforeClose(ctx, at, stamp, schema); err != nil {
 			return closeVersion{}, err
 		}
 	}
-	markdown, offsets, layout, err := renderTreeWithLayout(tree)
+	text, err := textInTransaction(ctx, at.another(), tree)
 	if err != nil {
 		return closeVersion{}, err
 	}
-	made.staged = s.stampedVersion(op.write.artifactID, renderedTree{tree: tree, markdown: markdown, offsets: offsets, schema: schema})
-	made.rendering = layoutRenderingWith(schema, markdown, offsets, layout)
+	written := treeOfText(text, tree)
+	made.staged, made.rendering = s.stampedVersion(op.write.artifactID, written), written.laidOut(schema)
 	return made, nil
 }
 
@@ -268,7 +276,6 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 		}
 		return s.stampClose(ctx, &op, snapshot.blockIDs())
 	})
-	write.forkRendering = nil
 	if err != nil {
 		return err
 	}
@@ -314,7 +321,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 			return err
 		}
 	}
-	made, err := underDocumentSchema(ctx, room, func() (closeVersion, error) { return s.stageCloseVersion(&op, stamp) })
+	made, err := underDocumentSchema(ctx, room, func() (closeVersion, error) { return s.stageCloseVersion(ctx, &op, stamp) })
 	if err != nil {
 		return err
 	}
@@ -329,7 +336,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 			return err
 		}
 	} else {
-		write.rendered, write.renderingStored = rendered, true
+		write.rendered, write.renderingStored, write.before = rendered, true, write.before.another()
 	}
 	stored, err := transactionHistoryHead(ctx, tx, room)
 	if err != nil {

@@ -93,9 +93,14 @@ func compareForkReads(t *testing.T, at corpusRoom) int {
 	if gotRead.mark != wantMark {
 		t.Fatalf("%s: the fork read found the room at %+v, want %+v", at.stage, gotRead.mark, wantMark)
 	}
-	if describeMarkdown(markdownOf(gotRead)) != describeMarkdown(markdownOf(read)) {
-		t.Fatalf("%s: the fork read's rendering is %s, want the read point's %s",
-			at.stage, describeMarkdown(markdownOf(gotRead)), describeMarkdown(markdownOf(read)))
+	tree, err := treeOf(want)
+	if err != nil {
+		t.Fatalf("%s: read the read point's tree: %v", at.stage, err)
+	}
+	gotText, wantText := describeMarkdown(markdownAt(gotRead.at, tree)), describeMarkdown(markdownAt(read.at, tree))
+	if gotText != wantText || gotRead.at.seq != read.at.seq {
+		t.Fatalf("%s: the fork read's text is %s at change %d, want the read point's %s at change %d",
+			at.stage, gotText, gotRead.at.seq, wantText, read.at.seq)
 	}
 	compareForks(t, got, want, at.stage+": the fork as it was read")
 	writes := 0
@@ -133,13 +138,6 @@ func compareForks(t *testing.T, got, want *crdt.Doc, stage string) {
 	if !maps.Equal(got.StateVector(), want.StateVector()) {
 		t.Fatalf("%s: the cloned fork stands at %v, want the decoded fork's %v", stage, got.StateVector(), want.StateVector())
 	}
-}
-
-func markdownOf(read pointRead) *string {
-	if read.rendering == nil {
-		return nil
-	}
-	return &read.rendering.markdown
 }
 
 func describeMarkdown(markdown *string) string {

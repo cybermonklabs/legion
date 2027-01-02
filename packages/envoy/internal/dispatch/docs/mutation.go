@@ -152,7 +152,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	if err := s.refuseFailedRoom(op.write.artifactID, op.write.state); err != nil {
 		return err
 	}
-	op.write.rendered, op.write.renderingStored = rendered, true
+	op.write.rendered, op.write.renderingStored, op.write.before = rendered, true, op.write.before.another()
 	quoteStays := op.settled != nil && !contentChanged
 	if err := s.refreshAnchorsOf(ctx, op.tx, op.write.artifactID, rendered.Tree, actor, anchorRefreshing{
 		decidedComment: op.decidedComment, settled: op.settled, quoteStays: quoteStays,
@@ -217,7 +217,6 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		again = true
 		return s.runLiveOperation(ctx, &op, actor, opts, mutate)
 	})
-	op.write.forkRendering = nil
 	if err != nil {
 		return err
 	}
@@ -297,7 +296,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		}
 	}
 	placed := len(op.updates)
-	started := s.renderingBefore(write, before, read.schema, startErr)
+	started := s.renderingBefore(ctx, write, before, read.schema, startErr)
 	start := func() error {
 		_, err := started()
 		return err
@@ -404,9 +403,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if opts.stamp != nil {
 		*opts.stamp = renderStampOf(s.logger, write.artifactID, written, schema)
 	}
-	made := writtenOperation{rendered: &pmdoc.RenderedDocument{Tree: written.tree, Token: written.token, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout, Schema: schema}, droppedLinks: written.droppedLinks, contentChanged: contentChanged, added: added, newAsks: newAsks, excused: excused, readTree: readTree, places: places}
+	made := writtenOperation{rendered: &pmdoc.RenderedDocument{Tree: written.tree, Writer: written.writer, Token: written.token, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout, Schema: schema}, droppedLinks: written.droppedLinks, contentChanged: contentChanged, added: added, newAsks: newAsks, excused: excused, readTree: readTree, places: places}
 	if op.read.warm() {
-		made.rendering = publishedRendering{forkReadMark: op.read, tree: written.tree, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: fork.StateVector()}
+		made.rendering = publishedRendering{forkReadMark: op.read, tree: written.tree, rendered: written.laidOut(schema), forkVector: fork.StateVector()}
 	}
 	return made, nil
 }
@@ -639,10 +638,11 @@ func writtenRendering(written *renderedTree, tree pmdoc.ValidDocument) (now rend
 			now.runs, now.token = written.runs, written.token
 		}
 		if same || written.tree.RendersAs(now.tree) {
-			now.markdown, now.offsets, now.layout = written.markdown, written.offsets, written.layout
+			now.writer, now.markdown, now.offsets, now.layout = written.writer, written.markdown, written.offsets, written.layout
 			return now, nil
 		}
 	}
+	now.writer = pmdoc.RendererVersion
 	now.markdown, now.offsets, now.layout, err = documentRenderingValidWithLayout(tree)
 	if written != nil && now.markdown == written.markdown {
 		now.layout = now.layout.WithReading(written.layout.Reading())
@@ -814,6 +814,7 @@ func (s *Service) serviceTransact(transact func(func(*crdt.Transaction))) (wrapp
 
 type renderedTree struct {
 	tree     *pmdoc.Node
+	writer   int
 	token    string
 	markdown string
 	offsets  []pmdoc.BlockOffset

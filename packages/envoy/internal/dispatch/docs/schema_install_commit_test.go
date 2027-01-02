@@ -20,7 +20,7 @@ import (
 type commitNotePaths struct{ whole, spliced uint64 }
 
 func commitNotePathsOf(service *Service) commitNotePaths {
-	return commitNotePaths{whole: service.renderPaths.noteRendered.Load(), spliced: service.renderPaths.noteIncremental.Load()}
+	return commitNotePaths{whole: service.renderPaths.noteWhole.Load(), spliced: service.renderPaths.noteTouched.Load()}
 }
 
 func watchCommitNotes(t *testing.T, service *Service, id string) <-chan []byte {

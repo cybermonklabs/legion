@@ -279,9 +279,9 @@ func writtenInput(markdown string, parsed *pmdoc.Node, read pmdoc.WrittenReadBac
 	}
 	if !pmdoc.UploadTakesOut(parsed) {
 		proved := read.Rendering()
-		return renderedTree{tree: parsed, markdown: proved.Markdown, offsets: proved.Offsets, layout: proved.Layout}, nil
+		return renderedTree{tree: parsed, writer: pmdoc.RendererVersion, markdown: proved.Markdown, offsets: proved.Offsets, layout: proved.Layout}, nil
 	}
-	written.tree = asUploaded(parsed)
+	written.tree, written.writer = asUploaded(parsed), pmdoc.RendererVersion
 	written.markdown, written.offsets, written.layout, err = renderTreeWithLayout(written.tree)
 	return written, err
 }
@@ -503,7 +503,7 @@ func layoutRenderingOf(schema pmdoc.Schema, tree *pmdoc.Node) (*layoutRendering,
 	if err != nil {
 		return nil, err
 	}
-	return layoutRenderingWith(schema, markdown, offsets, layout), nil
+	return &layoutRendering{writer: pmdoc.RendererVersion, schema: schema, markdown: markdown, offsets: offsets, layout: layout}, nil
 }
 
 func renderedDocumentOf(schema pmdoc.Schema, tree pmdoc.ValidDocument) (*pmdoc.RenderedDocument, error) {
@@ -511,7 +511,7 @@ func renderedDocumentOf(schema pmdoc.Schema, tree pmdoc.ValidDocument) (*pmdoc.R
 	if err != nil {
 		return nil, err
 	}
-	return &pmdoc.RenderedDocument{Tree: tree.Node(), Markdown: markdown, Offsets: offsets, Layout: layout, Schema: schema}, nil
+	return &pmdoc.RenderedDocument{Tree: tree.Node(), Writer: pmdoc.RendererVersion, Markdown: markdown, Offsets: offsets, Layout: layout, Schema: schema}, nil
 }
 
 func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {

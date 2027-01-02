@@ -281,7 +281,7 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 	}
 	outcome.Written = batch.readBack(rendered.Tree, rendered.Markdown, rendered.Offsets)
-	return outcome, written, renderedTree{tree: rendered.Tree, markdown: rendered.Markdown, offsets: rendered.Offsets, layout: rendered.Layout, runs: runs, token: outcome.Token}, nil
+	return outcome, written, renderedTree{tree: rendered.Tree, writer: rendered.Writer, markdown: rendered.Markdown, offsets: rendered.Offsets, layout: rendered.Layout, runs: runs, token: outcome.Token}, nil
 }
 
 func renderedAfter(before *pmdoc.RenderedDocument, schema pmdoc.Schema, tree pmdoc.ValidDocument) (*pmdoc.RenderedDocument, []pmdoc.BlockRun, error) {
@@ -304,7 +304,7 @@ func splicedRendering(before *pmdoc.RenderedDocument, runs []pmdoc.BlockRun, aft
 	if !spliced || before.Schema != pmdoc.ServedSchema() {
 		return nil
 	}
-	return &pmdoc.RenderedDocument{Tree: after, Markdown: markdown, Offsets: offsets, Layout: layout, Schema: before.Schema}
+	return &pmdoc.RenderedDocument{Tree: after, Writer: pmdoc.RendererVersion, Markdown: markdown, Offsets: offsets, Layout: layout, Schema: before.Schema}
 }
 
 func (w *batchWrite) answer(ctx context.Context, err error) (EditOutcome, error) {

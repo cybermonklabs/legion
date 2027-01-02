@@ -500,16 +500,14 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		if attempt.tree != nil {
 			attempt.askBlocks = askBlockIDs(attempt.tree)
 		}
-		if attempt.err == nil {
-			attempt.blocks = blocksWithAsks(doc, attempt.tree)
-		}
+		attempt.blocks = s.readBlocks(doc, attempt.tree)
 		return attempt, schemaMovedFrom(schema)
 	})
 	if err != nil {
 		return err
 	}
 	s.serviceSeams.runAfterLoadRendered(room)
-	rendered, schema, renderErr := loaded.admissionRendering, loaded.schema, loaded.err
+	rendered, renderErr := loaded.admissionRendering, loaded.err
 	switch {
 	case errors.Is(renderErr, ErrDocOutsideSchema):
 		s.log().Warn("dispatch: loaded document outside Proof schema; a replacement from markdown repairs it", "room", room, "error", LoggedError(renderErr))
@@ -555,7 +553,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if gone && !settlementLoads {
 		s.roomReread.roomRemoved(ctx, room)
 	}
-	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), counted, rendered.rendering, loaded.blocks, renderErr, schema)
+	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), counted, loadedText{rendering: rendered.rendering, blocks: loaded.blocks, refused: renderErr, schema: loaded.schema})
 	instance := s.keepInstance(room, doc, counted, &roomClients{retired: retired, refused: refused}, deletes)
 	rendering.cursor, rendering.instance = &instance.cursor, instance
 	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks readAsks) (bool, bool, bool) {

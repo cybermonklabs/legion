@@ -253,7 +253,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, err
 	}
 	written, err := s.writeVersionTx(ctx, tx, artifactID, renderedTree{
-		tree: tree, markdown: canonical, offsets: offsets, schema: rebuilt.rendered.schema,
+		tree: tree, writer: pmdoc.RendererVersion, markdown: canonical, offsets: offsets, schema: rebuilt.rendered.schema,
 		again: func() (renderedTree, error) {
 			return renderStorable(ctx, tx, artifactID, func() (*pmdoc.Node, error) { return stateTree(rebuilt.seed) })
 		},

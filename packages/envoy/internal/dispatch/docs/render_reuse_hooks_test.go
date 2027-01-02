@@ -57,7 +57,7 @@ func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 			t.Fatal("the write never read its fork")
 		}
 		sh.check(t)
-		m.expect(t, renderPaths{beforeFromRoom: 1, noteRendered: 2})
+		m.expect(t, renderPaths{beforeFromRoom: 1, noteTouched: 2})
 		sh.versions(t, write)
 		if warned := strings.Count(logs.String()[mark:], updatedOutside); warned != 2 {
 			t.Errorf("%d %q WARNs, want 2:\n%s", warned, updatedOutside, logs.String()[mark:])

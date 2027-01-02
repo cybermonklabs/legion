@@ -32,23 +32,23 @@ func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint
 		})
 		return point, pointRead{}, false, nil
 	}
-	schema := pmdoc.ServedSchema()
 	live.View(func(view *crdt.ApplyView) {
 		point.seq = rendering.seq
 		read.mark = forkReadMark{roomPoint: point}
-		if rendering.rendering.madeUnder(schema) {
-			read.rendering = rendering.withSettledReading()
-		}
 		take(point, view)
 	})
 	return point, read, s.drainReadPoint(room, rendering, point.seq), nil
 }
 
 func (s *Service) pointNow(room string, live *crdt.Doc) (roomPoint, pointRead, error) {
-	point, read, settles, err := s.atPoint(room, live, func(roomPoint, *crdt.ApplyView) {})
+	var at textPoint
+	point, read, settles, err := s.atPoint(room, live, func(roomPoint, *crdt.ApplyView) {
+		at = s.textPointOf(live)
+	})
 	if settles {
 		s.scheduleSettle(room)
 	}
+	read.at = at
 	return point, read, err
 }
 
@@ -75,12 +75,13 @@ func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, poi
 
 func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, at *roomPoint) (*crdt.Doc, roomPoint, pointRead, error) {
 	var fork *crdt.Doc
+	var text textPoint
 	point, read, settles, err := s.atPoint(room, live, func(point roomPoint, view *crdt.ApplyView) {
 		if at != nil && *at != point {
 			return
 		}
 		s.commitHooks.forkPointPosition(room)
-		fork = view.Clone(forkOptions(client)...)
+		fork, text = view.Clone(forkOptions(client)...), s.textPointOf(live)
 	})
 	if settles {
 		s.scheduleSettle(room)
@@ -91,28 +92,30 @@ func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, a
 	case at != nil && *at != point:
 		return nil, roomPoint{}, pointRead{}, errForkReleased
 	}
-	read.mark.noPendingDeletes = fork.PendingStats().DeleteRanges == 0
+	read.at, read.mark.noPendingDeletes = text, fork.PendingStats().DeleteRanges == 0
 	return fork, point, read, nil
 }
 
-func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, roomPoint, bool, error) {
+func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, roomPoint, textPoint, bool, error) {
 	if live == nil {
-		return nil, roomPoint{}, false, errDocUnloaded
+		return nil, roomPoint{}, textPoint{}, false, errDocUnloaded
 	}
 	fragment := s.fragmentOf(live)
 	var snapshot *pmdoc.Node
+	var at textPoint
 	var readErr error
 	point, _, settles, err := s.atPoint(room, live, func(_ roomPoint, view *crdt.ApplyView) {
+		at = s.textPointOf(live)
 		snapshot, readErr = pmdoc.ReadOwnedInView(view, fragment)
 	})
 	if err != nil {
-		return nil, roomPoint{}, settles, err
+		return nil, roomPoint{}, textPoint{}, settles, err
 	}
 	valid, validErr := validOwnedTree(snapshot, readErr)
 	if validErr != nil {
-		return nil, point, settles, validErr
+		return nil, point, textPoint{}, settles, validErr
 	}
-	return valid.Node(), point, settles, nil
+	return valid.Node(), point, at, settles, nil
 }
 
 func stateTree(state []byte) (*pmdoc.Node, error) {

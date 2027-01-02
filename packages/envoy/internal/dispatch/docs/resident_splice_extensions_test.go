@@ -53,5 +53,5 @@ func TestResidentBrowserSpliceExtensionsCountWholeRenders(t *testing.T) {
 	})
 	waitForLandedAppends(t, service, artifactID)
 	shadow.check(t)
-	measure.expect(t, renderPaths{noteIncremental: 4})
+	measure.expect(t, renderPaths{noteTouched: 4})
 }

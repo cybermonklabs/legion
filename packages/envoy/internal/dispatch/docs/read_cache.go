@@ -316,7 +316,7 @@ func buildDocumentRead(artifactID string, stamp DocumentStamp, schema pmdoc.Sche
 	return read, nil
 }
 
-func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (*documentRead, error) {
+func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *pmdoc.RenderedDocument) (*documentRead, error) {
 	paths, rows, err := tree.BlockPathsAndTableRows()
 	if err != nil {
 		return nil, err

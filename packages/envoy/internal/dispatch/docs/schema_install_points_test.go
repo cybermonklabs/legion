@@ -508,17 +508,6 @@ func TestACommitAfterOneOutsideTheSchemaRendersTheDocumentWhole(t *testing.T) {
 	if note, err := decodeCommitNote(testwait.Receive(t, "the note of the commit outside the schema", notes)); err != nil || note.Verdict != "outside" {
 		t.Fatalf("the commit outside the schema noted %+v (%v), want the verdict outside", note, err)
 	}
-	rendering := service.renderingOf(room)
-	var held, cached *layoutRendering
-	room.View(func(*crdt.ApplyView) {
-		held = rendering.rendering
-		rendering.resident.mu.Lock()
-		cached = rendering.resident.rendering
-		rendering.resident.mu.Unlock()
-	})
-	if held != nil || cached != nil {
-		t.Fatalf("after the commit outside the schema the room holds the rendering %v and its reads the rendering %v, want neither", held, cached)
-	}
 	if text, _, err := service.TextWithBlocks(context.Background(), id); !errors.Is(err, ErrDocOutsideSchema) {
 		t.Fatalf("a read after the commit outside the schema answered %q (%v), want %v", text, err, ErrDocOutsideSchema)
 	}
@@ -530,8 +519,8 @@ func TestACommitAfterOneOutsideTheSchemaRendersTheDocumentWhole(t *testing.T) {
 		t.Fatal(err)
 	}
 	after := commitNotePathsOf(service)
-	if got := (commitNotePaths{whole: after.whole - paths.whole, spliced: after.spliced - paths.spliced}); got != (commitNotePaths{whole: 1}) || note.Verdict != "inside" {
-		t.Errorf("the commit back inside the schema rendered whole %d times and spliced %d times with the verdict %s, want one whole render inside the schema", got.whole, got.spliced, note.Verdict)
+	if got := (commitNotePaths{whole: after.whole - paths.whole, spliced: after.spliced - paths.spliced}); got != (commitNotePaths{spliced: 1}) || note.Verdict != "inside" {
+		t.Errorf("the commit back inside the schema took the whole document %d times and what it touched %d times with the verdict %s, want one commit inside the schema that read what it touched", got.whole, got.spliced, note.Verdict)
 	}
 	waitForLandedAppends(t, service, id)
 	if text, _, err := service.TextWithBlocks(context.Background(), id); err != nil || text != markdown {

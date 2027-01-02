@@ -20,7 +20,7 @@ func settlementTreeReads(t *testing.T, at corpusRoom) error {
 		t.Fatalf("%s: read the room's point: %v", at.stage, err)
 	}
 	want, wantErr := stateTree(state)
-	got, gotPoint, _, gotErr := at.service.treePoint(at.room, at.live)
+	got, gotPoint, _, _, gotErr := at.service.treePoint(at.room, at.live)
 	if describeError(gotErr) != describeError(wantErr) {
 		t.Fatalf("%s: the tree read answered %s, want the read point's %s", at.stage, describeError(gotErr), describeError(wantErr))
 	}
@@ -115,7 +115,7 @@ func TestTheSettlementTreeReadOfAResidentRoomMatchesTheReadPointsTree(t *testing
 		t.Fatalf("read the room's point: %v", err)
 	}
 	want, wantErr := stateTree(encoded)
-	got, gotPoint, _, gotErr := service.treePoint(artifactID, live)
+	got, gotPoint, _, _, gotErr := service.treePoint(artifactID, live)
 	if describeError(gotErr) != describeError(wantErr) {
 		t.Fatalf("the tree read answered %s, want the read point's %s", describeError(gotErr), describeError(wantErr))
 	}

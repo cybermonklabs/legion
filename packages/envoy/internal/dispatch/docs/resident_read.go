@@ -2,6 +2,8 @@ package docs
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/reearth/ygo/crdt"
@@ -13,9 +15,8 @@ type residentRendering struct {
 	mu         sync.Mutex
 	generation uint64
 	entry      *documentRead
-	rendering  *layoutRendering
 	flight     *residentReadFlight
-	blocks     int
+	blockBytes int64
 	charged    int64
 }
 
@@ -41,39 +42,20 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 	return answer.read, answer.tree, err
 }
 
-func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, wantAskTree bool, schema pmdoc.Schema) (read *documentRead, tree *pmdoc.Node, err error) {
+func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, wantAskTree bool, schema pmdoc.Schema) (*documentRead, *pmdoc.Node, error) {
 	cache := &r.resident
 	cache.mu.Lock()
-	read = cache.entry
+	read := cache.entry
 	cache.mu.Unlock()
 	if read != nil && read.schema == schema && (!wantAskTree || !read.holdsAsk) {
 		return read, nil, nil
 	}
 
 	var flight *residentReadFlight
-	var flightTree *pmdoc.Node
-	var lead bool
-	defer func() {
-		if !lead {
-			return
-		}
-		flight.read, flight.tree, flight.err = read, flightTree, err
-		flight.panicValue = recover()
-		cache.mu.Lock()
-		if cache.flight == flight {
-			cache.entry, cache.flight = read, nil
-			r.chargeKeptLocked()
-		}
-		close(flight.done)
-		cache.mu.Unlock()
-		if flight.panicValue != nil {
-			panic(flight.panicValue)
-		}
-	}()
-
 	var snapshot *pmdoc.Node
-	var rendered *layoutRendering
-	var moved error
+	var at textPoint
+	var readErr, moved error
+	lead := false
 	live.View(func(view *crdt.ApplyView) {
 		cache.mu.Lock()
 		if moved = schemaMovedFrom(schema); moved != nil {
@@ -87,7 +69,7 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 		if read != nil {
 			cache.mu.Unlock()
 			if wantAskTree && read.holdsAsk {
-				snapshot, err = pmdoc.ReadOwnedInView(view, r.fragment)
+				snapshot, readErr = pmdoc.ReadOwnedInView(view, r.fragment)
 			}
 			return
 		}
@@ -97,68 +79,82 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 		}
 		flight = &residentReadFlight{schema: schema, done: make(chan struct{})}
 		cache.flight, lead = flight, true
-		rendered = cache.rendering
 		cache.mu.Unlock()
 		r.paths.residentReadBuilds.Add(1)
-		snapshot, err = pmdoc.ReadOwnedInView(view, r.fragment)
+		at = r.textPoint()
+		snapshot, readErr = pmdoc.ReadOwnedInView(view, r.fragment)
 	})
-	if moved != nil {
+	switch {
+	case moved != nil:
 		return nil, nil, moved
-	}
-	if read != nil {
-		if !wantAskTree || !read.holdsAsk {
-			return read, nil, nil
-		}
-		valid, validErr := validOwnedTree(snapshot, err)
-		if validErr != nil {
-			return nil, nil, validErr
+	case read != nil && (!wantAskTree || !read.holdsAsk):
+		return read, nil, nil
+	case read != nil:
+		valid, err := validOwnedTree(snapshot, readErr)
+		if err != nil {
+			return nil, nil, err
 		}
 		return read, valid.Node(), nil
-	}
-	if !lead {
+	case lead:
+		go r.buildResidentRead(flight, at, snapshot, readErr)
+	default:
 		r.paths.residentReadJoins.Add(1)
-		select {
-		case <-ctx.Done():
-			return nil, nil, ctx.Err()
-		case <-flight.done:
-			if flight.panicValue != nil {
-				panic(flight.panicValue)
-			}
-			if flight.read != nil && !wantAskTree {
-				return flight.read, nil, flight.err
-			}
-			return flight.read, flight.tree, flight.err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	case <-flight.done:
+	}
+	if flight.panicValue != nil {
+		panic(flight.panicValue)
+	}
+	if flight.read != nil && !wantAskTree {
+		return flight.read, nil, flight.err
+	}
+	return flight.read, flight.tree, flight.err
+}
+
+func (r *roomRendering) buildResidentRead(flight *residentReadFlight, at textPoint, snapshot *pmdoc.Node, readErr error) {
+	cache := &r.resident
+	defer func() {
+		flight.panicValue = recover()
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		if cache.flight == flight {
+			cache.entry, cache.flight = flight.read, nil
+			r.chargeKeptLocked()
 		}
+		close(flight.done)
+	}()
+	flight.read, flight.tree, flight.err = r.residentReadOf(flight.schema, at, snapshot, readErr)
+	if moved := schemaMovedFrom(flight.schema); moved != nil {
+		flight.read, flight.tree, flight.err = nil, nil, moved
 	}
-	valid, validErr := validOwnedTree(snapshot, err)
-	if validErr != nil {
-		if moved := schemaMovedFrom(schema); moved != nil {
-			return nil, nil, moved
-		}
-		return nil, nil, validErr
-	}
-	rebuilt := rendered != nil && !rendered.madeUnder(schema)
-	if rebuilt {
-		rendered, err = layoutRenderingOf(schema, valid.Node())
-	}
-	if err == nil {
-		read, err = assembleDocumentRead(valid, rendered)
-	}
-	if moved := schemaMovedFrom(schema); moved != nil {
-		return nil, nil, moved
-	}
+}
+
+func (r *roomRendering) residentReadOf(schema pmdoc.Schema, at textPoint, snapshot *pmdoc.Node, readErr error) (*documentRead, *pmdoc.Node, error) {
+	valid, err := validOwnedTree(snapshot, readErr)
 	if err != nil {
-		flightTree = valid.Node()
-		return nil, flightTree, nil
+		return nil, nil, err
+	}
+	text, err := at.text(r.serving, valid.Node())
+	var read *documentRead
+	if err == nil {
+		read, err = assembleDocumentRead(valid, text.Document)
+	}
+	switch {
+	case errors.Is(err, ErrServiceUnavailable):
+		return nil, nil, err
+	case err != nil && r.serving.Err() != nil:
+		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+	case err != nil:
+		return nil, valid.Node(), nil
 	}
 	r.hooks.residentBuildPublish(r.room)
 	read.schema = schema
 	read.weight = read.measure()
-	if read.holdsAsk {
-		flightTree = valid.Node()
-		if wantAskTree {
-			tree = flightTree
-		}
+	if !read.holdsAsk {
+		return read, nil, nil
 	}
-	return read, tree, nil
+	return read, valid.Node(), nil
 }

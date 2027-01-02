@@ -5,6 +5,8 @@ import (
 	"sync"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomtext"
 )
 
 type roomShadow struct {
@@ -19,9 +21,10 @@ type roomShadow struct {
 
 	mu        sync.Mutex
 	doc       *crdt.Doc
-	markdown  *string
+	shown     []roomtext.Block
+	known     bool
 	installed bool
-	rendered  bool
+	measured  bool
 	repaired  int
 	released  bool
 }
@@ -45,7 +48,7 @@ func (sh *roomShadow) unsharedFork() bool {
 	}
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
-	return !sh.installed || (sh.released && !sh.rendered)
+	return !sh.installed || (sh.released && !sh.measured)
 }
 
 func (s *Service) installShadowLocked(room string, state *roomState, shadow *roomShadow) {
@@ -136,7 +139,7 @@ func (sh *roomShadow) release() {
 		return
 	}
 	sh.mu.Lock()
-	sh.doc, sh.markdown, sh.released = nil, nil, true
+	sh.doc, sh.shown, sh.known, sh.released = nil, nil, false, true
 	sh.mu.Unlock()
 }
 
@@ -209,21 +212,21 @@ func (sh *roomShadow) measure(room string, class *queuedClass, repairs []shadowR
 	if sh.released {
 		return class.contentChanged
 	}
-	if !sh.rendered {
-		sh.rendered = true
-		sh.renderLocked()
+	if !sh.measured {
+		sh.measured = true
+		sh.readLocked()
 	}
 	if sh.repaired < len(repairs) && repairs[sh.repaired].seq < class.seq {
 		for sh.repaired < len(repairs) && repairs[sh.repaired].seq < class.seq {
 			sh.applyLocked(room, repairs[sh.repaired].update)
 			sh.repaired++
 		}
-		sh.renderLocked()
+		sh.readLocked()
 	}
-	before := sh.markdown
+	before, known := sh.shown, sh.known
 	sh.applyLocked(room, class.update)
-	sh.renderLocked()
-	changed := before == nil || sh.markdown == nil || *before != *sh.markdown
+	sh.readLocked()
+	changed := !known || !sh.known || !roomtext.SameContent(before, sh.shown)
 	class.shadowed, class.shadowChanged = true, changed
 	return changed
 }
@@ -238,14 +241,14 @@ func (sh *roomShadow) applyLocked(room string, update []byte) {
 	}
 }
 
-func (sh *roomShadow) renderLocked() {
-	sh.markdown = nil
+func (sh *roomShadow) readLocked() {
+	sh.shown, sh.known = nil, false
 	if sh.doc == nil {
 		return
 	}
-	markdown, err := renderFragmentMarkdown(sh.doc.GetXmlFragment(fragmentName))
+	tree, err := readFragmentForRendering(sh.doc.GetXmlFragment(fragmentName))
 	if err != nil {
 		return
 	}
-	sh.markdown = &markdown
+	sh.shown, sh.known = shownBy(tree), true
 }

@@ -33,7 +33,7 @@ func BenchmarkSettlementTreeRead(b *testing.B) {
 			benchmarkRendering(b, service, "bench", live)
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, _, _, err := service.treePoint("bench", live); err != nil {
+				if _, _, _, _, err := service.treePoint("bench", live); err != nil {
 					b.Fatal(err)
 				}
 			}

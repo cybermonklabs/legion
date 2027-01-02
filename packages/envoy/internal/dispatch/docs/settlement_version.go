@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomtext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -20,18 +21,17 @@ import (
 
 func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	s, room, state, tx, ledger := st.service, st.room, st.state, st.tx, st.ledger
-	markdown, offsets, layout, err := st.markdown, st.offsets, st.layout, st.renderErr
 	reused := st.versioned == st.read && !st.reconciliation.changedTree()
 	s.serviceSeams.runBeforeSettleVersionRender(room, st.read, reused)
 	if !reused {
-		markdown, offsets, layout, err = renderTreeWithLayout(st.versioned)
+		st.text, st.textErr = textInTransaction(ctx, st.versionedText, st.versioned)
 	}
 	var staged stagedVersion
+	err := st.textErr
 	if err == nil {
-		staged, err = s.stageVersion(ctx, room, renderedTree{
-			tree: st.versioned, markdown: markdown, offsets: offsets, layout: layout, schema: ledger.schemaOf(room),
-			again: func() (renderedTree, error) { return st.versionAgain(ctx) },
-		}, nil)
+		written := st.writtenVersion()
+		written.again = func() (renderedTree, error) { return st.versionAgain(ctx) }
+		staged, err = s.stageVersion(ctx, room, written, nil)
 	}
 	if err != nil {
 		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
@@ -105,8 +105,16 @@ func (st *settlement) versionAgain(ctx context.Context) (renderedTree, error) {
 	if err := st.readVersion(ctx, true); err != nil {
 		return renderedTree{}, err
 	}
-	markdown, offsets, layout, err := renderTreeWithLayout(st.versioned)
-	return renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets, layout: layout, schema: st.ledger.schemaOf(st.room)}, err
+	if st.text, st.textErr = textInTransaction(ctx, st.versionedText, st.versioned); st.textErr != nil {
+		return renderedTree{}, st.textErr
+	}
+	return st.writtenVersion(), nil
+}
+
+func (st *settlement) writtenVersion() renderedTree {
+	written := treeOfText(st.text, st.versioned)
+	written.schema = st.ledger.schemaOf(st.room)
+	return written
 }
 
 func (st *settlement) storeReading() {
@@ -127,9 +135,14 @@ func (st *settlement) storeReading() {
 	if stands || s.serving.Err() != nil {
 		return
 	}
-	reading := pmdoc.ReadWhole(rendered.tree, rendered.markdown)
-	if rendering := s.renderingOf(st.doc); rendering != nil && reading.Known() {
-		rendering.settle(settledReading{seq: st.versionedAt, reading: reading})
+	reading := rendered.layout.Reading()
+	if rendered.writer == pmdoc.RendererVersion {
+		reading = pmdoc.ReadWhole(rendered.tree, rendered.markdown)
+	}
+	if text := st.text; reading.Known() && text.Document.Markdown == rendered.markdown {
+		document := documentOf(text, nil)
+		document.Layout = document.Layout.WithReading(reading)
+		st.versionedText.room.text.Publish(&roomtext.Text{Position: st.versionedAt, Document: document, Blocks: text.Blocks})
 	}
 	record, known := rendered.layout.WithReading(reading).ReadingRecord(rendered.markdown)
 	if !known {

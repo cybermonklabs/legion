@@ -134,7 +134,7 @@ func renderStorable(ctx context.Context, tx pgx.Tx, artifactID string, read func
 	if err != nil {
 		return renderedTree{}, err
 	}
-	return renderedTree{tree: storable, markdown: markdown, offsets: offsets, schema: schema, otherTree: storable != tree}, nil
+	return renderedTree{tree: storable, writer: pmdoc.RendererVersion, markdown: markdown, offsets: offsets, schema: schema, otherTree: storable != tree}, nil
 }
 
 func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {
@@ -224,7 +224,7 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 			if err != nil {
 				return renderedTree{}, authorCapture{}, err
 			}
-			rendered = renderedTree{tree: tree, markdown: markdown, offsets: offsets, schema: rendered.schema, otherTree: true}
+			rendered = renderedTree{tree: tree, writer: pmdoc.RendererVersion, markdown: markdown, offsets: offsets, schema: rendered.schema, otherTree: true}
 		}
 	} else if rendered, err = render(); err != nil {
 		return renderedTree{}, authorCapture{}, err
