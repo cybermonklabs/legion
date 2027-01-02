@@ -53,6 +53,10 @@ func queryOne[T any](t *testing.T, ctx context.Context, database *store.Store, w
 	return value
 }
 
+func recordsTheCursor(data pgx.TraceQueryStartData) bool {
+	return strings.Contains(data.SQL, "update moved_posts_copy set step")
+}
+
 const projectKeysOfAttempts = `'{project_key,owner,parties,target_project_keys,target_owner_required,target_parties,copied_project_keys,copied_owner_required,copied_parties}'::text[]`
 
 const copiedDifferences = `
@@ -244,11 +248,8 @@ func TestAWriteOfTheReleaseBeforeWaitsForOneBatchOfProductionsSize(t *testing.T)
 	writerPID := int32(writer.PgConn().PID())
 	const edit = "The first post, edited while its batch was open."
 	edited := make(chan error, 1)
-	recordsItsCursor := func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "update moved_posts_copy set step")
-	}
 	gate := storetest.NewStatementGate()
-	gate.Arm(recordsItsCursor, func(_ context.Context, batch *pgx.Conn) {
+	gate.Arm(recordsTheCursor, func(_ context.Context, batch *pgx.Conn) {
 		go func() {
 			_, err := writer.Exec(ctx, `update messages set body = $2, edited_at = now() where id = $1`, movedFirstPost, edit)
 			edited <- err
@@ -645,6 +646,88 @@ func TestOnePostsWorkCanOutlastTheLockBound(t *testing.T) {
 	}
 	if body := queryOne[string](t, ctx, database, "the slow post's comment", `select body from comments where id = $1`, movedFirstPost); body != "The first post." {
 		t.Errorf("the slow post reads %q, want its complete body", body)
+	}
+}
+
+// TestTheCopyReadsNoOtherOwnersVectors runs a batch of the copy over embeddings of which one row in
+// eight has its vector. For each new comment a trigger asks whether the comment has a vector
+// (meaning_vectors_queue_owner_if_source). PostgreSQL expects embeddings_vector_model to hold few of
+// these rows, so the custom plan of that question fetches every row that has a vector, and
+// plan_cache_mode = auto keeps that plan too, since it expects the generic one to cost more. The
+// generic plan looks the comment up by its id. Of the other rows it reads at most their entries in
+// that index, hundreds to a page, and fetches none. The test counts the pages of embeddings and of
+// its indexes that the batch read for each comment. Before the copy it has the custom plan read them
+// all: where it no longer does, the copy needs no generic plan, and this test can go.
+//
+// Production change that fails it: a copy whose triggers plan under force_custom_plan or auto.
+func TestTheCopyReadsNoOtherOwnersVectors(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, _ := movedPostsBeforeTheCopy(t)
+	const vectors, pagesOfAComment = 200, 50
+	const pagesRead = `
+		select sum(pg_stat_get_xact_blocks_fetched(read.id))::bigint from (
+			select 'embeddings'::regclass::oid union all select indexrelid from pg_index where indrelid = 'embeddings'::regclass
+		) read (id)`
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{
+			`set local session_replication_role = replica`,
+			fmt.Sprintf(`insert into embeddings (kind, id, text_snapshot, content_hash, model, embedding)
+				select 'comment_block', 'comment/' || md5(n::text)::uuid || '#b1', repeat('A survey of the harbour. ', 40), 'v1',
+					case when n %% 8 = 0 then 'a model' end, case when n %% 8 = 0 then array_fill(0.01::real, array[1536])::vector end
+				from generate_series(1, %d) n`, 8*vectors),
+			`analyze embeddings`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write the embeddings of other comments: %v", err)
+	}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		var before, after int
+		if err := tx.QueryRow(ctx, pagesRead).Scan(&before); err != nil {
+			return err
+		}
+		for _, statement := range []string{
+			`set local plan_cache_mode = force_custom_plan`,
+			`select meaning_vectors_queue_owner_if_source('comment_block', 'comment/` + movedFirstPost + `')`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		if err := tx.QueryRow(ctx, pagesRead).Scan(&after); err != nil {
+			return err
+		}
+		if after-before < vectors {
+			t.Errorf("the custom plan read %d pages for one comment, want one or more for each of the %d rows with a vector", after-before, vectors)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("ask for one comment's vector under a custom plan: %v", err)
+	}
+
+	var made, pages int
+	gate := storetest.NewStatementGate()
+	gate.Arm(recordsTheCursor, func(ctx context.Context, batch *pgx.Conn) {
+		if err := batch.QueryRow(ctx, `select (select count(*) from comments), (`+pagesRead+`)`).Scan(&made, &pages); err != nil {
+			t.Errorf("count the pages that the batch read: %v", err)
+		}
+	})
+	if _, err := store.CopyMovedPosts(ctx, storetest.Traced(t, database.Pool, gate, nil), store.MovedPostsCopy{
+		StopAt: store.MovedPostsCopyStop{Step: store.MovedPostsCopyComments, Batches: 1},
+	}); err != nil {
+		t.Fatalf("run a batch of the copy: %v", err)
+	}
+	t.Logf("the batch made %d comments and read %d pages of embeddings", made, pages)
+	if made == 0 || pages < made {
+		t.Fatalf("the batch made %d comments and read %d pages of embeddings, want some comments and a page or more for each", made, pages)
+	}
+	if pages > made*pagesOfAComment {
+		t.Errorf("the batch read %d pages of embeddings for %d comments, want %d at most for each", pages, made, pagesOfAComment)
 	}
 }
 

@@ -64,7 +64,10 @@ var movedPostsCopySteps = []copyStep{
 		  where $1::uuid is null or m.id > $1::uuid
 		  order by m.id limit $2
 		),
-		made as materialized (select message_comments_make((select array_agg(b.id) from batch b)))
+		made as materialized (
+		  select message_comments_make((select array_agg(b.id) from batch b))
+		  where set_config('plan_cache_mode', 'force_generic_plan', true) is not null
+		)
 		select count(*) over (), batch.id::text from batch cross join made order by batch.id desc limit 1`},
 	{name: "going_request_posts", keys: 2, batch: 5000, sql: `
 		with batch as (
@@ -419,8 +422,7 @@ func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep)
 	if done || current == movedPostsCopyEnded {
 		return copyBatchResult{}, nil
 	}
-	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true),
-		set_config('plan_cache_mode', 'force_custom_plan', true)`, movedPostsBatchLockTimeout); err != nil {
+	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, movedPostsBatchLockTimeout); err != nil {
 		return copyBatchResult{}, fmt.Errorf("set up a batch of the copy of the moved posts: %w", err)
 	}
 	index := 0
@@ -448,9 +450,10 @@ func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep)
 		scan = append(scan, &last[i])
 	}
 	write := &pgx.Batch{}
-	restore := func() {}
+	restorePlans := QueuePlanCacheMode(write, "force_custom_plan")
+	restoreTimeout := func() {}
 	if bounded {
-		restore = QueueStatementTimeout(write, MovedPostsLockBound)
+		restoreTimeout = QueueStatementTimeout(write, MovedPostsLockBound)
 	}
 	write.Queue(step.sql, args...).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(scan...); !errors.Is(err, pgx.ErrNoRows) {
@@ -458,7 +461,8 @@ func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep)
 		}
 		return nil
 	})
-	restore()
+	restoreTimeout()
+	restorePlans()
 	if err := tx.SendBatch(ctx, write).Close(); err != nil {
 		if bounded {
 			err = PastLockBound(ctx, err)
