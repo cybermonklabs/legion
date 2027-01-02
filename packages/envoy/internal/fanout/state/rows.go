@@ -32,6 +32,9 @@ const (
 	// pullFull is how the server ends a pull whose next message does not fit in pullBytes any more, for
 	// which the client has no error of its own.
 	pullFull = "Exceeds MaxBytes"
+	// pullDone is what the server sends behind the last message of a pull that leaves some of pullBytes. The client doesn't
+	// wait for it, so it can come to the next pull, and ends that one. The messages of that pull then wait for the one after.
+	pullDone = "Batch Completed"
 )
 
 // EntryKind tells a session's row from its behind mark.
@@ -189,6 +192,9 @@ func (p *pass) pull(ctx context.Context, pulls *nats.Subscription, wait time.Dur
 		}
 	}
 	err = batch.Error()
+	if err != nil && strings.Contains(err.Error(), pullDone) {
+		return nil
+	}
 	if p.delivered == before {
 		return errors.Join(errors.New("a pull brought nothing"), err)
 	}

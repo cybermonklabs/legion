@@ -7,11 +7,18 @@ import {
   DialogTrigger,
   Field,
   Input,
+  Listbox,
+  ListboxOption,
   NOTICE_LAYER,
+  Popover,
+  PopoverPopup,
+  PopoverTrigger,
 } from "@legion/design/ui";
 import { useState } from "react";
 
 export const title = "Dialog keys";
+
+const OWNERS = ["Ada", "Grace"];
 
 export function Page() {
   const [notice, setNotice] = useState("A write was refused.");
@@ -26,6 +33,18 @@ export function Page() {
           <Field label="Name">
             <Input />
           </Field>
+          <Popover>
+            <PopoverTrigger>Owner</PopoverTrigger>
+            <PopoverPopup aria-label="Owner">
+              <Listbox aria-label="Owners">
+                {OWNERS.map((owner) => (
+                  <ListboxOption active={false} key={owner} mark="check" selected={false}>
+                    {owner}
+                  </ListboxOption>
+                ))}
+              </Listbox>
+            </PopoverPopup>
+          </Popover>
           <DialogClose>Close</DialogClose>
         </DialogPopup>
       </Dialog>

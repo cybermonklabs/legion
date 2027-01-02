@@ -59,6 +59,7 @@ type API interface {
 	MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error)
 	VerifyQuoteSnapshot(ctx context.Context, artifactID string, encoded []byte) error
 	VerifyMark(ctx context.Context, artifactID string, kind MarkKind, id string) (Anchored, error)
+	PreviewAskAnchor(ctx context.Context, artifactID string, input model.AnchorInput, actor model.Actor) error
 	SuggestionKind(ctx context.Context, artifactID, id string) (string, error)
 	AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replaceWith string, actor model.Actor) error
 	RejectSuggestion(ctx context.Context, artifactID, commentID, markID string, actor model.Actor) error

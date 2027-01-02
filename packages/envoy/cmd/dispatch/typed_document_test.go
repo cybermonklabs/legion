@@ -35,9 +35,9 @@ func makeTypedDocument(t *testing.T, p *dispatchProcess, built, issue, title str
 
 func removeTypedDocument(t *testing.T, p *dispatchProcess, built string, document typedDocument) {
 	t.Helper()
-	answer := p.send(t, http.MethodDelete, "/api/v1/artifacts/"+document.id, "", asUser(dispatchTestLogin))
+	answer := p.send(t, http.MethodDelete, "/api/v2/artifacts/"+document.id, "", asUser(dispatchTestLogin))
 	if answer.status != http.StatusNoContent {
-		t.Fatalf("%s: DELETE /api/v1/artifacts/%s answers %s, want 204", built, document.id, answer)
+		t.Fatalf("%s: DELETE /api/v2/artifacts/%s answers %s, want 204", built, document.id, answer)
 	}
 	t.Logf("%s removed %s (%s)", built, document.id, document.ref)
 }

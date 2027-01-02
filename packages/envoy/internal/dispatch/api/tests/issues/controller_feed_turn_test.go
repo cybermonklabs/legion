@@ -209,6 +209,55 @@ func TestAWriteThatFeedsAControllerWaitsForItsProjectWithoutItsIssue(t *testing.
 	}
 }
 
+func TestAPriorityWriteWaitsForAControllersProjectWithoutItsPriority(t *testing.T) {
+	t.Parallel()
+	for _, write := range []struct {
+		name, method string
+		body         map[string]any
+		want         int
+	}{
+		{"a rename", http.MethodPatch, map[string]any{"title": "The board of today"}, http.StatusOK},
+		{"a move", http.MethodPatch, map[string]any{"rank": map[string]any{"before": "first"}}, http.StatusOK},
+		{"a deletion", http.MethodDelete, nil, http.StatusNoContent},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database := testserver.NewTestHandlerWithStore(t)
+			apitest.CreateTestProject(t, handler, "TEAM")
+			apitest.PublishControllers(t, database, "TEAM")
+			for _, id := range []string{"first", "board"} {
+				apitest.CreateTestPriority(t, handler, map[string]any{"id": id, "title": id}, "alice")
+			}
+			apitest.RequireTaken(t, "create an issue that serves the priority", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": "TEAM", "title": "An issue", "advances": []string{"board"}}, "alice"), http.StatusCreated)
+			since := newestEventID(t, database)
+			elsewhere := storetest.SecondProcess(t, database)
+			holder := holdFeedRow(t, elsewhere, "TEAM")
+
+			before := apitest.Acquires(database)
+			answered := apitest.ServeRequest(t, handler, write.method, "/api/v2/priorities/board", write.body, "alice")
+			testwait.Until(t, write.name+" to wait for the project", func() (string, bool) {
+				atLock, err := storetest.CountLockWaits(t.Context(), elsewhere, "%")
+				if err != nil {
+					t.Fatalf("count the waits at a lock: %v", err)
+				}
+				taken := apitest.Acquires(database) - before
+				return fmt.Sprintf("%d wait at a lock, and the server took a connection %d times", atLock, taken), atLock > 0 || taken >= 20
+			})
+			if _, err := holder.Exec(testwait.Context(t), `select 1 from priority_nodes where id = 'board' for update`); err != nil {
+				t.Fatalf("the holder of the project takes the priority, which the waiting write must not keep: %v", err)
+			}
+			if err := holder.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the other write: %v", err)
+			}
+			apitest.RequireTaken(t, write.name, apitest.AwaitResponse(t, answered), write.want)
+			if feeds := feedsSince(t, database, since)["TEAM"]; len(feeds) == 0 {
+				t.Error("the write told TEAM's controller nothing, so it never needed the row it waited for")
+			}
+		})
+	}
+}
+
 func TestManyClosesThatWaitForTheirProjectUseFewConnections(t *testing.T) {
 	t.Parallel()
 	const closes, places = 20, 8
