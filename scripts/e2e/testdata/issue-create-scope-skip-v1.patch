@@ -1,19 +1,40 @@
 --- a/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
 +++ b/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
-@@ -17,3 +17,3 @@
+@@ -14,8 +14,8 @@ func IssueCreateScopeRefusal(message string) *apicode.Refused {
+ 	return refusal
+ }
+ 
 -func refusesIssueCreator(s *Server, _ *http.Request, actor model.Actor, _ bool) bool {
 -	return s.Deps.IssueCreateScope && !actor.Credential.Holds(model.ScopePerson) && !actor.Credential.Holds(model.ScopeIssueCreate)
 +func refusesIssueCreator(s *Server, r *http.Request, actor model.Actor, _ bool) bool {
 +	return s.Deps.IssueCreateScope && r.URL.Path != "/api/v1/issues" && !actor.Credential.Holds(model.ScopePerson) && !actor.Credential.Holds(model.ScopeIssueCreate)
  }
+ 
+ func refuseIssueCreateWithNeitherScope(s *Server, w http.ResponseWriter, r *http.Request, _ routing.Caller) {
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
 +++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
-@@ -120,7 +120,7 @@
- 		return
- 	}
- 	input.Project = strings.TrimSpace(input.Project)
--	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, caller, input.Project,
-+	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope && r.URL.Path != "/api/v1/issues", caller, input.Project,
- 		outage == nil, outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+@@ -71,6 +71,7 @@ type CreateIssueInput struct {
+ 	Needs     json.RawMessage `json:"needs"`
+ 	BlockedBy json.RawMessage `json:"blocked_by"`
+ 	waits     core.IssueWaitsInput
++	unchecked bool
+ 	// Advances is the priorities the new issue advances, a list of priority ids. A create
+ 	// carries the whole list and no revision, and is never refused for it: the issue holds no
+ 	// relation yet, so there is no read to be answering (RefuseAdvancesRevision).
+@@ -145,6 +146,7 @@ func (s *Server) AnswerIssueCreate(w http.ResponseWriter, r *http.Request, input
  		s.WriteHandlerError(w, r, err)
  		return
+ 	}
++	input.unchecked = r.URL.Path == "/api/v1/issues"
+ 	created, err := s.CreateIssue(r.Context(), writer, input, nil)
+ 	switch {
+ 	case err == nil:
+@@ -173,7 +175,7 @@ func (s *Server) AnswerIssueCreate(w http.ResponseWriter, r *http.Request, input
+ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input CreateIssueInput, outage *OutageCreate) (CreatedIssue, error) {
+ 	ctx = documentkit.Of(s.Server).WithWriterOfDocuments(ctx, writer.Caller)
+ 	input.Project = strings.TrimSpace(input.Project)
+-	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, writer, input.Project,
++	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope && !input.unchecked, writer, input.Project,
+ 		outage == nil, outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+ 		return CreatedIssue{}, err
+ 	}

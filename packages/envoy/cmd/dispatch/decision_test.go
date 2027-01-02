@@ -24,8 +24,8 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	dispatchroles "github.com/sjawhar/envoy/dispatchsettings/roles"
 	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
-	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"

@@ -231,6 +231,7 @@ func TestRenderReuseANilOriginCommitCreditsNoOne(t *testing.T) {
 }
 
 func testADeleteThatDanglesABoldRun(t *testing.T) {
+	t.Parallel()
 	service, artifactID, sh := newRenderReuseService(t)
 	watch := watchNilOriginCredits(t, service, artifactID)
 
@@ -328,6 +329,7 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 }
 
 func testANilOriginCommitThatChangesTheText(t *testing.T) {
+	t.Parallel()
 	service, artifactID, sh := newRenderReuseService(t)
 	watch := watchNilOriginCredits(t, service, artifactID)
 
@@ -403,6 +405,7 @@ func testANilOriginCommitThatChangesTheText(t *testing.T) {
 }
 
 func testANilOriginCommitAnOpenWritesShadowMeasures(t *testing.T) {
+	t.Parallel()
 	service, artifactID, sh := newRenderReuseService(t)
 	watch := watchNilOriginCredits(t, service, artifactID)
 

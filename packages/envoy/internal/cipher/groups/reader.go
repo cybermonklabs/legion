@@ -227,6 +227,7 @@ func (r *Reader) list(ctx context.Context, name string) (map[string]struct{}, er
 			return nil, err
 		}
 		token.SetAuthHeader(request)
+		// arch: sends id=broker-google-directory in="Secrets broker" to="Other outside services" via="HTTP or HTTPS" crosses="Directory groups and members used to decide eligibility" direction="two-way" when="BROKER_DIRECTORY_ACCOUNT"
 		payload, err := call(client, request, "the Directory")
 		if err != nil {
 			return nil, err

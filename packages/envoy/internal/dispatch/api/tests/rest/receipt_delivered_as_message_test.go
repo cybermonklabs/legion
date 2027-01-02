@@ -43,14 +43,16 @@ func TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt(t *testing.T) {
 				select '{"kind":"user","id":"alice"}', 'A base message.', 'steer' where $1 = 'broadcast'
 				returning id
 			)
-			insert into messages (author, body, target, broadcast_id, broadcast_position)
-			values ('{"kind":"user","id":"alice"}', 'A base message.', $2, (select id from sent), (select 0 from sent))
-			returning id::text`, kind, target).Scan(&post); err != nil {
+			insert into comments (direct_session_id, author, body, broadcast_id, broadcast_position, moved)
+			values ('s1', '{"kind":"user","id":"alice"}', 'A base message.', (select id from sent), (select 0 from sent), true)
+			returning id::text`, kind).Scan(&post); err != nil {
 			t.Fatalf("write the base's message: %v", err)
 		}
+		apitest.SeedExec(t, database, "the base's mention", `
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, $2, 'steer', 's1')`, post, target)
 		apitest.SeedExec(t, database, "the base's pending attempt", `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-			values ($1, 1, 'steer', 's1', 'pending', '{"kind":"user","id":"alice"}')`, post)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, queues_unknown_session)
+			values ($1, $2, 1, 'steer', 's1', 'pending', '{"kind":"user","id":"alice"}', true)`, post, target)
 		apitest.SeedExec(t, database, "the base's intent", `
 			insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
 			values ($2, $1::uuid, $3, 1, null, 'agent:s1', 0, 's1', 'direct', 'steer', false, $1::uuid::text || ':steer', now())`, post, kind, target)

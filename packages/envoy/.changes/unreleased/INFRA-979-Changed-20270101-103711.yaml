@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `events.repository_ci_wait_part_ranks` reads `events.repository_ci_wait_parts` once and takes each
+  head's wait from its first part, where it read `events.repository_ci_waits` as well, so the store
+  analyses the heads' views once for each read. A read of the view or of its public view takes about
+  half the CPU it took, and the rows are the same (migration
+  `20270101103711_repository_ci_wait_part_ranks_one_read`).
+time: 2027-01-01T10:37:11Z
+custom:
+  Issue: INFRA-979

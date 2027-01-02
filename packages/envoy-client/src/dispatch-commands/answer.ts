@@ -5,6 +5,7 @@ import { commandLine } from "../dispatch-command";
 import type { DispatchClient } from "../dispatch-http";
 import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
+import { normalizeUUID } from "../uuid";
 import { refuseAskOffRef } from "./asks";
 import {
   type CommandContext,
@@ -14,7 +15,7 @@ import {
   stringArg,
 } from "./context";
 import { dispatchAnswered, refusalWithCode } from "./failures";
-import { askId, normalizeUUID } from "./refs";
+import { askId } from "./refs";
 import { askOwnerDetails, withWriteRecipients } from "./results";
 
 async function askOwner(
