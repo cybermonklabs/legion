@@ -16,6 +16,9 @@ const (
 	Public Document = "/api/v2/openapi"
 	// Internal is the document of GET /api/internal/openapi, which lists each /api/internal route.
 	Internal Document = "/api/internal/openapi"
+	// Unlisted marks an /api/v1 route. No document that the server serves lists /api/v1 routes, so
+	// the client compares such a route with none and sends it unchecked.
+	Unlisted Document = "unlisted"
 )
 
 // Route is one HTTP operation as its document lists it. Path is the template with {name}
@@ -42,21 +45,22 @@ const (
 
 // Step is one request of a command, in the order that the executor sends it. Name is fixed and
 // unique in its declaration; the key of a write step in an invocation derives from the invocation id
-// and this name. Route is the route that production serves today, and the client sends it. Final is
-// the route of INFRA-2946's route table, version 23, declared as the step's alternative, and nil when
-// Route is already that route; the client sends it only after a change moves the step to it. Writes
-// is true for a write. Condition says in words when the step runs, and is empty for a step that
-// always runs. BuiltFrom names the earlier read step whose answer builds this step's request; when
-// that answer changed since the first run, the step does not run and the command stops with
+// and this name. Route is the route that production serves today, and the client sends it. Final
+// holds the routes of INFRA-2946's route table, version 23, that take the place of Route, declared as
+// the step's alternative: one route, or more where the table gives the act to several; it is empty
+// when Route is already final. The client sends them only after a change moves the step to them.
+// Writes is true for a write. Condition says in words when the step runs, and is empty for a step
+// that always runs. BuiltFrom names the earlier read step whose answer builds this step's request;
+// when that answer changed since the first run, the step does not run and the command stops with
 // conflict.
 type Step struct {
-	Name      string `json:"name"`
-	Role      Role   `json:"role"`
-	Route     Route  `json:"route"`
-	Final     *Route `json:"final,omitempty"`
-	Writes    bool   `json:"writes"`
-	Condition string `json:"condition,omitempty"`
-	BuiltFrom string `json:"built_from,omitempty"`
+	Name      string  `json:"name"`
+	Role      Role    `json:"role"`
+	Route     Route   `json:"route"`
+	Final     []Route `json:"final,omitempty"`
+	Writes    bool    `json:"writes"`
+	Condition string  `json:"condition,omitempty"`
+	BuiltFrom string  `json:"built_from,omitempty"`
 }
 
 // Guard is a client check that runs before the step named Step, only when the command made that
