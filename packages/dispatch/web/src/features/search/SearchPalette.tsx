@@ -1127,9 +1127,12 @@ function PaletteContents({
   };
   const entered = useRef(early.entered);
   const openEntered = useEffectEvent(() => {
-    if (entered.current !== true) return;
+    const keys = entered.current;
+    if (keys === false) return;
     entered.current = false;
-    if (activeRow?.kind === "recent" || activeRow?.kind === "project") selectRow(activeRow);
+    if (activeRow?.kind === "recent" || activeRow?.kind === "project") {
+      selectRow(activeRow, pressOf(keys));
+    }
   });
   useEffect(() => openEntered(), []);
   const firstMore = rows.length - footRows;
