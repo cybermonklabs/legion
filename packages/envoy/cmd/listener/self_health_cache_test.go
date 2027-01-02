@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -28,7 +29,7 @@ func noReread() {}
 
 func TestCheckSelfHealth_ClosedConnReturnsError(t *testing.T) {
 	t.Parallel()
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	caches := listenerCaches(openReadyCIStore(t, client), nil)
 	if err := checkSelfHealth(caches, noReread); err != nil {
 		t.Fatalf("control: the probe of a live CI store answered %v, want no error", err)
@@ -41,7 +42,7 @@ func TestCheckSelfHealth_ClosedConnReturnsError(t *testing.T) {
 
 func TestRunSelfHealthMonitor_LeavesAMissingBucketToTheOperator(t *testing.T) {
 	t.Parallel()
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	ci := openReadyCIStore(t, client)
 	if err := client.JS().DeleteKeyValue(bus.CIStateBucket); err != nil {
 		t.Fatalf("delete the CI bucket: %v", err)
@@ -165,7 +166,7 @@ func (c unreadRewatch) Rewatch(context.Context, *natsgo.Conn) error {
 
 func TestACacheLeftOnAReplacedConnectionIsStillRebuiltBySelfHealth(t *testing.T) {
 	t.Parallel()
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	ci := openReadyCIStore(t, client)
 	caches := listenerCaches(ci, nil)
 	failed := make(chan struct{}, 1)
@@ -237,7 +238,7 @@ func (h *watcherWaits) fire(t *testing.T, d time.Duration) {
 func TestSelfHealthRebuildsACIWatcherThatEndedWhileConnected(t *testing.T) {
 	t.Parallel()
 	const probeEvery = 2 * time.Second
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	ci := openReadyCIStore(t, client)
 	waits := &watcherWaits{}
 	watcher := replaceCIWatcher(t, ci, func(kv jetstream.KeyValue) jetstream.KeyValue { return kv },

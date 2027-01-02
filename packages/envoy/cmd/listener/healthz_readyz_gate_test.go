@@ -63,7 +63,7 @@ func TestHealthzReadyzAnswers503UntilTheCICacheServesOnceAndThenStaysServingThro
 		t.Fatalf("open the CI store: %v", err)
 	}
 	t.Cleanup(ci.StopWatch)
-	hold, release := newRelease(t)
+	hold, release := parttest.NewRelease(t)
 	watchClock := &parttest.Clock{At: time.Now()}
 	replaceCIWatcher(t, ci, func(kv jetstream.KeyValue) jetstream.KeyValue { return heldScanKV{KeyValue: kv, release: hold} },
 		kvwatch.WithNow(watchClock.Now), kvwatch.WithRequestWait(parttest.UntilGiveUp(t)))

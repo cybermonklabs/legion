@@ -1,4 +1,4 @@
-package main
+package mergenews
 
 import (
 	"context"
@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/sjawhar/envoy/internal/listener/mergenewstest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 )
 
@@ -27,17 +29,7 @@ func (g *renameMergeGitHub) MergeStates(_ context.Context, _ int64, pulls []merg
 			g.t.Fatalf("read former or guessed repository %s/%s", p.Owner, p.Repo)
 		}
 	}
-	return conflictingRead(pulls, "head"), nil
-}
-
-func oneInstallation(context.Context, string, string) (int64, error) { return 1, nil }
-
-func conflictingRead(pulls []mergestate.PullRequest, head string) mergestate.Read {
-	read := mergestate.Read{Answers: map[mergestate.PullRequest]mergestate.Answer{}, Sent: true}
-	for _, p := range pulls {
-		read.Answers[p] = mergestate.Answer{PullRequest: p, State: "OPEN", Head: head, Base: "main", Mergeable: mergestate.Conflicting}
-	}
-	return read
+	return mergenewstest.ConflictingRead(pulls, "head"), nil
 }
 
 //nolint:paralleltest // formerNameNotice holds a 100 ms consumer.Fetch quiet window for a duplicate receipt.
@@ -51,9 +43,9 @@ func TestMergeStateMixedCaseCurrentNameDeliversToFormerSubscriber(t *testing.T) 
 }
 
 func formerNameNotice(t *testing.T, current string) {
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	oldTopic := "notifications.github.sjawhar.legion.pr.6058.>"
-	storeSessionList(t, client, "ses_rename", oldTopic)
+	mergenewstest.StoreSessionList(t, client, "ses_rename", oldTopic)
 	renames, err := ghrename.Parse("sjawhar/legion=" + current)
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +63,7 @@ func formerNameNotice(t *testing.T, current string) {
 	}
 	gh := &renameMergeGitHub{t: t}
 	canonical := mergestate.PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
-	reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: gh, Installation: oneInstallation, Now: listener.Now, NewResolver: func() mergestate.RepositoryResolver {
+	reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: gh, Installation: mergenewstest.OneInstallation, Now: listener.Now, NewResolver: func() mergestate.RepositoryResolver {
 		return func(_ context.Context, p mergestate.PullRequest) ([]mergestate.PullRequest, error) {
 			if p.Owner != "cybermonklabs" || p.Repo != "legion" {
 				return nil, fmt.Errorf("catalog has no former repository %s/%s", p.Owner, p.Repo)
@@ -113,7 +105,7 @@ func formerNameNotice(t *testing.T, current string) {
 	if more, err := consumer.Fetch(1, nats.MaxWait(100*time.Millisecond)); len(more) != 0 || err != nats.ErrTimeout {
 		t.Fatalf("notice repeated: messages=%d err=%v", len(more), err)
 	}
-	storeSessionList(t, client, "ses_rename", oldTopic, mergestate.Topic(canonical))
+	mergenewstest.StoreSessionList(t, client, "ses_rename", oldTopic, mergestate.Topic(canonical))
 	if got := followersOf(t, subs, canonical).Sessions(canonical); !slices.Equal(got, []string{"ses_rename"}) {
 		t.Fatalf("renamed sessions=%v", got)
 	}
@@ -127,10 +119,10 @@ func formerNameNotice(t *testing.T, current string) {
 }
 
 func TestAFollowerOfAFormerNameIsFoundUnderTheNameAsGitHubSpellsIt(t *testing.T) {
-	client := setupTestNATS(t)
-	storeSessionList(t, client, "ses_former", "notifications.github.acme.old.pr.1.>")
-	storeSessionList(t, client, "ses_current", "notifications.github.Acme.NewRepo.pr.1.>")
-	storeSessionList(t, client, "ses_other_case", "notifications.github.acme.newrepo.pr.1.>")
+	client := parttest.OwningClient(t)
+	mergenewstest.StoreSessionList(t, client, "ses_former", "notifications.github.acme.old.pr.1.>")
+	mergenewstest.StoreSessionList(t, client, "ses_current", "notifications.github.Acme.NewRepo.pr.1.>")
+	mergenewstest.StoreSessionList(t, client, "ses_other_case", "notifications.github.acme.newrepo.pr.1.>")
 	renames, err := ghrename.Parse("acme/old=Acme/NewRepo")
 	if err != nil {
 		t.Fatal(err)
@@ -146,9 +138,9 @@ func TestAFollowerOfAFormerNameIsFoundUnderTheNameAsGitHubSpellsIt(t *testing.T)
 // topic that spells another installed repository, whose name matches the alias's former name only
 // without regard to letter case, keeps naming that repository, so discovery finds it.
 func TestMergeStateRenameAliasLeavesAnotherRepositoryInAnotherCaseAlone(t *testing.T) {
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	topic := "notifications.github.acme.site_io.pr.1.merge_state"
-	storeSessionList(t, client, "ses_site", topic)
+	mergenewstest.StoreSessionList(t, client, "ses_site", topic)
 	renames, err := ghrename.Parse("Acme/Site.IO=acme/newrepo")
 	if err != nil {
 		t.Fatal(err)

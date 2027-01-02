@@ -1,7 +1,8 @@
-package main
+package mergenews
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"reflect"
 	"testing"
@@ -13,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/sjawhar/envoy/internal/listener/mergenewstest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -20,18 +23,18 @@ import (
 
 func TestAConflictReachesAFollowerWhoseListWasNotReadWhenTheConflictWasPublished(t *testing.T) {
 	t.Parallel()
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	renames, err := ghrename.Parse("acme/gadgets=acme/widgets")
 	if err != nil {
 		t.Fatal(err)
 	}
 	pull := mergestate.PullRequest{Owner: "Acme", Repo: "Widgets", Number: "7"}
-	storeSessionList(t, client, "ses_follower", mergestate.Topic(pull))
-	storeSessionList(t, client, "ses_former_name", "notifications.github.acme.gadgets.pr.7.>")
-	storeSessionList(t, client, "ses_other_case", mergestate.Topic(mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}))
+	mergenewstest.StoreSessionList(t, client, "ses_follower", mergestate.Topic(pull))
+	mergenewstest.StoreSessionList(t, client, "ses_former_name", "notifications.github.acme.gadgets.pr.7.>")
+	mergenewstest.StoreSessionList(t, client, "ses_other_case", mergestate.Topic(mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}))
 	ended, end := context.WithCancel(t.Context())
 	end()
-	unread := &follows{renames: renames, logger: slog.Default(), lists: store.OpenListFollowers(ended, client, clock.Real(), slog.Default())}
+	unread := &Follows{renames: renames, logger: slog.Default(), lists: store.OpenListFollowers(ended, client, clock.Real(), slog.Default())}
 
 	if err := mergestate.Open(t.Context(), client, 1); err != nil {
 		t.Fatal(err)
@@ -88,4 +91,13 @@ func TestAConflictReachesAFollowerWhoseListWasNotReadWhenTheConflictWasPublished
 	if got := told(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("once the lists are read, the copies are %v, want %v", got, want)
 	}
+}
+
+func mustJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("encode %T: %v", value, err)
+	}
+	return encoded
 }

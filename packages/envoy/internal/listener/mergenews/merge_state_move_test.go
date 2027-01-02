@@ -1,4 +1,4 @@
-package main
+package mergenews
 
 import (
 	"context"
@@ -10,6 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/sjawhar/envoy/internal/listener/mergenewstest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 )
 
@@ -21,11 +23,11 @@ func TestMergeStateMoveRetainsSentAndQueuedIdentity(t *testing.T) {
 			name = "recorded-send"
 		}
 		t.Run(name, func(t *testing.T) {
-			client := setupTestNATS(t)
+			client := parttest.OwningClient(t)
 			old := mergestate.PullRequest{Owner: "sjawhar", Repo: "legion", Number: "6058"}
 			current := mergestate.PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
 			const session = "ses_move"
-			storeSessionList(t, client, session, mergestate.Topic(old))
+			mergenewstest.StoreSessionList(t, client, session, mergestate.Topic(old))
 			if err := mergestate.Open(t.Context(), client, 1); err != nil {
 				t.Fatal(err)
 			}
@@ -67,7 +69,7 @@ func TestMergeStateMoveRetainsSentAndQueuedIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: followsOf(t, client, renames), Publisher: client, Now: func() time.Time { return now }}
-			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: &renameMergeGitHub{t: t}, Installation: oneInstallation, Now: listener.Now,
+			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: &renameMergeGitHub{t: t}, Installation: mergenewstest.OneInstallation, Now: listener.Now,
 				NewResolver: func() mergestate.RepositoryResolver {
 					return func(context.Context, mergestate.PullRequest) ([]mergestate.PullRequest, error) {
 						return []mergestate.PullRequest{current}, nil

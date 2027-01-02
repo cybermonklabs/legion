@@ -1,4 +1,4 @@
-package main
+package intakerun
 
 import (
 	"strings"
@@ -15,9 +15,9 @@ func (env intakeTestEnv) lookup(name string) (string, bool) {
 
 func TestIntakeReaderSettingsAllowTheDirectWebhookPathWithoutAQueue(t *testing.T) {
 	t.Parallel()
-	cfg, err := readIntakeSettings(intakeTestEnv{}.lookup)
-	if err != nil || cfg.enabled() {
-		t.Fatalf("with no queue addresses, enabled = %t, error = %v", cfg.enabled(), err)
+	cfg, err := ReadSettings(intakeTestEnv{}.lookup)
+	if err != nil || cfg.Enabled() {
+		t.Fatalf("with no queue addresses, enabled = %t, error = %v", cfg.Enabled(), err)
 	}
 }
 
@@ -39,7 +39,7 @@ func TestIntakeReaderSettingsRequireTheFailedQueueAndBoundBothLanes(t *testing.T
 				"ENVOY_INTAKE_FAILED":     "pubsub://test-project/failed",
 			}
 			env[tc.badSetting] = tc.badValue
-			if _, err := readIntakeSettings(env.lookup); err == nil || !strings.Contains(err.Error(), tc.badSetting) {
+			if _, err := ReadSettings(env.lookup); err == nil || !strings.Contains(err.Error(), tc.badSetting) {
 				t.Fatalf("malformed %s: got %v", tc.badSetting, err)
 			}
 		})
@@ -54,7 +54,7 @@ func TestIntakeReaderSettingsKeepTheWorkSubscriptionRegion(t *testing.T) {
 		"ENVOY_INTAKE_FAILED":        "pubsub://test-project/failed",
 		"ENVOY_INTAKE_PUBSUB_REGION": "us-west1",
 	}
-	cfg, err := readIntakeSettings(env.lookup)
+	cfg, err := ReadSettings(env.lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,14 +65,14 @@ func TestIntakeReaderSettingsKeepTheWorkSubscriptionRegion(t *testing.T) {
 
 func TestIntakeReaderSettingsKeepTheSameDefaultsAcrossProviders(t *testing.T) {
 	t.Parallel()
-	settingsFor := func(prefix string) intakeSettings {
+	settingsFor := func(prefix string) Settings {
 		t.Helper()
 		env := intakeTestEnv{
 			intakeReadCI:    prefix + "/ci",
 			intakeReadOther: prefix + "/other",
 			intakeFailed:    prefix + "/failed",
 		}
-		cfg, err := readIntakeSettings(env.lookup)
+		cfg, err := ReadSettings(env.lookup)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -110,7 +110,7 @@ func TestIntakeReaderSettingsFailureLimit(t *testing.T) {
 			if tc.name != "unset" {
 				env[setting] = tc.value
 			}
-			cfg, err := readIntakeSettings(env.lookup)
+			cfg, err := ReadSettings(env.lookup)
 			if tc.want == 0 {
 				if err == nil || !strings.Contains(err.Error(), setting) {
 					t.Fatalf("expected a startup error naming %s for %q, got %v", setting, tc.value, err)

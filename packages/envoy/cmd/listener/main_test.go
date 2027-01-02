@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -294,7 +295,7 @@ func openCIStoreOnItsOwnConnection(t *testing.T, uri string) (*cistore.Store, *n
 
 func TestRunSelfHealthMonitor_MovesADeadCIStoreToTheLiveConnection(t *testing.T) {
 	t.Parallel()
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	ci, storeConn := openCIStoreOnItsOwnConnection(t, client.Conn.ConnectedUrl())
 	storeConn.Close()
 	if err := ci.Ping(); err == nil {
@@ -327,7 +328,7 @@ func TestRunSelfHealthMonitor_MovesADeadCIStoreToTheLiveConnection(t *testing.T)
 
 func TestRunSelfHealthMonitor_RebuildsTerminalWatcher(t *testing.T) {
 	t.Parallel()
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	ci, watcherConn := openCIStoreOnItsOwnConnection(t, client.Conn.ConnectedUrl())
 	watcherConn.Close()
 	testwait.Eventually(t, "the CI watcher to end once its connection closed", func() bool {
@@ -746,18 +747,6 @@ func monitorUntilRecovered(t *testing.T, what string, probe func() error, isUnre
 	}
 	cancel()
 	testwait.Receive(t, "the monitor to return after its cancel", done)
-}
-
-func setupTestNATS(t *testing.T) *bus.Client {
-	t.Helper()
-	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("bus connect: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
-	bustest.Fixture(client.Conn)
-	return client
 }
 
 const listenerTestParallelism = 8

@@ -1,4 +1,4 @@
-package main
+package intakerun
 
 import (
 	"context"
@@ -14,7 +14,10 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-func openIntakeRepeatGuard(ctx context.Context, client *bus.Client, replicas int, logger *slog.Logger) *webhook.RepeatGuard {
+// OpenRepeatGuard returns the record of handled deliveries, which both the queues and the direct webhooks
+// need: one delivery can come by each. Where its bucket cannot be opened yet, each later use tries again,
+// and the delivery goes back to its queue.
+func OpenRepeatGuard(ctx context.Context, client *bus.Client, replicas int, logger *slog.Logger) *webhook.RepeatGuard {
 	bucket := topology.WebhookHandledBucket
 	var mu sync.Mutex
 	var current *nats.Conn

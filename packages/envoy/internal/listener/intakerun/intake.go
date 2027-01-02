@@ -1,4 +1,6 @@
-package main
+// Package intakerun takes the webhook deliveries that the cloud intake queued, and hands each one to the
+// listener's own webhook routes. The reader itself is internal/intake/reader.
+package intakerun
 
 import (
 	"context"
@@ -29,7 +31,8 @@ const (
 	intakeSetAside     = "ENVOY_INTAKE_SET_ASIDE"
 )
 
-type intakeSettings struct {
+// Settings are the ENVOY_INTAKE_* settings.
+type Settings struct {
 	ci, other, failed     string
 	pubSubRegion          string
 	ciInHand, otherInHand int
@@ -37,14 +40,16 @@ type intakeSettings struct {
 	setAside              []string
 }
 
-func (s intakeSettings) enabled() bool { return s.ci != "" || s.other != "" || s.failed != "" }
+// Enabled is whether any queue is named. ReadSettings then refuses settings that do not name them all.
+func (s Settings) Enabled() bool { return s.ci != "" || s.other != "" || s.failed != "" }
 
-func readIntakeSettings(lookupEnv func(string) (string, bool)) (intakeSettings, error) {
+// ReadSettings reads the settings and checks their values. Its errors name the setting at fault.
+func ReadSettings(lookupEnv func(string) (string, bool)) (Settings, error) {
 	getenv := func(name string) string {
 		value, _ := lookupEnv(name)
 		return value
 	}
-	cfg := intakeSettings{
+	cfg := Settings{
 		ci: getenv(intakeReadCI), other: getenv(intakeReadOther), failed: getenv(intakeFailed),
 		pubSubRegion: getenv(intakePubSubRegion),
 		ciInHand:     8, otherInHand: 4,
@@ -53,11 +58,11 @@ func readIntakeSettings(lookupEnv func(string) (string, bool)) (intakeSettings, 
 	if raw, set := lookupEnv(intakeFailureLimit); set {
 		limit, err := time.ParseDuration(raw)
 		if err != nil || limit <= 0 {
-			return intakeSettings{}, fmt.Errorf("%s must be a positive duration", intakeFailureLimit)
+			return Settings{}, fmt.Errorf("%s must be a positive duration", intakeFailureLimit)
 		}
 		cfg.failureLimit = limit
 	}
-	if !cfg.enabled() {
+	if !cfg.Enabled() {
 		return cfg, nil
 	}
 	for _, entry := range []struct {
@@ -67,13 +72,13 @@ func readIntakeSettings(lookupEnv func(string) (string, bool)) (intakeSettings, 
 		{intakeReadCI, &cfg.ci}, {intakeReadOther, &cfg.other}, {intakeFailed, &cfg.failed},
 	} {
 		if err := queue.ValidateAddress(*entry.address); err != nil {
-			return intakeSettings{}, fmt.Errorf("%s must name a queue: %w", entry.name, err)
+			return Settings{}, fmt.Errorf("%s must name a queue: %w", entry.name, err)
 		}
 		scheme, resource, _ := strings.Cut(*entry.address, "://")
 		*entry.address = strings.ToLower(scheme) + "://" + resource
 	}
 	if cfg.ci == cfg.other || cfg.ci == cfg.failed || cfg.other == cfg.failed {
-		return intakeSettings{}, fmt.Errorf("%s, %s and %s must name separate queues", intakeReadCI, intakeReadOther, intakeFailed)
+		return Settings{}, fmt.Errorf("%s, %s and %s must name separate queues", intakeReadCI, intakeReadOther, intakeFailed)
 	}
 	for _, entry := range []struct {
 		name  string
@@ -84,7 +89,7 @@ func readIntakeSettings(lookupEnv func(string) (string, bool)) (intakeSettings, 
 		if raw := getenv(entry.name); raw != "" {
 			bound, err := strconv.Atoi(raw)
 			if err != nil || bound < 1 {
-				return intakeSettings{}, fmt.Errorf("%s must be a positive integer", entry.name)
+				return Settings{}, fmt.Errorf("%s must be a positive integer", entry.name)
 			}
 			*entry.bound = bound
 		}
@@ -93,9 +98,12 @@ func readIntakeSettings(lookupEnv func(string) (string, bool)) (intakeSettings, 
 	return cfg, nil
 }
 
-func (parts *listenerParts) startIntakeReader(ctx context.Context, settings intakeSettings, routes http.Handler, webhooks *webhook.WebhookConfig, met *metrics.Registry, log *slog.Logger) error {
-	if !settings.enabled() {
-		return nil
+// Start opens the queues and reads them until ctx or the returned stop ends the reading. The channel
+// closes when the last delivery is settled and the queues are closed. Where the settings name no queue,
+// both results are nil.
+func Start(ctx context.Context, settings Settings, routes http.Handler, webhooks *webhook.WebhookConfig, met *metrics.Registry, log *slog.Logger) (context.CancelFunc, <-chan struct{}, error) {
+	if !settings.Enabled() {
+		return nil, nil, nil
 	}
 	var githubSecret, slackSecret string
 	if webhooks.GitHub != nil {
@@ -126,7 +134,7 @@ func (parts *listenerParts) startIntakeReader(ctx context.Context, settings inta
 		q, err := queue.OpenInRegion(openCtx, entry.address, entry.region)
 		if err != nil {
 			closeQueues()
-			return fmt.Errorf("open %s: %w", entry.name, err)
+			return nil, nil, fmt.Errorf("open %s: %w", entry.name, err)
 		}
 		*entry.dst = q
 		if closer, ok := q.(io.Closer); ok {
@@ -142,13 +150,12 @@ func (parts *listenerParts) startIntakeReader(ctx context.Context, settings inta
 		Failed: failed, SetAside: settings.setAside, FailureLimit: settings.failureLimit, Logger: log,
 		OnHourFailed: func(lane delivery.Lane) { warned.Inc([2]string{"lane", string(lane)}) },
 	})
-	ctx, parts.stopIntake = context.WithCancel(ctx)
+	ctx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
-	parts.intakeDone = done
 	go func() {
 		defer close(done)
 		defer closeQueues()
 		work.Run(ctx)
 	}()
-	return nil
+	return stop, done, nil
 }

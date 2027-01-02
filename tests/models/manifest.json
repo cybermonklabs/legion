@@ -564,7 +564,7 @@
         "packages/envoy/internal/dispatch/githubapp/graphql.go",
         "packages/envoy/internal/dispatch/githubapp/installation_tokens.go",
         "packages/envoy/internal/dispatch/githubapp/installations.go",
-        "packages/envoy/cmd/listener/merge_state.go",
+        "packages/envoy/internal/listener/mergenews/merge_state.go",
         "packages/envoy/cmd/dispatch/merge_state.go",
         "packages/envoy/cmd/dispatch/startup_github_loops.go"
       ],

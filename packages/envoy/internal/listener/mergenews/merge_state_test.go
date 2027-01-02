@@ -1,16 +1,18 @@
-package main
+package mergenews
 
 import (
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/sjawhar/envoy/internal/listener/mergenewstest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 )
 
 func TestMergeStateSubscribersAreTheSessionsThatNameThePullRequest(t *testing.T) {
 	t.Parallel()
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	pr6058 := mergestate.PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
 	for session, topics := range map[string][]string{
 		"ses_owner":   {"notifications.github.cybermonklabs.legion.pr.6058.>"},
@@ -19,7 +21,7 @@ func TestMergeStateSubscribersAreTheSessionsThatNameThePullRequest(t *testing.T)
 		"ses_checks":  {"notifications.github.cybermonklabs.legion.pr.6058.checks"},
 		"ses_other":   {"notifications.github.cybermonklabs.legion.pr.4206.*"},
 	} {
-		storeSessionList(t, client, session, topics...)
+		mergenewstest.StoreSessionList(t, client, session, topics...)
 	}
 	subs := followsOf(t, client, ghrename.Renames{})
 	if got, want := followersOf(t, subs, pr6058).Sessions(pr6058), []string{"ses_kind", "ses_owner"}; !slices.Equal(got, want) {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -27,7 +28,7 @@ func (c faultyCache) NeedsRead() bool { return false }
 
 func TestAMissingBucketDoesNotHideAnotherFailureFromHealthz(t *testing.T) {
 	t.Parallel()
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	ci := openReadyCIStore(t, client)
 	if err := client.JS().DeleteKeyValue(bus.CIStateBucket); err != nil {
 		t.Fatalf("delete the CI bucket: %v", err)
@@ -57,7 +58,7 @@ func TestHealthzReadsWhetherAFaultyCachesBucketIsMissing(t *testing.T) {
 	} {
 		t.Run(fault.name, func(t *testing.T) {
 			t.Parallel()
-			client := setupTestNATS(t)
+			client := parttest.OwningClient(t)
 			openReadyCIStore(t, client)
 			missing := &missingBuckets{}
 			handler := healthzOf(&listenerDeps{client: client, caches: []listenerCache{

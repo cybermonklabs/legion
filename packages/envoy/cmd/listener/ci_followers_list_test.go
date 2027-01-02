@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -16,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/sjawhar/envoy/internal/listener/mergenews"
+	"github.com/sjawhar/envoy/internal/listener/mergenewstest"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
@@ -55,7 +58,7 @@ func newCIListRig(t *testing.T, reading context.Context) ciListRig {
 	rig.handler = webhook.GitHubHandler(parttest.WebhookSecret, "@legion", "", client, nil,
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 		webhook.WithCICopies(true, func() int64 { return epoch }, func(context.Context) (int64, error) { return epoch, nil }),
-		webhook.WithCISessionFollowers((&follows{renames: renames, lists: rig.lists}).Followed))
+		webhook.WithCISessionFollowers(mergenews.NewFollows(renames, rig.lists, slog.Default()).Followed))
 	return rig
 }
 
@@ -93,16 +96,16 @@ func TestACIEventIsStoredForASessionThatFollowsItByItsListInTheLog(t *testing.T)
 	rig := newCIListRig(t, t.Context())
 	rig.requireListsRead(t)
 	rig.requireAnswer(t, "no session follows the topic", rig.deliver(100), http.StatusOK, 0)
-	storeSessionList(t, rig.client, "ses_a", widgetsJobs)
+	mergenewstest.StoreSessionList(t, rig.client, "ses_a", widgetsJobs)
 	rig.requireAnswer(t, "a session follows the topic by its list", rig.deliver(101), http.StatusOK, 1)
-	storeSessionList(t, rig.client, "ses_a", "notifications.github.acme.old-widgets.ci.>")
+	mergenewstest.StoreSessionList(t, rig.client, "ses_a", "notifications.github.acme.old-widgets.ci.>")
 	rig.requireListsRead(t)
 	rig.requireAnswer(t, "its newest list names the repository's former name alone", rig.deliver(102), http.StatusOK, 2)
 }
 
 func TestTheListenerStoresACIEventForASessionWhoseListNamesTheRepositorysFormerName(t *testing.T) {
 	t.Parallel()
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	for _, stream := range ciCopyStreams {
 		testnats.CreateStreamOn(t, client.Conn, stream)
 	}
@@ -110,7 +113,7 @@ func TestTheListenerStoresACIEventForASessionWhoseListNamesTheRepositorysFormerN
 		ciLaneListenerEnv("ENVOY_GITHUB_CI_COPIES=on", "ENVOY_GITHUB_REPOSITORY_RENAMES=acme/old-widgets=acme/widgets")...)
 	deliverUntilUnfollowed(t, listener, client.JS())
 	before := len(githubLaneSubjects(t, client.JS()))
-	storeSessionList(t, client, "ses_a", "notifications.github.acme.old-widgets.ci.>")
+	mergenewstest.StoreSessionList(t, client, "ses_a", "notifications.github.acme.old-widgets.ci.>")
 	deliverUntilTaken(t, listener, uuid.NewString(), []byte(parttest.CompletedJob))
 	want := []string{"notifications.github.acme.widgets.ci.receipt", widgetsJobs, "notifications.github.acme.old-widgets.ci.workflow_job.completed"}
 	if got := githubLaneSubjects(t, client.JS())[before:]; !slices.Equal(got, want) {

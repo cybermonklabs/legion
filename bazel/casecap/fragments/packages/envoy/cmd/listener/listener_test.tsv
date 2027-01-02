@@ -26,16 +26,10 @@
 ["TestListenerRefusesInvalidOrOccupiedProxyPort"]	270
 ["TestListenerSIGTERMIsAnOrderedShutdown"]	270
 ["TestListenerServesOnTheListenSocketItInheritsWithNoAddressSet"]	270
-["TestMergeStateFormerNameSubscriberReceivesExactlyOneCanonicalNotice"]	270
-["TestMergeStateMixedCaseCurrentNameDeliversToFormerSubscriber"]	270
-["TestMergeStateMoveRetainsSentAndQueuedIdentity"]	270
-["TestMergeStateNotReadyKeepsWebhooksServing"]	270
 ["TestMergeStateOldBucketGrantKeepsExistingWebhooksServing"]	270
-["TestMergeStateSubscribersAreTheSessionsThatNameThePullRequest"]	270
 ["TestNoBrokerTokenWritesTheLegionAgentRegistry"]	270
 ["TestRenameFansOutUnderTheFormerName"]	270
 ["TestRenameUnsetPublishesTheCurrentNameAlone"]	270
-["TestRereviewReadinessGapMustRefreshStanding"]	270
 ["TestRunSelfHealthMonitor_ExitsAfterThreeRebuildsThatLeaveAFault"]	270
 ["TestRunSelfHealthMonitor_KeepsRunningThroughFaultsEachRebuildRepairs"]	270
 ["TestRunSelfHealthMonitor_RebuildsTerminalWatcher"]	270

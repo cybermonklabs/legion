@@ -43,7 +43,7 @@ func newStopRig(t *testing.T, serve func(r *http.Request) error) *stopRig {
 		t.Fatalf("connect the listener's bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	released, release := newRelease(t)
+	released, release := parttest.NewRelease(t)
 	rig := &stopRig{client: client, entered: make(chan struct{}), release: release, clock: clocktest.New(time.Unix(0, 0)), answer: make(chan string, 1)}
 	rig.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(rig.entered)

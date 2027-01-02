@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -46,7 +47,7 @@ func TestABucketDeletedAfterATicksBucketReadIsReportedMissing(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			client := setupTestNATS(t)
+			client := parttest.OwningClient(t)
 			ci := openReadyCIStore(t, client)
 			js, err := client.Conn.JetStream(testnats.MaxWait(t))
 			if err != nil {

@@ -393,7 +393,7 @@ func ciSettlement(t *testing.T, client *bus.Client) (*natsgo.RawStreamMsg, bool)
 
 func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	t.Parallel()
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	kv, key := seedDueCIRecord(t, client, "acme", "widgets", "7", strings.Repeat("d", 40))
 
 	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "github-route", githubWebhookEnv...)
@@ -431,7 +431,7 @@ func TestAListenerSettlesWholeSuitesWithoutVerificationOnlyWithVerifyOff(t *test
 
 func checkSuiteSettlementWithVerify(t *testing.T, mode string) {
 	t.Helper()
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "ci-verify-"+mode,
 		ciLaneListenerEnv("ENVOY_CI_VERIFY="+mode, "ENVOY_CI_DEBOUNCE=200ms")...)
 	listener.waitHealthy(t)
@@ -511,7 +511,7 @@ func do(t *testing.T, request *http.Request) (int, string) {
 
 func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
 	t.Parallel()
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	kv, key := seedDueCIRecord(t, client, "acme", "widgets", "7", strings.Repeat("d", 40))
 
 	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "no-github-route")
@@ -592,7 +592,7 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 
 func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 	t.Parallel()
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	kv, _ := seedDueCIRecord(t, client, "acme", "widgets", "7", strings.Repeat("d", 40))
 	readable, unreadable := testnats.LegacyKeys(kv.Bucket(), "k")
 	for _, key := range []string{readable, unreadable} {

@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "mergenews",
+    srcs = [
+        "follows.go",
+        "merge_state.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/listener/mergenews",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/ghrename",
+        "//packages/envoy/internal/mergestate",
+        "//packages/envoy/internal/store",
+    ],
+)
+
+go_test(
+    name = "mergenews_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "follows_test.go",
+        "merge_state_log_followers_test.go",
+        "merge_state_move_test.go",
+        "merge_state_readiness_review_test.go",
+        "merge_state_rename_test.go",
+        "merge_state_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":mergenews"],
+    shards = 1,  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/ghrename",
+        "//packages/envoy/internal/listener/answer/answertest",
+        "//packages/envoy/internal/listener/mergenewstest",
+        "//packages/envoy/internal/listener/parttest",
+        "//packages/envoy/internal/mergestate",
+        "//packages/envoy/internal/store",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+exports_files(
+    ["merge_state.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

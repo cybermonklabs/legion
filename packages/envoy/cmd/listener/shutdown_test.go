@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -82,7 +83,7 @@ func TestTheListenerShutdownEndsItsBucketWatcherOnTheServer(t *testing.T) {
 // this test looks at the server from a drain hook, which holds that drain back.
 func TestTheStopEndsItsBucketWatcherBeforeTheConnectionDrains(t *testing.T) {
 	t.Parallel()
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	caches := listenerCaches(openReadyCIStore(t, client), nil)
 	hookListenerKVWatchers(client, caches)
 	js, err := testnats.Connect(t, client.Conn.ConnectedUrl()).JetStream(testnats.MaxWait(t))
