@@ -41,5 +41,6 @@ go_library(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/legionclaim",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
     ],
 )
