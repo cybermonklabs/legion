@@ -541,6 +541,7 @@ func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record
 		if err != nil {
 			return fmt.Errorf("prepare the todo %d of the stopped %s: %w", entry.seq, recorded.Key, err)
 		}
+		prepared.Seq = upTo
 		handlers := w.handlers
 		if own != "" {
 			// A session's todo clears only that session's own stop of the child, and only one older
