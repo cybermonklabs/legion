@@ -41,7 +41,6 @@ var ownerRunFunctions = []string{
 	"meaning_vectors_queue_repeats",
 	"meaning_vectors_queue_text_change",
 	"priority_members_recompute",
-	"verification_owe_dependents",
 	"verification_owe_on_check_state_sets",
 	"verification_owe_on_check_states",
 	"verification_owe_on_design_gate_publications",

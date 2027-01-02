@@ -1,12 +1,12 @@
 -- 20270102130001_verification_dependents.up.sql: the issues whose verification decision reads
--- another issue, or a pull request that another pull request landed through, and the trigger
--- functions that mark them owed.
+-- another issue, or a pull request that another pull request landed through, and the head row
+-- trigger function that marks the readers of a merge-target chain owed.
 --
 -- The writer decides an issue from its task workflow (workflowstore.ReadTaskWorkflow). That read
 -- also reads other issues' facts: each issue it is blocked by, and each issue a task of its newest
 -- plan names as its child issue or in a qualified need (ResolveDependencies). Each issue it reaches
 -- that way is read the same way again. So a change to one issue's inputs changes the decision of
--- each issue that reaches it, and each of those is owed with it.
+-- each issue that reaches it, and each of those is owed with it (20270102130002).
 --
 -- The read also follows each merged pull request it reads to the pull request it landed through,
 -- one merge commit at a time (store.PullRequestMergeTargetJoin and its attributed form, which the
@@ -19,7 +19,7 @@
 -- they run, not here.
 --
 -- The way back is an image rollback alone: the release before writes none of this. The down file
--- drops it all, after the trigger migrations' down files.
+-- drops it all, after the down files of 20270102130002 and 20270102130003.
 
 -- verification_pull_owners answers the issues whose task workflow reads the pull request p_number
 -- of p_repo as one of its own, in any spelling of the repository name: the issue its head rows name,
@@ -155,26 +155,6 @@ create function verification_dependents(p_issues text[]) returns setof text lang
   except
   select seed from unnest(p_issues) seed
 $$;
-
--- verification_owe_dependents marks owed, in the transaction of a mark, every transitive dependent
--- of the marked issue (verification_dependents), through verification_owe as the input triggers
--- mark. Its own marks fan out no further: the closure is already whole. So it sets
--- dispatch.verification_owing_dependents to on, for this transaction, while it marks, and a call
--- that finds the setting on marks nothing. It runs as its owner, so a caller whose reads a policy
--- limits still marks every dependent, and it is not open to PUBLIC.
-create function verification_owe_dependents() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-begin
-  if current_setting('dispatch.verification_owing_dependents', true) = 'on' then
-    return null;
-  end if;
-  perform set_config('dispatch.verification_owing_dependents', 'on', true);
-  perform verification_owe(dependent) from verification_dependents(array[new.issue_key]) dependent;
-  perform set_config('dispatch.verification_owing_dependents', 'off', true);
-  return null;
-end
-$$;
-revoke all on function verification_owe_dependents() from public;
 
 -- verification_owe_on_pull_request_merges marks owed, where a head row comes, goes or changes, the
 -- owners of each merged pull request whose merge-target chain reads the row before or after
