@@ -966,6 +966,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
         "//packages/envoy/internal/dispatch/doctext:__pkg__",
+        "//packages/envoy/internal/dispatch/doctext/compare:__pkg__",
         "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
         "//packages/envoy/internal/dispatch/text:__pkg__",
         "//packages/envoy/internal/dispatch/textparts:__pkg__",

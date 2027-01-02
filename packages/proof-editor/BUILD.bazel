@@ -349,7 +349,9 @@ with_tools_test(
 filegroup(
     name = "reads_doctexttest",
     srcs = [
+        "scripts/compared-texts.ts",
         "scripts/edit-peer.ts",
+        "scripts/markdown-forms.ts",
         "scripts/markdown-texts.ts",
     ],
     visibility = ["//packages/envoy/internal/dispatch:__subpackages__"],
