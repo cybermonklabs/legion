@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -83,65 +84,63 @@ type goingAnswerCapability struct {
 }
 
 func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, caller model.Actor, input createGoingRequestInput) {
-	words := strings.TrimSpace(lineending.ToLF(input.Words))
-	if words == "" {
-		core.WriteError(w, r, apicode.GoingInput, "words is required: the question to answer")
-		return
-	}
-	if length := text.Units16(words); length > contracts.GoingWordsMax {
-		core.CapExceeded(w, r, "words", length, contracts.GoingWordsMax)
-		return
-	}
-	project := strings.TrimSpace(input.Project)
-	if project != "" && !core.ProjectKeyPattern.MatchString(project) {
-		core.WriteError(w, r, apicode.InvalidProject, core.ProjectKeyProblem("project", project))
-		return
-	}
-	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
-	covers, err := s.CallerProject(r)
+	answer, err := s.askGoingQuestion(r.Context(), caller, core.ProjectOfCaller(r, caller), searchorigin.ForAnswerRun(r), input)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
+	routing.WriteJSON(w, http.StatusCreated, answer)
+}
+
+// askGoingQuestion records a question and starts its answer, which goes on after the request. covers is the project that
+// the caller's credential is tied to: the scope of a route whose body names the project leaves that check to this.
+func (s *Server) askGoingQuestion(ctx context.Context, caller model.Actor, covers core.ProjectTie, origin searchorigin.Origin, input createGoingRequestInput) (GoingRequest, error) {
+	words := strings.TrimSpace(lineending.ToLF(input.Words))
+	if words == "" {
+		return GoingRequest{}, core.Errorf(apicode.GoingInput, "words is required: the question to answer")
+	}
+	if length := text.Units16(words); length > contracts.GoingWordsMax {
+		return GoingRequest{}, apiform.CapExceeded("words", length, contracts.GoingWordsMax)
+	}
+	project := strings.TrimSpace(input.Project)
+	if project != "" && !core.ProjectKeyPattern.MatchString(project) {
+		return GoingRequest{}, core.Errorf(apicode.InvalidProject, "%s", core.ProjectKeyProblem("project", project))
 	}
 	if project != "" {
 		// What is about a hidden project isn't there for its own asker, so a project that nobody made is refused too, or a
 		// caller who asked about both could tell which of them exists. The list of a token limited to one project counts while
 		// its reader sees that project, which a private project's own daemon always does.
-		viewer, err := s.ViewerAt(r.Context(), caller)
+		viewer, err := s.ViewerAt(ctx, caller)
 		unseen := !access.SeesEveryRow(viewer) && !viewer.Reads(project)
 		if err == nil && !unseen && covers.Tied() {
 			var private, found bool
-			private, found, err = core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
+			private, found, err = core.ProjectVisibility(ctx, s.Deps.Store.Pool, project)
 			unseen = !found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private)
 		}
 		if err == nil && unseen {
 			err = core.ErrProjectNotFound()
 		}
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return GoingRequest{}, err
 		}
 	}
 	var page string
 	if input.Context != nil {
 		page = strings.TrimSpace(input.Context.Issue)
 	}
-	answering, err := poolguard.ForConcurrentRead(core.DetachedFrom(r.Context()))
+	answering, err := poolguard.ForConcurrentRead(core.DetachedFrom(ctx))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return GoingRequest{}, err
 	}
-	origin := searchorigin.ForAnswerRun(r)
 	worker, admitted := s.Detached.Reserve()
 	if !admitted {
-		s.WriteHandlerError(w, r, core.ErrShuttingDown)
-		return
+		return GoingRequest{}, core.ErrShuttingDown
 	}
 	defer worker.Release()
-	request, err := s.RecordGoingRequest(r.Context(), caller, project, words)
+	request, err := s.RecordGoingRequest(ctx, caller, project, words)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return GoingRequest{}, err
 	}
 	windowed, endWindow := s.Clock().WithDeadline(answering, request.EndsAt)
 	card, cancel := context.WithCancelCause(windowed)
@@ -149,16 +148,15 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	stopShutdown := core.OnContextEnd(s.Lifetime, func() {
 		cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
 	})
-	core.GoReserved(r.Context(), worker, func() {
+	core.GoReserved(ctx, worker, func() {
 		defer endWindow()
 		defer stopShutdown()
 		defer cancel(nil)
 		s.startGoingRun(answering, card, cancel, origin, request, caller, page)
 	})
 	answer := request
-	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
-	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), request.ID, graphkit.WalkedTexts(answer.texts)...)
-	routing.WriteJSON(w, http.StatusCreated, answer)
+	graphkit.Of(s.Server).StoreDisplayTrees(ctx, request.ID, graphkit.WalkedTexts(answer.texts)...)
+	return answer, nil
 }
 
 func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.CancelCauseFunc, origin searchorigin.Origin, request GoingRequest, caller model.Actor, page string) {
@@ -311,12 +309,7 @@ func (s *Server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return GoingRequest{}, model.Actor{}, false
 	}
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		WriteGoingRequestNotFound(w, r)
-		return GoingRequest{}, model.Actor{}, false
-	}
-	request, err := s.ReadGoingRequest(r.Context(), id.String(), actor)
+	request, err := s.ownGoingRequest(r.Context(), r.PathValue("id"), actor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		WriteGoingRequestNotFound(w, r)
 		return GoingRequest{}, model.Actor{}, false
@@ -325,11 +318,20 @@ func (s *Server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request)
 		s.WriteHandlerError(w, r, err)
 		return GoingRequest{}, model.Actor{}, false
 	}
-	if !GoingRunIsTheCallers(request.Author, actor) {
-		WriteGoingRequestNotFound(w, r)
-		return GoingRequest{}, model.Actor{}, false
-	}
 	return request, actor, true
+}
+
+// ownGoingRequest is the question whose id the path names, and pgx.ErrNoRows for each that is not caller's to read.
+func (s *Server) ownGoingRequest(ctx context.Context, named string, caller model.Actor) (GoingRequest, error) {
+	id, err := uuid.Parse(named)
+	if err != nil {
+		return GoingRequest{}, pgx.ErrNoRows
+	}
+	request, err := s.ReadGoingRequest(ctx, id.String(), caller)
+	if err == nil && !GoingRunIsTheCallers(request.Author, caller) {
+		err = pgx.ErrNoRows
+	}
+	return request, err
 }
 
 func (s *Server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
@@ -337,14 +339,19 @@ func (s *Server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id := request.ID
-	login := shortCardPerson(request.Author)
-	release, refusal := s.GoingReaders.Admit(id, login)
+	release, refusal := s.GoingReaders.Admit(request.ID, shortCardPerson(request.Author))
 	if refusal != "" {
 		core.WriteError(w, r, apicode.GoingRunReadersFull, refusal)
 		return
 	}
 	defer release()
+	w.Header().Set("Cache-Control", "no-cache")
+	s.sendGoingAnswer(w, r, request, actor)
+}
+
+// sendGoingAnswer writes the frames of request's answer to actor, whose place among the readers the caller holds.
+func (s *Server) sendGoingAnswer(w http.ResponseWriter, r *http.Request, request GoingRequest, actor model.Actor) {
+	id := request.ID
 	after := goingResumeFrom(r)
 	r = core.ObserveAndClearAuthTime(r)
 	var answer *core.GoingAnswerTree
@@ -356,7 +363,6 @@ func (s *Server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	httpanswer.Declare(w, httpanswer.EventStream)
 	httpanswer.BeginFrame(w)
 	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	if err := http.NewResponseController(w).Flush(); err != nil {
 		return

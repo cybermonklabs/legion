@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -50,9 +51,12 @@ func scratchRows() app.Module {
 }
 
 const (
-	scratchOrigin = "https://dispatch.test"
-	ofACME        = "a-session-of-acme"
-	readOnly      = "a-reader"
+	scratchOrigin  = "https://dispatch.test"
+	ofACME         = "a-session-of-acme"
+	ofEveryProject = "a-session-of-every-project"
+	readOnly       = "a-reader"
+	approveOnly    = "an-approver"
+	boxSignIn      = "a-confirmed-box-sign-in"
 )
 
 type scratchForms struct {
@@ -60,7 +64,8 @@ type scratchForms struct {
 	caller           *ciphertokentest.Caller
 }
 
-func newScratchForms(t *testing.T) scratchForms {
+// newScratchForms serves the scratch operations and their rows, and the modules of more beside the operations.
+func newScratchForms(t *testing.T, more ...apptest.Option) scratchForms {
 	t.Helper()
 	broker, caller := ciphertokentest.NewStubBroker(t), ciphertokentest.NewCaller(t)
 	live := ciphertoken.Introspection{
@@ -71,6 +76,12 @@ func newScratchForms(t *testing.T) scratchForms {
 	writer.Person, writer.ProjectScope, writer.Projects, writer.Scope = "alice@example.com", ciphertoken.ProjectScopeNamed, []string{"ACME"}, "dispatch.write"
 	reader.Service, reader.ProjectScope, reader.Scope = "system:serviceaccount:example:reader", ciphertoken.ProjectScopeNone, ciphertoken.ScopeRead
 	broker.Says(ofACME, writer)
+	writer.ProjectScope, writer.Projects = ciphertoken.ProjectScopePerson, nil
+	broker.Says(ofEveryProject, writer)
+	writer.Scope = ciphertoken.ScopeApprove
+	broker.Says(approveOnly, writer)
+	writer.Scope = model.ScopePerson + " " + ciphertoken.ScopeApprove
+	broker.Says(boxSignIn, writer)
 	broker.Says(readOnly, reader)
 	account := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(account, []byte("dispatch-account-token"), 0o600); err != nil {
@@ -85,7 +96,7 @@ func newScratchForms(t *testing.T) scratchForms {
 		tokens, err := ciphertoken.New(ciphertoken.Options{
 			BrokerURL: broker.Server.URL, Account: ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", account),
 			Origins: []string{scratchOrigin}, Replay: dpopreplay.NewDPoPProofs(database.Pool), Address: auth.ForwardedAddress,
-			WaitArm: testwait.BoundArm(t), ServesReadOnly: true,
+			WaitArm: testwait.BoundArm(t), ServesReadOnly: true, ServesApproveOnly: true,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -93,7 +104,7 @@ func newScratchForms(t *testing.T) scratchForms {
 		return apptest.New(t, append(options, apptest.WithDatabase(database), apptest.WithBrokerTokens(tokens))...).Mux
 	}
 	return scratchForms{
-		operations: serve(apptest.WithModule(scratchModule()), apptest.WithSet(scratchops.Operations)),
+		operations: serve(append(more, apptest.WithModule(scratchModule()), apptest.WithSet(scratchops.Operations))...),
 		rows:       serve(apptest.WithModule(scratchRows())),
 		caller:     caller,
 	}

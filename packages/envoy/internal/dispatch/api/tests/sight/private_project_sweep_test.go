@@ -109,7 +109,7 @@ var sweepLeftOut = []struct {
 		sweeps: []string{publicSweep, privateSweep},
 		reason: "its body names the project and its path no object; " +
 			"TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken sends it a private project",
-		routes: []string{"POST /api/v1/issues", "POST /api/v2/going-requests", "POST /api/v2/issues"},
+		routes: []string{"POST /api/v1/issues", "POST /api/v2/assistant-runs", "POST /api/v2/going-requests", "POST /api/v2/issues"},
 	},
 	{
 		sweeps: []string{publicSweep, privateSweep},

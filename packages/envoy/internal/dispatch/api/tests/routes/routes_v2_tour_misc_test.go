@@ -23,6 +23,8 @@ func testCommandSignInReplays(t *testing.T) {
 	}{
 		{"plan-review", "/going-runs/{id}/plan-review", false},
 		{"reversal", "/going-runs/{id}/reversal", true},
+		{"plan-review at its own address", "/assistant-runs/{id}/plan-review", false},
+		{"reversal at its own address", "/assistant-runs/{id}/reversal", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, tokenFirst := range []bool{true, false} {

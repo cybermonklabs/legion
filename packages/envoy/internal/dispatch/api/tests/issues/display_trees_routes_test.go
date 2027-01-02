@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/dispatchops/credentialrequests"
+	"github.com/sjawhar/envoy/dispatchops/assistantruns"
 	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -192,6 +193,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 		Row: goingrun.Run{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/going-runs/{id}", Only: nil},
 	{Row: nodes.DecisionEntryForTest{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v1/issues/{key}/decisions", Only: nil},
 	{Row: nodes.DecisionReadingForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/issues/{key}/decisions", Only: nil},
+	{Row: assistantruns.AssistantRun{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/assistant-runs/{id}", Only: nil},
 	{Row: conversations.CommentBodyV2ForTest{}, Field: "Body", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
 	{Row: conversations.CommentBodyBlockV2ForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
 	{Row: report.Facts{}, Field: "Body", Form: apitest.TreeHandoffFields, Mode: nil, Reads: "the run report reads and the workflow read", Only: nil},
@@ -306,6 +308,7 @@ var plainTextFields = []plainTextField{
 	{envoy.Session{}, "MachineLabel", plainProgramWords},
 	{model.IssueRouteReach{}, "RouteStatusReason", plainProgramWords},
 	{goingrun.Run{}, "StopReason", plainProgramWords},
+	{assistantruns.AssistantWork{}, "StopReason", plainProgramWords},
 	{issuewire.RankUnread{}, "Reason", plainProgramWords},
 	{legion.RankUnread{}, "Reason", plainProgramWords},
 	{core.LegionBoardColumnForTest{}, "Label", plainProgramWords},
@@ -337,6 +340,7 @@ var plainTextFields = []plainTextField{
 	{core.LegionIssueReadForTest{}, "Error", plainProgramWords},
 	{deliverymodel.DeliverySettings{}, "LastError", plainProgramWords},
 	{goingplan.Row{}, "Reason", plainProgramWords},
+	{assistantruns.AssistantPlanRow{}, "Reason", plainProgramWords},
 	{legion.HeldIssue{}, "Reason", plainProgramWords},
 	{issues.CheckInView{}, "Prompt", plainUndrawn},
 	{issues.CheckInReminderView{}, "Text", plainUndrawn},

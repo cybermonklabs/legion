@@ -36,6 +36,7 @@ go_test(
         "//packages/envoy/cipherwire",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchops/credentialrequests",
+        "//packages/envoy/dispatchops/assistantruns",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/issues",

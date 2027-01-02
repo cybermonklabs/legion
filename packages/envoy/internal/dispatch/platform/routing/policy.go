@@ -20,6 +20,10 @@ func (rule AuthorityRule) String() string {
 		return rule.Where.Name + "=" + rule.Value
 	case rule.Where.In == PartQuery:
 		return "the query key " + rule.Where.Name
+	case rule.Where.In == PartHeader && rule.Absent:
+		return "a request with no header " + rule.Where.Name
+	case rule.Where.In == PartHeader:
+		return "the header " + rule.Where.Name
 	case rule.Value != "":
 		return rule.Where.Name + " " + rule.Value
 	}
@@ -85,6 +89,11 @@ const (
 	KeptAgent
 	// KeptReminder holds a receipt or a refusal for its writer alone, also where the issue is public.
 	KeptReminder
+	// KeptAssistantStart is a question, judged as KeptQuestion, or a run, judged as KeptRun. The stored answer says which.
+	KeptAssistantStart
+	// KeptAssistantEnd is a withdrawn question, whose words go to its writer while they see its project, or a stopped
+	// run, which the hook of the route judges.
+	KeptAssistantEnd
 )
 
 // Policy is every fact of one route that the chain of layers around its handler reads and that is
@@ -306,6 +315,16 @@ func (rule ScopeRule) String() string {
 	return ""
 }
 
+// AuthorityRule is the right that a request needs which sends the member, the query key or the header Where,
+// with Value where the rule names one. It states one of Scopes, Caller and Anyone. Caller is a caller rule for
+// such a request beside the route's own, and its kind is one that a late gate alone decides. Scope is
+// ScopeDeployment where such a request belongs to the deployment and the route's others do not: a credential
+// that names a project is then refused before the right is read. CreatesCredential is the route's field of that
+// name for such a request alone, and RefusesApproveOnly keeps such a request from an approve-only token, which
+// the route admits to its others.
+//
+// A header is there or it is not, whatever it holds, so the rules on one come in pairs: one for the request
+// that sends it and one, Absent, for the request that does not.
 type AuthorityRule struct {
 	Where       AuthorityWhere
 	Value       string
@@ -313,6 +332,11 @@ type AuthorityRule struct {
 	Anyone      bool
 	Scopes      Scopes
 	Alternative ScopeRule
+	Caller      Caller
+	Scope       WriteScope
+
+	CreatesCredential  bool
+	RefusesApproveOnly bool
 }
 
 // AnyoneChanges states of each field of a body that a caller whom the row admits may change it,
@@ -412,6 +436,8 @@ const (
 	PartBody  RequestPart = "body"
 	PartPath  RequestPart = "path"
 	PartQuery RequestPart = "query"
+
+	PartHeader RequestPart = "header"
 )
 
 const (

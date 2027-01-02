@@ -1,3 +1,24 @@
+assistantruns.AssistantPlanReview decision none
+assistantruns.AssistantPlanReview plan none
+assistantruns.AssistantPlanReview rows[].row none
+assistantruns.AssistantPlanReview rows[].tick none
+assistantruns.AssistantPlanReview rows[].values{key} none
+assistantruns.AssistantPlanReview rows[].values{} issue the new value of a tool argument on the plan row; the plan reader resolves its issue keys as the person and refuses an unknown or hidden one
+assistantruns.AssistantPlanReview version none
+assistantruns.AssistantRunChange reason none
+assistantruns.AssistantRunChange state none
+assistantruns.NewAssistantRun context.block none
+assistantruns.NewAssistantRun context.issue issue
+assistantruns.NewAssistantRun context.path none
+assistantruns.NewAssistantRun context.project none
+assistantruns.NewAssistantRun continues none
+assistantruns.NewAssistantRun kind none
+assistantruns.NewAssistantRun level none
+assistantruns.NewAssistantRun line none
+assistantruns.NewAssistantRun mode none
+assistantruns.NewAssistantRun new_issue none
+assistantruns.NewAssistantRun project none
+assistantruns.NewAssistantRun words none
 going.createGoingRequestInput context.block none
 going.createGoingRequestInput context.issue issue
 going.createGoingRequestInput context.path none
@@ -23,5 +44,6 @@ going.goingRunInput line none
 going.goingRunInput mode none
 going.goingRunInput words none
 going.stopGoingRunStateInput state none
+path assistant-runs/{id} none
 path going-requests/{id} none
 path going-runs/{id} none

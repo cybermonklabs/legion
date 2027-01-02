@@ -110,8 +110,25 @@ func (s *Server) JudgeV2Authorities(ctx context.Context, q core.Queryer, caller 
 	for _, name := range routing.PatternWildcards(step.Route.Pattern) {
 		request.SetPathValue(name, step.Path.PathValue(name))
 	}
-	_, err = s.authorityRefusal(ctx, q, caller.Actor, caller.Session, step.Route, request, step.Decoded)
-	return requestkit.LayerJudgement{Refusal: err}, nil
+	for _, rule := range step.Route.Authorities {
+		if rule.Scope == "" || !requestkit.HoldsFor(rule, request.Header, step.Decoded) {
+			continue
+		}
+		scoped := scopedBy(rule, *step.Route)
+		if err := s.projectScopeRefusal(ctx, q, caller.Project, caller.Credential, caller.ReadsProjects, &scoped, step.Path); err != nil {
+			return requestkit.LayerJudgement{Refusal: err}, nil
+		}
+	}
+	if _, err = s.authorityRefusal(ctx, q, caller.Actor, caller.Session, step.Route, request, step.Decoded); err != nil {
+		return requestkit.LayerJudgement{Refusal: err}, nil
+	}
+	for _, rule := range step.Route.Authorities {
+		if rule.Caller.Kind != routing.CallerUndeclared && requestkit.HoldsFor(rule, request.Header, step.Decoded) {
+			return requestkit.LayerJudgement{}, fmt.Errorf("no layer judges the caller rule %s, which %s %s states for %s",
+				requestkit.CallerKindName(rule.Caller.Kind), step.Route.Method, step.Route.Pattern, rule)
+		}
+	}
+	return requestkit.LayerJudgement{}, nil
 }
 
 func (*Server) JudgeV2Upload(_ context.Context, _ core.Queryer, _ core.RuleCaller, step *core.RuleStep, body []byte) (requestkit.LayerJudgement, error) {

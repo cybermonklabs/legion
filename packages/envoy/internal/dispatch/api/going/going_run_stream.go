@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -33,6 +34,8 @@ const (
 	goingRunCallerCheck  = 200 * time.Millisecond
 	goingStoppedByPerson = "STOPPED: its person stopped it"
 )
+
+const goingRunNewIssue = "new_issue"
 
 func NewGoingRunEventSignal() *core.GoingRunEventSignal {
 	return &core.GoingRunEventSignal{Runs: map[string]*core.GoingRunWaiters{}}
@@ -77,7 +80,7 @@ func goingContextFrom(input *goingContextInput) (*goingrun.Context, error) {
 }
 
 func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
-	grant, err := grantedRun(r)
+	grant, err := grantedRun(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -91,29 +94,68 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	words := strings.TrimSpace(input.Words)
-	if words == "" {
-		core.WriteError(w, r, apicode.GoingInput, "words is required: what the run is to do")
-		return
-	}
-	if length := text.Units16(words); length > contracts.GoingWordsMax {
-		core.CapExceeded(w, r, "words", length, contracts.GoingWordsMax)
-		return
-	}
-	chip, err := goingContextFrom(input.Context)
+	started, err := s.queueGoingRun(r.Context(), asker, grant, searchorigin.ForAnswerRun(r), input)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	routing.WriteJSON(w, http.StatusCreated, started)
+}
+
+func (s *Server) queueGoingRun(ctx context.Context, asker model.Actor, grant core.GoingGrant, origin searchorigin.Origin, input goingRunInput) (goingrun.Run, error) {
+	run, err := newGoingRun(asker, origin, input)
+	if err != nil {
+		return goingrun.Run{}, err
+	}
+	tx, err := s.Begin(ctx)
+	if err != nil {
+		return goingrun.Run{}, err
+	}
+	defer tx.Rollback(ctx)
+	started, err := goingrun.Create(ctx, tx, run, goingrun.Grant{Kind: grant.Kind, Login: grant.Login,
+		Generation: grant.Generation, Expires: grant.Expires, Token: grant.Token})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return goingrun.Run{}, goingRunNotFound()
+	case errors.Is(err, goingrun.ErrProjectUnseen):
+		return goingrun.Run{}, core.ErrProjectNotFound()
+	case errors.Is(err, goingrun.ErrIssueUnseen):
+		return goingrun.Run{}, core.IssueNotFoundV2(run.Context.Issue)
+	case errors.Is(err, goingrun.ErrQueueFull):
+		return goingrun.Run{}, core.Errorf(apicode.GoingRunQueueFull, "too many runs are queued; wait for one to start or stop one")
+	case errors.Is(err, goingrun.ErrNotLatest):
+		return goingrun.Run{}, core.Errorf(apicode.GoingRunNotLatest, "continue the conversation from its newest run")
+	case errors.Is(err, goingrun.ErrNotEnded):
+		return goingrun.Run{}, core.Errorf(apicode.GoingRunNotEnded, "wait for the run to end or stop it before following up")
+	case err != nil:
+		return goingrun.Run{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return goingrun.Run{}, err
+	}
+	s.GoingRunEvents.NotifyRunChanged(started.ID)
+	return started, nil
+}
+
+func newGoingRun(asker model.Actor, origin searchorigin.Origin, input goingRunInput) (goingrun.NewRun, error) {
+	words := strings.TrimSpace(input.Words)
+	if words == "" {
+		return goingrun.NewRun{}, core.Errorf(apicode.GoingInput, "words is required: what the run is to do")
+	}
+	if length := text.Units16(words); length > contracts.GoingWordsMax {
+		return goingrun.NewRun{}, apiform.CapExceeded("words", length, contracts.GoingWordsMax)
+	}
+	chip, err := goingContextFrom(input.Context)
+	if err != nil {
+		return goingrun.NewRun{}, err
+	}
 	level := input.Level
 	switch {
-	case input.Kind != "" && input.Kind != "new_issue":
-		core.WriteError(w, r, apicode.GoingInput, "kind must be new_issue or empty")
-		return
-	case input.Kind == "new_issue" && level != "" && level != "fast":
-		core.WriteError(w, r, apicode.GoingInput, "a new-issue run uses the fast level")
-		return
-	case input.Kind == "new_issue":
+	case input.Kind != "" && input.Kind != goingRunNewIssue:
+		return goingrun.NewRun{}, core.Errorf(apicode.GoingInput, "kind must be new_issue or empty")
+	case input.Kind == goingRunNewIssue && level != "" && level != "fast":
+		return goingrun.NewRun{}, core.Errorf(apicode.GoingInput, "a new-issue run uses the fast level")
+	case input.Kind == goingRunNewIssue:
 		level = "fast"
 	case level == "":
 		level = "standard"
@@ -121,8 +163,7 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	switch level {
 	case "fast", "standard", "deep":
 	default:
-		core.WriteError(w, r, apicode.GoingInput, "level must be fast, standard or deep")
-		return
+		return goingrun.NewRun{}, core.Errorf(apicode.GoingInput, "level must be fast, standard or deep")
 	}
 	mode := input.Mode
 	switch mode {
@@ -130,58 +171,23 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		mode = "ask"
 	case "ask", "auto_review":
 	default:
-		core.WriteError(w, r, apicode.RunModeUnknown, "mode must be ask or auto_review")
-		return
+		return goingrun.NewRun{}, core.Errorf(apicode.RunModeUnknown, "mode must be ask or auto_review")
 	}
 	switch input.Line {
 	case "", "ask", "do", "file":
 	default:
-		core.WriteError(w, r, apicode.GoingInput, "line must be ask, do, file or empty")
-		return
+		return goingrun.NewRun{}, core.Errorf(apicode.GoingInput, "line must be ask, do, file or empty")
 	}
 	run := goingrun.NewRun{ID: uuid.NewString(), Asker: asker, Words: words, Context: chip,
-		Kind: input.Kind, Level: level, Mode: mode, Line: input.Line, Origin: searchorigin.ForAnswerRun(r)}
+		Kind: input.Kind, Level: level, Mode: mode, Line: input.Line, Origin: origin}
 	if continues := strings.TrimSpace(input.Continues); continues != "" {
-		id, err := uuid.Parse(continues)
+		id, err := namedGoingRun(continues)
 		if err != nil {
-			writeGoingRunNotFound(w, r)
-			return
+			return goingrun.NewRun{}, err
 		}
-		follow := id.String()
-		run.Continues = &follow
+		run.Continues = &id
 	}
-	ctx := r.Context()
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-	started, err := goingrun.Create(ctx, tx, run, goingrun.Grant{Kind: grant.Kind, Login: grant.Login,
-		Generation: grant.Generation, Expires: grant.Expires, Token: grant.Token})
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		writeGoingRunNotFound(w, r)
-	case errors.Is(err, goingrun.ErrProjectUnseen):
-		s.WriteHandlerError(w, r, core.ErrProjectNotFound())
-	case errors.Is(err, goingrun.ErrIssueUnseen):
-		s.WriteHandlerError(w, r, core.IssueNotFoundV2(chip.Issue))
-	case errors.Is(err, goingrun.ErrQueueFull):
-		core.WriteError(w, r, apicode.GoingRunQueueFull, "too many runs are queued; wait for one to start or stop one")
-	case errors.Is(err, goingrun.ErrNotLatest):
-		core.WriteError(w, r, apicode.GoingRunNotLatest, "continue the conversation from its newest run")
-	case errors.Is(err, goingrun.ErrNotEnded):
-		core.WriteError(w, r, apicode.GoingRunNotEnded, "wait for the run to end or stop it before following up")
-	case err != nil:
-		s.WriteHandlerError(w, r, err)
-	default:
-		if err := tx.Commit(ctx); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		s.GoingRunEvents.NotifyRunChanged(started.ID)
-		routing.WriteJSON(w, http.StatusCreated, started)
-	}
+	return run, nil
 }
 
 const goingRunMissingWords = "run not found"
@@ -208,15 +214,15 @@ func (s *Server) callGoingRun(w http.ResponseWriter, r *http.Request) (string, m
 }
 
 func parseGoingRunID(w http.ResponseWriter, r *http.Request) (string, bool) {
-	id, err := pathRunID(r)
+	id, err := namedGoingRun(r.PathValue("id"))
 	if err != nil {
 		writeGoingRunNotFound(w, r)
 	}
 	return id, err == nil
 }
 
-func pathRunID(r *http.Request) (string, error) {
-	parsed, err := uuid.Parse(r.PathValue("id"))
+func namedGoingRun(named string) (string, error) {
+	parsed, err := uuid.Parse(named)
 	if err != nil {
 		return "", goingRunNotFound()
 	}
@@ -231,12 +237,15 @@ func (s *Server) getGoingRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) {
-	if answer, ok := s.readGoingRunWithPlan(w, r, id, caller); ok {
-		reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-		reader.Text(&answer.WordsTree, answer.Words)
-		reader.Resolve()
-		routing.WriteJSON(w, http.StatusOK, answer)
+	answer, err := s.readGoingRunWithPlan(r.Context(), id, caller)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	reader.Text(&answer.WordsTree, answer.Words)
+	reader.Resolve()
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 type stopGoingRunStateInput struct {
@@ -248,17 +257,22 @@ func (s *Server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx := goingrun.WithRecordLogger(r.Context(), nil, s.Deps.BuildCommit)
-	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, caller, goingStoppedByPerson); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeGoingRunNotFound(w, r)
-		} else {
-			s.WriteHandlerError(w, r, err)
-		}
+	if err := s.stopGoingRun(r.Context(), id, caller); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.GoingRunEvents.NotifyRunChanged(id)
 	s.writeGoingRun(w, r, id, caller)
+}
+
+func (s *Server) stopGoingRun(ctx context.Context, id string, caller model.Actor) error {
+	err := goingrun.Stop(goingrun.WithRecordLogger(ctx, nil, s.Deps.BuildCommit), s.Deps.Store.Pool, id, caller, goingStoppedByPerson)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return goingRunNotFound()
+	}
+	if err == nil {
+		s.GoingRunEvents.NotifyRunChanged(id)
+	}
+	return err
 }
 
 // The kept answer of a stop holds the run's plan, with the titles of the items that it changes. A stopped run doesn't
@@ -294,13 +308,12 @@ func (s *Server) ownGoingRun(ctx context.Context, id string, caller model.Actor)
 
 // RequireStartedRun refuses the kept answer of a start as a read of the run would, once the caller may not read it. The
 // read resolves what the caller sees itself, and leaves out nothing for a full member while every project is public.
-func (s *Server) RequireStartedRun(r *http.Request, stored []byte) error {
+func (s *Server) RequireStartedRun(ctx context.Context, stored []byte) error {
 	var started goingrun.Run
 	if json.Unmarshal(stored, &started) != nil || uuid.Validate(started.ID) != nil {
 		return goingRunNotFound()
 	}
-	ctx := r.Context()
-	caller, _, admitted := core.AdmittedCallerOf(r)
+	caller, _, admitted := core.AdmittedCallerIn(ctx)
 	if !admitted {
 		return core.ErrNoAdmittedCaller
 	}
@@ -327,6 +340,12 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	w.Header().Set("Cache-Control", "no-cache")
+	s.sendGoingRunFrames(w, r, id, caller)
+}
+
+// sendGoingRunFrames writes the frames of run id to caller, whose place among the readers the caller holds.
+func (s *Server) sendGoingRunFrames(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) {
 	after, err := strconv.ParseInt(strings.TrimSpace(r.Header.Get("Last-Event-ID")), 10, 64)
 	if err != nil || after < 0 {
 		after = 0
@@ -335,7 +354,6 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	httpanswer.BeginFrame(w)
 	r = core.ObserveAndClearAuthTime(r)
 	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	if err := http.NewResponseController(w).Flush(); err != nil {
 		return

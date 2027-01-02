@@ -72,6 +72,9 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 		{"a page token with no order", startsWith[struct{ PageKeys }](Policy{}, BodyForm{}, nil), "no order", ""},
 		{"a read at a past time with no as_of", startsWith[struct{}](Policy{Read: Read{AsOf: AsOfAnswers}}, BodyForm{}, nil), "takes as_of: false", "takes as_of: false"},
 		{"an as_of that no policy answers", startsWith[struct{ PastTime }](Policy{}, BodyForm{}, nil), "takes as_of: true", "takes as_of: true"},
+		{"a rule on a header that the input does not take", startsWith[struct{}](Policy{Authorities: []AuthorityRule{
+			{Where: AuthorityWhere{In: PartHeader, Name: "Depth"}, Anyone: true},
+		}}, BodyForm{}, nil), "a rule on the header Depth", "a rule on the header Depth"},
 		{"an order with no page token", startsWith[struct{}](orders("name"), BodyForm{}, nil), "declares no limit", ""},
 		{"a sort of an order that it does not declare", startsWith[sorted](orders("made"), BodyForm{}, nil), "its sort takes name", "its sort takes name"},
 		{"an order that its sort does not take", startsWith[sorted](orders("name", "made"), BodyForm{}, nil), "the order made", "the order made"},

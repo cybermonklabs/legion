@@ -466,6 +466,7 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 		State string `query:"state" enum:"open" closedset:"ask_state"`
 	}
 	person := routing.Scopes{"person"}
+	code := routing.AuthorityWhere{In: routing.PartHeader, Name: "Widget-Code"}
 	for name, broken := range map[string]struct {
 		change func(*core.RouteRowForTest)
 		names  string
@@ -502,10 +503,36 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 			row.Body = routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"resolved": reflect.TypeFor[apitest.WidgetResolved]()}}
 			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: "accepted", Scopes: person}}
 		}, "names a state no arm of the union is"},
+		"a header with a rule for the requests that send it alone": {func(row *core.RouteRowForTest) {
+			row.Authorities = []routing.AuthorityRule{{Where: code, Scopes: person}}
+		}, "has no rule beside it for the request where the same header is the other way round"},
+		"a header with a rule for the requests without it alone": {func(row *core.RouteRowForTest) {
+			row.Authorities = []routing.AuthorityRule{{Where: code, Absent: true, Scopes: person}}
+		}, "has no rule beside it for the request where the same header is the other way round"},
+		"a rule on the value of a header": {func(row *core.RouteRowForTest) {
+			row.Authorities = []routing.AuthorityRule{{Where: code, Value: "AB12", Scopes: person}, {Where: code, Absent: true, Scopes: person}}
+		}, "names a value of a header"},
+		"a rule that keeps an approve-only token from a route that admits none": {func(row *core.RouteRowForTest) {
+			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
+			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: person, RefusesApproveOnly: true}}
+		}, "which the route admits to none"},
 		"a rule with no scope": {func(row *core.RouteRowForTest) {
 			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
 			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}}}
-		}, "names no member or key, or not one of a scope and Anyone"},
+		}, "names no member or key, or not one of a scope, a caller rule and Anyone"},
+		"a rule with a scope and a caller": {func(row *core.RouteRowForTest) {
+			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
+			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: person,
+				Caller: routing.Caller{Kind: routing.CallerPersonalCredential}}}
+		}, "not one of a scope, a caller rule and Anyone"},
+		"a rule of a write scope that is not the deployment's": {func(row *core.RouteRowForTest) {
+			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
+			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: person, Scope: routing.ScopeProject}}
+		}, "names a write scope that is not the deployment's"},
+		"a rule whose caller is a scope": {func(row *core.RouteRowForTest) {
+			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
+			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Caller: routing.Caller{Kind: routing.CallerPerson}}}
+		}, "names a caller kind that no late gate alone decides"},
 	} {
 		row := testserver.MadeUpRow()
 		broken.change(&row)

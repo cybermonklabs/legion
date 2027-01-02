@@ -21,7 +21,10 @@ func SessionsAddressedBy(body any, r *http.Request) []string {
 	return nil
 }
 
-func HoldsFor(rule routing.AuthorityRule, decoded *core.V2Request) bool {
+func HoldsFor(rule routing.AuthorityRule, header http.Header, decoded *core.V2Request) bool {
+	if rule.Where.In == routing.PartHeader {
+		return len(header.Values(rule.Where.Name)) > 0 != rule.Absent
+	}
 	if rule.Where.In == routing.PartQuery {
 		values, present := decoded.Values[rule.Where.Name]
 		if rule.Absent {

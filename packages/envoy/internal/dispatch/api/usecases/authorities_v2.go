@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -20,6 +21,16 @@ import (
 func (s *Server) GateV2Authorities(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if len(route.Authorities) == 0 && !access.AddressesSessions(route.Body) {
 		return handler
+	}
+	for _, rule := range slices.Backward(route.Authorities) {
+		if rule.Caller.Kind != routing.CallerUndeclared {
+			gated := route
+			gated.Caller = rule.Caller
+			handler = whereHolds(rule, s.GateCallerRuleLate(gated, handler), handler)
+		}
+		if rule.Scope != "" {
+			handler = whereHolds(rule, s.WithinProjectScope(scopedBy(rule, route), handler), handler)
+		}
 	}
 	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -42,14 +53,39 @@ func (s *Server) GateV2Authorities(route core.ApiRoute, handler http.HandlerFunc
 	}
 }
 
+func scopedBy(rule routing.AuthorityRule, route core.ApiRoute) core.ApiRoute {
+	route.Scope = rule.Scope
+	return route
+}
+
+// whereHolds sends the requests that rule is for through gated, and every other request to next.
+func whereHolds(rule routing.AuthorityRule, gated, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if decoded, _ := core.DecodedV2(r); requestkit.HoldsFor(rule, r.Header, decoded) {
+			gated(w, r)
+			return
+		}
+		next(w, r)
+	}
+}
+
 func (s *Server) authorityRefusal(ctx context.Context, q core.Queryer, caller model.Actor, provedSession string, route *core.ApiRoute, r *http.Request, decoded *core.V2Request) (*requestkit.ControllerAdmission, error) {
 	if decoded == nil {
 		return nil, fmt.Errorf("%s %s: the authority gate holds no decoded request", route.Method, route.Pattern)
 	}
 	var admission *requestkit.ControllerAdmission
 	for _, rule := range route.Authorities {
-		if !requestkit.HoldsFor(rule, decoded) {
+		if !requestkit.HoldsFor(rule, r.Header, decoded) {
 			continue
+		}
+		if credential := caller.Credential; credential != nil {
+			switch {
+			case rule.RefusesApproveOnly && credential.ApproveOnly:
+				return nil, core.Errorf(apicode.ApproveOnlyToken,
+					"this request's credential is an approve-only token, which may not send %s %s as %s", route.Method, route.Pattern, rule)
+			case rule.CreatesCredential && credential.SignInApprove:
+				return nil, core.CredentialNeedsBrowserError()
+			}
 		}
 		for _, scope := range rule.Scopes {
 			if caller.Credential.Holds(scope) {
@@ -90,10 +126,23 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 	for _, rule := range route.Authorities {
 		fault := ""
 		switch {
-		case rule.Where.Name == "" || (len(rule.Scopes) == 0) != rule.Anyone:
-			fault = "names no member or key, or not one of a scope and Anyone"
-		case rule.Absent && (rule.Where.In != routing.PartQuery || rule.Value != ""):
-			fault = "holds a key's absence, which only a query key with no Value reads"
+		case rule.Where.Name == "" || rightsOf(rule) != 1:
+			fault = "names no member or key, or not one of a scope, a caller rule and Anyone"
+		case rule.Caller.Kind != routing.CallerUndeclared && !decidedLateAlone(rule.Caller.Kind):
+			fault = "names a caller kind that no late gate alone decides, or one that reads the path"
+		case rule.Scope != "" && rule.Scope != routing.ScopeDeployment:
+			fault = "names a write scope that is not the deployment's"
+		case rule.Absent && (rule.Where.In != routing.PartQuery && rule.Where.In != routing.PartHeader || rule.Value != ""):
+			fault = "holds the absence of what it names, which only a query key or a header with no Value reads"
+		case rule.RefusesApproveOnly && !route.ApproveOnly:
+			fault = "keeps a request from an approve-only token, which the route admits to none"
+		case rule.Where.In == routing.PartHeader && rule.Value != "":
+			fault = "names a value of a header, of which a rule reads only whether it is there"
+		case rule.Where.In == routing.PartHeader && !slices.ContainsFunc(route.Authorities, func(other routing.AuthorityRule) bool {
+			return other.Where == rule.Where && other.Absent != rule.Absent
+		}):
+			fault = "has no rule beside it for the request where the same header is the other way round, there or absent"
+		case rule.Where.In == routing.PartHeader:
 		case rule.Where.In == routing.PartQuery:
 			field, declared := d.query.Field(rule.Where.Name)
 			switch {
@@ -103,7 +152,7 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 				fault = "names a value the key's enum does not list"
 			}
 		case rule.Where.In != routing.PartBody:
-			fault = fmt.Sprintf("reads %q, which is no part of a request a rule reads (body, query)", rule.Where.In)
+			fault = fmt.Sprintf("reads %q, which is no part of a request a rule reads (body, query, header)", rule.Where.In)
 		case body.Kind != routing.BodyJSON && body.Kind != routing.BodyStateUnion && body.Kind != routing.BodyKindUnion:
 			fault = "reads a body member of a route whose body is no JSON body the gate sees decoded"
 		case !BodyDeclaresMember(body, rule.Where.Name):
@@ -116,6 +165,24 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 		}
 	}
 	return append(faults, fieldsWithoutRight(route)...)
+}
+
+func rightsOf(rule routing.AuthorityRule) int {
+	stated := 0
+	for _, right := range []bool{len(rule.Scopes) > 0, rule.Caller.Kind != routing.CallerUndeclared, rule.Anyone} {
+		if right {
+			stated++
+		}
+	}
+	return stated
+}
+
+func decidedLateAlone(kind routing.CallerKind) bool {
+	facts := core.CallerKindFactsOf(kind)
+	late := facts.LateGate != nil || facts.LateRefuses != nil || facts.LateRefusesUnlisted
+	earlier := len(facts.Scopes) > 0 || facts.ScopeRefuses != nil || facts.Refuses != nil || facts.RefusesUnlisted ||
+		facts.FenceRefuses != nil || facts.SocketGate != nil || facts.OwnSession
+	return late && !earlier && facts.Path == ""
 }
 
 func fieldsWithoutRight(route core.ApiRoute) []string {

@@ -44,11 +44,11 @@ func (s *Server) goingPersonOf(r *http.Request) (string, model.Actor, core.Going
 	if err != nil {
 		return "", model.Actor{}, core.GoingGrant{}, err
 	}
-	id, err := pathRunID(r)
+	id, err := namedGoingRun(r.PathValue("id"))
 	if err != nil {
 		return "", model.Actor{}, core.GoingGrant{}, err
 	}
-	grant, err := grantedRun(r)
+	grant, err := grantedRun(r.Context())
 	if err != nil {
 		return "", model.Actor{}, core.GoingGrant{}, err
 	}
@@ -67,16 +67,11 @@ func (s *Server) authorizeGoingPlanKey(w http.ResponseWriter, r *http.Request) b
 	return true
 }
 
-func (s *Server) goingReplayReader(r *http.Request) (string, *PlanBackend, error) {
-	id, person, signIn, err := s.goingPersonOf(r)
-	if err != nil {
-		return "", nil, err
+func (s *Server) goingReplayReader(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant) (*PlanBackend, error) {
+	if err := s.reviewedRunStands(ctx, id, person, signIn); err != nil {
+		return nil, err
 	}
-	if err := s.reviewedRunStands(r.Context(), id, person, signIn); err != nil {
-		return "", nil, err
-	}
-	reader, err := s.GoingPlanReader(r.Context(), s.Deps.Store.Pool, person)
-	return id, reader, err
+	return s.GoingPlanReader(ctx, s.Deps.Store.Pool, person)
 }
 
 func (s *Server) reviewedRunStands(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant) error {
@@ -93,40 +88,45 @@ func (s *Server) reviewedRunStands(ctx context.Context, id string, person model.
 	return err
 }
 
+func goingPlanNotFound() *apicode.Refused {
+	return core.Errorf(apicode.GoingPlanNotFound, "this run has proposed no plan")
+}
+
 func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request, body []byte) ([]byte, bool) {
-	id, reader, err := s.goingReplayReader(r)
+	id, person, signIn, ok := s.signedGoingPerson(w, r)
+	if !ok {
+		return nil, false
+	}
+	answer, err := s.keptGoingPlan(r.Context(), id, person, signIn, body)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return nil, false
+	}
+	return answer, err == nil
+}
+
+func (s *Server) keptGoingPlan(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, body []byte) ([]byte, error) {
+	reader, err := s.goingReplayReader(ctx, id, person, signIn)
+	if err != nil {
+		return nil, err
 	}
 	var plan goingplan.Plan
 	if err := json.Unmarshal(body, &plan); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil, false
+		return nil, err
 	}
 	if plan.Run != id || plan.Number < 1 || len(plan.Rows) == 0 {
-		core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
-		return nil, false
+		return nil, goingPlanNotFound()
 	}
-	ctx := r.Context()
 	for _, row := range plan.Rows {
 		err := reader.CheckRowTarget(ctx, row)
 		var hidden goingplan.Refusal
 		switch {
 		case errors.As(err, &hidden):
-			core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
-			return nil, false
+			return nil, goingPlanNotFound()
 		case err != nil:
-			s.WriteHandlerError(w, r, err)
-			return nil, false
+			return nil, err
 		}
 	}
-	answer, err := keptReviewFor(ctx, reader, body, plan)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil, false
-	}
-	return answer, true
+	return keptReviewFor(ctx, reader, body, plan)
 }
 
 func keptReviewFor(ctx context.Context, reader *PlanBackend, stored []byte, plan goingplan.Plan) ([]byte, error) {
@@ -197,28 +197,35 @@ func (s *Server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if input.Plan < 1 || input.Version == "" || (input.Decision != "approve" && input.Decision != "reject") ||
-		(input.Decision == "reject" && len(input.Rows) != 0) || len(input.Rows) > 50 {
-		core.WriteError(w, r, apicode.GoingPlanReviewInput, "send the displayed plan and version with an approve or reject decision")
+	plan, err := s.reviewGoingPlanOf(r.Context(), id, person, signIn, input)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
+	routing.WriteJSON(w, http.StatusOK, plan)
+}
+
+func (s *Server) reviewGoingPlanOf(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, input GoingReviewInput) (*goingplan.Plan, error) {
+	if input.Plan < 1 || input.Version == "" || (input.Decision != "approve" && input.Decision != "reject") ||
+		(input.Decision == "reject" && len(input.Rows) != 0) || len(input.Rows) > 50 {
+		return nil, core.Errorf(apicode.GoingPlanReviewInput, "send the displayed plan and version with an approve or reject decision")
+	}
 	var plan *goingplan.Plan
-	err := s.WithinReviewLimit(r.Context(), GoingCallTime, func(ctx context.Context) (err error) {
+	err := s.WithinReviewLimit(ctx, GoingCallTime, func(ctx context.Context) (err error) {
 		plan, err = s.KeepGoingReview(ctx, GoingCallTime, id, person, signIn, input)
 		return err
 	})
 	var refused goingplan.Refusal
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		writeGoingRunNotFound(w, r)
+		return nil, goingRunNotFound()
 	case errors.As(err, &refused):
-		core.WriteError(w, r, apicode.GoingPlanReviewInput, refused.Error())
+		return nil, core.Errorf(apicode.GoingPlanReviewInput, "%s", refused.Error())
 	case err != nil:
-		s.WriteHandlerError(w, r, err)
-	default:
-		s.GoingRunEvents.NotifyRunChanged(id)
-		routing.WriteJSON(w, http.StatusOK, plan)
+		return nil, err
 	}
+	s.GoingRunEvents.NotifyRunChanged(id)
+	return plan, nil
 }
 
 func (s *Server) WithinReviewLimit(ctx context.Context, limit time.Duration, review func(context.Context) error) error {
@@ -263,7 +270,7 @@ func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 		return nil, err
 	}
 	if plan == nil {
-		return nil, core.Errorf(apicode.GoingPlanNotFound, "this run has proposed no plan")
+		return nil, goingPlanNotFound()
 	}
 	if plan.Number != input.Plan || plan.Version != input.Version || plan.State != "waiting" || (state != "waiting" && state != "working") {
 		return nil, core.Errorf(apicode.GoingPlanChanged, "read the current plan before reviewing it")
