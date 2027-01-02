@@ -68,14 +68,14 @@ func seedConversationScale(t *testing.T, ctx context.Context, tx pgx.Tx, scale c
 	s.otherIssues()
 	s.nodes()
 	var items int
-	if err := tx.QueryRow(ctx, `select (select count(*) from comments where issue_key = $1) + (select count(*) from messages where issue_key = $1)
+	if err := tx.QueryRow(ctx, `select (select count(*) from comments where issue_key = $1)
 		+ (select count(*) from asks where issue_key = $1)`, conversationScaleIssue).Scan(&items); err != nil {
 		t.Fatal(err)
 	}
 	if items != conversationScaleItems {
 		t.Fatalf("the issue holds %d items, want %d", items, conversationScaleItems)
 	}
-	for _, table := range []string{"comments", "messages", "asks", "graph_nodes", "graph_tuples"} {
+	for _, table := range []string{"comments", "asks", "graph_nodes", "graph_tuples"} {
 		s.exec("analyze "+table, "analyze "+table)
 	}
 }
@@ -163,7 +163,7 @@ func (s conversationSeeder) chain(levels int) int {
 func (s conversationSeeder) background(threads int) {
 	s.t.Helper()
 	s.exec("the threads outside the tree", `create temp table conversation_background on commit drop as
-		select n, gen_random_uuid() as id, case n % 4 when 0 then 'message' when 1 then 'ask' else 'comment' end as kind,
+		select n, gen_random_uuid() as id, case n % 4 when 1 then 'ask' else 'comment' end as kind,
 			(case when n % 2 = 0 then $2 else $3 end)::jsonb as author,
 			timestamptz '2026-11-01 00:00:00+00' + n * interval '1 minute' as at
 		from generate_series(1, $1::int) n`, threads, conversationScalePerson, conversationScaleAgent)
@@ -173,17 +173,10 @@ func (s conversationSeeder) background(threads int) {
 	s.exec("their asks", `insert into asks (id, issue_key, author, question, created_at)
 		select id, $1, author, 'Question ' || n || repeat(' words', 24), at from conversation_background where kind = 'ask'`,
 		conversationScaleIssue)
-	s.exec("their root messages", `insert into messages (id, issue_key, author, body, created_at)
-		select id, $1, author, 'Root ' || n || repeat(' words', 24), at from conversation_background where kind = 'message'`,
-		conversationScaleIssue)
 	s.exec("their comment replies", `insert into comments (issue_key, author, body, created_at, reply_to, ask_id)
 		select $1, (case when k % 2 = 0 then $2 else $3 end)::jsonb, 'Reply ' || k || repeat(' words', 24), r.at + k * interval '1 second',
 			case when r.kind = 'comment' then r.id end, case when r.kind = 'ask' then r.id end
-		from conversation_background r cross join generate_series(1, 4) k where r.kind in ('comment', 'ask')`,
-		conversationScaleIssue, conversationScalePerson, conversationScaleAgent)
-	s.exec("their message replies", `insert into messages (issue_key, author, body, created_at, in_reply_to)
-		select $1, (case when k % 2 = 0 then $2 else $3 end)::jsonb, 'Reply ' || k || repeat(' words', 24), r.at + k * interval '1 second', r.id
-		from conversation_background r cross join generate_series(1, 4) k where r.kind = 'message'`,
+		from conversation_background r cross join generate_series(1, 4) k`,
 		conversationScaleIssue, conversationScalePerson, conversationScaleAgent)
 }
 

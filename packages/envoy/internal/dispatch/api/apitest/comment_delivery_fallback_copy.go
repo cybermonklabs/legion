@@ -4,32 +4,16 @@ package apitest
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleresolution"
 )
-
-type CommentCreatedState struct {
-	Payload     string
-	PublishedAt *time.Time
-}
-
-func CommentCreatedRow(t *testing.T, database *store.Store, commentID string) CommentCreatedState {
-	t.Helper()
-	var row CommentCreatedState
-	if err := database.Pool.QueryRow(context.Background(), `
-		select payload::text, published_at from event_delivery where type = 'comment.created' and payload->>'id' = $1
-	`, commentID).Scan(&row.Payload, &row.PublishedAt); err != nil {
-		t.Fatalf("read comment.created of %s: %v", commentID, err)
-	}
-	return row
-}
 
 type ClaimedRole struct{}
 
@@ -87,4 +71,26 @@ func (p *RecordingOutboxPublisher) PublishAsync(item contracts.Envelope) <-chan 
 	accepted := make(chan error, 1)
 	accepted <- nil
 	return accepted
+}
+
+func (p *RecordingOutboxPublisher) TopicsAbout(t *testing.T, commentID string) []string {
+	t.Helper()
+	p.Mu.Lock()
+	defer p.Mu.Unlock()
+	var topics []string
+	for _, item := range p.Items {
+		var event struct {
+			Payload struct {
+				ID        string `json:"id"`
+				CommentID string `json:"comment_id"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+			t.Fatalf("decode the envelope published to %s: %v", item.Topic, err)
+		}
+		if event.Payload.ID == commentID || event.Payload.CommentID == commentID {
+			topics = append(topics, item.Topic)
+		}
+	}
+	return topics
 }

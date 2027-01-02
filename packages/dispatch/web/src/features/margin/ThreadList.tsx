@@ -12,9 +12,9 @@ import {
 
 import { ownStopOf } from "../../components/focus-place";
 import { useFocusHandOff, useHandOn } from "../../hooks/useFocusHandOff";
+import { placeInView } from "../../lib/readers-place";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { placeInView } from "../doc/readers-place";
 import { useCardStack } from "./card-stack";
 import { useMarginHeldReplyIds } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
