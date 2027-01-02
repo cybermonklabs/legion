@@ -5,7 +5,7 @@ body: |-
   gained trees:
 
   - Asks: `GET /api/v1/asks/open`; the original question and options of a rewritten ask, on every
-    ask read and in the answer of `POST /api/v1/asks/{id}/rewrites` (and under
+    ask read and in the answer of `PUT /api/v2/asks/{id}/rewrite` (and under
     `payload.rewrite.original` in the `trees` map of `ask.rewriting` and `ask.rewrite_failed`);
     the resolution reason of a search hit's ask; the session answers of `/api/v1` and `/api/v2`.
   - Documents: the asks of the text reads and of `/api/v2`'s document reads with `include=text`;
