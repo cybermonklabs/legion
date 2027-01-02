@@ -8,14 +8,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
-func TestTheFirstTurnAfterARetryFindsTheWaitOfTheStoppedLaunchOver(t *testing.T) {
+func TestARetryOfAWorkerWithoutItsTaskMessageEndsTheWaitOfTheStoppedLaunch(t *testing.T) {
 	t.Parallel()
 	f := newSecondLaunch(t, func(r *issueRig, _ *specs) { r.sup.deps.StopRow = outboxStopRow(r.sup.store) })
 	r := &liveWaitRig{deadWaitRig: newWaitRig(f, true)}
@@ -49,24 +45,14 @@ func TestTheFirstTurnAfterARetryFindsTheWaitOfTheStoppedLaunchOver(t *testing.T)
 		t.Fatalf("the retry returned %d and woke the issue %d times, want %d and once: %s", answer.Code, woken, http.StatusAccepted, answer.Body)
 	}
 
+	wakeAt := r.snapshot.People.Waits[0].TaskWait.WakeAt
 	r.passes(1)
-	third := r.latest()
-	if third.Launch != 3 || r.starts() != before+1 {
+	if got := r.latest(); got.Launch != 3 || r.starts() != before+1 {
 		t.Fatalf("after the retry, %s before the time of the wait, the task is at launch %d after %d starts, want launch 3 after one",
-			r.snapshot.People.Waits[0].TaskWait.WakeAt.Sub(r.now).Round(time.Minute), third.Launch, r.starts()-before)
+			wakeAt.Sub(r.now).Round(time.Minute), got.Launch, r.starts()-before)
 	}
-	r.rig.conns.Register(token, fake.NewConn())
-	r.rig.sayReady(token, r.m)
-	r.m.Wait()
-	registry := taskway.NewRegistry()
-	registry.Ordered(token, taskway.Run{Generation: third.ProcessGeneration, PodUID: "pod-1"})
-	r.runs = newTaskwayRuns()
-	r.runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true }, r.st, r.w.now, quietLogger())
-	r.w.agentRuns, r.runner.agentRuns = r.runs, r.runs
-	r.second.ProcessGeneration = third.ProcessGeneration
-	r.says(shimwire.LauncherAgent{Turn: "turn-2"})
-	r.passes(1)
-	if len(r.board.ended) != 1 || r.snapshot.People.Waits[0].TaskWait.Current {
-		t.Errorf("in the first turn of launch 3 the wait of launch 2 has the ends %q, want one", r.board.ended)
+	r.passes(2)
+	if len(r.board.ended) != 1 || r.snapshot.People.Waits[0].TaskWait.Current || r.starts() != before+1 {
+		t.Errorf("when launch 3 runs, the wait of launch 2 has the ends %q and the task had %d starts, want one of each", r.board.ended, r.starts()-before)
 	}
 }
