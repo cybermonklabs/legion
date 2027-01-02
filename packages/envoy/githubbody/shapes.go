@@ -64,20 +64,15 @@ type slimReviewEvent struct {
 		CommitID    string     `json:"commit_id"`
 		SubmittedAt *time.Time `json:"submitted_at"`
 		User        struct {
-			ID     int64
-			Type   string
 			Login  string
 			NodeID string `json:"node_id"`
 		}
 	}
 	PullRequest struct {
-		ID        int64
-		Number    int64
-		UpdatedAt *time.Time `json:"updated_at"`
-		Head      struct{ SHA string }
+		Number int64
+		Head   struct{ SHA string }
 	} `json:"pull_request"`
 	Repository struct {
-		ID       int64
 		FullName string `json:"full_name"`
 	}
 }
