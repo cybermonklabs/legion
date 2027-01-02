@@ -649,6 +649,7 @@ bun_test(
         "bunfig.toml",
         "scripts/skill-scenarios/owner-cases.sh",
         "scripts/skill-scenarios/rig.sh",
+        "scripts/skill-scenarios/rig-work-root.ts",
         "scripts/skill-scenarios/rig-world.json",
         "scripts/skill-scenarios/rpc.sh",
         "scripts/skill-scenarios/test-limit.ts",
