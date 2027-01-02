@@ -1916,6 +1916,11 @@ func TestARunOfTheMixOpensDocumentSocketsInItsWindow(t *testing.T) {
 	if e := sum.Mix.Entries[i]; e.OK == 0 {
 		t.Errorf("the run's record of GET %s is %+v, want opens answered 101 in the window", mixDocSocketRoute, e)
 	}
+	for _, b := range sum.BusConsumers {
+		if b.AbsentReads < 2 || b.FailedReads != 0 || b.Error != "" {
+			t.Errorf("the run's bus holds no consumer %s, and its record is %+v; want each reading to say so and none to have failed", b.Consumer, b)
+		}
+	}
 }
 
 //nolint:paralleltest // its window is one second, which the load of tests running beside it would lengthen
