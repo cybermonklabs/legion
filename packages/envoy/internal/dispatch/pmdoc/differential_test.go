@@ -11,20 +11,19 @@ import (
 )
 
 type diffDump struct {
-	ID              string          `json:"id"`
-	Tree            json.RawMessage `json:"tree,omitempty"`
-	Parse           string          `json:"parse,omitempty"`
-	Write           string          `json:"write,omitempty"`
-	Render          *string         `json:"render"`
-	RenderErr       string          `json:"render_err,omitempty"`
-	ReadsBack       bool            `json:"reads_back"`
-	FixedPoint      bool            `json:"fixed_point"`
-	EngineRender    *string         `json:"engine_render"`
-	EngineRenderErr string          `json:"engine_render_err,omitempty"`
-	EngineReadsBack bool            `json:"engine_reads_back"`
-	Display         json.RawMessage `json:"display,omitempty"`
-	DisplayVersion  json.RawMessage `json:"display_version,omitempty"`
-	Panics          []string        `json:"panics,omitempty"`
+	ID             string          `json:"id"`
+	Parse          string          `json:"parse,omitempty"`
+	Write          string          `json:"write,omitempty"`
+	RefusesOwnText bool            `json:"refuses_own_text,omitempty"`
+	EngineRefused  bool            `json:"engine_refused,omitempty"`
+	Stored         json.RawMessage `json:"stored,omitempty"`
+	Render         *string         `json:"render"`
+	RenderErr      string          `json:"render_err,omitempty"`
+	RenderWrite    string          `json:"render_write,omitempty"`
+	RenderStored   json.RawMessage `json:"render_stored,omitempty"`
+	Display        json.RawMessage `json:"display,omitempty"`
+	DisplayVersion json.RawMessage `json:"display_version,omitempty"`
+	Panics         []string        `json:"panics,omitempty"`
 }
 
 var diffDisplayRead func(markdown string) (latest, version *Node)
@@ -210,19 +209,23 @@ func TestDifferentialDump(t *testing.T) {
 			t.Fatalf("the engine's readings do not follow the corpus at %q", source.ID)
 		}
 		dump := diffDump{ID: source.ID}
-		var tree *Node
 		SetBlockIDGenerator(counterBlockIDs())
-		if err := diffStep(&dump, "parse", func() (err error) { tree, err = Parse(source.MD); return err }); err != nil {
+		if err := diffStep(&dump, "parse", func() error { _, err := Parse(source.MD); return err }); err != nil {
 			dump.Parse = err.Error()
 		}
-		SetBlockIDGenerator(counterBlockIDs())
-		if err := diffStep(&dump, "write", func() error { _, err := ParseForWrite(source.MD, nil); return err }); err != nil {
+		stored, err := diffStore(&dump, "write", source.MD)
+		if err != nil {
 			dump.Write = err.Error()
+			dump.RefusesOwnText = errors.Is(err, ErrMisreadRendering) || errors.Is(err, ErrRenderingRefused)
 		}
-		if tree != nil {
-			dump.Tree, _ = diffJSON(tree)
-			dump.Render, dump.RenderErr, dump.ReadsBack = diffRender(&dump, "render", tree)
-			dump.FixedPoint = dump.Render != nil && *dump.Render == source.MD
+		written, refused := diffRead(read.MD)
+		dump.EngineRefused = refused
+		if stored != nil {
+			dump.Stored, _ = diffJSON(stored)
+			if written == nil {
+				written = stored
+			}
+			diffRender(&dump, written)
 		}
 		if diffDisplayRead != nil {
 			var latest, version *Node
@@ -232,9 +235,6 @@ func TestDifferentialDump(t *testing.T) {
 				dump.DisplayVersion, _ = diffJSON(version)
 			}
 		}
-		if engineTree := diffTree(read.MD); engineTree != nil {
-			dump.EngineRender, dump.EngineRenderErr, dump.EngineReadsBack = diffRender(&dump, "engine render", engineTree)
-		}
 		line, err := json.Marshal(dump)
 		if err != nil {
 			t.Fatal(err)
@@ -243,14 +243,26 @@ func TestDifferentialDump(t *testing.T) {
 	}
 }
 
-func diffRender(dump *diffDump, name string, tree *Node) (*string, string, bool) {
+func diffStore(dump *diffDump, name, markdown string) (stored *Node, err error) {
+	SetBlockIDGenerator(counterBlockIDs())
+	err = diffStep(dump, name, func() (err error) { stored, err = ParseForWrite(markdown, nil); return err })
+	if err != nil {
+		return nil, err
+	}
+	return stored, nil
+}
+
+func diffRender(dump *diffDump, tree *Node) {
 	var markdown string
-	if err := diffStep(dump, name, func() (err error) { markdown, err = Render(tree); return err }); err != nil {
-		return nil, err.Error(), false
+	if err := diffStep(dump, "render", func() (err error) { markdown, err = Render(tree); return err }); err != nil {
+		dump.RenderErr = err.Error()
+		return
 	}
-	var back *Node
-	if err := diffStep(dump, name+" read back", func() (err error) { back, err = Parse(markdown); return err }); err != nil {
-		return &markdown, "", false
+	dump.Render = &markdown
+	stored, err := diffStore(dump, "render read back", markdown)
+	if err != nil {
+		dump.RenderWrite = err.Error()
+		return
 	}
-	return &markdown, "", StripAnchorMarks(tree).Equal(back)
+	dump.RenderStored, _ = diffJSON(stored)
 }
