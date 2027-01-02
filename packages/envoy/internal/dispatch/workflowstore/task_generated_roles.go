@@ -160,6 +160,9 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 	if ready && attempt == nil && w.mergeDutyElsewhere(slot.Key, inputs[0].Attempt) != nil {
 		return true
 	}
+	if ready && attempt == nil && duty.role == generatedMerger && w.convertedMergerOwes(w.Attempt(inputs[0].Attempt)) {
+		return true
+	}
 	slot.Ready = ready && w.readyForTaskInputs(slot, inputs)
 	return true
 }
