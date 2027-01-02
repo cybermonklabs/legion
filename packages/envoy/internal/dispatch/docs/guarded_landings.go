@@ -79,17 +79,18 @@ func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, head
 	}
 	messages := stored.waiting(0)
 	landed = throughTheEnds(landed, messages)
+	var owed []guardedRange
 	for _, message := range messages {
-		continued = withoutRanges(continued, message.owes())
+		owed = append(owed, message.owes()...)
 	}
-	if len(continued) > 0 {
+	if len(withoutRanges(continued, owed)) > 0 {
 		return nil, fmt.Errorf("%w: room %s stores a later part of a message, and the rows no longer name it as its sender's", ErrRoomBehindHead, room)
 	}
 	facts, err := landedFactsWrites(room, messages, landed, partial, refused, direct)
 	if err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(messages, func(message waitingMessage) bool { return rangesMeet(message.ranges, landed) }) {
+	if !slices.ContainsFunc(messages, func(message waitingMessage) bool { return len(partsWithin(landed, message.ranges)) > 0 }) {
 		return facts, nil
 	}
 	clients, clocks, lengths := rangeColumns(landed)
@@ -134,13 +135,15 @@ func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, head
 }
 
 func repeatedGuardRewrites(ctx context.Context, q store.Queryer, room string, head int64, messages []waitingMessage, repeated []guardedRange) ([]writeStatement, error) {
+	repeated = guardedRangesOf(idsForRanges(repeated))
 	var partial []waitingMessage
 	for _, stored := range messages {
-		if stored.size == nil || !rangesMeet(stored.ranges, repeated) {
+		again := partsWithin(repeated, stored.ranges)
+		if stored.size == nil || len(again) == 0 {
 			continue
 		}
 		left := stored
-		left.before, left.ranges, left.record = &stored, withoutRanges(stored.ranges, repeated), storedRecord(stored)
+		left.before, left.ranges, left.record = &stored, withoutRanges(stored.ranges, again), storedRecord(stored)
 		partial = append(partial, left)
 	}
 	return landedGuardRewrites(ctx, q, room, head, repeated, partial, nil, nil, false)
@@ -151,7 +154,8 @@ func landedFactsWrites(room string, messages []waitingMessage, landed []guardedR
 	for _, message := range partial {
 		if len(refused) > 0 && message.before != nil {
 			before := *message.before
-			before.ranges, message.ranges = withoutRanges(before.ranges, refused), withoutRanges(message.ranges, refused)
+			before.ranges = withoutRanges(before.ranges, partsWithin(refused, before.ranges))
+			message.ranges = withoutRanges(message.ranges, partsWithin(refused, message.ranges))
 			message.before = &before
 		}
 		version := message.record.version.Load()
@@ -160,23 +164,30 @@ func landedFactsWrites(room string, messages []waitingMessage, landed []guardedR
 		}
 		last[version] = message
 	}
+	named := make(map[int64]struct{}, len(messages))
+	for _, stored := range messages {
+		named[stored.version] = struct{}{}
+	}
 	for version, message := range first {
-		if version == 0 || message.before == nil || len(message.before.ranges) == 0 || !message.before.unfinished() ||
-			slices.ContainsFunc(messages, func(stored waitingMessage) bool { return stored.version == version }) {
+		if _, stored := named[version]; stored || version == 0 || message.before == nil || len(message.before.ranges) == 0 || !message.before.unfinished() {
 			continue
 		}
 		return nil, fmt.Errorf("%w: room %s waits for a part of the message of document update %d, and no row names that message",
 			ErrRoomBehindHead, room, version)
 	}
-	if len(refused) > 0 && rangesMeet(landed, refused) && slices.ContainsFunc(partial, func(message waitingMessage) bool {
-		return message.before != nil && rangesMeet(commonRanges(message.before.ranges, landed), refused)
+	if len(refused) > 0 && slices.ContainsFunc(partial, func(message waitingMessage) bool {
+		return message.before != nil && len(partsWithin(refused, partsWithin(landed, message.before.ranges))) > 0
 	}) {
 		return nil, fmt.Errorf("%w: room %s applied a part of a message that another process refused", ErrRoomBehindHead, room)
 	}
 	var statements []writeStatement
 	for _, stored := range messages {
 		message, read := last[stored.version]
-		facts, changed, err := landedFacts(room, stored, landed, first[stored.version].before, message, read, direct)
+		own := partsWithin(landed, slices.Concat(stored.ranges, stored.deletes, message.deletes))
+		if len(own) == 0 && !read {
+			continue
+		}
+		facts, changed, err := landedFacts(room, stored, own, first[stored.version].before, message, read, direct)
 		if err != nil {
 			return nil, err
 		}
