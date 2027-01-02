@@ -271,6 +271,10 @@ func TestHost_ATopicThatComesOntoTheListBringsAGapAfterIt(t *testing.T) {
 			[]nativeclient.SessionNews{{List: listOf(pushes, team)}, {List: listOf(pushes), TakenOff: []nativeclient.TopicNotice{{Topic: team, Reason: nativeclient.ChangedElsewhere}}}},
 			nativeclient.SessionNews{List: listOf(pushes, team)}, 1,
 		},
+		"one that another copy had taken off after a first start": {
+			[]nativeclient.SessionNews{{ListWasAsked: true}, {List: listOf(pushes, team)}, {List: listOf(pushes), TakenOff: []nativeclient.TopicNotice{{Topic: team, Reason: nativeclient.ChangedElsewhere}}}},
+			nativeclient.SessionNews{List: listOf(pushes, team)}, 1,
+		},
 		"one gap for two topics": {
 			[]nativeclient.SessionNews{{List: listOf()}}, nativeclient.SessionNews{List: listOf(pushes, team)}, 1,
 		},
@@ -355,7 +359,12 @@ func TestHost_NoMessageComesBeforeTheListIsTheCommandsOwn(t *testing.T) {
 				l := newLibrary(t, pushes)
 				asked := 0
 				l.mu.Lock()
-				l.word = func(time.Duration) (bool, bool) { asked++; return false, true }
+				l.word = func(maxAge time.Duration) (bool, bool) {
+					if maxAge <= wordCountsFor {
+						asked++
+					}
+					return false, true
+				}
 				l.mu.Unlock()
 				posts := func(when string, want int) {
 					t.Helper()
@@ -439,6 +448,14 @@ func TestHost_AStartBringsTheGapAgainUntilAMessageOfTheListIsHandled(t *testing.
 		l.host.WholeList(l.t.Context(), func([]nativeclient.TopicChange, bool, error) {})
 		synctest.Wait()
 	}
+	slow := func(l *library) {
+		synctest.Wait()
+		say := l.host.say
+		l.host.say = func(line string) {
+			time.Sleep(2 * askedEvery)
+			say(line)
+		}
+	}
 	envoys := func(l *library) {
 		l.gives("gap", nativeclient.Item{Mail: &nativeclient.SessionItem{Gap: &nativeclient.SessionGap{Gap: native.SessionMailPageGap{GapID: "envoys"}}}})
 	}
@@ -446,15 +463,16 @@ func TestHost_AStartBringsTheGapAgainUntilAMessageOfTheListIsHandled(t *testing.
 		start []func(*library)
 		want  string
 	}{
-		"the last message is older than the list":          {[]func(*library){list, handled(6), one}, "gap one two"},
-		"the same, and the list comes later":               {[]func(*library){handled(6), one, list}, "gap one two"},
+		"the last message is older than the list":          {[]func(*library){slow, list, handled(6), one}, "gap one two"},
+		"the same, and the list comes later":               {[]func(*library){slow, handled(6), one, list}, "gap one two"},
 		"a message of the list has been handled":           {[]func(*library){list, handled(8), one}, "one two"},
 		"the same, and the list comes later than the word": {[]func(*library){handled(8), one, list}, "one two"},
 		"no message has ever been handled":                 {[]func(*library){list, handled(0), one}, "gap one two"},
 		"the command's own sign-in writes the list anew":   {[]func(*library){list, signsIn, handled(8), one}, "one two"},
 		"Envoy brings a gap itself":                        {[]func(*library){handled(6), one, list, envoys}, "one gap two"},
-		"a topic that comes onto the list brings one":      {[]func(*library){handled(5), shorter, one, list}, "gap one two"},
-		"Envoy asks for the whole list, and owes its gap":  {[]func(*library){whole, list, one}, "one two"},
+		"the same, and it is slow to come through":         {[]func(*library){handled(6), one, list, slow, envoys}, "one gap two"},
+		"a topic that comes onto the list brings one":      {[]func(*library){slow, handled(5), shorter, one, list}, "gap one two"},
+		"Envoy asks for the whole list, and owes its gap":  {[]func(*library){slow, whole, list, one}, "one two"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
