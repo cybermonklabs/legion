@@ -6,6 +6,9 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
@@ -470,6 +473,35 @@ func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testin
 // R3), while that prerequisite's pull request, as a member of a group in flight, still holds it.
 func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	t.Parallel()
+
+	output := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if output == "" {
+		t.Fatal("verdict profile needs TEST_UNDECLARED_OUTPUTS_DIR")
+	}
+	cpu, err := os.Create(filepath.Join(output, "verdict-parent-cpu.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pprof.StartCPUProfile(cpu); err != nil {
+		cpu.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		if err := cpu.Close(); err != nil {
+			t.Fatal(err)
+		}
+		allocs, err := os.Create(filepath.Join(output, "verdict-parent-allocs.pprof"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeErr := pprof.Lookup("allocs").WriteTo(allocs, 0)
+		closeErr := allocs.Close()
+		if writeErr != nil || closeErr != nil {
+			t.Fatalf("verdict allocation profile: write %v, close %v", writeErr, closeErr)
+		}
+		t.Log("wrote verdict parent CPU and allocation profiles")
+	})
 
 	t.Run("cold_700_without_statistics", func(t *testing.T) {
 		const onlyLimitOnTheRealClock = 90 * time.Second
