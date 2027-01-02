@@ -2275,10 +2275,10 @@ func BlockTargets(
 	if err != nil {
 		return pmdoc.BlockWriting{}, nil, err
 	}
-	writing.Ancestors = ancestors.ForMembership()
+	writing.Ancestors = ancestors.Every()
 
 	statement, args := `
-		select pointed.node_id, coalesce(d.type, ''), a.ref_key, coalesce(a.issue_key, ''), false
+		select pointed.node_id, coalesce(d.type, ''), a.ref_key, coalesce(a.issue_key, '')
 		from (select distinct unnest($1::text[]) as node_id) pointed
 		join artifacts a on a.ref_key = split_part(pointed.node_id, '#', 1)
 		left join document_blocks d on d.node_id = pointed.node_id
@@ -2290,26 +2290,17 @@ func BlockTargets(
 		}
 		const viewer = `(select arg from writer_visibility)`
 		statement = `
-			with writer_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg),
-			targets as materialized (
-				select pointed.node_id, coalesce(d.type, '') as type, a.ref_key, a.issue_key, i.parent_key
-				from (select distinct unnest($1::text[]) as node_id) pointed
-				join artifacts a on a.ref_key = split_part(pointed.node_id, '#', 1)
-				left join issues i on i.key = a.issue_key
-				left join document_blocks d on d.node_id = pointed.node_id
-					and (not (pointed.node_id = any($2)) and ` + access.EveryRowSeen(viewer) + ` or ` + VisibleKind("block", "d.node_id", "$4") + `)
-				where not (pointed.node_id = any($2)) and ` + access.EveryRowSeen(viewer) + ` or (` +
+			with writer_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
+			select pointed.node_id, coalesce(d.type, ''), a.ref_key, coalesce(a.issue_key, '')
+			from (select distinct unnest($1::text[]) as node_id) pointed
+			join artifacts a on a.ref_key = split_part(pointed.node_id, '#', 1)
+			left join document_blocks d on d.node_id = pointed.node_id
+				and (not (pointed.node_id = any($2)) and ` + access.EveryRowSeen(viewer) + ` or ` + VisibleKind("block", "d.node_id", "$4") + `)
+			where not (pointed.node_id = any($2)) and ` + access.EveryRowSeen(viewer) + ` or (` +
 			targetDocumentReadable(viewer, "$4") + ` and (not (pointed.node_id = any($2)) or
-					not exists (select from artifact_deletions where artifact_id = a.id and deleted_at is not null)
-					and not ` + DocumentRetired("a.id") + `))
-			), membership as materialized (
-				select k.issue_key, k.issue_key = any($5) or ` + IssueAncestorsTerm("k.parent_key") + ` && $5::text[] as in_tree
-				from (select distinct issue_key, parent_key from targets
-				      where node_id = any($2) and issue_key is not null) k
-			)
-			select t.node_id, t.type, t.ref_key, coalesce(t.issue_key, ''), coalesce(m.in_tree, false)
-			from targets t left join membership m on m.issue_key = t.issue_key and t.node_id = any($2)`
-		args = append(args, credential, VisibilityArg(actor), slices.Concat([]string{writing.Issue}, writing.Ancestors))
+				not exists (select from artifact_deletions where artifact_id = a.id and deleted_at is not null)
+				and not ` + DocumentRetired("a.id") + `))`
+		args = append(args, credential, VisibilityArg(actor))
 	}
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
@@ -2318,8 +2309,7 @@ func BlockTargets(
 	defer rows.Close()
 	for rows.Next() {
 		var nodeID, typ, document, issue string
-		var sharesTree bool
-		if err := rows.Scan(&nodeID, &typ, &document, &issue, &sharesTree); err != nil {
+		if err := rows.Scan(&nodeID, &typ, &document, &issue); err != nil {
 			return pmdoc.BlockWriting{}, nil, fmt.Errorf("scan a block %s points at: %w", artifactID, err)
 		}
 		target := found[nodeID]
@@ -2327,13 +2317,44 @@ func BlockTargets(
 			target.Types = append(target.Types, typ)
 		}
 		target.Document, target.Issue = document, issue
-		target.InIssueTree = sharesTree
 		found[nodeID] = target
 	}
 	if err := rows.Err(); err != nil {
 		return pmdoc.BlockWriting{}, nil, err
 	}
-	return writing, found, nil
+	if actor.Credential == nil {
+		return writing, found, nil
+	}
+	return writing, found, markTargetsInTree(ctx, q, slices.Concat([]string{writing.Issue}, writing.Ancestors), qualified, found)
+}
+
+func markTargetsInTree(ctx context.Context, q store.Queryer, tree, nodes []string, found map[string]pmdoc.BlockTarget) error {
+	var issues []string
+	for _, node := range nodes {
+		if issue := found[node].Issue; issue != "" {
+			issues = append(issues, issue)
+		}
+	}
+	if len(issues) == 0 {
+		return nil
+	}
+	rows, err := queryAsOwner(ctx, q, store.OwnerWalksIssueTree, `
+		select i.key from issues i
+		where i.key = any($1) and (i.key = any($2) or `+IssueAncestorsTerm("i.parent_key")+` && $2::text[])`, issues, tree)
+	if err != nil {
+		return fmt.Errorf("read which of %v are in the tree of %s: %w", issues, tree[0], err)
+	}
+	inTree, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read which of %v are in the tree of %s: %w", issues, tree[0], err)
+	}
+	for _, node := range nodes {
+		if target, ok := found[node]; ok && slices.Contains(inTree, target.Issue) {
+			target.InIssueTree = true
+			found[node] = target
+		}
+	}
+	return nil
 }
 
 func targetDocumentReadable(viewer, credential string) string {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 )
@@ -43,7 +44,7 @@ func IssueWritePlanOfPatch(call core.IssueWriteCall, read core.IssueWriteRead, b
 	}}}
 }
 
-func ReadIssueWriteRows(ctx context.Context, q core.Queryer, keys []string) (map[string]core.IssueWriteRow, error) {
+func ReadIssueWriteRows(ctx context.Context, q store.Queryer, keys []string) (map[string]core.IssueWriteRow, error) {
 	rows, err := q.Query(ctx, `
 		select i.key, i.title, i.status, i.project_key, i.parent_key, i.last_seq, p.visibility = 'private', p.proven_sessions,
 		       i.closed_at is not null
@@ -69,6 +70,16 @@ func ReadIssueWriteRows(ctx context.Context, q core.Queryer, keys []string) (map
 	return read, nil
 }
 
+// ReadTreeIssueRows reads rows that a walk of the issue tree found, those that the caller does not see too, for a rule that
+// judges the whole tree. What a caller is told of them goes through SeesAnswerProject or ParentStatusConflictOf.
+func ReadTreeIssueRows(ctx context.Context, q core.Queryer, keys []string) (read map[string]core.IssueWriteRow, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) (err error) {
+		read, err = ReadIssueWriteRows(ctx, q, keys)
+		return err
+	})
+	return read, err
+}
+
 type plannedIssue struct {
 	key, title, status, project string
 	parent                      *string
@@ -77,27 +88,32 @@ type plannedIssue struct {
 
 func (issue *plannedIssue) open() bool { return issue.status != "done" }
 
-func ReadRuleSubtrees(ctx context.Context, q core.Queryer, roots []string) ([]*plannedIssue, error) {
-	rows, err := q.Query(ctx, `
-		with recursive below as (
-			select i.key, i.title, i.status, i.parent_key, i.project_key, i.number, 1 as depth
-			from issues i where i.parent_key = any($1)
-			union all
-			select i.key, i.title, i.status, i.parent_key, i.project_key, i.number, b.depth + 1
-			from issues i join below b on i.parent_key = b.key
-			where b.depth < $2
-		)
-		select distinct on (b.project_key, b.number) b.key, b.title, b.status, b.parent_key, b.project_key, p.visibility = 'private'
-		from below b join projects p on p.key = b.project_key
-		order by b.project_key, b.number
-	`, roots, refs.IssueDepthCap)
-	if err != nil {
-		return nil, fmt.Errorf("read the issues below %s: %w", strings.Join(roots, ", "), err)
-	}
-	issues, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*plannedIssue, error) {
-		var issue plannedIssue
-		err := row.Scan(&issue.key, &issue.title, &issue.status, &issue.parent, &issue.project, &issue.private)
-		return &issue, err
+// ReadRuleSubtrees reads the issues below roots, those that the caller does not see too: an open one among them keeps its
+// parent open, whoever asks.
+func ReadRuleSubtrees(ctx context.Context, q core.Queryer, roots []string) (issues []*plannedIssue, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
+			with recursive below as (
+				select i.key, i.title, i.status, i.parent_key, i.project_key, i.number, 1 as depth
+				from issues i where i.parent_key = any($1)
+				union all
+				select i.key, i.title, i.status, i.parent_key, i.project_key, i.number, b.depth + 1
+				from issues i join below b on i.parent_key = b.key
+				where b.depth < $2
+			)
+			select distinct on (b.project_key, b.number) b.key, b.title, b.status, b.parent_key, b.project_key, p.visibility = 'private'
+			from below b join projects p on p.key = b.project_key
+			order by b.project_key, b.number
+		`, roots, refs.IssueDepthCap)
+		if err != nil {
+			return err
+		}
+		issues, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (*plannedIssue, error) {
+			var issue plannedIssue
+			err := row.Scan(&issue.key, &issue.title, &issue.status, &issue.parent, &issue.project, &issue.private)
+			return &issue, err
+		})
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the issues below %s: %w", strings.Join(roots, ", "), err)
@@ -110,8 +126,8 @@ func readRuleChain(ctx context.Context, q core.Queryer, key string) ([]core.Issu
 	if err != nil {
 		return nil, fmt.Errorf("read the issues above %s: %w", key, err)
 	}
-	keys := append([]string{key}, above.ForStatusRule()...)
-	rows, err := ReadIssueWriteRows(ctx, q, keys)
+	keys := append([]string{key}, above.Every()...)
+	rows, err := ReadTreeIssueRows(ctx, q, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -346,7 +362,7 @@ func (s *Server) planReopenAbove(
 	if len(chain) == 0 {
 		return above, nil
 	}
-	rows, err := ReadIssueWriteRows(documentCtx, tx, chain)
+	rows, err := ReadTreeIssueRows(documentCtx, tx, chain)
 	if err != nil {
 		return reopenAbove{}, err
 	}

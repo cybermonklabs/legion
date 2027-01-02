@@ -683,7 +683,7 @@ func (s *Server) queueInheritedPriorityEvents(
 		chains[below.Key] = append(append(chain, below.Parent), above...)
 		keys = append(keys, below.Key)
 	}
-	issues, err := s.loadIssues(ctx, tx, keys)
+	issues, err := loadIssuesOfDerivedEvents(ctx, tx, keys)
 	if err != nil {
 		return nil, err
 	}

@@ -174,7 +174,7 @@ func (s *Server) claimWrite(
 		after.Claim = claim
 		after.LastSeq++
 		appended := new(model.Event)
-		event := issuekit.ClaimEvent(change.kind, key, actor, after, change.previous, change.reason, ancestors.ForEvent())
+		event := issuekit.ClaimEvent(change.kind, key, actor, after, change.previous, change.reason, ancestors.Every())
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			if err := queueIssueClaim(b, key, change.holder, now, &after.UpdatedAt); err != nil {
 				return err

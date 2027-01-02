@@ -250,7 +250,7 @@ func (s *Server) JudgeStatusChangePlan(
 		if err != nil {
 			return StatusChangePlan{}, err
 		}
-		above := ancestors.ForStatusRule()
+		above := ancestors.Every()
 		if err = rule.RequireChildReopenAuthority(ctx, q, writer, named, above); err != nil {
 			return StatusChangePlan{}, err
 		}

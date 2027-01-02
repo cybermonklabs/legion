@@ -43,7 +43,7 @@ func (s *Server) ResolveCheckRows(ctx context.Context, q core.Queryer, issueKey 
 	if err != nil {
 		return ResolvedCheck{}, err
 	}
-	scope := append([]string{issueKey}, ancestors.ForMembership()...)
+	scope := append([]string{issueKey}, ancestors.Every()...)
 
 	blockID, artifactFilter := value, ""
 	var pin int

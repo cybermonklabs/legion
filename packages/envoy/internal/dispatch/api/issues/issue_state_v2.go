@@ -459,7 +459,7 @@ func issueStateLockKeys(ctx context.Context, tx pgx.Tx, steps []core.StatusChang
 		if err != nil {
 			return nil, nil, err
 		}
-		chain := above.ForLocks()
+		chain := above.Every()
 		chains[step.Key] = chain
 		keys = append(keys, chain...)
 		if step.Reparent {
