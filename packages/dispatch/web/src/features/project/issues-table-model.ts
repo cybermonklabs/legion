@@ -1,6 +1,7 @@
 import type { Actor, IssueSummary, UpdateIssueInput } from "@legion/contracts";
 import { rankItem, rankings } from "@tanstack/match-sorter-utils";
 import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
+import type { DataTableNames, RowNoun } from "../../components/DataTable";
 import { carriesEveryLabel } from "../../components/list/label-match";
 import type { LayoutColumns } from "../../components/table-layout";
 import { inWindow, readWindow } from "../../lib/closed-window";
@@ -27,6 +28,32 @@ export interface Item {
 export const ISSUE_ROW_ATTRIBUTE = "data-issue-row";
 export const ISSUE_GROUP_ATTRIBUTE = "data-issue-group";
 export const ISSUE_LINK_ATTRIBUTE = "data-issue-link";
+
+/** The List's own words, which the table core reads and never invents: the attributes its rows
+ *  and groups carry, the link opening a row follows, and the keys that walk it, under the ids
+ *  and labels the palette and the shortcut help have always shown. */
+export const ISSUE_TABLE_NAMES: DataTableNames = {
+  groupAttribute: ISSUE_GROUP_ATTRIBUTE,
+  keymap: {
+    next: { id: "list-next", keys: "j", label: "Next issue" },
+    open: { id: "list-open", keys: "o", label: "Open issue" },
+    openOnEnter: { id: "list-open-enter", keys: "Enter", label: "Open the focused issue" },
+    previous: { id: "list-previous", keys: "k", label: "Previous issue" },
+    scope: "project",
+    select: { id: "list-select", keys: "x", label: "Select or deselect the focused issue" },
+  },
+  linkAttribute: ISSUE_LINK_ATTRIBUTE,
+  rowAttribute: ISSUE_ROW_ATTRIBUTE,
+};
+
+/** What the List's rows are, which its header filters count in and its pager counts: issues, in
+ *  groups, over rows. */
+export const ISSUE_TABLE_NOUN: RowNoun = {
+  group: { one: "group", many: "groups" },
+  line: { one: "row", many: "rows" },
+  many: "issues",
+  one: "issue",
+};
 
 export const AGES = ["Today", "This week", "This month", "Older"] as const;
 export const ALL_ROWS = Number.MAX_SAFE_INTEGER;

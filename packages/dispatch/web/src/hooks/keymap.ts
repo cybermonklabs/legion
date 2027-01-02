@@ -13,6 +13,7 @@ export type KeymapScope =
   | "architecture"
   | "board"
   | "issue"
+  | "issues"
   | "document"
   | "agents"
   | "agent-live"

@@ -12,6 +12,13 @@ const snapshot: KeyBindingDescription[] = [
   { enabled: true, id: "next", keys: ["j"], label: "Next component", scope: "architecture" },
   { enabled: true, id: "toggle-view", keys: ["v"], label: "Toggle List / Board", scope: "project" },
   { enabled: true, id: "search", keys: ["$mod+k"], label: "Search", scope: "global" },
+  {
+    enabled: true,
+    id: "issues-move",
+    keys: ["Shift+J"],
+    label: "Move issue down",
+    scope: "issues",
+  },
 ];
 
 test("? lists the Architecture section between Project and Board, with its bindings", () => {
@@ -27,10 +34,14 @@ test("? lists the Architecture section between Project and Board, with its bindi
       "Global",
       "Project",
       "Architecture",
+      "Issues",
       "Writing",
     ]);
     expect(
       within(screen.getByRole("region", { name: "Architecture" })).getByText("Next component")
+    ).toBeTruthy();
+    expect(
+      within(screen.getByRole("region", { name: "Issues" })).getByText("Move issue down")
     ).toBeTruthy();
   } finally {
     view.unmount();

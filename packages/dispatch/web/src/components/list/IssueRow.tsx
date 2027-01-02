@@ -11,6 +11,7 @@ export interface IssueRowItem {
 }
 
 export function IssueRow<TItem extends IssueRowItem>({
+  actions,
   allIn,
   busy,
   index,
@@ -20,6 +21,7 @@ export function IssueRow<TItem extends IssueRowItem>({
   row,
   rowProps,
 }: {
+  actions?: ReactNode;
   allIn: boolean;
   busy: boolean;
   index: number;
@@ -27,7 +29,10 @@ export function IssueRow<TItem extends IssueRowItem>({
   moved: ReadonlySet<string>;
   onStartNext: ((key: string) => void) | undefined;
   row: Row<TItem>;
-  rowProps?: Omit<ComponentPropsWithoutRef<"tr">, "children">;
+  rowProps?: Omit<
+    ComponentPropsWithoutRef<"tr">,
+    "aria-label" | "children" | "className" | "tabIndex"
+  >;
 }): ReactNode {
   const { issue, queue } = row.original;
   const changed = moved.has(issue.key);
@@ -45,17 +50,18 @@ export function IssueRow<TItem extends IssueRowItem>({
       measure={measure}
       row={row}
     >
-      {onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
-        <span className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100">
-          <Button
-            onClick={heldPress(busy, () => onStartNext(issue.key)).onClick}
-            pending={busy}
-            variant="secondary-small"
-          >
-            Start next
-          </Button>
-        </span>
-      ) : null}
+      {actions ??
+        (onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
+          <span className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100">
+            <Button
+              onClick={heldPress(busy, () => onStartNext(issue.key)).onClick}
+              pending={busy}
+              variant="secondary-small"
+            >
+              Start next
+            </Button>
+          </span>
+        ) : null)}
     </DataTableRow>
   );
 }

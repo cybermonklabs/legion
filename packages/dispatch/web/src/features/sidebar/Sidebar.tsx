@@ -217,7 +217,7 @@ export function Sidebar({
         ) : null}
         <NavRow
           active={pathname === ISSUES_PATH}
-          description="Open issues of every project, in the order Legion starts them"
+          description="Open issues of every project, in board order"
           icon="order"
           label="Issues"
           onNavigate={onNavigate}

@@ -1,21 +1,28 @@
-import type { IssueSummary, UpdateIssueInput } from "@legion/contracts";
-import type { InfiniteData } from "@tanstack/react-query";
+import type { IssueSummary } from "@legion/contracts";
+import { type DataTag, type InfiniteData, infiniteQueryOptions } from "@tanstack/react-query";
 import { issuesAcrossKey } from "../../api/issue-query";
 
 export interface IssuesAcrossPage {
   readonly items: readonly IssueSummary[];
-  readonly offset: number;
+  readonly next: string | undefined;
   readonly total: number;
 }
-export type IssuesAcrossData = InfiniteData<IssuesAcrossPage, number>;
+export type IssuesAcrossData = InfiniteData<IssuesAcrossPage>;
+export type IssuesAcrossListKey = DataTag<
+  readonly [...typeof issuesAcrossKey, string, "open-rank"],
+  IssuesAcrossData,
+  Error
+>;
 
-export const issuesAcrossListKey = (viewer: string) =>
-  [...issuesAcrossKey, viewer, "open-rank"] as const;
+export const issuesAcrossList = (viewer: string) =>
+  infiniteQueryOptions({
+    getNextPageParam: (page: IssuesAcrossPage) => page.next,
+    initialPageParam: undefined as string | undefined,
+    queryKey: [...issuesAcrossKey, viewer, "open-rank"] as const,
+  });
 
-export function nextIssuesOffset(page: IssuesAcrossPage): number | undefined {
-  const next = page.offset + page.items.length;
-  return page.items.length === 0 || next >= page.total ? undefined : next;
-}
+export const issuesAcrossListKey = (viewer: string): IssuesAcrossListKey =>
+  issuesAcrossList(viewer).queryKey;
 
 export function listedIssues(pages: readonly IssuesAcrossPage[]): IssueSummary[] {
   const byKey = new Map<string, IssueSummary>();
@@ -25,26 +32,30 @@ export function listedIssues(pages: readonly IssuesAcrossPage[]): IssueSummary[]
   return [...byKey.values()];
 }
 
+export type NeighbourRank =
+  | { readonly before: string; readonly after?: never }
+  | { readonly after: string; readonly before?: never };
+
 export interface ListMove {
+  readonly input: { readonly rank: NeighbourRank };
   readonly rows: IssueSummary[];
-  readonly input: UpdateIssueInput;
 }
 
 export function planListMove(
   shown: readonly IssueSummary[],
   key: string,
-  to: number
+  rank: NeighbourRank
 ): ListMove | undefined {
+  const neighbourKey = rank.before ?? rank.after;
   const from = shown.findIndex((issue) => issue.key === key);
-  const moved = shown[from];
-  const neighbour = shown[to];
-  if (moved === undefined || neighbour === undefined || to === from) return undefined;
+  const moved: IssueSummary | undefined = shown[from];
   const rows = shown.filter((issue) => issue.key !== key);
+  const beside = rows.findIndex((issue) => issue.key === neighbourKey);
+  if (moved === undefined || beside < 0 || neighbourKey === key) return undefined;
+  const to = rank.before === undefined ? beside + 1 : beside;
+  if (to === from) return undefined;
   rows.splice(to, 0, moved);
-  return {
-    rows,
-    input: { rank: to < from ? { before: neighbour.key } : { after: neighbour.key } },
-  };
+  return { input: { rank }, rows };
 }
 
 export function withListOrder(
@@ -52,7 +63,9 @@ export function withListOrder(
   rows: readonly IssueSummary[]
 ): IssuesAcrossData {
   const shown = listedIssues(data.pages);
-  const placed = new Map(shown.map(({ key }, index) => [key, rows[index] ?? shown[index]]));
+  const placed = new Map<string, IssueSummary | undefined>(
+    shown.map(({ key }, index) => [key, rows[index]])
+  );
   const pages = data.pages.map((page) => ({
     ...page,
     items: page.items.map((issue) => placed.get(issue.key) ?? issue),

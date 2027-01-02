@@ -32,7 +32,7 @@ Dispatch sits beside Legion and the Secrets Broker.
 | --- | --- |
 | **Inbox** | The open questions (an *ask* each) on your issues, and the threads waiting for you to read, in one list; a bar over it filters, sorts and groups. Start here. |
 | **Projects** | A project's issues as a sortable, filterable, grouped List table or a Board, its documents, and, when the project has one, its architecture. |
-| **Issues** | The open issues of every project you may see, in the one board order that Legion starts and merges them in. Drag an issue, or press `Shift+J` or `Shift+K`, to move it. |
+| **Issues** | The open issues of every project you may see, in the one board order that Legion reads to choose which issue to start and merge next. Drag an issue, or press `Shift+J` or `Shift+K`, to move it. |
 | **Issue page** | One issue: its header, the Spec, the Conversation, its child issues, and its files. |
 | **Agents** | The agents connected right now. You can message one, or broadcast to many. |
 | **Search** | `Ctrl+K` (`⌘K` on a Mac) searches everything and lists the actions for the page you are on. |

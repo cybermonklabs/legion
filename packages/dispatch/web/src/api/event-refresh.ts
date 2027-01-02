@@ -227,6 +227,16 @@ function pinnedRow(key: string): RefreshTarget {
   };
 }
 
+function acrossRowsOf(key: string): RefreshTarget {
+  return {
+    queryKey: issuesAcrossKey,
+    when: (data) =>
+      rowsOf<unknown>(field(data, "pages")).some((page) =>
+        rowsOf<unknown>(field(page, "items")).some((issue) => field(issue, "key") === key)
+      ),
+  };
+}
+
 function issueSummaryOf(key: string, event: DispatchEvent): RefreshTarget {
   const target = { exact: true, queryKey: ["issue-summary", key] } as const;
   return event.type === "issue.created"
@@ -959,6 +969,7 @@ function issueWriteTargets(
     created ||
     closed ||
     moved("rank") ||
+    moved("parent") ||
     moved("status") ||
     moved("title") ||
     moved("labels") ||
@@ -1779,6 +1790,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "issue.role_failed"
   ) {
     if (event.type === "issue.claimed" || event.type === "issue.released") {
+      targets.push(acrossRowsOf(key));
       const ancestors = payloadStrings(event, "ancestors");
       targets.push(
         ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key))
@@ -1893,6 +1905,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
         ? inboxRowsOf(key)
         : inboxAskEventTarget(event);
     targets.push(inbox, ASK_COUNTS);
+    if (
+      event.type === "ask.opened" ||
+      event.type === "ask.answered" ||
+      event.type === "ask.resolved"
+    ) {
+      targets.push(acrossRowsOf(key));
+    }
     appendAskReads(targets, event);
     if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
       return targets;
@@ -1975,11 +1994,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (event.type === "child.added" || event.type === "child.removed") {
-    targets.push(...referencePanel(issueReference));
+    targets.push(acrossRowsOf(key), ...referencePanel(issueReference));
+    return targets;
+  }
+  if (event.type === "child.status") {
+    targets.push(acrossRowsOf(key));
     return targets;
   }
   if (
-    event.type === "child.status" ||
     event.type === "workflow.report.accepted" ||
     event.type === "issue.eligibility_changed" ||
     event.type === "workflow.task.changed" ||

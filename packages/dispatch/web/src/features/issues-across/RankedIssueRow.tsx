@@ -4,7 +4,7 @@ import { IssueRow } from "../../components/list/IssueRow";
 import type { Item } from "../project/issues-table-model";
 
 export function RankedIssueRow(props: ComponentProps<typeof IssueRow<Item>>): ReactNode {
-  const { isDragging, listeners, setNodeRef, transform, transition } = useSortable({
+  const { attributes, isDragging, listeners, setNodeRef, transform, transition } = useSortable({
     id: props.row.original.issue.key,
   });
   const { measure } = props;
@@ -20,7 +20,17 @@ export function RankedIssueRow(props: ComponentProps<typeof IssueRow<Item>>): Re
       {...props}
       measure={ref}
       rowProps={{
-        ...listeners,
+        "aria-describedby": attributes["aria-describedby"],
+        onMouseDown: (event) => {
+          if (!(event.target instanceof Element) || !event.target.closest("a,button")) {
+            listeners?.onMouseDown?.(event);
+          }
+        },
+        onTouchStart: (event) => {
+          if (!(event.target instanceof Element) || !event.target.closest("a,button")) {
+            listeners?.onTouchStart?.(event);
+          }
+        },
         onDragStart: (event) => event.preventDefault(),
         style: {
           cursor: isDragging ? "grabbing" : "grab",

@@ -13,6 +13,7 @@ import {
   referencedByPagesQuery,
 } from "../features/refs/referenced-by-pages";
 import { accessChangeReads, eventRefreshTargets, lostConnectionReads } from "./event-refresh";
+import { issuesAcrossKey } from "./issue-query";
 import { myAsksKey, myRepliesKey } from "./queries";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
 import { issueReferenceCountsQuery, issueReferencesPageQuery } from "./reference-reads";
@@ -307,4 +308,27 @@ test("a reconnect gap and an access change drop each issue's milestones with its
     expect(client.getQueryData(["issue", "CORE-1", "milestones"])).toBeUndefined();
     client.clear();
   }
+});
+
+test.each([
+  ["issue.claimed", {}],
+  ["issue.released", {}],
+  ["issue.updated", { changed: ["parent"], parent: "CORE-2" }],
+  ["child.added", { child_key: "CORE-2" }],
+  ["child.removed", { child_key: "CORE-2" }],
+  ["child.status", { child_key: "CORE-2" }],
+  ["ask.opened", { kind: "question" }],
+  ["ask.resolved", { kind: "question" }],
+] as const)("%s refreshes visible issue row details", (type, payload) => {
+  const client = new QueryClient();
+  const visible = [...issuesAcrossKey, VIEWER, "open-rank"];
+  client.setQueryData(visible, { pages: [{ items: [{ key: "CORE-1" }] }] });
+  expect(
+    refreshes(
+      client,
+      eventRefreshTargets(eventOf(type, { ...PAYLOAD_BASE, ...payload }), VIEWER),
+      visible
+    )
+  ).toBe(true);
+  client.clear();
 });
