@@ -82,6 +82,46 @@ func TestCampaignMovesOnlyOnceTheRunsOfThePreparedCopyHaveTheirClones(t *testing
 	}
 }
 
+func TestCampaignMovesForARunOnAWordOnlyOnceTheWordCame(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, map[string][]string{"alone-32/first": {"slow"}})
+	table := testShapeTable()
+	alone, n4 := testTableShapeAt(table, 2), testTableShapeAt(table, 3)
+	n4["on_word"] = true
+	table["shapes"] = []any{alone, n4}
+	table["ladders"] = map[string]any{"alone": []any{}}
+	delete(table, "ladder_disk_limits")
+	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
+	tc.start = append(dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args"), "-first-wave-waits", "alone-32")
+	made := func(role string) *fakeCampaignJob {
+		for _, j := range tc.cluster.jobs {
+			if j.role == role && (role == campaignRoleDerive || j.shape == "n4-48") {
+				return j
+			}
+		}
+		return nil
+	}
+	reads, before := 0, false
+	tc.cluster.runWord = func() *campaignFirstWord {
+		if reads++; reads < 4 {
+			return nil
+		}
+		if reads == 4 {
+			before = made(campaignRoleDerive) != nil
+		}
+		return &campaignFirstWord{Shapes: []string{"n4-48"}, Reference: "the architect's word"}
+	}
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	if before {
+		t.Error("the move was made before the word")
+	}
+	if made(campaignRoleDerive) == nil || made(campaignRoleShape) == nil {
+		t.Errorf("after the word the campaign made %v, want the move and n4-48's run", tc.cluster.creates)
+	}
+}
+
 func TestCampaignStartsTheRunsThatAWordNamesWhileTheFirstRunsGoOn(t *testing.T) {
 	t.Parallel()
 	slow := []string{"slow"}
