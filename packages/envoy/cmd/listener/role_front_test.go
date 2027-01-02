@@ -44,6 +44,16 @@ func enforcedListenerFront(t *testing.T) rolefront.Front {
 	return front
 }
 
+func offListenerFrontWithItsForm(t *testing.T) rolefront.Front {
+	t.Helper()
+	env := map[string]string{config.RoleFrontEnvVar: "off", config.RoleGroupEnvVar: listenerRoleForm, config.RolePrincipalPrefixEnvVar: listenerPrincipalPrefix}
+	front, err := config.ListenerRoleFront(func(key string) string { return env[key] })
+	if err != nil || front.Enforced() || front.Group(dispatchRole) != listenerDispatchRole {
+		t.Fatalf("an off front with its group form: enforced %t, group %q, error %v; want off with the group %s", front.Enforced(), front.Group(dispatchRole), err, listenerDispatchRole)
+	}
+	return front
+}
+
 func withRoles(request *http.Request, values ...string) *http.Request {
 	for _, value := range values {
 		request.Header.Add(rolefront.Header, value)
@@ -440,8 +450,15 @@ func TestTheSendRouteTakesDispatchsFieldsFromTheRoleFrontUnderEnforce(t *testing
 	t.Run("a caller the front gives the role of Dispatch names a project on a send as source dispatch", func(t *testing.T) {
 		send(t, withRoles(bearerPost("/v1/messages/send", other, body(t, "dispatch", map[string]any{"project": "INFRA"})), listenerDispatchRole)).
 			requireStatus(t, "a send as source dispatch naming a project from a caller with the role", http.StatusOK)
-		if held := rig.storedOn(t, contracts.LegacyAgentSubject(target)); held != 2 {
-			t.Fatalf("the stream holds %d messages for %s, want the two the role sent", held, target)
+		projectSubject, _, err := contracts.DispatchSessionCopyNames("INFRA", target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held := rig.storedOn(t, projectSubject); held != 1 {
+			t.Fatalf("the stream holds %d messages on %s, want the one the role sent naming a project", held, projectSubject)
+		}
+		if held := rig.storedOn(t, contracts.LegacyAgentSubject(target)); held != 1 {
+			t.Fatalf("the stream holds %d messages for %s, want only the earlier send without a project", held, target)
 		}
 	})
 
@@ -556,7 +573,7 @@ func TestADispatchPostIsTakenFromTheRoleFrontsDispatchRoleUnderEnforce(t *testin
 		t.Fatalf("the publish from the named principal without the header: status %d body %s, want 403 naming %s", missing.Code, missing.Body.String(), rolefront.Header)
 	}
 	off := *d
-	off.roleFront = rolefront.Front{}
+	off.roleFront = offListenerFrontWithItsForm(t)
 	offRoutes := http.NewServeMux()
 	offRoutes.Handle("/v1/messages/publish", publishHandler(&off, listenerRigLogger(t, "off listener")))
 	refusedForDispatchPost(t, "with the role front off, the publish from another principal beside a client header naming the role",
@@ -578,7 +595,7 @@ func TestADispatchPostIsTakenFromTheRoleFrontsDispatchRoleUnderEnforce(t *testin
 
 func TestThePrivateRoutesServeTheRoleFrontsDispatchRoleUnderEnforce(t *testing.T) {
 	t.Parallel()
-	enforced := enforcedListenerFront(t)
+	enforced, off := enforcedListenerFront(t), offListenerFrontWithItsForm(t)
 	for _, tc := range []struct {
 		name      string
 		front     rolefront.Front
@@ -590,6 +607,8 @@ func TestThePrivateRoutesServeTheRoleFrontsDispatchRoleUnderEnforce(t *testing.T
 		{name: "enforce: the named principal with another role is refused", front: enforced, principal: rigDispatchPrincipal, roles: []string{listenerAlertsRole}},
 		{name: "off: the named principal is served as Dispatch", principal: rigDispatchPrincipal, served: true},
 		{name: "off: another principal beside a client header naming the role is refused", principal: listenerUnlistedSubject, roles: []string{listenerDispatchRole}},
+		{name: "off with its group form: the named principal beside a header naming another role is served as Dispatch", front: off, principal: rigDispatchPrincipal, roles: []string{listenerAlertsRole}, served: true},
+		{name: "off with its group form: another principal beside a client header naming the role is refused", front: off, principal: listenerUnlistedSubject, roles: []string{listenerDispatchRole}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mux := http.NewServeMux()
