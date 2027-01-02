@@ -31,8 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var answerAttributes = []string{"answered_by", "answered_at", "selected", "answer"}
-
 var answerWordAttributes = []string{"selected", "answer"}
 
 const oneAnswerSettleDelay = 300 * time.Millisecond
@@ -184,25 +182,6 @@ func liveAskAttributesOf(t *testing.T, p *dispatchProcess, artifactID string) ma
 	return live.Blocks
 }
 
-func storedAskBlock(t *testing.T, markdown, blockID string) *pmdoc.Node {
-	t.Helper()
-	tree, err := pmdoc.ParseRendering(markdown)
-	if err != nil {
-		t.Fatalf("read a stored version: %v\n%s", err, markdown)
-	}
-	var found *pmdoc.Node
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type == "ask" && node.ID() == blockID {
-			found = node
-		}
-		return found == nil
-	})
-	if found == nil {
-		t.Fatalf("the stored version holds no ask block %q:\n%s", blockID, markdown)
-	}
-	return found
-}
-
 type documentApproval struct {
 	State         string `json:"state"`
 	Version       *int   `json:"version"`
@@ -303,34 +282,18 @@ func blockOpener(markdown, blockID string) string {
 	return ""
 }
 
-func withoutBlockAttributes(markdown, blockID string, names ...string) string {
-	attribute := regexp.MustCompile(` (` + strings.Join(names, "|") + `)="[^"]*"`)
-	return askOpener.ReplaceAllStringFunc(markdown, func(line string) string {
-		if !opensBlock(line, blockID) {
-			return line
-		}
-		return attribute.ReplaceAllString(line, "")
-	})
-}
-
-func requireOnlyChange(t *testing.T, what string, beforeNumber int, before string, number int, after, blockID string, names ...string) {
+func requireSameVersion(t *testing.T, what string, beforeNumber int, before string, number int, after string) {
 	t.Helper()
-	if number != beforeNumber+1 {
-		t.Errorf("%s moved the document from version %d to version %d, want one version, %d:\nbefore:\n%s\nafter:\n%s", what, beforeNumber, number, beforeNumber+1, before, after)
-	}
-	if withoutBlockAttributes(after, blockID, names...) != withoutBlockAttributes(before, blockID, names...) {
-		t.Errorf("%s: version %d differs from version %d otherwise than in the block %s's %s:\nbefore:\n%s\nafter:\n%s",
-			what, number, beforeNumber, blockID, strings.Join(names, ", "), before, after)
+	if number != beforeNumber || after != before {
+		t.Errorf("%s moved the document from version %d to version %d, want no version of its own: it changes no word of the text:\nbefore:\n%s\nafter:\n%s",
+			what, beforeNumber, number, before, after)
 	}
 }
 
-func requireNoAnswerOnBlock(t *testing.T, what string, number int, markdown, blockID string) {
+func requireNoServerAttribute(t *testing.T, what string, number int, markdown, blockID string) {
 	t.Helper()
-	block := storedAskBlock(t, markdown, blockID)
-	for _, name := range answerWordAttributes {
-		if value, held := block.Attrs.Block[name]; held {
-			t.Errorf("%s: the version %d holds %s=%s on the block %s, want no answer and no selection", what, number, name, mustJSON(t, value), blockID)
-		}
+	if opener := blockOpener(markdown, blockID); opener == "" || askServerAttribute.MatchString(opener) {
+		t.Errorf("%s: version %d opens the block %s with %q, want none of the attributes that the server owns", what, number, blockID, opener)
 	}
 }
 
@@ -344,13 +307,12 @@ func requireNoAnswerInTheLiveTree(t *testing.T, what string, p *dispatchProcess,
 	}
 }
 
-func requireCarried(t *testing.T, what string, p *dispatchProcess, artifactID string, number, approved int) {
+func requireStillApproved(t *testing.T, what string, p *dispatchProcess, artifactID string, number int) {
 	t.Helper()
-	approval, carried := approvalOf(t, p, artifactID), newestReviewOf(t, p, artifactID)
-	prefix := fmt.Sprintf("Carried forward from the approval of version %d:", approved)
-	if !approval.approvedLatest() || approval.LatestVersion != number || carried.Version != number || carried.Reason == nil || !strings.HasPrefix(*carried.Reason, prefix) {
-		t.Errorf("%s: the document reads %s with newest review %s, want it approved at version %d, its latest, by a review whose reason opens %q",
-			what, approvalState(approval), mustJSON(t, carried), number, prefix)
+	approval, newest := approvalOf(t, p, artifactID), newestReviewOf(t, p, artifactID)
+	if !approval.approvedLatest() || approval.LatestVersion != number || newest.Version != number || newest.Reason != nil && strings.HasPrefix(*newest.Reason, "Carried forward") {
+		t.Errorf("%s: the document reads %s with newest review %s, want it approved at version %d, its latest, by the person's own review",
+			what, approvalState(approval), mustJSON(t, newest), number)
 	}
 }
 
@@ -405,13 +367,11 @@ func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess
 
 	settledDocument(t, ctx, p, database, artifactID)
 	afterNumber, after := latestMarkdown(t, p, artifactID)
-	wrote := fmt.Sprintf("%s: the version %d the answer wrote", what, afterNumber)
-	requireOnlyChange(t, what+": the answer", beforeNumber, before, afterNumber, after, blockID, "state", "answered_by", "answered_at")
-	requireKeptForm(t, ctx, database, wrote, after, keptBlock{block: blockID, ask: askID})
-	requireNoAnswerOnBlock(t, what+": the answer", afterNumber, after, blockID)
+	requireSameVersion(t, what+": the answer", beforeNumber, before, afterNumber, after)
+	requireNoServerAttribute(t, what+": the answer", afterNumber, after, blockID)
 	requireNoAnswerInTheLiveTree(t, what+": the answer", p, artifactID, blockID)
-	requireCarried(t, wrote, p, artifactID, afterNumber, beforeNumber)
-	t.Logf("%s: the answer wrote version %d, whose block opens %q, and the document reads %s", what, afterNumber, blockOpener(after, blockID), approvalState(approvalOf(t, p, artifactID)))
+	requireStillApproved(t, what+": the answer", p, artifactID, beforeNumber)
+	t.Logf("%s: the answer left version %d, whose block opens %q, and the document reads %s", what, afterNumber, blockOpener(after, blockID), approvalState(approvalOf(t, p, artifactID)))
 }
 
 func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
@@ -648,9 +608,8 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 	settledDocument(t, ctx, current, database, c.spec)
 	lastWhat := c.what + ": another answer"
 	number, markdown := latestMarkdown(t, current, c.spec)
-	requireOnlyChange(t, lastWhat, lastNumber, lastBefore, number, markdown, "last", "state", "answered_by", "answered_at")
-	requireKeptForm(t, ctx, database, fmt.Sprintf("%s: the version %d", lastWhat, number), markdown, keptBlock{block: "last", ask: last})
-	requireNoAnswerOnBlock(t, lastWhat, number, markdown, "last")
+	requireSameVersion(t, lastWhat, lastNumber, lastBefore, number, markdown)
+	requireNoServerAttribute(t, lastWhat, number, markdown, "last")
 	requireNoAnswerInTheLiveTree(t, lastWhat, current, c.spec, "last")
 
 	probe := insertAskBlock(t, current, c.issue, c.spec, "probe", "Probe the forgery?")
@@ -701,21 +660,7 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 	if probeNumber <= probeBefore {
 		t.Errorf("%s: settlement wrote no version over the browser's block probe: the document stays at version %d", c.what, probeNumber)
 	}
-	stored := storedAskBlock(t, probeMarkdown, "probe")
-	for _, name := range answerAttributes {
-		value, held := stored.Attrs.Block[name]
-		switch {
-		case !held:
-		case mustJSON(t, value) == mustJSON(t, claims[name]):
-			t.Errorf("%s: the stored version %d holds the browser's %s=%s on the block probe, which fails the strict read; want nothing the browser wrote",
-				c.what, probeNumber, name, mustJSON(t, value))
-		default:
-			t.Errorf("%s: the stored version %d holds %s=%s on the block probe, whose node holds no answer", c.what, probeNumber, name, mustJSON(t, value))
-		}
-	}
-	if state, held := stored.Attrs.Block["state"]; held && state != probeHeld[graphstore.TupleAnswerState].ToID {
-		t.Errorf("%s: the stored version %d holds state=%s on the block probe, want its node's %q or none", c.what, probeNumber, mustJSON(t, state), probeHeld[graphstore.TupleAnswerState].ToID)
-	}
+	requireNoServerAttribute(t, c.what+": the browser's claims", probeNumber, probeMarkdown, "probe")
 	t.Logf("%s: settlement wrote version %d over the browser's block, which opens %q", c.what, probeNumber, blockOpener(probeMarkdown, "probe"))
 
 	closings := []struct{ what, block, ask, route, body string }{
@@ -732,12 +677,11 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 		settledDocument(t, ctx, current, database, c.spec)
 		number, markdown := latestMarkdown(t, current, c.spec)
 		what := c.what + ": " + closing.what
-		requireOnlyChange(t, what, beforeNumber, before, number, markdown, closing.block, "state")
-		state := storedAskBlock(t, markdown, closing.block).Attrs.Block["state"]
-		if nodeState := askNodeHolds(t, ctx, database, closing.ask)[graphstore.TupleAnswerState].ToID; nodeState == "" || nodeState == asks.StateOpen || state != nodeState {
-			t.Errorf("%s: the version %d holds state=%s on the block %s, want the state its node holds, %q, which is not open", what, number, mustJSON(t, state), closing.block, nodeState)
+		requireSameVersion(t, what, beforeNumber, before, number, markdown)
+		requireNoServerAttribute(t, what, number, markdown, closing.block)
+		if nodeState := askNodeHolds(t, ctx, database, closing.ask)[graphstore.TupleAnswerState].ToID; nodeState == "" || nodeState == asks.StateOpen {
+			t.Errorf("%s: the node of ask %s holds the state %q, want one that is not open", what, closing.ask, nodeState)
 		}
-		t.Logf("%s wrote version %d, whose block opens %q", what, number, blockOpener(markdown, closing.block))
 	}
 
 	requireCloseAndReopen(t, ctx, current, database, c)
@@ -767,9 +711,8 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 		t.Errorf("%s: %d tuples and %d nodes hold a copied_from_document attribute, want none on any node", c.what, documentTuples, documentNodes)
 	}
 	sourceAddress := "dispatch://" + c.issue + "/spec"
-	copied := keptBlock{block: c.sourceBlock, ask: c.source, copied: sourceAddress}
 	copyNumber, copyMarkdown := latestMarkdown(t, current, copyDocument)
-	requireKeptForm(t, ctx, database, fmt.Sprintf("%s: the copy's version %d", c.what, copyNumber), copyMarkdown, copied)
+	requireNoServerAttribute(t, c.what+": the copy", copyNumber, copyMarkdown, c.sourceBlock)
 	servedWithoutAttributes := func(when string) servedText {
 		t.Helper()
 		text := servedTextOf(t, current, "/api/v1/artifacts/"+copyDocument+"/text")
@@ -814,7 +757,7 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 		t.Errorf("%s: the copy settled again reads its source %q %q, want the source's answer", c.what, copiedState, copiedAnswer)
 	}
 	settledNumber, settledMarkdown := latestMarkdown(t, current, copyDocument)
-	requireKeptForm(t, ctx, database, fmt.Sprintf("%s: the copy's version %d, settled again", c.what, settledNumber), settledMarkdown, copied)
+	requireSameVersion(t, c.what+": the answer to the copy's source", copyNumber, copyMarkdown, settledNumber, settledMarkdown)
 	text := servedWithoutAttributes("settled again")
 	entry := textAskOf(text.Asks, c.sourceBlock)
 	if entry == nil || entry.State != asks.StateAnswered || entry.AnsweredBy != dispatchTestLogin || entry.Answer == nil || *entry.Answer != "East first." ||
@@ -883,41 +826,31 @@ func requireCloseAndReopen(t *testing.T, ctx context.Context, p *dispatchProcess
 		document := &documents[index]
 		settledOnTheNextLoad(t, ctx, p, database, document.id, document.question)
 		number, markdown := latestMarkdown(t, p, document.id)
-		what := c.what + ": the close's version of " + document.what
-		requireOnlyChange(t, what, document.number, document.markdown, number, markdown, document.block, "state")
-		if before, after := storedAskBlock(t, document.markdown, document.block).Attrs.Block["state"], storedAskBlock(t, markdown, document.block).Attrs.Block["state"]; before != nil || after != asks.StateResolved {
-			t.Errorf("%s: the block %s holds state=%s in version %d and state=%s in version %d, want none and %q",
-				what, document.block, mustJSON(t, before), document.number, mustJSON(t, after), number, asks.StateResolved)
-		}
-		document.number, document.markdown = number, markdown
+		what := c.what + ": the close on " + document.what
+		requireSameVersion(t, what, document.number, document.markdown, number, markdown)
+		requireNoServerAttribute(t, what, number, markdown, document.block)
 	}
 	if read := closedRequestOf(t, p, request); read.State != asks.StateResolved || read.Resolution == nil || read.Resolution.Kind != model.AskResolutionWithdrawn ||
 		read.Approval.Version != requestedNumber || read.Approval.RequestedVersion != requestedNumber {
 		t.Errorf("%s: after the close the second new document's request reads %s, want it withdrawn, still naming version %d and requested at it",
 			c.what, mustJSON(t, read), requestedNumber)
 	}
-	if approval := approvalOf(t, p, approvedID); approval.approvedLatest() || approval.State != "stale" || approval.LatestVersion != documents[0].number {
-		t.Errorf("%s: after the close the first new document reads %s, want no approval of its latest version, %d, so that it reads stale",
-			c.what, approvalState(approval), documents[0].number)
-	}
+	requireStillApproved(t, c.what+": after the close the first new document", p, approvedID, approved.version)
 
 	p.call(t, http.MethodPatch, "/api/v1/issues/"+c.issue, `{"status":"todo"}`, http.StatusOK)
 	for index := range documents {
 		document := &documents[index]
 		settledOnTheNextLoad(t, ctx, p, database, document.id, document.question)
 		number, markdown := latestMarkdown(t, p, document.id)
-		what := c.what + ": the reopen's version of " + document.what
-		requireOnlyChange(t, what, document.number, document.markdown, number, markdown, document.block, "state")
-		if state, held := storedAskBlock(t, markdown, document.block).Attrs.Block["state"]; held {
-			t.Errorf("%s: the block %s holds state=%s in version %d, want none, its ask open again", what, document.block, mustJSON(t, state), number)
-		}
-		document.number, document.markdown = number, markdown
+		what := c.what + ": the reopen on " + document.what
+		requireSameVersion(t, what, document.number, document.markdown, number, markdown)
+		requireNoServerAttribute(t, what, number, markdown, document.block)
 	}
 	if read := approvalRequestOf(t, p, request); !read.waitsOnThePersonAt(documents[1].number) {
 		t.Errorf("%s: after the reopen the second new document's request reads %s, want it waiting on the person at version %d, requested at it",
 			c.what, read, documents[1].number)
 	}
-	requireCarried(t, c.what+": after the reopen the first new document", p, approvedID, documents[0].number, approved.version)
+	requireStillApproved(t, c.what+": after the reopen the first new document", p, approvedID, approved.version)
 	t.Logf("%s: the close and the reopen left the first new document at version %d reading %s, and the second's request %s",
 		c.what, documents[0].number, approvalState(approvalOf(t, p, approvedID)), approvalRequestOf(t, p, request))
 }

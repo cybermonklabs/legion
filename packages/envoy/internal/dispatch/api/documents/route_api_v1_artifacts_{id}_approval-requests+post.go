@@ -37,12 +37,11 @@ var RoutePostV1ArtifactsIdApprovalRequests = core.DeclareRoute(core.RouteDecl{
 		"requested_version is lower than its document's current version. Only the first move that leaves a " +
 		"version pending since the request opened or returned to the human notifies followers. A preceding " +
 		"thread reply does not suppress this notice. A later move carries quiet: true and notify: false until " +
-		"the agent returns the request to the human. A person's answer, resolve, decline, close or reopen of an " +
-		"ask writes one version, which changes only its block's state, answered_by and answered_at when that is " +
-		"the version's whole change: a standing approval carries to it and the row keeps its turn, but a close " +
-		"withdraws the row and its version carries no approval, until the reopen's carries it. If text that a " +
-		"person was editing in the browser is settled into the same version, the approval does not carry, and " +
-		"the request goes back to its agent. Dispatch reads the answers from their ask " +
+		"the agent returns the request to the human. A person's answer, resolve, decline or reopen of an ask, " +
+		"and a close of its issue, change no word of the document and save no version: a standing approval " +
+		"stays, and the row keeps its turn, but a close withdraws the row until the reopen. A person's answer " +
+		"to an ask block that was added after their approval carries the approval to the latest version, where " +
+		"it is the whole change since the approved one. Dispatch reads the answers from their ask " +
 		"records. An ask block with no backing record or valid copy does not qualify. The carry rejects " +
 		"unreadable asks, ask attributes that disagree with their records, and repeated block IDs. It records " +
 		"an approved review in the original approver's name in the same transaction. The reason explains the " +

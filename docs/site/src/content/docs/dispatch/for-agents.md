@@ -410,13 +410,10 @@ agreed to, run `dispatch request-approval` with a short `--summary` of what is n
 The command checks the length before it sends a request. The person
 approves that version, or requests changes with a reason. Their answer to an ask block changes no
 word of the document: the answer, and whether the ask is open, answered or resolved, stay on the
-ask. `dispatch doc-read` prints them after the text. The opening line of an ask block can hold a
-copy, as `state`, `answered_by` and `answered_at`, so never read them there. A version whose only
-change is such a copy carries no approval of its own. Dispatch carries an approval across it where
-the change came from an answer, a resolve, a decline or a reopen, and not where it came from a close.
-If text that a person was editing in the browser is settled into the same version, the
-approval does not carry, and the request goes back to its agent.
-Any other later version leaves the approval stale, unless Dispatch carries the approval to it.
+ask. `dispatch doc-read` prints them after the text. So an answer, a resolve, a decline, a close or a
+reopen saves no version, and an approval stays. The opening line of an ask block in an old version
+can hold a copy, as `state`, `answered_by` and `answered_at`, so never read them there.
+Any later version leaves the approval stale, unless Dispatch carries the approval to it.
 Dispatch carries it when that version's text is the approved text, or when every change in
 it is a reading inside a decision or an answered ask, or an ask block attribute the server owns.
 Dispatch then records the approval in the person's name at

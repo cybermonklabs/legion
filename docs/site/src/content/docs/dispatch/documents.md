@@ -325,9 +325,10 @@ about. It shows as a card with its urgency and the word **Decision**, and its op
 can pick. It is an ask like any other: it appears in your Inbox too, and an answer or **Ask back**
 made in either place shows in both. Your answer is kept on the ask, not in the document's text:
 no version of the document holds your words or the options you chose. Whether the ask is open,
-answered or resolved is kept on the ask too, and the page reads it there. Dispatch can copy it to the
-opening line of the ask block, as `state`, `answered_by` and `answered_at`. Such a copy changes no
-word of the document, and Dispatch never reports it as a change of the document.
+answered or resolved is kept on the ask too, and the page reads it there. So an answer, a resolve or a
+decline saves no version. A version from before January 2027 can hold a copy of it on the opening line of
+the ask block, as `state`, `answered_by` and `answered_at`. Dispatch never reports such a copy as a
+change of the document.
 
 [Rewrite](/legion/dispatch/inbox-and-asks/#rewrite) saves changes to an ask block in the document.
 If the block already matches the rewrite, Dispatch saves the pending edits it used.
@@ -388,7 +389,7 @@ An approval stands at the version it names. Dispatch carries it forward to a lat
 that version restores the approved text or when every change since that version is one of these:
 
 - An answer to an ask block that version holds, or the block's resolve or decline, whoever gave it.
-  It changes no word of the document.
+  It changes no word of the document, and it saves no version by itself.
 - A reading an agent wrote, changed or removed inside a decision or an answered ask.
 - An attribute of an ask block that the server owns, which holds no answer.
 - A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
@@ -418,9 +419,8 @@ than the approval.
 
 When the architect adds an ask block to a document you approved, that version leaves the document
 `changed since`. Your own answer to that block, given in the browser or under a credential with the
-approve scope, carries your approval again when it is the whole change since the version you
-approved. If text that a person was editing in the browser is settled into the same version as an
-answer, the approval does not carry, and the request goes back to its agent.
+approve scope, carries your approval to that version when it is the whole change since the version
+you approved.
 
 When Legion's design gate is on, Legion waits for this approval before it builds what a root
 issue's spec describes.
