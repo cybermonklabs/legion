@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchclient"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
@@ -222,19 +223,21 @@ func (c Client) lookup(ctx context.Context, template, path string, query url.Val
 	if c.UserAgent != "" {
 		req.Header.Set("User-Agent", c.UserAgent)
 	}
-	resp, err := c.Dispatch.Do(req)
+	resp, err := dispatchclient.Retry(ctx, c.Dispatch, c.clock(), req)
 	if err != nil {
-		return failure("PLAN_LOOKUP_FAILED", "could not read the plan from Dispatch: %v", err)
+		return failure("PLAN_LOOKUP_FAILED", "Dispatch plan lookup %s: %v", path, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return failure("PLAN_LOOKUP_FAILED", "could not read the plan from Dispatch: %v", err)
+		return failure("PLAN_LOOKUP_FAILED", "Dispatch plan lookup %s: %v", path, err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		var problem dispatchwire.Problem
 		_ = json.Unmarshal(data, &problem)
-		return responseFailure("Dispatch", "PLAN_LOOKUP_FAILED", resp.StatusCode, problem)
+		refused := responseFailure("Dispatch", "PLAN_LOOKUP_FAILED", resp.StatusCode, problem)
+		refused.Detail = "Dispatch plan lookup " + path + ": " + refused.Detail
+		return refused
 	}
 	if err := json.Unmarshal(data, into); err != nil {
 		return failure("DISPATCH_INVALID_ANSWER", "cannot read the Dispatch plan lookup: %v", err)
