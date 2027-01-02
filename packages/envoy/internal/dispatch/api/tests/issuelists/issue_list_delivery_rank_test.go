@@ -500,17 +500,13 @@ func TestTheFirstReadyIssueInDeliveryRankIsTheNextIssue(t *testing.T) {
 
 	asks := apitest.DecodeBody[struct {
 		Items []struct {
-			Owner struct {
-				Issue *struct {
-					Key string `json:"key"`
-				} `json:"issue"`
-			} `json:"owner"`
+			IssueKey *string `json:"issue_key"`
 		} `json:"items"`
 	}](t, get("/api/v2/asks?project=NEXT"))
 	waits := map[string]bool{}
 	for _, ask := range asks.Items {
-		if ask.Owner.Issue != nil {
-			waits[ask.Owner.Issue.Key] = true
+		if ask.IssueKey != nil {
+			waits[*ask.IssueKey] = true
 		}
 	}
 	var ready []string
