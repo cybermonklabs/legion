@@ -124,11 +124,15 @@ func TestAStopRunsBesideEachWriteOfAnIntentWithNoDeadlock(t *testing.T) {
 		EnvoyURL: listener.Url, Clock: clocktest.Held(),
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A Stop beside the relay", "Spec")
-	for index := range conversations.IntentWritesForTest(served.Server, model.DeliveryIntent{}) {
-		intent := triedIntent(t, database, requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost,
+	for index, named := range conversations.IntentWritesForTest(served.Server, model.DeliveryIntent{}) {
+		post := requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost,
 			"/api/v1/issues/"+issue.Key+"/messages", map[string]any{
 				"body": "Can you pick up the deploy?", "delivery": "steer", "target": "session:s2",
-			}, "alice")).ID)
+			}, "alice")).ID
+		intent := testserver.IntentOfPost(t, database, post)
+		if named.Name != "the stamp of a try" {
+			intent = triedIntent(t, database, post)
+		}
 		apitest.SeedExec(t, database, "the session of the attempt", `
 			update comment_deliveries set session_id = 's2' where comment_id = $1`, intent.PostID)
 		write := conversations.IntentWritesForTest(served.Server, intent)[index]
