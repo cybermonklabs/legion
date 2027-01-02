@@ -22,6 +22,7 @@ type UpdateIssueInput struct {
 	Labels        *[]string             `json:"labels"`
 	Priority      json.RawMessage       `json:"priority"`
 	Route         *string               `json:"route"`
+	SearchRoute   *string               `json:"search_route,omitempty"`
 	ExternalLinks *[]model.ExternalLink `json:"external_links"`
 	Assignee      json.RawMessage       `json:"assignee"`
 	Parent        json.RawMessage       `json:"parent"`

@@ -1,5 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button } from "@legion/design/ui";
+import { Button, innermostModal } from "@legion/design/ui";
 import { type KeyboardEvent, memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -108,7 +108,7 @@ function TreeLineView({
   useLayoutEffect(() => {
     if (!live) return;
     const box = field.current?.textarea();
-    if (box == null) return;
+    if (box == null || innermostModal()?.contains(box) === false) return;
     box.focus({ preventScroll: true });
     box.setSelectionRange(box.value.length, box.value.length);
     box.scrollIntoView({ block: "nearest" });

@@ -6,7 +6,11 @@ import type { Actor } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import { dangerText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
-import { endedWithoutVerdict, SendInterruptedError } from "../writes/keyed-write";
+import {
+  DiscardRefusedError,
+  endedWithoutVerdict,
+  SendInterruptedError,
+} from "../writes/keyed-write";
 import type { AgentNames } from "./CachedAuthor";
 import type { ComposerKind, ReplyTarget } from "./composer-model";
 import { composerNameOf } from "./composer-names";
@@ -118,11 +122,13 @@ export function KeptReplyOffer({
         }}
         lead={lead}
         note={
-          refused?.refusal instanceof SendInterruptedError
-            ? KEPT_REPLY_NOTE.interrupted
-            : endedWithoutVerdict(refused?.refusal)
-              ? KEPT_REPLY_NOTE.unconfirmed
-              : undefined
+          refused?.refusal instanceof DiscardRefusedError
+            ? KEPT_REPLY_NOTE.notDiscarded
+            : refused?.refusal instanceof SendInterruptedError
+              ? KEPT_REPLY_NOTE.interrupted
+              : endedWithoutVerdict(refused?.refusal)
+                ? KEPT_REPLY_NOTE.unconfirmed
+                : undefined
         }
         replacement={draft.replacement}
       />

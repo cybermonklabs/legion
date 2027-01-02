@@ -48,7 +48,7 @@ import { renderPlainHeadline, usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { documentSourceOf, type TextSource } from "../refs/text-references";
-import { doubtedNote, SendInterruptedError } from "../writes/keyed-write";
+import { DiscardRefusedError, doubtedNote, SendInterruptedError } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { useNoteOwnAct } from "./own-act";
@@ -250,9 +250,11 @@ function DecisionControls({
           role={kept.alert ? "alert" : undefined}
         >
           <p className={`text-xs ${tones.failed}`} {...pageChrome}>
-            {kept.refusal instanceof SendInterruptedError
-              ? ANSWER_LINES.change_interrupted
-              : keptChangeNote(kept)}
+            {kept.refusal instanceof DiscardRefusedError
+              ? ANSWER_LINES.change_not_discarded
+              : kept.refusal instanceof SendInterruptedError
+                ? ANSWER_LINES.change_interrupted
+                : keptChangeNote(kept)}
           </p>
           {kept.refusal instanceof SendInterruptedError ? (
             <button
@@ -403,8 +405,10 @@ function ChangeComposer({
       {error === null ? null : (
         <p className={`text-xs ${tones.failed}`} role="alert" {...pageChrome}>
           {}
-          {doubtedNote(error, stopped.change, stopped.change_done, stopped.change_anew) ??
-            ANSWER_LINES.change_not_sent}
+          {error instanceof DiscardRefusedError
+            ? ANSWER_LINES.change_not_discarded
+            : (doubtedNote(error, stopped.change, stopped.change_done, stopped.change_anew) ??
+              ANSWER_LINES.change_not_sent)}
         </p>
       )}
       <p className="flex min-w-0 flex-wrap items-baseline gap-2">

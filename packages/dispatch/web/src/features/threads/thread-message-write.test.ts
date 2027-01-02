@@ -42,7 +42,9 @@ test("a message of a box of Threads a reload interrupted is made again once, und
       expect(tab.kept(key)).toMatchObject({
         detail: { body: "Under the root.", issueKey: "ACME-1" },
         kind: "threads-message",
+        request: { issueComposer: true },
       });
+      expect(tab.kept(key)).not.toHaveProperty("request.messageSource");
 
       const after = new Writes(signedIn(), tab.page(), memoryFiles());
       after.resume("alice");
@@ -51,6 +53,7 @@ test("a message of a box of Threads a reload interrupted is made again once, und
         [
           {
             body: { body: "Under the root.", in_reply_to: "m-0" },
+            issueComposer: true,
             method: "POST",
             path: "/api/v1/issues/ACME-1/messages",
           },

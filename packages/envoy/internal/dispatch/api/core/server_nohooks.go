@@ -18,6 +18,8 @@ func (TestHooks) skipsStoredRoster() bool { return false }
 
 type serverTestHooks struct{}
 
+func (*serverTestHooks) newIssueOverride() *NewIssueSettings { return nil }
+
 func (*serverTestHooks) RunBeforeDeliveryCommit(context.Context, pgx.Tx, DeliveryWrite) error {
 	return nil
 }
