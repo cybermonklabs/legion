@@ -8,6 +8,10 @@
 //
 // Which packages the plug-in has to list, and with which options, Bazel's steps say too. Without -tests the command writes that alone, a line for
 // each: the options of go test, a tab, and the packages.
+//
+// Bazel's answer can be kept for the next commit. With -answer the command writes it, with what each target's answer rests on, which -closure
+// names (bazel query --output=streamed_jsonproto 'deps(set(<labels>))'). There, -hold <kept answer> -ask <file> -out <file> writes the answers that
+// still hold and the labels to ask Bazel about again; -kept <the answers that hold> gives them to the other uses, beside Bazel's answer for the rest.
 package main
 
 import (
@@ -36,9 +40,12 @@ type target struct {
 }
 
 // programs gives for each set of options the packages that are tested with them.
-func programs(answers map[string]*steps.Answer) map[string][]string {
+func programs(answers map[string]said) map[string][]string {
 	out := map[string][]string{}
 	for _, a := range answers {
+		if a.None != "" {
+			continue
+		}
 		path, how, err := programOf(a.Lists)
 		if err != nil {
 			continue
@@ -64,9 +71,22 @@ func programs(answers map[string]*steps.Answer) map[string][]string {
 // -test.paniconexit0 as well, as go test gives it.
 var harmless = []string{"-test.timeout", "-test.v", "-test.paniconexit0", "-test.run", "-test.skip"}
 
+// saidOf is what Bazel says of one target.
+func saidOf(a *steps.Answer, environment string, settings []string) said {
+	// What the files of the tests hold is not here: the record of a test names those that it opened.
+	return said{Built: digest(slices.Concat([]string{a.Steps, environment}, settings, []string{""}, a.Files)...), Starts: a.Starts, Lists: a.Lists}
+}
+
 // targetOf says what one target runs. Tests holds the tests of each program by its name.
 func targetOf(a *steps.Answer, environment string, settings []string, tests map[string][]string) target {
-	path, how, err := programOf(a.Lists)
+	return targetOfSaid(saidOf(a, environment, settings), tests)
+}
+
+func targetOfSaid(s said, tests map[string][]string) target {
+	if s.Unknown != "" {
+		return target{Unknown: s.Unknown}
+	}
+	path, how, err := programOf(s.Lists)
 	if err != nil {
 		return target{Unknown: err.Error()}
 	}
@@ -75,7 +95,7 @@ func targetOf(a *steps.Answer, environment string, settings []string, tests map[
 	if !known {
 		return target{Unknown: "nobody listed the tests of " + name}
 	}
-	only, without, err := chosen(a.Starts)
+	only, without, err := chosen(s.Starts)
 	if err != nil {
 		return target{Unknown: err.Error()}
 	}
@@ -85,8 +105,7 @@ func targetOf(a *steps.Answer, environment string, settings []string, tests map[
 			t.Tests = append(t.Tests, name+" "+test)
 		}
 	}
-	// What the files of the tests hold is not here: the record of a test names those that it opened.
-	t.Built = digest(slices.Concat([]string{a.Steps, environment}, settings, []string{""}, a.Files)...)
+	t.Built = s.Built
 	return t
 }
 
@@ -231,41 +250,64 @@ func testsIn(text string) map[string][]string {
 	return out
 }
 
-// answersIn reads Bazel's steps for the labels of the list. What it says of those that are no Go test goes nowhere: they stay in the list.
-func answersIn(list, listed []byte, tree steps.Tree) (map[string]*steps.Answer, int, error) {
-	labels := strings.Fields(string(list))
-	answers, err := steps.ReadAll(bytes.NewReader(listed), labels, tree)
-	if answers == nil {
-		return nil, 0, err
+// answersOf gives what Bazel says of each label of the list: the kept answer where it holds, and for the others what Bazel's steps and variables say
+// now. Read are the files whose content the new answers hold. Without variables only the packages and their options are known. A label that
+// Bazel's steps give no Go test program for is no Go test: it stays in the list.
+func answersOf(list, listed, environment []byte, settings []string, tree steps.Tree, kept *answer) (out map[string]said, read map[string][]string, err error) {
+	out, read = map[string]said{}, map[string][]string{}
+	var asked []string
+	for _, label := range strings.Fields(string(list)) {
+		if s, ok := kept.targets()[label]; ok {
+			out[label] = s
+			continue
+		}
+		asked = append(asked, label)
 	}
-	return answers, len(labels), nil
-}
-
-func run(list, listed, environment, tests, settings []byte, tree steps.Tree, notes io.Writer) (map[string]target, error) {
+	if len(asked) == 0 {
+		return out, read, nil
+	}
+	if len(listed) == 0 {
+		return nil, nil, fmt.Errorf("nobody asked Bazel how it builds %d targets, such as %s", len(asked), asked[0])
+	}
+	answers, err := steps.ReadAll(bytes.NewReader(listed), asked, tree)
+	if answers == nil {
+		return nil, nil, err
+	}
 	given := map[string]string{}
 	for line := range strings.Lines(string(environment)) {
 		if label, says, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t"); ok {
 			given[plain(label)] = says
 		}
 	}
-	answers, labels, err := answersIn(list, listed, tree)
-	if err != nil {
-		return nil, err
+	for _, label := range asked {
+		a, ok := answers[label]
+		switch {
+		case !ok:
+			out[label] = said{None: "Bazel's steps give no Go test program for it"}
+		case environment == nil:
+			out[label] = said{Starts: a.Starts, Lists: a.Lists}
+		case given[label] == "":
+			out[label] = said{Starts: a.Starts, Lists: a.Lists, Unknown: "Bazel does not say which variables its test gets"}
+		default:
+			out[label] = saidOf(a, given[label], settings)
+			read[label] = a.Read
+		}
 	}
+	return out, read, nil
+}
+
+func run(answers map[string]said, tests []byte, notes io.Writer) (map[string]target, error) {
 	of := testsIn(string(tests))
 	if len(of) == 0 {
 		return nil, errors.New("the list of tests is empty")
 	}
 	out := map[string]target{}
 	for _, label := range slices.Sorted(maps.Keys(answers)) {
-		says, ok := given[label]
-		if !ok {
-			out[label] = target{Unknown: "Bazel does not say which variables its test gets"}
-			continue
+		if answers[label].None == "" {
+			out[label] = targetOfSaid(answers[label], of)
 		}
-		out[label] = targetOf(answers[label], says, strings.Split(string(settings), "\n"), of)
 	}
-	fmt.Fprintf(notes, "targets: %d of %d labels are Go tests\n", len(out), labels)
+	fmt.Fprintf(notes, "targets: %d of %d labels are Go tests\n", len(out), len(answers))
 	return out, nil
 }
 
@@ -276,13 +318,26 @@ func main() {
 	list := flag.String("list", "", "the file with the labels that Bazel would test")
 	listed := flag.String("steps", "", "what bazel aquery --output=jsonproto --include_param_files --include_artifacts --include_file_write_contents says of them and all below them")
 	environment := flag.String("environment", "", "a line for each of them, <label><tab><variables>, as package steps asks for them")
-	tests := flag.String("tests", "", "what the Go plug-in's -list prints. Without it the answer is which packages to list, and with which options")
+	tests := flag.String("tests", "", "what the Go plug-in's -list prints. Without it and -environment the answer is which packages to list, and with which options")
 	root := flag.String("root", ".", "the directory of the workspace")
 	base := flag.String("base", "", "Bazel's output base")
 	runner := flag.String("runner", "", "a regular expression for files that only the program around the tests reads and that say nothing about them")
 	out := flag.String("out", "", "the file for the answer")
+	hold := flag.String("hold", "", "a kept answer: -out gets the answers of the list that still hold, and -ask the labels to ask Bazel about")
+	ask := flag.String("ask", "", "with -hold, the file for the labels whose answer does not hold")
+	kept := flag.String("kept", "", "the answers that hold, which nobody asks Bazel about again")
+	keepAs := flag.String("answer", "", "the file for the answer to keep for a later commit. It needs -environment and, for what Bazel was asked, -closure")
+	closure := flag.String("closure", "", "what bazel query --output=streamed_jsonproto says of deps(set(<the labels that Bazel was asked about>))")
+	flags := flag.String("flags", "", "the flags with which Bazel tests")
 	flag.Parse()
-	if *list == "" || *listed == "" || (*environment == "") != (*tests == "") || *base == "" || *out == "" || flag.NArg() > 0 {
+	bad := flag.NArg() > 0 || *list == ""
+	if *hold != "" {
+		bad = bad || *out == "" || *ask == ""
+	} else {
+		bad = bad || *out == "" && *keepAs == "" || *listed != "" && *base == "" || *tests != "" && *environment == "" ||
+			*keepAs != "" && *environment == "" || *environment != "" && *tests == "" && *keepAs == ""
+	}
+	if bad {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -298,6 +353,9 @@ func main() {
 			}
 			read[i] = text
 		}
+		if *hold != "" {
+			return holding(*hold, *root, *flags, strings.Fields(string(read[0])), *out, *ask)
+		}
 		settings, err := steps.Settings(*root)
 		if err != nil {
 			return err
@@ -308,11 +366,25 @@ func main() {
 				return err
 			}
 		}
-		if *tests == "" {
-			answers, _, err := answersIn(read[0], read[1], tree)
-			if err != nil {
+		var held *answer
+		if *kept != "" {
+			if held, err = readAnswer(*kept); err != nil {
 				return err
 			}
+		}
+		answers, reads, err := answersOf(read[0], read[1], read[2], settings, tree, held)
+		if err != nil {
+			return err
+		}
+		if *keepAs != "" {
+			if err := keeping(*keepAs, *closure, *root, *flags, answers, reads, held); err != nil {
+				return err
+			}
+		}
+		if *out == "" {
+			return nil
+		}
+		if *tests == "" && *environment == "" {
 			var text strings.Builder
 			of := programs(answers)
 			for _, options := range slices.Sorted(maps.Keys(of)) {
@@ -320,7 +392,10 @@ func main() {
 			}
 			return os.WriteFile(*out, []byte(text.String()), 0o644)
 		}
-		all, err := run(read[0], read[1], read[2], read[3], []byte(strings.Join(settings, "\n")), tree, os.Stderr)
+		if *tests == "" {
+			return nil
+		}
+		all, err := run(answers, read[3], os.Stderr)
 		if err != nil {
 			return err
 		}
@@ -333,4 +408,73 @@ func main() {
 		fmt.Fprintln(os.Stderr, "targets:", err)
 		os.Exit(1)
 	}
+}
+
+// holding writes the answers of a kept one that hold for these labels, and the labels to ask Bazel about. Where the kept answer can't be read,
+// every label is asked.
+func holding(name, root, flags string, labels []string, out, ask string) error {
+	whole, err := global(root, flags)
+	if err != nil {
+		return err
+	}
+	kept, err := readAnswer(name)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "targets: no kept answer holds:", err)
+		kept = &answer{}
+	}
+	held, asked, why := kept.hold(root, whole, labels)
+	counts := map[string]int{}
+	for _, label := range asked {
+		reason, _, _ := strings.Cut(why[label], " is another")
+		if strings.HasPrefix(reason, "the package ") || strings.HasPrefix(reason, "the file ") {
+			reason = strings.Join(strings.Fields(reason)[:2], " ")
+		}
+		counts[reason]++
+	}
+	fmt.Fprintf(os.Stderr, "targets: %d of %d answers hold", len(held.Targets), len(labels))
+	for _, reason := range slices.Sorted(maps.Keys(counts)) {
+		fmt.Fprintf(os.Stderr, "; %s: %d", reason, counts[reason])
+	}
+	fmt.Fprintln(os.Stderr)
+	for _, label := range asked[:min(5, len(asked))] {
+		fmt.Fprintf(os.Stderr, "targets: asks for %s: %s\n", label, why[label])
+	}
+	if err := writeAnswer(out, held); err != nil {
+		return err
+	}
+	text := strings.Join(asked, "\n")
+	if text != "" {
+		text += "\n"
+	}
+	return os.WriteFile(ask, []byte(text), 0o644)
+}
+
+// keeping writes the answer to keep: the new answers with the packages that the query says they reach, and the held ones as they are.
+func keeping(name, closure, root, flags string, answers map[string]said, reads map[string][]string, held *answer) error {
+	whole, err := global(root, flags)
+	if err != nil {
+		return err
+	}
+	fresh := map[string]said{}
+	for label, s := range answers {
+		if _, ok := held.targets()[label]; !ok {
+			fresh[label] = s
+		}
+	}
+	reached := map[string][]string{}
+	if len(fresh) > 0 {
+		f, err := os.Open(closure)
+		if err != nil {
+			return fmt.Errorf("what the new answers rest on: %w", err)
+		}
+		defer f.Close()
+		if reached, err = closures(f, slices.Sorted(maps.Keys(fresh))); err != nil {
+			return err
+		}
+	}
+	a, err := keep(fresh, reads, reached, held, root, whole)
+	if err != nil {
+		return err
+	}
+	return writeAnswer(name, a)
 }

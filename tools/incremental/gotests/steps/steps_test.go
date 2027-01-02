@@ -449,3 +449,23 @@ func TestTheAnswerHoldsTheVariablesAndTheSettingsToo(t *testing.T) {
 		t.Error("what does not build is not in doubt")
 	}
 }
+
+// A kept answer rests on the files in Read: each file of the repository whose content moves Steps is among them, and each of them moves it.
+func TestReadNamesEachFileWhoseContentCounts(t *testing.T) {
+	was := ask(t, target(), nil)
+	if len(was.Read) == 0 {
+		t.Fatal("nothing was read")
+	}
+	for _, name := range given {
+		if outside(name) {
+			continue
+		}
+		moved := ask(t, target(), map[string]string{name: "another"}).Steps != was.Steps
+		if in := slices.Contains(was.Read, name); moved != in {
+			t.Errorf("%s moves the steps: %t, and is among what was read: %t (%q)", name, moved, in, was.Read)
+		}
+	}
+	if !slices.Contains(was.Read, "tools/names/names.go") {
+		t.Errorf("the code of the program that makes a file for the tests is not among %q", was.Read)
+	}
+}

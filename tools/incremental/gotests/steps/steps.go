@@ -44,6 +44,8 @@ type Answer struct {
 	// Made are the files beside the tests that programs of this repository make, and Doubt says why the content of some of them is not known.
 	Made  []Made
 	Doubt string
+	// Read are the files of the repository whose content Steps holds. An answer that is kept rests on them.
+	Read []string
 }
 
 // Made is what one step makes for the tests. By is the digest of all that makes it, and line what stands for it in Lines.
@@ -51,6 +53,7 @@ type Made struct {
 	Label, By string
 	Files     []string
 	line      string
+	read      []string
 }
 
 // Tree says where the files are that a list names, and which of them the tests own.
@@ -130,6 +133,8 @@ type reader struct {
 	content map[string]string
 	whole   map[*action]string
 	ways    map[*action]string
+	// read are the files of the repository whose content the whole line of a step holds.
+	read map[*action][]string
 }
 
 // Read reads a list for the target of this label.
@@ -144,7 +149,7 @@ func Read(from io.Reader, label string, tree Tree) (*Answer, error) {
 // ReadAll reads one list for the targets of these labels. A target that it can give no answer for is missing among the answers, and the error says
 // of each such one why. Where the list itself can't be read, there is no answer at all.
 func ReadAll(from io.Reader, labels []string, tree Tree) (map[string]*Answer, error) {
-	r := &reader{tree: tree, names: map[uint64]string{}, sets: map[uint64]int{}, list: &list{}, makes: map[uint64]*action{}, content: map[string]string{}, whole: map[*action]string{}, ways: map[*action]string{}}
+	r := &reader{tree: tree, names: map[uint64]string{}, sets: map[uint64]int{}, list: &list{}, makes: map[uint64]*action{}, content: map[string]string{}, whole: map[*action]string{}, ways: map[*action]string{}, read: map[*action][]string{}}
 	if err := json.NewDecoder(from).Decode(r.list); err != nil {
 		return nil, fmt.Errorf("bazel's list of steps: %w", err)
 	}
@@ -363,7 +368,7 @@ func (r *reader) answer(start, program *action) (*Answer, error) {
 	for file := range elsewhere {
 		delete(only, file)
 	}
-	lines := map[string]bool{}
+	lines, read := map[string]bool{}, map[string]bool{}
 	for _, a := range around {
 		if a == program {
 			continue
@@ -375,13 +380,19 @@ func (r *reader) answer(start, program *action) (*Answer, error) {
 			}
 			out.Made = append(out.Made, m)
 			lines[m.line] = true
+			for _, file := range m.read {
+				read[file] = true
+			}
 			continue
 		}
-		line, err := r.line(a, only)
+		line, files, err := r.line(a, only)
 		if err != nil {
 			return nil, err
 		}
 		lines[line] = true
+		for _, file := range files {
+			read[file] = true
+		}
 	}
 	for _, a := range r.reached(program, func(*action) bool { return true }) {
 		line := ""
@@ -391,6 +402,9 @@ func (r *reader) answer(start, program *action) (*Answer, error) {
 			line, err = once(r.ways, a, r.way)
 		} else {
 			line, err = once(r.whole, a, r.all)
+			for _, file := range r.read[a] {
+				read[file] = true
+			}
 		}
 		if err != nil {
 			return nil, err
@@ -399,7 +413,7 @@ func (r *reader) answer(start, program *action) (*Answer, error) {
 	}
 	out.Lines = slices.Sorted(maps.Keys(lines))
 	out.Steps = digest(out.Lines...)
-	out.Files = slices.Sorted(maps.Keys(only))
+	out.Files, out.Read = slices.Sorted(maps.Keys(only)), slices.Sorted(maps.Keys(read))
 	var data []string
 	for _, file := range out.Files {
 		held, err := r.holds(file)
@@ -437,15 +451,19 @@ func (r *reader) listed(program *action) map[string]bool {
 // made says what one step makes for the tests, and with what.
 func (r *reader) made(a *action, files []string) (Made, error) {
 	var by []string
+	read := map[string]bool{}
 	for _, a := range r.reached(a, func(*action) bool { return true }) {
 		line, err := once(r.whole, a, r.all)
 		if err != nil {
 			return Made{}, err
 		}
 		by = append(by, line)
+		for _, file := range r.read[a] {
+			read[file] = true
+		}
 	}
 	slices.Sort(by)
-	m := Made{Label: a.label, By: digest(by...), Files: files}
+	m := Made{Label: a.label, By: digest(by...), Files: files, read: slices.Sorted(maps.Keys(read))}
 	m.line = m.says(m.By)
 	return m, nil
 }
@@ -466,11 +484,15 @@ func once(kept map[*action]string, a *action, say func(*action) (string, error))
 	return line, err
 }
 
-// all is all that a step is.
-func (r *reader) all(a *action) (string, error) { return r.line(a, nil) }
+// all is all that a step is. What it read of the repository stays beside it.
+func (r *reader) all(a *action) (string, error) {
+	line, read, err := r.line(a, nil)
+	r.read[a] = read
+	return line, err
+}
 
-// line is all that a step is, but for the files that only the tests read.
-func (r *reader) line(a *action, only map[string]bool) (string, error) {
+// line is all that a step is, but for the files that only the tests read. Read are the files of the repository whose content it holds.
+func (r *reader) line(a *action, only map[string]bool) (line string, read []string, err error) {
 	parts := []string{a.Mnemonic, a.label, r.names[a.Primary], r.plain(a.rest)}
 	args := a.Args
 	if a.Mnemonic == "TestRunner" {
@@ -505,12 +527,15 @@ func (r *reader) line(a *action, only map[string]bool) (string, error) {
 		}
 		held, err := r.holds(file)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		files = append(files, file+" "+held)
+		if !outside(file) {
+			read = append(read, file)
+		}
 	}
 	slices.Sort(files)
-	return counted.ReplaceAllString(a.Mnemonic+" "+a.label+" "+path.Base(r.names[a.Primary]), "+_repo_rules+") + " " + digest(slices.Concat(r.uncounted(parts), []string{""}, r.uncounted(files))...), nil
+	return counted.ReplaceAllString(a.Mnemonic+" "+a.label+" "+path.Base(r.names[a.Primary]), "+_repo_rules+") + " " + digest(slices.Concat(r.uncounted(parts), []string{""}, r.uncounted(files))...), read, nil
 }
 
 // way is how a step compiles or links the code of the test program: with which tools and settings, and not what.
@@ -600,6 +625,9 @@ func (r *reader) holds(file string) (string, error) {
 	r.content[file] = held
 	return held, nil
 }
+
+// Content is the digest of a file, or of all files in a directory, as an answer holds it.
+func Content(at string) (string, error) { return contentOf(at) }
 
 // contentOf is the digest of a file, or of all files in a directory.
 func contentOf(at string) (string, error) {

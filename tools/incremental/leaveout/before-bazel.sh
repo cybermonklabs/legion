@@ -2,12 +2,13 @@
 # before-bazel.sh <list> <state> <report>: takes each Go target out of the list whose tests all have a record that still holds, and prints which, by
 # which record, and why every other one runs. Bazel tests what is left.
 #
-# <state> holds what earlier runs left: store (the engine's), keep and gocache (the plug-in's) and built.json (the command passed). The programs
-# incremental-engine, gotests, targets and leaveout are on PATH. MODULE is the directory of the Go module. BAZEL starts Bazel, and BAZEL_FLAGS are the
-# flags with which it tests. Whatever goes wrong here, the list stays as it is.
+# <state> holds what earlier runs left: store (the engine's), keep and gocache (the plug-in's), built.json (the command passed) and answer.json (what
+# Bazel said of each target, and what that rests on). The programs incremental-engine, gotests, targets and leaveout are on PATH. MODULE is the
+# directory of the Go module. BAZEL starts Bazel, and BAZEL_FLAGS are the flags with which it tests. Whatever goes wrong here, the list stays as it is.
 #
-# With RUN=1 this is the run of those tests, as on main: what has no record that holds runs here first and leaves one, so Bazel tests only what failed
-# here, what the plug-in cannot run, and what it builds or starts in a way in which it never passed.
+# Bazel is asked only about the targets whose kept answer does not hold any more. With RUN=1 this is the run of those tests, as on main: what has no
+# record that holds runs here first and leaves one, so Bazel tests only what failed here, what the plug-in cannot run, and what it builds or starts in
+# a way in which it never passed. That run keeps Bazel's answer in answer.json for the next one, and so does ANSWER_OUT=<file> in any run.
 set -euo pipefail
 list=$(realpath "$1") state=$(realpath "$2") report=$(realpath -m "$3"); : "${MODULE:?}" "${BAZEL_FLAGS:?}"
 BAZEL=${BAZEL:-bazel}; root=$PWD; work=$(mktemp -d); trap 'rm -rf -- "$work"' EXIT
@@ -27,17 +28,36 @@ if [[ ! -s $work/labels ]]; then
   exit 0
 fi
 read -ra flags <<< "$BAZEL_FLAGS"
-set_of="set($(paste -sd ' ' "$work/labels"))"
-echo "deps($set_of)" > "$work/query"
-"$BAZEL" aquery "${flags[@]}" --output=jsonproto --include_param_files --include_artifacts --include_file_write_contents --query_file="$work/query" > "$work/steps.json"
-step 'Bazel says how it builds and starts them'
-# The same expression as Environment in package steps, with the label before it.
-variables='"%s\t%s" % (target.label, [sorted(providers(target)["RunEnvironmentInfo"].environment.items()), sorted(providers(target)["RunEnvironmentInfo"].inherited_environment)] if "RunEnvironmentInfo" in providers(target) else "the rule gives none")'
-echo "$set_of" > "$work/query"
-"$BAZEL" cquery "${flags[@]}" --output=starlark --starlark:expr="$variables" --query_file="$work/query" > "$work/environment"
-base=$("$BAZEL" info "${flags[@]}" output_base)
-step 'Bazel says their variables'
-targets -list "$work/labels" -steps "$work/steps.json" -base "$base" -root "$root" -out "$work/programs"
+ask=$work/labels kept=() bazel=()
+if [[ -s $state/answer.json ]] && targets -hold "$state/answer.json" -list "$work/labels" -root "$root" -flags "$BAZEL_FLAGS" -out "$work/held.json" -ask "$work/ask"; then
+  ask=$work/ask kept=(-kept "$work/held.json")
+fi
+step 'the kept answer says which targets hold'
+: > "$work/environment"
+if [[ -s $ask ]]; then
+  set_of="set($(paste -sd ' ' "$ask"))"
+  echo "deps($set_of)" > "$work/query"
+  "$BAZEL" aquery "${flags[@]}" --output=jsonproto --include_param_files --include_artifacts --include_file_write_contents --query_file="$work/query" > "$work/steps.json"
+  step "Bazel says how it builds and starts $(wc -l < "$ask") of them"
+  # The same expression as Environment in package steps, with the label before it.
+  variables='"%s\t%s" % (target.label, [sorted(providers(target)["RunEnvironmentInfo"].environment.items()), sorted(providers(target)["RunEnvironmentInfo"].inherited_environment)] if "RunEnvironmentInfo" in providers(target) else "the rule gives none")'
+  echo "$set_of" > "$work/query"
+  "$BAZEL" cquery "${flags[@]}" --output=starlark --starlark:expr="$variables" --query_file="$work/query" > "$work/environment"
+  bazel=(-steps "$work/steps.json" -base "$("$BAZEL" info "${flags[@]}" output_base)")
+  step 'Bazel says their variables'
+fi
+answer=() out=${ANSWER_OUT:-}
+[[ ${RUN:-} != 1 ]] || out=$state/answer.json
+if [[ -n $out ]]; then
+  answer=(-answer "$out.new" -flags "$BAZEL_FLAGS")
+  if [[ -s $ask ]]; then
+    echo "deps($set_of)" > "$work/query"
+    "$BAZEL" query --output=streamed_jsonproto --proto:output_rule_attrs= --query_file="$work/query" > "$work/closure"
+    answer+=(-closure "$work/closure")
+    step 'Bazel says what they reach'
+  fi
+fi
+targets -list "$work/labels" "${bazel[@]}" "${kept[@]}" -root "$root" -out "$work/programs"
 says=() status=() start=0
 export GOCACHE=$state/gocache GOFLAGS=${GOFLAGS:-}
 while IFS=$'\t' read -r options packages; do
@@ -57,7 +77,8 @@ while IFS=$'\t' read -r options packages; do
   step "what holds of ${#packages[@]} packages with ${options[*]:-no options}"
 done < "$work/programs"
 cat "$work"/tests.* > "$work/tests"
-targets -list "$work/labels" -steps "$work/steps.json" -environment "$work/environment" -tests "$work/tests" -base "$base" -root "$root" -out "$work/targets.json"
+targets -list "$work/labels" "${bazel[@]}" "${kept[@]}" -environment "$work/environment" -tests "$work/tests" -root "$root" -out "$work/targets.json" "${answer[@]}"
+[[ -z $out || ! -s $out.new ]] || mv "$out.new" "$out"
 [[ -z ${TARGETS_OUT:-} ]] || cp "$work/targets.json" "$TARGETS_OUT"
 leaveout -list "$list" -targets "$work/targets.json" -built "$state/built.json" "${status[@]}" "${says[@]}" -report "$report"
 step 'the decision'

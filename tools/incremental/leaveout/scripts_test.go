@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -32,6 +33,7 @@ func newCheckout(t *testing.T) checkout {
 	c.write("bin/bazel", `#!/bin/bash
 verb=$1; shift
 echo "bazel $verb $*" >> "$ASKED"
+for arg; do case $arg in --query_file=*) echo "question $verb $(< "${arg#*=}")" >> "$ASKED" ;; esac; done
 case $verb in
   query) printf '%s\n' //a/one:held //a/one:changed //a/two:broken //b:held ;;
   info) echo /base ;;
@@ -43,7 +45,13 @@ esac
 	c.write("bin/targets", `#!/bin/bash
 echo "targets $MODULE" >> "$ASKED"
 [[ $MODULE != "${BREAKS:-}" ]] || exit 1
-while (($#)); do case $1 in -out) out=$2 ;; -tests) tests=$2 ;; esac; shift; done
+while (($#)); do case $1 in -out) out=$2 ;; -tests) tests=$2 ;; -list) list=$2 ;; -hold) hold=$2 ;; -ask) ask=$2 ;; -answer) answer=$2 ;; -kept) echo "targets keeps $2" >> "$ASKED" ;; esac; shift; done
+if [[ -n ${hold:-} ]]; then
+  echo "targets holds $hold" >> "$ASKED"
+  if [[ ! -v HOLD_ASKS ]]; then cp "$list" "$ask"; elif [[ -z $HOLD_ASKS ]]; then : > "$ask"; else printf '%s\n' $HOLD_ASKS > "$ask"; fi
+  echo '{}' > "$out"; exit 0
+fi
+[[ -z ${answer:-} ]] || { echo "targets answers" >> "$ASKED"; echo '{"new": 1}' > "$answer"; }
 if [[ -n ${tests:-} ]]; then echo '{}' > "$out"; else printf -- '-race\texample.com/%s\n' "$MODULE" > "$out"; fi
 `)
 	c.write("bin/gotests", "#!/bin/bash\necho 'example.com/x TestA: TestA'\n")
@@ -140,5 +148,52 @@ func TestWithNoPackageNothingRunsOnMain(t *testing.T) {
 	_, asked, err := c.onMain(nil, "run", "state", "report")
 	if asked != "" || err != nil {
 		t.Errorf("without a list the programs were asked %q (%v), want nothing", asked, err)
+	}
+}
+
+// Bazel is asked only about the targets whose kept answer does not hold, and about none where all hold. The run on main keeps the new answer.
+func TestBazelIsAskedOnlyWhereTheKeptAnswerDoesNotHold(t *testing.T) {
+	for _, one := range []struct {
+		name        string
+		environment []string
+		asked, not  []string
+	}{
+		{"one holds", []string{"HOLD_ASKS=//a/one:changed"}, []string{"targets holds", "question aquery deps(set(//a/one:changed))\n", "question cquery set(//a/one:changed)\n",
+			"targets keeps"}, []string{"//a/one:held)", "question query", "targets answers"}},
+		{"all hold", []string{"HOLD_ASKS="}, []string{"targets holds", "targets keeps"}, []string{"bazel ", "targets answers"}},
+		{"on main", []string{"HOLD_ASKS=//a/one:changed", "RUN=1"}, []string{"question query deps(set(//a/one:changed))\n", "targets answers"}, []string{"//a/one:held)"}},
+		{"nothing was kept", []string{"HOLD_ASKS=", "GONE=1"}, []string{"question aquery deps(set(//a/one:held //a/one:changed))\n"}, []string{"targets holds", "targets keeps"}},
+	} {
+		t.Run(one.name, func(t *testing.T) {
+			c := newCheckout(t)
+			c.write("list", "//a/one:held\n//a/one:changed\n")
+			if !slices.Contains(one.environment, "GONE=1") {
+				c.write("state/answer.json", `{"old": 1}`)
+			}
+			at := filepath.Join(t.TempDir(), "asked")
+			cmd := exec.Command("bash", filepath.Join(c.root, "tools/incremental/leaveout/before-bazel.sh"), "list", "state", "report")
+			cmd.Dir = c.root
+			cmd.Env = append(os.Environ(), append([]string{"PATH=" + filepath.Join(c.root, "bin") + ":" + os.Getenv("PATH"), "ASKED=" + at, "BAZEL_FLAGS=--config=ci", "MODULE=a"}, one.environment...)...)
+			cmd.Stdout, cmd.Stderr = t.Output(), t.Output()
+			if err := cmd.Run(); err != nil {
+				t.Fatal(err)
+			}
+			text, _ := os.ReadFile(at)
+			asked := string(text)
+			for _, want := range one.asked {
+				if !strings.Contains(asked, want) {
+					t.Errorf("%q was not asked:\n%s", want, asked)
+				}
+			}
+			for _, not := range one.not {
+				if strings.Contains(asked, not) {
+					t.Errorf("%q was asked:\n%s", not, asked)
+				}
+			}
+			kept, _ := os.ReadFile(filepath.Join(c.root, "state/answer.json"))
+			if want := map[bool]string{true: `{"new": 1}` + "\n", false: `{"old": 1}`}[slices.Contains(one.environment, "RUN=1")]; !slices.Contains(one.environment, "GONE=1") && string(kept) != want {
+				t.Errorf("the kept answer is %q, want %q", kept, want)
+			}
+		})
 	}
 }

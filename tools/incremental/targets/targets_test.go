@@ -69,7 +69,7 @@ func TestATargetThatNobodyCanReadSaysWhy(t *testing.T) {
 }
 
 func TestThePackagesToListStandWithTheirOptions(t *testing.T) {
-	got := programs(map[string]*steps.Answer{
+	got := programs(map[string]said{
 		"//a:one":   {Lists: []string{"-tags", "testhooks", "-pkgname", "m/a"}},
 		"//a:two":   {Lists: []string{"-tags", "testhooks", "-pkgname", "m/a"}},
 		"//a:three": {Lists: []string{"-tags", "testhooks,race", "-pkgname", "m/a"}},

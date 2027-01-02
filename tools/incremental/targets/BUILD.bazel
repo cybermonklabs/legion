@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "targets_lib",
-    srcs = ["targets.go"],
+    srcs = [
+        "kept.go",
+        "targets.go",
+    ],
     importpath = "github.com/sjawhar/legion/tools/incremental/targets",
     visibility = ["//visibility:private"],
     deps = [
@@ -19,7 +22,10 @@ go_binary(
 
 go_test(
     name = "targets_test",
-    srcs = ["targets_test.go"],
+    srcs = [
+        "kept_test.go",
+        "targets_test.go",
+    ],
     embed = [":targets_lib"],
     deps = ["//tools/incremental/gotests/steps"],
 )
