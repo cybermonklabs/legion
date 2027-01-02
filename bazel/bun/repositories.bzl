@@ -104,10 +104,9 @@ bun_toolchain = repository_rule(
 def _copy(rctx, base, path, prefix):
     rctx.file(prefix + path, rctx.read(base.get_child(path)), executable = False, legacy_utf8 = False)
 
-def copy_bun_install_inputs(rctx, package_json, prefix = ""):
-    """Copy the install's manifests, lockfile, file dependencies and the patches it names."""
-    base = rctx.path(package_json).dirname
-    manifest = json.decode(rctx.read(package_json))
+def bun_install_inputs(rctx, base):
+    """The paths below base of the install's manifests, lockfile, file dependencies and the patches it names, and its workspaces."""
+    manifest = json.decode(rctx.read(base.get_child("package.json")))
     inputs = ["bun.lock", "package.json"]
     workspaces = manifest.get("workspaces", [])
     for workspace in workspaces:
@@ -124,6 +123,12 @@ def copy_bun_install_inputs(rctx, package_json, prefix = ""):
     # in Bazel 9.3.0 only).
     for patch in manifest.get("patchedDependencies", {}).values():
         inputs.append(_normalize(patch))
+    return inputs, workspaces
+
+def copy_bun_install_inputs(rctx, package_json, prefix = ""):
+    """Copy the install's inputs, and answer its workspaces."""
+    base = rctx.path(package_json).dirname
+    inputs, workspaces = bun_install_inputs(rctx, base)
     for path in inputs:
         _copy(rctx, base, path, prefix)
     return workspaces
