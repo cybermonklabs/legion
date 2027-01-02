@@ -375,8 +375,44 @@ describe("a page over several mailboxes", () => {
     ]);
   });
 
-  test("names 64 predecessors and says how many more there are", async () => {
-    const { program, service, storeFor, store, pass } = bench();
+  test("names the longer wait beside a young handover while fan-out is behind an older one too", async () => {
+    const { program, service, pass } = bench();
+    for (const earlier of [A, B]) {
+      service.predecessor(earlier, "live", RIGHTS);
+      service.holdFanout(true, earlier);
+      service.predecessor(earlier, "ended", RIGHTS);
+    }
+    const { list } = await program.replaces([A]);
+    await pass(MINUTE + 1_000);
+    await program.stored({
+      base: { log_id: list.log_id, list_seq: list.list_seq, write: list.write },
+      replaces: [B],
+    });
+    const page = await program.page();
+    expect([through(page), page.retry_after_ms]).toEqual([{ [A]: 0, [B]: 0 }, 5_000]);
+  });
+
+  test("names the short wait where the older handover is behind the 64 that it names", async () => {
+    const { program, service, pass } = bench();
+    const young = Array.from({ length: 64 }, (_, n) => sessionNo(n + 16));
+    for (const earlier of [A, ...young]) {
+      service.predecessor(earlier, "live", RIGHTS);
+      service.holdFanout(true, earlier);
+      service.predecessor(earlier, "ended", RIGHTS);
+    }
+    const { list } = await program.replaces([A]);
+    await pass(MINUTE + 1_000);
+    await program.stored({
+      base: { log_id: list.log_id, list_seq: list.list_seq, write: list.write },
+      replaces: young,
+    });
+    const page = await program.page();
+    expect([page.through.size, page.through.has(A), page.more_mailboxes]).toEqual([64, false, 1n]);
+    expect(page.retry_after_ms).toBe(1_000);
+  });
+
+  test("names 64 predecessors beside the own mailbox and says how many more there are", async () => {
+    const { program, service, storeFor, store } = bench();
     const names = Array.from({ length: 65 }, (_, n) => sessionNo(n + 16));
     for (const [n, name] of names.entries()) {
       service.predecessor(name, "gone", RIGHTS);
@@ -385,12 +421,13 @@ describe("a page over several mailboxes", () => {
     await program.replaces(names);
     store(66);
     const page = await program.page();
-    expect([page.through.size, page.more_mailboxes, page.retry_after_ms]).toEqual([64, 1n, 5_000]);
-    expect(page.through.has(names[64] ?? "")).toBe(false);
+    expect([page.through.size, page.more_mailboxes, page.retry_after_ms]).toEqual([
+      65,
+      1n,
+      undefined,
+    ]);
+    expect([page.through.has(C), page.through.has(names[64] ?? "")]).toEqual([true, false]);
     expect((await program.known()).newest.size).toBe(66);
-    await pass(MINUTE);
-    const later = await program.page();
-    expect([later.through.size, later.more_mailboxes]).toEqual([65, 1n]);
     await program.places({ [names[0] ?? ""]: at(1, 2) });
     const last = await program.page();
     expect([last.through.size, last.more_mailboxes]).toEqual([65, undefined]);

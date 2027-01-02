@@ -83,13 +83,9 @@ export class Page {
     for (const { session, from } of inherited) this.#begin(session, from, after.get(session));
     let stop: Stop = "end";
     for (const { session } of inherited) if (stop === "end") stop = this.#read(session);
-    const awaited = all.filter(
-      ({ isPassed, awaitedUntil }, i) => now < awaitedUntil && !(isPassed && i < MOST_INHERITED)
-    );
-    if (stop === "end" && awaited.length > 0) {
-      const isYoung = awaited.every(
-        ({ isPassed, takenAt }) => !isPassed && now - takenAt < YOUNG_MS
-      );
+    const waiting = inherited.filter(({ isPassed }) => !isPassed);
+    if (stop === "end" && waiting.some(({ awaitedUntil }) => now < awaitedUntil)) {
+      const isYoung = waiting.every(({ takenAt }) => now - takenAt < YOUNG_MS);
       stop = { retry: isYoung ? YOUNG_WAIT_MS : PAGE_WAIT_MS };
     }
     if (stop === "end") {
