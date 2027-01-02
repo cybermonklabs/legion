@@ -26,22 +26,19 @@ type Broker struct {
 	committed atomic.Pointer[committedCount]
 	delivery  atomic.Pointer[LiveDelivery]
 	// A nil logger means slog.Default at the time of each warning.
-	logger *slog.Logger
-	// recordsRecipients has each append write its event's static recipients and mark.
+	logger            *slog.Logger
 	recordsRecipients bool
 }
 
 const brokerBuffer = 64
 
-// NewBroker returns a broker whose appends write each event's static recipients and its mark, unless
-// LeaveRecipients says otherwise. The two go together: a row of an event with no mark would list the
-// event for a session that the outbox's lookups may not choose.
+// NewBroker returns a broker whose appends write each event's static recipients, unless LeaveRecipients says otherwise.
 func NewBroker() *Broker {
 	return &Broker{stream: NewStream[model.Event](), recordsRecipients: true}
 }
 
-// LeaveRecipients has b's appends write no static recipient and no mark, so that the outbox looks
-// the recipients up when it sends the event. Call it before b's first append. It returns b.
+// LeaveRecipients has b's appends write no static recipient, so that the outbox looks the recipients up when it sends the
+// event. Call it before b's first append. It returns b.
 func (b *Broker) LeaveRecipients() *Broker {
 	b.recordsRecipients = false
 	return b
@@ -302,7 +299,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 				string_to_array(nullif($`+strconv.Itoa(len(args))+`::text, ''), ','))
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers, `+storedOpenedEventID+` as opened_event_id
-		)`+b.deliverySQL(`$8::boolean`)+moveEventOwner(e, "appended")+`
+		)`+deliverySQL(`$8::boolean`)+moveEventOwner(e, "appended")+`
 		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers, opened_event_id from appended
 	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
@@ -362,20 +359,11 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	return b.queueStaticRecipients(batch, e, payload)
 }
 
-// deliverySQL is the part of an append's statement that writes, for each row of appended, the event's
-// delivery state and, while the broker records recipients, the event's mark. An event of which the
-// SQL expression reachesNobody holds is stored as published.
-func (b *Broker) deliverySQL(reachesNobody string) string {
-	written := `, delivery as (
+func deliverySQL(reachesNobody string) string {
+	return `, delivery as (
 			insert into event_delivery_state (id, published_at) select id, case when ` + reachesNobody + ` then now() end from appended
 			on conflict (id) do nothing
 		)`
-	if b.recordsRecipients {
-		written += `, marked as (
-			insert into event_recipients_written (event_id) select id from appended
-		)`
-	}
-	return written
 }
 
 func encodeEvent(e model.Event) (actor, payload []byte, err error) {
@@ -516,7 +504,7 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 			returning id, seq, created_at
 		), newest as (
 			select id, seq, created_at from appended order by seq desc limit 1
-		)`+a.broker.deliverySQL(`($8::boolean[])[row_number() over (order by seq)]`)+moveEventOwner(first, "newest")+`
+		)`+deliverySQL(`($8::boolean[])[row_number() over (order by seq)]`)+moveEventOwner(first, "newest")+`
 		select id, seq, created_at from appended order by seq
 	`, first.IssueKey, first.ArtifactID, first.ProjectKey, types, actors, payloads, notify, reachesNobody, causedBy).Query(func(rows pgx.Rows) error {
 		index := 0

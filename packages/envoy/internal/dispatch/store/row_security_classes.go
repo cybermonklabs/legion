@@ -345,7 +345,7 @@ var RowSecurityClasses = RowSecurityList{
 	"event_delivery_state":                 {Class: RowSecurityServer, Holds: "where each event was sent and is still owed: the subjects, with the projects, issues, sessions and roles that they name", Requests: true},
 	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to. Before a request reads or writes it under row security, it needs the keys of the event and of the addressee here, a trigger and a policy", Requests: true},
 	"event_recipients_catch_up":            {Class: RowSecurityNone},
-	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. The write adds its own event, and no request reads one", Requests: true},
+	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. Only a write of an older build adds its event, and no request reads one", Requests: true},
 	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the kind of its failure", Requests: true},
 	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository"},
 	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person"},
