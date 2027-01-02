@@ -14,5 +14,5 @@
 -- keys (project_key, owner, parties), which changes no Verification document and marks nothing.
 set local lock_timeout = '3s';
 
-create trigger check_scope_owe_document_retirement after insert or delete on artifact_retirements
+create trigger check_scope_owe_document_retirement after insert or update or delete on artifact_retirements
   for each row execute function check_scope_owe_document_retirement();
