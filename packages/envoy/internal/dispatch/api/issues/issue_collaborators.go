@@ -135,6 +135,9 @@ func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 	if err := tx.Commit(ctx); err != nil {
 		return issueCollaborators{}, err
 	}
+	if err := s.leaveOutHiddenHolders(ctx, held); err != nil {
+		return issueCollaborators{}, err
+	}
 	agents, err := s.collaboratorAgents(ctx, sessions, roleHolderAgentsOf(key, held))
 	if err != nil {
 		return issueCollaborators{}, err
@@ -238,6 +241,19 @@ func (held collaboratorRoleHolders) keep(pair issueRoleHolder, at time.Time, cur
 	}
 	record.current = record.current || current
 	held[pair] = record
+}
+
+func (s *Server) leaveOutHiddenHolders(ctx context.Context, held collaboratorRoleHolders) error {
+	sessions := make([]string, 0, len(held))
+	for pair := range held {
+		sessions = append(sessions, pair.Session)
+	}
+	hidden, err := s.SessionHidden(ctx, s.Deps.Store.Pool, sessions)
+	if err != nil {
+		return fmt.Errorf("read which role holders the caller sees: %w", err)
+	}
+	maps.DeleteFunc(held, func(pair issueRoleHolder, _ collaboratorRoleHolderRecord) bool { return hidden(pair.Session) })
+	return nil
 }
 
 func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaboratorLegionAgent {

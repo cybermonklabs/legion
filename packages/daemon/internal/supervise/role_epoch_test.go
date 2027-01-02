@@ -461,7 +461,7 @@ func TestAnIncompatibleTaskSessionClearsOnlyAtItsRoleEpoch(t *testing.T) {
 				h.store.epochRead = func() { h.store.epochs[role], h.store.epochRead = 6, nil }
 			}
 
-			err := h.m.EndIncompatibleTaskSession(h.ctx, before, nextRole, why)
+			err := h.m.EndIncompatibleTaskSession(h.ctx, before, EndsWithIssue, nextRole, why)
 			if tc.lostAnswer {
 				if !errors.Is(err, lost) || h.store.load(h.token).Session != "" {
 					t.Fatalf("replacement = %v, stored session %q, want the clear to land with its answer lost", err, h.store.load(h.token).Session)
@@ -495,7 +495,7 @@ func TestAnIncompatibleTaskSessionClearsOnlyAtItsRoleEpoch(t *testing.T) {
 				}
 			} else {
 				holder.Epoch = wantEpoch
-				err = h.m.EndIncompatibleTaskSession(h.ctx, before, nextRole, why)
+				err = h.m.EndIncompatibleTaskSession(h.ctx, before, EndsWithIssue, nextRole, why)
 			}
 			if err != nil {
 				t.Fatalf("retry the clear: %v", err)

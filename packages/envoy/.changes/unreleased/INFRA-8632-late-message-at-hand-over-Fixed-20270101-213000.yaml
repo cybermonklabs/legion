@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A session no longer waits a minute for a message that arrives while one listener hands it to the next.
+  A listener that stops takes no new messages for its sessions. Until it has ended its request at the server, the
+  server can still hand it one. The listener left that message unanswered, and the server sends such a message
+  again only after 60 seconds. Most often nobody noticed, because the next listener has the server send all
+  unanswered messages again when it starts. It does not do so while it cannot tell which path serves the session.
+  Now the listener that stops gives such a message back, as it already did with the messages that it held, for as
+  long as its lease lets it. A listener that has lost its lease still gives nothing back.
+time: 2027-01-01T21:30:00Z
+custom:
+  Issue: INFRA-8632

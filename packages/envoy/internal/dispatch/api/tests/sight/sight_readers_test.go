@@ -43,6 +43,7 @@ type sightCaller struct {
 	agent              *testserver.TourCaller
 	nobodys            *testserver.TourCaller
 	refusedElsewhere   bool
+	limited            bool
 }
 
 func (c sightCaller) seesHidden() bool {
@@ -168,7 +169,7 @@ func (w *sightWalk) admitUnlisted() {
 	w.member = sightCaller{who: sightMember, login: apitest.SightControl}
 	w.hiddenAgent = sightCaller{who: sightHiddenAgentReader, agent: &w.f.HiddenAgent}
 	w.outsider = sightCaller{who: sightOutsiderReader, login: apitest.SightOutsider}
-	w.restricted = sightCaller{who: sightRestrictedReader, login: apitest.SightRestricted}
+	w.restricted = sightCaller{who: sightRestrictedReader, login: apitest.SightRestricted, limited: true}
 	w.agent = sightCaller{who: sightAgentReader, agent: &w.f.SeenAgent}
 	w.noList = sightCaller{who: sightNoListReader, agent: &testserver.TourCaller{Token: answer.Session, Broker: noList}}
 	w.shared = sightCaller{who: sightSharedReader, bearer: "agent-token", refusedElsewhere: true}
