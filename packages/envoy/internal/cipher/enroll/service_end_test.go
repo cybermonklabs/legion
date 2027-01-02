@@ -49,7 +49,7 @@ func newEndRig(t *testing.T) endRig {
 
 func (r endRig) on(t *testing.T, pool *pgxpool.Pool) endRig {
 	t.Helper()
-	other := serviceOn(t, &store.Store{Pool: pool})
+	other := serviceOn(t, store.Over(pool))
 	other.Skew, other.Policy, other.Pod, other.Issuers = r.svc.Skew, r.svc.Policy, r.svc.Pod, r.svc.Issuers
 	other.ServiceLogins, other.ServicesByAccount = r.svc.ServiceLogins, r.svc.ServicesByAccount
 	return endRig{podRig: podRig{svc: other, issuer: r.issuer, key: r.key}, tokens: oauthstore.New(pool)}

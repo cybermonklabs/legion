@@ -12,9 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -215,13 +213,20 @@ func ParseAccount(setting, text, account string) (identity.Account, bool, error)
 	return identity.Account{Kind: Kind, Address: address}, true, nil
 }
 
+var serviceAgent = regexp.MustCompile(`^service-(org-|folder-)?[0-9]+@|@gcp-sa-`)
+
+// IsServiceAgent says whether account is a Google-managed service agent, as which Google's own services run.
+func IsServiceAgent(account string) bool {
+	return serviceAgent.MatchString(account)
+}
+
 func AccountRefusal(setting, text, account string) error {
 	switch {
 	case account != strings.ToLower(account) && serviceAccountPattern.MatchString(strings.ToLower(account)):
 		return fmt.Errorf("%s names a service account with capital letters, got %q: a Google identity token carries the address in lowercase, so write it in lowercase", setting, text)
 	case defaultServiceAccountPattern.MatchString(account):
 		return fmt.Errorf("%s names a project's default service account, got %q: the project's workloads run as it by default, so it proves nothing about which VMs are a service's; name a dedicated account", setting, text)
-	case secrets.IsServiceAgent(account):
+	case IsServiceAgent(account):
 		return fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it, never a VM; name a dedicated account", setting, text)
 	case !serviceAccountPattern.MatchString(account):
 		return fmt.Errorf("%s must name user-managed service accounts, <account id>@<project id>.iam.gserviceaccount.com, got %q", setting, text)
@@ -236,8 +241,8 @@ func parseServiceAccounts(setting, value string) ([]serviceAccountEntry, error) 
 	seen := map[string]string{}
 	for _, text := range strings.Fields(value) {
 		service, account, ok := strings.Cut(text, "=")
-		if !ok || !record.ValidService(service) || service == policy.OwnerShared {
-			return nil, fmt.Errorf("%s must be <service>=<service account email> entries, each service lowercase letters, digits and hyphens, at most 64, not %s, got %q", setting, policy.OwnerShared, text)
+		if !ok || !record.ValidService(service) || service == identity.OwnerShared {
+			return nil, fmt.Errorf("%s must be <service>=<service account email> entries, each service lowercase letters, digits and hyphens, at most 64, not %s, got %q", setting, identity.OwnerShared, text)
 		}
 		if err := AccountRefusal(setting, text, account); err != nil {
 			return nil, err

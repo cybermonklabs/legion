@@ -52,6 +52,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -293,7 +294,7 @@ const (
 	// secret list --json` shows such a secret.
 	KindsRollbackGuard = "rollback-guard:kinds"
 	// OwnerShared is the owner value of a secret nobody owns alone.
-	OwnerShared = "shared"
+	OwnerShared = identity.OwnerShared
 	// TierAgent is a secret its owner's agents use without asking.
 	TierAgent = "agent"
 	// TierHuman is a secret every request for which a person approves.
