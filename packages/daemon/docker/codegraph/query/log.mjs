@@ -1,0 +1,33 @@
+// Log lines of codegraph-query: one JSON object per line on stdout. Only the fields below reach a line, each only in its
+// own shape, so a token, a query text, a symbol, a path or source can never be written (rulings 102, 145).
+import { ACTIONS } from "./argv.mjs";
+
+const WORD = /^[a-z][a-z0-9-]{0,39}$/;
+const COUNT = (v) => Number.isSafeInteger(v) && v >= 0;
+
+const FIELDS = {
+  event: (v) => typeof v === "string" && /^[a-z][a-z0-9.-]{0,39}$/.test(v),
+  repositoryId: (v) => Number.isSafeInteger(v) && v > 0,
+  commit: (v) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v),
+  requestedCommit: (v) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v),
+  action: (v) => ACTIONS.includes(v),
+  state: (v) => typeof v === "string" && WORD.test(v),
+  reason: (v) => typeof v === "string" && WORD.test(v),
+  source: (v) => v === "bucket" || v === "build",
+  refKind: (v) => ["default", "branch", "pr", "commit"].includes(v),
+  job: (v) => typeof v === "string" && /^[a-z0-9][a-z0-9-]{0,62}$/.test(v),
+  status: COUNT,
+  exitCode: (v) => v === null || Number.isSafeInteger(v),
+  bytes: COUNT,
+  count: COUNT,
+  ms: COUNT,
+  port: COUNT,
+};
+
+export function createLogger(write = (line) => process.stdout.write(line)) {
+  return (fields) => {
+    const row = { t: new Date().toISOString() };
+    for (const [key, value] of Object.entries(fields)) if (FIELDS[key]?.(value)) row[key] = value;
+    write(`${JSON.stringify(row)}\n`);
+  };
+}

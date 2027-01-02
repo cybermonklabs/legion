@@ -1,0 +1,198 @@
+// Scaffolding for codegraph-query's tests: private temporary directories, upstream repositories served by a fake GitHub
+// (git http-backend behind a token check, the way github.com answers git over HTTPS), and a runner for the entry point.
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const HERE = path.dirname(fileURLToPath(import.meta.url));
+export const QUERY_DIR = path.resolve(HERE, "..");
+export const ENTRY = path.join(QUERY_DIR, "codegraph-query.mjs");
+export const NODE = process.execPath;
+export const STOCK_ROOT = process.env.CODEGRAPH_QUERY_TEST_ENGINE || "/opt/codegraph";
+export const STOCK_CLI = fs.existsSync(path.join(STOCK_ROOT, "libexec", "codegraph"))
+  ? path.join(STOCK_ROOT, "libexec", "codegraph")
+  : path.join(STOCK_ROOT, "bin", "codegraph");
+
+const made = [];
+process.on("exit", () => {
+  for (const dir of made) {
+    try {
+      execFileSync("chmod", ["-R", "u+w", dir], { stdio: "ignore" });
+    } catch {}
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+export function tmpdir(prefix = "cgq-test.") {
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), prefix));
+  made.push(dir);
+  return fs.realpathSync(dir);
+}
+
+export const GIT_ENV = {
+  PATH: process.env.PATH,
+  HOME: "/nonexistent",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@example.invalid",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@example.invalid",
+  GIT_AUTHOR_DATE: "2027-01-01T00:00:00Z",
+  GIT_COMMITTER_DATE: "2027-01-01T00:00:00Z",
+};
+
+export function git(dir, ...args) {
+  return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: GIT_ENV, stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+export function write(dir, files) {
+  for (const [name, body] of Object.entries(files)) {
+    const file = path.join(dir, name);
+    if (body === null) {
+      fs.rmSync(file, { force: true });
+      continue;
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, body);
+  }
+}
+
+// Small TypeScript sources whose graph changes from commit to commit, so a query answers differently at each.
+export const SOURCES = {
+  c1: {
+    "src/a.ts": "export function alpha(x: number) {\n  return beta(x) + 1;\n}\n\nexport function beta(y: number) {\n  return y * 2;\n}\n",
+    "src/b.ts": 'import { alpha } from "./a";\n\nexport class Gamma {\n  run() {\n    return alpha(3);\n  }\n}\n',
+  },
+  c2: {
+    "src/c.ts": 'import { beta } from "./a";\n\nexport function delta() {\n  return beta(4) + beta(5);\n}\n',
+  },
+  c3: {
+    "src/b.ts": 'import { alpha, beta } from "./a";\n\nexport class Gamma {\n  run() {\n    return alpha(3) + beta(1);\n  }\n}\n',
+  },
+  feature: {
+    "src/f.ts": 'import { alpha } from "./a";\n\nexport function epsilon() {\n  return alpha(7);\n}\n',
+  },
+  pr: {
+    "src/p.ts": 'import { beta } from "./a";\n\nexport const zeta = () => beta(9);\n',
+  },
+};
+
+// An upstream repository <root>/<owner>/<name>.git: main = c1 -> c2 -> c3, branch feature off c2, refs/pull/1/head off
+// c1. Returns the commit IDs.
+export function upstream(root, { owner = "cybermonklabs", name = "legion" } = {}) {
+  const work = tmpdir("cgq-upstream-work.");
+  git(work, "init", "--quiet", "--initial-branch=main", "--template=");
+  const commit = (files, message) => {
+    write(work, files);
+    git(work, "add", "-A");
+    git(work, "commit", "--quiet", "-m", message);
+    return git(work, "rev-parse", "HEAD");
+  };
+  const c1 = commit(SOURCES.c1, "c1");
+  const c2 = commit(SOURCES.c2, "c2");
+  git(work, "checkout", "--quiet", "-b", "feature");
+  const feature = commit(SOURCES.feature, "feature");
+  git(work, "checkout", "--quiet", "--detach", c1);
+  const pr = commit(SOURCES.pr, "pr");
+  git(work, "checkout", "--quiet", "main");
+  const c3 = commit(SOURCES.c3, "c3");
+  const bare = path.join(root, owner, `${name}.git`);
+  fs.mkdirSync(path.dirname(bare), { recursive: true });
+  execFileSync("git", ["clone", "--quiet", "--bare", work, bare], { env: GIT_ENV, stdio: "ignore" });
+  git(bare, "update-ref", "refs/pull/1/head", pr);
+  git(bare, "config", "uploadpack.allowAnySHA1InWant", "true");
+  git(bare, "config", "uploadpack.allowFilter", "true");
+  git(bare, "symbolic-ref", "HEAD", "refs/heads/main");
+  return { bare, work, commits: { c1, c2, c3, feature, pr } };
+}
+
+// Adds a commit on main of an upstream made by upstream(); returns its ID.
+export function pushCommit(up, files, message) {
+  git(up.work, "checkout", "--quiet", "main");
+  write(up.work, files);
+  git(up.work, "add", "-A");
+  git(up.work, "commit", "--quiet", "-m", message);
+  const id = git(up.work, "rev-parse", "HEAD");
+  git(up.work, "push", "--quiet", up.bare, "main:main");
+  return id;
+}
+
+// github.com's answers to git over HTTPS: no or an unknown credential gets 401, a known token without access to the
+// repository 404, else git http-backend serves it. tokens: { <token>: ["owner/name", ...] | "*" }.
+export async function fakeGitHub(root, tokens) {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://x");
+    const match = url.pathname.match(/^\/([^/]+)\/([^/]+?)\.git(\/.*)$/);
+    const auth = req.headers.authorization || "";
+    let token = null;
+    if (auth.startsWith("Basic ")) {
+      const [user, pass] = Buffer.from(auth.slice(6), "base64").toString("utf8").split(":");
+      if (user === "x-access-token") token = pass;
+    }
+    const allowed = token !== null ? tokens[token] : undefined;
+    requests.push({ method: req.method, path: url.pathname, token });
+    if (!match || allowed === undefined) {
+      res.writeHead(401, { "WWW-Authenticate": 'Basic realm="GitHub"' });
+      res.end("Invalid username or token.\n");
+      req.resume();
+      return;
+    }
+    if (allowed !== "*" && !allowed.includes(`${match[1]}/${match[2]}`)) {
+      res.writeHead(404);
+      res.end("Repository not found.\n");
+      req.resume();
+      return;
+    }
+    const child = spawn("git", ["http-backend"], {
+      env: {
+        ...GIT_ENV,
+        GIT_PROJECT_ROOT: root,
+        GIT_HTTP_EXPORT_ALL: "1",
+        PATH_INFO: url.pathname,
+        QUERY_STRING: url.search.slice(1),
+        REQUEST_METHOD: req.method,
+        CONTENT_TYPE: req.headers["content-type"] || "",
+        ...(req.headers["content-length"] ? { CONTENT_LENGTH: req.headers["content-length"] } : {}),
+        ...(req.headers["content-encoding"] ? { HTTP_CONTENT_ENCODING: req.headers["content-encoding"] } : {}),
+        ...(req.headers["git-protocol"] ? { GIT_PROTOCOL: req.headers["git-protocol"] } : {}),
+        REMOTE_ADDR: "127.0.0.1",
+      },
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    req.pipe(child.stdin);
+    let head = Buffer.alloc(0);
+    let headersDone = false;
+    child.stdout.on("data", (chunk) => {
+      if (headersDone) return res.write(chunk);
+      head = Buffer.concat([head, chunk]);
+      const end = head.indexOf("\r\n\r\n");
+      if (end < 0) return;
+      headersDone = true;
+      let status = 200;
+      const headers = {};
+      for (const line of head.subarray(0, end).toString("latin1").split("\r\n")) {
+        const at = line.indexOf(":");
+        const key = line.slice(0, at).trim();
+        const value = line.slice(at + 1).trim();
+        if (key.toLowerCase() === "status") status = Number(value.split(" ")[0]);
+        else headers[key] = value;
+      }
+      res.writeHead(status, headers);
+      res.write(head.subarray(end + 4));
+    });
+    child.stdout.on("end", () => res.end());
+    child.on("error", () => res.destroy());
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    base: `http://127.0.0.1:${server.address().port}`,
+    requests,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
