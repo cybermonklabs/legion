@@ -268,7 +268,9 @@ judge_role_mail() {
           need($dead.late == false; "the first turn of the new conversation ended before the message was sent"),
           rule($dead.got == true or $dead.turn == true; $dead.got == true; "the first turn of the new conversation did not end";
             "the new conversation did not get the message of its role in its first turn; the role was with \($dead.holder |
-              if . == $sessions[0] then "the old session" elif . == $sessions[1] then "the new session" elif . == "" or . == null then "nobody" else . end) when it was sent"))
+              if . == $sessions[0] then "the old session" elif . == $sessions[1] then "the new session" elif . == "" or . == null then "nobody" else . end) when it was sent"),
+          rule($dead.at | type == "number"; $dead.at - $dead.sent <= 60000; "nobody read when the new conversation got the message of its role";
+            "the new conversation got the message of its role \(($dead.at - $dead.sent) / 1000 | floor) s after it was sent, which is not at once"))
       else
         rule(.tests[$run] | IN("pass", "fail"); .tests[$run] == "pass"; "the test TestRoleMail/\($run) did not run to its end"; "the test TestRoleMail/\($run) failed"),
         if .tests[$run] == "pass" then
@@ -555,7 +557,7 @@ records_missing_capability() {
 records_role_mail() {
   good='{"program": "claude", "runs_on": "@agentclientprotocol/claude-agent-acp", "plugins": {"looked": 9, "found": []}, "runs": ["moved", "dead", "deferred"], "tests": {"deferred": "pass"}, "go": 0,
     "moved": {"sessions": ["a", "b"], "ended": 1500, "claims": [{"at": 1000, "status": 409, "holder": "a"}, {"at": 2100, "status": 409, "holder": "a"}, {"at": 3200, "status": 409, "holder": "b"}]},
-    "dead": {"sessions": ["c", "d"], "pods": ["p1", "p2"], "outside": true, "sent": 5000, "registered": "live", "holder": "d", "late": false, "turn": true, "got": true}}'
+    "dead": {"sessions": ["c", "d"], "pods": ["p1", "p2"], "outside": true, "sent": 5000, "registered": "live", "holder": "d", "late": false, "turn": true, "got": true, "at": 5800}}'
   expect 0 '' .
   expect 1 $'the other session got the role while the agent moved\nat the end the role is with other, not with the newest session of the agent' '.moved.claims[1:][] |= (.status = 200 | .holder = "other")'
   expect 1 'the other session got the role while the agent moved' '.moved.claims[1] |= (.status = 200 | .holder = "other")'
@@ -577,6 +579,9 @@ records_role_mail() {
   expect 2 'UNKNOWN nobody read who has the role at the end' '.moved.claims[2].holder = null'
   expect 0 '' '.runs = ["deferred"] | del(.runs_on)'
   expect 0 '' '.dead.turn = false'
+  expect 0 '' '.dead.at = 65000'
+  expect 1 'the new conversation got the message of its role 61 s after it was sent, which is not at once' '.dead.at = 66000'
+  expect 2 'UNKNOWN nobody read when the new conversation got the message of its role' '.dead.at = null'
   expect 1 'the new conversation did not get the message of its role in its first turn; the role was with the old session when it was sent' '.dead.got = false | .dead.holder = "c"'
   expect 1 'the new conversation did not get the message of its role in its first turn; the role was with the new session when it was sent' '.dead.got = false'
   expect 1 'the new conversation did not get the message of its role in its first turn; the role was with nobody when it was sent' '.dead.got = false | .dead.holder = ""'
@@ -640,7 +645,7 @@ self_test() {
   gives() { asked+=("$1") filters+=("$3 | try ($2) catch \"unreadable\"") gave+=("$4"); }
   compare_all() {
     local i got=()
-    mapfile -t got < <(jq -nc "$rules$targets$serves$said_to$answers$asks$stopped$messages$commands$work$kinds$ran_tests$(printf '(%s), ' "${filters[@]}")\"end\"")
+    mapfile -t got < <(jq -nc "$rules$targets$serves$said_to$answers$asks$stopped$messages$commands$work$kinds$ran_tests$first_turn$(printf '(%s), ' "${filters[@]}")\"end\"")
     [ "${#got[@]}" = $((${#asked[@]} + 1)) ] || amiss "${#got[@]} lines for ${#asked[@]} questions"
     for i in "${!asked[@]}"; do [ "${got[i]:-}" = "${gave[i]}" ] || amiss "${asked[i]}: want ${gave[i]}, got ${got[i]:-}"; done
   }
@@ -969,7 +974,7 @@ EOF
       at=$(mktemp -d) claimer='' undo=()
       echo '{}' >"$at/evidence.json" && echo token >"$at/token"
       AGENT_ROLES_ENVOY_URL=http://127.0.0.1:1 AGENT_ROLES_ENVOY_TOKEN_FILE=$at/token
-      begin() { :; } && join_agent() { :; } && say() { :; } && within() { :; }
+      begin() { :; } && join_agent() { :; } && within() { :; }
       token_of() { echo role; } && of() { echo session; } && pod_of() { echo pod; } && envoy_agent() { echo 1; } && operator() { false; }
       claim_each_second() { for _ in {1..50}; do echo claim >>"$at/claimed" && command sleep 0.2; done; }
       sleep() { for _ in {1..100}; do [ -s "$at/claimed" ] || command sleep 0.1; done; }
@@ -1123,6 +1128,14 @@ EOF
   test_no_more_claims
   test_resume
   test_order
+  gives 'the homes of an agent in a free place, of one with the home of its role, of the controller, and of a listing' . \
+    "$(issue=ACME-1 && token_of() { [ "$1" = implementer ] && echo legion-acme-acme-1-place-2 || echo "legion-acme-acme-1-$1"; } &&
+      jq -nc '$ARGS.positional' --args "$(agent_of implementer read)" "$(agent_of architect say)" "$(agent_of controller read)" "$(agent_of implementer roles)")" \
+    '["place-2","architect","controller","implementer"]'
+  gives 'a message in the first turn' 'first_turn("w")' \
+    '[{"kind":"user","text":"the task","at":1},{"kind":"user","text":"a w","at":7},{"kind":"turn"}]' '{"turn":true,"got":true,"at":7}'
+  gives 'a message after the first turn' 'first_turn("w")' \
+    '[{"kind":"turn"},{"kind":"user","text":"w","at":9}]' '{"turn":true,"got":false,"at":null}'
   test_cases
   gives 'the kinds of the requests' "kinds(\"s\"; \"MARK\"; 50) | map(.kind)" \
     '[{"at":1,"agent":"s","tools":["a"],"first":"go"},{"at":60,"agent":"s","tools":["a"],"first":"go"},{"at":60,"agent":"s","tools":["a"],"first":"say MARK"},{"at":60,"agent":"o","tools":["a"]},{"at":1,"agent":"s"}]' \
@@ -1219,9 +1232,14 @@ pod_of() {
   if [ "$1" = controller ]; then pod_with "legion.dev/project=${STAGING_RUN_PROJECT,,},legion.dev/role=controller"; else pod_with "legion.dev/issue=$issue"; fi
 }
 container_of() { if [ "$1" = controller ]; then echo controller; else echo roles; fi; }
+agent_of() {
+  local token
+  [ "$1" != controller ] && [ "$2" != roles ] || { echo "$1" && return; }
+  token=$(token_of "$1") && echo "${token#*-"${issue,,}"-}"
+}
 talk() {
-  local where
-  where=$(pod_of "$1") && cluster exec -i "$where" -c "$(container_of "$1")" -- bun run - "$2" "$1" "${@:3}" <"$client"
+  local where agent
+  where=$(pod_of "$1") && agent=$(agent_of "$1" "$2") && cluster exec -i "$where" -c "$(container_of "$1")" -- bun run - "$2" "$agent" "${@:3}" <"$client"
 }
 in_pod() { in_container "$1" roles "${@:2}"; }
 in_container() {
@@ -1648,10 +1666,7 @@ envoy_agent() {
 outlived() { cluster exec -i "$1" -c roles -- timeout 240 sh -c 'while [ -d "/proc/$1" ]; do sleep 0.2; done' sh "$2" </dev/null; }
 has_new_conversation() { read_of implementer && [ "$(of implementer .session)" != "$1" ]; }
 last_claim() { tail -n 1 "$at/claims.jsonl" | jq -e --arg session "$1" '.holder | . != null and . != $session' >/dev/null; }
-agent_ready() {
-  if [ -z "${issue:-}" ]; then begin talk && join_agent || return 1; fi
-  say implementer "Answer with OK, and do nothing else." 1800
-}
+agent_ready() { [ -n "${issue:-}" ] || { begin talk && join_agent; }; }
 move_role() {
   local role session where old ended other=role-mail-$RANDOM$RANDOM
   [ -n "${AGENT_ROLES_ENVOY_URL:-}" ] || lack "AGENT_ROLES_ENVOY_URL is not set" || return 0
@@ -1695,7 +1710,8 @@ registration() {
   esac
 }
 first_turn='def first_turn($word): (map(.kind == "turn") | index(true)) as $end |
-  {turn: ($end != null), got: any(.[:($end // length)][]; .kind == "user" and (.text | contains($word)))};'
+  ([.[:($end // length)][] | select(.kind == "user" and (.text | contains($word)))][0]) as $line |
+  {turn: ($end != null), got: ($line != null), at: $line.at};'
 first_turn_over() { read_of implementer && of implementer -e --arg word "$1" "$first_turn"'.lines | first_turn($word) | .turn or .got' >/dev/null; }
 end_from_outside() {
   local role session where new holder registered late sent status other=role-mail-$RANDOM$RANDOM word=dead-role-$RANDOM$RANDOM
