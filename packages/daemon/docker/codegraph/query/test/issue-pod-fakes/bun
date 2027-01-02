@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# bun for issue-pod-check.sh in a test: --version; install (the fake tool imports nothing); else node runs the file
+# ($FAKE_NODE strips the harness's TypeScript types), with the fast clock ($FAKE_CLOCK) preloaded.
+case ${1:-} in
+  --version) echo "1.2.0 (fake)" ;;
+  install) ;;
+  *) exec "$FAKE_NODE" --no-warnings --import "$FAKE_CLOCK" "$@" ;;
+esac

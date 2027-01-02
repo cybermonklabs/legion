@@ -6,6 +6,10 @@
 #   - c-r18-hosted: theorem-labs/agent-infra with this pod's own GitHub credential, then with no credential.
 # It prints JSON lines. It prints no token, and of agent-infra only HTTP status, state, commits, exit status, and
 # SHA-256 digests and byte counts (never a path, symbol or source; its query is a public legion term).
+# Its last line is the verdict, {"check":"verdict","verdict":...} with each arm's verdict and reason: PASS (exit 0) only
+# when every arm passed; FAIL (exit 1) when a call got an HTTP status its arm does not allow (a 200 with no credential,
+# a 403 with this pod's own) or an answer of another commit than the exact ref's head; else INCONCLUSIVE (exit 3) when
+# an arm ended with no result (it timed out while preparing) or the check could not run. Exit 2: a bad argument.
 #
 #   bash issue-pod-check.sh [minutes] [issue key]
 #
@@ -35,6 +39,8 @@ ver() { "$@" 2>&1 | head -n1; }
 # with ".", "-" and "_" inside, and fine-grained github_pat_ tokens. Each tail below is redacted before it is cut, so a
 # cut cannot separate a token from its prefix. test/issue-pod-check.test.mjs runs this one-line function.
 redact() { sed -E 's/(gh[pousr]_|github_pat_)[A-Za-z0-9._-]*/[redacted]/g'; }
+# The check could not run: an INCONCLUSIVE verdict line, exit 3.
+cannot_run() { emit "{\"check\":\"verdict\",\"verdict\":\"INCONCLUSIVE\",\"exit\":3,\"arms\":[],\"reasons\":[$(jstr "$1")]}"; exit 3; }
 
 emit "{\"check\":\"start\",\"at\":\"$(date -u +%FT%T.%3NZ)\",\"host\":$(jstr "$(hostname)"),\"issue\":$(jstr "$issue"),\"url\":$(jstr "$url"),\"tool\":\"$TOOL_COMMIT\",\"minutes\":$minutes}"
 ns=$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace 2>/dev/null || echo unknown)
@@ -47,14 +53,86 @@ emit "{\"check\":\"own-credential-ls-remote\",\"repo\":\"theorem-labs/agent-infr
 if ! git -c advice.detachedHead=false clone -q --filter=blob:none https://github.com/sjawhar/pi-codegraph.git "$work/tool" 2>"$work/clone.err" \
   || ! git -C "$work/tool" checkout -q "$TOOL_COMMIT" 2>>"$work/clone.err"; then
   emit "{\"check\":\"setup\",\"error\":$(jstr "$(redact < "$work/clone.err" | tail -c 400)")}"
-  exit 1
+  cannot_run "the tool could not be cloned"
 fi
 printf '{"private":true,"dependencies":{"typebox":"%s"}}\n' "$TYPEBOX" > "$work/package.json"
 if ! (cd "$work" && bun install --ignore-scripts > "$work/install.log" 2>&1); then
   emit "{\"check\":\"setup\",\"error\":$(jstr "$(redact < "$work/install.log" | tail -c 400)")}"
-  exit 1
+  cannot_run "the tool's dependencies could not be installed"
 fi
 emit "{\"check\":\"setup\",\"toolRevision\":\"$(git -C "$work/tool" rev-parse HEAD)\"}"
+
+# The verdict: classify (one call row) is also what the harness asks again by; run as a program, it reads the output's
+# JSON lines and prints the verdict line. test/issue-pod-check-verdict.test.mjs runs this script with node for bun.
+cat > "$work/verdict.mjs" <<'JS'
+import { readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+export const EXIT = { PASS: 0, FAIL: 1, INCONCLUSIVE: 3 };
+const AI = 'theorem-labs/agent-infra';
+
+// One call row: pass; fail; wait (the harness asks again: the service is preparing or busy, the tool sent no request,
+// GitHub gave no head for an exact ref); or inconclusive. ownReadsAgentInfra: whether this pod's own credential could
+// git ls-remote agent-infra (undefined: not known). With the pod's own credential an arm takes 200 with an answer of
+// the commit the tool names (at an exact ref, the ref's head); with no credential, 401.
+export function classify(row, ownReadsAgentInfra) {
+  const http = row.http ?? null;
+  if (!row.requestSent) return { kind: 'wait', reason: 'the tool sent no request' };
+  if (http === null) return { kind: 'fail', reason: 'the request got no HTTP response' };
+  if (row.identity === 'none') {
+    if (row.hasBearer) return { kind: 'inconclusive', reason: 'the tool sent a credential in the no-credential arm' };
+    return http === 401 ? { kind: 'pass' } : { kind: 'fail', reason: `HTTP ${http} with no credential (401 expected)` };
+  }
+  if (http === 202 && row.state === 'preparing') return { kind: 'wait', reason: 'preparing' };
+  if (http === 503) return { kind: 'wait', reason: 'busy' };
+  if (row.repo === AI && ownReadsAgentInfra === false && (http === 200 || http === 403))
+    return { kind: 'inconclusive', reason: `HTTP ${http}, and this pod's own credential could not git ls-remote ${AI}` };
+  if (http !== 200) return { kind: 'fail', reason: `HTTP ${http} with the pod's own credential (bearer sent: ${row.hasBearer})` };
+  if (row.state !== 'answered' || !row.commit) return { kind: 'fail', reason: `HTTP 200 with state ${row.state} and commit ${row.commit}` };
+  if (row.toolCommit !== row.commit) return { kind: 'fail', reason: `the tool names commit ${row.toolCommit}, the answer ${row.commit}` };
+  if (row.exact) {
+    const head = row.github?.commit ?? null;
+    if (!head) return { kind: 'wait', reason: 'GitHub gave no head for the ref' };
+    if (row.commit !== head || row.requestedCommit !== head)
+      return { kind: 'fail', reason: `the answer names commit ${row.commit} (requested ${row.requestedCommit}); the ref's head is ${head}` };
+  }
+  return { kind: 'pass' };
+}
+
+// The verdict line from every row of the output: each arm the harness listed (its "arms" row), by all its call rows.
+export function verdict(rows) {
+  const listed = rows.find((r) => r.check === 'arms');
+  const ls = rows.find((r) => r.check === 'own-credential-ls-remote');
+  const end = rows.find((r) => r.check === 'end');
+  const reasons = [];
+  if (!listed) reasons.push('the harness listed no arms');
+  if (!end) reasons.push('the output has no end row');
+  else if (end.harnessExit !== 0) reasons.push(`the harness exited ${end.harnessExit}`);
+  const keys = listed ? [...listed.own.map((k) => `own:${k}`), ...listed.none.map((k) => `none:${k}`)] : [];
+  const calls = rows.filter((r) => r.check === 'call');
+  const arms = keys.map((key) => {
+    const seen = calls.filter((r) => `${r.identity}:${r.label}/${r.action}` === key).map((r) => classify(r, ls ? ls.exit === 0 : undefined));
+    const fail = seen.find((c) => c.kind === 'fail');
+    if (fail) return { arm: key, verdict: 'FAIL', reason: fail.reason };
+    if (seen.some((c) => c.kind === 'pass')) return { arm: key, verdict: 'PASS' };
+    const inconclusive = seen.find((c) => c.kind === 'inconclusive');
+    if (inconclusive) return { arm: key, verdict: 'INCONCLUSIVE', reason: inconclusive.reason };
+    return { arm: key, verdict: 'INCONCLUSIVE', reason: seen.length ? `timed out while ${seen.at(-1).reason}` : 'never called' };
+  });
+  const result = arms.some((a) => a.verdict === 'FAIL') ? 'FAIL'
+    : reasons.length || arms.some((a) => a.verdict !== 'PASS') ? 'INCONCLUSIVE' : 'PASS';
+  return { check: 'verdict', verdict: result, exit: EXIT[result], arms, reasons };
+}
+
+if (process.argv[2] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  const rows = readFileSync(process.argv[2], 'utf8').split('\n').flatMap((line) => {
+    try { const v = JSON.parse(line); return v && typeof v === 'object' ? [v] : []; } catch { return []; }
+  });
+  const v = verdict(rows);
+  console.log(JSON.stringify(v));
+  process.exit(v.exit);
+}
+JS
 
 cat > "$work/harness.ts" <<'TS'
 import { createHash } from 'node:crypto';
@@ -63,6 +141,7 @@ import { promisify } from 'node:util';
 import { unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
+import { classify } from './verdict.mjs';
 
 const [plugin, minutesText] = process.argv.slice(2);
 const { default: register } = await import(join(plugin, 'src/index.ts'));
@@ -95,7 +174,7 @@ async function head(repo: string, gitRef: string) {
   } catch { return { commit: null, at: now(), error: true }; }
 }
 
-async function call(label: string, repo: string, ref: string, args: Record<string, unknown>, identity: string, expected?: object) {
+async function call(label: string, repo: string, ref: string, args: Record<string, unknown>, identity: string, expected?: object, exact = false) {
   const isPrivate = repo === AI;
   tap = {};
   const t0 = performance.now();
@@ -107,7 +186,7 @@ async function call(label: string, repo: string, ref: string, args: Record<strin
   const b = tap.body ?? {}, sent = tap.sent, http = tap.http ?? null;
   tap = null;
   const row: any = {
-    check: 'call', label, identity, repo, ref, action: args.action, at: sent?.at ?? now(), ms: Math.round(performance.now() - t0),
+    check: 'call', label, identity, repo, ref, action: args.action, exact, at: sent?.at ?? now(), ms: Math.round(performance.now() - t0),
     serviceCode, github: expected ?? null, requestSent: !!sent, hasBearer: sent?.hasBearer ?? null, http, state: b.state ?? null,
     requestedCommit: b.requestedCommit ?? null, commit: b.commit ?? null, toolCommit: details?.hosted?.commit ?? null, exitCode: b.exitCode ?? null,
     stdoutSha256: typeof b.stdout === 'string' ? sha(b.stdout) : null, stdoutBytes: typeof b.stdout === 'string' ? Buffer.byteLength(b.stdout) : null,
@@ -149,27 +228,31 @@ const arms = [
   { label: 'agent-infra-default', repo: AI, ref: '', gitRef: 'HEAD', exact: false, actions: [search] },
 ];
 const keys = arms.flatMap((a) => a.actions.map((x) => `${a.label}/${x.action}`));
+emit({ check: 'arms', own: keys, none: ['agent-infra-default/search', 'legion-default/search'] });
 
-// Each arm and action until it is answered (or, for agent-infra, refused), at most once a minute each.
+// Each arm and action until a reply decides it (classify: anything but preparing, busy or no request sent), at most
+// once a minute each; done keeps the ones answered (or, for agent-infra, refused) for the summary rows.
 const end = Date.now() + Number(minutesText) * 60_000;
 const done = new Map<string, any>();
+const decided = new Set<string>();
 const next = new Map<string, number>();
 await status();
-while (Date.now() < end && done.size < keys.length) {
+while (Date.now() < end && decided.size < keys.length) {
   for (const arm of arms) {
     for (const args of arm.actions) {
       const key = `${arm.label}/${args.action}`;
-      if (done.has(key) || (next.get(key) ?? 0) > Date.now()) continue;
+      if (decided.has(key) || (next.get(key) ?? 0) > Date.now()) continue;
       await status();
       const h = await head(arm.repo, arm.gitRef);
-      const row = await call(arm.label, arm.repo, arm.ref, args, 'own', h);
+      const row = await call(arm.label, arm.repo, arm.ref, args, 'own', h, arm.exact);
       next.set(key, Date.parse(row.at) + 60_000);
+      if (classify(row).kind !== 'wait') decided.add(key);
       const answered = row.http === 200 && row.state === 'answered' && !!row.commit && row.toolCommit === row.commit
         && (!arm.exact || (row.commit === h.commit && row.requestedCommit === h.commit));
       if (answered || (arm.repo === AI && row.http === 403)) done.set(key, { http: row.http, serviceCode: row.serviceCode, commit: row.commit, requestedCommit: row.requestedCommit, githubHead: h.commit, at: row.at });
     }
   }
-  const pending = keys.filter((k) => !done.has(k));
+  const pending = keys.filter((k) => !decided.has(k));
   if (pending.length) {
     await wait(Math.max(1000, Math.min(...pending.map((k) => next.get(k) ?? 0)) - Date.now()));
   }
@@ -191,9 +274,18 @@ rc=${PIPESTATUS[0]}
 [ -s "$work/harness.err" ] && emit "{\"check\":\"harness-stderr\",\"bytes\":$(wc -c < "$work/harness.err"),\"tail\":$(jstr "$(redact < "$work/harness.err" | tail -c 600)")}"
 emit "{\"check\":\"end\",\"at\":\"$(date -u +%FT%T.%3NZ)\",\"harnessExit\":$rc}"
 
+# The verdict line, from every row above (verdict.mjs); INCONCLUSIVE if that step itself gives none.
+verdict=$(cd "$work/cwd" && bun "$work/verdict.mjs" "$out" 2>"$work/verdict.err")
+vrc=$?
+if [[ $vrc != [013] || $verdict != '{"check":"verdict"'* ]]; then
+  verdict="{\"check\":\"verdict\",\"verdict\":\"INCONCLUSIVE\",\"exit\":3,\"arms\":[],\"reasons\":[$(jstr "the verdict step exited $vrc: $(redact < "$work/verdict.err" | tail -c 300)")]}"
+  vrc=3
+fi
+emit "$verdict"
+
 if [ -n "$issue" ] && command -v dispatch >/dev/null; then
   cp "$out" "$work/hs-issue-pod-check-$stamp.txt"
   dispatch artifact --issue "$issue" --name "hs-issue-pod-check-$stamp.txt" --path "$work/hs-issue-pod-check-$stamp.txt" >&2 \
     && echo "attached hs-issue-pod-check-$stamp.txt to $issue" >&2
 fi
-exit "$rc"
+exit "$vrc"
