@@ -135,26 +135,23 @@ func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 		t.Parallel()
 		dispatchSlots.reserve(t, 2)
 		hub := startRightHub(t, noRoleReplies)
-		web := hub.startDispatch(t, "api,rooms", roleDeliverySetting, roleDeliveryService)
-		waitReadyz(t, web)
-		if told, _ := web.roleHealth(t); told.Delivery != roleDeliveryService || told.Replies != nil {
-			t.Errorf("a process that sends no role message says %+v on /healthz, want %q and no state", told, roleDeliveryService)
+		processes := map[string]*dispatchProcess{}
+		for _, roles := range []string{"api,rooms", "worker"} {
+			process := hub.startDispatch(t, roles, roleDeliverySetting, roleDeliveryService)
+			waitReadyz(t, process, roleServiceReplies)
+			process.awaitRoleReplies(t, "refused")
+			process.awaitLoggedLine(t, missingLine)
+			processes[roles] = process
 		}
-		if count := hub.connections(t, roleServiceConnection); count != 0 {
-			t.Errorf("a process that sends no role message has %d connections for them, want none", count)
-		}
-
-		worker := hub.startDispatch(t, "worker", roleDeliverySetting, roleDeliveryService)
-		waitReadyz(t, worker, roleServiceReplies)
-		worker.awaitRoleReplies(t, "refused")
-		worker.awaitLoggedLine(t, missingLine)
-		if count := hub.connections(t, roleServiceConnection); count != 1 {
-			t.Errorf("the control: a worker has %d connections for role messages, want 1", count)
+		if count := hub.connections(t, roleServiceConnection); count != len(processes) {
+			t.Errorf("the processes have %d connections to the role service, want one each, %d", count, len(processes))
 		}
 
 		hub.giveOnNewConnections(t, everyRight)
-		worker.awaitRoleReplies(t, "confirmed")
-		waitReadyz(t, worker)
+		for _, process := range processes {
+			process.awaitRoleReplies(t, "confirmed")
+			waitReadyz(t, process)
+		}
 	})
 	t.Run("at the listener", func(t *testing.T) {
 		t.Parallel()

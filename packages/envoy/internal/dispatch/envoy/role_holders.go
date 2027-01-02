@@ -142,7 +142,27 @@ func (d *Direct) Role(ctx context.Context, role string) (Session, error) {
 		return Session{}, err
 	}
 	holder, _, err := d.running(ctx, held.SessionID, &held.ClientInstanceID)
-	err = d.sessionFailure(held.SessionID, err)
+	return holderOf(role, held, holder, d.sessionFailure(held.SessionID, err))
+}
+
+// HolderClient is a Client that asks Envoy's role service who holds a role. The listener tells Dispatch the
+// holder of no role that the role service serves.
+type HolderClient struct {
+	*Client
+	Holders *RoleReader
+}
+
+// Role is the session that holds role and how it stands, as Direct.Role has it.
+func (c HolderClient) Role(ctx context.Context, role string) (Session, error) {
+	held, err := c.Holders.Holder(ctx, role)
+	if err != nil {
+		return Session{}, err
+	}
+	holder, err := c.Session(ctx, held.SessionID)
+	return holderOf(role, held, holder, err)
+}
+
+func holderOf(role string, held RoleHolder, holder Session, err error) (Session, error) {
 	if errors.Is(err, ErrNotFound) {
 		holder, err = Session{SessionID: held.SessionID, State: StateGone}, nil
 	}

@@ -548,10 +548,13 @@ DELIVERY_INTENTS_CASES = [
     "role-held",
     "role-unheld",
     "controller-feed",
+    "claimed-role-kept",
+    "claimed-role-moved",
     "native-running",
     "native-stopped",
     "native-private",
     "native-role",
+    "native-claimed-role",
 ]
 
 # keep

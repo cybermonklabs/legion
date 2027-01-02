@@ -45,7 +45,7 @@
 #                              (DISPATCH_TEST_DELIVERY_COMMIT=hold) with the server SIGKILLed once
 #                              it logs the hold: no copy, and no delivery intent
 #
-# Those run at DISPATCH_ROLE_DELIVERY=listener. The next five run at service, where Dispatch sends to
+# Those run at DISPATCH_ROLE_DELIVERY=listener. The next seven run at service, where Dispatch sends to
 # a role through Envoy's role service (packages/envoy/cmd/role-service), which the driver owns too:
 #
 #   mention-role-service       as mention-role
@@ -56,8 +56,11 @@
 #                              for the session that claims it, the events in their order
 #   controller-feed            an event of the controller feed while no controller runs: nothing in
 #                              the stream until a session claims the role, then one copy
+#   claimed-role-kept          a comment that mentions a role whose holder has claimed the issue and
+#                              stopped: the comment is stored once
+#   claimed-role-moved         the same with a running holder and a role that the role service serves
 #
-# The last four run at DISPATCH_SESSION_DELIVERY=envoy too, where Dispatch reaches sessions through
+# The last five run at DISPATCH_SESSION_DELIVERY=envoy too, where Dispatch reaches sessions through
 # NATS alone, with the endpoints of a second listener at which no session registers. Its ENVOY_URL is
 # then a server of the driver's that refuses and records every request, and a recorded request fails
 # the case, as does a message of Dispatch's to a session on the subject of the listener's send route:
@@ -68,6 +71,7 @@
 #                              the one whose token names the project, and none for the other
 #   native-role                two messages to a role: one copy of the one whose mode the holder
 #                              takes, and the other fails with the name of the holder
+#   native-claimed-role        as claimed-role-moved
 #
 # --timing runs no case: it sends 200 direct messages to a running session and prints p50, p95 and
 # p99 of the server's own time of each create, read from the server's own access lines
