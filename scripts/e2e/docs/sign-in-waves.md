@@ -12,6 +12,7 @@ It is no script step of [`daemon-go-job.sh`](daemon-go-job.md) and writes no rec
 
 Run it on the build service, not in a shared pod.
 A full load needs 16 processors for the driver and the auth services, 8 for PostgreSQL, and the kind of disk that you want to know about.
+Where the processes have a limit, give the driver and the hubs 16 beside what the processes of one side may use together.
 
 `LEGION_TEST_PG_DSN` must name an isolated PostgreSQL server on the loopback address, with a superuser.
 The script stops the commits of the whole server, so nothing else may use it.
@@ -31,6 +32,11 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
   The default is 0.
   None of them belongs to a session of the wave.
 
+- `--copies` is how many processes of the auth service each side has, from 1 to 9.
+
+- `--processors` is how many processors each of these processes may use, by `GOMAXPROCS`, from 1 to 99.
+  Go takes the same number by itself in a pod with that limit.
+
 - `--compile-only` builds everything and measures nothing.
 
 - `LEGION_WAVES_MORE="<name>=<commit> ..."` adds sides.
@@ -38,9 +44,27 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
 
 - `LEGION_WAVES_PLAN` is `stops`, the default, or `alone`.
 
+## At an installation's size
+
+With `--copies` or `--processors` the run has the size of an installation, such as three processes with two processors each:
+
+```sh
+bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-dir /work/waves --copies 3 --processors 2
+```
+
+- Every side gets the same size, so the sides stay comparable.
+
+- A small proxy before the processes of a side takes them in turn for the token requests, as a Service does in a cluster.
+  It shares out connections and not requests.
+  Without the two options every token request goes to the first process.
+
+- Each round of the plan `stops` also has a wave `again` on `main`.
+
+Without the two options each side has two processes without a limit.
+
 ## The sides
 
-Each side has a real NATS server, databases of its own, a stand-in for Dispatch and two processes of the auth service in one queue group.
+Each side has a real NATS server, databases of its own, a stand-in for Dispatch and its processes of the auth service in one queue group.
 Its sessions belong to 40 people, all of them full members.
 
 Every side cuts the connections of ended rights, since only such an auth service asks for the ended pods and accounts at a sign-in.
@@ -68,6 +92,21 @@ The plan `stops` has three kinds of wave:
 - `over`: each session has a path, but its list has ended, as after a long outage.
   The side `legacy` has no lists, so its wave is one of `known`.
 
+A wave `again` shows how long a real return takes, where the others compare two builds:
+
+- Nobody can name a path while the sessions fetch their tokens, as in an outage of the login's database, so each token says `try_again`.
+  The driver locks the table `session_paths` for that time.
+
+- Then the paths are there again, and the wave begins.
+  Each session gets a second token from the auth service and signs in.
+
+- A session that is refused waits as the TypeScript client does: 2 to 4 seconds, twice as long each time, and 10 to 20 at most.
+  The wait counts from the start of its last try.
+  A token request that brings no token is repeated after the same waits, or later where the auth service asks for that.
+
+- The wave may take ten minutes and always leaves its record, also where sessions are still out.
+  Any other wave ends the run after five minutes.
+
 In a wave with a hang, the commits stop one second after its start.
 They wait for a standby server that does not exist, after their own flush, and reads go on.
 That is how a disk that does not answer looks to the auth service.
@@ -90,6 +129,9 @@ It shows what a hang does to a sign-in that shares its commit with nobody.
 
 - In the plan `alone`, a hang of up to 500 ms refuses no session of the candidate.
 
+- In each wave `again`, all sessions are in after five minutes.
+
+The judge takes the number of processes from the record of the run.
 A wave is not measured, and the run fails, where a process did not log `NATS connection cut` with the `state` `on`, or where a table did not hold the ended rows right before the wave.
 
 A wave in which a process lost its connection to the hub, or the kernel dropped a connection, is not measured, and the run fails.
@@ -99,6 +141,13 @@ The longest of them shows that the commits stood still, and it can be 10 ms shor
 Where those of 10 ms and more took over 500 ms together in a wave's first three seconds, without the hang itself, the disk had a slow stretch.
 The table shows the ratio also without these waves.
 Where the two ratios fall on different sides of 1.2, nothing is decided, and the run fails.
+
+The second table says what the processes used, and it judges nothing.
+For each process, and for the pod that holds the driver, the hubs and the processes, it counts two kinds of seconds in which sessions were still out.
+In `full_s` it used nine tenths of its processors or more, and in `idle_s` less than a quarter.
+`refused_full` and `refused_idle` are the refusals of the whole side in these seconds.
+Processes that are full at first and idle later are the limit all the same, since whoever they refuse at first waits up to 20 seconds.
+A pod that is full takes processors from the processes, so its run needs more of them.
 
 Only a run of `stops` with 21,700 sessions and at least five rounds qualifies.
 
@@ -114,9 +163,13 @@ It writes the verdict into the second file, prints the table and each missed lim
 
 - `events.jsonl` has one line for each wave, with the refusals by what the client was told and by the auth service's own reason.
   `connection_cut` is the state of the cut that each process logged, and `ended_rows` the rows of each table of ended pods and accounts right before the wave.
+  `seconds` has one entry for each second from the start of the wave until the last session was in: how many were in, how many were refused in it, and the processor time in ms of each process and of the pod.
+  A wave `again` also says how many sessions were in after five minutes, what came of the token requests that brought no token, and when the last token came.
   The script prints each of these lines at once, after the word `WAVES`, so the output of a run that was cut off still has its finished waves.
 
-- `summary.json` is the verdict with its table.
+  The first lines are the database's settings and the configuration, with the number of processes, the processors of each and of the pod, and the client's waits.
+
+- `summary.json` is the verdict with its tables.
 
 - `commits` and `binaries` name what was measured.
 

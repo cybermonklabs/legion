@@ -1,0 +1,139 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	randv2 "math/rand/v2"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	wavesAgain        = "again"
+	wavesTryAgain     = "try_again"
+	wavesAgainLasts   = 10 * time.Minute
+	wavesAgainIn      = 5 * time.Minute
+	wavesAgainWorkers = 1000
+)
+
+const (
+	wavesClientFirst = 4 * time.Second
+	wavesClientMost  = 20 * time.Second
+)
+
+const (
+	wavesAskLasts  = 30 * time.Second
+	wavesBusyLasts = 2 * time.Minute
+)
+
+func wavesClientWaitBounds(tries int) (least, most time.Duration) {
+	most = min(wavesClientMost, wavesClientFirst<<min(tries-1, 10))
+	return most / 2, most
+}
+
+func wavesClientWaits() (bounds [][]int64) {
+	for tries, most := 1, time.Duration(0); most < wavesClientMost; tries++ {
+		var least time.Duration
+		least, most = wavesClientWaitBounds(tries)
+		bounds = append(bounds, wavesMilliseconds([]time.Duration{least, most}))
+	}
+	return bounds
+}
+
+func wavesClientWait(ctx context.Context, tries int, tried time.Time, asked time.Duration) {
+	least, most := wavesClientWaitBounds(tries)
+	testwait.Within(ctx.Done(), max(asked, time.Until(tried.Add(least+randv2.N(most-least)))))
+}
+
+func wavesPastBusy(ctx context.Context, send func() (status int, after time.Duration)) {
+	ctx, cancel := context.WithTimeout(ctx, wavesBusyLasts)
+	defer cancel()
+	for tries := 1; ctx.Err() == nil; tries++ {
+		tried := time.Now()
+		status, after := send()
+		if status != http.StatusServiceUnavailable {
+			return
+		}
+		wavesClientWait(ctx, tries, tried, after)
+	}
+}
+
+type wavesAnswer struct {
+	status               int
+	after                time.Duration
+	token, path, problem string
+	refusal              string
+}
+
+func (s *wavesSide) ask(ctx context.Context, session wavesSession) (wavesAnswer, error) {
+	ctx, cancel := context.WithTimeout(ctx, wavesAskLasts)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.front+"/v1/oauth/token", strings.NewReader(session.form.Encode()))
+	if err != nil {
+		return wavesAnswer{}, err
+	}
+	request.Header.Set("Content-Type", formContentType)
+	response, err := session.client.Do(request)
+	if err != nil {
+		return wavesAnswer{}, err
+	}
+	body, err := io.ReadAll(response.Body)
+	if err := errors.Join(err, response.Body.Close()); err != nil {
+		return wavesAnswer{}, err
+	}
+	var told struct {
+		Token   string `json:"access_token"`
+		Path    string `json:"envoy_path"`
+		Problem string `json:"envoy_path_problem"`
+		Refusal string `json:"error"`
+	}
+	if err := json.Unmarshal(body, &told); err != nil {
+		return wavesAnswer{}, err
+	}
+	after, _ := strconv.Atoi(response.Header.Get("Retry-After"))
+	return wavesAnswer{response.StatusCode, time.Duration(after) * time.Second, told.Token, told.Path, told.Problem, told.Refusal}, nil
+}
+
+func (s *wavesSide) secondToken(ctx context.Context, i int, tell func(string)) {
+	for tries := 1; ctx.Err() == nil; tries++ {
+		tried := time.Now()
+		answer, err := s.ask(ctx, s.sessions[i])
+		switch {
+		case err == nil && answer.token != "" && answer.path == s.path:
+			s.sessions[i].token = answer.token
+			return
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			tell("no_answer")
+		case answer.token != "":
+			tell(cmp.Or(answer.problem, "another_path"))
+		default:
+			tell(strconv.Itoa(answer.status))
+		}
+		wavesClientWait(ctx, tries, tried, answer.after)
+	}
+}
+
+func (s *wavesSide) withoutPaths(t *testing.T, do func()) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), s.loginURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(t.Context(), `begin; lock table session_paths in access exclusive mode`); err != nil {
+		t.Fatalf("%s: lock the stored paths: %v", s.name, err)
+	}
+	do()
+}

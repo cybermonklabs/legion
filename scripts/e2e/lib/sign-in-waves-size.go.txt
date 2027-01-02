@@ -1,0 +1,129 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type wavesSize struct {
+	copies, processors int
+	given              bool
+}
+
+func newWavesSize(t *testing.T) wavesSize {
+	t.Helper()
+	size := wavesSize{copies: 2}
+	for name, field := range map[string]*int{"LEGION_WAVES_COPIES": &size.copies, "LEGION_WAVES_PROCESSORS": &size.processors} {
+		if os.Getenv(name) != "" {
+			*field, size.given = wavesInt(t, name), true
+		}
+	}
+	return size
+}
+
+func wavesInTurn(listener net.Listener, brokers []*brokerProcess) {
+	for next := 0; ; next++ {
+		near, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer func() { _ = near.Close() }()
+			far, err := net.Dial("tcp", brokers[next%len(brokers)].Addr)
+			if err != nil {
+				return
+			}
+			go func() {
+				_, _ = io.Copy(far, near)
+				_ = far.Close()
+			}()
+			_, _ = io.Copy(near, far)
+			_ = far.Close()
+		}()
+	}
+}
+
+type wavesSecond struct {
+	At      int64   `json:"at_ms"`
+	In      int     `json:"in"`
+	Refused int     `json:"refused"`
+	Used    []int64 `json:"cpu_ms"`
+	Pod     *int64  `json:"pod_cpu_ms"`
+}
+
+func (s *wavesSide) watch(t *testing.T, began time.Time, in <-chan struct{}, counted func() (in, refused int)) (seconds []wavesSecond) {
+	t.Helper()
+	before, pod, refused := s.processorTimes(t), wavesPodTime(), 0
+	for ended := false; !ended; {
+		_, ended = testwait.Within(in, time.Until(began.Add(time.Duration(len(seconds)+1)*time.Second)))
+		second := wavesSecond{At: time.Since(began).Milliseconds()}
+		second.In, second.Refused = counted()
+		second.Refused, refused = second.Refused-refused, second.Refused
+		now, nowPod := s.processorTimes(t), wavesPodTime()
+		for i := range now {
+			second.Used = append(second.Used, now[i]-before[i])
+		}
+		if pod != nil && nowPod != nil {
+			used := *nowPod - *pod
+			second.Pod = &used
+		}
+		before, pod, seconds = now, nowPod, append(seconds, second)
+	}
+	return seconds
+}
+
+func (s *wavesSide) processorTimes(t *testing.T) []int64 {
+	t.Helper()
+	times := make([]int64, len(s.brokers))
+	for i, broker := range s.brokers {
+		text, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", broker.Cmd.Process.Pid))
+		if err != nil {
+			t.Errorf("%s: the use of process %d: %v", s.name, i, err)
+			continue
+		}
+		fields := strings.Fields(string(text[strings.LastIndexByte(string(text), ')')+1:]))
+		for _, field := range fields[11:13] {
+			ticks, err := strconv.ParseInt(field, 10, 64)
+			if err != nil {
+				t.Errorf("%s: the use of process %d: %v", s.name, i, err)
+			}
+			times[i] += 10 * ticks
+		}
+	}
+	return times
+}
+
+var wavesPodUsage = regexp.MustCompile(`(?m)^usage_usec (\d+)$`)
+
+func wavesPodTime() *int64 {
+	text, _ := os.ReadFile("/sys/fs/cgroup/cpu.stat")
+	found := wavesPodUsage.FindSubmatch(text)
+	if found == nil {
+		return nil
+	}
+	used, err := strconv.ParseInt(string(found[1]), 10, 64)
+	if err != nil {
+		return nil
+	}
+	used /= 1000
+	return &used
+}
+
+func wavesPodProcessors() float64 {
+	var quota, period float64
+	text, _ := os.ReadFile("/sys/fs/cgroup/cpu.max")
+	if n, _ := fmt.Sscan(string(text), &quota, &period); n == 2 && period > 0 {
+		return quota / period
+	}
+	return float64(runtime.NumCPU())
+}

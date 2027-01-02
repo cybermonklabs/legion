@@ -9,6 +9,11 @@ They are not production source.
 
 - `sign-in-waves-stops.go.txt` stops the commits of the server and has the plans.
 
+- `sign-in-waves-size.go.txt` has what `--copies` and `--processors` ask for: the proxy before the processes of a side, and what each process uses in each second.
+
+- `sign-in-waves-again.go.txt` has the wave `again`: the token requests, which end no test, and the waits of the client.
+  Its numbers are those of `brokerRedialWaitBounds` in `packages/envoy-client/src/nats-connection.ts`, and the configuration in the evidence names them.
+
 - `sign-in-waves-judge.py` holds the evidence to the limits.
   Missing evidence fails.
   `sign_in_waves_judge_test.py` moves one value at a time over its limit.
@@ -32,6 +37,13 @@ These are its parts:
   `wavesTold` names the error's kind, and `reasons` counts the auth service's own.
 
 - `wavesSide.prepare(t, wavesNew)` makes the side forget its sessions, and `wavesOver` ends their lists.
+  `wavesAgain` leaves each session with a token that names no path.
+
+- `wavesSide.withoutPaths` runs a function while no process can read a stored path.
+
+- `wavesSide.front` is where the sessions ask for their tokens, and `renew` gives every session a new one.
+
+- `wavesSide.again` says whether the side has waves `again`.
 
 - `loginURL` is the side's login database, and `mainURL` the broker's.
   On the old path both are the same database.

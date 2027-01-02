@@ -12,19 +12,27 @@ LAST = {"legacy": 3000, "main": 6000, "candidate": 3500}
 REFUSED = {"legacy": 300, "main": 900, "candidate": 0}
 
 
+def wave(configuration, **values):
+    return {
+        "kind": "wave", "hang_ms": 0, "refused": 0, "cut": 0, "without_a_path": 0, "hub_lost": 0, "listen_drops": 0, "slow_commits_ms": 0,
+        "stopped_at_ms": 0, "longest_commit_ms": 4, "connection_cut": ["on"] * configuration.get("processes", 2), "ended_rows": {"nats_ended": 2000},
+    } | values
+
+
 def evidence(plan="stops", **configuration):
     configuration = {"kind": "configuration", "plan": plan, "sides": list(LAST), "sessions": 21700, "rounds": 5, "hangs_ms": [0, 200, 500, 1000], "ended_rows": 2000} | configuration
     events = [configuration]
     for turn in range(configuration["rounds"]):
         for hang in configuration["hangs_ms"]:
-            for wave in ("new", "known", "over"):
+            for kind in ("new", "known", "over"):
                 for side in configuration["sides"]:
-                    events.append({
-                        "kind": "wave" if plan == "stops" else "alone", "wave": wave, "hang_ms": hang, "side": side, "turn": turn, "last_ms": LAST[side],
-                        "refused": REFUSED[side], "cut": 0, "without_a_path": 0, "hub_lost": 0, "listen_drops": 0, "slow_commits_ms": 0,
-                        "stopped_at_ms": 1002 if hang else 0, "longest_commit_ms": hang + 4, "connection_cut": ["on", "on"],
-                        "ended_rows": {"nats_ended": 2000} | ({"service_ends": 2000} if side == "candidate" else {}),
-                    })
+                    events.append(wave(
+                        configuration, kind="wave" if plan == "stops" else "alone", wave=kind, hang_ms=hang, side=side, turn=turn, last_ms=LAST[side],
+                        refused=REFUSED[side], stopped_at_ms=1002 if hang else 0, longest_commit_ms=hang + 4,
+                        ended_rows={"nats_ended": 2000} | ({"service_ends": 2000} if side == "candidate" else {}),
+                    ))
+        for side in configuration.get("again", []):
+            events.append(wave(configuration, wave="again", side=side, turn=turn, last_ms=150000, sessions=21700, **{"in": 21700, "in_after_five_minutes": 21700}))
     return events
 
 
@@ -95,6 +103,51 @@ class Judge(unittest.TestCase):
         self.assertEqual(len(self.failures(other)), 1)
         row = judge.judge(evidence())["table"][-1]
         self.assertEqual((row["connection_cut"], row["ended_rows"]), ("on on", "nats_ended=2000 service_ends=2000"))
+
+    def test_each_side_has_as_many_processes_as_the_run_names(self):
+        for named, logged, failed in ((3, 3, 0), (3, 2, 1), (1, 1, 0), (1, 2, 1)):
+            with self.subTest(named=named, logged=logged):
+                failures = self.failures(changed(evidence(processes=named), turns=(3,), hang_ms=0, connection_cut=["on"] * logged))
+                self.assertEqual(["the cut of connections" in failure for failure in failures], [True] * failed)
+
+    def test_in_a_wave_again_every_session_is_in_after_five_minutes(self):
+        again = evidence(again=["main"])
+        self.assertEqual(self.failures(again), [])
+        self.assertEqual([(row["side"], row["last_ms"]) for row in judge.judge(again)["table"] if row["wave"] == "again"], [("main", 150000)])
+        for values, says in (
+            ({"in_after_five_minutes": 21699}, "21699 of 21700 sessions were in after five minutes"),
+            ({"hub_lost": 1}, "not measured"),
+            ({"listen_drops": 1}, "not measured"),
+            ({"connection_cut": ["on", "off"]}, "not measured"),
+        ):
+            with self.subTest(values):
+                other = copy.deepcopy(again)
+                other[-1].update(values)
+                self.assertEqual([says in failure for failure in self.failures(other)], [True])
+        nobody = copy.deepcopy(again)
+        del nobody[-1]["last_ms"]
+        nobody[-1].update({"in": 0, "in_after_five_minutes": 0})
+        self.assertEqual(len(self.failures(nobody)), 1)
+        self.assertEqual(["main, again: 4 of 5 waves"], self.failures(again[:-1]))
+
+    def test_the_use_of_each_process_is_told_and_not_judged(self):
+        events = evidence(processes=2, processors=2, pod_processors=20, rounds=1, hangs_ms=[0])
+        main = next(event for event in events if event.get("side") == "main" and event["wave"] == "known")
+        main["seconds"] = [
+            {"at_ms": 1000, "in": 10, "refused": 40, "cpu_ms": [1800, 499], "pod_cpu_ms": 18000},
+            {"at_ms": 2000, "in": 20, "refused": 7, "cpu_ms": [1799, 2000], "pod_cpu_ms": 17999},
+            {"at_ms": 2500, "in": 30, "refused": 1, "cpu_ms": [900, 0], "pod_cpu_ms": None},
+        ]
+        result = judge.judge(events)
+        self.assertEqual(result["failures"], [])
+        self.assertEqual(result["use"], [
+            {"wave": "known", "hang_ms": 0, "side": "main", "process": "0", "seconds": 2.5, "full_s": 1.5, "idle_s": 0, "refused_full": 41, "refused_idle": 0},
+            {"wave": "known", "hang_ms": 0, "side": "main", "process": "1", "seconds": 2.5, "full_s": 1, "idle_s": 1.5, "refused_full": 7, "refused_idle": 41},
+            {"wave": "known", "hang_ms": 0, "side": "main", "process": "pod", "seconds": 2, "full_s": 1, "idle_s": 0, "refused_full": 40, "refused_idle": 0},
+        ])
+        for event in events:
+            event.pop("processors", None)
+        self.assertEqual([row["process"] for row in judge.judge(events)["use"]], ["pod"], "a process without a limit is never full")
 
     def test_a_run_from_before_the_ended_rows_is_judged_without_them(self):
         earlier = evidence()

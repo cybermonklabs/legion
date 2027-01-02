@@ -39,20 +39,37 @@ func wavesTold(err error) string {
 	return "connection_lost"
 }
 
-// wave signs in with every session at once, and again 2 to 3 s after each refusal. during runs beside it.
-func (s *wavesSide) wave(t *testing.T, during func()) (began time.Time, row map[string]any) {
+// wave signs in with every session at once, and again 2 to 3 s after each refusal. during runs beside it. In a
+// wave wavesAgain each session first gets a second token, and waits as our client does. That wave always has its
+// row, also where sessions are still out at its end.
+func (s *wavesSide) wave(t *testing.T, kind string, during func()) (began time.Time, row map[string]any) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	again, lasts := kind == wavesAgain, 5*time.Minute
+	if again {
+		lasts = wavesAgainLasts
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), lasts)
 	defer cancel()
 	var mu sync.Mutex
-	var signing sync.WaitGroup
-	start, connections := make(chan struct{}), make([]net.Conn, len(s.sessions))
-	took, refused, told := []time.Duration{}, 0, map[string]int{}
-	for i, session := range s.sessions {
+	var signing, beside sync.WaitGroup
+	start, in, connections := make(chan struct{}), make(chan struct{}), make([]net.Conn, len(s.sessions))
+	took, refused, told, tokens, lastToken := []time.Duration{}, 0, map[string]int{}, map[string]int{}, time.Duration(0)
+	for i := range s.sessions {
 		signing.Go(func() {
 			<-start
-			for ctx.Err() == nil {
-				connection, err := s.signIn(ctx, session)
+			if again {
+				s.secondToken(ctx, i, func(answer string) {
+					mu.Lock()
+					defer mu.Unlock()
+					tokens[answer]++
+				})
+				mu.Lock()
+				lastToken = max(lastToken, time.Since(began))
+				mu.Unlock()
+			}
+			for tries := 1; ctx.Err() == nil; tries++ {
+				tried := time.Now()
+				connection, err := s.signIn(ctx, s.sessions[i])
 				mu.Lock()
 				if err == nil {
 					connections[i], took = connection, append(took, time.Since(began))
@@ -62,23 +79,46 @@ func (s *wavesSide) wave(t *testing.T, during func()) (began time.Time, row map[
 				refused++
 				told[wavesTold(err)]++
 				mu.Unlock()
-				testwait.Within(ctx.Done(), 2*time.Second+randv2.N(time.Second))
+				if again {
+					wavesClientWait(ctx, tries, tried, 0)
+				} else {
+					testwait.Within(ctx.Done(), 2*time.Second+randv2.N(time.Second))
+				}
 			}
 		})
 	}
 	began = time.Now()
-	signing.Go(during)
+	var seconds []wavesSecond
+	beside.Go(during)
+	beside.Go(func() {
+		seconds = s.watch(t, began, in, func() (int, int) {
+			mu.Lock()
+			defer mu.Unlock()
+			return len(took), refused
+		})
+	})
 	close(start)
 	signing.Wait()
-	if len(took) != len(s.sessions) {
+	close(in)
+	beside.Wait()
+	if len(took) != len(s.sessions) && !again {
 		t.Fatalf("%s: %d of %d sessions got in, and the others were told %v", s.name, len(took), len(s.sessions), told)
 	}
 	slices.Sort(took)
+	connections = slices.DeleteFunc(connections, func(connection net.Conn) bool { return connection == nil })
 	cut := wavesCut(connections)
 	for _, connection := range connections {
 		_ = connection.Close()
 	}
-	return began, map[string]any{"refused": refused, "told": told, "cut": cut, "last_ms": took[len(took)-1].Milliseconds(), "median_ms": took[len(took)/2].Milliseconds()}
+	row = map[string]any{"refused": refused, "told": told, "cut": cut, "in": len(took), "seconds": seconds}
+	if len(took) > 0 {
+		row["last_ms"], row["median_ms"] = took[len(took)-1].Milliseconds(), took[len(took)/2].Milliseconds()
+	}
+	if again {
+		soon, _ := slices.BinarySearch(took, wavesAgainIn)
+		row["in_after_five_minutes"], row["tokens"], row["last_token_ms"] = soon, tokens, lastToken.Milliseconds()
+	}
+	return began, row
 }
 
 // wavesCut counts the connections that got in and no longer stand.
@@ -116,13 +156,16 @@ func (s *wavesSide) exec(t *testing.T, statement string) {
 }
 
 // prepare makes the sessions those of kind, and gives them new tokens before the old ones end. It empties only
-// the tables that the side has, since a baseline can be from before one of them.
+// the tables that the side has, since a baseline can be from before one of them. For wavesAgain it gives every
+// session a token that names no path.
 func (s *wavesSide) prepare(t *testing.T, kind string) {
 	t.Helper()
 	if time.Since(s.renewed) > wavesTokenLasts/2 {
-		s.renew()
+		s.renew(wavesWorkers, s.path)
 	}
 	switch kind {
+	case wavesAgain:
+		s.withoutPaths(t, func() { s.renew(wavesAgainWorkers, "") })
 	case wavesNew:
 		s.exec(t, `do $$ begin execute (select 'truncate ' || string_agg(oid::regclass::text, ', ') from pg_class where relkind = 'r'
 			and pg_table_is_visible(oid) and relname in ('session_paths', 'session_path_changes', 'session_lists', 'session_list_looks')); end $$`)
@@ -263,7 +306,10 @@ func (s *wavesSide) measured(t *testing.T, server *wavesServer, kind string, tur
 	reasons, drops, before := s.reasons(t), wavesListenDrops(t), server.counters(t)
 	s.hubLost()
 	var stop wavesStop
-	began, row := s.wave(t, func() { stop = server.standStill(hang) })
+	began, row := s.wave(t, kind, func() { stop = server.standStill(hang) })
+	if row["in"] != len(s.sessions) {
+		s.renewed = time.Time{}
+	}
 	if stop.err != nil {
 		t.Fatalf("stop the commits: %v", stop.err)
 	}
