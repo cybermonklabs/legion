@@ -37,6 +37,7 @@ type brokerRig struct {
 	open    http.Handler
 	daemon  http.Handler
 	routes  *http.ServeMux
+	tokens  *brokerTokens
 	broker  *ciphertokentest.StubBroker
 	caller  *ciphertokentest.Caller
 	logs    *logtest.Buffer
@@ -92,6 +93,7 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 		open:    apiAuth(listenerAPIAuth{logger: logger}, routes),
 		daemon:  apiAuth(listenerAPIAuth{token: listenerTestToken, brokers: tokens, logger: logger}, routes),
 		routes:  routes,
+		tokens:  tokens,
 		broker:  broker,
 		caller:  ciphertokentest.NewCaller(t),
 		logs:    logs,

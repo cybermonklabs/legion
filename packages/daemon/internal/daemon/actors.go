@@ -65,6 +65,9 @@ func readActors(cfg config.Config) (actorReads, error) {
 // runtime fills each start's spec, actor, workspace and session. The operator's variables are the
 // block's env, by name, as a pod's are its pod.env. Each role enrolls with Cipher, the secrets broker
 // at the block's egress.cipher_api, and keeps its broker key where a pod's enrolled role keeps it.
+// The addresses a role is told are the ones an actor reaches through the egress gateway, from the
+// block: the daemon's config names the daemon's own addresses (daemon_url, envoy_url, nats_urls,
+// dispatch_url), which are cluster-local and which no actor reaches.
 func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 	operator := make([]string, 0, len(block.Env))
 	for _, name := range slices.Sorted(maps.Keys(block.Env)) {
@@ -76,10 +79,10 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 		GH:                    workerImageTools.GH,
 		BootTimeout:           cfg.WorkerBootTimeout,
 		RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
-		DaemonURL:             cfg.DaemonURL,
-		EnvoyURL:              cfg.EnvoyURL,
-		NATSURLs:              cfg.NatsURLs,
-		DispatchURL:           cfg.DispatchURL,
+		DaemonURL:             actorDaemonURL(block),
+		EnvoyURL:              block.Egress.EnvoyListener.Origin(),
+		NATSURLs:              []string{"wss://" + block.Egress.EnvoyWSS.String()},
+		DispatchURL:           block.Egress.Dispatch.Origin(),
 		LeakCheck:             cfg.LeakCheck,
 		AgentSecretsURL:       block.CipherAudience(),
 		AgentSecretsKeyDir:    sandbox.AgentSecretsKeyDir,
@@ -91,6 +94,23 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 		RoleConfigFiles:       cfg.RoleConfigFiles,
 		Codex:                 actorstart.Codex{BaseURL: block.Env[runtime.CodexURLVariable], Model: block.Env[runtime.CodexModelVariable]},
 	}
+}
+
+// actorDaemonURL is the daemon's API as a role in an actor calls it: HTTPS to the worker stream's
+// DNS name, which the egress gateway passes through to the daemon's API server, where the daemon
+// serves its API and its worker stream on one TLS listener. A role's clients trust the system's
+// roots, so the certificate at that name must chain to them.
+func actorDaemonURL(block *config.Actors) string {
+	return "https://" + block.WorkerStreamHost
+}
+
+// actorRolesDaemonURL is the daemon's API as roles in actors call it, or empty when the daemon runs
+// no actors: the API takes an agent's proof signed for it as for the daemon's own address.
+func actorRolesDaemonURL(cfg config.Config) string {
+	if cfg.Runtime.Name != config.RuntimeActors || cfg.Runtime.Actors == nil {
+		return ""
+	}
+	return actorDaemonURL(cfg.Runtime.Actors)
 }
 
 // actorWorkerStream is the worker stream's address as an actor dials it: WSS to the stream's DNS

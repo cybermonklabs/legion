@@ -1,7 +1,6 @@
+import type { CredentialSession } from "@legion/contracts";
 import type { ReactNode } from "react";
-
 import { AGENT_LIST_REFILLING } from "../../api/client";
-import type { CredentialSession } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
 import {
