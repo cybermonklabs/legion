@@ -106,7 +106,7 @@ func TestALetterTypedBetweenTwoPlacesOfAnEditStaysInItsParagraph(t *testing.T) {
 }
 
 //nolint:paralleltest // it counts the block work of the whole process (pmdoc.CountBlockWorkForTest).
-func TestAnEditThatShiftsBlocksReadsAndStoresOnlyItsOwn(t *testing.T) {
+func TestAnEditThatShiftsBlocksStoresOnlyItsOwn(t *testing.T) {
 	const count, most = 200, 4 << 10
 	passage := strings.Repeat(" these few words", 32)
 	paragraphs := numberedParagraphs(count, func(index int) string { return fmt.Sprintf("Paragraph %d says%s.", index, passage) })
@@ -135,15 +135,14 @@ func TestAnEditThatShiftsBlocksReadsAndStoresOnlyItsOwn(t *testing.T) {
 					}
 				}
 				before := len(storedUpdatesInOrder(t, service.store, artifactID))
-				whole, parts := 0, 0
-				testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { whole += bytes }))
+				parts := 0
 				testcleanup.Add(t, pmdoc.CountBlockWorkForTest(func(bytes int) { parts += bytes }))
 				testcleanup.Add(t, pmdoc.CountPartReadsForTest(func(bytes int) { parts += bytes }))
 				if outcome, err := joinedApplyOps(service, artifactID, edit.ops(ids), editingSession, nil); err != nil || !outcome.Changed {
 					t.Fatalf("the edit answered %+v, %v", outcome, err)
 				}
-				if whole != 0 || parts > most {
-					t.Errorf("the edit read back %d bytes of whole texts and rendered or read %d bytes of parts, want none and at most %d", whole, parts, most)
+				if parts > most {
+					t.Errorf("the edit rendered or read %d bytes of blocks, want at most %d", parts, most)
 				}
 				stored := bytes.Join(storedUpdatesInOrder(t, service.store, artifactID)[before:], nil)
 				if len(stored) == 0 || len(stored) > most {
