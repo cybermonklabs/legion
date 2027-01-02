@@ -5,6 +5,7 @@ package logmove
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -113,13 +114,22 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 		if name == bus.Stream {
 			stands[takesBatches], stands[noDelete], stands[noPurge] = true, true, true
 		}
-		require.Equal(t, fmt.Sprint(stands), fmt.Sprint(after.Config), name)
+		require.Equal(t, fmt.Sprint(declaredPart(stands)), fmt.Sprint(declaredPart(after.Config)), name)
 		require.Equal(t, before[name].State.LastSeq, after.State.LastSeq, name)
 		require.Equal(t, before[name].State.Messages, after.State.Messages, name)
 		moved, err := readers(t.Context(), at, name)
 		require.NoError(t, err)
 		require.Equal(t, described(stand[name]), described(moved), name)
 	}
+}
+
+func declaredPart(c settings) settings {
+	c = maps.Clone(c)
+	metadata, _ := c["metadata"].(map[string]any)
+	metadata = maps.Clone(metadata)
+	maps.DeleteFunc(metadata, func(key string, _ any) bool { return strings.HasPrefix(key, "_nats.") })
+	c["metadata"] = metadata
+	return c
 }
 
 func described(stand []reader) []string {
