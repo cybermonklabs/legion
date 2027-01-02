@@ -314,6 +314,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 FROM go-base AS go-modules
 ENV GOMODCACHE=/gomodcache
 COPY go.work go.work.sum ./
+COPY dispatch/internal/go.mod dispatch/internal/go.sum dispatch/internal/
 COPY packages/atefake/go.mod packages/atefake/go.sum packages/atefake/
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
@@ -330,6 +331,7 @@ RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ \
     github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier
 
 FROM go-modules AS go-source
+COPY dispatch dispatch
 COPY packages/daemon packages/daemon
 COPY packages/envoy packages/envoy
 COPY tools tools
@@ -725,7 +727,7 @@ RUN install -d -m 0755 /etc/apt/keyrings \
     && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash legion \
     && install -d -m 0755 -o root -g root /opt/legion /opt/legion/bin \
     && install -d -m 0755 -o root -g root /var/run/legion /var/run/legion/gh /var/run/legion/private \
-      /var/run/legion/state /var/run/legion/agent-secrets \
+      /var/run/legion/state /var/run/legion/agent-secrets /var/run/legion/session-store \
     && install -d -m 0700 -o 1000 -g 1000 /var/run/legion/watchman
 
 # Use the source package of the Git installed in runtime-base so both builds get Debian's updates.
@@ -1338,10 +1340,10 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       echo "$plugin: /opt/legion/$plugin $have, $source $want"; test "$have" = "$want"; \
     done; \
     for dir in /opt/legion /opt/legion/bin /var/run/legion /var/run/legion/gh /var/run/legion/private \
-      /var/run/legion/state /var/run/legion/agent-secrets; do \
+      /var/run/legion/state /var/run/legion/agent-secrets /var/run/legion/session-store; do \
       owner="$(stat -c '%u:%g %a' "$dir")"; echo "$dir: $owner"; test "$owner" = "0:0 755"; \
     done; \
-    for dir in /var/run/legion/gh /var/run/legion/private /var/run/legion/state /var/run/legion/agent-secrets; do \
+    for dir in /var/run/legion/gh /var/run/legion/private /var/run/legion/state /var/run/legion/agent-secrets /var/run/legion/session-store; do \
       test -z "$(ls -A "$dir")"; \
     done; \
     testpg_log="$(stat -c '%u:%g %a %s' /var/run/legion/testpg.log)"; echo "/var/run/legion/testpg.log: $testpg_log"; \

@@ -162,7 +162,7 @@ type plan struct {
 	rootHears               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
 	designNews              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	agentProgramRole        func(claim.Role) bool
+	agentProgramOf          func(claim.Role) string
 	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	reportTaskText          func(context.Context, supervise.Claim, supervise.Delivery) string
 	retireBoundReports      func(context.Context, supervise.Claim) (supervise.ReportRetirement, error)
@@ -186,7 +186,7 @@ type plan struct {
 	actorOperators          *actorOperators // the operator route's admission under runtime actors; nil serves no route
 	pauseFlag               *pauseFlag
 	taskConfirmed           func(context.Context, supervise.Claim)
-	taskStartDue            func(supervise.Claim)
+	taskStartDue            func(supervise.Claim, func())
 	launchStarted           func(c supervise.Claim) bool
 	workerEvent             func(context.Context, workerevent.Event) error
 	workerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error

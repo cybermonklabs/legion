@@ -1,4 +1,18 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  ApprovalGateLine,
+  ArtifactReview,
+  Ask,
+  IssueAskRow,
+  IssueCheckResults,
+  IssueCoverage,
+  IssueDetails,
+  RequirementCoverage,
+  Subscriber,
+  UserIssueState,
+  Version,
+} from "@legion/contracts";
 import {
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -47,20 +61,6 @@ import { markCorrectedPost } from "../../api/corrected-post";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { issueCoverageQuery, issueQuery, standingResultsQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/query-client";
-import type {
-  Agent,
-  ApprovalGateLine,
-  ArtifactReview,
-  Ask,
-  IssueAskRow,
-  IssueCheckResults,
-  IssueCoverage,
-  IssueDetails,
-  RequirementCoverage,
-  Subscriber,
-  UserIssueState,
-  Version,
-} from "../../api/types";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
 import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
@@ -266,7 +266,7 @@ function stubIssuePage(
   api.listHandoffs = async () => [];
   api.listAgents = async () => agents;
   api.listAgentStates = statesOf(agents);
-  api.getIssueSubscribers = async () => subscribers;
+  api.getIssueSubscribers = async () => ({ rows: subscribers });
   api.listProjects = async () => [];
   return () => {
     api.getIssue = originalGetIssue;
@@ -1319,7 +1319,7 @@ test("IssuePage requests an agent's unsubscribe after confirming the dialog, and
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   let currentSubscribers: Subscriber[] = [subscriber("0123456789abcdef", "Planner (live)")];
-  api.getIssueSubscribers = async () => currentSubscribers;
+  api.getIssueSubscribers = async () => ({ rows: currentSubscribers });
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(async () => {
     currentSubscribers = currentSubscribers.map((row) => ({ ...row, unsubscribe_requested: true }));
   });
@@ -3238,7 +3238,7 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
       "CORE-2": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
     });
     api.getIssueEvents = async () => [];
-    api.getIssueSubscribers = async () => [];
+    api.getIssueSubscribers = async () => ({ rows: [] });
     api.listIssueAsks = async () => [];
 
     const view = render(

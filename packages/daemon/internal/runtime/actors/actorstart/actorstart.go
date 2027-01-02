@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -55,8 +56,8 @@ type Codex struct {
 // for each start; nothing in it is read from Kubernetes.
 //
 //   - Spec is the role's spawn spec. It must pass runtime.ValidateSpawnSpec, and its Env may set no
-//     variable that the start sets itself. A task pod's start (Spec.TaskPodUID) is refused: an actor
-//     runs no task pod. A task's own worktree (Spec.TaskWorktree) is opened by the actor's launcher,
+//     variable that the start sets itself. A task's start in a selected pod (Spec.TaskPodUID) must
+//     name the actor the role runs in (ActorUID). A task's own worktree (Spec.TaskWorktree) is opened by the actor's launcher,
 //     as a pod's launcher opens it.
 //   - Project is the project key, LEGION_PROJECT. A spec that names its project must name this one.
 //   - ActorUID is the UID of the actor the role runs in, the role's POD_UID.
@@ -142,6 +143,7 @@ const (
 	envoyPlugin       = "/opt/legion/pi-envoy"
 	skillInstaller    = "/opt/legion/bin/activate-role"
 	tokenCommand      = "/usr/bin/curl"
+	agentSecretsBin   = "/opt/legion/bin/agent-secrets"
 	tokenCommandBound = "10"
 	settingsOverlays  = rolestart.SettingsOverlaysVariable
 	claudeRuntimeVar  = "XDG_RUNTIME_DIR"
@@ -157,6 +159,10 @@ const (
 
 // PrivateDir is where the launcher writes each generation's files, as the role sees it.
 const PrivateDir = launcher.FixedRoot + "/" + launcher.RolePrivateDir
+
+// PodTokenFile is where an enrolled role's shim reads the actor token for Cipher's audience, the
+// path a pod's role reads its projected token at: the actor's launcher keeps it fresh there.
+const PodTokenFile = launcher.AgentSecretsTokenDir + "/" + launcher.AgentSecretsTokenFile
 
 var agentAdapterArgv = []string{"/usr/local/bin/node",
 	"/opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"}
@@ -226,6 +232,9 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 		return shimwire.LauncherStart{}, err
 	}
 	slot, _ := spec.Claim.Slot()
+	if runtime.Of(spec.Backend) == runtime.BackendClaude {
+		spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
+	}
 	s := &start{in: in, spec: spec, slot: slot, stateHome: launcher.RoleStateHome(string(slot)), dir: GenerationDir(spec.Generation),
 		prompt: prompt, secrets: maps.Clone(spec.Secrets)}
 	if s.secrets == nil {
@@ -248,7 +257,11 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 	var claude claudeStart
 	switch runtime.Of(spec.Backend) {
 	case runtime.BackendOmp:
-		agent, err = s.ompArgv()
+		if spec.AgentProgram != "" {
+			agent = s.ompProgramArgv()
+		} else {
+			agent, err = s.ompArgv()
+		}
 	case runtime.BackendClaude:
 		claude, err = s.claude()
 		agent = claude.argv
@@ -283,8 +296,12 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 		s.files[name] = arms
 		s.env = append(s.env, runtime.SystemPromptArmsVariable+"="+s.dir+"/"+name)
 	}
-	if spec.AgentProgram != "" {
+	if spec.AgentProgram != "" && runtime.Of(spec.Backend) == runtime.BackendClaude {
 		agent = slices.Clone(agentAdapterArgv)
+	}
+	if spec.AgentProgram != "" && runtime.Of(spec.Backend) == runtime.BackendOmp {
+		// A program's conversation is in the session store and only this run writes it, as a pod's is.
+		s.env = append(s.env, runtime.SessionExclusiveVariable+"="+runtime.SessionExclusiveValue)
 	}
 	agentArgv := rolestart.StartArgv(s.stateHome, spec.Generation, spec.Plugins, claudeDir, in.Setup,
 		agent, rolestart.InstallLockWait(in.BootTimeout, in.RegistrationIntervals))
@@ -295,7 +312,11 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 		if frame.Agent, err = s.agentOrder(claude); err != nil {
 			return shimwire.LauncherStart{}, err
 		}
-		frame.Env = append(s.env, shimwire.WarmCodegraphEnv+"=1")
+		frame.Env = s.env
+		if spec.Role != claim.RoleController {
+			// The controller has no workspace, so the launcher warms no CodeGraph index for it.
+			frame.Env = append(frame.Env, shimwire.WarmCodegraphEnv+"=1")
+		}
 		return s.finished(frame)
 	}
 	frame.Env = append(s.env, transport.CAFileEnv+"="+in.StreamCAFile)
@@ -355,8 +376,8 @@ func (in Input) checked() (runtime.SpawnSpec, error) {
 		return spec, fmt.Errorf("the gh executable %q is not an absolute path", in.GH)
 	case spec.Role != claim.RoleController && in.Workspace == "":
 		return spec, fmt.Errorf("the %s of %s has no workspace", spec.Role, spec.Issue)
-	case spec.TaskPodUID != "":
-		return spec, fmt.Errorf("its spec starts it in the task pod %s, and an actor runs no task pod", spec.TaskPodUID)
+	case spec.TaskPodUID != "" && spec.TaskPodUID != in.ActorUID:
+		return spec, fmt.Errorf("its spec starts it in the selected pod %s, and it runs in actor %s", spec.TaskPodUID, in.ActorUID)
 	case runtime.Of(spec.Backend) != runtime.BackendCodex && !filepath.IsAbs(in.SessionDSNFile):
 		return spec, fmt.Errorf("the session store's DSN file %q is not an absolute path: Oh My Pi and Claude Code keep their sessions in the store, and the actor's launcher resumes a session only from there",
 			in.SessionDSNFile)
@@ -364,11 +385,14 @@ func (in Input) checked() (runtime.SpawnSpec, error) {
 		return spec, fmt.Errorf("the input names the secrets broker %q and the key directory %q: a role that enrolls needs both", in.AgentSecretsURL, in.AgentSecretsKeyDir)
 	case in.AgentSecretsKeyDir != "" && (!filepath.IsAbs(in.AgentSecretsKeyDir) || filepath.Clean(in.AgentSecretsKeyDir) != in.AgentSecretsKeyDir):
 		return spec, fmt.Errorf("the broker key directory %q is not a clean absolute path", in.AgentSecretsKeyDir)
-	case spec.AgentProgram != "" && runtime.Of(spec.Backend) != runtime.BackendClaude:
-		return spec, fmt.Errorf("its agent program %q runs Claude Code behind its adapter, and its backend is %q", spec.AgentProgram, spec.Backend)
-	case spec.AgentProgram != "" && !claim.ByCommand(spec.Role):
-		return spec, fmt.Errorf("the %s reads no task of its own from Dispatch, and the launcher runs only the program of these roles: %s",
-			spec.Role, runtime.JoinRoles(claim.RolesByCommand))
+	case spec.AgentProgram != "" && spec.AgentProgram != runtime.Backends[runtime.Of(spec.Backend)].AgentProgram:
+		return spec, fmt.Errorf("its agent program %q is not the program that the launcher runs for its backend %q (%q)",
+			spec.AgentProgram, runtime.Of(spec.Backend), runtime.Backends[runtime.Of(spec.Backend)].AgentProgram)
+	case spec.AgentProgram != "" && spec.Role == claim.RoleController && runtime.Of(spec.Backend) != runtime.BackendOmp:
+		return spec, fmt.Errorf("the %s's agent program runs on Oh My Pi only, and its backend is %q", spec.Role, runtime.Of(spec.Backend))
+	case spec.AgentProgram != "" && !claim.ByCommand(spec.Role) && spec.Role != claim.RoleController:
+		return spec, fmt.Errorf("the %s reads no task of its own from Dispatch, and the launcher runs only the program of these roles: %s, and the %s's",
+			spec.Role, runtime.JoinRoles(claim.RolesByCommand), claim.RoleController)
 	}
 	if err := transport.ValidateAddress(in.Connect); err != nil {
 		return spec, fmt.Errorf("its worker stream %q is not one the worker shim dials: %w", in.Connect, err)
@@ -402,6 +426,10 @@ func (s *start) shimArgv() []string {
 	}
 	if s.in.ProviderEnvDir != "" {
 		shim = append(shim, "--provider-env-dir", s.in.ProviderEnvDir)
+	}
+	if s.in.AgentSecretsURL != "" {
+		shim = append(shim, "--agent-secrets-key-dir", s.in.AgentSecretsKeyDir, "--pod-token-file", PodTokenFile,
+			"--"+shimwire.AgentSecretsBinFlag, agentSecretsBin)
 	}
 	return shim
 }
@@ -498,21 +526,70 @@ func pathWith(legionDir string) string {
 
 func (s *start) promptPath() string { return s.dir + "/" + runtime.SystemPromptFile }
 
-func (s *start) ompArgv() ([]string, error) {
-	spec := s.spec
+// ompAgent is Oh My Pi's own argv: the input's, or the image's.
+func (s *start) ompAgent() []string {
+	if len(s.in.Agent) == 0 {
+		return []string{defaultAgent}
+	}
+	return slices.Clone(s.in.Agent)
+}
+
+// ompExtensions are the extensions that an Oh My Pi role loads: Envoy's and Legion's plugins, from the generation's
+// install where the spec names plugins, and the rules of package omprules where the actor's launcher writes them.
+func (s *start) ompExtensions() []string {
 	envoy, legion := envoyPlugin, launcher.PiLegionRoot
-	if spec.Plugins != nil {
-		generation := rolestart.PluginGenDir(s.stateHome, spec.Generation)
+	if s.spec.Plugins != nil {
+		generation := rolestart.PluginGenDir(s.stateHome, s.spec.Generation)
 		envoy, legion = generation+"/node_modules/@sjawhar/pi-envoy", generation+"/node_modules/@sjawhar/pi-legion"
 	}
-	agent := s.in.Agent
-	if len(agent) == 0 {
-		agent = []string{defaultAgent}
-	}
-	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion)
+	extensions := []string{"--extension", envoy, "--extension", legion}
 	if s.in.OMPRules {
-		argv = append(argv, "--extension", s.dir+"/"+omprules.Dir)
+		extensions = append(extensions, "--extension", s.dir+"/"+omprules.Dir)
 	}
+	return extensions
+}
+
+// ompProgramArgv is Oh My Pi as the agent program of a role that acp_roles names, which the launcher speaks ACP to,
+// as a pod's: Oh My Pi in its acp mode with the extensions of the old way. The launcher's order names the model, the
+// role text and the conversation (agentOrder).
+func (s *start) ompProgramArgv() []string {
+	return slices.Concat(s.ompAgent(), []string{"acp"}, s.ompExtensions())
+}
+
+// ompConversation is the conversation that an Oh My Pi program opens, as a pod's does: none for a new start, where
+// the program opens a new one; the conversation of a run of the new way (ResumeSession); and else the session that
+// the claim recorded, by its ID or the ID that its file's name gives. A recorded session that gives no ID that an
+// ACP load can take is refused.
+func (s *start) ompConversation() (string, error) {
+	spec := s.spec
+	if spec.ResumeSession != "" {
+		return spec.ResumeSession, nil
+	}
+	if spec.ResumeSessionFile == "" {
+		return "", nil
+	}
+	id, source := spec.ResumeSessionID, "the session id its claim recorded"
+	if id == "" {
+		source = "the session id the name of " + spec.ResumeSessionFile + " gives"
+		for _, hold := range supervise.RecordedHolds("", spec.ResumeSessionFile) {
+			if hold.Kind == supervise.HoldFileID {
+				id = hold.Name
+			}
+		}
+	}
+	if id == "" {
+		return "", fmt.Errorf("the recorded session %s gives no session id to resume by: its name is not an Oh My Pi session file's, <timestamp>_<id>.jsonl",
+			spec.ResumeSessionFile)
+	}
+	if fault := sessionIDFault(id); fault != "" {
+		return "", fmt.Errorf("%s, %+q, %s: no load of the conversation can name it", source, id, fault)
+	}
+	return id, nil
+}
+
+func (s *start) ompArgv() ([]string, error) {
+	spec := s.spec
+	argv := append(s.ompAgent(), s.ompExtensions()...)
 	argv = append(argv, "--model", spec.OhMyPiModel())
 	resumed, named := true, true
 	switch {
@@ -647,9 +724,16 @@ func (s *start) codexArgv() ([]string, error) {
 	return install.ArgvWith(s.in.Legion, s.in.Codex.BaseURL, model, s.promptPath(), auth, roots...), nil
 }
 
+// agentOrder is the launcher's order to run the role's agent program: in the role's workspace, or its task's
+// worktree, and for the controller, which has no workspace, in the tree root where its actor's adoption puts it.
+// Claude Code runs behind its adapter with Legion's plugin, and Oh My Pi with the model and conversation that its
+// order names.
 func (s *start) agentOrder(c claudeStart) (*shimwire.LauncherAgentOrder, error) {
 	spec := s.spec
 	directory := s.in.Workspace
+	if spec.Role == claim.RoleController {
+		directory = rolestart.TreeRoot
+	}
 	if task := spec.TaskWorktree; task != nil {
 		dir, err := workspace.TaskDir(s.in.Workspace, task.Name)
 		if err != nil {
@@ -659,11 +743,20 @@ func (s *start) agentOrder(c claudeStart) (*shimwire.LauncherAgentOrder, error) 
 	}
 	order := shimwire.LauncherAgentOrder{
 		Program: spec.AgentProgram, Issue: spec.Issue, Role: string(spec.Role), RoleType: cmp.Or(spec.RoleType, string(spec.Role)),
-		Directory:  directory,
-		Executable: rolestart.ClaudeCodeBinary(s.stateHome, spec.Generation), Model: spec.Model,
-		RoleTextFile: s.promptPath(), PluginDirs: []string{claudePluginDir},
+		Directory:      directory,
+		RoleTextFile:   s.promptPath(),
 		SkillInstaller: skillInstaller, NewTries: launcherconn.AgentNewTries, ProviderEnvDir: s.in.ProviderEnvDir,
 	}
+	if runtime.Of(spec.Backend) == runtime.BackendOmp {
+		conversation, err := s.ompConversation()
+		if err != nil {
+			return nil, err
+		}
+		order.Executable, order.Model, order.Conversation = s.ompAgent()[0], spec.OhMyPiModel(), conversation
+		return &order, nil
+	}
+	order.Executable, order.Model = rolestart.ClaudeCodeBinary(s.stateHome, spec.Generation), spec.Model
+	order.PluginDirs = []string{claudePluginDir}
 	if c.resume {
 		order.Conversation = c.session
 	}

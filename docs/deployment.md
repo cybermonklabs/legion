@@ -552,7 +552,11 @@ The run then builds and publishes Dispatch's two images alone: `envoy`, the serv
 It skips every other image and the daemon's rollback check, so it needs no `rollback_target`.
 It does not check that Dispatch's own database can take the build or go back from it.
 
-After each manual build, the publisher signs `envoy` and `envoy-merge-window` with a statement of the commit that they were built from.
+To publish the load test's image alone, add `-f images=loadtest`.
+The run then builds and publishes `ghcr.io/cybermonklabs/legion/loadtest` for both architectures, and fails if the selected commit has no `packages/envoy/docker/loadtest.Dockerfile`.
+That image holds no daemon, so the run skips the daemon's rollback check and takes a commit that the check would refuse.
+
+After each manual build of `envoy` and `envoy-merge-window`, the publisher signs both with a statement of the commit that they were built from.
 The certificate itself names the commit of `main` that the publisher ran from.
 The statement has its own type, so a check for a build of `main` still refuses a test image.
 They stay test images: production takes builds of `main` only.
@@ -1136,6 +1140,13 @@ It starts a new conversation, and the daemon reports once that the old one is lo
 A transcript with nothing of the conversation, for example an empty one, counts as missing, because Claude Code ends when it is told to resume it.
 When the session database or a folder cannot be read, the daemon keeps the conversation and tries the start again.
 
+A role that a plan or a repository defines follows the built-in role of its type: `planning` the planner, `implementation` the implementer, `testing` the tester and `review` the reviewer.
+Where that role is in `acp_roles`, the role's agent has the same program, skills and way to get its task.
+In a pod whose launcher is too old for that program, its agent runs on Oh My Pi, and it moves in a new conversation with its first task in a newer pod.
+The retro that Dispatch adds follows the implementer.
+A retro that a plan defines follows the role of its type.
+A role of the type `design`, or of a type that the deployment defines, runs on Oh My Pi.
+
 ## The full run of `main`
 
 GitHub runs no full suite.
@@ -1649,6 +1660,19 @@ The plugin refuses the Envoy tools to a child thread that the worker delegates t
 Legion approves neither `envoy_role_set`, since the plugin claims the worker's role, nor `slack_post`, so Codex refuses both.
 Legion reports the number of model calls for Codex steps as unknown because the native protocol does not identify each gateway call and its model.
 
+## Implementer on Oh My Pi, run by the pod's launcher
+
+With `acp_roles: [implementer]` and an implementer on Oh My Pi, the pod's launcher runs Oh My Pi itself over the Agent Client Protocol (`omp acp`), and the implementer reads its task with `dispatch task start`.
+The deployment must run under Kubernetes, and `codex_issues` must be empty.
+The model, the provider keys, both extensions and the settings files are those of any other Oh My Pi role: `PI_CONFIG_FILES` names the operator's files, then those of `role_config_files`, then the `config_files` of the project's `memory`.
+In a pod whose launcher does not run Oh My Pi, the implementer runs through the worker shim, as without `acp_roles`, and it moves with its first start in a newer pod.
+The pod's Oh My Pi must say that it keeps the launcher's message IDs. An older one does not, and the launcher then refuses the start.
+Oh My Pi keeps the conversation in the session database (`session_store`), as it does without `acp_roles`, so a new pod goes on with it, and so does an implementer whose conversation began before you set `acp_roles`.
+When the daemon stops the implementer, Oh My Pi gets up to 12 seconds, and never more than `worker_stop_timeout_seconds`, to save what it has not saved yet.
+Where the database does not have the conversation, the implementer does not start, the next starts are refused, and the claim fails.
+The claim keeps the ID of the conversation, and its failure names it.
+Legion never replaces the conversation on its own: only `legion claims retry --claim <claim> --fresh-session` starts the implementer in a new one.
+
 ## No limit on a session's GitHub REST calls
 
 `legion gh` keeps no REST budget for an agent session ([What a pane's `gh`, `git` and `jj` are](#what-a-panes-gh-git-and-jj-are) says why), so `github_session_rest_budget` in `legion.yaml` changes nothing: the loader accepts it with any value and adds one warning, which the daemon logs at boot and `legion config check` prints after its OK line.
@@ -1695,6 +1719,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_GENERATION` | sets | Which launch of the claim this pane is, so a process of an earlier one is told apart from this one. |
 | `LEGION_PROJECT` | sets | The project whose claim the pane holds. |
 | `LEGION_ROLE_TYPE` | sets | The type of a custom role in the issue's plan, including one defined by a repository role file, set only where a role of the plan has a type. The agent loads the built-in skill list for that type (`planning` the planner's, `implementation` the implementer's, `testing` the tester's, `review` the reviewer's); another type loads the implementer's Legion skills alone. |
+| `LEGION_GENERATED_RETRO` | sets | `1` when Legion generated the retrospective. Oh My Pi uses it to give that worker `skill://legion-retro` without giving it to ordinary review workers. |
 | `LEGION_DAEMON_URL` | sets | Where the pane's plugin calls this daemon. |
 | `LEGION_STATE_DIR` | sets | The directory the pane writes its own files under: the daemon's state directory, or `<state_dir>/panes` under a pane user, which is the one of the two the pane user may write. |
 | `LEGION_WORKSPACE` | sets | The pane's own jj workspace, the directory its agent works in. |
@@ -1823,7 +1848,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   identity a launch sets (`JJ_USER`, `GIT_AUTHOR_NAME`, …), the identities of the issue's roles that
   every workflow launch sets for the push step (`LEGION_ROLE_IDENTITIES`), the catalog every launch
   sets (`LEGION_ROLE_PROFILE`), the step type a launch of a custom plan role sets (`LEGION_ROLE_TYPE`),
-  the daemon's git base URL (`LEGION_GIT_BASE_URL`), the pointers to
+  the mark on a generated retrospective (`LEGION_GENERATED_RETRO`), the daemon's git base URL (`LEGION_GIT_BASE_URL`), the pointers to
   the secrets every launch gets as a file of its own (`ENVOY_TOKEN_FILE`,
   `LEGION_GIT_ORIGIN_CA_FILE`, `NATS_NKEY_SEED_FILE`), the variables that place
   the session a resume reads (`OMP_SESSION_STORAGE`, `OMP_SESSION_SQL_DSN`,
@@ -2098,7 +2123,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   Under tmux the loader, and so `legion config check`, refuses with the reason `pane_env` gives a
   key named for a variable that places the session a resume reads, one the runtime tells a Claude
   Code pane or a resumed Oh My Pi pane after the operator's variables, a launch secret's pointer,
-  `LEGION_ROLE_IDENTITIES`, `LEGION_ROLE_PROFILE`, `LEGION_ROLE_TYPE` or `LEGION_GIT_BASE_URL`; the
+  `LEGION_ROLE_IDENTITIES`, `LEGION_ROLE_PROFILE`, `LEGION_ROLE_TYPE`, `LEGION_GENERATED_RETRO` or `LEGION_GIT_BASE_URL`; the
   boot refuses those
   again, and also a key named for a variable every pane carries and a key whose `_FILE` pointer
   every pane carries.

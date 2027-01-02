@@ -127,6 +127,9 @@ webhook-listener, dispatch, dispatch-listener and edge-listener entry's machine 
 Two machine ids that spell one durable, or an id that spells `listener-ci-repairs`, are refused.
 The auth service refuses a missing, empty, malformed or inconsistent list before it serves.
 With the auth service off, it reads neither list.
+A `wake-advisories` entry also requires `BROKER_NATS_WAKE_READERS`, the wake readers its grant enrolls,
+parted by spaces: each a wake reader of a project of `BROKER_NATS_LEGION_PROJECTS` or the session
+watch's `theorem-session-watch-wake`, none listed twice (`config.ParseNATSWakeReaders`).
 The existing partial-configuration refusals still apply: seed files set without hub URLs do not leave the service off.
 Its `NATS auth service` start record names both lists as `legion_projects` and `listener_machine_ids`.
 Render both variables before deploying a release that requires them; an older release ignores them.

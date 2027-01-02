@@ -73,7 +73,7 @@ const (
 	QuestionMapETagPrefixForTest  = wirekit.QuestionMapETagPrefixForTest
 	RequestKeyAgentTokenForTest   = wirekit.RequestKeyAgentTokenForTest
 	ServerTransactionBoundForTest = wirekit.ServerTransactionBoundForTest
-	ServiceLoginPrefixForTest     = wirekit.ServiceLoginPrefixForTest
+	ServiceLoginPrefixForTest     = wirekit.ServiceLoginPrefix
 	StoredOwnRefusalForTest       = wirekit.StoredOwnRefusalForTest
 	StoredSuccessorValueForTest   = wirekit.StoredSuccessorValueForTest
 	SuccessorRelForTest           = wirekit.SuccessorRelForTest
@@ -169,6 +169,10 @@ func RequestKeyClaimAttemptForTest(v *wirekit.RequestKeyClaim) int {
 
 func RequestKeyClaimCreatedAtForTest(v *wirekit.RequestKeyClaim) *time.Time {
 	return wirekit.RequestKeyClaimCreatedAtForTest(v)
+}
+
+func RequestKeyClaimKeyForTest2(v *wirekit.RequestKeyClaim) string {
+	return wirekit.RequestKeyClaimKeyForTest2(v)
 }
 
 func RequestKeyClaimLoginForTest(v *wirekit.RequestKeyClaim) string {

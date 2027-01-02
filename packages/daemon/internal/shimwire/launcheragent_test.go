@@ -78,6 +78,13 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 		{"the end of a compaction", `{"type":"launcher_turn_ended","id":"end-4","generation":9,"session":"ses_1","end":{"turn":"turn-4","number":4,"reason":"completed","at":"2026-12-29T07:00:00Z","compaction":true}}`,
 			LauncherTurnEnded{ID: "end-4", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-4", Number: 4,
 				Reason: launcherwire.EndReasonCompleted, At: at, Compaction: true}}},
+		{"a state whose turn has asked the model nothing yet", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-5","unasked":true}}}`,
+			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-5", Unasked: true}}}},
+		{"a state that names the last turn told as one without a request", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-6","lastUnasked":"turn-5"}}}`,
+			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-6", LastUnasked: "turn-5"}}}},
+		{"the end of a turn that asked the model nothing", `{"type":"launcher_turn_ended","id":"end-5","generation":9,"session":"ses_1","end":{"turn":"turn-5","number":5,"reason":"completed","at":"2026-12-29T07:00:00Z","unasked":true}}`,
+			LauncherTurnEnded{ID: "end-5", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-5", Number: 5,
+				Reason: launcherwire.EndReasonCompleted, At: at, Unasked: true}}},
 		{"an order", `{"type":"launcher_start","id":"start-3","generation":9,"argv":["/bin/sh","-c","exec \"$@\"","legion-start","/opt/adapter"],"env":["A=B"],` +
 			`"agent":{"program":"claude-code","issue":"ACME-945","role":"implementer-2","roleType":"implementer","directory":"/legion/work/ACME-945",` +
 			`"conversation":"7f1d2c3b-1111-4222-8333-444455556666","executable":"/state/g9/claude","model":"claude-opus-5-6","roleTextFile":"/state/g9/role.md",` +
@@ -137,6 +144,24 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 				t.Fatalf("Marshal = %s, want %s", encoded, tc.line)
 			}
 		})
+	}
+}
+
+// A daemon of an earlier release gets each new field of a later launcher, such as unasked. It reads the line as it read it
+// before that field, so a turn that asked the model nothing counts for it as each other turn.
+func TestAFieldOfALaterLauncherChangesNothingInItsLine(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		line string
+		want Frame
+	}{
+		{`{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-5","later":true}}}`,
+			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-5"}}}},
+		{`{"type":"launcher_turn_ended","id":"end-1","generation":9,"session":"ses_1","end":{"turn":"turn-1","number":1,"reason":"completed","at":"2026-12-29T07:00:00Z","later":true}}`, turnEnded()},
+	} {
+		if got, err := Decode([]byte(tc.line)); err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("Decode(%s) = %#v, %v, want %#v", tc.line, got, err, tc.want)
+		}
 	}
 }
 

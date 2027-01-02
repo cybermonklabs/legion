@@ -77,6 +77,35 @@ func TestCodexImplementerConfigOnBothRuntimes(t *testing.T) {
 	}
 }
 
+// A Codex implementer on the actors runtime names its Responses gateway in the actors block's env,
+// which every role's start reads, as a pod names it in the pod's env; the gateway takes each actor's
+// model token, so its base URL is https. A block that names no gateway, an http gateway or a model
+// Codex cannot run is refused at load.
+func TestCodexImplementerConfigOnTheActorsRuntime(t *testing.T) {
+	t.Parallel()
+	const selected = "worker_backends: {implementer: codex}\n"
+	const route = "      LEGION_MODEL_ROUTE: gateway\n"
+	gateway := func(base, model string) string {
+		return actorsFile(t, route, route+"      LEGION_CODEX_BASE_URL: "+base+"\n      LEGION_CODEX_MODEL: "+model+"\n") + selected
+	}
+	cfg, err := LoadForValidation(writeConfigFile(t, gateway("https://models.example/v1", "codex-example")), noEnv)
+	if err != nil {
+		t.Fatalf("a Codex implementer whose actors block names an https gateway: %v", err)
+	}
+	if cfg.Runtime.Name != RuntimeActors || cfg.BackendFor(claim.RoleImplementer) != runtime.BackendCodex {
+		t.Fatalf("runtime = %s, backends = %v; want actors with a Codex implementer", cfg.Runtime.Name, cfg.WorkerBackends)
+	}
+	for _, tc := range []struct{ name, file, want string }{
+		{"no gateway", actorsFile(t, "", "") + selected, runtime.CodexURLVariable},
+		{"an http gateway", gateway("http://models.example/v1", "codex-example"), "https"},
+		{"a model Codex cannot run", gateway("https://models.example/v1", "anthropic/example"), runtime.CodexModelVariable},
+	} {
+		if _, err := LoadForValidation(writeConfigFile(t, tc.file), noEnv); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: load = %v, want a refusal naming %s", tc.name, err, tc.want)
+		}
+	}
+}
+
 var brokeredCodexKubernetes = strings.Replace(kubernetesWith(dispatchTokenLine, brokerOn),
 	"envoy_token_file: /var/run/legion/ENVOY_TOKEN\n", "", 1) + exchangeAudienceBlock
 

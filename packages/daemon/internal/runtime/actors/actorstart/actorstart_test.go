@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -361,7 +362,7 @@ func TestAnActorStartRefusesAnInputNoActorCanRun(t *testing.T) {
 			in.Connect = "tcp://legion-daemon.legion.svc:13371"
 		}, "is not one the worker shim dials"},
 		{"no worker stream CA file", runtime.BackendCodex, func(in *actorstart.Input) { in.StreamCAFile = "" }, `worker stream's CA file "" is not an absolute path`},
-		{"a task pod's start", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.TaskPodUID = "team-pod-uid" }, "an actor runs no task pod"},
+		{"a task start in a pod other than its actor", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.TaskPodUID = "team-pod-uid" }, "its spec starts it in the selected pod team-pod-uid, and it runs in actor"},
 		{"an Oh My Pi start with no session store", runtime.BackendOmp, func(in *actorstart.Input) { in.SessionDSNFile = "" }, "session store's DSN file"},
 		{"a Claude Code start with no session store", runtime.BackendClaude, func(in *actorstart.Input) { in.SessionDSNFile = "" }, "session store's DSN file"},
 		{"a Responses gateway over http", runtime.BackendCodex, func(in *actorstart.Input) { in.Codex.BaseURL = "http://models.legion.example/v1" }, "is not an https URL"},
@@ -405,23 +406,54 @@ func TestAnActorStartRefusesAnInputNoActorCanRun(t *testing.T) {
 
 // A role in an actor that enrolls with the secrets broker is told the broker and the directory of
 // its broker key as a pod's enrolled role is told them, AGENT_SECRETS_URL and AGENT_SECRETS_KEY_DIR,
-// for every backend; a start whose input names no broker tells neither.
+// for every backend, and its shim gets the three flags that a pod's enrolled shim renews its
+// enrollment with: that key directory, the pod's projected token path, which the actor's launcher
+// keeps the actor token for Cipher at, and the worker image's agent-secrets. A start whose input
+// names no broker tells neither and gives no such flag; an agent program runs no shim, so gets none.
 func TestAnActorsRoleIsToldTheSecretsBrokerItEnrollsWith(t *testing.T) {
 	t.Parallel()
+	enrollment := []string{"--agent-secrets-key-dir", "--pod-token-file", "--" + shimwire.AgentSecretsBinFlag}
+	given := func(argv []string) []string {
+		return slices.DeleteFunc(slices.Clone(enrollment), func(flag string) bool { return !slices.Contains(argv, flag) })
+	}
 	for _, backend := range []runtime.Backend{runtime.BackendOmp, runtime.BackendClaude, runtime.BackendCodex} {
 		in := input(t, issueSpec(t, claim.RoleImplementer, backend))
-		if env := frameOf(t, in).Env; hasVariable(env, "AGENT_SECRETS_URL") || hasVariable(env, "AGENT_SECRETS_KEY_DIR") {
+		frame := frameOf(t, in)
+		if env := frame.Env; hasVariable(env, "AGENT_SECRETS_URL") || hasVariable(env, "AGENT_SECRETS_KEY_DIR") {
 			t.Errorf("%s: a start whose input names no broker sets AGENT_SECRETS_URL=%q, AGENT_SECRETS_KEY_DIR=%q, want neither",
 				backend, shimwire.EnvValue(env, "AGENT_SECRETS_URL"), shimwire.EnvValue(env, "AGENT_SECRETS_KEY_DIR"))
 		}
+		if flags := given(frame.Argv); len(flags) != 0 {
+			t.Errorf("%s: a start whose input names no broker gives its shim %s, want no enrollment flag", backend, flags)
+		}
 		in.AgentSecretsURL, in.AgentSecretsKeyDir = "https://cipher.legion.example:8443", "/var/run/legion/agent-secrets"
-		env := frameOf(t, in).Env
+		frame = frameOf(t, in)
+		env := frame.Env
 		if got := shimwire.EnvValue(env, "AGENT_SECRETS_URL"); got != in.AgentSecretsURL {
 			t.Errorf("%s: AGENT_SECRETS_URL=%q, want the input's broker %q", backend, got, in.AgentSecretsURL)
 		}
 		if got := shimwire.EnvValue(env, "AGENT_SECRETS_KEY_DIR"); got != in.AgentSecretsKeyDir {
 			t.Errorf("%s: AGENT_SECRETS_KEY_DIR=%q, want the input's key directory %q", backend, got, in.AgentSecretsKeyDir)
 		}
+		if flags := given(frame.Argv); len(flags) != len(enrollment) {
+			t.Fatalf("%s: an enrolled start gives its shim %s of %s; the shim takes all three or none", backend, flags, enrollment)
+		}
+		if got := flagValue(t, frame.Argv, "--agent-secrets-key-dir"); got != in.AgentSecretsKeyDir {
+			t.Errorf("%s: --agent-secrets-key-dir %q, want the input's key directory %q", backend, got, in.AgentSecretsKeyDir)
+		}
+		if got := flagValue(t, frame.Argv, "--pod-token-file"); got != "/var/run/legion/agent-secrets-token/token" {
+			t.Errorf("%s: --pod-token-file %q, want a pod's projected token path, where the launcher keeps the actor token for Cipher", backend, got)
+		}
+		if got := flagValue(t, frame.Argv, "--"+shimwire.AgentSecretsBinFlag); got != "/opt/legion/bin/agent-secrets" {
+			t.Errorf("%s: --%s %q, want the worker image's agent-secrets", backend, shimwire.AgentSecretsBinFlag, got)
+		}
+	}
+	spec := issueSpec(t, claim.RoleImplementer, runtime.BackendClaude)
+	spec.AgentProgram = shimwire.AgentProgramClaudeCode
+	program := input(t, spec)
+	program.AgentSecretsURL, program.AgentSecretsKeyDir = "https://cipher.legion.example:8443", "/var/run/legion/agent-secrets"
+	if flags := given(frameOf(t, program).Argv); len(flags) != 0 {
+		t.Errorf("an agent program, which runs no shim, is given %s", flags)
 	}
 }
 
@@ -596,5 +628,143 @@ func TestAnActorStartRefusesASpecThatSetsAVariableOfTheStart(t *testing.T) {
 					name, variable, variable, shimwire.EnvValue(frame.Env, variable))
 			}
 		}
+	}
+}
+
+// An Oh My Pi role that acp_roles names starts in an actor as a pod's does (the sandbox's agentOrder and
+// agentArgv): the launcher runs Oh My Pi in its acp mode with the extensions of the old way and no worker shim, and
+// the order names Oh My Pi, the model and the role text. The conversation is in the session store, and only this
+// run writes it. An issue role runs in its workspace, and the launcher warms its CodeGraph index; the controller,
+// which has no workspace and reads no task, runs in the tree root, and nothing is warmed for it.
+//
+// Controls (run first): a start that gives the program the argv of the old way, one that does not keep its
+// session to this run, one that warms the controller's CodeGraph, and one that runs the controller in no
+// directory each fail a case.
+func TestAnActorsOhMyPiProgramStartsAsAPodsDoes(t *testing.T) {
+	t.Parallel()
+	controller := controllerSpec(t)
+	controller.Backend = runtime.BackendOmp
+	for _, tc := range []struct {
+		name       string
+		spec       runtime.SpawnSpec
+		controller bool
+	}{
+		{"an issue's implementer", issueSpec(t, claim.RoleImplementer, runtime.BackendOmp), false},
+		{"the controller", controller, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			spec := tc.spec
+			spec.AgentProgram = shimwire.AgentProgramOhMyPi
+			in := input(t, spec)
+			frame := frameOf(t, in)
+			directory := in.Workspace
+			if tc.controller {
+				directory = rolestart.TreeRoot
+			}
+			want := shimwire.LauncherAgentOrder{
+				Program: shimwire.AgentProgramOhMyPi, Issue: spec.Issue, Role: string(spec.Role), RoleType: string(spec.Role),
+				Directory: directory, Executable: "/opt/omp/bin/omp", Model: spec.OhMyPiModel(),
+				RoleTextFile:   actorstart.GenerationDir(1) + "/" + runtime.SystemPromptFile,
+				SkillInstaller: "/opt/legion/bin/activate-role", NewTries: launcherconn.AgentNewTries, ProviderEnvDir: in.ProviderEnvDir,
+			}
+			if frame.Agent == nil || !reflect.DeepEqual(*frame.Agent, want) {
+				t.Errorf("the order is\n%+v\nwant\n%+v", frame.Agent, want)
+			}
+			argv := frame.Argv
+			if len(argv) < 2 || argv[0] != "/opt/omp/bin/omp" || argv[1] != "acp" || slices.Contains(argv, "worker-shim") ||
+				slices.Contains(argv, "--model") || slices.Contains(argv, "--mode") || slices.Contains(argv, "--append-system-prompt") {
+				t.Errorf("the argv is %q, want Oh My Pi in its acp mode, with no shim and no model, mode or prompt of the old way", argv)
+			}
+			rules := actorstart.GenerationDir(1) + "/" + omprules.Dir
+			if extensions := len(slices.DeleteFunc(slices.Clone(argv), func(a string) bool { return a != "--extension" })); extensions != 3 ||
+				argv[len(argv)-1] != rules {
+				t.Errorf("the argv is %q, want the three extensions of the old way, the rules last", argv)
+			}
+			if got := shimwire.EnvValue(frame.Env, runtime.SessionExclusiveVariable); got != runtime.SessionExclusiveValue {
+				t.Errorf("%s=%q, want %q: the program's conversation is this run's alone", runtime.SessionExclusiveVariable, got, runtime.SessionExclusiveValue)
+			}
+			if warmed := shimwire.EnvValue(frame.Env, shimwire.WarmCodegraphEnv) == "1"; warmed == tc.controller {
+				t.Errorf("the launcher warms a CodeGraph index %t, want %t", warmed, !tc.controller)
+			}
+			if frame.ResumeFile != "" || frame.ResumeSession != "" || frame.ResumeSessionID != "" || frame.AgentExecutable != "" {
+				t.Errorf("the start names a session of the old way: %+v", frame)
+			}
+		})
+	}
+}
+
+// An Oh My Pi program goes on with the conversation of its claim, as a pod's does: a new start names none and
+// the program opens a new one; a run of the new way names its conversation; a session of the old way is named by
+// the ID that its claim recorded, or that its file's name gives. A recorded file that gives no ID, or an ID that
+// a load cannot take, is refused.
+//
+// Control (run first): an order that names no conversation fails the cases that go on with one.
+func TestAnActorsOhMyPiProgramGoesOnWithTheConversationOfItsClaim(t *testing.T) {
+	t.Parallel()
+	const session = "01a2c97f-6971-7421-a771-a933065b12fb"
+	file := "/legion/scratch/state/implementer/omp/agent/sessions/work/2026-12-31T00-41-25-000Z_" + session + ".jsonl"
+	for name, tc := range map[string]struct {
+		resume  func(*runtime.SpawnSpec)
+		want    string
+		refusal string
+	}{
+		"a new conversation":                    {func(*runtime.SpawnSpec) {}, "", ""},
+		"a conversation of the new way":         {func(s *runtime.SpawnSpec) { s.ResumeSession = session }, session, ""},
+		"a conversation of the old way":         {func(s *runtime.SpawnSpec) { s.ResumeSessionID, s.ResumeSessionFile = session, file }, session, ""},
+		"a file of the old way, without its ID": {func(s *runtime.SpawnSpec) { s.ResumeSessionFile = file }, session, ""},
+		"a file that gives no ID": {func(s *runtime.SpawnSpec) { s.ResumeSessionFile = "/legion/scratch/sessions/notes.jsonl" }, "",
+			"gives no session id to resume by"},
+		"an ID that reads as a flag": {func(s *runtime.SpawnSpec) { s.ResumeSessionID, s.ResumeSessionFile = "-x", file }, "", "begins with -"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			spec := issueSpec(t, claim.RoleImplementer, runtime.BackendOmp)
+			spec.AgentProgram = shimwire.AgentProgramOhMyPi
+			tc.resume(&spec)
+			frame, err := actorstart.Frame(input(t, spec))
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("Frame = %v, want a refusal that says %q", err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Frame = %v", err)
+			}
+			if frame.Agent == nil || frame.Agent.Conversation != tc.want {
+				t.Errorf("the order is %+v, want the conversation %q", frame.Agent, tc.want)
+			}
+		})
+	}
+}
+
+// Frame refuses an agent program that the launcher does not run for the spec's backend, and the controller's
+// program on any backend but Oh My Pi, the only one that runs the controller.
+//
+// Controls (run first): a check that lets a program of another backend through, and one that lets the controller's
+// program run on Claude Code, each fail a case.
+func TestAnActorStartRefusesAProgramOfAnotherBackend(t *testing.T) {
+	t.Parallel()
+	controller := controllerSpec(t)
+	controller.Backend, controller.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
+	implementer := issueSpec(t, claim.RoleImplementer, runtime.BackendOmp)
+	implementer.AgentProgram = shimwire.AgentProgramClaudeCode
+	codex := issueSpec(t, claim.RoleImplementer, runtime.BackendCodex)
+	codex.AgentProgram = shimwire.AgentProgramOhMyPi
+	for name, tc := range map[string]struct {
+		spec runtime.SpawnSpec
+		want string
+	}{
+		"the controller on Claude Code":     {controller, "runs on Oh My Pi only"},
+		"Claude Code's program on Oh My Pi": {implementer, "is not the program that the launcher runs for its backend"},
+		"Oh My Pi's program on Codex":       {codex, "is not the program that the launcher runs for its backend"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if frame, err := actorstart.Frame(input(t, tc.spec)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Frame = %+v, %v; want a refusal that says %q", frame.Agent, err, tc.want)
+			}
+		})
 	}
 }

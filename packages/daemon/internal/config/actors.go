@@ -26,6 +26,9 @@ const (
 	actorsRoutesKey  = actorsKey + ".token_routes"
 	actorsEgressKey  = actorsKey + ".egress"
 	actorsOpsKey     = actorsKey + ".operators"
+	// The rescue placement of one worker class, and one of its tolerations.
+	actorsPlacementsKey  = actorsOpsKey + ".rescue_placements.<CLASS>"
+	actorsTolerationsKey = actorsPlacementsKey + ".tolerations[]"
 
 	// ModelGatewayAudience is the audience of the actor token the model gateway takes, one string
 	// on both stacks.
@@ -34,28 +37,36 @@ const (
 	defaultModelGatewayHost = "model-gateway.internal.theorem.dev"
 	defaultGitHubHost       = "github.com"
 	actorTLSPort            = 443
+	actorFixedRoot          = "/var/run/legion"
 )
 
 // Actors is the `runtime: actors:` block. APIAddress is the HTTPS origin `https://<host>[:port]`
 // of Agent Substrate's control API, which the daemon dials over gRPC with TLS, at port 443 where
-// the origin names no port; APIAudience, the audience of the Google ID token the daemon presents to
-// that API, is APIAddress where the block names none. IssueTemplate and ControllerTemplate name the
-// actor templates CI wrote. WorkerStreamHost is the DNS name of the project's worker stream, which
-// the egress gateway passes through. WorkerStreamCAFile and SessionDSNFile are paths inside an
-// actor, which its template provides: the CA bundle each role's worker shim trusts for the worker
-// stream, and the file of the session store's DSN, the actor database login. TokenRoutes are the
-// HTTPS origins of the actor-token routes, one for each audience, which the gateway inspects, and
-// Egress names the other hosts an actor reaches. Env is the operator's plain variables that every
-// role of an actor is told, the model route's PI_CONFIG_FILES among them, as runtime.kubernetes.pod.env
-// is a pod's.
+// the origin names no port, trusting the system's roots for the certificate of the origin's host.
+// APITokenFile holds the bearer token the daemon sends that API with each call, which the daemon
+// reads again at each call. IssueTemplate and ControllerTemplate name the actor templates CI wrote.
+// WorkerStreamHost is the DNS name of the project's worker stream, which the egress gateway passes
+// through. WorkerStreamCAFile is a path inside an actor, which its template provides: the CA bundle
+// each role's worker shim trusts for the worker stream. SessionDSNFile is where each role reads the
+// session store's login, the actor database login's `postgres://` URL: the actor's launcher has
+// role-init write it there, mode 0400, at each start, in a memory filesystem of the role's own over
+// the file's directory, which the actor's image makes (the worker image makes
+// /var/run/legion/session-store). The file is owned by the role's user: the launcher's uid, which
+// every role of the actor maps its own user to. DaemonDSNFile is the file in the daemon's own pod
+// that holds that login for the project's own session database: the daemon reads it at each role
+// start and sends it with the start. TokenRoutes are the HTTPS origins of the actor-token routes,
+// one for each audience, which the gateway inspects, and Egress names the other hosts an actor
+// reaches. Env is the operator's plain variables that every role of an actor is told, the model
+// route's PI_CONFIG_FILES among them, as runtime.kubernetes.pod.env is a pod's.
 type Actors struct {
 	APIAddress         string
-	APIAudience        string
+	APITokenFile       string
 	IssueTemplate      string
 	ControllerTemplate string
 	WorkerStreamHost   string
 	WorkerStreamCAFile string
 	SessionDSNFile     string
+	DaemonDSNFile      string
 	ActorTokenIssuers  []ActorTokenIssuer
 	TokenRoutes        ActorTokenRoutes
 	Egress             ActorEgress
@@ -70,7 +81,8 @@ type Actors struct {
 // and a rescue's claim writer and copy. ClaimWriter is the claim writer's HTTPS origin, trusted by
 // ClaimWriterCAFile (the system's roots when empty); ClaimTokenFile is the daemon's own token for
 // the writer's audience, a projected service account token. RescueImage is the copy pod's image,
-// pinned by digest, and RescueWorkerPool the microVM node pool the pod runs on.
+// pinned by digest. RescuePlacements are the rescue placements of the worker classes, by class: a
+// rescue pod runs where the class of the worker pool its actor last ran on says.
 type ActorOperators struct {
 	Kubeconfig        string
 	Context           string
@@ -78,7 +90,24 @@ type ActorOperators struct {
 	ClaimWriterCAFile string
 	ClaimTokenFile    string
 	RescueImage       string
-	RescueWorkerPool  string
+	RescuePlacements  map[string]RescuePlacement
+}
+
+// RescuePlacement is where a rescue pod of one worker class runs: exactly the node selector and
+// the tolerations of the class's worker nodes, which are the nodes that attach the work volume of
+// an actor that ran there.
+type RescuePlacement struct {
+	NodeSelector map[string]string
+	Tolerations  []RescueToleration
+}
+
+// RescueToleration is one toleration of a rescue pod, of a taint of the class's worker nodes: its
+// operator is Equal.
+type RescueToleration struct {
+	Key      string
+	Operator string
+	Value    string
+	Effect   string
 }
 
 // LauncherAudience is the audience of the actor token a launcher says hello with: `https://` and
@@ -162,11 +191,11 @@ func readActors(value *yaml.Node) (*Actors, error) {
 	if block.APIAddress, err = requiredHTTPSOrigin(fields["api_address"], actorsKey+".api_address"); err != nil {
 		return nil, err
 	}
-	if block.APIAudience, err = optionalString(fields["api_audience"], actorsKey+".api_audience"); err != nil {
-		return nil, err
+	if fields["api_token_file"] == nil {
+		return nil, errors.New(actorsKey + ".api_token_file is required: the daemon sends Agent Substrate's control API the bearer token this file holds with each call")
 	}
-	if block.APIAudience == "" {
-		block.APIAudience = block.APIAddress
+	if block.APITokenFile, err = cleanAbsolutePath(fields["api_token_file"], actorsKey+".api_token_file"); err != nil {
+		return nil, err
 	}
 	for _, template := range []struct {
 		name   string
@@ -188,19 +217,27 @@ func readActors(value *yaml.Node) (*Actors, error) {
 		return nil, fmt.Errorf("%s is %q, which is not a DNS name in lowercase with no scheme, port or path: the launcher's audience is https:// and this name", key, block.WorkerStreamHost)
 	}
 	for _, file := range []struct {
-		name, why string
-		target    *string
+		name, why, place string
+		target           *string
 	}{
-		{"worker_stream_ca_file", "each role's worker shim trusts only this bundle for the worker stream", &block.WorkerStreamCAFile},
-		{"session_dsn_file", "each Oh My Pi and Claude Code start keeps its session in the session store this file names", &block.SessionDSNFile},
+		{"worker_stream_ca_file", ": it is a path inside the actor, which its template provides, and each role's worker shim trusts only this bundle for the worker stream",
+			"inside the actor", &block.WorkerStreamCAFile},
+		{"session_dsn_file", ": it is the path inside the actor where the launcher writes the session store's login at each start, and each Oh My Pi and Claude Code start keeps its session in the session store it names",
+			"inside the actor", &block.SessionDSNFile},
+		{"daemon_session_dsn_file", ": it is the file in the daemon's own pod that holds the actor database login for the project's own session database, which the daemon reads at each role start and sends with it",
+			"in the daemon's pod", &block.DaemonDSNFile},
 	} {
 		key := actorsKey + "." + file.name
-		if *file.target, err = requiredString(fields[file.name], key, ": it is a path inside the actor, which its template provides, and "+file.why); err != nil {
+		if *file.target, err = requiredString(fields[file.name], key, file.why); err != nil {
 			return nil, err
 		}
 		if !filepath.IsAbs(*file.target) || filepath.Clean(*file.target) != *file.target {
-			return nil, fmt.Errorf("%s is %q, which is not a clean absolute path inside the actor", key, *file.target)
+			return nil, fmt.Errorf("%s is %q, which is not a clean absolute path %s", key, *file.target, file.place)
 		}
+	}
+	if dir := filepath.Dir(block.SessionDSNFile); filepath.Dir(dir) != actorFixedRoot {
+		return nil, fmt.Errorf("%s.session_dsn_file is %q, which is not a file in a directory of its own directly under %s: role-init mounts a memory filesystem of the role's own over that directory",
+			actorsKey, block.SessionDSNFile, actorFixedRoot)
 	}
 	if block.Env, err = readOperatorEnv(fields["env"], actorsKey+".env",
 		"an actor's roles sign in with its actor token, and the block's env carries no credential"); err != nil {
@@ -226,10 +263,7 @@ func readActors(value *yaml.Node) (*Actors, error) {
 	return block, nil
 }
 
-var (
-	rescueImageShape = regexp.MustCompile(`^[^[:space:]@]+@sha256:[0-9a-f]{64}$`)
-	rescuePoolShape  = regexp.MustCompile(`^(substrate|stg)-mvm-(4|8|16)g$`)
-)
+var rescueImageShape = regexp.MustCompile(`^[^[:space:]@]+@sha256:[0-9a-f]{64}$`)
 
 func readActorOperators(value *yaml.Node) (*ActorOperators, error) {
 	if value.Kind != yaml.MappingNode {
@@ -272,14 +306,125 @@ func readActorOperators(value *yaml.Node) (*ActorOperators, error) {
 	if !rescueImageShape.MatchString(block.RescueImage) {
 		return nil, fmt.Errorf("%s is %q, which is not pinned by digest (`@sha256:…`)", key, block.RescueImage)
 	}
-	key = actorsOpsKey + ".rescue_worker_pool"
-	if block.RescueWorkerPool, err = requiredString(fields["rescue_worker_pool"], key, ": a rescue pod mounts an actor's work volume only on Agent Substrate's microVM pools"); err != nil {
+	if block.RescuePlacements, err = readRescuePlacements(fields["rescue_placements"]); err != nil {
 		return nil, err
 	}
-	if !rescuePoolShape.MatchString(block.RescueWorkerPool) {
-		return nil, fmt.Errorf("%s is %q, which is none of the pools the share's admission lets a rescue pod name (%s)", key, block.RescueWorkerPool, rescuePoolShape)
-	}
 	return block, nil
+}
+
+// rescueTaintEffects are the effects a toleration of a rescue pod may name: each effect of a taint.
+var rescueTaintEffects = []string{"NoSchedule", "PreferNoSchedule", "NoExecute"}
+
+func readRescuePlacements(value *yaml.Node) (map[string]RescuePlacement, error) {
+	key := actorsOpsKey + ".rescue_placements"
+	switch {
+	case value == nil:
+		return nil, errors.New(key + " is required: a rescue pod runs only on a worker node of the class its actor last ran on, which attaches the actor's work volume")
+	case value.Kind != yaml.MappingNode:
+		return nil, fmt.Errorf("%s must be a mapping of worker class to its node_selector and tolerations", key)
+	case len(value.Content) == 0:
+		return nil, errors.New(key + " names no worker class: a rescue pod runs only on a worker node of the class its actor last ran on")
+	}
+	placements := make(map[string]RescuePlacement, len(value.Content)/2)
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		class, entry := value.Content[i].Value, value.Content[i+1]
+		field := key + "." + class
+		if len(validation.IsDNS1123Label(class)) != 0 {
+			return nil, fmt.Errorf("%s names the worker class %q, which is not a DNS label: a worker pool of the class is named the class, or the class and `-`", key, class)
+		}
+		if _, taken := placements[class]; taken {
+			return nil, fmt.Errorf("%s names %s twice", key, class)
+		}
+		if entry.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("%s must be a mapping with node_selector and tolerations", field)
+		}
+		fields, err := describedMembers(entry, field, actorsPlacementsKey)
+		if err != nil {
+			return nil, err
+		}
+		var placement RescuePlacement
+		if placement.NodeSelector, err = readRescueNodeSelector(fields["node_selector"], field+".node_selector"); err != nil {
+			return nil, err
+		}
+		if placement.Tolerations, err = readRescueTolerations(fields["tolerations"], field+".tolerations"); err != nil {
+			return nil, err
+		}
+		placements[class] = placement
+	}
+	return placements, nil
+}
+
+func readRescueNodeSelector(value *yaml.Node, key string) (map[string]string, error) {
+	switch {
+	case value == nil:
+		return nil, errors.New(key + " is required: a rescue pod carries exactly the node selector of its worker class")
+	case value.Kind != yaml.MappingNode:
+		return nil, fmt.Errorf("%s must be a mapping of node label to its value", key)
+	case len(value.Content) == 0:
+		return nil, errors.New(key + " names no node label: a rescue pod carries exactly the node selector of its worker class")
+	}
+	selector := make(map[string]string, len(value.Content)/2)
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		label, node := value.Content[i].Value, value.Content[i+1]
+		if len(validation.IsQualifiedName(label)) != 0 {
+			return nil, fmt.Errorf("%s names %q, which is not a node label key", key, label)
+		}
+		if _, taken := selector[label]; taken {
+			return nil, fmt.Errorf("%s names %s twice", key, label)
+		}
+		labelValue, err := requiredString(node, key+"."+label, ": a node selector matches a label's value")
+		if err != nil {
+			return nil, err
+		}
+		if len(validation.IsValidLabelValue(labelValue)) != 0 {
+			return nil, fmt.Errorf("%s.%s is %q, which is not a label value", key, label, labelValue)
+		}
+		selector[label] = labelValue
+	}
+	return selector, nil
+}
+
+func readRescueTolerations(value *yaml.Node, key string) ([]RescueToleration, error) {
+	switch {
+	case value == nil:
+		return nil, errors.New(key + " is required: a rescue pod carries exactly the tolerations of its worker class's taints")
+	case value.Kind != yaml.SequenceNode:
+		return nil, fmt.Errorf("%s must be an array of tolerations, each a mapping with key, operator, value and effect", key)
+	case len(value.Content) == 0:
+		return nil, errors.New(key + " names no toleration: a rescue pod carries exactly the tolerations of its worker class's taints")
+	}
+	tolerations := make([]RescueToleration, 0, len(value.Content))
+	for index, entry := range value.Content {
+		field := fmt.Sprintf("%s[%d]", key, index)
+		if entry.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("%s must be a mapping with key, operator, value and effect", field)
+		}
+		fields, err := describedMembers(entry, field, actorsTolerationsKey)
+		if err != nil {
+			return nil, err
+		}
+		var toleration RescueToleration
+		for _, part := range []struct {
+			name   string
+			target *string
+		}{{"key", &toleration.Key}, {"operator", &toleration.Operator}, {"value", &toleration.Value}, {"effect", &toleration.Effect}} {
+			if *part.target, err = requiredString(fields[part.name], field+"."+part.name, ": a rescue pod tolerates exactly the taint it names"); err != nil {
+				return nil, err
+			}
+		}
+		switch {
+		case len(validation.IsQualifiedName(toleration.Key)) != 0:
+			return nil, fmt.Errorf("%s.key is %q, which is not a taint key", field, toleration.Key)
+		case toleration.Operator != "Equal":
+			return nil, fmt.Errorf("%s.operator is %q, not Equal: a rescue pod tolerates exactly the taint's key and value", field, toleration.Operator)
+		case len(validation.IsValidLabelValue(toleration.Value)) != 0:
+			return nil, fmt.Errorf("%s.value is %q, which is not a taint value", field, toleration.Value)
+		case !slices.Contains(rescueTaintEffects, toleration.Effect):
+			return nil, fmt.Errorf("%s.effect is %q, which is none of the taint effects %s", field, toleration.Effect, strings.Join(rescueTaintEffects, ", "))
+		}
+		tolerations = append(tolerations, toleration)
+	}
+	return tolerations, nil
 }
 
 func readActorTokenIssuers(value *yaml.Node) ([]ActorTokenIssuer, error) {
@@ -342,10 +487,11 @@ func readActorTokenRoutes(value *yaml.Node) (ActorTokenRoutes, error) {
 		if *route.target, err = requiredHTTPSOrigin(fields[route.name], key); err != nil {
 			return routes, err
 		}
-		if other, taken := seen[*route.target]; taken {
-			return routes, fmt.Errorf("%s names %s, which %s names too: the gateway puts one audience's token into the requests to one origin", key, *route.target, other)
+		endpoint := originEndpoint(*route.target)
+		if other, taken := seen[endpoint]; taken {
+			return routes, fmt.Errorf("%s names %s, which %s names too: the gateway puts one audience's token into the requests to one host and port", key, *route.target, other)
 		}
-		seen[*route.target] = key
+		seen[endpoint] = key
 	}
 	return routes, nil
 }
@@ -429,14 +575,20 @@ func (a *Actors) checkHosts() error {
 			inspected[host] = key
 		}
 	}
+	routes := map[string]string{}
 	for _, route := range []struct{ name, origin string }{
 		{"launcher", a.TokenRoutes.Launcher}, {"model_gateway", a.TokenRoutes.ModelGateway}, {"cipher", a.TokenRoutes.Cipher},
 	} {
 		u, _ := url.Parse(route.origin)
 		inspect(u.Hostname(), actorsRoutesKey+"."+route.name)
+		routes[originEndpoint(route.origin)] = actorsRoutesKey + "." + route.name
 	}
 	for _, endpoint := range a.Egress.Inspected() {
 		inspect(endpoint.Host, actorsEgressKey)
+		at := net.JoinHostPort(endpoint.Host, strconv.Itoa(endpoint.Port))
+		if route, taken := routes[at]; taken {
+			return fmt.Errorf("%s names %s, which %s names too: the gateway would put that route's token into every request to it", actorsEgressKey, at, route)
+		}
 	}
 	for _, host := range slices.Sorted(maps.Keys(inspected)) {
 		if passed[host] {
@@ -465,6 +617,15 @@ func requiredHTTPSOrigin(value *yaml.Node, key string) (string, error) {
 		return "", refused
 	}
 	return raw, nil
+}
+
+func originEndpoint(origin string) string {
+	u, _ := url.Parse(origin)
+	port := u.Port()
+	if port == "" {
+		port = strconv.Itoa(actorTLSPort)
+	}
+	return net.JoinHostPort(u.Hostname(), port)
 }
 
 func parseActorEndpoint(raw, key string) (ActorEndpoint, error) {

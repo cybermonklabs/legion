@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -33,7 +35,7 @@ const (
 func issueListRoutesV2(t *testing.T) map[string]core.ApiRouteForTest {
 	t.Helper()
 	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))) {
+	for _, route := range requestkit.ServedAtForTest(core.ApiV2ForTest, apptest.Table(false)) {
 		if route.Method == http.MethodGet && (route.Pattern == issueListPatternV2 || route.Pattern == projectIssueListPatternV2) {
 			routes[route.Pattern] = route
 		}
@@ -55,6 +57,11 @@ func decodedIssueListRequest(t *testing.T, route core.ApiRouteForTest, target st
 
 var testPageToken = continuation.Token{
 	ID: uuid.MustParse("0d6f2b8e-4c1a-4f3e-9b7d-2a5c8e1f4b60"), Place: 2,
+	Expires: time.Date(2026, 12, 4, 1, 37, 51, 123456000, time.UTC),
+}.Encode()
+
+var earlierPageToken = continuation.Token{
+	ID: uuid.MustParse("0d6f2b8e-4c1a-4f3e-9b7d-2a5c8e1f4b60"), Place: 1,
 	Expires: time.Date(2026, 12, 4, 1, 37, 51, 123456000, time.UTC),
 }.Encode()
 
@@ -89,13 +96,18 @@ func TestTheNextLinkKeepsTheQueryButItsPagingKeys(t *testing.T) {
 			want: "/api/v2/issues?key=P-9&key=P-1&label=b&label=a&page_token=" + testPageToken,
 		},
 		{
-			name: "a later page's offset, continuation and old page_token are gone", pattern: issueListPatternV2,
-			sent: "/api/v2/issues?page_token=old&offset=250&continuation=false&moved=true&session=s-1",
+			name: "a later page's continuation and old page_token are gone", pattern: issueListPatternV2,
+			sent: "/api/v2/issues?page_token=" + earlierPageToken + "&continuation=false&moved=true&session=s-1",
+			want: "/api/v2/issues?moved=true&session=s-1&page_token=" + testPageToken,
+		},
+		{
+			name: "the offset of a first page is gone", pattern: issueListPatternV2,
+			sent: "/api/v2/issues?offset=250&continuation=true&moved=true&session=s-1",
 			want: "/api/v2/issues?moved=true&session=s-1&page_token=" + testPageToken,
 		},
 		{
 			name: "the same on one project's list", pattern: projectIssueListPatternV2,
-			sent: "/api/v2/projects/P/issues?offset=0&page_token=old&continuation=true&open=true",
+			sent: "/api/v2/projects/P/issues?page_token=" + earlierPageToken + "&continuation=true&open=true",
 			want: "/api/v2/projects/P/issues?open=true&page_token=" + testPageToken,
 		},
 		{
@@ -198,7 +210,8 @@ const digestRefusedKey = "as_of"
 // the decoder reads beside every route and so belongs to the request's decoded query. The filters are
 // the keys each row's query type declares, read from its query tags (queryFieldsOf), so a filter
 // a later change adds without a row in digestFilterValues fails here. as_of is no such filter: a
-// list at a past time refuses continuation and page_token, so no continuation is ever of one.
+// list at a past time refuses continuation=true and the page_token of a continued list, so no
+// continuation is ever of one.
 func TestTheFilterDigestCoversEveryFilterAndMovedAndNoPagingKey(t *testing.T) {
 	t.Parallel()
 	routes := issueListRoutesV2(t)
@@ -282,12 +295,13 @@ func TestTheFilterDigestCoversEveryFilterAndMovedAndNoPagingKey(t *testing.T) {
 			t.Errorf("digestFilterValues holds %s, which neither list declares", key)
 		}
 	}
-	past := asof.WithCut(t.Context(), asof.CutAt(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)))
-	for form, filters := range map[string]issues.IssueFiltersV2{
-		"continuation": {Continuation: true}, "page_token": {PageToken: new(testPageToken)},
+	past := asof.CutAt(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	for form, filters := range map[string]lists.IssueFiltersV2{
+		"continuation=true": {Continuation: true}, "page_token=" + testPageToken: {PageToken: new(testPageToken)},
 	} {
 		answer := httptest.NewRecorder()
-		refused := issues.RefuseIssueListAtCut(answer, httptest.NewRequestWithContext(past, http.MethodGet, "/api/v2/issues", nil), filters)
+		request := decodedIssueListRequest(t, routes[issueListPatternV2], "/api/v2/issues?"+form)
+		refused := lists.RefuseIssueListAtCut(answer, request.WithContext(asof.WithCut(request.Context(), past)), filters)
 		if !refused || answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), apicode.AsOfNotServed.Name()) {
 			t.Errorf("a list with %s and %s answers %d %s, want 400 %s: the digest covers no %s", digestRefusedKey, form, answer.Code, answer.Body, apicode.AsOfNotServed.Name(), digestRefusedKey)
 		}

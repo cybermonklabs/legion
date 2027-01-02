@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -102,8 +103,20 @@ func TestTheClaimClientSendsTheDaemonsTokenAndTheActorsRecord(t *testing.T) {
 	}
 }
 
+// productionPlacement is production's rescue placement, as agent-infra's workernodes gives it: the
+// shared microVM compute class, and its two taints.
+var productionPlacement = Placement{
+	NodeSelector: map[string]string{"cloud.google.com/compute-class": "shared-microvm"},
+	Tolerations: []corev1.Toleration{
+		{Key: "cloud.google.com/compute-class", Operator: corev1.TolerationOpEqual, Value: "shared-microvm", Effect: corev1.TaintEffectNoSchedule},
+		{Key: "sandbox.gke.io/runtime", Operator: corev1.TolerationOpEqual, Value: "microvm", Effect: corev1.TaintEffectNoSchedule},
+	},
+}
+
 // A rescue copies /work from the claim, mounted read-only in the rescue pod of actor-rescue that the
-// caller names, less PID 1's state directory, and deletes the pod.
+// caller names, less PID 1's state directory, and deletes the pod. The pod carries exactly the node
+// selector and the tolerations of its placement, which the share's admission requires, and no other
+// key. A placement the admission cannot admit is refused before any pod.
 func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 	t.Parallel()
 	kube := fake.NewClientset()
@@ -142,7 +155,7 @@ func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 		return err
 	}
 	var out bytes.Buffer
-	if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), "rescue-x1", rescueImage, "stg-mvm-8g", &out); err != nil {
+	if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), "rescue-x1", rescueImage, productionPlacement, &out); err != nil {
 		t.Fatalf("CopyClaim = %v", err)
 	}
 	if out.String() != "tar bytes" || !deleted {
@@ -154,16 +167,56 @@ func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 	spec := created.Spec
 	volume := spec.Volumes[0].PersistentVolumeClaim
 	if created.Name != "rescue-x1" || created.Namespace != RescueNamespace || spec.ServiceAccountName != RescueAccount || volume == nil || volume.ClaimName != "actor-"+issueActor || !volume.ReadOnly ||
-		!spec.Containers[0].VolumeMounts[0].ReadOnly || *spec.AutomountServiceAccountToken || spec.NodeSelector["cloud.google.com/gke-nodepool"] != "stg-mvm-8g" {
-		t.Errorf("the rescue pod is %+v, want actor-rescue's pod that mounts the actor's claim read-only on the worker pool", created)
+		!spec.Containers[0].VolumeMounts[0].ReadOnly || *spec.AutomountServiceAccountToken {
+		t.Errorf("the rescue pod is %+v, want actor-rescue's pod that mounts the actor's claim read-only", created)
 	}
-	for name, args := range map[string][2]string{
-		"an image by tag":          {"us-docker.pkg.dev/theorem/copy:latest", "stg-mvm-8g"},
-		"a pool the share refuses": {rescueImage, "default-pool"},
+	if !maps.Equal(spec.NodeSelector, productionPlacement.NodeSelector) || !slices.Equal(spec.Tolerations, productionPlacement.Tolerations) {
+		t.Errorf("the rescue pod has the node selector %v and the tolerations %+v, want exactly %v and %+v",
+			spec.NodeSelector, spec.Tolerations, productionPlacement.NodeSelector, productionPlacement.Tolerations)
+	}
+	withToleration := func(t corev1.Toleration) Placement {
+		return Placement{NodeSelector: productionPlacement.NodeSelector, Tolerations: []corev1.Toleration{t}}
+	}
+	for name, c := range map[string]struct {
+		image     string
+		placement Placement
+		want      string
+	}{
+		"an image by tag":               {"us-docker.pkg.dev/theorem/copy:latest", productionPlacement, "digest-pinned copy image"},
+		"no node selector":              {rescueImage, Placement{Tolerations: productionPlacement.Tolerations}, "needs a node selector"},
+		"a node selector with no value": {rescueImage, Placement{NodeSelector: map[string]string{"ate.theorem.dev/worker-class": ""}}, "is not a label and a value"},
+		"a toleration by Exists": {rescueImage, withToleration(corev1.Toleration{Key: "sandbox.gke.io/runtime", Operator: corev1.TolerationOpExists,
+			Effect: corev1.TaintEffectNoSchedule}), "the operator Equal"},
+		"a toleration with no operator written": {rescueImage, withToleration(corev1.Toleration{Key: "sandbox.gke.io/runtime", Value: "microvm",
+			Effect: corev1.TaintEffectNoSchedule}), "the operator Equal"},
+		"a toleration with no effect": {rescueImage, withToleration(corev1.Toleration{Key: "sandbox.gke.io/runtime", Operator: corev1.TolerationOpEqual,
+			Value: "microvm"}), "no taint effect"},
 	} {
-		if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), "rescue-x1", args[0], args[1], io.Discard); err == nil ||
-			!strings.Contains(err.Error(), "digest-pinned copy image and a worker pool") {
-			t.Errorf("CopyClaim with %s = %v, want a refusal before any pod", name, err)
+		if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), "rescue-x1", c.image, c.placement, io.Discard); err == nil ||
+			!strings.Contains(err.Error(), c.want) {
+			t.Errorf("CopyClaim with %s = %v, want a refusal naming %q before any pod", name, err, c.want)
+		}
+	}
+}
+
+// A worker pool takes the placement of its class: the class of its own name, or the longest class
+// whose name and a `-` begin it. A pool of no configured class, and no pool, are refused.
+func TestAWorkerPoolTakesThePlacementOfItsClass(t *testing.T) {
+	t.Parallel()
+	staging := func(class string) Placement {
+		return Placement{NodeSelector: map[string]string{"ate.theorem.dev/worker-class": class},
+			Tolerations: []corev1.Toleration{{Key: "ate.dev/sandboxClass", Operator: corev1.TolerationOpEqual, Value: "microvm", Effect: corev1.TaintEffectNoSchedule}}}
+	}
+	placements := Placements{"mvm-4g": staging("mvm-4g"), "mvm-8g": staging("mvm-8g"), "mvm-16g": staging("mvm-16g"), "mvm-16g-big": staging("mvm-16g")}
+	for pool, want := range map[string]string{"mvm-8g": "mvm-8g", "mvm-8g-default": "mvm-8g", "mvm-16g-a.b": "mvm-16g", "mvm-16g-big-1": "mvm-16g-big"} {
+		class, placement, err := placements.For(pool)
+		if err != nil || class != want || !maps.Equal(placement.NodeSelector, placements[want].NodeSelector) {
+			t.Errorf("For(%q) = %q, %+v, %v; want the class %s and its placement", pool, class, placement, err, want)
+		}
+	}
+	for _, pool := range []string{"", "mvm-8gx", "default-pool", "stg-mvm-8g"} {
+		if class, _, err := placements.For(pool); err == nil {
+			t.Errorf("For(%q) = %q, want a refusal: the pool is of no configured class", pool, class)
 		}
 	}
 }

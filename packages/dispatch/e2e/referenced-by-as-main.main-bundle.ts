@@ -23,7 +23,8 @@ import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { conversationTurn } from "./reference-surfaces";
 import {
   COUNT_ROUTE,
-  LIST_PANELS,
+  LIST_PANEL,
+  LIST_ROWS,
   LIST_SHOW_MORE,
   type ListSurface,
   openList,
@@ -219,7 +220,7 @@ async function settledState(panel: Locator, more: string | undefined, what: stri
 }
 
 function drawnRows(panel: Locator): Locator {
-  return panel.locator(":scope > ul > li > ul > li");
+  return panel.locator(LIST_ROWS);
 }
 
 function rowsOf(cards: readonly DrawnCard[]): number {
@@ -277,18 +278,13 @@ async function referenceOf(
 ): Promise<Reference> {
   const what = `the merge base's ${surface} list as ${login}`;
   const panel = await openList(page, seeded, surface);
-  await openEveryPage(panel, surface, what);
-  return referenceFrom(
-    await settledState(panel, LIST_SHOW_MORE[surface], what),
-    seeded,
-    login,
-    what
-  );
+  await openEveryPage(panel, what);
+  return referenceFrom(await settledState(panel, LIST_SHOW_MORE, what), seeded, login, what);
 }
 
-async function openEveryPage(panel: Locator, surface: ListSurface, what: string): Promise<void> {
+async function openEveryPage(panel: Locator, what: string): Promise<void> {
   await expect(drawnRows(panel).first(), `${what} draws no first row`).toBeVisible();
-  const more = panel.locator(LIST_SHOW_MORE[surface]);
+  const more = panel.locator(LIST_SHOW_MORE);
   for (let presses = 0; ; presses += 1) {
     const standing = await settledValue(`${what} before press ${presses + 1}`, async () => ({
       more: await more.count(),
@@ -327,7 +323,7 @@ async function expectOwed(
   what: string
 ): Promise<void> {
   await expect
-    .poll(() => referencedByPanelState(panel, LIST_SHOW_MORE.details), {
+    .poll(() => referencedByPanelState(panel, LIST_SHOW_MORE), {
       message: `${what} is not drawn as the merge base draws it, less the withheld rows`,
     })
     .toEqual(owedOnTheNewPage(reference, drawn));
@@ -353,7 +349,7 @@ function watchReferenceReads(page: Page): { readonly whole: string[]; readonly p
 }
 
 // SLOW(>=2s): fifty links written through the API, then for each of two readers today's issue
-test("today's header draws main's rows once every page is open, for each reader, as at main @phone", async ({
+test("the foot of today's page draws main's rows once every page is open, for each reader, as at main @phone", async ({
   browser,
   mainBundle,
 }, testInfo) => {
@@ -362,13 +358,13 @@ test("today's header draws main's rows once every page is open, for each reader,
   for (const login of READERS) {
     const both = await bothBundles(browser, mainBundle, login, testInfo, false);
     try {
-      const what = `the header as ${login} with every page open`;
+      const what = `the foot of today's page as ${login} with every page open`;
       const reference = await referenceOf(both.main, seeded, "header", login);
       const panel = await openList(both.head, seeded, "header");
-      await openEveryPage(panel, "header", what);
+      await openEveryPage(panel, what);
       const atMain = { cards: reference.cards, control: reference.control, more: null, unnamed: 0 };
       await expect
-        .poll(() => referencedByPanelState(panel, LIST_SHOW_MORE.header), {
+        .poll(() => referencedByPanelState(panel, LIST_SHOW_MORE), {
           message: `${what} is not drawn as the merge base draws it, less the withheld rows`,
         })
         .toEqual(atMain);
@@ -377,7 +373,7 @@ test("today's header draws main's rows once every page is open, for each reader,
       const href = (await excerptLink.getAttribute("href")) ?? "";
       const elsewhere = `${href}-elsewhere`;
       await excerptLink.evaluate((link, to) => link.setAttribute("href", to), elsewhere);
-      const moved = await settledState(panel, LIST_SHOW_MORE.header, `${what}, one link moved`);
+      const moved = await settledState(panel, LIST_SHOW_MORE, `${what}, one link moved`);
       const words = (state: ListState) =>
         state.cards.map((card) => [card.source, ...card.rows.map((row) => [row.line, row.body])]);
       expect(words(moved), `${what}: the moved link changed a row's words`).toEqual(words(atMain));
@@ -387,7 +383,7 @@ test("today's header draws main's rows once every page is open, for each reader,
       );
       await excerptLink.evaluate((link, to) => link.setAttribute("href", to), href);
       expect(
-        await settledState(panel, LIST_SHOW_MORE.header, `${what}, the link put back`),
+        await settledState(panel, LIST_SHOW_MORE, `${what}, the link put back`),
         `${what} is not drawn as the merge base draws it once the link is put back`
       ).toEqual(atMain);
     } finally {
@@ -397,7 +393,7 @@ test("today's header draws main's rows once every page is open, for each reader,
 });
 
 // SLOW(>=2s): fifty links written through the API, then for each of two readers the new issue
-test("the new page's References draws main's rows page by page with main's count, for each reader, as at main @phone", async ({
+test("the foot of the new page draws main's rows page by page with main's count, for each reader, as at main @phone", async ({
   browser,
   mainBundle,
 }, testInfo) => {
@@ -407,18 +403,18 @@ test("the new page's References draws main's rows page by page with main's count
     const both = await bothBundles(browser, mainBundle, login, testInfo, true);
     try {
       const reference = await referenceOf(both.main, seeded, "details", login);
-      expectCountAsAtMain(reference, `the new page's References as ${login}`);
+      expectCountAsAtMain(reference, `the foot of the new page as ${login}`);
       const total = rowsOf(reference.cards);
       const panel = await openList(both.head, seeded, "details");
       for (let drawn = PAGE_ROWS; ; drawn += PAGE_ROWS) {
         const shown = Math.min(drawn, total);
-        const what = `the new page's References as ${login} with ${shown} rows drawn`;
+        const what = `the foot of the new page as ${login} with ${shown} rows drawn`;
         await expect(drawnRows(panel), what).toHaveCount(shown);
         await expectOwed(panel, reference, shown, what);
         if (shown === total) break;
-        await panel.locator(LIST_SHOW_MORE.details).click();
+        await panel.locator(LIST_SHOW_MORE).click();
       }
-      await expect(panel.locator(LIST_SHOW_MORE.details)).toHaveCount(0);
+      await expect(panel.locator(LIST_SHOW_MORE)).toHaveCount(0);
     } finally {
       await both.close();
     }
@@ -426,7 +422,7 @@ test("the new page's References draws main's rows page by page with main's count
 });
 
 // SLOW(>=2s): fifty links written through the API, then for each of two readers the new issue
-test("the new page's References leaves out a private project's issue and comment block for a reader who may not read it, as at main @phone", async ({
+test("the foot of the new page leaves out a private project's issue and comment block for a reader who may not read it, as at main @phone", async ({
   browser,
   mainBundle,
 }, testInfo) => {
@@ -435,7 +431,7 @@ test("the new page's References leaves out a private project's issue and comment
   for (const login of READERS) {
     const both = await bothBundles(browser, mainBundle, login, testInfo, true);
     try {
-      const what = `the new page's References as ${login}`;
+      const what = `the foot of the new page as ${login}`;
       const reference = await referenceOf(both.main, seeded, "details", login);
       expectCountAsAtMain(reference, what);
       const panel = await openList(both.head, seeded, "details");
@@ -443,7 +439,7 @@ test("the new page's References leaves out a private project's issue and comment
       for (let drawn = PAGE_ROWS; ; drawn += PAGE_ROWS) {
         const shown = Math.min(drawn, total);
         await expect(drawnRows(panel)).toHaveCount(shown);
-        const state = await settledState(panel, LIST_SHOW_MORE.details, `${what}, ${shown} rows`);
+        const state = await settledState(panel, LIST_SHOW_MORE, `${what}, ${shown} rows`);
         const hidden = state.cards.filter((card) => isHidden(card, seeded));
         if (login === "bob") {
           expect(hidden, `${what} draws a card of the private project with ${shown} rows`).toEqual(
@@ -451,7 +447,7 @@ test("the new page's References leaves out a private project's issue and comment
           );
         }
         if (shown === total) break;
-        await panel.locator(LIST_SHOW_MORE.details).click();
+        await panel.locator(LIST_SHOW_MORE).click();
       }
       await expectOwed(panel, reference, total, `${what} with every page open`);
     } finally {
@@ -476,14 +472,14 @@ test("the new page's Show more takes a press while its count is out, and its num
       });
     });
     try {
-      const what = `the new page's References as ${login}`;
+      const what = `the foot of the new page as ${login}`;
       const reference = await referenceOf(both.main, seeded, "details", login);
       expectCountAsAtMain(reference, what);
       const total = rowsOf(reference.cards);
       expect(total, `${login}'s list holds no third page`).toBeGreaterThan(2 * PAGE_ROWS);
 
-      const panel = both.head.locator(LIST_PANELS.details);
-      const more = panel.locator(LIST_SHOW_MORE.details);
+      const panel = both.head.locator(LIST_PANEL);
+      const more = panel.locator(LIST_SHOW_MORE);
       const place = () =>
         panel.evaluate((section) => {
           const box = (element: Element | null | undefined) => {
@@ -491,15 +487,11 @@ test("the new page's Show more takes a press while its count is out, and its num
             const { height, width, x, y } = element.getBoundingClientRect();
             return [x, y, width, height].map((value) => Math.round(value * 10) / 10);
           };
-          const files = document
-            .querySelector('[data-testid="issue-margin"] [data-testid="issue-files"]')
-            ?.closest('[data-margin-section="references"] > div > div');
           const scrolls: number[][] = [];
           for (let up = section.parentElement; up !== null; up = up.parentElement) {
             scrolls.push([up.scrollLeft, up.scrollTop]);
           }
           return {
-            files: box(files),
             rows: [...section.querySelectorAll(":scope > ul > li > ul > li")].map(box),
             scrolls,
           };
@@ -509,16 +501,15 @@ test("the new page's Show more takes a press while its count is out, and its num
         await expect(more, `${step}: Show more names a number while its count is out`).toHaveText(
           CONTROL_LABELS.show_more
         );
-        await settledState(panel, LIST_SHOW_MORE.details, `${step}, before its count answers`);
+        await settledState(panel, LIST_SHOW_MORE, `${step}, before its count answers`);
         const before = await settledValue(`${step}, before its count answers`, place);
-        expect(before.files, "Details draws no Files row under References").not.toBeNull();
         counted.resolve();
         await expect(
           more,
           `${step}: Show more never named the merge base's number less the withheld rows`
         ).toHaveText(showMoreName(total - drawn));
         const after = await settledValue(`${step}, once its count answered`, place);
-        expect(after, `${step}: the count's number moved a row or the Files row`).toEqual(before);
+        expect(after, `${step}: the count's number moved a row`).toEqual(before);
         await expectOwed(panel, reference, drawn, step);
       };
 
@@ -561,12 +552,12 @@ test("the new page's open list shows a link added and removed while it is open, 
   for (const login of READERS) {
     const both = await bothBundles(browser, mainBundle, login, testInfo, true);
     try {
-      const what = `the new page's open References as ${login}`;
+      const what = `the open list at the new page's foot as ${login}`;
       const atStart = await referenceOf(both.main, seeded, "details", login);
-      const atMainPanel = both.main.locator(LIST_PANELS.details);
+      const atMainPanel = both.main.locator(LIST_PANEL);
       const panel = await openList(both.head, seeded, "details");
       await expect(drawnRows(panel)).toHaveCount(PAGE_ROWS);
-      await panel.locator(LIST_SHOW_MORE.details).click();
+      await panel.locator(LIST_SHOW_MORE).click();
       await expect(drawnRows(panel)).toHaveCount(2 * PAGE_ROWS);
       await expectOwed(panel, atStart, 2 * PAGE_ROWS, `${what}, before the link`);
 
@@ -587,13 +578,13 @@ test("the new page's open list shows a link added and removed while it is open, 
         const onMain = `the merge base's list once the link was ${step}`;
         const rows = rowsOf(atStart.drawn) + cards;
         await expect(drawnRows(atMainPanel), onMain).toHaveCount(rows);
-        const state = await settledState(atMainPanel, LIST_SHOW_MORE.details, onMain);
+        const state = await settledState(atMainPanel, LIST_SHOW_MORE, onMain);
         expect(addedCards(state), onMain).toBe(cards);
         const reference = referenceFrom(state, seeded, login, onMain);
         const after = `${what} once the link was ${step}`;
         expectCountAsAtMain(reference, after);
         await expectOwed(panel, reference, 2 * PAGE_ROWS, after);
-        const drawn = await settledState(panel, LIST_SHOW_MORE.details, after);
+        const drawn = await settledState(panel, LIST_SHOW_MORE, after);
         const keys = drawn.cards.flatMap((card) =>
           card.rows.map((row) => JSON.stringify([card.source, row.line, row.links]))
         );

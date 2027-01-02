@@ -51,13 +51,16 @@ func TestTheActorLauncherReportsSIGTERMAsADrainAndKeepsItsRoles(t *testing.T) {
 		}
 	})
 	terms := testwait.Receive(t, "the actor launcher's catch of SIGTERM", caught)
-	if hello := received(ctx, t, r.daemon.hellos, r.done, "the actor hello"); !hello.Actor {
-		t.Fatalf("the first hello is %+v, want the actor hello", hello)
+	if hello := received(ctx, t, r.daemon.hellos, r.done, "the actor hello"); !hello.Actor || hello.ActivationUID != "act-7f3a-1" || hello.AdoptedIssue != "" {
+		t.Fatalf("the first hello is %+v, want the actor hello in activation act-7f3a-1, naming no adoption before its first", hello)
 	}
 	if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
 		t.Fatalf("the adoption's answer is %+v, want OK", answer)
 	}
 	role := received(ctx, t, r.daemon.roles, r.done, "the controller's connection")
+	if hello := received(ctx, t, r.daemon.hellos, r.done, "the role hello"); hello.Role == "" || hello.ActivationUID != "act-7f3a-1" {
+		t.Fatalf("the role hello is %+v, want the controller's in activation act-7f3a-1: the daemon admits a role only in its actor link's activation", hello)
+	}
 	link := received(ctx, t, r.daemon.links, r.done, "the actor link")
 
 	terms <- syscall.SIGTERM
@@ -249,10 +252,11 @@ func TestAKeptDrainCountsTheTurnsWhenItIsSent(t *testing.T) {
 	}
 }
 
-// The drain counts the roles whose agent run has a turn running, and stops none of them: the role
-// whose turn runs keeps its child, whose process gets no SIGTERM in five times the role's stop
-// grace. The controls are the role whose agent run has no turn running and the idle role, which
-// the count leaves out.
+// The drain counts the roles whose agent run has a turn running, and each role a shim runs, whose
+// turns the launcher cannot see, and stops none of them: the role whose turn runs keeps its child,
+// whose process gets no SIGTERM in five times the role's stop grace. The controls are the role
+// whose agent run has no turn running and the idle role, which the count leaves out, and a count
+// that leaves out the shim-run role, which sends 1.
 func TestTheDrainCountsTheRolesWhoseTurnRunsAndLeavesThemRunning(t *testing.T) {
 	t.Parallel()
 	termed := filepath.Join(t.TempDir(), "termed")
@@ -270,12 +274,14 @@ func TestTheDrainCountsTheRolesWhoseTurnRunsAndLeavesThemRunning(t *testing.T) {
 	turning.child = turningChild
 	between := &manager{role: "reviewer", cfg: Config{StopGrace: grace}}
 	between.child = &child{generation: 2, agentRun: &shimwire.LauncherAgent{Session: "ses-2", Conversation: "ses-2"}}
+	shimRun := &manager{role: "implementer", cfg: Config{StopGrace: grace}}
+	shimRun.child = &child{generation: 4, shimRun: true}
 	idle := &manager{role: "tester", cfg: Config{StopGrace: grace}}
 	var written lockedBuffer
 	link := &poolLink{actor: true}
 	link.attach(shimwire.NewWriter(&written), nil, true)
 	d := &drainer{link: link, logf: t.Logf}
-	d.setManagers([]*manager{turning, between, idle})
+	d.setManagers([]*manager{turning, between, shimRun, idle})
 	terms := make(chan os.Signal, 1)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	done := d.serve(ctx, terms)
@@ -288,8 +294,8 @@ func TestTheDrainCountsTheRolesWhoseTurnRunsAndLeavesThemRunning(t *testing.T) {
 	if len(frames) != 1 {
 		t.Fatalf("the actor link got %#v, want one drain", frames)
 	}
-	if drain, ok := frames[0].(shimwire.LauncherDrain); !ok || drain.Reason != shimwire.LauncherDrainSIGTERM || drain.ActiveTurns != 1 {
-		t.Fatalf("the drain is %#v, want reason sigterm and 1 active turn: one role's turn runs", frames[0])
+	if drain, ok := frames[0].(shimwire.LauncherDrain); !ok || drain.Reason != shimwire.LauncherDrainSIGTERM || drain.ActiveTurns != 2 {
+		t.Fatalf("the drain is %#v, want reason sigterm and 2 active turns: one role's turn runs and one role runs a shim", frames[0])
 	}
 	turning.mu.Lock()
 	kept := turning.child == turningChild && turningChild.generation == 3

@@ -24,8 +24,8 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -490,7 +490,7 @@ func newCheckInBus(t *testing.T) (client *bus.Client, copies *agentCopies, inter
 	if err != nil {
 		t.Fatalf("connect the outbox's publisher: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	return client, copies, copies.recordSend(t)
 }
 

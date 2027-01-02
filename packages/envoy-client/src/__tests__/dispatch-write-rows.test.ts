@@ -14,6 +14,7 @@ import {
   type DeclaredAnswer,
   type Extent,
   instance,
+  milestonePatchBody,
   onRoute,
   routeAnswer,
 } from "../../test/route-answers";
@@ -40,6 +41,8 @@ const carry = {
 };
 const PATCH_ISSUE = "PATCH /api/v2/issues/{key}";
 const ISSUE_UPDATE_ANSWER = "IssuePatchAnswerWithWriteAdvice";
+const milestoneId = "first-eval";
+const milestoneFields = { name: "First evaluation" };
 
 interface WriteRowCase {
   readonly method: keyof typeof WRITE_ROWS;
@@ -47,6 +50,7 @@ interface WriteRowCase {
   readonly call: (client: DispatchClient) => Promise<unknown>;
   readonly never?: { readonly status: number; readonly branch: number; readonly why: string };
   readonly answerComponent?: string;
+  readonly milestone?: typeof milestoneFields | null;
   readonly variant?: string;
   readonly always?: Readonly<Record<string, unknown>>;
 }
@@ -122,6 +126,20 @@ const CASES: readonly WriteRowCase[] = [
       client.dryRunStatusChange("ACME-1", { status: "done", include_children: true, actor }),
   },
   {
+    method: "putMilestone",
+    route: PATCH_ISSUE,
+    answerComponent: "IssueMilestoneAnswer",
+    milestone: milestoneFields,
+    call: (client) => client.putMilestone("ACME-1", milestoneId, { ...milestoneFields, actor }),
+  },
+  {
+    method: "removeMilestone",
+    route: PATCH_ISSUE,
+    answerComponent: "IssueMilestoneAnswer",
+    milestone: null,
+    call: (client) => client.removeMilestone("ACME-1", milestoneId, { actor }),
+  },
+  {
     method: "claimIssue",
     route: "PUT /api/v2/issues/{key}/claim",
     call: (client) => client.claimIssue("ACME-1", { actor }),
@@ -135,6 +153,11 @@ const CASES: readonly WriteRowCase[] = [
     method: "ask",
     route: "POST /api/v2/issues/{key}/asks",
     call: (client) => client.ask("ACME-1", { question: "Which?", actor }),
+    never: {
+      status: 200,
+      branch: 0,
+      why: "the verdict of a dry run, which only compareAsk asks for",
+    },
   },
   {
     method: "createProject",
@@ -212,7 +235,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "recordSpecCheckResult",
-    route: "POST /api/v1/projects/{key}/results",
+    route: "POST /api/v2/projects/{key}/spec-check-results",
     call: (client) =>
       client.recordSpecCheckResult("ACME", {
         commit: "c8".repeat(20),
@@ -234,6 +257,11 @@ const CASES: readonly WriteRowCase[] = [
     method: "artifactAsk",
     route: "POST /api/v2/artifacts/{id}/asks",
     call: (client) => client.artifactAsk("doc-1", { question: "Which?", actor }),
+    never: {
+      status: 200,
+      branch: 0,
+      why: "the verdict of a dry run, which only compareAsk asks for",
+    },
   },
   {
     method: "suggest",
@@ -472,8 +500,11 @@ function noAnswer(
   return echo === "this" ? { landed: DISPATCH_ANSWER_LOST } : { unknown: true };
 }
 
-function answerOf(row: WriteRowCase, { schema, held }: DeclaredAnswer, extent: Extent): unknown {
-  const declared = instance(schema, extent, 0, held);
+function answerOf(row: WriteRowCase, answer: DeclaredAnswer, extent: Extent): unknown {
+  if (row.milestone !== undefined) {
+    return milestonePatchBody(answer, extent, "ACME-1", milestoneId, row.milestone);
+  }
+  const declared = instance(answer.schema, extent, 0, answer.held);
   return row.always === undefined ? declared : { ...(declared as object), ...row.always };
 }
 

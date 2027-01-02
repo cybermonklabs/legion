@@ -42,11 +42,15 @@ func NewLinks() *Links {
 // Link is one machine's launcher link: authenticated by its runtime's resolver from the pod or
 // actor PodUID names, it carries the daemon's requests and the launcher's answers.
 type Link struct {
-	links       *Links
-	Key         string
-	PodUID      string
-	LauncherID  string
-	actorFrames bool
+	links         *Links
+	Key           string
+	PodUID        string
+	LauncherID    string
+	ActivationUID string
+	AdoptedIssue  string
+	actorFrames   bool
+	adopted       chan struct{}
+	done          chan struct{}
 
 	mu      sync.Mutex
 	conn    net.Conn
@@ -54,6 +58,7 @@ type Link struct {
 	waiters map[string]chan shimwire.Frame
 	closed  bool
 	served  chan struct{}
+	roles   []string
 	// took is the digest of the last adoption the launcher answered OK on this connection.
 	took [sha256.Size]byte
 	// sending serializes adoptions on the connection: the launcher answers them one at a time.
@@ -65,8 +70,9 @@ type Link struct {
 // whether the hello's acknowledgement carries shimwire.LauncherHelloAck.ActorFrames: only then
 // does the link take launcher_saved_list_result and launcher_drain.
 func (l *Links) Accept(key string, hello shimwire.LauncherHello, actorFrames bool) *Link {
-	link := &Link{links: l, Key: key, PodUID: hello.PodUID, LauncherID: hello.LauncherID, actorFrames: actorFrames,
-		waiters: map[string]chan shimwire.Frame{}, served: make(chan struct{})}
+	link := &Link{links: l, Key: key, PodUID: hello.PodUID, LauncherID: hello.LauncherID, ActivationUID: hello.ActivationUID,
+		AdoptedIssue: hello.AdoptedIssue, actorFrames: actorFrames, roles: slices.Clone(hello.AdoptedRoles),
+		waiters: map[string]chan shimwire.Frame{}, served: make(chan struct{}), adopted: make(chan struct{}), done: make(chan struct{})}
 	l.mu.Lock()
 	old := l.links[key]
 	l.links[key] = link
@@ -209,6 +215,7 @@ func (k *Link) Close() {
 		return
 	}
 	k.closed = true
+	close(k.done)
 	for _, waiter := range k.waiters {
 		close(waiter)
 	}
@@ -244,7 +251,8 @@ func FrameDigest(frame shimwire.LauncherAdopt) ([sha256.Size]byte, error) {
 }
 
 // Adopt sends frame under a fresh id and waits for the launcher's answer, until ctx ends or the
-// connection does.
+// connection does. The link's Roles take frame's roles before it is sent, since the launcher
+// starts a role it adds once it has answered, and the role's hello may come before the answer.
 func (k *Link) Adopt(ctx context.Context, frame shimwire.LauncherAdopt) (shimwire.LauncherAdoptResult, error) {
 	k.sending.Lock()
 	defer k.sending.Unlock()
@@ -253,6 +261,13 @@ func (k *Link) Adopt(ctx context.Context, frame shimwire.LauncherAdopt) (shimwir
 	if err != nil {
 		return shimwire.LauncherAdoptResult{}, err
 	}
+	k.mu.Lock()
+	for role := range frame.Roles {
+		if !slices.Contains(k.roles, role) {
+			k.roles = append(k.roles, role)
+		}
+	}
+	k.mu.Unlock()
 	answer, err := k.request(ctx, frame, frame.ID)
 	if err != nil {
 		return shimwire.LauncherAdoptResult{}, fmt.Errorf("launcher_adopt: %w", err)
@@ -264,9 +279,40 @@ func (k *Link) Adopt(ctx context.Context, frame shimwire.LauncherAdopt) (shimwir
 	if result.OK {
 		k.mu.Lock()
 		k.took = digest
+		select {
+		case <-k.adopted:
+		default:
+			close(k.adopted)
+		}
 		k.mu.Unlock()
 	}
 	return result, nil
+}
+
+// AwaitAdopted says whether the launcher answered an adoption OK on this connection: at once when it
+// did, else once it does, and false when the connection or ctx ends first.
+func (k *Link) AwaitAdopted(ctx context.Context) bool {
+	select {
+	case <-k.adopted:
+		return true
+	default:
+	}
+	select {
+	case <-k.adopted:
+		return true
+	case <-k.done:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// Roles are the roles the launcher serves: those its hello named, and those of every adoption sent
+// on this connection. A launcher serves each role it adds for its actor's whole life.
+func (k *Link) Roles() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.roles)
 }
 
 // ErrNoActorFrames is SavedList's refusal on a link whose acknowledgement carried no actor frames:

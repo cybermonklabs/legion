@@ -175,6 +175,7 @@ web_test_shards(
         "web/src/components/list-pane",
         "web/src/features/conversation-tree",
         "web/src/features/conversation-tree/views",
+        "web/src/features/inbox/check-ins",
         "web/src/features/issue-threads",
         "web/src/features/push",
         "web/src/features/refs/model-access-change",
@@ -443,8 +444,10 @@ _FAKE_TESTS = [
     "e2e/fake/hidden.test.ts",
     "e2e/fake/issues.test.ts",
     "e2e/fake/launch.test.ts",
+    "e2e/fake/png.test.ts",
     "e2e/fake/required-headers.test.ts",
     "e2e/fake/server.test.ts",
+    "e2e/fake/shot.test.ts",
 ]
 
 bun_test(
@@ -452,6 +455,16 @@ bun_test(
     size = "small",
     srcs = _FAKE_TESTS,
     bun_args = _FAKE_TESTS,
+    data = _LANE_DATA + ["//packages/contracts:reads_dispatch_harness"],
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
+    name = "fake_answer_rules_test",
+    size = "small",
+    srcs = ["e2e/fake/answer-rules.test.ts"],
+    bun_args = ["e2e/fake/answer-rules.test.ts"],
     data = _LANE_DATA + ["//packages/contracts:reads_dispatch_harness"],
     overlay = API_GENERATED,
     script = None,
@@ -559,11 +572,9 @@ bun_test(
 bun_test(
     name = "two_builds_answers_test",
     size = "small",
-    srcs = [
-        "e2e/two-builds-answers.test.ts",
-        "e2e/two-builds-answers.ts",
-    ],
+    srcs = ["e2e/two-builds-answers.test.ts"],
     bun_args = ["e2e/two-builds-answers.test.ts"],
+    data = _LANE_DATA,
     script = None,
 )
 
@@ -851,6 +862,7 @@ bun_script_test(
 
 bun_script_test(
     name = "typecheck_test",
+    size = "small",
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -869,6 +881,7 @@ bun_script_test(
 
 bun_script_test(
     name = "typecheck_e2e",
+    size = "small",
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -1383,6 +1396,7 @@ filegroup(
         "//packages/dispatch-client:dispatch_cli",
         "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
         "//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
@@ -1623,6 +1637,33 @@ _PG_TEMPLATE_RUNFILE = {
     "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
 }
 
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = [src],
+        bun_args = [src],
+        data = _LANE_DATA + [
+            ":cross-build-chromium-netlink.so",
+            "//packages/contracts:reads_dispatch_harness",
+        ],
+        env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE,
+        overlay = API_GENERATED,
+        script = "test:harness",
+        tags = [
+            "cpu:2",
+            "x86_64",
+        ],
+        tools = ["playwright_chromium"],
+    )
+    for name, src in [
+        ("fake_shot_answers_test", "e2e/fake/shot-answers.test.ts"),
+        ("fake_shot_cli_test", "e2e/fake/shot-cli.test.ts"),
+        ("fake_shot_inbox_test", "e2e/fake/shot-inbox.test.ts"),
+        ("fake_shot_test", "e2e/fake/shot-page.test.ts"),
+    ]
+]
+
 bun_test(
     name = "hookless_reset_test",
     size = "small",
@@ -1744,7 +1785,10 @@ test_suite(
 
 _STUB_ENGINE_SPECS = {
     "stub-firefox": [_STUB_ENGINE_SPEC],
-    "stub-webkit": [_STUB_ENGINE_SPEC],
+    "stub-webkit": [
+        _STUB_ENGINE_SPEC,
+        "e2e/done-issues.stub.e2e.ts",
+    ],
     "stub-webkit-iphone": [
         _STUB_ENGINE_SPEC,
         "e2e/nav.stub.e2e.ts",
@@ -1784,13 +1828,16 @@ filegroup(
             ":cross-build-chromium-netlink.so",
             ":e2e_stub_command",
             ":web_dist",
-        ] + specs + glob([
-            "e2e/__recordings__/%s/%s/**" % (
-                project,
-                spec[4:-len(".stub.e2e.ts")],
-            )
-            for spec in specs
-        ]),
+        ] + specs + glob(
+            [
+                "e2e/__recordings__/%s/%s/**" % (
+                    project,
+                    spec[4:-len(".stub.e2e.ts")],
+                )
+                for spec in specs
+            ],
+            allow_empty = True,
+        ),
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",

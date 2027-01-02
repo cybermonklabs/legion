@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -146,19 +147,22 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				t.Fatal(err)
 			}
 			options := opened.Meta.Claude.Options
-			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 || opened.Meta.SystemPrompt.Append != "You are the implementer." ||
+			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 || !strings.HasPrefix(opened.Meta.SystemPrompt.Append, "You are the implementer.\n\nWhen a person stops your work, ") ||
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
-				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 6 {
+				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 7 {
 				t.Fatalf("the program got %s", requests[1].Params)
 			}
-			for subtype, what := range map[string]string{
-				"background_tasks_changed": "list of its background tasks",
-				"task_notification":        "word of the end of a task",
+			for _, message := range []string{
+				`{"type":"command_lifecycle","state":"started"}`,
+				`{"type":"result","subtype":"success"}`,
+				`{"type":"system","subtype":"session_state_changed","state":"running"}`,
+				`{"type":"system","subtype":"api_retry"}`,
+				`{"type":"system","subtype":"status","status":"requesting"}`,
+				`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`,
+				`{"type":"system","subtype":"task_notification","task_id":"b1"}`,
 			} {
-				if !slices.ContainsFunc(opened.Meta.Claude.Raw, func(kind map[string]string) bool {
-					return len(kind) == 2 && kind["type"] == "system" && kind["subtype"] == subtype
-				}) {
-					t.Errorf("the adapter does not pass on Claude Code's %s: %s", what, requests[1].Params)
+				if !passesOn(t, opened.Meta.Claude.Raw, message) {
+					t.Errorf("the adapter does not pass on %s, so the launcher never reads it", message)
 				}
 			}
 			if kept := opened.Meta.SystemPrompt.Snapshot; kept == nil || *kept {
@@ -170,6 +174,17 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func passesOn(t *testing.T, asked []map[string]string, message string) bool {
+	t.Helper()
+	var said struct{ Type, Subtype string }
+	if err := json.Unmarshal([]byte(message), &said); err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(asked, func(one map[string]string) bool {
+		return one["type"] == said.Type && (one["subtype"] == "" || one["subtype"] == said.Subtype)
+	})
 }
 
 // TestBusyFollowsTheListOfBackgroundTasks gives Claude Code's lists of its background tasks, each of which names all
@@ -356,18 +371,169 @@ func TestOpenOfAnUnknownConversationHasItsOwnError(t *testing.T) {
 	}
 }
 
+const requesting = `{"type":"system","subtype":"status","status":"requesting"}`
+
+func TestTheBackgroundJobsAreThoseOfTheLastList(t *testing.T) {
+	t.Parallel()
+	claude, _ := prepare(t)
+	const command = `{"task_id":"btcmzsq2v","task_type":"local_bash","description":"Sleep"}`
+	list := func(tasks string) []agentrun.Job {
+		raw(claude, `{"type":"system","subtype":"background_tasks_changed","tasks":[`+tasks+`]}`)
+		return claude.Background()
+	}
+	const subagent = `{"task_id":"acca1d51b32894221","task_type":"local_agent","description":"Look"}`
+	ofASubagent := `{"task_id":"b2","task_type":"local_bash","description":"Other","parent_task_id":"acca1d51b32894221"}`
+	ofClaudeCode := `{"task_id":"b3","task_type":"local_bash","description":"Watch","ambient":true}`
+	for _, tc := range []struct {
+		tasks string
+		want  []string
+	}{
+		{command + "," + ofASubagent + "," + subagent + "," + ofClaudeCode, []string{"Sleep (btcmzsq2v)", "Look (acca1d51b32894221)"}},
+		{command + "," + ofASubagent, []string{"Sleep (btcmzsq2v)", "Other (b2) of the subagent acca1d51b32894221"}},
+		{command + "," + ofASubagent + "," + subagent, []string{"Sleep (btcmzsq2v)", "Look (acca1d51b32894221)"}},
+		{command, []string{"Sleep (btcmzsq2v)"}},
+	} {
+		list(tc.tasks)
+		raw(claude, requesting)
+		var got []string
+		for _, job := range claude.Background() {
+			got = append(got, job.Name)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("after the list %s the jobs are %q, want %q", tc.tasks, got, tc.want)
+		}
+	}
+	running := claude.Background()
+	list("")
+	for _, message := range []string{
+		`{"type":"system","subtype":"status","status":"compacting"}`,
+		`{"type":"system","subtype":"session_state_changed","state":"running"}`,
+		`{"type":"result","subtype":"success","num_turns":0,"origin":{"kind":"task-notification"}}`,
+	} {
+		raw(claude, message)
+		if got := claude.Background(); len(got) != 1 || got[0].ID != running[0].ID {
+			t.Errorf("after %s the model does not have the job's result yet: the jobs are %+v, want %+v", message, got, running)
+		}
+	}
+	if signal := raw(claude, requesting); !signal.Running || len(claude.Background()) != 0 {
+		t.Errorf("with the request that has the result, the program works: %t, and the jobs are %+v", signal.Running, claude.Background())
+	}
+}
+
+// Without a request after its end, a job would count as running for good.
+func TestAnIdleEndsAJobThatTheModelNeverHearsOf(t *testing.T) {
+	t.Parallel()
+	const (
+		starts  = `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"btcmzsq2v","task_type":"local_bash","description":"Sleep"}]}`
+		ends    = `{"type":"system","subtype":"background_tasks_changed","tasks":[]}`
+		running = `{"type":"system","subtype":"session_state_changed","state":"running"}`
+		result  = `{"type":"result","subtype":"success","num_turns":0,"origin":{"kind":"task-notification"}}`
+		idle    = `{"type":"system","subtype":"session_state_changed","state":"idle"}`
+	)
+	for name, tc := range map[string]struct {
+		messages []string
+		want     int
+	}{
+		"it ends before the last result":                           {[]string{starts, ends, running, result, idle}, 0},
+		"it ends between the result and the idle, and is due next": {[]string{starts, running, result, ends, idle}, 1},
+		"and the idle after that one":                              {[]string{starts, running, result, ends, idle, running, result, idle}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			claude, _ := prepare(t)
+			for _, message := range tc.messages {
+				raw(claude, message)
+			}
+			if got := claude.Background(); len(got) != tc.want {
+				t.Errorf("Claude Code is idle, and the jobs are %+v, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// Claude Code gives a subagent the same task ID again when the agent sends it a further task.
+func TestEachRunOfASubagentIsAJobOfItsOwn(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		claude, _ := prepare(t)
+		const subagent = `{"task_id":"aa89f045239e935d6","task_type":"local_agent","description":"Read"}`
+		list := func(tasks string) string {
+			time.Sleep(time.Second)
+			raw(claude, `{"type":"system","subtype":"background_tasks_changed","tasks":[`+tasks+`]}`)
+			if jobs := claude.Background(); len(jobs) > 0 {
+				return jobs[0].ID
+			}
+			return ""
+		}
+		first := list(subagent)
+		if got := list(subagent + `,{"task_id":"b3","task_type":"local_bash","description":"Other"}`); got != first {
+			t.Errorf("while the subagent runs, its job changed from %q to %q", first, got)
+		}
+		list("")
+		raw(claude, requesting)
+		if got := list(subagent); got == first {
+			t.Errorf("a further task of the subagent is the job %q again", got)
+		}
+	})
+}
+
+// An idle names no turn. The one of a result can come after the first request of the next turn that Claude Code
+// starts itself. While a subagent runs, Claude Code is not idle after a result, and says so once after the last one.
+// Text is no request: the adapter sends the text of a result once more after it, before the idle.
+func TestTheIdleOfAnEarlierResultEndsNoLaterTurn(t *testing.T) {
+	t.Parallel()
+	const (
+		idle       = `{"type":"system","subtype":"session_state_changed","state":"idle"}`
+		result     = `{"type":"result","subtype":"success"}`
+		subagents  = `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a1","task_type":"local_agent","description":"Read"}]}`
+		compacting = `{"type":"system","subtype":"status","status":"compacting"}`
+		output     = "output"
+	)
+	for name, tc := range map[string]struct {
+		messages []string
+		ends     []bool
+	}{
+		"in its time":                              {[]string{result, idle}, []bool{true}},
+		"after the text of its result once more":   {[]string{result, output, idle}, []bool{true}},
+		"after the request of the next turn":       {[]string{result, requesting, idle, output, result, idle}, []bool{false, true}},
+		"after the compaction of the next turn":    {[]string{result, compacting, idle, result, idle}, []bool{false, true}},
+		"in a next turn that never gets a result":  {[]string{result, requesting, output, idle, output, idle}, []bool{false, true}},
+		"while a subagent runs, for the next turn": {[]string{subagents, result, requesting, idle}, []bool{true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			claude, _ := prepare(t)
+			var ends []bool
+			for _, message := range tc.messages {
+				if message == output {
+					claude.Update(acpclient.Update{SessionID: conversation, Kind: "agent_message_chunk", Raw: json.RawMessage(`{"sessionId":"` + conversation + `","update":{"sessionUpdate":"agent_message_chunk"}}`)})
+				} else if signal := raw(claude, message); message == idle {
+					ends = append(ends, signal.Idle)
+				}
+			}
+			if !slices.Equal(ends, tc.ends) {
+				t.Errorf("the idles end the turn that runs: %t, want %t", ends, tc.ends)
+			}
+		})
+	}
+}
+
 func TestMessagesOfClaudeCode(t *testing.T) {
 	t.Parallel()
 	for message, want := range map[string]agentrun.Signal{
-		`{"type":"system","subtype":"session_state_changed","state":"running"}`:                                        {Running: true},
-		`{"type":"system","subtype":"session_state_changed","state":"idle"}`:                                           {Idle: true},
-		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"queued"}`:          {},
-		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"started"}`:         {Took: "67df848a-03fd-4c51-96e2-652c033f3e11"},
-		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"completed"}`:       {},
-		`{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"error_status":529,"error":"overloaded"}`: {},
-		`{"type":"result","origin":{"kind":"human"},"user_message_uuids":["67df848a-03fd-4c51-96e2-652c033f3e11"]}`:    {Took: "67df848a-03fd-4c51-96e2-652c033f3e11", Result: true},
-		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"human"}}`:                    {Took: "c98f5731-0889-4df8-95a7-ffeeeae3a0f8", Result: true},
-		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"task-notification"}}`:        {Result: true},
+		`{"type":"system","subtype":"session_state_changed","state":"running"}`: {Running: true},
+		`{"type":"system","subtype":"session_state_changed","state":"idle"}`:    {Idle: true},
+		requesting: {Running: true, Asked: true},
+		`{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["67df848a-03fd-4c51-96e2-652c033f3e11"]}`: {Asked: true},
+		`{"type":"system","subtype":"status","status":"compacting"}`:                                                               {Running: true, Asked: true},
+		`{"type":"system","subtype":"status","status":null}`:                                                                       {},
+		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"queued"}`:                      {},
+		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"started"}`:                     {Took: "67df848a-03fd-4c51-96e2-652c033f3e11"},
+		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"completed"}`:                   {},
+		`{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"error_status":529,"error":"overloaded"}`:             {Asked: true},
+		`{"type":"result","origin":{"kind":"human"},"user_message_uuids":["67df848a-03fd-4c51-96e2-652c033f3e11"]}`:                {Took: "67df848a-03fd-4c51-96e2-652c033f3e11", Result: true},
+		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"human"}}`:                                {Took: "c98f5731-0889-4df8-95a7-ffeeeae3a0f8", Result: true},
+		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"task-notification"}}`:                    {Result: true},
 	} {
 		claude, _ := prepare(t)
 		if got := raw(claude, message); !reflect.DeepEqual(got, want) {
@@ -466,6 +632,10 @@ func TestEndingOfATurn(t *testing.T) {
 			messages: []string{succeeded},
 			want:     journal.Ending{Reason: launcherwire.EndReasonCompleted, CostUSD: 0.5},
 		},
+		"a turn of its own that a stop cut off": {
+			messages: []string{`{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.5,"terminal_reason":"aborted_streaming","origin":{"kind":"task-notification"}}`},
+			want:     journal.Ending{Reason: launcherwire.EndReasonStopped, CostUSD: 0.5},
+		},
 		"a turn of its own without a result": {
 			want: journal.Ending{Reason: launcherwire.EndReasonCompleted},
 		},
@@ -525,7 +695,7 @@ func TestCostAndModelAreThoseOfTheTurn(t *testing.T) {
 	if _, err := claude.Open(t.Context(), agentruntest.Connect(t, &agentruntest.Agent{ConfigDir: settings.ConfigDir}), conversation); err != nil {
 		t.Fatal(err)
 	}
-	claude.Update(acpclient.Update{Kind: "usage_update", Raw: json.RawMessage(`{"sessionId":"` + conversation + `","update":{"sessionUpdate":"usage_update","used":18149,"size":1000000,"_meta":{"_claude/model":"anthropic/claude-haiku-5-5"}}}`)})
+	claude.Update(acpclient.Update{SessionID: conversation, Kind: "usage_update", Raw: json.RawMessage(`{"sessionId":"` + conversation + `","update":{"sessionUpdate":"usage_update","used":18149,"size":1000000,"_meta":{"_claude/model":"anthropic/claude-haiku-5-5"}}}`)})
 	for i, tc := range []struct {
 		total string
 		cost  float64
@@ -785,17 +955,17 @@ func TestTheUpdatesOfASubagentAreNested(t *testing.T) {
 	const child = "ac41f0feab8be2990"
 	for name, tc := range map[string]struct {
 		session, kind, update string
-		nested, working       bool
+		nested                bool
 	}{
-		"with the mark":                     {conversation, "tool_call", `{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"parentToolUseId":"toolu_1"}}}`, true, true},
-		"on its own session":                {child, "agent_message_chunk", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"CHILD"}}`, true, false},
-		"the use of its own session":        {child, "usage_update", `{"sessionUpdate":"usage_update","_meta":{"_claude/model":"claude-of-the-child"}}`, true, false},
-		"a tool call of the agent":          {conversation, "tool_call", `{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"toolName":"Bash"}}}`, false, true},
-		"a text of the agent":               {conversation, "agent_message_chunk", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"MAIN"}}`, false, true},
-		"the end of the subagent":           {conversation, "subagent_update", `{"sessionUpdate":"subagent_update","sessionId":"` + child + `","state":{"state":"idle","stopReason":"end_turn"}}`, false, false},
-		"the start of a compaction":         {conversation, "compaction_update", `{"sessionUpdate":"compaction_update","compactionId":"c-1","status":"in_progress"}`, false, true},
-		"the end of a compaction":           {conversation, "compaction_update", `{"sessionUpdate":"compaction_update","compactionId":"c-1","status":"completed"}`, false, false},
-		"a message of the agent's own user": {conversation, "user_message_chunk", `{"sessionUpdate":"user_message_chunk","messageId":"u1"}`, false, false},
+		"with the mark":                     {conversation, "tool_call", `{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"parentToolUseId":"toolu_1"}}}`, true},
+		"on its own session":                {child, "agent_message_chunk", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"CHILD"}}`, true},
+		"the use of its own session":        {child, "usage_update", `{"sessionUpdate":"usage_update","_meta":{"_claude/model":"claude-of-the-child"}}`, true},
+		"a tool call of the agent":          {conversation, "tool_call", `{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"toolName":"Bash"}}}`, false},
+		"a text of the agent":               {conversation, "agent_message_chunk", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"MAIN"}}`, false},
+		"the end of the subagent":           {conversation, "subagent_update", `{"sessionUpdate":"subagent_update","sessionId":"` + child + `","state":{"state":"idle","stopReason":"end_turn"}}`, false},
+		"the start of a compaction":         {conversation, "compaction_update", `{"sessionUpdate":"compaction_update","compactionId":"c-1","status":"in_progress"}`, false},
+		"the end of a compaction":           {conversation, "compaction_update", `{"sessionUpdate":"compaction_update","compactionId":"c-1","status":"completed"}`, false},
+		"a message of the agent's own user": {conversation, "user_message_chunk", `{"sessionUpdate":"user_message_chunk","messageId":"u1"}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -806,8 +976,8 @@ func TestTheUpdatesOfASubagentAreNested(t *testing.T) {
 			claude.Update(update(conversation, "usage_update", `{"sessionUpdate":"usage_update","_meta":{"_claude/model":"claude-of-the-agent"}}`))
 			claude.Update(update(conversation, "subagent_update", `{"sessionUpdate":"subagent_update","sessionId":"`+child+`","state":{"state":"running"}}`))
 			u := update(tc.session, tc.kind, tc.update)
-			if nested, working := claude.Nested(u), claude.Update(u).Working; nested != tc.nested || working != tc.working {
-				t.Errorf("nested %t and working %t, want %t and %t", nested, working, tc.nested, tc.working)
+			if nested, says := claude.Nested(u), claude.Update(u); nested != tc.nested || !reflect.DeepEqual(says, agentrun.Signal{}) {
+				t.Errorf("nested %t, and the update says %+v; want %t, and nothing of the turn", nested, says, tc.nested)
 			}
 			if model := claude.Ending(acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil).Model; model != "claude-of-the-agent" {
 				t.Errorf("the turn has the model %q, want the agent's own", model)

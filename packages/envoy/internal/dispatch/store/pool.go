@@ -146,18 +146,16 @@ type Conn interface {
 }
 
 // BeginOptions is what a Pool asks its Conn for in a transaction. Settings, where it is not empty, goes in
-// one message behind the begin, and may end in a comment. AcquireBound, where it is not nil, asks for a
-// connection that nobody has to wait for or dial, before that context ends. AcquireWait, where it is not 0,
-// is the longest wait for the connection, which the begin does not share. Snapshot asks for a transaction
-// with the refusals of a Snapshot. Import, where it is not empty, is the id of an exported snapshot, which
-// the transaction takes as its own in the message of its begin.
+// one message behind the begin, and may end in a comment. AcquireWait, where it is not 0, is the longest
+// wait for the connection, which the begin does not share. Snapshot asks for a transaction with the
+// refusals of a Snapshot. Import, where it is not empty, is the id of an exported snapshot, which the
+// transaction takes as its own in the message of its begin.
 type BeginOptions struct {
 	pgx.TxOptions
-	Settings     string
-	AcquireBound context.Context
-	AcquireWait  time.Duration
-	Snapshot     bool
-	Import       string
+	Settings    string
+	AcquireWait time.Duration
+	Snapshot    bool
+	Import      string
 }
 
 func (o BeginOptions) begins(viewer *viewerSettings) pgx.TxOptions {
@@ -394,8 +392,8 @@ func (p *Pool) beginAttempt(ctx context.Context, options BeginOptions, viewer *v
 
 func (p *Pool) acquireToBegin(ctx context.Context, options BeginOptions) (*pgxpool.Conn, error) {
 	pool := p.pgxFor(ctx)
-	if options.AcquireBound != nil {
-		return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return acquireAtOnce(options.AcquireBound, pool) })
+	if acquireCtx, _ := ctx.Value(acquireBoundKey{}).(context.Context); acquireCtx != nil {
+		return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return acquireAtOnce(ctx, acquireCtx, pool) })
 	}
 	if options.AcquireWait == 0 {
 		return checkedConn(ctx, pool)
@@ -935,10 +933,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-four names are leased. The seventeen timer loops also record each pass in duty_passes
+// Thirty-two names are leased. The sixteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
-//   - architecture-import: the architecture import.
 //   - webhook-redelivery: the GitHub webhook redelivery sweep.
 //   - ci-reconcile: the CI reconcile pass (cireconcile.Lease), beside the redelivery sweep in
 //     what it recovers.
@@ -962,7 +959,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - hnsw-freeze: the HNSW freeze (hnswfreeze.Lease).
 //   - search-coverage-report: the search coverage report (embedqueue.RunReport).
 //
-// The two leased woken loops bring those loops' names to nineteen:
+// The two leased woken loops bring those loops' names to eighteen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //
@@ -979,9 +976,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     goes before the BM25 counts fill in one job on one caller.
 //   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
 //     (documents.RunAnchorArtifactSpellingFill).
-//   - parent-status-repair-once-ready, retire-plain-refresh-tokens and
-//     seed-event-delivery-state: the three sequential boot repairs (bootRepairJobs in
-//     cmd/dispatch), which share one caller.
+//   - parent-status-repair-once-ready and retire-plain-refresh-tokens: the two sequential boot
+//     repairs (bootRepairJobs in cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
 //   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
@@ -999,7 +995,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
 // connection here, and a process whose try finds it held ends its pass. Nor is the search index
 // compaction (search.RunSearchIndexCompaction), each of whose steps holds the lease
-// search-index-compaction in the same way (CompactSearchIndex), nor the count of the lengths of the
+// search-index-compaction in the same way (CompactSearchIndex), and each of whose looks for a
+// session that waits for a step the lease search-index-compaction-end
+// (EndSearchIndexStepWaitedFor), nor the search index write-out
+// (search.RunSearchIndexWriteOut) with the lease search-index-write-out, nor the count of the lengths of the
 // search items, each of which holds search-item-lengths so (CountSearchItemLengths), nor the builders
 // of the search words of document versions (search.RunVersionWords), each of whose transactions holds
 // a lease of one version's own (version-words:<id>) in the same way (FillVersionWords). Nor is the suggestion
@@ -1048,14 +1047,14 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // reconcile one more, the merge window's evaluator one more, the BM25 counts fill and the search
 // word counts' walk one more, the anchor artifact spelling fill one more, the meaning vector fill
 // one more, the key fill one more, the check states settler one more, the HNSW freeze one more, the
-// delivery resume one more, the object pass one more, the three sequential boot repairs one more, the three CI intake holds
+// delivery resume one more, the object pass one more, the two sequential boot repairs one more, the three CI intake holds
 // and renewals six more, the push sender's hold and renewal two more, and the search coverage
 // report one more. The search upkeep (upkeep.LeaseCallers) and the embedding queue
 // (embedqueue.LeaseCallers) hold one hold each and renew it: four more, all of the worker role.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 142 connections
+// A process running all roles at the default sizes opens at most 141 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -1071,7 +1070,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 52
+const LeasePoolSize = 51
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -1787,8 +1786,6 @@ func (p *Pool) graphQLLocalSlot(key graphQLSlotKey) chan struct{} {
 	return slot
 }
 
-const graphQLSlotSQLKey = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
-
 // TakeGraphQLSlot takes a local gate before it acquires a session and takes the cross-process
 // advisory lock. A local waiter uses no session, so one installation cannot fill a lane's pool.
 // The caller defers release until it has processed its GitHub response.
@@ -2349,8 +2346,7 @@ func QueueExec(b *pgx.Batch, what, sql string, args ...any) {
 // whose client has ended it, the transaction's Rollback rolls back on a context of its own
 // (Rollback), and its Commit answers CommitNotSentError after the same rollback, so the
 // connection is kept; a write detached from the request (context.WithoutCancel), whose own
-// context does not end, commits. The transactions of BeginTx, BeginTxWithAcquireBound, BeginSet and
-// Snapshot end by the same rule.
+// context does not end, commits. The transactions of BeginTx, BeginSet and Snapshot end by the same rule.
 func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
@@ -2369,19 +2365,25 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 // ErrAcquireWait reports that the pool waited for capacity or made a connection.
 var ErrAcquireWait = errors.New("pool acquisition waited or created a connection")
 
-// BeginTxWithAcquireBound waits for a connection with acquireCtx and opens the
-// transaction with ctx. A pool wait releases the connection without beginning.
-func (p *Pool) BeginTxWithAcquireBound(ctx, acquireCtx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	if err := p.guard(ctx); err != nil {
-		return nil, err
-	}
-	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: options, AcquireBound: acquireCtx})
+type acquireBoundKey struct{}
+
+// WithAcquireBound answers a context whose transactions wait for a connection with acquireCtx.
+// A pool wait releases the connection without beginning, and answers ErrAcquireWait, also where
+// acquireCtx ends during the wait. An acquireCtx that has ended before answers its own error.
+func WithAcquireBound(ctx, acquireCtx context.Context) context.Context {
+	return context.WithValue(ctx, acquireBoundKey{}, acquireCtx)
 }
 
-func acquireAtOnce(acquireCtx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
+func acquireAtOnce(ctx, acquireCtx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
+	if err := acquireCtx.Err(); err != nil {
+		return nil, err
+	}
 	waited := pool.Stat().EmptyAcquireCount()
 	conn, err := pool.Acquire(acquireCtx)
 	if err != nil {
+		if ctx.Err() == nil && acquireCtx.Err() != nil {
+			err = errors.Join(ErrAcquireWait, err)
+		}
 		return nil, err
 	}
 	if err := acquireCtx.Err(); err != nil {

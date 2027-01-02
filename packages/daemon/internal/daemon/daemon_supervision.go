@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -114,7 +115,7 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 
 // prepareAgentRuns takes the boot's one read of the live claims, which openSupervision takes too.
 func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store.Store, claims []supervise.Claim, log *slog.Logger) error {
-	p.agentRegistry, p.agentRuns, p.agentProgramRole = nil, nil, nil
+	p.agentRegistry, p.agentRuns, p.agentProgramOf = nil, nil, nil
 	registry, runs := taskway.NewRegistry(), newTaskwayRuns()
 	if err := restoreAgentRuns(ctx, st, claims, registry, runs); err != nil {
 		return err
@@ -125,11 +126,10 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 	if len(cfg.ACPRoles) > 0 || len(registry.Runs()) != 0 {
 		p.agentRegistry, p.agentRuns = registry, runs
 		p.agentRuns.limits = callLimits(cfg)
-		p.agentProgramRole = func(role claim.Role) bool {
-			return role != claim.RoleController && cfg.ACPRole(role) && cfg.BackendFor(role) == runtime.BackendClaude
-		}
+		p.agentProgramOf = agentPrograms(cfg.ACPRole, cfg.BackendFor)
 		if len(cfg.ACPRoles) > 0 {
-			log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
+			log.Info("taskway: the launcher runs the program of these roles; an issue role's agent reads its task from Dispatch, and the controller's reads none",
+				"roles", cfg.ACPRoles)
 		}
 	}
 	if p.setAgentRuns != nil {
@@ -138,7 +138,11 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 	return nil
 }
 
-var _ = []taskway.Launcher{(*sandbox.Runtime)(nil), (*tmux.Runtime)(nil)}
+func configuredByCommand(programOf func(claim.Role) string, c supervise.Claim) bool {
+	return programOf != nil && programOf(c.ServedRole()) != ""
+}
+
+var _ = []taskway.Launcher{(*sandbox.Runtime)(nil), (*tmux.Runtime)(nil), (*actors.Runtime)(nil)}
 
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, claims []supervise.Claim, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
@@ -235,7 +239,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			run, ordered := agentRuns.AgentRun(token)
 			return ordered && run.Generation == generation
 		},
-		TaskByCommand:           taskByCommand(p.agentProgramRole, rt, p.agentRuns),
+		TaskByCommand:           taskByCommand(p.agentProgramOf, rt, p.agentRuns),
 		WorkerEvent:             p.workerEvent,
 		WorkerEventsWith:        p.workerEventsWith,
 		WorkerPrompt:            p.workerPrompt,
@@ -323,6 +327,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		read.Restore(ctx, p.project, append(everyClaimOf(ctx, st, p.project, log), controllerOfRecord(ctx, st, p.project, log)...))
 	}
 	sup.deps.Registered = recorder.Registered
+	if runs := p.agentRuns; runs != nil {
+		sup.deps.Registered = func(ctx context.Context, c supervise.Claim) {
+			recorder.Registered(ctx, c)
+			runs.sessionRegistered(c.Token)
+		}
+	}
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PausedController = pauses.service.Paused, pauses.service.ControllerPaused
 		sup.deps.PauseStands, sup.deps.PauseLaunchOwed = pauses.pauseStands, pauses.launchOwed

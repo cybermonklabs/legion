@@ -1,6 +1,11 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+exports_files(
+    ["task_readmission.sql"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
 go_library(
     name = "workflowstore",
     srcs = [
@@ -9,6 +14,7 @@ go_library(
         "issue_plans.go",
         "listed_native_step_keys.go",
         "listed_native_steps.go",
+        "milestones.go",
         "native_runs.go",
         "native_steps.go",
         "people.go",
@@ -24,6 +30,7 @@ go_library(
         "task_approval.go",
         "task_check_rerun.go",
         "task_checks.go",
+        "task_ci_results.go",
         "task_custody.go",
         "task_deliveries.go",
         "task_dependency_graph.go",
@@ -45,6 +52,7 @@ go_library(
         "task_pull_readiness.go",
         "task_pulls.go",
         "task_release.go",
+        "task_review_checks.go",
         "task_rounds.go",
         "task_snapshot.go",
         "task_snapshot_views.go",
@@ -55,6 +63,7 @@ go_library(
         "workflowstore.go",
         "write.go",
     ],
+    embedsrcs = ["task_readmission.sql"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/workflowstore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -73,6 +82,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/treelocks",
+        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/pglisten",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -84,6 +94,7 @@ go_test(
     name = "workflowstore_test",
     timeout = "long",  # keep
     srcs = [
+        "attestation_pending_test.go",
         "attestations_test.go",
         "commit_id_forms_test.go",
         "commits_test.go",

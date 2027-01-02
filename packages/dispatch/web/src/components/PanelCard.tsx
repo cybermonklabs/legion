@@ -1,4 +1,4 @@
-import type { PreviewCardProps } from "@legion/design/ui";
+import { EarlyPopoverPopup, type PreviewCardProps } from "@legion/design/ui";
 import {
   type CSSProperties,
   type ReactNode,
@@ -9,7 +9,6 @@ import {
 } from "react";
 
 import { loadPanelParts, usePanelParts } from "./panel-parts-store";
-import { WaitingBox } from "./waiting-box";
 import { placeWaiting } from "./waiting-place";
 
 export interface PanelCardProps
@@ -38,5 +37,5 @@ function WaitingCard({ anchor, ref, sideOffset, ...props }: PanelCardProps): Rea
   useLayoutEffect(() => {
     if (ref.current !== null) placeWaiting(ref.current, at, { gap: sideOffset });
   });
-  return <WaitingBox {...props} ref={ref} style={style} />;
+  return <EarlyPopoverPopup {...props} ref={ref} style={style} />;
 }

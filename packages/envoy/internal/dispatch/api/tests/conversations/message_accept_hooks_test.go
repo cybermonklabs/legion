@@ -177,6 +177,21 @@ func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSess
 				t.Fatalf("accept: status=%d body=%s, want %d %s", refused.Code, refused.Body.String(), test.status, test.code)
 			}
 			assertNothingAccepted(t, database, messageID, attempt, before)
+
+			saved := reportSaved(t, handler, messageID, attempt, test.session)
+			switch test.code {
+			case "ACCEPT_STALE":
+				if saved.Code != http.StatusOK {
+					t.Errorf("saved: status=%d body=%s, want 200 for an attempt of any age", saved.Code, saved.Body.String())
+				}
+				return
+			case "MESSAGE_NOT_FOUND":
+				test.code = "DELIVERY_NOT_FOUND"
+			}
+			if saved.Code != test.status || apitest.ResponseCode(t, saved) != test.code {
+				t.Errorf("saved: status=%d body=%s, want %d %s", saved.Code, saved.Body.String(), test.status, test.code)
+			}
+			assertNothingAccepted(t, database, messageID, attempt, before)
 		})
 	}
 	t.Run("the stale receipt is separate from the ordinary guards", testAcceptDirectSendReceipt)

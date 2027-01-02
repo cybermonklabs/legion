@@ -22,6 +22,7 @@ type item struct {
 	blocks    []acp.ContentBlock
 	untold    func() []acp.ContentBlock
 	quiet     bool
+	lost      bool
 	cancelled bool
 	told      bool
 	asked     string
@@ -119,9 +120,9 @@ func lostItem(jobs []journal.Held, taskAgain bool) []*item {
 	}
 	text += "\n\nLook at what each job did before you start it again."
 	if taskAgain {
-		text += goOn(true)
+		text += anew
 	}
-	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}}}
+	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}, lost: true}}
 }
 
 func (r *runner) hold(jobs ...journal.Held) {
@@ -157,17 +158,19 @@ func (it *item) names(id string) bool {
 	return slices.ContainsFunc(it.jobs, func(job journal.Held) bool { return job.ID == id })
 }
 
-func (r *runner) runsOn() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	jobs := running(r.program.Background())
-	if slices.Equal(jobs, r.running) {
-		return
+func (r *runner) runsOn(listed []journal.Held) (changed bool) {
+	jobs := slices.Clone(listed)
+	r.listed = listed
+	if len(r.queue) > 0 {
+		for _, job := range r.running {
+			if !slices.ContainsFunc(jobs, func(runs journal.Held) bool { return runs.ID == job.ID }) {
+				jobs = append(jobs, job)
+			}
+		}
 	}
+	changed = !slices.Equal(jobs, r.running)
 	r.running = jobs
-	if r.turn == nil {
-		r.saveRunning()
-	}
+	return changed
 }
 
 func running(jobs []Job) (held []journal.Held) {
@@ -208,7 +211,7 @@ func (r *runner) stoppedFromOutside(job string) bool {
 	if r.turn != nil {
 		return r.turn.stopped || r.turn.overdue != nil
 	}
-	last, _ := r.journal.LastEnd()
+	last, _ := r.journal.LastWork()
 	return last.Reason == launcherwire.EndReasonStopped
 }
 
@@ -245,22 +248,25 @@ func (r *runner) unheard() []*item {
 }
 
 func (r *runner) before(t *turn, unheard []*item) []acp.ContentBlock {
-	if len(t.blocks) > 0 && t.blocks[0].Text != nil && strings.HasPrefix(strings.TrimSpace(t.blocks[0].Text.Text), "/") {
+	// Words before a command of the program would make it a prompt to the model. A text that begins with a path is a plain
+	// message. Before the program has listed its commands, each text that begins with "/" counts as a command.
+	if name := commandIn(t.blocks); t.kind == journal.KindCompact || r.commands[name] || r.commands == nil && name != "" {
 		return nil
 	}
-	var quiet []*item
+	var items []*item
 	var lines []string
 	for _, it := range r.items {
-		if it.quiet && (it.tried == nil || slices.Contains(unheard, it)) {
-			quiet, lines = append(quiet, it), append(lines, it.blocks[0].Text.Text)
+		if it.quiet && (it.tried == nil || slices.Contains(unheard, it)) ||
+			it.lost && !it.sought && r.journal.Message(it.id).State == journal.MessageUnknown {
+			items, lines = append(items, it), append(lines, it.blocks[0].Text.Text)
 		}
 	}
-	if len(quiet) == 0 {
+	if len(items) == 0 {
 		return nil
 	}
 	note := []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
-	t.notes = quiet
-	for _, it := range quiet {
+	t.notes = items
+	for _, it := range items {
 		it.tried = t
 		r.given(it, t, t.id, true)
 	}
@@ -300,7 +306,7 @@ func (r *runner) nextItem() func() {
 		}
 		switch {
 		case it.told:
-			if last, _ := r.journal.LastEnd(); it.untold != nil && t == nil && it.asked != last.Turn {
+			if last, _ := r.journal.LastWork(); it.untold != nil && t == nil && it.asked != last.Turn {
 				it.asked = last.Turn
 				return func() { r.startFor(it) }
 			}
@@ -309,10 +315,12 @@ func (r *runner) nextItem() func() {
 			r.seek(it, func() bool { return r.settled(it) })
 		case it.quiet, message.State == journal.MessageStopped, t != nil && it.passed == t:
 		case it.held:
-		case r.starts():
+		case r.starts(it):
 			return func() { r.startFor(it) }
 		case r.asksLater(it): // The verdict on the turn that runs takes the place of this question.
-		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped && t.overdue == nil:
+		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.asked && t.ending == nil && !t.stopped && t.overdue == nil:
+			// A turn that has not asked the model is no work yet, such as a command that the program answers itself: a word
+			// steered into it would start work, and only starts decides that.
 			session := r.session
 			return func() { r.steer(it, t, session) }
 		}
@@ -320,9 +328,9 @@ func (r *runner) nextItem() func() {
 	return nil
 }
 
-func (r *runner) starts() bool {
+func (r *runner) starts(it *item) bool {
 	retry, _ := r.journal.Retry()
-	return r.session != nil && !r.closing && r.free() && !r.owes() && retry.Failures == 0
+	return r.session != nil && !r.closing && r.free() && !r.owes() && retry.Failures == 0 && !(it.lost && r.journal.Halted())
 }
 
 func (r *runner) startFor(it *item) {
@@ -336,8 +344,8 @@ func (r *runner) startFor(it *item) {
 	case !slices.Contains(r.items, it): // A later turn took a waiting question back.
 	case len(blocks) == 0, r.asksLater(it) && r.reported():
 		r.went(it)
-	case it.told:
-	case r.starts():
+	case it.told, it.sought, !slices.Contains(r.items, it):
+	case r.starts(it):
 		it.blocks = blocks
 		err = r.begin(journal.KindWork, it.id, blocks)
 		if errors.Is(err, ErrAdmissionClosed) {
@@ -364,6 +372,9 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 		_ = backoff.Sleep(r.life, retryDelay)
 		return
 	}
+	r.mu.Lock()
+	r.gave[sent] = t
+	r.mu.Unlock()
 	err = session.Steer(r.life, it.blocks, map[string]any{legionacp.KeyMessageID: sent})
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -391,19 +402,19 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 func (r *runner) given(it *item, t *turn, sent string, inside bool) {
 	r.hub.Message(acphub.Message{ID: it.id, Actor: legionacp.ActorLegion, Blocks: it.blocks})
 	it.soon = inside
-	went, ended := time.Now(), time.Time{}
+	went, note, ended := time.Now(), sent == t.id, time.Time{}
 	r.seek(it, func() bool {
 		over := !t.runs()
 		if over && ended.IsZero() {
 			ended = time.Now()
 		}
 		shown, there, read := r.shows(it.id, t.conversation, []string{sent})
-		if !there && !(over && it.quiet && t.answered()) {
+		if !there && !(over && note && t.answered()) {
 			return over && read && inside && time.Since(ended) >= latestRow && r.notIn(it)
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if there && !r.prove(it.id, nil, r.lineOf(it, t, shown, went)) {
+		if there && !r.prove(it.id, nil, r.lineOf(t, note, shown, went)) {
 			return false
 		}
 		r.went(it)
@@ -414,9 +425,9 @@ func (r *runner) given(it *item, t *turn, sent string, inside bool) {
 	})
 }
 
-func (r *runner) lineOf(it *item, t *turn, shown Shown, went time.Time) written {
+func (r *runner) lineOf(t *turn, note bool, shown Shown, went time.Time) written {
 	line := r.partOf(shown, t.blocks)
-	if it.quiet && line.Message != "" {
+	if note && line.Message != "" {
 		line.Block, line.Blocks = line.Block-1, 1
 	}
 	line.At = went

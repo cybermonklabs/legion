@@ -3,8 +3,9 @@ package driver
 import (
 	"encoding/json"
 	"fmt"
+	"iter"
 	"regexp"
-	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -13,10 +14,13 @@ import (
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-func (s *session) translate(ev event.Event) (core.Event, error) {
+func (s *session) translate(ev replayEvent, previous event.RefusalStreak) (core.Event, error) {
+	if err := ev.CheckLayout(); err != nil {
+		return nil, err
+	}
 	switch ev.Kind {
 	case event.KindInput:
-		in, err := event.Decode[event.Input](ev.Body)
+		in, err := s.window.Input(ev.Event)
 		if err != nil {
 			return nil, err
 		}
@@ -39,7 +43,7 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 		if b.Reason == event.ReasonNothingToCompact {
 			return nil, nil
 		}
-		return core.CompactFailed{}, nil
+		return core.CompactFailed{HistoryRefused: b.HistoryRefusalSeq != 0}, nil
 	case event.KindTurnStarted:
 		b, err := event.Decode[event.TurnStarted](ev.Body)
 		if err != nil {
@@ -47,7 +51,7 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 		}
 		return core.TurnStarted{Seq: ev.Seq, Turn: int64(b.Turn)}, nil
 	case event.KindModelReply:
-		r, err := event.Decode[event.ModelReply](ev.Body)
+		r, err := ev.modelReply()
 		if err != nil {
 			return nil, err
 		}
@@ -56,9 +60,20 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 			if !ok {
 				return nil, nil
 			}
-			return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Fault: fault}, nil
+			return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Fault: fault, RequestSeq: r.RequestSeq}, nil
 		}
-		return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Calls: s.replyToolCalls(r.Items), Final: true}, nil
+		out := core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), RequestSeq: r.RequestSeq}
+		if r.Finish == string(event.CodeOutputLimit) {
+			out.Fault = core.FaultOutputLimit
+			return out, nil
+		}
+		streak, refused := sdkRefusals(r.Items, previous)
+		out.Calls = s.replyToolCalls(r.Items)
+		out.Final = !refused && r.Finish != "pause_turn"
+		if refused && len(out.Calls) == 0 && streak.Count >= refusalLimit {
+			out.Fault = core.FaultRefusedLoop
+		}
+		return out, nil
 	case event.KindToolPlanned:
 		b, err := event.Decode[event.ToolPlanned](ev.Body)
 		if err != nil {
@@ -72,7 +87,7 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 		}
 		return core.ToolStarted{Seq: ev.Seq, Call: core.CallID(b.CallID)}, nil
 	case event.KindToolResult:
-		b, err := event.Decode[event.ToolResult](ev.Body)
+		b, err := ev.toolResult()
 		if err != nil {
 			return nil, err
 		}
@@ -126,26 +141,36 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 }
 
 func (s *session) replyToolCalls(items []event.Item) []core.ToolCall {
-	answered := map[string]bool{}
-	for _, item := range items {
-		if item.Type == event.ItemFunctionCallOutput {
-			answered[item.CallID] = true
-		}
-	}
 	var calls []core.ToolCall
-	for _, item := range items {
-		if item.Type != event.ItemFunctionCall || item.CallID == "" || answered[item.CallID] {
-			continue
-		}
+	for item := range unansweredCalls(items) {
 		id := core.CallID(item.CallID)
 		planned, ok := s.planned[id]
 		if !ok {
-			planned, _ = s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
+			planned, _ = s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.base)
 		}
 		s.replyCalls[id] = item
 		calls = append(calls, core.ToolCall{ID: id, Placement: corePlacement(planned.Placement)})
 	}
 	return calls
+}
+
+func unansweredCalls(items []event.Item) iter.Seq[event.Item] {
+	return func(yield func(event.Item) bool) {
+		var answered map[string]bool
+		for _, item := range items {
+			if item.Type == event.ItemFunctionCallOutput {
+				if answered == nil {
+					answered = make(map[string]bool)
+				}
+				answered[item.CallID] = true
+			}
+		}
+		for _, item := range items {
+			if item.Type == event.ItemFunctionCall && item.CallID != "" && !answered[item.CallID] && !yield(item) {
+				return
+			}
+		}
+	}
 }
 
 func terminalReplies(tail []event.Event) map[int64]core.Fault {
@@ -158,12 +183,22 @@ func terminalReplies(tail []event.Event) map[int64]core.Fault {
 		if err != nil || r.Fault == nil {
 			continue
 		}
+		if r.Fault.HistoryRefusal == event.HistoryRefusedPlain {
+			out[ev.Seq] = core.FaultHistoryRefused
+		}
 	later:
 		for _, next := range tail[i+1:] {
 			switch next.Kind {
 			case event.KindModelReply:
 				n, err := event.Decode[event.ModelReply](next.Body)
 				if err == nil && n.Turn == r.Turn && n.Step == r.Step {
+					delete(out, ev.Seq)
+					break later
+				}
+			case event.KindCancelApplied:
+				n, err := event.Decode[event.CancelApplied](next.Body)
+				if err == nil && n.Turn == r.Turn {
+					delete(out, ev.Seq)
 					break later
 				}
 			case event.KindTurnEnded:
@@ -180,35 +215,68 @@ func terminalReplies(tail []event.Event) map[int64]core.Fault {
 
 var callIDChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
-const maxModelCallID = 96
+const maxWireCallID = 64
 
 func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Block {
-	out := slices.Clone(blocks)
-	renamed := map[string]string{}
+	first := 0
+	for first < len(blocks) && blocks[first].Kind != agentloop.ToolCallBlock && blocks[first].Kind != agentloop.ToolResultBlock {
+		first++
+	}
+	if first == len(blocks) {
+		return blocks
+	}
+	prefix := fmt.Sprintf("t%ds%d_", turn, step)
+	out := make([]agentloop.Block, first, len(blocks))
+	copy(out, blocks)
+	type namedID struct{ id, name string }
+	type callKey struct {
+		namedID
+		args string
+	}
+	seen := map[callKey]bool{}
+	firstID := map[string]string{}
+	named := map[namedID]string{}
 	used := map[string]bool{}
-	for i, b := range out {
-		if b.Kind != agentloop.ToolCallBlock {
+	for _, b := range blocks[first:] {
+		switch b.Kind {
+		case agentloop.ToolResultBlock:
+			continue
+		case agentloop.ToolCallBlock:
+			key := namedID{b.ToolCallID, b.Name}
+			exact := callKey{key, string(b.Input)}
+			if seen[exact] {
+				continue
+			}
+			seen[exact] = true
+			own := callIDChars.ReplaceAllString(b.ToolCallID, "_")
+			id := prefix + own[:min(len(own), maxWireCallID-len(prefix))]
+			for n := 2; used[id]; n++ {
+				suffix := "_" + strconv.Itoa(n)
+				id = prefix + own[:min(len(own), maxWireCallID-len(prefix)-len(suffix))] + suffix
+			}
+			used[id] = true
+			if firstID[key.id] == "" {
+				firstID[key.id] = id
+			}
+			if named[key] == "" {
+				named[key] = id
+			}
+			b.ToolCallID = id
+		}
+		out = append(out, b)
+	}
+	for _, b := range blocks[first:] {
+		if b.Kind != agentloop.ToolResultBlock {
 			continue
 		}
-		own := callIDChars.ReplaceAllString(b.ToolCallID, "_")
-		if len(own) > maxModelCallID {
-			own = own[:maxModelCallID]
+		id := named[namedID{b.ToolCallID, b.Name}]
+		if id == "" && b.Name == "" {
+			id = firstID[b.ToolCallID]
 		}
-		id := fmt.Sprintf("t%ds%d_%s", turn, step, own)
-		for n := 2; used[id]; n++ {
-			id = fmt.Sprintf("t%ds%d_%s_%d", turn, step, own, n)
-		}
-		used[id] = true
-		if _, ok := renamed[b.ToolCallID]; !ok {
-			renamed[b.ToolCallID] = id
-		}
-		out[i].ToolCallID = id
-	}
-	for i, b := range out {
-		if b.Kind == agentloop.ToolResultBlock {
-			if id, ok := renamed[b.ToolCallID]; ok {
-				out[i].ToolCallID = id
-			}
+		if used[id] {
+			delete(used, id)
+			b.ToolCallID = id
+			out = append(out, b)
 		}
 	}
 	return out
@@ -251,6 +319,9 @@ var turnCodes = []struct {
 	{event.CodeProviderError, core.CodeProviderError},
 	{event.CodeRefusedLoop, core.CodeRefusedLoop},
 	{event.CodeClosed, core.CodeClosed},
+	{event.CodeOutputLimit, core.CodeOutputLimit},
+	{event.CodeStepLimit, core.CodeStepLimit},
+	{event.CodeHistoryRefused, core.CodeHistoryRefused},
 }
 
 func coreCode(c event.TurnCode) (core.TurnCode, error) {
@@ -281,6 +352,10 @@ func faultOf(c event.TurnCode) core.Fault {
 		return core.FaultModelRefused
 	case event.CodeRefusedLoop:
 		return core.FaultRefusedLoop
+	case event.CodeStepLimit:
+		return core.FaultStepLimit
+	case event.CodeHistoryRefused:
+		return core.FaultHistoryRefused
 	}
 	return core.FaultProviderError
 }

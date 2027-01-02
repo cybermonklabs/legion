@@ -118,6 +118,71 @@ bun_test(
     ],
 )
 
+bun_test(
+    name = "bun_test_tmux_proof_github",
+    size = "small",
+    srcs = ["tmux-proof-github.test.ts"],
+    bun_args = ["scripts/e2e/lib/tmux-proof-github.test.ts"],
+    data = [
+        "rig.sh",
+        "script-functions.ts",
+        "tmux-proof.sh",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
+bun_test(
+    name = "bun_test_tmux_proof_plan",
+    size = "small",
+    srcs = ["tmux-proof-plan.test.ts"],
+    bun_args = ["scripts/e2e/lib/tmux-proof-plan.test.ts"],
+    data = [
+        "script-functions.ts",
+        "tmux-proof.sh",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
+bun_test(
+    name = "bun_test_tmux_proof_review_setting",
+    size = "small",
+    srcs = ["tmux-proof-review-setting.test.ts"],
+    bun_args = ["scripts/e2e/lib/tmux-proof-review-setting.test.ts"],
+    data = [
+        "script-functions.ts",
+        "tmux-proof.sh",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
+bun_test(
+    name = "bun_test_tmux_proof_tree_close",
+    size = "small",
+    srcs = ["tmux-proof-tree-close.test.ts"],
+    bun_args = ["scripts/e2e/lib/tmux-proof-tree-close.test.ts"],
+    data = [
+        "script-functions.ts",
+        "tmux-proof.sh",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
 tool_harness_test(
     name = "loopback_dsn_test",
     size = "small",
@@ -219,6 +284,17 @@ harness_test(
         "//packages/dispatch:e2e/tools/reference/prof.py",
         "//scripts:e2e_files",
     ],
+)
+
+bun_test(
+    name = "bun_test_agent_run",
+    size = "small",
+    srcs = ["agent-run.test.ts"],
+    bun_args = ["scripts/e2e/lib/agent-run.test.ts"],
+    data = ["agent-run.sh"],
+    directory = "",
+    script = None,
+    tools = ["jq"],
 )
 
 bun_test(
@@ -556,6 +632,7 @@ tool_harness_test(
         "git",
         "jq",
         "pyyaml",
+        "tar",
     ],
 )
 

@@ -46,6 +46,18 @@ const (
 	CipherTokenDirName       = ".cipher-token"
 )
 
+// ProvisionTokenFile is the store-token file that holds the GitHub token the workspace provision
+// clones and fetches with, and ProvisionTokenFileEnv the variable that names its path to `legion
+// workspace-init provision`. An actor's adoption carries the token; its launcher writes it under
+// its own roles directory, which the actor's template sets and the daemon cannot name, so the
+// launcher adds that variable to the provision's environment. It names each other file an actor's
+// adoption carries for the provision, NAME, in NAME_FILE the same way, as the git origin's CA
+// bundle (workspace.GitOriginCASecret) in workspace.GitOriginCAFileVariable.
+const (
+	ProvisionTokenFile    = "LEGION_PROVISION_TOKEN"
+	ProvisionTokenFileEnv = ProvisionTokenFile + "_FILE"
+)
+
 // cipherTokenCheck is how often the actor's launcher reads the cipher token again: a read before the
 // token's renewal answers the token it holds, and one after it fetches a fresh token and writes it.
 const cipherTokenCheck = time.Minute
@@ -89,6 +101,8 @@ type poolLink struct {
 	tokens   func(ctx context.Context, fresh bool) (string, error)
 	connects int
 	roles    []string
+	addRoles func([]string)
+	added    []string
 	// cipher is the source of the actor token for Cipher's audience, from the cipher token route
 	// the first adoption named; nil until then, and in a warm pod.
 	cipher *actorTokenSource
@@ -156,6 +170,23 @@ func (p *poolLink) adoptedRoles() []string {
 	return slices.Clone(p.roles)
 }
 
+func (p *poolLink) provisionedIssue() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.provisioned {
+		return ""
+	}
+	return p.issue
+}
+
+func (p *poolLink) helloActivation() string {
+	activation, err := p.currentActivation()
+	if err != nil {
+		p.logf("launcher: UNKNOWN: the actor's activation could not be read: %v; the hello names no activation", err)
+	}
+	return activation
+}
+
 // run serves the pool connection on a goroutine of its own until ctx ends, redialling between
 // connections as a role's launcher does (manager.serveUntil), with the same dial, so a wss://
 // address reaches the daemon over TLS here too, and answers a channel closed once that goroutine
@@ -216,6 +247,9 @@ func (p *poolLink) serve(ctx context.Context, address string, dial transport.Dia
 func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) (acknowledged bool, err error) {
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{Token: p.token, Sandbox: p.cfg.Sandbox, PodUID: p.cfg.PodUID, LauncherID: p.launcherID, Pool: !p.actor, Actor: p.actor}
+	if p.actor {
+		hello.ActivationUID, hello.AdoptedIssue, hello.AdoptedRoles = p.helloActivation(), p.provisionedIssue(), p.adoptedRoles()
+	}
 	if err := writer.WriteFrame(hello); err != nil {
 		return false, fmt.Errorf("hello: %w", err)
 	}
@@ -267,6 +301,7 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 		// the adoption it is the token of; a write that failed starts them all the same, and the
 		// daemon's next adoption on the next connection finds the pod adopted.
 		p.markReady()
+		p.startAdded()
 		if err != nil {
 			return true, fmt.Errorf("answer launcher_adopt: %w", err)
 		}
@@ -274,11 +309,12 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 }
 
 // adopt handles one adoption. It refuses, writing nothing, a frame Validate refuses, one of
-// another issue or workspace than the pod's first adoption named, and one whose roles are not
-// exactly the roles this launcher serves; otherwise it writes every file the frame carries
-// (writeAdoption) and, until one has succeeded, runs the workspace provision (provision). A
-// provision that failed leaves the pod adopted for the issue, so the daemon's next adoption of it
-// runs the provision again; until one succeeds no role starts.
+// another issue or workspace than the pod's first adoption named, a warm pod's whose roles are not
+// exactly the roles its launcher serves, and an actor's that leaves out a role its launcher serves;
+// otherwise it writes every file the frame carries (writeAdoption) and, until one has succeeded,
+// runs the workspace provision (provision). A provision that failed leaves the pod adopted for the
+// issue, so the daemon's next adoption of it runs the provision again; until one succeeds no role
+// starts. The roles an actor's later adoption adds start once its answer is written (startAdded).
 func (p *poolLink) adopt(ctx context.Context, f shimwire.LauncherAdopt) shimwire.LauncherAdoptResult {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -303,14 +339,14 @@ func (p *poolLink) adopt(ctx context.Context, f shimwire.LauncherAdopt) shimwire
 		named = append(named, role)
 	}
 	slices.Sort(named)
-	served := slices.Sorted(slices.Values(p.cfg.Roles))
+	var added []string
 	if p.actor {
-		served = p.roles
-		if served == nil {
-			served = named
+		if left := slices.DeleteFunc(slices.Clone(p.roles), func(role string) bool { return slices.Contains(named, role) }); len(left) > 0 {
+			return refuse(fmt.Errorf("launcher: the adoption names the roles %s, and this actor runs %s too, which it serves for its whole life; nothing was written",
+				strings.Join(named, ", "), strings.Join(left, ", ")))
 		}
-	}
-	if !slices.Equal(named, served) {
+		added = slices.DeleteFunc(slices.Clone(named), func(role string) bool { return slices.Contains(p.roles, role) })
+	} else if served := slices.Sorted(slices.Values(p.cfg.Roles)); !slices.Equal(named, served) {
 		return refuse(fmt.Errorf("launcher: the adoption names the roles %s, and this pod runs %s; nothing was written",
 			strings.Join(named, ", "), strings.Join(served, ", ")))
 	}
@@ -319,9 +355,9 @@ func (p *poolLink) adopt(ctx context.Context, f shimwire.LauncherAdopt) shimwire
 			return refuse(err)
 		}
 	}
-	if p.actor && p.roles == nil {
+	if len(added) > 0 {
 		slots := p.cfg
-		slots.Roles = named
+		slots.Roles = added
 		if err := prepareRoleFiles(slots, podTokenFileOf(p.cfg)); err != nil {
 			return refuse(err)
 		}
@@ -341,7 +377,27 @@ func (p *poolLink) adopt(ctx context.Context, f shimwire.LauncherAdopt) shimwire
 		}
 		p.provisioned = true
 	}
+	if p.addRoles != nil {
+		p.added = append(p.added, added...)
+	}
 	return shimwire.LauncherAdoptResult{ID: f.ID, Issue: p.issue, OK: true}
+}
+
+func (p *poolLink) watchRoles(add func([]string)) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.addRoles = add
+	return slices.Clone(p.roles)
+}
+
+func (p *poolLink) startAdded() {
+	p.mu.Lock()
+	add, added := p.addRoles, p.added
+	p.added = nil
+	p.mu.Unlock()
+	if add != nil && len(added) > 0 {
+		add(added)
+	}
 }
 
 // startCipherToken fetches the actor token for Cipher's audience from origin, the cipher token
@@ -363,14 +419,19 @@ func (p *poolLink) startCipherToken(ctx context.Context, origin string) error {
 		return fmt.Errorf("launcher: write the actor token for Cipher to %s: %w", file, err)
 	}
 	p.cipher = source
-	go p.keepCipherToken(ctx, source, token)
+	mirrored := token
+	if err := p.mirrorCipherToken(token); err != nil {
+		p.logf("launcher: %v; an enrolled role's shim reads no fresh token there until the next check", err)
+		mirrored = ""
+	}
+	go p.keepCipherToken(ctx, source, token, mirrored)
 	return nil
 }
 
 // keepCipherToken writes each fresh actor token for Cipher's audience over the last one until ctx
 // ends. A fetch or a write that fails leaves the last token in place and is tried again at the next
 // check.
-func (p *poolLink) keepCipherToken(ctx context.Context, source *actorTokenSource, written string) {
+func (p *poolLink) keepCipherToken(ctx context.Context, source *actorTokenSource, written, mirrored string) {
 	clk := p.clock
 	if clk == nil {
 		clk = clock.Real()
@@ -388,15 +449,30 @@ func (p *poolLink) keepCipherToken(ctx context.Context, source *actorTokenSource
 			}
 			continue
 		}
-		if token == written {
+		if token == written && token == mirrored {
 			continue
 		}
-		if err := writeAdopted(p.cfg.RolesDir, CipherTokenDirName+"/"+AgentSecretsTokenFile, token); err != nil {
-			p.logf("launcher: write the actor token for Cipher: %v; the roles keep the last token until the next check", err)
+		if token != written {
+			if err := writeAdopted(p.cfg.RolesDir, CipherTokenDirName+"/"+AgentSecretsTokenFile, token); err != nil {
+				p.logf("launcher: write the actor token for Cipher: %v; the roles keep the last token until the next check", err)
+				continue
+			}
+			written = token
+		}
+		if err := p.mirrorCipherToken(token); err != nil {
+			p.logf("launcher: %v; an enrolled role's shim keeps the last token until the next check", err)
 			continue
 		}
-		written = token
+		mirrored = token
 	}
+}
+
+func (p *poolLink) mirrorCipherToken(token string) error {
+	if err := writeAdopted(p.cfg.fixedRoot(), agentSecretsTokenDirName+"/"+AgentSecretsTokenFile, token); err != nil {
+		return fmt.Errorf("write the actor token for Cipher to %s, where an enrolled role's shim reads it: %w",
+			filepath.Join(p.cfg.fixedRoot(), agentSecretsTokenDirName, AgentSecretsTokenFile), err)
+	}
+	return nil
 }
 
 // markReady closes ready once an adoption's provision has succeeded (adopt), and does nothing
@@ -552,6 +628,11 @@ func (p *poolLink) provision(ctx context.Context, f shimwire.LauncherAdopt) erro
 	defer cancel()
 	cmd := exec.CommandContext(bounded, f.InitArgv[0], f.InitArgv[1:]...)
 	cmd.Env = slices.Clone(f.InitEnv)
+	if p.actor {
+		for _, name := range slices.Sorted(maps.Keys(f.Provision)) {
+			cmd.Env = append(cmd.Env, name+"_FILE="+filepath.Join(p.cfg.RolesDir, StoreTokenDirName, name))
+		}
+	}
 	cmd.Stdout, cmd.Stderr = p.stderr, p.stderr
 	killed := procgroup.Configure(cmd)
 	err := procgroup.Run(cmd, p.guard.starter())

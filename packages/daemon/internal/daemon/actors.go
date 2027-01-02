@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // actorReplayBound bounds the finish of each transition an earlier daemon recorded, at the actor runtime's build.
@@ -65,6 +67,9 @@ func readActors(cfg config.Config) (actorReads, error) {
 // runtime fills each start's spec, actor, workspace and session. The operator's variables are the
 // block's env, by name, as a pod's are its pod.env. Each role enrolls with Cipher, the secrets broker
 // at the block's egress.cipher_api, and keeps its broker key where a pod's enrolled role keeps it.
+// The addresses a role is told are the ones an actor reaches through the egress gateway, from the
+// block: the daemon's config names the daemon's own addresses (daemon_url, envoy_url, nats_urls,
+// dispatch_url), which are cluster-local and which no actor reaches.
 func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 	operator := make([]string, 0, len(block.Env))
 	for _, name := range slices.Sorted(maps.Keys(block.Env)) {
@@ -76,10 +81,10 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 		GH:                    workerImageTools.GH,
 		BootTimeout:           cfg.WorkerBootTimeout,
 		RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
-		DaemonURL:             cfg.DaemonURL,
-		EnvoyURL:              cfg.EnvoyURL,
-		NATSURLs:              cfg.NatsURLs,
-		DispatchURL:           cfg.DispatchURL,
+		DaemonURL:             actorDaemonURL(block),
+		EnvoyURL:              block.Egress.EnvoyListener.Origin(),
+		NATSURLs:              []string{"wss://" + block.Egress.EnvoyWSS.String()},
+		DispatchURL:           block.Egress.Dispatch.Origin(),
 		LeakCheck:             cfg.LeakCheck,
 		AgentSecretsURL:       block.CipherAudience(),
 		AgentSecretsKeyDir:    sandbox.AgentSecretsKeyDir,
@@ -89,7 +94,16 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 		SessionDSNFile:        block.SessionDSNFile,
 		Operator:              operator,
 		RoleConfigFiles:       cfg.RoleConfigFiles,
+		Codex:                 actorstart.Codex{BaseURL: block.Env[runtime.CodexURLVariable], Model: block.Env[runtime.CodexModelVariable]},
 	}
+}
+
+// actorDaemonURL is the daemon's API as a role in an actor calls it: HTTPS to the worker stream's
+// DNS name, which the egress gateway passes through to the daemon's API server, where the daemon
+// serves its API and its worker stream on one TLS listener. A role's clients trust the system's
+// roots, so the certificate at that name must chain to them.
+func actorDaemonURL(block *config.Actors) string {
+	return "https://" + block.WorkerStreamHost
 }
 
 // actorWorkerStream is the worker stream's address as an actor dials it: WSS to the stream's DNS
@@ -109,7 +123,8 @@ func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.L
 		return nil
 	}
 	p.actorOperators = reads.operators
-	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log, ownJob: p.ownJobPods}
+	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log, ownJob: p.ownJobPods, serving: p.repositories.serving,
+		githubAPI: o.githubAPI, served: p.repositories.servesRepository, installed: p.installed, left: p.left, launchReads: p.launchReads}
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		factory.agentRuns = nil
 		if runs != nil {
@@ -122,18 +137,54 @@ func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.L
 
 // actorFactory builds the actor runtime when the supervision opens.
 type actorFactory struct {
-	cfg       config.Config
-	reads     actorReads
-	project   string // the daemon's project token, which MergedHeads reads the project by
-	log       *slog.Logger
-	agentRuns *taskwayRuns
-	ownJob    *ownJobPods // the daemon's one read of own-job waits, which holds an actor from a suspend
+	cfg         config.Config
+	reads       actorReads
+	project     string // the daemon's project token, which MergedHeads reads the project by
+	log         *slog.Logger
+	agentRuns   *taskwayRuns
+	ownJob      *ownJobPods // the daemon's one read of own-job waits, which holds an actor from a suspend
+	serving     func(ghrepo.Repository) ghrepo.Repository
+	tokens      actors.ProvisionTokens
+	githubAPI   string
+	leakCheck   actors.LeakCheckReader
+	served      func(ghrepo.Repository) bool
+	installed   *appauth.Installed
+	left        *appauth.LeftOut
+	launchReads *appauth.LaunchReads
+	github      actors.GitHubCredentials
+	roleApps    appauth.RoleApps
 }
 
-func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ string, _ appauth.Source, _ appauth.RoleApps,
+type actorGitHub struct {
+	bundles    func() *appauth.Bundles
+	controller runtime.ControllerCredential
+	repository appauth.RepositoryCredential
+}
+
+func (g actorGitHub) Role(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	return g.bundles().Bundle(ctx, issue, role, repo)
+}
+
+func (g actorGitHub) Controller(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
+	return g.controller(ctx, defaultOwner)
+}
+
+func (g actorGitHub) Repository(ctx context.Context, role runtime.TaskGitHubRole, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	return g.repository(ctx, appauth.RepositoryLeaseRole{App: appauth.AppRole(role.App), Profile: role.Profile}, repo)
+}
+
+func (g actorGitHub) OutsideTask(ctx context.Context, loc runtime.Locator) (*appauth.OutsideTaskLease, error) {
+	return g.bundles().ReadOutsideTask(ctx, loc)
+}
+
+func (g actorGitHub) OutsideTaskBundle(ctx context.Context, lease appauth.OutsideTaskLease) (ghconfig.Bundle, error) {
+	return g.bundles().OutsideTaskBundle(ctx, lease)
+}
+
+func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ string, apps appauth.Source, roleApps appauth.RoleApps,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 	_ func() bool) (runtime.Runtime, error) {
-	client, conn, err := substrate.DialControl(ctx, f.reads.block.APIAddress, f.reads.block.APIAudience)
+	client, conn, err := substrate.DialControl(substrate.Control{Origin: f.reads.block.APIAddress, TokenFile: f.reads.block.APITokenFile})
 	if err != nil {
 		return nil, fmt.Errorf("dial Agent Substrate at runtime.actors.api_address %s: %w", f.reads.block.APIAddress, err)
 	}
@@ -141,6 +192,17 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 		<-ctx.Done()
 		_ = conn.Close()
 	}()
+	f.roleApps = roleApps
+	if apps != nil {
+		f.tokens = newImplementTokens(apps, f.serving)
+		f.leakCheck = leakCheckSource(apps, f.githubAPI, f.cfg.LeakCheck)
+		renames := f.cfg.RepositoryRenames
+		f.github = actorGitHub{
+			bundles:    appauth.GitHubBundles(apps, f.served, renames, f.installed, f.left, roleApps, f.log),
+			controller: f.launchReads.ControllerCredential(apps, f.served, renames, f.installed, f.left, f.log),
+			repository: appauth.GitHubRepositoryCredential(apps, f.serving),
+		}
+	}
 	alerts, err := alertRouteFromEnvironment(ctx, f.log, f.cfg.Project)
 	if err != nil {
 		return nil, err
@@ -174,10 +236,31 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		MergedHeads: func(ctx context.Context, issue string) ([]string, error) {
 			return st.MergedHeads(ctx, f.project, issue)
 		},
-		OwnJobWaits:   f.ownJob.holds,
-		Alerts:        alerts,
-		ProbeInterval: f.cfg.ProbeInterval,
-		Log:           f.log,
+		OwnJobWaits:       f.ownJob.holds,
+		Alerts:            alerts,
+		ProbeInterval:     f.cfg.ProbeInterval,
+		Log:               f.log,
+		Tokens:            f.tokens,
+		LeakCheck:         f.leakCheck,
+		GitHub:            f.github,
+		RepositoryRenames: f.cfg.RepositoryRenames,
+		PlanAgents: func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error) {
+			return st.PlanAgents(ctx, f.project, issue)
+		},
+		HeldSlots: func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error) {
+			claims, err := st.IssueClaims(ctx, f.project, issue)
+			if err != nil {
+				return nil, err
+			}
+			return heldSlots(claims), nil
+		},
+		TaskBranches: func(ctx context.Context, issue string) ([]string, error) {
+			return st.RunningTaskBranches(ctx, f.project, issue)
+		},
+		ClaimProcess: func(ctx context.Context, token claim.Token) (actors.StoredProcess, bool, error) {
+			return storedProcess(st.ReadClaim(ctx, token))
+		},
+		RoleApps: f.roleApps,
 	}
 	if f.agentRuns != nil {
 		opts.AgentRuns = f.agentRuns
@@ -186,6 +269,27 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		opts.Rescue = f.reads.operators.rescue
 	}
 	return opts
+}
+
+func heldSlots(claims []supervise.Claim) map[claim.Agent]claim.Role {
+	held := map[claim.Agent]claim.Role{}
+	for _, c := range claims {
+		if slot, ok := c.Token.Slot(); ok && c.Role != "" && !supervise.ClaimOver(&c) {
+			held[slot] = c.Role
+		}
+	}
+	return held
+}
+
+func storedProcess(c supervise.Claim, found bool, err error) (actors.StoredProcess, bool, error) {
+	if err != nil || !found || c.Locator == nil || !c.ProcessEndedAt().IsZero() {
+		return actors.StoredProcess{}, false, err
+	}
+	process := actors.StoredProcess{Locator: *c.Locator, Role: c.Role}
+	if c.WorkingRepository != nil {
+		process.Repository = *c.WorkingRepository
+	}
+	return process, true, nil
 }
 
 // actorOwners is the actor runtime's owner store over the daemon's store: the records of the
@@ -288,11 +392,11 @@ func (a actorOwners) MarkDeleted(ctx context.Context, uid string, reason actors.
 	return ownerOf(closed), nil
 }
 
-// RecordActor writes what a lifecycle response said of the actor into its record, at revision: its activation and
-// the names of its volumes.
-func (a actorOwners) RecordActor(ctx context.Context, uid string, revision int64, activation string, volumes []string) (actors.Owner, error) {
+// RecordActor writes what the record is to hold of the actor's lifecycle responses, at revision: its activation, the
+// names of its volumes and the WorkerPool of its last worker.
+func (a actorOwners) RecordActor(ctx context.Context, uid string, revision int64, answer actors.Answer) (actors.Owner, error) {
 	changed, err := a.st.ChangeActorOwner(ctx, a.project, uid, revision, func(state store.ActorOwnerState) (store.ActorOwnerState, error) {
-		state.ActivationUID, state.Volumes = activation, slices.Clone(volumes)
+		state.ActivationUID, state.Volumes, state.WorkerPool = answer.Activation, slices.Clone(answer.Volumes), answer.WorkerPool
 		return state, nil
 	})
 	if err != nil {
@@ -316,7 +420,7 @@ func ownerOf(o store.ActorOwner) actors.Owner {
 	}
 	return actors.Owner{
 		Atespace: o.Atespace, Name: o.Name, UID: o.UID, RequestID: o.CreateRequestID, Kind: actors.OwnerKind(o.Kind), Key: o.Key,
-		Template: o.Template, Activation: o.ActivationUID, Volumes: slices.Clone(o.Volumes),
+		Template: o.Template, Activation: o.ActivationUID, Volumes: slices.Clone(o.Volumes), WorkerPool: o.WorkerPool,
 		DeleteReason: reason, Revision: o.Revision, CreatedAt: o.CreatedAt,
 	}
 }

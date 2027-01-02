@@ -263,6 +263,7 @@ func TestAMoveOfAnUnknownStartBringsItsGap(t *testing.T) {
 	require.Equal(t, mailrules.LogPosition{LogID: "log-b." + lossValue, LogSeq: 3}, r.firstListAfter("ses_b", elsewhere))
 	require.Len(t, r.gaps("ses_a"), 1)
 	require.Len(t, r.gaps("ses_b"), 1)
+	require.Nil(t, r.record("ses_a").MaybeUpTo, "nobody else has read this mailbox")
 }
 
 func TestOnlyALossSinceTheMoveBringsAGap(t *testing.T) {

@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -138,7 +137,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	}
 	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
 	if s.runsAgentProgram(c, spec.Backend) {
-		spec.AgentProgram = shimwire.AgentProgramClaudeCode
+		spec.AgentProgram = runtime.Backends[runtime.Of(spec.Backend)].AgentProgram
 	}
 	return spec, nil
 }
@@ -159,23 +158,24 @@ func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrep
 }
 
 func (s specs) wayOfStart(ctx context.Context, c supervise.Claim) agentWay {
+	programOf := agentPrograms(s.agentRole, s.backendFor)
 	var way agentWay
 	if task, exact := taskLaunchFrom(ctx); exact && task.Way != nil {
 		way = *task.Way
-	} else if c.Role != claim.RoleController {
-		way = nextAgentWay(s.agentRole, s.runtime, c.Token, c.Role)
+	} else {
+		way = nextAgentWay(programOf, s.runtime, c.Token, c.ServedRole())
 	}
 	if way.oldPod != "" && s.oldPods != nil {
 		if told, _ := s.oldPods.Swap(c.Token, way.oldPod); told != way.oldPod {
 			s.log.Info("taskway: the launcher of this pod is too old to run the role's program; this start goes the old way, and the role moves with its next start in a new pod",
-				"claim", c.Token, "issue", c.Issue, "pod", way.oldPod, "program", shimwire.AgentProgramClaudeCode)
+				"claim", c.Token, "issue", c.Issue, "pod", way.oldPod, "program", programOf(c.ServedRole()))
 		}
 	}
 	return way
 }
 
 func (s specs) runsAgentProgram(c supervise.Claim, backend runtime.Backend) bool {
-	configured := s.way.program != "" && backend == runtime.BackendClaude
+	configured := s.way.program != "" && s.way.program == runtime.Backends[runtime.Of(backend)].AgentProgram
 	ordered := s.agentRun != nil && s.agentRun(c.Token, c.Generation)
 	return supervise.TaskByCommand(c, configured, ordered)
 }
@@ -211,6 +211,8 @@ func (s specs) resolveRole(ctx context.Context, c supervise.Claim) (claimRole, e
 	if err != nil {
 		return claimRole{}, fmt.Errorf("the role of %s: %w", c.Token, err)
 	}
+	// A start that carries no task keeps the program that the last start of this role had.
+	s.serveByCommand(c, c.SessionRun.ServesAs, &resolved)
 	return resolved, nil
 }
 
@@ -222,6 +224,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	task, exact := taskLaunchFrom(ctx)
 	spec := runtime.SpawnSpec{Env: map[string]string{}, Secrets: maps.Clone(s.secrets)}
 	var resolved claimRole
+	attests := exact && len(task.Definition.Attests) != 0
 	if !exact {
 		var err error
 		resolved, err = s.resolveRole(ctx, c)
@@ -263,7 +266,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err != nil {
 			return runtime.SpawnSpec{}, err
 		}
-		if !claim.IsBuiltin(c.Role) && task.Definition.RolePrompt == nil {
+		if attests || !claim.IsBuiltin(c.Role) && task.Definition.RolePrompt == nil {
 			spec.RoleType = string(resolved.def.Type)
 		}
 		if task.PreparePod != nil {
@@ -287,7 +290,8 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			spec.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: string(resolved.app), Profile: profile}
 		}
 	}
-	commits := resolved.commits
+	spec.ServesAs = resolved.servesAs
+	commits := resolved.commits && !attests
 	reviews := stepplan.ReviewWorker(c.Role, commits)
 	spec.Model, spec.Backend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
 	spec.PlanRole = resolved.source == stepplan.SourcePlan
@@ -296,7 +300,8 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	promptPaths, err := s.rolePromptPaths(c, resolved, repositoryRole.Mode)
+	attestingProducerRole := attests && resolved.commits
+	promptPaths, err := s.rolePromptPaths(c, resolved, repositoryRole.Mode, attestingProducerRole)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
@@ -364,6 +369,17 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		reach = RepositoriesClause(s.ownersOf(resolved.app))
 	}
 	addressing := addressingFragment(s.project, c, architect, retro, spec.Repository, spec.DefaultBranch, reach, corrected)
+	if attestingProducerRole {
+		addressing += " Check the assigned work at the revision in your task. Report the full revision and a pass or fail verdict."
+		if !attestsWithImplementationRole(task.Definition, task.Definition.Type) &&
+			attestsWithImplementationRole(task.Definition, string(resolved.def.Type)) &&
+			task.Definition.Merges != nil && *task.Definition.Merges && !s.runsAgentProgram(c, spec.Backend) {
+			addressing += " " + nativeResultPullInstruction
+		}
+	}
+	if attests {
+		addressing += " Run the applicable manual checks at the assigned revision. Do not pass work you wrote. For text-only cleanup that leaves behavior unchanged, get an independent subagent review of the edit before approval. If you rerun a check solely for cleanup, keep the tested revision. Return behavior changes or uncertain or disputed edits to the implementer."
+	}
 	if OwnsPlan(c) {
 		addressing += " " + DeploymentRolesFragment(s.ownersRepositoryRoles(ctx, c, spec.Repository, spec.DefaultBranch))
 		addressing += " " + ModelsFragment(s.models)
@@ -402,6 +418,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	maps.Copy(spec.Env, reviewerEnv)
 	if resolved.source == stepplan.SourcePlan && resolved.def.Type != "" {
 		spec.Env[runtime.RoleTypeVariable] = string(resolved.def.Type)
+	}
+	if retro {
+		spec.Env[runtime.GeneratedRetroVariable] = "1"
 	}
 	return spec, nil
 }
@@ -612,7 +631,7 @@ func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode promp
 	return composer.ControllerPromptPaths(headless)
 }
 
-func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode) ([]string, error) {
+func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode, attestingProducerRole bool) ([]string, error) {
 	composer, err := s.roleComposer(c, runtime.Backend(resolved.def.Backend))
 	if err != nil {
 		return nil, err
@@ -623,9 +642,15 @@ func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode promp
 			parts, err := composer.ComposeReplaced(c.Role)
 			return parts.RolePromptPaths, err
 		}
+		if attestingProducerRole {
+			return composer.ComposeChecker().RolePromptPaths, nil
+		}
 		parts, err := composer.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 		return parts.RolePromptPaths, err
 	case stepplan.SourcePlan:
+		if attestingProducerRole {
+			resolved.def.Type = ""
+		}
 		file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt, s.paneModes)
 		if err != nil {
 			return nil, err

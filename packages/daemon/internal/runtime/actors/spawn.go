@@ -4,13 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
@@ -89,22 +95,36 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		return fail("find its actor", fmt.Errorf("its spec names the issue %s, and its claim the issue %s", spec.Issue, key))
 	case kind == OwnerController && spec.Role != claim.RoleController:
 		return fail("find its actor", fmt.Errorf("the controller's claim runs the %s role, not the %s", claim.RoleController, spec.Role))
-	case !slices.Contains(r.slots(kind), slot):
-		return fail("find its actor", fmt.Errorf("its slot %s is none of the slots its actor's launcher serves (%v): a launcher serves the slots of its first adoption", slot, r.slots(kind)))
+	}
+	slots := r.actorSlots(ctx, kind, key, slot, spec.Role)
+	if !slices.Contains(slots, slot) {
+		return fail("find its actor", fmt.Errorf("its slot %s is none of the slots its actor serves (%v): an issue actor's slots are its issue's roles and each plan agent, claim or start whose role names a GitHub App", slot, slots))
 	}
 	defer r.lock(key)()
 
 	provisioning, cancel := context.WithTimeout(ctx, r.provisionBound)
 	defer cancel()
+	if spec.TaskPodUID != "" {
+		live, ok, err := r.owners.Live(provisioning, kind, key)
+		if err != nil {
+			return fail("find its selected actor", err)
+		}
+		if !ok || live.Deleting() || live.UID != spec.TaskPodUID {
+			return fail("keep the selected team actor", runtime.ErrTaskPodHeld)
+		}
+	}
 	owner, err := r.ensureActor(provisioning, kind, key)
 	if err != nil {
 		return fail("create its actor", err)
+	}
+	if spec.TaskPodUID != "" && owner.UID != spec.TaskPodUID {
+		return fail("keep the selected team actor", runtime.ErrTaskPodHeld)
 	}
 	link, err := r.ensureRunning(provisioning, owner)
 	if err != nil {
 		return fail("run its actor", err)
 	}
-	if err := r.adopt(provisioning, link, owner, spec); err != nil {
+	if err := r.adopt(provisioning, link, owner, spec, slots); err != nil {
 		return fail("adopt its actor for "+key, err)
 	}
 
@@ -120,20 +140,53 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 			return fail(fmt.Sprintf("stop its earlier generation %d", stale), err)
 		}
 	}
+	if err := r.serveLeakCheck(starting, spec.Claim, owner.UID, session); err != nil {
+		return fail("serve the shared public leak check", err)
+	}
+	gh, err := r.launchGitHub(starting, kind, key, owner, slot, spec, session)
+	if err != nil {
+		return fail("write its slot's gh files", err)
+	}
 	in := r.start
-	in.Spec, in.Project, in.StopGrace, in.ActorUID = spec, r.projectToken, r.stopGrace, owner.UID
+	in.Spec, in.Project, in.StopGrace, in.ActorUID, in.GitHubOwner = spec, r.projectToken, r.stopGrace, owner.UID, gh.owner
 	in.Workspace, err = r.workspaceOf(kind, spec)
 	if err != nil {
 		return fail("name its workspace", err)
 	}
-	if runtime.Of(spec.Backend) == runtime.BackendClaude {
+	switch runtime.Of(spec.Backend) {
+	case runtime.BackendClaude:
 		in.Session = claudelaunch.NewSessionID()
+	case runtime.BackendOmp:
+		if in.AgentSecretsURL != "" && spec.AgentProgram == "" && spec.ResumeSession == "" && spec.ResumeSessionFile == "" {
+			id, err := uuid.NewV7()
+			if err != nil {
+				return fail("choose its Oh My Pi session id", err)
+			}
+			in.Session = id.String()
+		}
 	}
 	frame, err := actorstart.Frame(in)
 	if err != nil {
 		return fail("compose its start", err)
 	}
+	if runtime.Of(spec.Backend) != runtime.BackendCodex {
+		if frame.SessionDSN, err = readSessionLogin(r.actors.DaemonDSNFile); err != nil {
+			return fail("read the session store's login it starts with", err)
+		}
+	}
+	if gh.owner != "" && session.CredentialWait {
+		frame.GitHubCredential, err = gh.credential(starting, r.now())
+		if err != nil {
+			return fail("compose its start's wait for its gh files", err)
+		}
+	}
 	loc = r.locatorFor(spec.Claim, spec.Role, owner, spec.Generation)
+	loc.OutsideTask = spec.TaskScope
+	if spec.PrepareTaskPodStart != nil {
+		if err := spec.PrepareTaskPodStart(starting, loc); err != nil {
+			return fail("confirm the task in its selected role slot", errors.Join(runtime.ErrTaskPreparation, err))
+		}
+	}
 	issued = true
 	if err := r.launchers.Start(starting, spec.Claim, session, frame); err != nil {
 		var refused launcherconn.StartRefusal
@@ -149,6 +202,92 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	r.record(loc)
 	r.nameSession(loc, spec, in.Session)
 	return loc, nil
+}
+
+// LeakCheckReader reads the shared public leak check at a tag: its body, its manifest digest and
+// the frames that carry it to a launcher, as the Agent Sandbox runtime's reader does.
+type LeakCheckReader interface {
+	Get(ctx context.Context, tag string) (leakguard.Served, error)
+}
+
+const leakCheckHopBound = 2 * time.Minute
+
+func (r *Runtime) serveLeakCheck(ctx context.Context, token claim.Token, uid string, session *launcherconn.Session) error {
+	setting := r.start.LeakCheck
+	refuse := func(what string, err error) error {
+		return runtime.LeakCheckRefusal{Cause: leakguard.Cause(what, err)}
+	}
+	tag := session.LeakCheckTag
+	if tag == "" || session.LeakCheckInstalled.Load() || !setting.Configured() {
+		return nil
+	}
+	if r.leakCheck == nil {
+		return refuse("the daemon runs with no GitHub App, so it cannot read "+setting.Repository.String(), nil)
+	}
+	served, err := r.leakCheck.Get(ctx, tag)
+	if err != nil {
+		if marked := appauth.LaunchFailure(err); errors.As(marked, new(*runtime.CredentialRefused)) || errors.As(marked, new(*runtime.CredentialWaits)) {
+			return fmt.Errorf("read it at %s: %w", tag, marked)
+		}
+		return refuse(err.Error(), nil)
+	}
+	switch {
+	case served.ManifestSHA256 == "":
+		return refuse("the check the daemon read at "+tag+" has no manifest digest", nil)
+	case !r.launchers.Current(session):
+		return refuse("the actor's launcher reconnected before the shared public leak check could be pushed", nil)
+	case served.ManifestSHA256 != setting.ManifestSHA256:
+		return refuse(fmt.Sprintf("the check the daemon served at %s has manifest digest %s, but the role would be told %s",
+			tag, served.ManifestSHA256, setting.ManifestSHA256), nil)
+	}
+	hop, cancel := context.WithTimeout(ctx, leakCheckHopBound)
+	defer cancel()
+	for _, frame := range served.Frames {
+		answer, confirmed, err := r.launchers.RequestSession(hop, session, frame, launcherconn.SliceWaiter(frame.ID, frame.Index))
+		if err != nil {
+			if hop.Err() != nil && ctx.Err() == nil {
+				return refuse(fmt.Sprintf("the actor's launcher did not answer the install of %s within %s", tag, leakCheckHopBound), nil)
+			}
+			return refuse(fmt.Sprintf("the actor's launcher did not answer the install of %s", tag), err)
+		}
+		result, ok := answer.(shimwire.LauncherLeakCheckResult)
+		if !ok {
+			return refuse(fmt.Sprintf("the actor's launcher answered slice %d of %s with a %s frame", frame.Index, tag, answer.FrameType()), nil)
+		}
+		if err := result.Validate(); err != nil {
+			return refuse(fmt.Sprintf("the actor's launcher answered slice %d of %s with a malformed result", frame.Index, tag), err)
+		}
+		if !result.OK {
+			return refuse(result.Error, nil)
+		}
+		if !result.Installed {
+			continue
+		}
+		confirmed.LeakCheckInstalled.Store(true)
+		r.log.Info("launcher leak check: the actor's launcher installed the shared public leak check the daemon read",
+			"launcher", token, "actor", uid, "repository", setting.Repository.String(), "tag", tag,
+			"manifest_sha256", served.ManifestSHA256, "bytes", len(served.Body), "slices", len(served.Frames))
+		return nil
+	}
+	return refuse(fmt.Sprintf("the actor's launcher took every slice of %s without installing it", tag), nil)
+}
+
+func readSessionLogin(file string) (shimwire.Secret, error) {
+	if file == "" {
+		return "", errors.New("the runtime names no file of the session store's login (runtime.actors.daemon_session_dsn_file)")
+	}
+	body, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("read the session store's login: %w", err)
+	}
+	login := strings.TrimSpace(string(body))
+	switch {
+	case login == "":
+		return "", fmt.Errorf("the session store's login file %s is empty", file)
+	case len(login) > shimwire.MaxSessionDSN || strings.ContainsAny(login, "\r\n\x00"):
+		return "", fmt.Errorf("the session store's login file %s holds more than one line of at most %d bytes", file, shimwire.MaxSessionDSN)
+	}
+	return shimwire.Secret(login), nil
 }
 
 // slots are the launcher slots of an actor of kind: the controller's alone, or every issue role.
@@ -284,14 +423,18 @@ func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn
 	return link, err
 }
 
-// adoption is the launcher_adopt of the owner's actor for spec: every slot of the actor, no
-// launcher token (each role says hello with the actor token), the cipher token route, from which
+// adoption is the launcher_adopt of the owner's actor for spec: each of slots, no launcher token
+// (each role says hello with the actor token), the cipher token route, from which
 // the launcher keeps the actor token for Cipher's audience where each role's login reads a pod's
 // projected token, and the issue's workspace and its provision, or the controller's tree root.
-func (r *Runtime) adoption(owner Owner, spec runtime.SpawnSpec) (shimwire.LauncherAdopt, error) {
+// The provision is told what a pod's workspace-init is told (sandbox initEnvironment): the git
+// origin's base URL that spec's roles are told and the CA bundle of their launch secrets, which the
+// clone's origin then names, and the branches of the issue's running tasks, whose working copies a
+// fresh disk restores.
+func (r *Runtime) adoption(ctx context.Context, owner Owner, spec runtime.SpawnSpec, slots []claim.Agent) (shimwire.LauncherAdopt, error) {
 	roles := map[string]shimwire.LauncherAdoptRole{}
-	for _, slot := range r.slots(owner.Kind) {
-		roles[string(slot)] = shimwire.LauncherAdoptRole{}
+	for _, slot := range slots {
+		roles[string(slot)] = shimwire.LauncherAdoptRole{GH: r.adoptedGitHub(owner, slot)}
 	}
 	frame := shimwire.LauncherAdopt{Issue: owner.Key, Workspace: rolestart.TreeRoot, Roles: roles, Actor: true,
 		CipherTokenURL: r.actors.TokenRoutes.Cipher}
@@ -306,13 +449,38 @@ func (r *Runtime) adoption(owner Owner, spec runtime.SpawnSpec) (shimwire.Launch
 	frame.InitArgv = []string{r.start.Legion, "workspace-init", "provision", "--issue", spec.Issue, "--repo", spec.Repository.String(),
 		"--default-branch", spec.DefaultBranch, "--root", rolestart.TreeRoot, "--credential-helper", workspace.GitHubCredentialHelper}
 	frame.InitEnv = []string{"PATH=" + provisionPath, "HOME=" + launcher.Home, "TMPDIR=/tmp"}
+	base := spec.Env[workspace.GitBaseURLVariable]
+	if base != "" {
+		frame.InitEnv = append(frame.InitEnv, workspace.GitBaseURLVariable+"="+base)
+	}
+	if r.taskBranches != nil {
+		branches, err := r.taskBranches(ctx, spec.Issue)
+		if err != nil {
+			return shimwire.LauncherAdopt{}, fmt.Errorf("read the branches of the running tasks of %s: %w", spec.Issue, err)
+		}
+		if len(branches) > 0 {
+			frame.InitEnv = append(frame.InitEnv, workspace.TaskBranchesEnv+"="+strings.Join(branches, "\n"))
+		}
+	}
+	if r.tokens == nil {
+		return shimwire.LauncherAdopt{}, fmt.Errorf("the workspace provision of %s has no GitHub token: the actor runtime was built with no token source", spec.Issue)
+	}
+	token, err := r.tokens.Token(ctx, spec.Repository)
+	if err != nil {
+		return shimwire.LauncherAdopt{}, fmt.Errorf("mint the provisioning token for %s: %w", spec.Repository, err)
+	}
+	frame.Provision = map[string]string{launcher.ProvisionTokenFile: token}
+	if ca := spec.Secrets[workspace.GitOriginCASecret]; ca != "" && base != "" {
+		frame.Provision[workspace.GitOriginCASecret] = ca
+	}
 	return frame, nil
 }
 
-// adopt sends the actor its adoption for spec, unless its launcher took the same one on this
-// connection, and waits for the provision of its workspace.
-func (r *Runtime) adopt(ctx context.Context, link *launcherconn.Link, owner Owner, spec runtime.SpawnSpec) error {
-	frame, err := r.adoption(owner, spec)
+// adopt sends the actor its adoption for spec, naming slots and each slot its launcher serves,
+// unless its launcher took the same one on this connection, and waits for the provision of its
+// workspace.
+func (r *Runtime) adopt(ctx context.Context, link *launcherconn.Link, owner Owner, spec runtime.SpawnSpec, slots []claim.Agent) error {
+	frame, err := r.adoption(ctx, owner, spec, withServed(slots, link.Roles()))
 	if err != nil {
 		return err
 	}
@@ -337,9 +505,6 @@ func (r *Runtime) adopt(ctx context.Context, link *launcherconn.Link, owner Owne
 	return nil
 }
 
-// nameSession records the session a start gave its agent, for LaunchSession: the session it
-// resumes, or the fresh session ID a Claude Code start was given. A resume by file that names no
-// session ID leaves it unnamed.
 func (r *Runtime) nameSession(loc runtime.Locator, spec runtime.SpawnSpec, fresh string) {
 	session := fresh
 	switch {

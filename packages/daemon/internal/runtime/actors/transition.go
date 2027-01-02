@@ -320,13 +320,14 @@ func (r *Runtime) inTransition(ctx context.Context, records SleepRecords, owner 
 // resume resumes the owner's actor and returns the launcher link that its connection serves. The record takes the
 // resume before the call, unless prior is that record already; the call goes until Agent Substrate answers; the
 // record takes what the answer said of the actor (recordAnswer), its new activation and its volumes, before the
-// launcher's link; and the record says the actor runs only once its launcher serves the link and each agent that a
-// quiet suspend closed (Opens) has confirmed its open (SleepOpening). A resume of an actor that runs can be refused
-// while its launcher reconnects, so a refusal counts only when no link comes within launchBound: the transition then
-// ends, and the record holds what prior held, also a resume that a wake owes. A launcher that does not connect after
-// a resume leaves the transition recorded, so the next settle sends the resume again. A wake that writes the record
-// during the call changes only its revision and the resume it owes, so each write reads the record again then
-// (inTransition).
+// launcher's link; a link that comes while the record holds no activation, as after a refused resume of an actor that
+// ran already, has the resume sent again for it (resumeForActivation); and the record says the actor runs only once its
+// launcher serves the link and each agent that a quiet suspend closed (Opens) has confirmed its open (SleepOpening). A
+// resume of an actor that runs can be refused while its launcher reconnects, so a refusal counts only when no link
+// comes within launchBound: the transition then ends, and the record holds what prior held, also a resume that a wake
+// owes. A launcher that does not connect after a resume leaves the transition recorded, so the next settle sends the
+// resume again. A wake that writes the record during the call changes only its revision and the resume it owes, so
+// each write reads the record again then (inTransition).
 func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner, prior Sleep) (*launcherconn.Link, Owner, error) {
 	resuming := prior
 	if prior.Phase != SleepResuming {
@@ -384,6 +385,11 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 		}
 		return nil, ended, refused
 	}
+	if owner.Activation == "" {
+		// The link came with no activation in the record, as after a refused resume of an actor that ran already:
+		// each role's hello is admitted only in the activation the record holds, so the resume goes again.
+		owner = r.resumeForActivation(ctx, owner)
+	}
 	if len(resuming.Opens) > 0 {
 		opening := Sleep{Transition: resuming.Transition, Phase: SleepOpening, Opens: resuming.Opens}
 		recorded, err := r.inTransition(ctx, records, owner, resuming, func(owner Owner, _ Sleep) (Owner, error) {
@@ -405,6 +411,79 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 		return nil, owner, fmt.Errorf("record actor %s running: %w", owner.Name, err)
 	}
 	return link, running, nil
+}
+
+// resumeForActivation sends ResumeActor again for the owner's actor, whose launcher serves its link while the record
+// holds no activation, and records what the answer says of the actor (recordAnswer). Agent Substrate answers the
+// resume of an actor that runs with no error and the actor as it runs, its activation among it (Resumed false; the
+// pinned fork's controlapi ResumeActor, and atefake's lifecycle.go). A refusal, no answer or an answer that names no
+// activation leaves the record as it is, so each role's hello is still refused. The caller holds the actor's lock.
+func (r *Runtime) resumeForActivation(ctx context.Context, owner Owner) Owner {
+	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
+	var answered substrate.Actor
+	err := r.resend(ctx, owner, "ResumeActor", func(ctx context.Context) error {
+		actor, err := r.substrate.ResumeActor(ctx, ref)
+		answered = actor
+		return err
+	})
+	if err != nil {
+		r.log.Warn("actor runtime: the resume sent again for the activation of an actor whose launcher serves its link is refused or unanswered; its roles' hellos stay refused",
+			"actor", owner.Name, "uid", owner.UID, "error", err)
+		return owner
+	}
+	recorded, err := r.recordAnswer(ctx, owner, answered)
+	if err != nil {
+		r.log.Warn("actor runtime: the activation the resume sent again answered cannot be recorded; the actor's roles' hellos stay refused",
+			"actor", owner.Name, "uid", owner.UID, "error", err)
+		return owner
+	}
+	if recorded.Activation == "" {
+		r.log.Warn("actor runtime: the resume sent again for an actor whose launcher serves its link names no activation; its roles' hellos stay refused",
+			"actor", owner.Name, "uid", owner.UID)
+	}
+	return recorded
+}
+
+// activationFor is the owner record of a role hello that found it holding no activation while the actor's launcher
+// serves its link, as after a daemon restart that left a resume's answer unrecorded. One such hello at a time, and
+// only while no spawn, stop, cleanup or transition holds the actor's lock, sends ResumeActor again and records the
+// answer (resumeForActivation); the hellos that wait for it read the record it wrote. An actor whose record is not
+// intended running, holds a transition, or has no open launcher link is not resumed: nothing says that it runs.
+func (r *Runtime) activationFor(ctx context.Context, owner Owner) (Owner, error) {
+	held, _ := r.activations.LoadOrStore(owner.UID, make(chan struct{}, 1))
+	gate := held.(chan struct{})
+	select {
+	case gate <- struct{}{}:
+	case <-ctx.Done():
+		return owner, ctx.Err()
+	}
+	defer func() { <-gate }()
+	unlock, locked := r.tryLock(owner.Key)
+	if locked {
+		defer unlock()
+	}
+	current, ok, err := r.owners.ByUID(ctx, owner.UID)
+	switch {
+	case err != nil:
+		return owner, err
+	case !ok || current.Deleting() || current.Activation != "" || !locked:
+		return current, nil
+	}
+	records, err := r.sleepRecords()
+	if err != nil {
+		return current, err
+	}
+	sleep, err := sleepOf(ctx, records, current.UID)
+	if err != nil {
+		return current, err
+	}
+	if sleep.Suspended || sleep.Transition != "" || sleep.Phase != "" {
+		return current, nil
+	}
+	if link := r.links.Link(current.UID, current.UID); link == nil || link.Closed() {
+		return current, nil
+	}
+	return r.resumeForActivation(ctx, current), nil
 }
 
 // endRescue ends the rescue that the owner's record holds once the removal of its pod is confirmed: the record then
@@ -436,20 +515,24 @@ func (r *Runtime) endRescue(ctx context.Context, records SleepRecords, owner Own
 	return ended, done, nil
 }
 
-// recordAnswer writes what a lifecycle answer said of the owner's actor into its record: the UID of its activation,
-// empty once the actor is suspended or crashed, and the names of its volumes. Agent Substrate names an actor's volumes
-// at its first resume and keeps them until its delete, so an answer that names none keeps the volumes the record
-// holds. The owner reads them from its record, never from Agent Substrate. A record that holds them already is not
-// written.
+// recordAnswer writes what a lifecycle answer said of the owner's actor into its record (Answer): the UID of its
+// activation, empty once the actor is suspended or crashed, the names of its volumes, and the WorkerPool of its worker.
+// Agent Substrate names an actor's volumes at its first resume and keeps them until its delete, so an answer that
+// names none keeps the volumes the record holds; an answer that names no worker, as a suspend's, keeps the pool of the
+// last worker the actor ran on. The owner reads them from its record, never from Agent Substrate. A record that holds
+// them already is not written.
 func (r *Runtime) recordAnswer(ctx context.Context, owner Owner, actor substrate.Actor) (Owner, error) {
-	volumes := actor.Volumes
-	if len(volumes) == 0 {
-		volumes = owner.Volumes
+	answer := Answer{Activation: actor.ActivationUID, Volumes: actor.Volumes, WorkerPool: actor.WorkerPool}
+	if len(answer.Volumes) == 0 {
+		answer.Volumes = owner.Volumes
 	}
-	if owner.Activation == actor.ActivationUID && slices.Equal(owner.Volumes, volumes) {
+	if answer.WorkerPool == "" {
+		answer.WorkerPool = owner.WorkerPool
+	}
+	if owner.Activation == answer.Activation && slices.Equal(owner.Volumes, answer.Volumes) && owner.WorkerPool == answer.WorkerPool {
 		return owner, nil
 	}
-	recorded, err := r.owners.RecordActor(ctx, owner.UID, owner.Revision, actor.ActivationUID, volumes)
+	recorded, err := r.owners.RecordActor(ctx, owner.UID, owner.Revision, answer)
 	if err != nil {
 		return owner, fmt.Errorf("record what Agent Substrate answered of actor %s (uid %s): %w", owner.Name, owner.UID, err)
 	}

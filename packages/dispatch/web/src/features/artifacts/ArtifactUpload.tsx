@@ -30,13 +30,15 @@ import {
   useFocusPlace,
   type WritePress,
 } from "../../components/focus-place";
-import { heldField, heldPress } from "../../components/held-press";
+import { heldField, heldPress, keepFocusOnPress } from "../../components/held-press";
+import { OutlineRefusal } from "../../components/OutlineRefusal";
 import { QueryError } from "../../components/QueryError";
 import { PagePalette } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import {
   dangerText,
+  pageMutedText,
   pressClearance,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -249,6 +251,7 @@ export function refreshOwnerArtifacts(
   return Promise.all([
     list,
     queryClient.invalidateQueries({ queryKey: ["issue", owner.issue] }),
+    queryClient.invalidateQueries({ queryKey: ["issue-summary", owner.issue] }),
   ]).then(() => undefined);
 }
 
@@ -427,32 +430,42 @@ export function useDraftUploadWithCounter<Draft = void>({
 export function DraftUploadStatus<Draft>({
   into = "your message",
   offerRetry = true,
+  onPage = false,
   showRefusal = true,
   upload,
 }: {
   into?: string;
   offerRetry?: boolean;
+  onPage?: boolean;
   showRefusal?: boolean;
   upload: DraftUpload<Draft>;
 }): ReactNode {
+  const refusal = {
+    message: uploadFailureNote(upload.error),
+    onRetry: offerRetry ? upload.retry : undefined,
+    retrying: upload.isPending,
+  };
   return (
     <>
       {upload.pending > 0 ? (
-        <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
+        <p className={`text-sm ${onPage ? pageMutedText : textMutedOnSurfaceMuted}`} role="status">
           Uploading file…
         </p>
       ) : null}
       {showRefusal && upload.isError ? (
         <div className="wrap-anywhere">
-          <QueryError
-            message={uploadFailureNote(upload.error)}
-            onRetry={offerRetry ? upload.retry : undefined}
-            retrying={upload.isPending}
-          />
+          {onPage ? (
+            <OutlineRefusal {...refusal} onMouseDown={keepFocusOnPress} />
+          ) : (
+            <QueryError {...refusal} />
+          )}
         </div>
       ) : null}
       {upload.madeUnanswered === null ? null : (
-        <LandedWithoutAnswer what={`The upload of ${upload.madeUnanswered}`}>
+        <LandedWithoutAnswer
+          tone={onPage ? pageMutedText : undefined}
+          what={`The upload of ${upload.madeUnanswered}`}
+        >
           Its reference was not added to {into}.
         </LandedWithoutAnswer>
       )}

@@ -11,7 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
+	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -25,8 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
-	"golang.org/x/oauth2"
-	"google.golang.org/api/idtoken"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -53,19 +54,25 @@ type rig struct {
 
 func serve(t *testing.T, opts ...grpc.ServerOption) (*atefake.Server, string) {
 	t.Helper()
+	l, err := testport.ListenLoopback()
+	must(t, err)
+	return serveOn(t, l, opts...), l.Addr().String()
+}
+
+// serveOn serves atefake on l until the test ends.
+func serveOn(t *testing.T, l net.Listener, opts ...grpc.ServerOption) *atefake.Server {
+	t.Helper()
 	s, err := atefake.New(atefake.Config{StateDir: t.TempDir(), Templates: map[string]atefake.Template{
 		issue: {Command: []string{"sleep", "60"}, ExternalVolume: true},
 		next:  {Command: []string{"sleep", "60"}, ExternalVolume: true},
 	}})
 	must(t, err)
 	t.Cleanup(func() { must(t, s.Close()) })
-	l, err := testport.ListenLoopback()
-	must(t, err)
 	g := grpc.NewServer(opts...)
 	s.Register(g)
 	go func() { _ = g.Serve(l) }()
 	t.Cleanup(g.Stop)
-	return s, l.Addr().String()
+	return s
 }
 
 func fake(t *testing.T, opts ...grpc.ServerOption) rig {
@@ -878,8 +885,17 @@ func TestAStateShowsItsNameOrItsNumber(t *testing.T) {
 	}
 }
 
+// writeFile writes content to name in a directory of the test's own, and answers its path.
+func writeFile(t *testing.T, name, content string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), name)
+	must(t, os.WriteFile(file, []byte(content), 0o600))
+	return file
+}
+
 func TestDialControlTakesOnlyAnHTTPSOrigin(t *testing.T) {
 	t.Parallel()
+	token := writeFile(t, "token", "a-token\n")
 	for _, origin := range []string{
 		"http://substrate.example",
 		"https://",
@@ -889,72 +905,144 @@ func TestDialControlTakesOnlyAnHTTPSOrigin(t *testing.T) {
 		"https://substrate.example/#part",
 		"substrate.example:443",
 	} {
-		client, conn, err := DialControl(t.Context(), origin, "")
+		client, conn, err := DialControl(Control{Origin: origin, TokenFile: token})
 		if err == nil || client != nil || conn != nil || !strings.Contains(err.Error(), "must be an HTTPS origin") {
 			t.Errorf("DialControl(%q) = %v, %v, %v", origin, client, conn, err)
 		}
 	}
 }
 
-func TestAnOriginNamesTheTargetTheServerAndTheTokenAudience(t *testing.T) {
+func TestAnOriginNamesTheTargetAndTheServer(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct{ origin, audience, target, serverName, tokenAudience string }{
-		{"https://substrate.example", "", "substrate.example:443", "substrate.example", "https://substrate.example"},
-		{"https://substrate.example:8443/", "", "substrate.example:8443", "substrate.example", "https://substrate.example:8443"},
-		{"https://substrate.example", "https://audience.example", "substrate.example:443", "substrate.example", "https://audience.example"},
+	for _, c := range []struct{ origin, target, serverName string }{
+		{"https://substrate.example", "substrate.example:443", "substrate.example"},
+		{"https://substrate.example:8443/", "substrate.example:8443", "substrate.example"},
+		{"https://10.0.0.7:8443", "10.0.0.7:8443", "10.0.0.7"},
 	} {
-		target, serverName, tokenAudience, err := controlOrigin(c.origin, c.audience)
-		if err != nil || target != c.target || serverName != c.serverName || tokenAudience != c.tokenAudience {
-			t.Errorf("controlOrigin(%q, %q) = %q, %q, %q, %v; want %q, %q, %q", c.origin, c.audience, target, serverName, tokenAudience, err, c.target, c.serverName, c.tokenAudience)
+		target, serverName, err := controlOrigin(c.origin)
+		if err != nil || target != c.target || serverName != c.serverName {
+			t.Errorf("controlOrigin(%q) = %q, %q, %v; want %q, %q", c.origin, target, serverName, err, c.target, c.serverName)
 		}
 	}
 }
 
-//nolint:paralleltest // writes the package variable newTokenSource
-func TestDialControlAsksForAnIDTokenForTheAudience(t *testing.T) {
-	was := newTokenSource
-	t.Cleanup(func() { newTokenSource = was })
-	var asked []string
-	newTokenSource = func(_ context.Context, audience string, _ ...idtoken.ClientOption) (oauth2.TokenSource, error) {
-		asked = append(asked, audience)
-		return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "an-id-token"}), nil
-	}
-	for _, c := range []struct{ origin, audience, want string }{
-		{"https://substrate.example/", "", "https://substrate.example"},
-		{"https://substrate.example:8443", "", "https://substrate.example:8443"},
-		{"https://substrate.example", "https://audience.example", "https://audience.example"},
-	} {
-		asked = nil
-		client, conn, err := DialControl(t.Context(), c.origin, c.audience)
+// tlsControl serves atefake over TLS on a loopback address, with a certificate for host, or for
+// that address when host is empty, from a certificate authority of the test's own. It answers the
+// address, that authority's roots and the authorization each call carried.
+func tlsControl(t *testing.T, host string) (addr string, roots *x509.CertPool, seen func() []string) {
+	t.Helper()
+	l, err := testport.ListenLoopback()
+	must(t, err)
+	addr = l.Addr().String()
+	if host == "" {
+		host, _, err = net.SplitHostPort(addr)
 		must(t, err)
-		must(t, conn.Close())
-		if client == nil || !slices.Equal(asked, []string{c.want}) {
-			t.Errorf("DialControl(%q, %q) asked for ID tokens for %q, want one for %q", c.origin, c.audience, asked, c.want)
-		}
 	}
-}
-
-func TestTheControlConnectionSendsTheIDTokenOverTLS(t *testing.T) {
-	t.Parallel()
-	cert, roots := serverCertificate(t, "substrate.example")
+	cert, roots := serverCertificate(t, host)
 	var mu sync.Mutex
-	var seen []string
-	_, addr := serve(t, grpc.Creds(credentials.NewServerTLSFromCert(&cert)), grpc.UnaryInterceptor(
+	var got []string
+	serveOn(t, l, grpc.Creds(credentials.NewServerTLSFromCert(&cert)), grpc.UnaryInterceptor(
 		func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 			md, _ := metadata.FromIncomingContext(ctx)
 			mu.Lock()
-			seen = append(seen, md.Get("authorization")...)
+			got = append(got, md.Get("authorization")...)
 			mu.Unlock()
 			return handler(ctx, req)
 		}))
-	c, conn, err := dialControl("dns:///"+addr, "substrate.example", roots, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "an-id-token"}))
+	return addr, roots, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got)
+	}
+}
+
+// Each call carries the token that the token file holds at that call, less the white space around
+// it, over TLS: a token rotated in place goes out from the next call. Control: the first call
+// carries the first token.
+func TestEachControlCallSendsTheTokenTheFileHoldsThen(t *testing.T) {
+	t.Parallel()
+	addr, roots, seen := tlsControl(t, "")
+	token := writeFile(t, "token", "token-1\n")
+	c, conn, err := DialControl(Control{Origin: "https://" + addr, TokenFile: token, roots: roots})
 	must(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	create(t, c, "infra-13-abcdefgh")
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(seen, []string{"Bearer an-id-token"}) {
-		t.Fatalf("Agent Substrate saw authorization %q, want the ID token once", seen)
+	if got := seen(); !slices.Equal(got, []string{"Bearer token-1"}) {
+		t.Fatalf("control: Agent Substrate saw authorization %q, want the first token once", got)
+	}
+	must(t, os.WriteFile(token, []byte("  token-2\n"), 0o600))
+	create(t, c, "infra-14-abcdefgh")
+	if got := seen(); !slices.Equal(got, []string{"Bearer token-1", "Bearer token-2"}) {
+		t.Fatalf("Agent Substrate saw authorization %q after the token file was rotated, want the first token and then the second", got)
+	}
+}
+
+// The dial refuses a token file that is missing, empty, or holds white space within its token, so a
+// daemon with no token for Agent Substrate refuses to start. A call once the file is gone fails
+// with Unavailable, which the owner takes for no answer, and reaches no server. Control: the same
+// dial with the token in its file connects, and its call goes through.
+func TestDialControlRefusesAMissingOrEmptyTokenFile(t *testing.T) {
+	t.Parallel()
+	addr, roots, seen := tlsControl(t, "")
+	dial := func(token string) (Client, *grpc.ClientConn, error) {
+		return DialControl(Control{Origin: "https://" + addr, TokenFile: token, roots: roots})
+	}
+	for name, c := range map[string]struct{ file, want string }{
+		"a missing file":       {filepath.Join(t.TempDir(), "absent"), "read the daemon's Agent Substrate API token"},
+		"an empty file":        {writeFile(t, "token", " \n"), "is empty"},
+		"a file of two tokens": {writeFile(t, "token", "token-1\ntoken-2\n"), "white space or a control character within its token"},
+	} {
+		if client, conn, err := dial(c.file); err == nil || client != nil || conn != nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("DialControl with %s = %v, %v, %v; want a refusal naming %q", name, client, conn, err, c.want)
+		}
+	}
+	token := writeFile(t, "token", "token-1")
+	c, conn, err := dial(token)
+	must(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	create(t, c, "infra-15-abcdefgh")
+	must(t, os.Remove(token))
+	_, err = c.CreateActor(t.Context(), space, "infra-16-abcdefgh", issue, newRequestID(t))
+	if status.Code(err) != codes.Unavailable || Answered(err) || !strings.Contains(err.Error(), "read the daemon's Agent Substrate API token") {
+		t.Fatalf("CreateActor once the token file is gone = %v (answered %t), want Unavailable naming the token file, which is no answer", err, Answered(err))
+	}
+	if got := seen(); !slices.Equal(got, []string{"Bearer token-1"}) {
+		t.Fatalf("Agent Substrate saw authorization %q, want only the call made while the token file held its token", got)
+	}
+}
+
+// The connection trusts only its roots, the system's outside this package's tests, and the
+// certificate must hold the origin's host: a dial with the system's roots to a server whose
+// authority they do not hold, or to a server whose certificate names another host, fails its
+// handshake, and the server sees no call. Control: the server's own roots and a certificate for the
+// origin's host connect.
+func TestTheControlConnectionTrustsOnlyItsRootsAndTheOriginsHost(t *testing.T) {
+	t.Parallel()
+	addr, roots, seen := tlsControl(t, "")
+	otherAddr, otherRoots, otherSeen := tlsControl(t, "substrate.example")
+	token := writeFile(t, "token", "token-1")
+	call := func(c Control) error {
+		client, conn, err := DialControl(c)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = conn.Close() }()
+		_, err = client.CreateActor(t.Context(), space, "infra-17-"+strings.ToLower(rand.Text()[:8]), issue, newRequestID(t))
+		return err
+	}
+	if err := call(Control{Origin: "https://" + addr, TokenFile: token, roots: roots}); err != nil {
+		t.Fatalf("control: a call with the server's roots to a certificate for the origin's host = %v, want it through", err)
+	}
+	for name, c := range map[string]Control{
+		"the system's roots": {Origin: "https://" + addr, TokenFile: token},
+		"a certificate for another host than the origin's": {Origin: "https://" + otherAddr, TokenFile: token, roots: otherRoots},
+	} {
+		if err := call(c); status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "certificate") {
+			t.Errorf("a call with %s = %v, want a handshake that fails on the certificate", name, err)
+		}
+	}
+	if got, other := seen(), otherSeen(); len(got) != 1 || len(other) != 0 {
+		t.Fatalf("the servers saw %d and %d calls, want only the control's: a failed handshake sends nothing", len(got), len(other))
 	}
 }
 
@@ -985,7 +1073,7 @@ func TestTheControlConnectionTakesNoServiceConfigFromTheResolver(t *testing.T) {
 	configResolver.BuildCallback = func(_ resolver.Target, cc resolver.ClientConn, _ resolver.BuildOptions) {
 		configResolver.InitialState(resolver.State{Addresses: []resolver.Address{{Addr: addr}}, ServiceConfig: cc.ParseServiceConfig(config)})
 	}
-	c, conn, err := dialControl(configResolver.Scheme()+":///substrate.example", "substrate.example", roots, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "an-id-token"}))
+	c, conn, err := dialControl(configResolver.Scheme()+":///substrate.example", "substrate.example", roots, tokenFile{path: writeFile(t, "token", "a-token")})
 	must(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	_, err = c.CreateActor(t.Context(), space, "infra-31-abcdefgh", issue, newRequestID(t))
@@ -1004,11 +1092,15 @@ func serverCertificate(t *testing.T, host string) (tls.Certificate, *x509.CertPo
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: host},
-		DNSNames:     []string{host},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		template.IPAddresses = []net.IP{ip}
+	} else {
+		template.DNSNames = []string{host}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	must(t, err)

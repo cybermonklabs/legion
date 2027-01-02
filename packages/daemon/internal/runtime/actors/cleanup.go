@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -183,13 +185,18 @@ func settles(phase string) bool {
 	return false
 }
 
-// awaitRoles waits, within launchBound, until the launcher of each slot of the owner's actor has told its state. One
-// that does not connect in time is left to holds, which holds the actor for it.
+// awaitRoles waits, within launchBound, until the launcher of each slot of the owner's actor has told its state: each
+// slot that roleSlots names, with the slots that the actor's launcher serves, since a resume returns only once that
+// launcher serves its link. One that does not connect in time is left to holds, which holds the actor for it.
 func (r *Runtime) awaitRoles(ctx context.Context, owner Owner) {
 	waiting, cancel := context.WithTimeout(ctx, launchBound)
 	defer cancel()
-	for _, slot := range r.slots(owner.Kind) {
-		token, _, err := r.roleClaim(owner, slot)
+	slots, served := r.slots(owner.Kind), []string(nil)
+	if link := r.links.Link(owner.UID, owner.UID); link != nil {
+		slots, served = r.roleSlots(owner, link)
+	}
+	for _, slot := range slots {
+		token, _, err := r.roleClaim(owner, slot, served)
 		if err != nil {
 			return
 		}
@@ -202,11 +209,13 @@ func (r *Runtime) awaitRoles(ctx context.Context, owner Owner) {
 // readable says whether the actor's launcher and each role's launcher are connected, so that holds
 // can read them.
 func (r *Runtime) readable(owner Owner) bool {
-	if r.links.Link(owner.UID, owner.UID) == nil {
+	link := r.links.Link(owner.UID, owner.UID)
+	if link == nil {
 		return false
 	}
-	for _, slot := range r.slots(owner.Kind) {
-		token, _, err := r.roleClaim(owner, slot)
+	slots, served := r.roleSlots(owner, link)
+	for _, slot := range slots {
+		token, _, err := r.roleClaim(owner, slot, served)
 		if err != nil {
 			return false
 		}
@@ -215,6 +224,17 @@ func (r *Runtime) readable(owner Owner) bool {
 		}
 	}
 	return true
+}
+
+// roleSlots is each slot of the owner's actor whose launcher a delete reads, and the slots the actor's
+// launcher serves (link.Roles): the slots the daemon adopts into every actor of the owner's kind, and
+// for an issue actor each slot its launcher serves too, as a plan agent's that a later adoption added.
+func (r *Runtime) roleSlots(owner Owner, link *launcherconn.Link) ([]claim.Agent, []string) {
+	slots, served := r.slots(owner.Kind), link.Roles()
+	if owner.Kind == OwnerIssue {
+		slots = withServed(slots, served)
+	}
+	return slots, served
 }
 
 // holds reads what keeps the owner's actor: a role that runs, a launcher that holds a report it has
@@ -228,8 +248,9 @@ func (r *Runtime) holds(ctx context.Context, owner Owner, unpushed bool) error {
 	if link == nil || link.Closed() {
 		return held(fmt.Sprintf("its launcher (actor %s) is not connected, so its saved reports cannot be read", owner.Name), nil, nil)
 	}
-	for _, slot := range r.slots(owner.Kind) {
-		token, _, err := r.roleClaim(owner, slot)
+	slots, served := r.roleSlots(owner, link)
+	for _, slot := range slots {
+		token, _, err := r.roleClaim(owner, slot, served)
 		if err != nil {
 			return held(fmt.Sprintf("the claim of its %s: %v", slot, err), nil, nil)
 		}

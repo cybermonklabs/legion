@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -496,6 +499,7 @@ func TestLocalOwnerReviewReservesTheSelectedRoleBeforeItsStart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t, nil)
+			original := g.spawn(workerSpec(t))
 			spec := rootSpec(t)
 			spec.TaskScope, spec.ReviewTask = true, new(true)
 			g.launcher(spec.Claim)
@@ -513,13 +517,97 @@ func TestLocalOwnerReviewReservesTheSelectedRoleBeforeItsStart(t *testing.T) {
 			}
 			if commands := commandsOf(g.sent(spec.Claim)); commands != tc.want ||
 				len(prepared) != 1 || prepared[0].Sandbox == nil || prepared[0].Claim != spec.Claim ||
-				prepared[0].Sandbox.Generation != spec.Generation {
+				prepared[0].Sandbox.Generation != spec.Generation || prepared[0].Sandbox.PodUID != original.Sandbox.PodUID {
 				t.Fatalf("start commands = %q, prepared = %+v, want %q and one binding for %s generation %d",
 					commands, prepared, tc.want, spec.Claim, spec.Generation)
 			}
 			if tc.err == nil && (loc.Sandbox == nil || prepared[0].Sandbox.PodUID != loc.Sandbox.PodUID ||
 				prepared[0].Incarnation != loc.Incarnation) {
 				t.Fatalf("reserved role = %+v, started role = %+v", prepared[0], loc)
+			}
+		})
+	}
+}
+
+type refusedLaunchWriteDeadline struct {
+	net.Conn
+	err   error
+	armed *atomic.Bool
+}
+
+func (c refusedLaunchWriteDeadline) SetWriteDeadline(when time.Time) error {
+	if c.armed.Load() {
+		return c.err
+	}
+	return c.Conn.SetWriteDeadline(when)
+}
+
+func TestNativeTaskRechecksItsPodAfterLaunchConfirmation(t *testing.T) {
+	t.Parallel()
+	deadlineRefused := errors.New("the launcher write deadline could not be set")
+	for _, change := range []string{"unchanged", "pod deleting", "sandbox deleting", "launcher closed", "write deadline refused"} {
+		t.Run(change, func(t *testing.T) {
+			var refuseDeadline atomic.Bool
+			spec := workerSpec(t)
+			g := newRig(t, nil, func(g *rig, o *Options) {
+				o.BootTimeout = 3 * time.Second
+				g.wrapLauncherConn = func(token claim.Token, conn net.Conn) net.Conn {
+					if token != spec.Claim {
+						return conn
+					}
+					return refusedLaunchWriteDeadline{Conn: conn, err: deadlineRefused, armed: &refuseDeadline}
+				}
+			})
+			original := g.spawn(rootSpec(t))
+			spec.TaskScope, spec.ReviewTask = true, new(true)
+			g.launcher(spec.Claim)
+			var prepared runtime.Locator
+			spec.PrepareTaskPodStart = func(_ context.Context, loc runtime.Locator) error {
+				prepared = loc
+				switch change {
+				case "pod deleting":
+					g.update(g.pod(loc.Sandbox.Name), func(pod *corev1.Pod) {
+						now := metav1.Now()
+						pod.DeletionTimestamp = &now
+					})
+				case "sandbox deleting":
+					object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, loc.Sandbox.Name)
+					if err != nil {
+						return err
+					}
+					s := object.(*unstructured.Unstructured).DeepCopy()
+					now := metav1.Now()
+					s.SetDeletionTimestamp(&now)
+					s.SetResourceVersion(nextRigVersion())
+					return g.dyn.Tracker().Update(sandboxGVR, s, testNamespace)
+				case "launcher closed":
+					session := launcherSessionOf(g, spec.Claim)
+					if session == nil {
+						t.Fatal("the selected launcher was not connected at confirmation")
+					}
+					session.Close()
+				case "write deadline refused":
+					refuseDeadline.Store(true)
+				}
+				return nil
+			}
+			loc, err := g.r.Spawn(g.ctx, spec)
+			if prepared.Sandbox == nil || prepared.Claim != spec.Claim || prepared.Sandbox.PodUID != original.Sandbox.PodUID {
+				t.Fatalf("the test never prepared the task's exact process: %+v, %v", prepared, err)
+			}
+			starts := startsSent(g, spec.Claim, 0)
+			if change == "unchanged" {
+				if err != nil || len(starts) != 1 || loc.Sandbox == nil || loc.Sandbox.PodUID != prepared.Sandbox.PodUID {
+					t.Fatalf("unchanged selected Pod start: locator %+v, frames %v, error %v", loc, starts, err)
+				}
+				return
+			}
+			if change == "write deadline refused" && !errors.Is(err, deadlineRefused) {
+				t.Fatalf("the launcher did not reach the injected write-deadline failure: %v", err)
+			}
+			if len(starts) != 0 || loc.Sandbox != nil || !errors.Is(err, runtime.ErrTaskPreparation) {
+				t.Fatalf("want a definite refusal before Start after %s, got locator %+v, %d Start frames and error %v",
+					change, loc, len(starts), err)
 			}
 		})
 	}
@@ -587,6 +675,33 @@ func TestArchitectStopBeforeAuthenticatedStart(t *testing.T) {
 	}
 	if got := commandsOf(g.sent(spec.Claim)); got != "" {
 		t.Fatalf("the launcher received %q for a start that was never issued", got)
+	}
+}
+
+func TestProjectReleaseCancellationBeforeStartWriteProvesNoProcessStarted(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withTestBootTimeout())
+	spec := rootSpec(t)
+	g.launcher(spec.Claim)
+	ctx, cancel := context.WithCancel(g.ctx)
+	defer cancel()
+	var ordered, finished bool
+	spec.OrderProcessStart = func(context.Context, string, func(context.Context) (bool, error)) (runtime.FinishProcessStart, error) {
+		ordered = true
+		return func(unresolved func(context.Context) error) { finished = unresolved == nil }, nil
+	}
+	g.r.launchers.beforeStart = func(context.Context, claim.Token) {
+		if !ordered {
+			t.Fatal("the Start reached the write before the release ordered it")
+		}
+		cancel()
+	}
+	_, err := g.r.Spawn(ctx, spec)
+	if got := commandsOf(g.sent(spec.Claim)); strings.Contains(got, "start ") {
+		t.Errorf("the launcher received %q after the project-release context was canceled before the write", got)
+	}
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, runtime.ErrNoProcessStarted) || !finished {
+		t.Fatalf("spawn = %v, settled = %t, want cancellation with proof that no process started", err, finished)
 	}
 }
 

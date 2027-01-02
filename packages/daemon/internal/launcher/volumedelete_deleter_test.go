@@ -737,7 +737,7 @@ func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
 	signals := make(chan os.Signal)
 	done := make(chan struct{})
 	managers := []*manager{{role: "architect", namespaced: true, log: &roleLog{}}}
-	go func() { reapOrphans(ctx, signals, managers, guard); close(done) }()
+	go func() { reapOrphans(ctx, signals, newRoster(managers), guard); close(done) }()
 	for range 2 {
 		select {
 		case signals <- syscall.SIGCHLD:

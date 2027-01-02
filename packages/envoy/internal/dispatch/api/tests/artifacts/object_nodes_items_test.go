@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -105,7 +106,7 @@ func TestEveryMessageCreateStoresItsNode(t *testing.T) {
 	requireObjectNode(t, database, graphstore.KindMessage, secondID, graphstore.SupertagMessage, "", direct,
 		eventNaming(t, database, "message.created", secondID))
 
-	broadcast := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	broadcast := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "To everyone.", "delivery": "btw", "session_ids": []string{"s1"},
 	}, "alice")
 	if broadcast.Code != http.StatusCreated {
@@ -142,7 +143,7 @@ func TestEveryMessageCreateStoresItsNode(t *testing.T) {
 // session's reply to a mention (replyComment).
 func TestACommentNodeCarriesItsProject(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewStoreWriterRig(t)
+	rig := locksteps.NewStoreWriterRig(t)
 	for name, path := range map[string]string{
 		"an issue's comment":   "/api/v1/issues/" + rig.Issue + "/comments",
 		"a document's comment": "/api/v2/artifacts/" + rig.Document + "/comments",
