@@ -368,7 +368,7 @@ func TestHost_NoMessageComesBeforeTheListIsTheCommandsOwn(t *testing.T) {
 				l.mu.Unlock()
 				posts := func(when string, want int) {
 					t.Helper()
-					time.Sleep(time.Minute)
+					time.Sleep(5 * time.Second)
 					if synctest.Wait(); len(l.bodies()) != want {
 						t.Fatalf("%s the program gets %q, want %d messages", when, l.bodies(), want)
 					}
@@ -389,11 +389,6 @@ func TestHost_NoMessageComesBeforeTheListIsTheCommandsOwn(t *testing.T) {
 				}
 				l.host.Save(t.Context(), nativeclient.SessionNews{List: at(2, pushes, dropped)}, func(error) {})
 				posts("while the list holds the topic of another copy", 0)
-				for _, why := range []string{"Envoy has not said yet", "Envoy has a newer list", "the list of topics still holds " + dropped} {
-					if l.said("no message is handed on: "+why) != 1 {
-						t.Errorf("the command does not say once that it waits since %q:\n%s", why, strings.Join(l.lines, "\n"))
-					}
-				}
 				_, ids := saysOf(l.changes)
 				answered := time.Now()
 				l.host.Save(t.Context(), nativeclient.SessionNews{List: at(3, row.left...), Answered: ids}, func(error) {})
@@ -409,6 +404,118 @@ func TestHost_NoMessageComesBeforeTheListIsTheCommandsOwn(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestHost_AMessageWaitsForAListThatDoesNotComeForAShortTimeOnly(t *testing.T) {
+	const withoutIt = "the list of topics has not come right within 30s, so messages go on without it"
+	for name, row := range map[string]struct {
+		list    *nativeclient.SavedList
+		under   uint64
+		changes []string
+		why     string
+	}{
+		"Envoy has not said its list":              {nil, 7, nil, "Envoy has not said yet"},
+		"no answer to the end of a topic":          {at(7, pushes, dropped), 7, []string{"end " + dropped}, "the list of topics still holds " + dropped},
+		"no answer with the list that it has made": {at(7, pushes), 9, nil, "Envoy has a newer list"},
+	} {
+		for answers, isFresh := range map[string]bool{"it still answers heartbeats": true, "it answers nothing": false} {
+			t.Run(name+", "+answers, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					l := newLibrary(t, pushes)
+					passes := func(d time.Duration, list uint64, ids ...string) {
+						time.Sleep(d)
+						for _, id := range ids {
+							l.gives(id, under(list, "notifications.github.acme.app.push", id))
+						}
+						synctest.Wait()
+					}
+					l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 20})
+					if row.list != nil {
+						l.host.Save(t.Context(), nativeclient.SessionNews{List: row.list}, func(error) {})
+					}
+					synctest.Wait()
+					ids := wantsChanges(t, "before the wait", l.changes, row.changes...)
+					l.says(false, isFresh)
+					passes(0, row.under, "e-1")
+					passes(25*time.Second, row.under)
+					wantsBodies(t, "after 25 seconds", l.bodies())
+					if l.said("no message is handed on: "+row.why) != 1 {
+						t.Errorf("the command does not say once that it waits since %q: %q", row.why, l.lines)
+					}
+					passes(10*time.Second, row.under, "e-2", "e-3")
+					passes(time.Hour, row.under, "e-4")
+					wantsBodies(t, "after 35 seconds and an hour", l.bodies(), "e-1", "e-2", "e-3", "e-4")
+					if l.said(withoutIt) != 1 {
+						t.Errorf("the command does not say once that it goes on without the list: %q", l.lines)
+					}
+
+					l.says(false, true)
+					l.host.Save(t.Context(), nativeclient.SessionNews{List: at(10, pushes), Answered: ids}, func(error) {})
+					passes(time.Minute, 11, "e-5")
+					passes(25*time.Second, 11)
+					wantsBodies(t, "in the next wait after a right list", l.bodies(), "e-1", "e-2", "e-3", "e-4")
+					l.host.Save(t.Context(), nativeclient.SessionNews{List: at(11, pushes)}, func(error) {})
+					passes(0, 11)
+					wantsBodies(t, "with the answer", l.bodies(), "e-1", "e-2", "e-3", "e-4", "e-5")
+					passes(0, 12, "e-6")
+					passes(35*time.Second, 12)
+					wantsBodies(t, "after the next wait", l.bodies(), "e-1", "e-2", "e-3", "e-4", "e-5", "e-6")
+					if l.said(withoutIt) != 2 {
+						t.Errorf("the command does not say again that it goes on without the list: %q", l.lines)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestHost_NeitherAGapNorARefusalBeginsTheWaitForTheListAnew(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		l.answer = func(w http.ResponseWriter, _ *http.Request, n int) {
+			if n == 2 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+		}
+		l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 20})
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(7, pushes, dropped)}, func(error) {})
+		l.gives("own", under(7, "notifications.github.acme.app.push", "e-1"))
+		time.Sleep(20 * time.Second)
+		l.host.Save(t.Context(), nativeclient.SessionNews{Missing: []nativeclient.MissingMail{{Since: time.UnixMilli(1)}}}, func(error) {})
+		synctest.Wait()
+		wantsBodies(t, "after 20 seconds", l.bodies(), `"kind":"gap"`)
+		time.Sleep(16 * time.Second)
+		synctest.Wait()
+		wantsBodies(t, "after 36 seconds", l.bodies(), `"kind":"gap"`, "e-1", "e-1")
+		l.wantsAnswers("own", "handled")
+	})
+}
+
+func TestHost_AGapThatIsDueComesAlsoWhileTheListKeepsChanging(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 6})
+		l.gives("own", under(7, "notifications.github.acme.app.push", "e-1"))
+		for n := range 12 {
+			if n == 7 {
+				wantsBodies(t, "after 28 seconds", l.bodies())
+			}
+			_, ids := saysOf(l.changes)
+			l.host.Save(t.Context(), nativeclient.SessionNews{List: at(uint64(7+n), pushes, fmt.Sprintf("notifications.team.other-%d", n)), Answered: ids}, func(error) {})
+			time.Sleep(4 * time.Second)
+			synctest.Wait()
+		}
+		wantsBodies(t, "after 48 seconds", l.bodies(), `"kind":"gap"`, "e-1")
+
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(30, "notifications.team.other"), SignedInElsewhere: true}, func(error) {})
+		synctest.Wait()
+		wantsBodies(t, "while the topic is not back after another copy", l.bodies(), `"kind":"gap"`, "e-1")
+		_, ids := saysOf(l.changes)
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(31, pushes), Answered: ids}, func(error) {})
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		wantsBodies(t, "with the topic back", l.bodies(), `"kind":"gap"`, "e-1", `"kind":"gap"`)
+	})
 }
 
 func TestHost_ATopicThatEnvoyPutsOffStopsNothing(t *testing.T) {
@@ -614,7 +721,7 @@ func TestHost_AGapPassesAMessageThatWaitsForTheList(t *testing.T) {
 				}
 				stored := false
 				l.host.Save(t.Context(), nativeclient.SessionNews{Missing: []nativeclient.MissingMail{{}, {Since: time.UnixMilli(1)}}}, func(err error) { stored = err == nil })
-				time.Sleep(time.Minute)
+				time.Sleep(20 * time.Second)
 				synctest.Wait()
 				got := l.bodies()
 				if len(got) != tried+2 || !stored || strings.Contains(strings.Join(got[tried:], ""), "e-1") {

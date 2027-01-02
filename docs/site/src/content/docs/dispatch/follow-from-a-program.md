@@ -175,8 +175,8 @@ is handled. A program that must not act on it twice keeps the `event_id` of what
 - after more than 72 hours away, since Envoy keeps messages for that long
 - for a single message that cannot be read or whose text Envoy does not have any more
 
-One gap is not told: where a project was private for a time and is public again, the messages of that time do not come. If
-a topic names that project, start the command again.
+Where a project was private for a time and is public again, the messages of that time do not come, and no `gap` says so.
+If a topic names that project, start the command again.
 
 ## What it can follow
 
@@ -207,6 +207,10 @@ and the old one goes on. The copy that goes on with the topic gets a `gap` after
 If the new copy ends within those ten minutes, the old one goes on with its own list of topics. It can hand on again what
 the new one has handed on already. Where the new copy is killed and cannot say goodbye, that takes five minutes.
 
+After a rollback one case has no `gap`. If Envoy does not take the old copy's change of the list, the old copy goes on
+without it after up to about 45 seconds, and says so. A new version that comes back before Envoy takes the change can then
+miss messages of its new topic.
+
 A copy that is started again counts as the newest. So two copies that something starts again each time they end take the
 work from each other every ten minutes.
 
@@ -219,15 +223,16 @@ work from each other every ten minutes.
 | `Envoy does not let in the account …` and it ends | The line names the fault, such as an account that several programs share. Give the program an account of its own |
 | `no topic is left to follow` and it ends | The lines above it name the reason for each topic |
 | `a newer copy of this program runs` and it hands on nothing | Another copy started later under the same account. Stop one of the two. In a rollout that happens by itself |
-| `Envoy does not say whether a newer copy of this program runs` | Envoy cannot be reached, or its read service is older than the command. Messages can be missing without a `gap` until it does. Ask whoever runs your deployment |
-| `no message is handed on: …` | The line names the reason, such as a topic of another copy that is still on the list. The command goes on by itself once the list is right. If it does not, ask whoever runs your deployment |
+| `Envoy does not say whether a newer copy of this program runs` | Envoy cannot be reached, or its read service is older than the command or cannot read which copies run. Until it says so, messages can be missing without a `gap`, and a program at its first start gets none. Ask whoever runs your deployment |
+| `no message is handed on: …` | The line names the reason, such as a topic of another copy that is still on the list. The command goes on by itself once the list is right, and without that after up to about 45 seconds |
+| `the list of topics has not come right` | Envoy's read service does not answer, or cannot change the list. Messages go on, and can be missing without a `gap` until the list is right. If that line comes again and again, ask whoever runs your deployment |
 | `the program has not taken …` | The program answers that message with something else than a 2xx status, or does not answer |
 
 ## If you run Envoy
 
 Update Envoy's read service, `envoy-catchup`, to release 104.0.0 or later before the programs take a new `envoy-follow`.
-An older one never says whether a newer copy of a program runs. After about half a minute the command goes on without
-that word, but it changes no topic:
+An older one never says whether a newer copy of a program runs. After up to about 45 seconds the command goes on
+without that word, but it changes no topic:
 
 - messages can be missing without a `gap`
 - a program still gets the messages of a topic that its new version leaves out

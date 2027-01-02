@@ -31,6 +31,7 @@ type newerCopy struct {
 	unheardAt time.Time
 	lackAt    time.Time
 	isWithout atomic.Bool
+	lastRan   atomic.Pointer[time.Time]
 }
 
 func newNewerCopy(c clock.Clock, say func(string), fails func(error), ask func(context.Context, time.Duration) (bool, bool)) *newerCopy {
@@ -44,6 +45,13 @@ func (n *newerCopy) letsPost(ctx context.Context, isOwn bool) bool {
 	}
 	isNewer, isFresh := n.runs(ctx, 0)
 	return !isNewer && (isFresh || n.isWithout.Load())
+}
+
+func (n *newerCopy) ranAt() (last time.Time) {
+	if at := n.lastRan.Load(); at != nil {
+		last = *at
+	}
+	return last
 }
 
 func (n *newerCopy) isAbsent(ctx context.Context) bool {
@@ -80,6 +88,9 @@ func (n *newerCopy) hears(isNewer, isFresh, isNeeded bool) {
 	n.unheardAt = now
 	if isFresh {
 		n.unheardAt = time.Time{}
+	}
+	if isNewer || !n.since.IsZero() {
+		n.lastRan.Store(&now)
 	}
 	switch {
 	case isNewer && n.since.IsZero():

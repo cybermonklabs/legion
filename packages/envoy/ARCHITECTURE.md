@@ -590,19 +590,24 @@ The six share one module, which pins their dependency versions, and one image; t
   Where the read service asks for the whole list, as at a program's first start, it owes the program that gap itself, and the command adds none.
   The command keeps the gap nowhere: a start brings it again where the program has handled no message that was sent since the run before signed in or last changed the list.
   So it hands on no message before it knows the list under which the message came, and none while the list holds a topic of another copy: a handled message proves that its list's gap was taken, and a copy that comes back finds its topic gone or its mail untouched.
+  A message waits for the list for up to about 45 seconds, whatever the read service answers.
+  Then the command says so and hands on all that comes until the list is right: a program that stands still is worse than a gap that is not told.
+  A newer version that comes back before the read service has taken the older one's change can then miss messages of its own topic without a gap, since it finds what it finds after any restart of its own.
+  The time in which a newer copy runs does not count, or the older one would go on before the newer one's topic is off the list.
   The read service can put off following a topic for as long as it does not know which projects are private, and never an end, so the command ends another copy's topic beside one that is put off: no topic that is put off stops the messages of the others.
   Two lists with the same topics do not show a list between them that lacked one, so the first list after the sign-in of another copy brings a gap too.
-  Where the read service gives no word on a newer copy for 30 seconds, as a release before 104.0.0 never does, the command says so and hands on all that comes, also beside a topic of another copy: a program that stands still is worse than a gap that is not told.
+  Where the read service gives no word on a newer copy for that long, as a release before 104.0.0 never does and a later one where it cannot read the records of the copies, the command says so too and hands on all that comes.
   It still changes no list and gives none where Envoy asks for the whole one, so a new program gets nothing from such a read service.
-  Of two copies of one program only the one that started last works, as the read service's answers to their heartbeats say.
+  It makes no consumer of its own on the log: a private project's messages stand on the same topics as all others, and NATS checks a denied topic when a message is sent live and not when a consumer hands out a stored one.
+  It is a program of its own beside `envoy`, since `envoy topic follow` already means an agent's own topics.
+
+- Of two copies of one program that run `envoy-follow` only the one that started last works, as the read service's answers to their heartbeats say.
   The older one confirms nothing and leaves the list of topics alone, since both share one place and one list: what it confirms never reaches the newer one.
   It goes on once it hears that the newer one has ended, and ends after ten minutes, also while the read service is away.
   A copy that has heard of no newer one hands on messages of its own topics without an answer.
-  A gap that Envoy brings or a message of another topic waits for an answer, for those 30 seconds at most, and holds up what stands behind it.
+  A gap that Envoy brings or a message of another topic waits for an answer, for up to about 45 seconds too, and holds up what stands behind it.
   A gap that the command makes itself confirms nothing to Envoy, so it goes out as a message of an own topic does.
   An end of a topic that the older copy sent just before the newer one started can reach the list after the newer one's: the newer one follows the topic again by itself, and a gap comes after the messages in between.
-  It makes no consumer of its own on the log: a private project's messages stand on the same topics as all others, and NATS checks a denied topic when a message is sent live and not when a consumer hands out a stored one.
-  It is a program of its own beside `envoy`, since `envoy topic follow` already means an agent's own topics.
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views, and from GitHub where the store lacks them, and writes counts from a replay of the default branch, not its patches.
 

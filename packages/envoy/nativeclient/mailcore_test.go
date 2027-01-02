@@ -299,22 +299,38 @@ func TestMailCore_FO26_EachSaveHasTheLossOfItsOwnList(t *testing.T) {
 
 func TestMailCore_FO26_ASignInElsewhereIsToldWithTheListThatTakesItsPlace(t *testing.T) {
 	t.Parallel()
-	w := signedCore(t)
-	w.follows(topicB)
-	w.answer(coreList(native.SessionListStatusStored, 110))
-	w.follows(topicC)
-	w.answer(coreList(native.SessionListStatusChanged, 120))
-	r := coreList(native.SessionListStatusStored, 130)
-	r.List.ListID = "list-120"
-	w.answer(r)
-	w.savesMissing(110)
-	if w.save.signedInElsewhere {
-		t.Error("the list of this session's own change says that another process has signed in")
-	}
-	w.persist()
-	w.savesMissing(130)
-	if !w.save.signedInElsewhere {
-		t.Error("the list that takes the place of another process's list does not say that it has signed in")
+	own := coreList(native.SessionListStatusStored, 130)
+	own.List.ListID = "list-120"
+	for name, waiting := range map[string][]native.SessionListResult{
+		"this session's list after it":  {coreList(native.SessionListStatusChanged, 120), own},
+		"this session's list before it": {coreList(native.SessionListStatusStored, 120), coreList(native.SessionListStatusChanged, 130)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := signedCore(t)
+			w.follows(topicB)
+			w.answer(coreList(native.SessionListStatusStored, 110))
+			for at, r := range waiting {
+				w.follows(fmt.Sprint(topicC, at))
+				w.answer(r)
+			}
+			w.savesMissing(110)
+			if w.save.signedInElsewhere {
+				t.Error("the list of this session's own change says that another process has signed in")
+			}
+			w.persist()
+			w.savesMissing(130)
+			if !w.save.signedInElsewhere {
+				t.Error("the list that takes the place of another process's list does not say that it has signed in")
+			}
+			w.persist()
+			w.follows("notifications.dispatch.issue.LATER.>")
+			w.answer(coreList(native.SessionListStatusStored, 140))
+			w.savesMissing(140)
+			if w.save.signedInElsewhere {
+				t.Error("a later list says once more that another process has signed in")
+			}
+		})
 	}
 }
 
