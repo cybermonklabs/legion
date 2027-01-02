@@ -5,9 +5,11 @@ import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
+import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import * as loader from "../../components/panel-parts-loader";
@@ -174,6 +176,51 @@ test("a meaning that cites a part of an issue's spec names the part, and its iss
     "/issues/CORE-2/spec#b-intro"
   );
   expect(getIssue.mock.calls).toEqual([["CORE-2", { referenced_by_count: "none" }]]);
+});
+
+test("a meaning that cites a part of an issue's document names the part, from one read of that document by its name", async () => {
+  const asked: string[] = [];
+  answerRequests(
+    http.get("/api/v2/issues/CORE-2/artifacts", ({ request }) => {
+      asked.push(new URL(request.url).search);
+      const document = {
+        blocks: [
+          {
+            from: 0,
+            id: "intro",
+            references: { asks: 0, comments: 0 },
+            to: 7,
+            token: "sha256:intro",
+            type: "heading",
+          },
+        ],
+        markdown: "# Intro",
+        slug: "notes-md",
+        token: "sha256:notes",
+        unsettled: false,
+      };
+      return Response.json({ items: [document], limit: 50, offset: 0, total: 1 });
+    })
+  );
+  const definition = definitionOf("lease", "A timed claim on a shard.");
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue({
+      ...definition,
+      definitions: [
+        {
+          links: ["dispatch://CORE-2/artifact/notes-md#b-intro"],
+          meaning: "A timed claim on a shard.",
+          words: "lease",
+        },
+      ],
+    })
+  );
+  renderPopover();
+  expect(await screen.findByRole("link", { name: /Intro/ })).toHaveAttribute(
+    "href",
+    "/issues/CORE-2/artifacts/notes-md#b-intro"
+  );
+  expect(asked).toEqual(["?include=text&include=blocks&include_deleted=true&slug=notes-md"]);
 });
 
 test("a scroll of the page moves the popover with the words while they are in view, and closes it once they leave the window", async () => {
