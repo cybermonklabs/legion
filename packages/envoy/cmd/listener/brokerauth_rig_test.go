@@ -276,7 +276,7 @@ func TestABrokerTokenPresentedBeforeTheSpentProofBucketOpensIsAnsweredStartingAn
 
 type brokerRig struct {
 	client  *bus.Client
-	agents  *legionagents.Store
+	agents  legionregistrytest.Bucket
 	handler http.Handler
 	open    http.Handler
 	daemon  http.Handler
@@ -296,10 +296,6 @@ func newBrokerRigUnder(t *testing.T, policy callers.LegionKeyPolicy) *brokerRig 
 	client := parttest.Client(t)
 	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
-	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(parttest.UntilGiveUp(t)), legionagents.WithReadWait(parttest.UntilGiveUp(t)))
-	if err != nil {
-		t.Fatalf("open the legion agent registry: %v", err)
-	}
 	registry := legionregistry.Open(client.Conn, logging.NewWithWriter("test-machine", io.Discard), legionagents.WithReplicas(1), legionagents.WithOpenWait(parttest.UntilGiveUp(t)), legionagents.WithReadWait(parttest.UntilGiveUp(t)))
 	t.Cleanup(func() { registry.Close(context.Background()) })
 	programs, stopPrograms := context.WithCancel(context.Background())
@@ -317,7 +313,7 @@ func newBrokerRigUnder(t *testing.T, policy callers.LegionKeyPolicy) *brokerRig 
 	tokens := brokerTokens(t, broker)
 	return &brokerRig{
 		client:  client,
-		agents:  agents,
+		agents:  legionregistrytest.OpenBucket(t, client.Conn),
 		handler: callers.Admit(callers.Auth{Brokers: tokens, Logger: logger}, routes),
 		open:    callers.Admit(callers.Auth{Logger: logger}, routes),
 		daemon:  callers.Admit(callers.Auth{Token: listenerTestToken, Brokers: tokens, Logger: logger}, routes),
@@ -382,11 +378,11 @@ func TestNoBrokerTokenWritesTheLegionAgentRegistry(t *testing.T) {
 	}
 	agents := rig.agents
 	for _, session := range []string{bound, other} {
-		if _, err := agents.Entry(testwait.Context(t), session); !errors.Is(err, legionagents.ErrNotFound) {
+		if _, err := agents.Entry(session); !errors.Is(err, legionagents.ErrNotFound) {
 			t.Fatalf("after the refusals the registry read of %s answered %v, want no entry", session, err)
 		}
 	}
-	if _, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || found {
+	if _, found, err := agents.Project("infra"); err != nil || found {
 		t.Fatalf("after the refusals the project infra's record is found %t (%v), want none", found, err)
 	}
 
@@ -401,7 +397,7 @@ func TestNoBrokerTokenWritesTheLegionAgentRegistry(t *testing.T) {
 			t.Fatalf("%s under the daemon's bearer: status = %d, body = %s; want 200", write.name, answer.Code, answer.Body.String())
 		}
 	}
-	if _, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || !found {
+	if _, found, err := agents.Project("infra"); err != nil || !found {
 		t.Fatalf("after the daemon's writes the project infra's record is found %t (%v), want it stored", found, err)
 	}
 }
@@ -471,7 +467,7 @@ func TestTheLegionKeyPolicyDecidesWhoWritesTheRegistryWithoutABrokerToken(t *tes
 					}
 				}
 				for _, session := range []string{single, batched} {
-					_, err := agents.Entry(testwait.Context(t), session)
+					_, err := agents.Entry(session)
 					if refused && !errors.Is(err, legionagents.ErrNotFound) {
 						t.Errorf("after the refused writes under %s the entry of %s reads %v, want none", caller.name, session, err)
 					}
@@ -479,7 +475,7 @@ func TestTheLegionKeyPolicyDecidesWhoWritesTheRegistryWithoutABrokerToken(t *tes
 						t.Errorf("after the writes under %s the entry of %s reads %v, want it stored", caller.name, session, err)
 					}
 				}
-				record, found, err := agents.Project(testwait.Context(t), "infra")
+				record, found, err := agents.Project("infra")
 				if wrote := found && record.UpdatedAt == at; err != nil || wrote == refused {
 					t.Errorf("after the writes under %s the project infra's record is %+v (%v), want it written: %t", caller.name, record, err, !refused)
 				}
@@ -493,7 +489,7 @@ func TestTheLegionKeyPolicyDecidesWhoWritesTheRegistryWithoutABrokerToken(t *tes
 			if answer := under(otherToken)(path, theirs); answer.Code != http.StatusConflict {
 				t.Errorf("PUT %s under SYNTH's daemon: status = %d, body = %s; want 409", path, answer.Code, answer.Body.String())
 			}
-			if entry, err := agents.Entry(testwait.Context(t), taken); err != nil || entry.Issue != "INFRA-204" || entry.LegionProject != "infra" {
+			if entry, err := agents.Entry(taken); err != nil || entry.Issue != "INFRA-204" || entry.LegionProject != "infra" {
 				t.Errorf("after SYNTH's daemon wrote it the entry of %s is %+v (%v), want INFRA's unchanged", taken, entry, err)
 			}
 		})
@@ -534,18 +530,18 @@ func TestADaemonsBrokerTokenWritesTheRegistryOfItsOwnProjectAlone(t *testing.T) 
 		}
 	}
 	agents := rig.agents
-	if _, err := agents.Entry(testwait.Context(t), own); err != nil {
+	if _, err := agents.Entry(own); err != nil {
 		t.Errorf("the daemon's own project's entry reads %v, want it stored", err)
 	}
-	if _, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || !found {
+	if _, found, err := agents.Project("infra"); err != nil || !found {
 		t.Errorf("the daemon's own project's record is found %t (%v), want it stored", found, err)
 	}
 	for _, session := range []string{other, foreignIssue, agent} {
-		if _, err := agents.Entry(testwait.Context(t), session); !errors.Is(err, legionagents.ErrNotFound) {
+		if _, err := agents.Entry(session); !errors.Is(err, legionagents.ErrNotFound) {
 			t.Errorf("the refused entry of %s reads %v, want no entry", session, err)
 		}
 	}
-	if _, found, err := agents.Project(testwait.Context(t), "acme"); err != nil || found {
+	if _, found, err := agents.Project("acme"); err != nil || found {
 		t.Errorf("another project's record is found %t (%v), want none", found, err)
 	}
 }
@@ -587,10 +583,10 @@ func TestTrustedProxyRegistryWritesRequireBrokerToken(t *testing.T) {
 				t.Fatalf("no credential through the proxy: status = %d, body = %s; want 401", refused.Code, refused.Body.String())
 			}
 			if write.session != "" {
-				if _, err := agents.Entry(testwait.Context(t), write.session); !errors.Is(err, legionagents.ErrNotFound) {
+				if _, err := agents.Entry(write.session); !errors.Is(err, legionagents.ErrNotFound) {
 					t.Fatalf("entry after refusal = %v, want no entry", err)
 				}
-			} else if _, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || found {
+			} else if _, found, err := agents.Project("infra"); err != nil || found {
 				t.Fatalf("project after refusal: found %t, error %v; want no record", found, err)
 			}
 
@@ -603,10 +599,10 @@ func TestTrustedProxyRegistryWritesRequireBrokerToken(t *testing.T) {
 				t.Fatalf("daemon token through the proxy: status = %d, body = %s; want 200", admitted.Code, admitted.Body.String())
 			}
 			if write.session != "" {
-				if _, err := agents.Entry(testwait.Context(t), write.session); err != nil {
+				if _, err := agents.Entry(write.session); err != nil {
 					t.Fatalf("entry after daemon write = %v, want it stored", err)
 				}
-			} else if record, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || !found || !record.Answering {
+			} else if record, found, err := agents.Project("infra"); err != nil || !found || !record.Answering {
 				t.Fatalf("project after daemon write = %+v, found %t, error %v; want answering record", record, found, err)
 			}
 		})
@@ -621,7 +617,7 @@ func TestTrustedProxyRegistryWritesRequireBrokerToken(t *testing.T) {
 	if direct.Code != http.StatusOK {
 		t.Fatalf("no credential outside the proxy: status = %d, body = %s; want 200", direct.Code, direct.Body.String())
 	}
-	if record, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || !found || record.Answering {
+	if record, found, err := agents.Project("infra"); err != nil || !found || record.Answering {
 		t.Fatalf("project after direct write = %+v, found %t, error %v; want answering false", record, found, err)
 	}
 }

@@ -3,13 +3,18 @@ package legionregistrytest
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -29,16 +34,62 @@ func Decode[T any](t *testing.T, body string) T {
 	return value
 }
 
-// Listener is a listener's routes, and a store on the bucket that they write.
+// Bucket is the registry's bucket, which the listener's routes write and none of them reads.
+type Bucket struct {
+	nats.KeyValue
+}
+
+// OpenBucket opens the bucket on conn, and makes it where the server has none.
+func OpenBucket(t testing.TB, conn *nats.Conn) Bucket {
+	t.Helper()
+	if _, err := legionagents.Open(testwait.Context(t), conn, legionagents.WithReplicas(1)); err != nil {
+		t.Fatalf("open the legion agent registry: %v", err)
+	}
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	kv, err := js.KeyValue(bus.LegionAgentBucket)
+	if err != nil {
+		t.Fatalf("open the legion agent bucket: %v", err)
+	}
+	return Bucket{kv}
+}
+
+// Entry answers legionagents.ErrNotFound where the bucket holds no entry of the session.
+func (b Bucket) Entry(sessionID string) (legionagents.Entry, error) {
+	found, err := b.Get("session." + sessionID)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return legionagents.Entry{}, legionagents.ErrNotFound
+	}
+	if err != nil {
+		return legionagents.Entry{}, err
+	}
+	return legionagents.DecodeEntry(sessionID, found.Value())
+}
+
+// Project also says whether the bucket holds a record of the project.
+func (b Bucket) Project(project string) (record legionagents.Project, found bool, err error) {
+	stored, err := b.Get("project." + project)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return record, false, nil
+	}
+	if err != nil {
+		return record, false, err
+	}
+	return record, true, json.Unmarshal(stored.Value(), &record)
+}
+
+// Listener is a listener's routes, and the bucket that they write.
 type Listener struct {
 	Routes http.Handler
-	Store  *legionagents.Store
+	Bucket Bucket
 }
 
 // Stored fails the test where the bucket holds no entry of the session.
 func (l *Listener) Stored(t testing.TB, sessionID string) legionagents.Entry {
 	t.Helper()
-	entry, err := l.Store.Entry(testwait.Context(t), sessionID)
+	entry, err := l.Bucket.Entry(sessionID)
 	if err != nil {
 		t.Fatalf("read %s in the registry: %v", sessionID, err)
 	}

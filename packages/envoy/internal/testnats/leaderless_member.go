@@ -47,7 +47,6 @@ type LeaderlessMember struct {
 
 	mu            sync.Mutex
 	states, reads Answering
-	newest        bool
 	before        func()
 	asked         map[string]int
 }
@@ -133,13 +132,6 @@ func (m *LeaderlessMember) StatesAsked() int {
 	return total
 }
 
-// HoldsNewest has the member's state hold the newest write too.
-func (m *LeaderlessMember) HoldsNewest() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.newest = true
-}
-
 // Before runs hook at each question, before its answer.
 func (m *LeaderlessMember) Before(hook func()) {
 	m.mu.Lock()
@@ -184,11 +176,8 @@ func (m *LeaderlessMember) stateWithoutLeader(leaders []byte) ([]byte, error) {
 	if err := json.Unmarshal(leaders, &answer); err != nil {
 		return nil, err
 	}
-	m.mu.Lock()
-	newest := m.newest
-	m.mu.Unlock()
 	answer["cluster"] = map[string]any{"name": "hub", "replicas": []any{map[string]any{"name": "other"}}}
-	if state, ok := answer["state"].(map[string]any); ok && !newest {
+	if state, ok := answer["state"].(map[string]any); ok {
 		if last, _ := state["last_seq"].(float64); last > 0 {
 			state["last_seq"] = max(last-2, 0)
 		}

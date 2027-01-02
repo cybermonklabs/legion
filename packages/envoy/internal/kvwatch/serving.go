@@ -196,7 +196,6 @@ func (w *Watcher) Disconnected() {
 	}
 	w.disconnects++
 	w.stopFollowing()
-	w.clearScheduledArm()
 }
 
 func (w *Watcher) NeedsRead() bool {

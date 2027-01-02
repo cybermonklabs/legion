@@ -131,9 +131,9 @@ func New(ctx context.Context, config Config) (*Front, error) {
 	return f, nil
 }
 
-// AwaitFirstReads waits until the lists and the presence of the sessions and the list of private projects were
-// read once, so that the first requests are not refused for want of them. Where ctx ends first, or the hub has no such stream, it says
-// what could not be read.
+// AwaitFirstReads waits until the lists and the presence of the sessions and the list of private
+// projects were read once, so that the first requests are not refused for want of them. Where ctx
+// ends first, or the hub has no such stream, it says what could not be read.
 func (f *Front) AwaitFirstReads(ctx context.Context) error {
 	f.awaitPrivate(ctx)
 	for {

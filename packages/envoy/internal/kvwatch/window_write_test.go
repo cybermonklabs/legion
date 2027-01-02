@@ -28,8 +28,8 @@ const (
 // rather than sweep it as a row the read found no evidence of: a swept row is missing from a copy
 // that serves as complete until that later delivery. Every read path begins its read this way: the
 // first read (Start), a reconnect's read (here WatchOn on the handle a Rewatch would open, held
-// after its consumer is made), a resync (a scheduled read) and the read of a bucket deleted and
-// created again. Each write goes as a store's does: through the epoch the watcher's Handle names
+// after its consumer is made), a re-read that the watcher starts itself and the read of a bucket
+// deleted and created again. Each write goes as a store's does: through the epoch the watcher's Handle names
 // before the write is made.
 //
 // The other two keys are the control that the read still removes what the bucket does not hold: a
@@ -44,8 +44,7 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 		read      int
 		recreated bool
 		handle    func(t *testing.T, kv bus.KeyValue, held *heldCreate) bus.KeyValue
-		options   []kvwatch.Option
-		begin     func(t *testing.T, w *kvwatch.Watcher, conn *natsgo.Conn, kv bus.KeyValue, held *heldCreate, timers *pending) func()
+		begin     func(t *testing.T, w *kvwatch.Watcher, conn *natsgo.Conn, kv bus.KeyValue, held *heldCreate) func()
 	}{
 		{
 			name: "the first read",
@@ -53,7 +52,7 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 			handle: func(_ *testing.T, kv bus.KeyValue, held *heldCreate) bus.KeyValue {
 				return scripted(kv, held.step()).handle()
 			},
-			begin: func(_ *testing.T, w *kvwatch.Watcher, _ *natsgo.Conn, _ bus.KeyValue, _ *heldCreate, _ *pending) func() {
+			begin: func(_ *testing.T, w *kvwatch.Watcher, _ *natsgo.Conn, _ bus.KeyValue, _ *heldCreate) func() {
 				w.Start()
 				return func() {}
 			},
@@ -65,30 +64,20 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 				_, gen1 := holdsAfter(t, 2)
 				return scripted(kv, gen1).handle()
 			},
-			begin: func(t *testing.T, w *kvwatch.Watcher, _ *natsgo.Conn, kv bus.KeyValue, held *heldCreate, _ *pending) func() {
+			begin: func(t *testing.T, w *kvwatch.Watcher, _ *natsgo.Conn, kv bus.KeyValue, held *heldCreate) func() {
 				w.Disconnected()
 				return watchOnInBackground(t, w, scripted(kv, held.step()).handle())
 			},
 		},
 		{
-			name: "a resync",
+			name: "a re-read of the watcher's own",
 			read: 2,
 			handle: func(t *testing.T, kv bus.KeyValue, held *heldCreate) bus.KeyValue {
 				_, gen1 := holdsAfter(t, 2)
 				return scripted(kv, gen1, held.step()).handle()
 			},
-			options: []kvwatch.Option{kvwatch.WithScheduledRead(scheduledEvery)},
-			begin: func(t *testing.T, _ *kvwatch.Watcher, _ *natsgo.Conn, _ bus.KeyValue, _ *heldCreate, timers *pending) func() {
-				scheduled := timers.last(t, scheduledEvery)
-				done := make(chan struct{})
-				go func() {
-					defer close(done)
-					scheduled.fire()
-				}()
-				return func() {
-					t.Helper()
-					wait(t, done, "the scheduled read's watch to return")
-				}
+			begin: func(t *testing.T, w *kvwatch.Watcher, _ *natsgo.Conn, _ bus.KeyValue, _ *heldCreate) func() {
+				return inBackground(t, func() error { return kvwatch.RereadOn(w, w.KV(), kvwatch.Generation(w)) })
 			},
 		},
 		{
@@ -96,7 +85,7 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 			read:      2,
 			recreated: true,
 			handle:    func(_ *testing.T, kv bus.KeyValue, _ *heldCreate) bus.KeyValue { return kv },
-			begin: func(t *testing.T, w *kvwatch.Watcher, conn *natsgo.Conn, _ bus.KeyValue, held *heldCreate, _ *pending) func() {
+			begin: func(t *testing.T, w *kvwatch.Watcher, conn *natsgo.Conn, _ bus.KeyValue, held *heldCreate) func() {
 				js := jetStream(t, conn)
 				deleteTestBucket(t, js)
 				recreated := testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: testBucketName})
@@ -114,9 +103,7 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 			}
 			held := newHeldCreate(t)
 			cache := newWindowCache(path.read)
-			timers := &pending{}
-			options := append([]kvwatch.Option{kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe()}, path.options...)
-			w := kvwatch.New("test cache", path.handle(t, kv, held), cache, options...)
+			w := kvwatch.New("test cache", path.handle(t, kv, held), cache, kvwatch.WithAfterFunc((&pending{}).afterFunc()), kvwatchtest.WithoutStreamProbe())
 			t.Cleanup(w.Stop)
 			t.Cleanup(cache.letGo)
 
@@ -136,7 +123,7 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 				t.Fatalf("read %s after the purge: %v, want %v", goneFromTheBucket, err, natsgo.ErrKeyNotFound)
 			}
 
-			returned := path.begin(t, w, conn, kv, held, timers)
+			returned := path.begin(t, w, conn, kv, held)
 			wait(t, held.created, "the read's watch to make its consumer")
 			for _, key := range []string{writtenInTheWindow, deletedFromTheBucket} {
 				if outcome := cache.writeThrough(t, w, key); outcome != kvwatch.Applied {
@@ -402,38 +389,27 @@ func TestAReReadKeepsARowAnotherWriterRewroteInItsWindow(t *testing.T) {
 	t.Parallel()
 	const rewritten = "rewritten-in-the-window"
 	for _, path := range []struct {
-		name    string
-		handle  func(kv bus.KeyValue, gen1 watchStep, held *heldCreate) bus.KeyValue
-		options []kvwatch.Option
-		begin   func(t *testing.T, w *kvwatch.Watcher, kv bus.KeyValue, held *heldCreate, timers *pending) func()
+		name   string
+		handle func(kv bus.KeyValue, gen1 watchStep, held *heldCreate) bus.KeyValue
+		begin  func(t *testing.T, w *kvwatch.Watcher, kv bus.KeyValue, held *heldCreate) func()
 	}{
 		{
 			name: "a reconnect's read",
 			handle: func(kv bus.KeyValue, gen1 watchStep, _ *heldCreate) bus.KeyValue {
 				return scripted(kv, gen1).handle()
 			},
-			begin: func(t *testing.T, w *kvwatch.Watcher, kv bus.KeyValue, held *heldCreate, _ *pending) func() {
+			begin: func(t *testing.T, w *kvwatch.Watcher, kv bus.KeyValue, held *heldCreate) func() {
 				w.Disconnected()
 				return watchOnInBackground(t, w, scripted(kv, held.step()).handle())
 			},
 		},
 		{
-			name: "a resync",
+			name: "a re-read of the watcher's own",
 			handle: func(kv bus.KeyValue, gen1 watchStep, held *heldCreate) bus.KeyValue {
 				return scripted(kv, gen1, held.step()).handle()
 			},
-			options: []kvwatch.Option{kvwatch.WithScheduledRead(scheduledEvery)},
-			begin: func(t *testing.T, _ *kvwatch.Watcher, _ bus.KeyValue, _ *heldCreate, timers *pending) func() {
-				scheduled := timers.last(t, scheduledEvery)
-				done := make(chan struct{})
-				go func() {
-					defer close(done)
-					scheduled.fire()
-				}()
-				return func() {
-					t.Helper()
-					wait(t, done, "the scheduled read's watch to return")
-				}
+			begin: func(t *testing.T, w *kvwatch.Watcher, _ bus.KeyValue, _ *heldCreate) func() {
+				return inBackground(t, func() error { return kvwatch.RereadOn(w, w.KV(), kvwatch.Generation(w)) })
 			},
 		},
 	} {
@@ -448,9 +424,7 @@ func TestAReReadKeepsARowAnotherWriterRewroteInItsWindow(t *testing.T) {
 			_, gen1 := holdsAfter(t, 2)
 			held := newHeldCreate(t)
 			cache := newWindowCache(2)
-			timers := &pending{}
-			options := append([]kvwatch.Option{kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe()}, path.options...)
-			w := kvwatch.New("test cache", path.handle(kv, gen1, held), cache, options...)
+			w := kvwatch.New("test cache", path.handle(kv, gen1, held), cache, kvwatch.WithAfterFunc((&pending{}).afterFunc()), kvwatchtest.WithoutStreamProbe())
 			t.Cleanup(w.Stop)
 			t.Cleanup(cache.letGo)
 			w.Start()
@@ -462,7 +436,7 @@ func TestAReReadKeepsARowAnotherWriterRewroteInItsWindow(t *testing.T) {
 			if err := kv.Delete(rewritten); err != nil {
 				t.Fatalf("delete %s from the bucket: %v", rewritten, err)
 			}
-			returned := path.begin(t, w, kv, held, timers)
+			returned := path.begin(t, w, kv, held)
 			wait(t, held.created, "the re-read's watch to make its consumer")
 			revision, err := other.Put(rewritten, []byte("2"))
 			if err != nil {
@@ -480,6 +454,38 @@ func TestAReReadKeepsARowAnotherWriterRewroteInItsWindow(t *testing.T) {
 					cache.keyList(), rewritten, cache.fenceOf(w, rewritten), rewritten, revision)
 			}
 		})
+	}
+}
+
+func TestAReadKeepsAKeyWrittenAfterItsScanPassedIt(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	_, kv := bucket(t, uri)
+	putKeys(t, kv, "one", "two")
+	into := newSeen()
+	held := newHeldEnd(t)
+	w := kvwatch.New("test cache", kv, into, kvwatchtest.WithoutStreamProbe())
+	t.Cleanup(w.Stop)
+	w.Start()
+	eventually(t, "the first read's completion", w.Following)
+	into.hold("gone-from-the-bucket")
+
+	if err := kvwatch.WatchOn(w, scripted(kv, held.step()).handle()); err != nil {
+		t.Fatalf("the second read's watch: %v", err)
+	}
+	wait(t, held.reached, "the second read to deliver every record")
+	if outcome := into.put(w, "written-mid-scan", 1); outcome != kvwatch.Applied {
+		t.Fatalf("the write into the copy came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
+	}
+	held.let()
+	wait(t, held.handled, "the second read's end to be handled")
+	if !w.Following() || len(into.completions()) != 2 {
+		t.Fatalf("after the second read's end: Following %v, %d reads completed; want following, the start's and the second read completed",
+			w.Following(), len(into.completions()))
+	}
+	if !into.has("written-mid-scan") || into.has("gone-from-the-bucket") || !into.has("one") || !into.has("two") {
+		t.Fatalf("after the second read: written key %v, gone key %v, bucket keys %v and %v; want the written key and the bucket's kept, the gone key swept",
+			into.has("written-mid-scan"), into.has("gone-from-the-bucket"), into.has("one"), into.has("two"))
 	}
 }
 
@@ -580,8 +586,12 @@ func (s *seen) fenceOf(w *kvwatch.Watcher, key string) uint64 {
 }
 
 func watchOnInBackground(t *testing.T, w *kvwatch.Watcher, kv bus.KeyValue) func() {
+	return inBackground(t, func() error { return kvwatch.WatchOn(w, kv) })
+}
+
+func inBackground(t *testing.T, watch func() error) func() {
 	done := make(chan error, 1)
-	go func() { done <- kvwatch.WatchOn(w, kv) }()
+	go func() { done <- watch() }()
 	return func() {
 		t.Helper()
 		if err := testwait.Receive(t, "the watch to return", done); err != nil {

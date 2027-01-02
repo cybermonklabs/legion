@@ -1274,9 +1274,9 @@ type Config struct {
 	// a removed kind, edge-listener or session-move, refuses the start, naming the entry.
 	// BROKER_NATS_K8S_AUDIENCE is the audience a service's projected Kubernetes token must carry,
 	// verified against the issuer of BROKER_K8S_OIDC_ISSUER that the token names, which it needs; it
-	// is refused at start, naming
-	// it and BROKER_K8S_OIDC_ISSUER, when it equals the URL of an issuer that setting names, a
-	// trailing / on either aside, since the Kubernetes API server takes a token whose audience is
+	// is refused at start, naming it and BROKER_K8S_OIDC_ISSUER, when it equals the URL of an issuer that
+	// setting names, a trailing / on either aside, since the Kubernetes API server takes a token whose
+	// audience is
 	// its issuer. BROKER_NATS_GOOGLE_AUDIENCE is the audience a service's
 	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER, and
 	// BROKER_NATS_AWS_AUDIENCE the audience an AWS role's token must carry, verified against
@@ -1311,9 +1311,9 @@ type Config struct {
 	// natscallout Start); unset, no JWT is admitted. Without BROKER_NATS_URLS the broker runs no
 	// auth service, and it refuses to start where a seed file, one of the three audiences,
 	// BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER or BROKER_NATS_SERVICES is set.
-	// BROKER_NATS_HOLD_READ, true or false, default false, is whether the auth service reads the writer hold's row from the
-	// broker's Postgres at every decision: false, it never reads it and decides as if the row held
-	// released; true, the broker refuses to start without an operator entry in
+	// BROKER_NATS_HOLD_READ, true or false, default false, is whether the auth service reads the writer
+	// hold's row from the broker's Postgres at every decision: false, it never reads it and decides as if
+	// the row held released; true, the broker refuses to start without an operator entry in
 	// BROKER_NATS_SERVICES and without BROKER_NATS_HOLD_SIGNING_KEYS, and starts with no row,
 	// refusing every client but the operator and the connection-cut login until a row that verifies is
 	// written.
@@ -1333,9 +1333,9 @@ type Config struct {
 	// parted by whitespace or commas, each the unpadded base64url of its 32 bytes and refused by its
 	// place in the list, never its text: every write of the /v1/nats-hold routes must be signed by
 	// one of them, and so must every row the auth service reads. It is the one list a hold record
-	// verifies against: the operator signs only with
-	// the newest key and destroys the old private key at a rotation, since the broker takes any
-	// write a listed key signs. A record whose key leaves the list reads as unknown, and a journal
+	// verifies against: the operator signs only with the newest key and destroys the old private key at a
+	// rotation, since the broker takes any write a listed key signs. A record whose key leaves the list
+	// reads as unknown, and a journal
 	// that does then refuses every released restore; the log and the journals are kept, and no route
 	// deletes them, so a retired key stays in the list, verify-only, until the hand repair deletes
 	// every stored hold row, record, log entry, record delete and cutover row it signed. Each

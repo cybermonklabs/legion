@@ -690,14 +690,15 @@ const SessionWatchDurable = "theorem-session-watch-wake"
 //
 // Known limits, which nats-server does not check: it checks no permission on a consumer's deliver
 // subject, so the create can make the durable a push consumer that delivers the wakes, or idle
-// heartbeats, to a subject that the stream does not carry, and the server delivers wherever a client
-// subscribes that subject; the clustered hub's nats-server 2.15.4 refuses such a create whose deliver
-// subject is under $JS.API. The same create subject takes a request that sets both direct and sourcing: on a stream without interest
-// retention, or on a clustered server, the server then makes an ephemeral push consumer named for
-// the durable with a random suffix (jetstream_api.go, jsConsumerCreateRequest), with the same one
-// filter, as often as the watch asks. Before the first hold, in one account, the server sends the
-// answer to any of these requests to whatever reply subject the request names that the server
-// does not reserve, a stream's subject among them.
+// heartbeats, to a subject that the stream does not carry, and the server delivers wherever a
+// client subscribes that subject; the clustered hub's nats-server 2.15.4 refuses such a create
+// whose deliver subject is under $JS.API. The same create subject takes a request that sets both
+// direct and sourcing: on a stream without interest retention, or on a clustered server, the server
+// then makes an ephemeral push consumer named for the durable with a random suffix
+// (jetstream_api.go, jsConsumerCreateRequest), with the same one filter, as often as the watch
+// asks. Before the first hold, in one account, the server sends the answer to any of these requests
+// to whatever reply subject the request names that the server does not reserve, a stream's subject
+// among them.
 func SessionWatch() Permissions {
 	const durable = bus.Stream + "." + SessionWatchDurable
 	publish := []string{
@@ -831,11 +832,11 @@ func auditDrill(inbox string) Permissions {
 
 const TopologyInbox = ReplyRoot + "._topology"
 
-// Topology is the topology service's grant. It reads the stream info of KV_envoy_privacy_answer, which
-// topology.Declared does not name: an earlier envoy-infra topology reads it, and stops at the first read that is refused.
-// It updates the notification stream, whose session listener makes it, for deny_delete and deny_purge and for the lanes
-// that ENVOY_TOPOLOGY_ADD_LANES names.
-// It deletes topology.LeftoverStream, and no other stream.
+// Topology is the topology service's grant. It reads the stream info of KV_envoy_privacy_answer,
+// which topology.Declared does not name: an earlier envoy-infra topology reads it, and stops at the
+// first read that is refused. It updates the notification stream, whose session listener makes it,
+// for deny_delete and deny_purge and for the lanes that ENVOY_TOPOLOGY_ADD_LANES names. It deletes
+// topology.LeftoverStream, and no other stream.
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {

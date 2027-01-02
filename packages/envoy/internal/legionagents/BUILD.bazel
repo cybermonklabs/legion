@@ -1,7 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-
-# keep
-ALONE = ["TestAStalledListingFailsWithinTheReadTimeout"]
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "legionagents",
@@ -13,10 +10,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/legionagents",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/clock",
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/listenerwire",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -33,38 +28,13 @@ go_test(
         "project_test.go",
         "store_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(ALONE),
-    ],  # keep
     embed = [":legionagents"],
     shards = 1,  # keep
     deps = [
-        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/kvwatch",
-        "//packages/envoy/internal/legionclaim",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "legionagents_alone_test",
-    size = "small",
-    of = "legionagents_test",
-    args = [
-        "-test.run",
-        anchored(ALONE),
-        "-test.parallel=1",
-    ],
-    deadline = 60,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
     ],
 )

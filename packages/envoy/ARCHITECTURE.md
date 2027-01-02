@@ -3434,7 +3434,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the request to the leader fails otherwise, the webhook answers 503 without CI-record writes, and tells no session; redelivery can apply it.
   The scan of the webhook marks goes on past each message that the leader lists and cannot read, and reports their revisions (`kvwatch.ScanWritesSince`).
   A record that is written again during the scan moves behind the scan's place, so the scan goes on until the leader holds nothing newer; three watches past the newest write at its start it ends all the same, so writes that never pause do not keep it going, and the next read starts after its last one.
-  Every other scan of a bucket leaves an unread key out with no error (`kvwatch.ScanExistingKeys`, `kvwatch.ScanFilteredKeys`), because it reads many rows for one answer: each list of agents, merge states and redelivery records, and the CI records that Dispatch's watch of them reads each time it attaches.
+  Every other scan of a bucket leaves an unread key out with no error (`kvwatch.ScanExistingKeys`, `kvwatch.ScanFilteredKeys`), because it reads many rows for one answer: merge states and redelivery records, and the CI records that Dispatch's watch of them reads each time it attaches.
   Each time that watch attaches without such a key, it names the key in one WARN (`kvwatch.ScanOnUnread`), and a later write that adds to a record marks its issues.
   In a quiet bucket the watch never says that it has delivered everything beside such a key.
   So once it has delivered nothing for the scan's time limit, the scan asks the stream's leader for a later record, and for each listed key that did not come.
@@ -4264,7 +4264,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The read service writes the sessions' presence records, and the role service reads them to decide whether a role's holder is alive and which delivery modes it takes.
   Dispatch's NATS user may read the records and write none.
   `presence.ReadSession` and `ReadSessions` read named sessions from the stream's leader, and only their answer without an error says that a session has no record; `ListSessions` reads every session that has not gone, from any copy of the stream, for a list that may be a moment behind.
-  `presence.StopIf` reads the one process's record at the leader before conditionally deleting it.
   A session's heartbeat to the read service, its answer, and that service's record of itself are contracts of `listenerwire/native` too.
   For a session whose presence the read service writes, the age that `SessionPresence.StateAt` judges by is not enough: a missing or old presence says that the session is away only while the service's own record was stored at most 90 seconds from the reader's clock, before or after it, and counts from at least 300 seconds ago (`presence.ServiceRecord.AbsenceKnown`).
   Otherwise the presence is unknown, since the service may have been away itself.

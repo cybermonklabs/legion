@@ -384,9 +384,6 @@ func copyMessage(subject string, meta map[string]string, body []byte) *nats.Msg 
 	return msg
 }
 
-// CopyBytes is what a copy takes of the server's limit for one message when Put stores it: its text and its headers.
-func CopyBytes(meta map[string]string, body []byte) int { return copyMessage("", meta, body).Size() }
-
 func (s *stream) put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
 	listed, err := s.info(ctx, infoRequest{Subjects: subject})
 	if err == nil && listed.Total == 0 {

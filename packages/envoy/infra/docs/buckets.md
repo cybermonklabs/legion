@@ -298,8 +298,9 @@ It deletes these:
 - the buckets `envoy_interests`, `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`,
   `envoy_listener`, `envoy_last_seen`, `envoy_refusals`, `envoy_consumer_repairs` and
   `envoy_session_consumers`;
-- the consumers of `ENVOY_NOTIFICATIONS` named `s-*` and `listener-<machine>`. It keeps
-  `listener-ci-repairs` and every other consumer.
+- the consumers of `ENVOY_NOTIFICATIONS` named `s-*`, `session~*` and `listener-<machine>`. It keeps
+  `listener-ci-repairs` and every other consumer. A listener that ran with
+  `ENVOY_CONSUMER_NAMES=fresh` made those named `session~*`.
 
 After `--apply`, no release that reads these stores can come back on this hub. Run it in this order:
 

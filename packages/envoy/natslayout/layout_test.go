@@ -1194,10 +1194,10 @@ func withoutRoute(l Layout, account string, grant natsgrant.Permissions) []strin
 	return lost
 }
 
-// A listener answers its callers from the sessions' lists in the log, from presence, from the records of moves,
-// from the list of private projects and from the role service. Every kind of listener reaches each of them at each step: a right without
-// a route gets no answer. Each of these rights on a store is also among the reviewed operations of its kind,
-// which the live tests drive.
+// A listener answers its callers from the sessions' lists in the log, from presence, from the
+// records of moves, from the list of private projects and from the role service. Every kind of
+// listener reaches each of them at each step: a right without a route gets no answer. Each of these
+// rights on a store is also among the reviewed operations of its kind, which the live tests drive.
 func TestEachReadOfAListenerHasARouteAtEveryStep(t *testing.T) {
 	t.Parallel()
 	const machine, presence = "example.machine", "$JS.API.STREAM.MSG.GET.KV_envoy_presence"

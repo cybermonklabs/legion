@@ -407,49 +407,6 @@ func CanonicalTopic(topic string) (canonical string, legacy bool) {
 	return topic, false
 }
 
-func LegacyIssueFilter(topic string) (canonical string, legacy bool) {
-	if lead, wrapped := cutExceptions(topic); lead != "" {
-		if canonical, legacy := LegacyIssueFilter(wrapped); legacy {
-			return lead + canonical, true
-		}
-		return "", false
-	}
-	tokens := strings.Split(topic, ".")
-	if len(tokens) < 4 || !familyToken(tokens[0], "notifications") || !familyToken(tokens[1], "dispatch") || !familyToken(tokens[2], "issue") {
-		return "", false
-	}
-	rest := tokens[3:]
-	if issueKeyToken(rest[0]) || (issueFilterMatches(rest, issueKeyToken) && !issueFilterMatches(rest, projectKey.MatchString, issueKeyToken)) {
-		return DispatchIssueTopicPrefix + "*." + strings.Join(rest, "."), true
-	}
-	return "", false
-}
-
-func familyToken(token, name string) bool { return token == name || token == "*" }
-
-func issueFilterMatches(tokens []string, lead ...func(string) bool) bool {
-	fixed, open := tokens, false
-	if len(tokens) > 0 && tokens[len(tokens)-1] == ">" {
-		fixed, open = tokens[:len(tokens)-1], true
-	}
-	if !open && len(fixed) < len(lead)+2 {
-		return false
-	}
-	for i, token := range fixed {
-		class := issueTypeToken
-		if i < len(lead) {
-			class = lead[i]
-		}
-		if token != "*" && !class(token) {
-			return false
-		}
-	}
-	return true
-}
-
-func issueKeyToken(token string) bool  { return strings.Contains(token, "-") }
-func issueTypeToken(token string) bool { return !strings.Contains(token, "-") }
-
 func isProjectPosition(token string) bool {
 	return projectKey.MatchString(token) || token == NoProject || token == "*"
 }

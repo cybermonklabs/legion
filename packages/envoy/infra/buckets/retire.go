@@ -56,6 +56,7 @@ func retireUsage(flags *flag.FlagSet, action string) string {
 
 var retiredConsumerGroups = []struct{ prefix, shown string }{
 	{consumernames.SessionFixedPrefix, consumernames.SessionFixedPrefix + "*"},
+	{consumernames.SessionFreshPrefix, consumernames.SessionFreshPrefix + "*"},
 	{bus.ListenerDurable(""), bus.ListenerDurable("") + "<machine>"},
 }
 

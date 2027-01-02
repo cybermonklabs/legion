@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -97,26 +96,6 @@ func TestIsValidRole(t *testing.T) {
 	for _, role := range invalid {
 		if roles.Valid(role) {
 			t.Fatalf("expected role %q to be invalid", role)
-		}
-	}
-}
-
-func TestTopicPrefix(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		topic string
-		want  string
-	}{
-		{"notifications.github.acme.widgets.issue.42.comment", "notifications.github"},
-		{"notifications.agent.ses_abc123", "notifications.agent"},
-		{"notifications.slack.T01.C02.message", "notifications.slack"},
-		{"single", "single"},
-		{"", ""},
-	}
-	for _, tc := range cases {
-		got := metrics.TopicPrefix(tc.topic)
-		if got != tc.want {
-			t.Errorf("TopicPrefix(%q) = %q, want %q", tc.topic, got, tc.want)
 		}
 	}
 }

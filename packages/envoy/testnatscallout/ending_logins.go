@@ -71,14 +71,6 @@ func (e *EndingLogins) Environment(name string) (string, bool) {
 	return "", false
 }
 
-// Holds reports whether the hub has admitted a connection of that name and still has it, for a
-// program that does not show its own. The hub also lists a login that the auth service still judges,
-// under the user it presented, which the auth service's answer replaces.
-func (e *EndingLogins) Holds(name string) bool {
-	_, holds := e.login(name)
-	return holds
-}
-
 func sameClient(connected, name string) bool {
 	build, found := strings.CutPrefix(connected, name)
 	return found && (build == "" || strings.HasPrefix(build, " legion@"))

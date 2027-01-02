@@ -76,18 +76,19 @@ func renderedGrants(t *testing.T, a core.Authorization) map[string]natsgrant.Per
 // The held render gives the session user the held session grant, the daemon the held daemon grant,
 // and each explicit permissions user whose publish allow overlaps the JetStream API or the
 // acknowledgements HeldAPI of its rules: the daemon configured through explicit permissions, the
-// measuring job's user, which the component cannot tell from a writer of no stop path, among them. A listener's, a host's and Dispatch's users, which have a stop path,
-// and the auth service's, which overlaps neither, keep the release render's grants. Row
-// wildcard-allow: the user publishing > with the protected denies is selected by overlap and
-// gets HeldAPI. Row ack-writer: the user whose allow reaches the acknowledgements and no JetStream
-// API request is selected too, and its held grant publishes HeldNoPublish alone and denies both. Row
-// unknown-kind: a user with no kind is refused as an InputError naming heldRender and the user,
-// and renders without Held. Row clickhouse: a hub with a keyed clickHouse user renders with Held,
-// and the user keeps the event store's reader's grant, the one Cipher answers the reader's callout
-// kind with in every phase. Row clickhouse-input: the same reader marked by the clickHouse input
-// alone (core.User.ClickHouse), with no rules and no kind of its own, keeps the same grant. Row
-// protected-consumers: each user's held grant keeps every deny that its release grant holds, those of
-// a hub's protected consumers among them.
+// measuring job's user, which the component cannot tell from a writer of no stop path, among them.
+// A listener's, a host's and Dispatch's users, which have a stop path, and the auth service's,
+// which overlaps neither, keep the release render's grants. Row wildcard-allow: the user publishing
+// > with the protected denies is selected by overlap and gets HeldAPI. Row ack-writer: the user
+// whose allow reaches the acknowledgements and no JetStream API request is selected too, and its
+// held grant publishes HeldNoPublish alone and denies both. Row unknown-kind: a user with no kind
+// is refused as an InputError naming heldRender and the user, and renders without Held. Row
+// clickhouse: a hub with a keyed clickHouse user renders with Held, and the user keeps the event
+// store's reader's grant, the one Cipher answers the reader's callout kind with in every phase. Row
+// clickhouse-input: the same reader marked by the clickHouse input alone (core.User.ClickHouse),
+// with no rules and no kind of its own, keeps the same grant. Row protected-consumers: each user's
+// held grant keeps every deny that its release grant holds, those of a hub's protected consumers
+// among them.
 func TestTheHeldRenderReplacesOnlyWritersWithNoStopPath(t *testing.T) {
 	t.Parallel()
 	a := heldRenderInput(t)

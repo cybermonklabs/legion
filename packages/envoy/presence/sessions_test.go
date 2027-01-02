@@ -27,7 +27,7 @@ func TestReadSessionsAnswersEachNamedSessionUnderDispatchsGrant(t *testing.T) {
 	two := []presence.PresenceEntry{r.write(t, "ses_two", "process-1"), r.write(t, "ses_two", "process-2")}
 	missing := []presence.PresenceEntry{r.write(t, "ses_missing", "")}
 	r.write(t, "ses_stopped", "process-1")
-	r.stop(t, "ses_stopped", "process-1")
+	r.end(t, "ses_stopped", "process-1")
 	r.write(t, "ses_unasked", "process-1")
 
 	asked := []string{"ses_two", "ses_missing", "ses_stopped"}

@@ -35,20 +35,12 @@ func (s *KeyScan) count(entry Entry) bool {
 type ScanOption func(*scanOptions)
 
 type scanOptions struct {
-	metaOnly     bool
-	failOnUnread bool
-	onUnread     func(key string)
+	metaOnly bool
+	onUnread func(key string)
 }
 
 func ScanMetaOnly() ScanOption {
 	return func(opts *scanOptions) { opts.metaOnly = true }
-}
-
-// ScanFailOnUnread ends the scan with bus.ErrUnreadableSubject at a key that the stream's leader lists
-// and does not read (bus.KeyValue.GetListedFromLeader). A scan without it leaves that key out, as it
-// does a deleted one.
-func ScanFailOnUnread() ScanOption {
-	return func(opts *scanOptions) { opts.failOnUnread = true }
 }
 
 // ScanOnUnread hands unread each key that the scan leaves out because the stream's leader lists it and does
@@ -280,7 +272,7 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 	}
 
 	read := kv.GetFromLeader
-	if options.failOnUnread || options.onUnread != nil || stalled != nil {
+	if options.onUnread != nil || stalled != nil {
 		read = kv.GetListedFromLeader
 	}
 	unread := false
@@ -289,14 +281,14 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 			continue
 		}
 		entry, err := read(ctx, key)
-		if !options.failOnUnread && errors.Is(err, bus.ErrUnreadableSubject) {
+		if errors.Is(err, bus.ErrUnreadableSubject) {
 			unread = true
 			if options.onUnread != nil {
 				options.onUnread(key)
 			}
 			continue
 		}
-		if errors.Is(err, nats.ErrKeyNotFound) || !options.failOnUnread && bus.LeaderReturnedNoMessage(err) {
+		if errors.Is(err, nats.ErrKeyNotFound) || bus.LeaderReturnedNoMessage(err) {
 			continue
 		}
 		if err != nil {

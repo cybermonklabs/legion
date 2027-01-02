@@ -12,6 +12,7 @@ type Naming struct {
 const (
 	SessionPrefix           = "session"
 	SessionFixedPrefix      = "s-"
+	SessionFreshPrefix      = "session~"
 	SessionIDMetadataKey    = "envoy.session_id"
 	DispatchDeliveryDurable = "delivery-events"
 	DispatchJobDurable      = "delivery-jobs"

@@ -160,7 +160,7 @@ func newRegistryListener(t *testing.T, client *bus.Client) *registryListener {
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
-	l := &registryListener{Listener: &legionregistrytest.Listener{Store: agents}, client: client}
+	l := &registryListener{Listener: &legionregistrytest.Listener{Bucket: legionregistrytest.OpenBucket(t, client.Conn)}, client: client}
 	l.serve(newLegionAgentRegistry(agents))
 	return l
 }
@@ -173,14 +173,17 @@ func (l *registryListener) serve(registry *Registry) {
 
 func (l *registryListener) ofIssue(t *testing.T, issue string) []string {
 	t.Helper()
-	agents, err := l.Store.ByIssue(testwait.Context(t), issue)
-	if err != nil {
-		t.Fatalf("list %s in the registry: %v", issue, err)
+	keys, err := l.Bucket.Keys()
+	if err != nil && !errors.Is(err, natsgo.ErrNoKeysFound) {
+		t.Fatalf("list the registry's keys: %v", err)
 	}
-	ids := make([]string, len(agents))
-	for i, agent := range agents {
-		ids[i] = agent.SessionID
+	var ids []string
+	for _, key := range keys {
+		if id, found := strings.CutPrefix(key, "issue."+issue+"."); found {
+			ids = append(ids, id)
+		}
 	}
+	slices.Sort(ids)
 	return ids
 }
 
@@ -396,7 +399,7 @@ func TestLegionAgentRoutesRoundTripAnEntry(t *testing.T) {
 	if got := strings.TrimSpace(l.Want(t, http.StatusOK, http.MethodPut, "/v1/legion/projects/infra", project)); got != project {
 		t.Fatalf("the project's record was answered %s, want %s", got, project)
 	}
-	record, found, err := l.held().Project(testwait.Context(t), "infra")
+	record, found, err := l.Bucket.Project("infra")
 	if err != nil || !found || !record.Answering || record.UpdatedAt != "2026-10-26T05:00:00Z" {
 		t.Fatalf("the registry holds project infra as %#v (found %t, %v), want it answering since the written time", record, found, err)
 	}

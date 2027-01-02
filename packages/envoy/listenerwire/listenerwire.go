@@ -43,7 +43,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -51,19 +50,11 @@ import (
 
 // IsDeliveryMode reports whether value is one of the targeted delivery modes - aside, btw and
 // steer - which a frame's delivery.mode names and a session's capabilities declare. Dispatch judges
-// the delivery that a message or a mention names with it, and the listener the modes that a session's
-// record declares (DeclaresDeliveryMode). native.DeliveryMode reads a frame's mode.
+// the delivery that a message or a mention names with it. native.DeliveryMode reads a frame's mode.
 // DELIVERY_CAPABILITIES in packages/contracts/src/dispatch-api-constants.ts names the same three
 // for the TypeScript clients.
 func IsDeliveryMode(value string) bool {
 	return native.IsDeliveryMode(value)
-}
-
-// DeclaresDeliveryMode reports whether capabilities declare a delivery mode (IsDeliveryMode).
-// Capabilities are an open list - ["send", "subscribe"] is one - so a list that holds none of the
-// modes declares none, as an empty one does.
-func DeclaresDeliveryMode(capabilities []string) bool {
-	return slices.ContainsFunc(capabilities, IsDeliveryMode)
 }
 
 const MaxSessionQueryIDs = 200
@@ -713,27 +704,6 @@ type LegionAgentEntry struct {
 	Harness       string `json:"harness"`
 	StartedAt     string `json:"started_at"`
 	RecordedAt    string `json:"recorded_at,omitempty"`
-}
-
-type LegionAgent struct {
-	LegionAgentEntry
-	ReplacedBy *string `json:"replaced_by"`
-	ReplacedAt *string `json:"replaced_at"`
-}
-
-type LegionAgentAnswer struct {
-	LegionAgent
-	Live      bool `json:"live"`
-	Answering bool `json:"answering"`
-}
-
-type LegionAgentList struct {
-	Entries []LegionAgentAnswer `json:"entries"`
-}
-
-type LegionRoleAgentList struct {
-	LegionAgentList
-	Answering bool `json:"answering"`
 }
 
 type LegionAgentBatch struct {

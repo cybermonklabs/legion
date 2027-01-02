@@ -25,7 +25,6 @@ type Reader struct {
 	SeesUnknownQuote  func() bool
 	SeesCutReferences func() bool
 	SeesResult        func(project string) bool
-	KeepsUnsourced    bool
 
 	seesListed      func(session string) bool
 	readsDeliveryOf func(target, session string) bool
@@ -149,7 +148,7 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 	}
 	resultsHidden := false
 	if kind == CheckStateEventType {
-		sees, keepsUnsourced := reader.SeesResult, reader.KeepsUnsourced
+		sees, keepsUnsourced := reader.SeesResult, false
 		if sees == nil {
 			sees, keepsUnsourced = reader.Sees, true
 		}

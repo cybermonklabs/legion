@@ -109,10 +109,6 @@ func TestAScanOfAQuietBucketBesideADamagedRecordEnds(t *testing.T) {
 				if !slices.Equal(unread, []string{"w.damaged"}) {
 					t.Errorf("the scan under %v named %v as unread, want w.damaged alone", filters, unread)
 				}
-				scan, _, err := quiet.run(t, kvwatch.ScanFailOnUnread())
-				if !errors.Is(err, bus.ErrUnreadableSubject) || !strings.Contains(err.Error(), `"w.damaged"`) || scan != (kvwatch.KeyScan{}) {
-					t.Errorf("the scan under %v that fails on an unread row gave %+v, %v; want no count and an error that names w.damaged", filters, scan, err)
-				}
 			}
 		})
 	}

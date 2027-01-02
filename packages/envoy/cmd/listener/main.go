@@ -507,7 +507,7 @@ func main() {
 	moves, stopMoves := context.WithCancel(context.Background())
 	client.AddDrainHook(func(context.Context) { stopMoves() })
 	agentsConn := client.Connection()
-	legionAgents := legionregistry.Open(agentsConn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
+	legionAgents := legionregistry.Open(agentsConn, logger, legionagents.WithReplicas(cfg.NATSReplicas),
 		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()))
 	startup.FollowOpenedStore(moves, client, logger, "legion agent registry", agentsConn, legionAgents.Reconnect)
 	client.AddDrainHook(legionAgents.Close)

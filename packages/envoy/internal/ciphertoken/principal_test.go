@@ -31,21 +31,6 @@ func TestAPrincipalNamesTheKindOfItsCredential(t *testing.T) {
 		if got := row.caller.Principal(); got != row.want {
 			t.Errorf("%s: Principal() = %q; want %q", row.name, got, row.want)
 		}
-		if ciphertoken.TokenlessPrincipal(row.want) {
-			t.Errorf("%s: TokenlessPrincipal(%q) = true; want false for the principal of a broker token", row.name, row.want)
-		}
-	}
-	for subject, want := range map[string]string{
-		"system:serviceaccount:example-ns:example-worker":       "oidc:system:serviceaccount:example-ns:example-worker",
-		"example-fleet@example-project.iam.gserviceaccount.com": "oidc:example-fleet@example-project.iam.gserviceaccount.com",
-		"": "",
-	} {
-		if got := ciphertoken.IdentityPrincipal(subject); got != want {
-			t.Errorf("IdentityPrincipal(%q) = %q; want %q", subject, got, want)
-		}
-		if !ciphertoken.TokenlessPrincipal(want) {
-			t.Errorf("TokenlessPrincipal(%q) = false; want true for a request without a broker token", want)
-		}
 	}
 }
 
@@ -85,7 +70,7 @@ func TestACallerActsForThePersonOfAPrincipalOnlyWhenBothNameThatPerson(t *testin
 		{"a delegated token", ciphertoken.Caller{Session: "s", Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopeDelegated, Delegated: true, ActingSession: "t"}, "person:ada@example.com"},
 		{"a caller with no broker token", ciphertoken.Caller{}, "person:ada@example.com"},
 		{"a read principal of the person", ada, "read:person:ada@example.com"},
-		{"an OIDC identity", ada, ciphertoken.IdentityPrincipal("ada@example.com")},
+		{"an OIDC identity", ada, "oidc:ada@example.com"},
 		{"no principal", ada, ""},
 		{"a person principal naming nobody", ada, "person:"},
 		{"a named principal with no person", ada, "named:INFRA"},

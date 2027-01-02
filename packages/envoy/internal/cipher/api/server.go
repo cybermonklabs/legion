@@ -710,20 +710,20 @@ func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, 
 
 // identityKeysReserve is the most of a request's time that identityAccount keeps for the steps
 // after its wait for its caller's issuer, for the issuer's key set and, for a Kubernetes issuer the
-// broker has not read yet, for its discovery document first: the wait ends at most this long
-// before the request's deadline, as a keys deadline, which ends the wait and leaves the request
-// live (oidc.WithKeysDeadline). A wait it ends is answered from the cached set where that set holds
-// the token's key, and is otherwise oidc.ErrIssuerUnavailable, the route's 503 ISSUER_UNAVAILABLE
-// with Retry-After. Without it the wait runs to the read's own timeout, 10 seconds for either read
+// broker has not read yet, for its discovery document first: the wait ends at most this long before
+// the request's deadline, as a keys deadline, which ends the wait and leaves the request live
+// (oidc.WithKeysDeadline). A wait it ends is answered from the cached set where that set holds the
+// token's key, and is otherwise oidc.ErrIssuerUnavailable, the route's 503 ISSUER_UNAVAILABLE with
+// Retry-After. Without it the wait runs to the read's own timeout, 10 seconds for either read
 // (oidc.DefaultKeysFetchTimeout, and the bound of one discovery attempt), longer than the bound of
 // each bounded route that checks such a token (wire.RelayedDeadline's 4 seconds,
-// wire.OAuthDeadline's 8) but POST /v1/access-losses (wire.LossesDeadline's 15): the bound ends the request first, and a check whose request has ended
-// is oidc.ErrCancelled, a 401 refusal of a token that may be sound. The 503 needs only to be
-// written, which takes milliseconds of the reserve even on a loaded pod. The rest is for a wait the
-// cached set answered, whose route goes on to its own work: 2 seconds is what the token exchange
-// keeps of its bound for the steps after its own waits (internal/cipher/oauth's
-// exchangeReadReserve). identityKeysContext says how much of it a request keeps on each bound, and
-// why a request with little time left keeps less.
+// wire.OAuthDeadline's 8) but POST /v1/access-losses (wire.LossesDeadline's 15): the bound ends the
+// request first, and a check whose request has ended is oidc.ErrCancelled, a 401 refusal of a token
+// that may be sound. The 503 needs only to be written, which takes milliseconds of the reserve even
+// on a loaded pod. The rest is for a wait the cached set answered, whose route goes on to its own
+// work: 2 seconds is what the token exchange keeps of its bound for the steps after its own waits
+// (internal/cipher/oauth's exchangeReadReserve). identityKeysContext says how much of it a request
+// keeps on each bound, and why a request with little time left keeps less.
 const identityKeysReserve = 2 * time.Second
 
 // identityKeysContext is the keys deadline of identityAccount's wait for its caller's issuer
@@ -757,8 +757,9 @@ func identityKeysContext(ctx context.Context) (context.Context, context.CancelFu
 
 // identityAccount verifies r's bearer, a caller's own identity token, and answers the caller it
 // names, its account with its kind and the name of the issuer that signed it, or writes the
-// refusal. Each verifier answers oidc.ErrIssuer, reading no key, for a token of an issuer it does not take, so a Google token
-// reaches the Google verifier whatever the Kubernetes issuers' reads answer.
+// refusal. Each verifier answers oidc.ErrIssuer, reading no key, for a token of an issuer it does
+// not take, so a Google token reaches the Google verifier whatever the Kubernetes issuers' reads
+// answer.
 //
 // The taxonomy is the one a daemon's token login uses (machine.Service.VerifyServiceToken) and
 // means the same thing for every kind: a broker that trusts no issuer for its callers at all

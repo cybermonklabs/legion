@@ -25,18 +25,19 @@ import (
 )
 
 // No push consumer reaches another account at the containment cut, on one server started from the
-// containment render. Two attackers in CLIENTS under reviewed's
-// writer sets of the listener and the webhook listener, each also allowed to create any consumer on
-// each of containmentSources and subscribing its own delivery prefix in their accounts, and the role marker collector under its fixture grant in
-// the account that holds the role succession, each create a push consumer at rate_limit_bps 64 on a
-// stream with five messages queued, receive one, unsubscribe, and update its deliver subject: an aim
-// at a subject that stream captures is refused by the cycle check, and an aim at a target in another
-// account is taken. The targets are a role outcome in STORE, a role claim in ROLECLAIMS, a
-// role mailbox in MAILBOXES, a role lease in ROLELEASES, a redelivery pending key in REDELIVERY, a
-// CI state key in CISTATE and a listener's delivery subject in LEGACY, which a watcher in CLIENTS
-// subscribes, and none of them receives a message its store side did not store or an empty value,
-// neither at once nor after any of pushRestarts restarts of the server, after each of which the
-// server holds no aimed consumer's deliver subject with interest (its push_bound).
+// containment render. Two attackers in CLIENTS under reviewed's writer sets of the listener and the
+// webhook listener, each also allowed to create any consumer on each of containmentSources and
+// subscribing its own delivery prefix in their accounts, and the role marker collector under its
+// fixture grant in the account that holds the role succession, each create a push consumer at
+// rate_limit_bps 64 on a stream with five messages queued, receive one, unsubscribe, and update its
+// deliver subject: an aim at a subject that stream captures is refused by the cycle check, and an
+// aim at a target in another account is taken. The targets are a role outcome in STORE, a role
+// claim in ROLECLAIMS, a role mailbox in MAILBOXES, a role lease in ROLELEASES, a redelivery
+// pending key in REDELIVERY, a CI state key in CISTATE and a listener's delivery subject in LEGACY,
+// which a watcher in CLIENTS subscribes, and none of them receives a message its store side did not
+// store or an empty value, neither at once nor after any of pushRestarts restarts of the server,
+// after each of which the server holds no aimed consumer's deliver subject with interest (its
+// push_bound).
 //
 // Each attack is judged after restarts as well, since nats-server v2.15.4 takes a consumer's
 // changed deliver subject to have interest only when a subscription names that very subject

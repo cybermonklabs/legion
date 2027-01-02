@@ -28,7 +28,7 @@ const (
 	unknownBucket = "envoy_unknown"
 )
 
-var oldSessions = []string{"s-ses_one", "s-ses_two"}
+var oldSessions = []string{"s-ses_one", "s-ses_two", "session~0Aa1Bb2Cc3Dd4Ee5Ff6Gg7"}
 
 func leaveOldPath(t *testing.T, js natsgo.JetStreamContext) {
 	t.Helper()
@@ -209,8 +209,8 @@ func TestRetireDeletesWhatTheOldPathLeftAndNothingElse(t *testing.T) {
 		fmt.Fprintf(&deleted, "deleted %s (%d messages)\n", stream, i+1)
 	}
 	code, stdout, stderr := runRetire(t, uri)
-	want := streams.String() + bus.Stream + ": 2 consumers s-*\n" + bus.Stream + ": 1 consumers listener-<machine>\n" +
-		fmt.Sprintf("nothing is deleted: --apply would delete these %d streams and 3 consumers\n", len(topology.RetiredBuckets()))
+	want := streams.String() + bus.Stream + ": 2 consumers s-*\n" + bus.Stream + ": 1 consumers session~*\n" + bus.Stream + ": 1 consumers listener-<machine>\n" +
+		fmt.Sprintf("nothing is deleted: --apply would delete these %d streams and 4 consumers\n", len(topology.RetiredBuckets()))
 	if code != 0 || stdout != want || stderr != "" {
 		t.Fatalf("retire = %d, want 0 and\n%s\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 	}
@@ -221,7 +221,7 @@ func TestRetireDeletesWhatTheOldPathLeftAndNothingElse(t *testing.T) {
 		t.Fatalf("the fixture leaves %d streams, want the log and three buckets: %+v", len(left), left)
 	}
 	code, stdout, stderr = runRetire(t, uri, "--apply")
-	want = deleted.String() + "deleted 2 consumers s-* of " + bus.Stream + "\ndeleted 1 consumers listener-<machine> of " + bus.Stream + "\n"
+	want = deleted.String() + "deleted 2 consumers s-* of " + bus.Stream + "\ndeleted 1 consumers session~* of " + bus.Stream + "\ndeleted 1 consumers listener-<machine> of " + bus.Stream + "\n"
 	if code != 0 || stdout != want || stderr != "" {
 		t.Fatalf("retire --apply = %d, want 0 and\n%s\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 	}
@@ -250,6 +250,7 @@ func TestRetireDeletesNothingWhileSomethingIsInUse(t *testing.T) {
 		bucketWatch(retiredBuckets[0]),
 		bucketWatch(retiredBuckets[len(retiredBuckets)-1]),
 		waitingPull(oldSessions[1]),
+		waitingPull(oldSessions[2]),
 		boundListener(),
 	} {
 		t.Run(use.name, func(t *testing.T) {
