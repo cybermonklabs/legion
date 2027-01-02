@@ -159,3 +159,24 @@ func TestACapacityHoldThatEndsBeforeAnEarlierAdmissionFinishesBeginsAndEndsInOrd
 		t.Fatalf("the hold %+v stayed after its end", hold)
 	}
 }
+
+func TestAStoppedPacerGivesItsHoldAndLogsNoLaterEnd(t *testing.T) {
+	p, clock := newPacer(8, 1)
+	ended := 0
+	p.UseCapacityHoldEvents(func(CapacityHold) {}, func() { ended++ })
+	if _, held := p.StopCapacityHold(); held {
+		t.Fatal("a pacer with no hold gave a hold at its stop")
+	}
+	p.UseCapacityHoldEvents(func(CapacityHold) {}, func() { ended++ })
+	for _, claim := range []string{"a", "b", "a"} {
+		p.ReportReceivedCapacityRefusal(CapacityRefusal{Claim: claim, Status: 429, At: clock.Now()})
+	}
+	hold, held := p.StopCapacityHold()
+	if !held || !hold.Until.Equal(origin.Add(2*time.Minute)) || len(hold.Cause) != 3 {
+		t.Fatalf("the stop gave the hold %+v (%t), want the hold until %s with its three reports", hold, held, origin.Add(2*time.Minute))
+	}
+	clock.advance(2 * time.Minute)
+	if ended != 0 {
+		t.Fatalf("the hold's deadline after the stop called the end hook %d times, want none", ended)
+	}
+}

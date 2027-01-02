@@ -332,12 +332,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			}
 		}
 		wakePacer.UseCapacityHoldEvents(func(hold wakepace.CapacityHold) {
-			log.Info("provider capacity hold began", "project", cfg.Project, "until", hold.Until, "refusals", hold.Cause)
+			log.Info(capacityHoldBeganLine, "project", cfg.Project, "until", hold.Until, "refusals", hold.Cause)
 			refresh()
 		}, func() {
-			log.Info("provider capacity hold ended", "project", cfg.Project)
+			log.Info(capacityHoldEndedLine, "project", cfg.Project, "cause", "deadline")
 			refresh()
 		})
+		log.Info(capacityHoldNoneAtStartLine, "project", cfg.Project)
 	}
 	if workflow != nil {
 		planRole = planRole.withRepositoryRoles(cfg.Project, cfg.Deployment(), workflow.repositoryRoleDefinitions())
@@ -707,6 +708,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		lived <- err
 	}()
 	liveErr := s.awaitStop(lived, failed, bootID)
+	if wakePacer != nil {
+		if hold, held := wakePacer.StopCapacityHold(); held {
+			log.Info(capacityHoldEndedLine, "project", cfg.Project, "cause", "daemon stopped", "until", hold.Until)
+		}
+	}
 	closeWorkflowConnections(workflow, log)
 
 	stopErr := stampBoot(ctx, st, bootID)
@@ -715,6 +721,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 
 	return errors.Join(liveErr, stopErr)
 }
+
+const (
+	capacityHoldBeganLine       = "provider capacity hold began"
+	capacityHoldEndedLine       = "provider capacity hold ended"
+	capacityHoldNoneAtStartLine = "provider capacity: a daemon start holds nothing; a hold of the earlier process ended with it, and only refusals reported from now on can start one"
+)
 
 var cloneCredentialFixUpBound = 2 * time.Minute
 

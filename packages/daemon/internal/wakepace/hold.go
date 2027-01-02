@@ -81,6 +81,20 @@ func (p *Pacer) CapacityHold() *CapacityHold {
 	return &hold
 }
 
+// StopCapacityHold tells the pacer its daemon stops, and gives the hold in effect, if any.
+// A hold's start or end after this call calls no hook.
+func (p *Pacer) StopCapacityHold() (CapacityHold, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.capacity.started, p.capacity.ended = nil, nil
+	if p.capacity.hold == nil || p.capacity.opening {
+		return CapacityHold{}, false
+	}
+	hold := *p.capacity.hold
+	hold.Cause = slices.Clone(hold.Cause)
+	return hold, true
+}
+
 // ReportReceivedCapacityRefusal applies a receipt that the daemon has already
 // authenticated and saved, with its original receipt time rather than a replay's time.
 // A report that starts a hold arms the hold's end at once and does not wait for

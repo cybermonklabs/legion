@@ -68,6 +68,7 @@ type Admission struct {
 	owedByWrite  uint64
 	owedByRepair uint64
 	lastPass     PassReport
+	capacityHeld []string
 	unsettled    PassReport
 	leftQueued   []string
 	owedTimer    OwedPassTimer
@@ -2633,17 +2634,14 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.keepVisibleBlockers(ctx, tx); err != nil {
 		return 0, nil, err
 	}
+	var unjudged []record.LineEntry
 	run := a.beginPass(!store.InAdmission(ctx))
 	defer func() {
 		if run != nil {
 			run.admitted += admitted
 			run.released += len(released)
-			run.report.CapacityHeld = 0
-			for _, passed := range moves.passed {
-				if passed.Reason == record.PassedProviderCapacity {
-					run.report.CapacityHeld++
-				}
-			}
+			run.capacityHeld = a.capacityHeldAfter(moves.passed, unjudged)
+			run.report.CapacityHeld = len(run.capacityHeld)
 		}
 	}()
 	paused, err := a.paused(ctx, tx)
@@ -2754,6 +2752,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		held := record.HoldersOf(issues, pending.withSlots(slots))
 		opened, resumed := false, false
 		moves.round()
+		unjudged = nil
 		for at, candidate := range line {
 			issue := candidate.Issue
 			place := at + 1
@@ -2810,7 +2809,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					}
 					moves.pass(candidate, place, record.PassedHeldKey)
 					waits.stop(line[at:])
-					stopped = true
+					unjudged, stopped = line[at:], true
 					break
 				}
 				current := read.facts
@@ -2885,7 +2884,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					if !stands {
 						moves.pass(candidate, place, record.PassedHeldKey)
 						waits.stop(line[at:])
-						stopped = true
+						unjudged, stopped = line[at:], true
 						break
 					}
 					slot := record.Slot{Issue: issue.Key, Index: nextSlotIndex(pending.withSlots(slots)), AdmittedAt: a.now()}
@@ -2911,7 +2910,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						a.fact.owes = true
 						moves.pass(candidate, place, record.PassedHeldKey)
 						waits.stop(line[at:])
-						stopped = true
+						unjudged, stopped = line[at:], true
 						break
 					}
 					if reserved && (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrAuthorityHeld)) {
@@ -2943,7 +2942,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if !stands {
 					moves.pass(candidate, place, record.PassedHeldKey)
 					waits.stop(line[at:])
-					stopped = true
+					unjudged, stopped = line[at:], true
 					break
 				}
 			}

@@ -67,13 +67,14 @@ func startFact(fact intake.Fact, now time.Time) factRun {
 type factReadsKey struct{}
 
 type passRun struct {
-	report    PassReport
-	paysWrite bool
-	repairs   bool
-	reads     int
-	paused    bool
-	admitted  int
-	released  int
+	report       PassReport
+	capacityHeld []string
+	paysWrite    bool
+	repairs      bool
+	reads        int
+	paused       bool
+	admitted     int
+	released     int
 }
 
 func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
@@ -309,7 +310,7 @@ func (a *Admission) passed(run *passRun) {
 	a.mu.Lock()
 	a.paid = max(a.paid, report.Paid)
 	if !report.Began.Before(a.lastPass.Began) {
-		a.lastPass = report
+		a.lastPass, a.capacityHeld = report, run.capacityHeld
 	}
 	if !report.Began.Before(a.unsettled.Began) {
 		a.unsettled = PassReport{}
@@ -319,6 +320,27 @@ func (a *Admission) passed(run *passRun) {
 	if timer != nil {
 		timer.Passed(report)
 	}
+}
+
+func (a *Admission) capacityHeldAfter(passed []record.SlotPassed, unjudged []record.LineEntry) []string {
+	var held []string
+	for _, p := range passed {
+		if p.Reason == record.PassedProviderCapacity {
+			held = append(held, p.Issue)
+		}
+	}
+	if len(unjudged) == 0 || !a.capacityBlocksAdmission() {
+		return held
+	}
+	a.mu.Lock()
+	earlier := a.capacityHeld
+	a.mu.Unlock()
+	for _, candidate := range unjudged {
+		if key := candidate.Issue.Key; slices.Contains(earlier, key) && !slices.Contains(held, key) {
+			held = append(held, key)
+		}
+	}
+	return held
 }
 
 func (a *Admission) unsettle(report PassReport) {
