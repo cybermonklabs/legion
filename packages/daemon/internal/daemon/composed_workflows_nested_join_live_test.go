@@ -4,7 +4,12 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,170 +18,537 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// composedNestedJoin runs a parent issue whose task f is bound to its existing child issue, whose
-// task h needs f, and whose task g is independent. In the child, under the child's own team,
-// independent tasks f1 and f2 start at once, each input has its own review, and f3 joins both on
-// the child's own pull request only after both inputs report.
-// g runs while f waits. h waits through f3's protected merge until the child's verified close,
-// and then starts in a worktree whose launch placement is the protected head that holds f3's
-// joined head and both input changes. A second child works on all the while. No architect of the
-// tree is sent a notice that asks nothing of it.
+const (
+	nestedInspector       claim.Role = "inspector"
+	nestedInspectorModel             = "test-provider/nested-inspector"
+	nestedInspectorPrompt            = "# Inspector\n\nInspect one input of the child's join on its own."
+	nestedSharedFile                 = "shared.txt"
+	nestedBaseLine                   = "value: base\n"
+	nestedFirstLine                  = "value: changed the first way\n"
+	nestedSecondLine                 = "value: changed the second way\n"
+	nestedCycle                      = "cycle of task dependencies through merge delivery: " +
+		"u4 (ready) needs m4 (delivered) needs ft4 (ready) needs u5 (ready) needs m5 (delivered) needs ft5 (ready) needs u4 (ready)"
+)
+
+// nestedLayout says where the fixture places the second input of the child's join.
+type nestedLayout int
+
+const (
+	nestedInputsInChild nestedLayout = iota
+	nestedSecondInputInParent
+)
+
+// nestedRefusal is what Dispatch and the daemon said about the child's close after a join that lacks
+// an input: Dispatch's answer to the close request and the reason of the daemon's notice to the
+// child's architect.
+type nestedRefusal struct {
+	observed bool
+	closing  string
+	notice   string
+	input    string
+}
+
+type nestedScenario struct {
+	f               *composedOutside
+	t               *testing.T
+	layout          nestedLayout
+	parent, child   scratchIssue
+	listener        *statesListener
+	parentPlan      string
+	childPlan       string
+	childDoc        string
+	childVersion    int
+	parentArchitect string
+	childArchitect  string
+	childTopic      string
+	parentTopic     string
+	first, second   string
+	wrongPull       composedPull
+	starts          []composedWorkerStart
+	receipts        []report.Receipt
+	parentTasks     []map[string]any
+	inputs          map[string]composedWorker
+	childTeam       composedTeam
+	independent     composedWorker
+	refusal         nestedRefusal
+}
+
+// composedNestedJoin runs the nested scenario with both inputs of the join in the child. Whether
+// Dispatch's refusal names the input that the first join lacks is its own subtest, so the rest of
+// the story reads apart from it.
 func composedNestedJoin(t *testing.T) {
+	var refusal nestedRefusal
+	t.Run("story", func(t *testing.T) {
+		refusal = composedNestedScenario(t, nestedInputsInChild)
+	})
+	t.Run("inputs-not-joined", func(t *testing.T) {
+		if !refusal.observed {
+			t.Fatal("UNKNOWN: the story ended before Dispatch refused the close of the child whose join lacks an input")
+		}
+		for source, text := range map[string]string{"Dispatch's refusal of the verified close": refusal.closing, "the daemon's notice to the child's architect": refusal.notice} {
+			if !strings.Contains(text, refusal.input) {
+				t.Errorf("%s does not name the input %s that the join's result lacks: %q", source, refusal.input, text)
+			}
+		}
+	})
+}
+
+// composedNestedScenario runs a parent issue whose task f is bound to its existing child issue, whose
+// task h needs f, and whose task g is independent. The child runs its own plan under its own
+// architect, with a role prompt of its own plan. Its inputs f1 and f2 start at once and change one
+// line in two ways, each with an independent attester. A first join that holds only f1 passes its
+// check and lands; Dispatch then refuses the child's verified close and the daemon tells the
+// child's architect why. The child's architect selects a version that adds join f3 of both
+// inputs, and Dispatch refuses a child-written version of the parent's plan, a parent-written
+// version of the child's plan, and a child version whose checks wait on each other's protected
+// delivery. f3 resolves the conflict and keeps both changes, its merge task lands it, and f and h
+// wait while the child's last check is open. After the child's verified close h starts, and its
+// first checkout holds f3's commit and both input changes. g runs while f waits.
+func composedNestedScenario(t *testing.T, layout nestedLayout) nestedRefusal {
 	f := newComposedOutside(t, "nested-join")
-	parent := f.issue(f.home, "Parent whose task runs in its child", "backlog", "")
-	child := f.issue(f.home, "Child that joins two inputs", "backlog", parent.Key)
-	sibling := f.issue(f.home, "Child that works on beside the join", "backlog", parent.Key)
-	listener := f.deliveryListener()
-
-	first := f.gitHome.Commit(t, "nested-f1", map[string]string{"f1.txt": "input of f1\n"}, "Produce f1")
-	second := f.gitHome.Commit(t, "nested-f2", map[string]string{"f2.txt": "input of f2\n"}, "Produce f2")
-	f.sourceGitHub("create the join branch at f1", http.MethodPost, "/git/refs", map[string]string{"ref": "refs/heads/nested-f3", "sha": first}, http.StatusCreated)
-	var merged struct {
-		SHA     string `json:"sha"`
-		Parents []struct {
-			SHA string `json:"sha"`
-		} `json:"parents"`
+	f.home.cfg.Models = append(f.home.cfg.Models, nestedInspectorModel)
+	s := &nestedScenario{f: f, t: t, layout: layout, inputs: map[string]composedWorker{}}
+	s.parent = f.issue(f.home, "Parent whose task runs in its child", "backlog", "")
+	s.child = f.issue(f.home, "Child that joins two inputs", "backlog", s.parent.Key)
+	base := f.gitHome.Commit(t, "main", map[string]string{nestedSharedFile: nestedBaseLine}, "Add the shared line")
+	s.listener = f.deliveryListener()
+	s.first = f.gitHome.Commit(t, "nested-f1", map[string]string{nestedSharedFile: nestedFirstLine}, "Change the shared line the first way")
+	s.second = f.gitHome.Commit(t, "nested-f2", map[string]string{nestedSharedFile: nestedSecondLine}, "Change the shared line the second way")
+	f.sourceGitHub("branch at the first input", http.MethodPost, "/git/refs", map[string]string{"ref": "refs/heads/nested-conflict", "sha": s.first}, http.StatusCreated)
+	f.sourceGitHub("merge the second input into the first", http.MethodPost, "/merges", map[string]string{"head": "nested-f2", "base": "nested-conflict"}, http.StatusConflict)
+	if f.gitHome.Head(t, "main") != base {
+		t.Fatalf("the conflicting inputs moved main from %s", base)
 	}
-	f.sourceGitHubInto("join f2 into f1", http.MethodPost, "/merges", map[string]string{"head": "nested-f2", "base": "nested-f3"}, http.StatusCreated, &merged)
-	if len(merged.Parents) != 2 || merged.Parents[0].SHA != first || merged.Parents[1].SHA != second {
-		t.Fatalf("the join %s has parents %+v, want f1 %s then f2 %s", merged.SHA, merged.Parents, first, second)
-	}
-	joined := merged.SHA
-	pull := f.openDeliveryPullAt(listener, child.Key, "nested-f3", "main", joined)
 
-	local := composedTeam{rig: f.home}
-	delegated := map[string]any{"id": "f", "role": "implementer", "child_issue": child.Key, "merges": false}
+	s.selectPlans()
+	f.home.boot()
+	f.admitWithApprovedSpec(f.home, s.parent)
+	f.admitPlannedChild(f.home, s.child)
+	f.home.admitted(s.child.Key)
+	s.ownArchitects()
+	s.startInputs()
+	if layout == nestedInputsInChild {
+		s.offerJoinWithoutSecondInput()
+	}
+	join, pull := s.addJoinAndRefuseOtherVersions()
+	landed, evidence := s.deliverJoin(join, pull)
+	s.startConsumer(join, landed, evidence)
+	f.finish(s.starts, s.receipts)
+	return s.refusal
+}
+
+func (s *nestedScenario) selectPlans() {
+	f, t := s.f, s.t
+	delegated := map[string]any{"id": "f", "role": "implementer", "child_issue": s.child.Key, "merges": false}
 	waiting := composedOutsideTask("h", "f")
 	waiting["workspace"] = "worktree"
-	f.selectAs("parent-plan", local, parent.Key, uuid.NewString(),
-		composedPlanBody("default", "", 0, delegated, waiting, composedOutsideTask("g")), http.StatusOK)
-	join := composedTaskAs("f3", "joiner", "f1", "f2")
-	join["merges"], join["repository"], join["pull_request"] = true, composedSourceRepo, pull.number
-	check := composedTaskAs("f3-check", "tester", "f3")
-	check["attests"] = []string{"f3"}
-	firstReview := composedTaskAs("f1-review", "reviewer", "f1")
-	firstReview["attests"] = []string{"f1"}
-	secondReview := composedTaskAs("f2-review", "reviewer", "f2")
-	secondReview["attests"] = []string{"f2"}
-	f.ownerPlan("child-plan", child.Key, f.document(child.Key, "f1", "f2", "f3", "f3-check", "f1-review", "f2-review"), 1,
-		composedOutsideTask("f1"), composedOutsideTask("f2"), join, check, firstReview, secondReview)
-	f.ownerPlan("sibling-plan", sibling.Key, f.document(sibling.Key, "s"), 1, composedOutsideTask("s"))
+	s.parentTasks = []map[string]any{delegated, waiting, composedOutsideTask("g")}
+	if s.layout == nestedSecondInputInParent {
+		s.parentTasks = append(s.parentTasks, composedOutsideTask("f2"))
+	}
+	s.parentPlan = uuid.NewString()
+	f.selectAs("parent-plan", composedTeam{rig: f.home}, s.parent.Key, s.parentPlan,
+		composedPlanBody("default", "", 0, s.parentTasks...), http.StatusOK)
+	tasks := []map[string]any{composedOutsideTask("f1"), nestedCheck("f1-check", string(nestedInspector), "f1")}
+	if s.layout == nestedInputsInChild {
+		f.sourceGitHub("branch the first join at f1", http.MethodPost, "/git/refs", map[string]string{"ref": "refs/heads/nested-j", "sha": s.first}, http.StatusCreated)
+		wrong := f.gitHome.Commit(t, "nested-j", map[string]string{"j.txt": "joins the first input alone\n"}, "Join f1 alone")
+		s.wrongPull = f.openDeliveryPullAt(s.listener, s.child.Key, "nested-j", "main", wrong)
+		join := composedTaskAs("j", "joiner", "f1", "f2")
+		join["merges"], join["repository"], join["pull_request"] = true, composedSourceRepo, s.wrongPull.number
+		tasks = append(tasks, composedOutsideTask("f2"), nestedCheck("f2-check", "reviewer", "f2"), join, nestedCheck("j-check", "tester", "j"))
+	}
+	s.childDoc = f.home.uploadDocument(s.child.Key, "plan.md", nestedDocument(nestedIDs(tasks)...))
+	s.childVersion = 1
+	s.childPlan = f.ownerPlan("child-plan", s.child.Key, s.childDoc, s.childVersion, tasks...)
+}
 
-	f.home.boot()
-	f.admitWithApprovedSpec(f.home, parent)
-	f.admitPlannedChild(f.home, child)
-	f.admitPlannedChild(f.home, sibling)
-	beside := f.worker(f.home, sibling.Key, claim.RoleImplementer)
-	f.assertStart(beside, sibling.Key, f.workflow("sibling-start", sibling.Key).slot(t, "s"))
-	independent := f.worker(f.home, parent.Key, claim.RoleImplementer)
-	f.assertStart(independent, parent.Key, f.workflow("parent-independent-start", parent.Key).slot(t, "g"))
+func (s *nestedScenario) ownArchitects() {
+	f, t := s.f, s.t
+	parent, child := f.home.architects[s.parent.Key], f.home.architects[s.child.Key]
+	if parent.session == "" || child.session == "" || parent.session == child.session ||
+		parent.launch.Claim != f.home.architectToken(s.parent.Key) || child.launch.Claim != f.home.architectToken(s.child.Key) {
+		t.Fatalf("the parent and the child run under architects %s (%s) and %s (%s), want one of each issue's own",
+			parent.session, parent.launch.Claim, child.session, child.launch.Claim)
+	}
+	s.parentArchitect, s.childArchitect = parent.session, child.session
+	s.parentTopic = notify.RoleTopicPrefix + string(parent.launch.Claim)
+	s.childTopic = notify.RoleTopicPrefix + string(child.launch.Claim)
+	s.childTeam = f.planTeam(f.home, s.child.Key)
+	if s.childTeam.architectSession != s.childArchitect {
+		t.Fatalf("the child's plan team acts for %s, want the child's architect %s", s.childTeam.architectSession, s.childArchitect)
+	}
+}
 
-	one := f.worker(f.home, child.Key, claim.RoleImplementer)
-	two := f.worker(f.home, child.Key, claim.RoleImplementer, one.start.Claim)
-	atOnce := f.workflow("child-inputs-at-once", child.Key)
-	inputs := map[string]composedWorker{}
-	commits := map[string]string{"f1": first, "f2": second}
-	for _, w := range []composedWorker{one, two} {
-		for _, id := range []string{"f1", "f2"} {
+func (s *nestedScenario) startInputs() {
+	f, t := s.f, s.t
+	parentWork := []composedWorker{f.worker(f.home, s.parent.Key, claim.RoleImplementer)}
+	if s.layout == nestedSecondInputInParent {
+		parentWork = append(parentWork, f.worker(f.home, s.parent.Key, claim.RoleImplementer, parentWork[0].start.Claim))
+	}
+	started := f.workflow("parent-independent-start", s.parent.Key)
+	for _, w := range parentWork {
+		s.starts = append(s.starts, w.start)
+		if w.start.Attempt == started.slot(t, "g").Attempt {
+			s.independent = w
+		}
+	}
+	f.assertStart(s.independent, s.parent.Key, started.slot(t, "g"))
+
+	ids := []string{"f1"}
+	if s.layout == nestedInputsInChild {
+		ids = append(ids, "f2")
+	}
+	workers := []composedWorker{f.worker(f.home, s.child.Key, claim.RoleImplementer)}
+	if len(ids) == 2 {
+		workers = append(workers, f.worker(f.home, s.child.Key, claim.RoleImplementer, workers[0].start.Claim))
+	}
+	atOnce := f.workflow("child-inputs-at-once", s.child.Key)
+	for _, w := range workers {
+		s.starts = append(s.starts, w.start)
+		for _, id := range ids {
 			if slot := atOnce.slot(t, id); w.start.Attempt == slot.Attempt {
-				f.assertStart(w, child.Key, slot)
-				inputs[id] = w
+				f.assertStart(w, s.child.Key, slot)
+				s.inputs[id] = w
 			}
 		}
 	}
-	if len(inputs) != 2 || one.start.Attempt == two.start.Attempt {
-		t.Fatalf("the child's two first workers run %+v and %+v, want f1 and f2 at once", one.start, two.start)
+	if len(s.inputs) != len(ids) {
+		t.Fatalf("the child's first workers run %+v, want %v at once", workers, ids)
 	}
-	childTeam, err := openOutboxStore(t, f.home.pool).TaskTeamRun(t.Context(), child.Key)
+	childTeam, err := openOutboxStore(t, f.home.pool).TaskTeamRun(t.Context(), s.child.Key)
 	if err != nil || childTeam == "" {
 		t.Fatalf("UNKNOWN: the child's own task team: %q (%v)", childTeam, err)
 	}
-	parentTeam := f.workflow("parent-team", parent.Key).slot(t, "g").TeamRun
-	for _, id := range []string{"f1", "f2"} {
-		if slot := atOnce.slot(t, id); slot.TeamRun != childTeam || slot.TeamRun == parentTeam || inputs[id].start.TeamIssue != child.Key {
-			t.Fatalf("%s runs under team %s for %s, want the child's own team %s, not the parent's %s", id, slot.TeamRun, inputs[id].start.TeamIssue, childTeam, parentTeam)
+	parentTeam := started.slot(t, "g").TeamRun
+	for _, id := range ids {
+		if slot := atOnce.slot(t, id); slot.TeamRun != childTeam || slot.TeamRun == parentTeam || s.inputs[id].start.TeamIssue != s.child.Key {
+			t.Fatalf("%s runs under team %s for %s, want the child's own team %s, not the parent's %s", id, slot.TeamRun, s.inputs[id].start.TeamIssue, childTeam, parentTeam)
 		}
 	}
-	if held := atOnce.slot(t, "f3"); held.Ready || held.Attempt != "" {
-		t.Fatalf("the join started before both inputs reported: %+v", held)
+	commits := map[string]string{"f1": s.first, "f2": s.second}
+	for _, id := range ids {
+		s.receipts = append(s.receipts, f.report(s.inputs[id], report.Facts{Summary: "Input " + id + " is ready", Commit: commits[id], Body: `{}`}))
 	}
-	var receipts []report.Receipt
-	receipts = append(receipts, f.report(inputs["f1"], report.Facts{Summary: "Input f1 is ready", Commit: first, Body: `{}`}))
-	if testwait.Holds(time.Second, testwait.Poll, func() bool {
-		held := f.workflow("child-join-after-one-input", child.Key).slot(t, "f3")
-		return held.Ready || held.Attempt != ""
-	}) {
-		t.Fatal("the join f3 started with only f1 reported; it must join both f1 and f2")
-	}
-	receipts = append(receipts, f.report(inputs["f2"], report.Facts{Summary: "Input f2 is ready", Commit: second, Body: `{}`}))
 
-	firstReviewer := f.worker(f.home, child.Key, claim.RoleReviewer)
-	secondReviewer := f.worker(f.home, child.Key, claim.RoleReviewer, firstReviewer.start.Claim)
-	reviewing := f.workflow("child-input-reviews-start", child.Key)
-	reviewed := 0
-	for _, w := range []composedWorker{firstReviewer, secondReviewer} {
-		for _, id := range []string{"f1", "f2"} {
-			if slot := reviewing.slot(t, id+"-review"); w.start.Attempt == slot.Attempt {
-				f.assertStart(w, child.Key, slot)
-				receipts = append(receipts, f.report(w, report.Facts{Summary: "Input " + id + " passes", Verdict: "pass", Commit: commits[id], Body: `{}`}))
-				reviewed++
+	inspector := f.worker(f.home, s.child.Key, nestedInspector)
+	s.attest(inspector, "f1-check", "f1", s.first, report.Facts{Summary: "Input f1 passes", Verdict: "pass", Commit: s.first})
+	launch := nestedLaunchOf(t, f, s.child.Key, inspector)
+	prompt, err := runtime.ComposePrompt(launch.Prompt)
+	if launch.Role != nestedInspector || launch.Model != nestedInspectorModel || err != nil || !strings.Contains(prompt, nestedInspectorPrompt) {
+		t.Fatalf("the child's attester of f1 ran as %s with model %q and prompt %q (%v), want the child's plan role %s, %s and its prompt",
+			launch.Role, launch.Model, prompt, err, nestedInspector, nestedInspectorModel)
+	}
+	if len(ids) == 2 {
+		reviewer := f.worker(f.home, s.child.Key, claim.RoleReviewer)
+		s.attest(reviewer, "f2-check", "f2", s.second, report.Facts{Summary: "Input f2 passes", Verdict: "pass", Commit: s.second, Body: `{}`})
+	}
+}
+
+// attest checks that worker w starts check id of the child on the exact attempt and commit of work,
+// independent of the work's own worker, and that its pass stands.
+func (s *nestedScenario) attest(w composedWorker, id, work, commit string, facts report.Facts) report.Receipt {
+	f, t := s.f, s.t
+	view := f.workflow(id+"-start", s.child.Key)
+	f.assertStart(w, s.child.Key, view.slot(t, id))
+	producer := s.inputs[work]
+	attempt := nestedAttempt(t, view, w.start.Attempt)
+	if !slices.Contains(attempt.Inputs, report.AttemptInput{Attempt: producer.start.Attempt, Attests: true}) || w.start.Session == producer.start.Session {
+		t.Fatalf("%s started as %+v, want an independent attester of %s's attempt %s", id, attempt, work, producer.start.Attempt)
+	}
+	receipt := f.report(w, facts)
+	s.starts, s.receipts = append(s.starts, w.start), append(s.receipts, receipt)
+	if passed := nestedAttempt(t, f.workflow(id+"-passed", s.child.Key), w.start.Attempt); !passed.PassStands ||
+		passed.Report == nil || passed.Report.ID != receipt.ID || passed.Report.Commit != commit {
+		t.Fatalf("%s's pass at %s does not stand: %+v", id, commit, passed)
+	}
+	return receipt
+}
+
+// offerJoinWithoutSecondInput runs the first join j, whose result holds f1 and not f2. Its check
+// passes and its pull request lands. Dispatch refuses the child's verified close, and the daemon
+// gives the child's architect the cause.
+func (s *nestedScenario) offerJoinWithoutSecondInput() {
+	f, t := s.f, s.t
+	view := f.workflow("first-join-ready", s.child.Key)
+	joiner := f.workerFor(f.home, s.child.Key, claim.RoleImplementer, view.slot(t, "j").Key)
+	f.assertStart(joiner, s.child.Key, view.slot(t, "j"))
+	s.starts = append(s.starts, joiner.start)
+	s.receipts = append(s.receipts, f.report(joiner, report.Facts{Summary: "Joined the inputs", Commit: s.wrongPull.head, PullRequest: s.wrongPull.result(), Body: `{}`}))
+	checkStart, checked := f.passDeliveryCheck(s.wrongPull, "j-check")
+	s.starts, s.receipts = append(s.starts, checkStart), append(s.receipts, checked)
+	f.landDeliveryPull(s.listener, "first-join-protected", s.wrongPull, true)
+	f.assertChildWaiting("h-after-first-join", s.parent.Key, "h", s.child.Key)
+	if joined := nestedAttemptOf(t, f.workflow("first-join-landed", s.child.Key), "j"); joined.Delivered {
+		t.Fatalf("Dispatch counts the join %s, whose head lacks f2, as delivered", joined.ID)
+	}
+
+	var refused struct {
+		Outcome string  `json:"outcome"`
+		Code    *string `json:"code"`
+		Reason  string  `json:"reason"`
+	}
+	for try := range 8 {
+		state := f.readClose(fmt.Sprintf("first-join-close-basis-%d", try+1), s.child.Key)
+		if state.State != "open" {
+			t.Fatalf("the child whose join lacks an input closed: %+v", state)
+		}
+		answer := f.callWith(f.clients[f.home], fmt.Sprintf("first-join-close-refused-%d", try+1), http.MethodPost, "/api/v2/issues/"+s.child.Key+"/close",
+			map[string]any{"request_id": uuid.NewString(), "expected_revision": *state.Revision}, http.StatusConflict)
+		if err := json.Unmarshal(answer, &refused); err != nil || refused.Outcome != "refused" || refused.Code == nil {
+			t.Fatalf("decode Dispatch's refusal of the child's close: %s (%v)", answer, err)
+		}
+		t.Logf("Dispatch refused the verified close of %s: %s", s.child.Key, answer)
+		if *refused.Code != "CLOSE_REVISION_STALE" {
+			break
+		}
+	}
+	if *refused.Code != "CLOSE_DELIVERY_MISSING" {
+		t.Fatalf("Dispatch refused the verified close of %s with %s, want CLOSE_DELIVERY_MISSING: %s", s.child.Key, *refused.Code, refused.Reason)
+	}
+	if after := f.readClose("first-join-still-open", s.child.Key); after.State != "open" || after.Disposition != nil {
+		t.Fatalf("the refused close changed the child: %+v", after)
+	}
+	var notice struct {
+		Kind   string `json:"kind"`
+		Reason string `json:"reason"`
+	}
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the daemon to tell the child's architect why Dispatch refused the close", func() bool {
+		for _, message := range f.notices.acceptedOn(s.childTopic) {
+			if json.Unmarshal([]byte(message.Payload), &notice) == nil && notice.Kind == "close-refused" {
+				return true
 			}
 		}
+		return false
+	})
+	t.Logf("the daemon told %s: %s", s.childTopic, notice.Reason)
+	if !strings.Contains(notice.Reason, "Dispatch did not close "+s.child.Key) {
+		t.Fatalf("the child's architect was told %q, want Dispatch's refusal of the child's close", notice.Reason)
 	}
-	if reviewed != 2 {
-		t.Fatalf("the child's reviewers run %+v and %+v, want f1-review and f2-review", firstReviewer.start, secondReviewer.start)
+	for _, message := range f.notices.acceptedOn(s.parentTopic) {
+		if strings.Contains(message.Payload, "close-refused") {
+			t.Fatalf("the parent's architect was told of the child's refused close: %s", message.Payload)
+		}
 	}
+	s.refusal = nestedRefusal{observed: true, closing: refused.Reason, notice: notice.Reason, input: "f2"}
+}
 
-	joiner := f.worker(f.home, child.Key, claim.RoleImplementer, one.start.Claim, two.start.Claim)
-	f.assertStart(joiner, child.Key, f.workflow("child-join-start", child.Key).slot(t, "f3"))
-	receipts = append(receipts, f.report(joiner, report.Facts{Summary: "Joined f1 and f2", Commit: joined, PullRequest: pull.result(), Body: `{}`}))
+// addJoinAndRefuseOtherVersions lets the child's architect select the version that adds join f3 of
+// both inputs, then has Dispatch refuse three other versions before f3 reports.
+func (s *nestedScenario) addJoinAndRefuseOtherVersions() (string, composedPull) {
+	f, t := s.f, s.t
+	git := fixturegit.Isolated(t, t.TempDir()).With("GIT_AUTHOR_NAME=Joiner", "GIT_AUTHOR_EMAIL=joiner@example.com",
+		"GIT_COMMITTER_NAME=Joiner", "GIT_COMMITTER_EMAIL=joiner@example.com")
+	onto := f.gitHome.Head(t, "main")
+	var head string
+	if s.layout == nestedInputsInChild {
+		f.sourceGitHub("branch the join at main", http.MethodPost, "/git/refs", map[string]string{"ref": "refs/heads/nested-f3", "sha": onto}, http.StatusCreated)
+		f.sourceGitHub("merge the second input into main", http.MethodPost, "/merges", map[string]string{"head": "nested-f2", "base": "nested-f3"}, http.StatusConflict)
+		resolved := f.gitHome.Commit(t, "nested-f3-tree", map[string]string{nestedSharedFile: nestedFirstLine + nestedSecondLine}, "Keep both changes of the shared line")
+		tree := git.Run(f.gitHome.Dir(), "git", "rev-parse", resolved+"^{tree}")
+		head = git.Run(f.gitHome.Dir(), "git", "commit-tree", tree, "-p", onto, "-p", s.second, "-m", "Join f1 and f2, keeping both changes")
+		git.Run(f.gitHome.Dir(), "git", "update-ref", "refs/heads/nested-f3", head, onto)
+	} else {
+		f.sourceGitHub("branch the join at f1", http.MethodPost, "/git/refs", map[string]string{"ref": "refs/heads/nested-f3", "sha": s.first}, http.StatusCreated)
+		head = f.gitHome.Commit(t, "nested-f3", map[string]string{"f3.txt": "joins the first input\n"}, "Join f1")
+	}
+	pull := f.openDeliveryPullAt(s.listener, s.child.Key, "nested-f3", "main", head)
+	join := composedTaskAs("f3", "joiner", "f1")
+	tasks := []map[string]any{composedOutsideTask("f1"), nestedCheck("f1-check", string(nestedInspector), "f1")}
+	if s.layout == nestedInputsInChild {
+		join = composedTaskAs("f3", "joiner", "f1", "f2")
+		tasks = append(tasks, composedOutsideTask("f2"), nestedCheck("f2-check", "reviewer", "f2"))
+	}
+	join["merges"], join["repository"], join["pull_request"] = true, composedSourceRepo, pull.number
+	tasks = append(tasks, join, nestedCheck("f3-check", "tester", "f3"), composedTaskAs("q-verify", "tester", "f3"))
+
+	s.publishChildVersion(tasks)
+	body := composedPlanBody("owner", s.childDoc, s.childVersion, tasks...)
+	if s.layout == nestedInputsInChild {
+		body["cancellations"] = []map[string]string{
+			{"task": "j", "reason": "The first join lacks the second input."},
+			{"task": "j-check", "reason": "It checked the join that lacks the second input."},
+		}
+	}
+	f.selectAs("child-plan-with-join", s.childTeam, s.child.Key, s.childPlan, body, http.StatusOK)
+	selected := f.workflow("child-join-selected", s.child.Key)
+	if selected.Plan == nil || selected.Plan.ID != s.childPlan || selected.Plan.Version != s.childVersion {
+		t.Fatalf("the child's architect's version %d of %s is not selected: %+v", s.childVersion, s.childPlan, selected.Plan)
+	}
+	for id, w := range s.inputs {
+		if slot := selected.slot(t, id); slot.Attempt != w.start.Attempt {
+			t.Fatalf("the join's version replaced %s's attempt %s with %q", id, w.start.Attempt, slot.Attempt)
+		}
+	}
+	parentBefore := f.workflow("parent-before-refusals", s.parent.Key)
+
+	parentTeam := f.planTeam(f.home, s.parent.Key)
+	if parentTeam.architectSession != s.parentArchitect {
+		t.Fatalf("the parent's plan team acts for %s, want the parent's architect %s", parentTeam.architectSession, s.parentArchitect)
+	}
+	fromChild := parentTeam
+	fromChild.architectSession = s.childArchitect
+	changed := slices.Clone(s.parentTasks)
+	changed[1] = composedTaskAs("h", "reviewer", "f")
+	parentBody := composedPlanBody("default", "", 0, changed...)
+	parentBody["generation"] = 2
+	s.requireRefusal("child-architect-changes-h", fromChild, s.parent.Key, uuid.NewString(), parentBody, http.StatusForbidden, "RUN_REPORT_FORBIDDEN",
+		"only the plan holder's current architect can write the plan, so this version cannot change or remove task h of "+s.parent.Key)
+
+	cycle := slices.Clone(tasks)
+	merger := func(id, work string) map[string]any {
+		task := composedTaskAs(id, "merger", work)
+		task["merges"] = true
+		return task
+	}
+	consumer := func(id, merge string) map[string]any { return composedTaskAs(id, "planner", merge) }
+	check := func(id, work, waits string) map[string]any {
+		task := composedTaskAs(id, "reviewer", waits)
+		task["attests"] = []string{work}
+		return task
+	}
+	cycle = append(cycle, composedOutsideTask("f4"), merger("m4", "f4"), consumer("u4", "m4"), check("ft4", "f4", "u5"),
+		composedOutsideTask("f5"), merger("m5", "f5"), consumer("u5", "m5"), check("ft5", "f5", "u4"))
+	s.publishChildVersion(cycle)
+
+	fromParent := s.childTeam
+	fromParent.architectSession = s.parentArchitect
+	removed := slices.DeleteFunc(slices.Clone(tasks), func(task map[string]any) bool { return task["id"] == "f1" })
+	s.requireRefusal("parent-architect-removes-f1", fromParent, s.child.Key, s.childPlan, composedPlanBody("owner", s.childDoc, s.childVersion, removed...),
+		http.StatusForbidden, "RUN_REPORT_FORBIDDEN",
+		"only the plan holder's current architect can write the plan, so this version cannot change or remove task f1 of "+s.child.Key)
+	s.requireRefusal("child-cycle-version", s.childTeam, s.child.Key, s.childPlan, composedPlanBody("owner", s.childDoc, s.childVersion, cycle...),
+		http.StatusBadRequest, "PLAN_INPUT", nestedCycle)
+
+	parentAfter := f.workflow("parent-after-refusals", s.parent.Key)
+	childAfter := f.workflow("child-after-refusals", s.child.Key)
+	if parentAfter.Plan == nil || parentBefore.Plan == nil || parentAfter.Plan.ID != parentBefore.Plan.ID || parentAfter.Plan.Version != parentBefore.Plan.Version ||
+		len(parentAfter.Plan.Tasks) != len(parentBefore.Plan.Tasks) || childAfter.Plan == nil || childAfter.Plan.ID != s.childPlan || childAfter.Plan.Version != selected.Plan.Version {
+		t.Fatalf("a refused version replaced a selected plan: parent %+v then %+v, child %+v then %+v", parentBefore.Plan, parentAfter.Plan, selected.Plan, childAfter.Plan)
+	}
+	if held := nestedAttemptOf(t, childAfter, "f3"); held.ID != "" && held.Report != nil {
+		t.Fatalf("f3 reported before the refusals: %+v", held)
+	}
+	return head, pull
+}
+
+// publishChildVersion uploads the next version of the child's plan document as the child's architect.
+func (s *nestedScenario) publishChildVersion(tasks []map[string]any) {
+	f, t := s.f, s.t
+	client, session := f.architectClient(s.childTeam)
+	answer := f.callWith(client, fmt.Sprintf("child-plan-document-%d", s.childVersion+1), http.MethodPost, "/api/v1/issues/"+s.child.Key+"/artifacts", map[string]any{
+		"name": "plan.md", "content": nestedDocument(nestedIDs(tasks)...), "actor": map[string]string{"kind": "session", "id": session},
+		"precondition": map[string]string{"document": f.home.documentToken(s.child.Key, "plan.md")},
+	}, http.StatusCreated, http.StatusOK)
+	var uploaded struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(answer, &uploaded); err != nil || uploaded.Artifact.ID != s.childDoc {
+		t.Fatalf("the child's architect's plan document is %s (%v), want a new version of %s", answer, err, s.childDoc)
+	}
+	s.childVersion++
+}
+
+func (s *nestedScenario) requireRefusal(label string, team composedTeam, issue, plan string, body map[string]any, status int, code, reason string) {
+	s.t.Helper()
+	answer := s.f.selectAs(label, team, issue, plan, body, status)
+	var refused struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(answer, &refused); err != nil || refused.Code != code || !strings.Contains(refused.Error, reason) {
+		s.t.Fatalf("%s: Dispatch answered %s (%v), want %s naming %q", label, answer, err, code, reason)
+	}
+}
+
+// deliverJoin runs f3 and its check, lands its pull request as a protected merge, and runs the
+// child's last check after the merge. f and h wait through the protected merge while that check is
+// open; g reports meanwhile. It returns the merge and the event of the child's verified close.
+func (s *nestedScenario) deliverJoin(head string, pull composedPull) (composedFinalization, string) {
+	f, t := s.f, s.t
+	view := f.workflow("child-join-start", s.child.Key)
+	joiner := f.workerFor(f.home, s.child.Key, claim.RoleImplementer, view.slot(t, "f3").Key)
+	view = f.workflow("child-join-started", s.child.Key)
+	f.assertStart(joiner, s.child.Key, view.slot(t, "f3"))
+	joining := nestedAttempt(t, view, joiner.start.Attempt)
+	for id, w := range s.inputs {
+		if !slices.ContainsFunc(joining.Inputs, func(input report.AttemptInput) bool { return input.Attempt == w.start.Attempt }) {
+			t.Fatalf("f3 started on inputs %+v, without %s's attempt %s", joining.Inputs, id, w.start.Attempt)
+		}
+	}
+	s.starts = append(s.starts, joiner.start)
+	s.receipts = append(s.receipts, f.report(joiner, report.Facts{Summary: "Joined f1 and f2", Commit: head, PullRequest: pull.result(), Body: `{}`}))
 	checkStart, checked := f.passDeliveryCheck(pull, "f3-check")
-	receipts = append(receipts, checked)
+	s.starts, s.receipts = append(s.starts, checkStart), append(s.receipts, checked)
 
-	f.assertChildWaiting("h-before-protected-merge", parent.Key, "h", child.Key)
-	landed := f.landDeliveryPull(listener, "child-protected", pull, true)
-	f.assertChildWaiting("h-after-protected-merge", parent.Key, "h", child.Key)
-	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
-		return len(f.readClose("child-close-blockers", child.Key).Blockers) == 0
+	f.assertChildWaiting("h-before-protected-merge", s.parent.Key, "h", s.child.Key)
+	landed := f.landDeliveryPull(s.listener, "child-protected", pull, true)
+	f.assertChildWaiting("h-after-protected-merge", s.parent.Key, "h", s.child.Key)
+	verifier := f.workerFor(f.home, s.child.Key, claim.RoleTester, f.workflow("child-last-check", s.child.Key).slot(t, "q-verify").Key)
+	s.starts = append(s.starts, verifier.start)
+	s.receipts = append(s.receipts, f.report(s.independent, report.Facts{Summary: "g is done while f waits", Body: `{}`,
+		Commit: f.gitHome.Commit(t, "nested-g", map[string]string{"g.txt": "work of g\n"}, "Produce g")}))
+	if testwait.Holds(2*time.Second, testwait.Poll, func() bool {
+		h := f.workflow("h-while-check-open", s.parent.Key).slot(t, "h")
+		return h.Ready || h.Attempt != "" || f.readClose("child-while-check-open", s.child.Key).State == "closed"
 	}) {
-		f.workflow("child-delivery-unknown", child.Key)
-		t.Fatalf("UNKNOWN: Dispatch did not count f3's protected join as the child's delivery: %+v", f.readClose("child-close-blockers", child.Key))
+		t.Fatal("the child closed or h started after the protected merge while the child's last check was open")
 	}
-	evidence := f.verifyClose(composedTeam{rig: f.home, issue: child.Key})
 
-	consumer := f.worker(f.home, parent.Key, claim.RoleImplementer, independent.start.Claim)
-	resumed := f.workflow("h-after-verified-close", parent.Key)
-	f.assertStart(consumer, parent.Key, resumed.slot(t, "h"))
-	assertComposedChildInput(t, resumed, consumer, child.Key, evidence)
+	s.receipts = append(s.receipts, f.report(verifier, report.Facts{Summary: "The merged join passes", Verdict: "pass", Commit: landed.Merge, Body: `{}`}))
+	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+		return len(f.readClose("child-close-blockers", s.child.Key).Blockers) == 0
+	}) {
+		f.workflow("child-delivery-unknown", s.child.Key)
+		t.Fatalf("UNKNOWN: Dispatch did not count f3's protected join as the child's delivery: %+v", f.readClose("child-close-blockers", s.child.Key))
+	}
+	return landed, f.verifyClose(composedTeam{rig: f.home, issue: s.child.Key})
+}
+
+// startConsumer checks that h starts only after the child's verified close, in a worktree at the
+// protected merge, whose checkout holds f3's last commit and both input changes.
+func (s *nestedScenario) startConsumer(head string, landed composedFinalization, evidence string) {
+	f, t := s.f, s.t
+	waiting := f.workflow("h-after-verified-close", s.parent.Key)
+	consumer := f.workerForTask(f.home, s.parent.Key, claim.RoleImplementer, waiting.slot(t, "h").Key, true)
+	resumed := f.workflow("h-started", s.parent.Key)
+	f.assertStart(consumer, s.parent.Key, resumed.slot(t, "h"))
+	s.starts = append(s.starts, consumer.start)
+	assertComposedChildInput(t, resumed, consumer, s.child.Key, evidence)
 	placement := composedLaunchPlacement(t, resumed, consumer)
-	if placement.Workspace != "worktree" || placement.Repository != composedSourceRepo || placement.Revision != landed.Merge {
-		t.Fatalf("h launched at %+v, want a worktree of %s at the protected head %s that landed f3's join %s",
-			placement, composedSourceRepo, landed.Merge, joined)
+	if placement.Workspace != "worktree" || placement.Repository != composedSourceRepo || placement.Revision != landed.Merge ||
+		consumer.start.Checkout != landed.Merge || consumer.checkout == "" {
+		t.Fatalf("h launched at %+v with checkout %s in %q, want a worktree of %s at the protected merge %s",
+			placement, consumer.start.Checkout, consumer.checkout, composedSourceRepo, landed.Merge)
 	}
-	var compared struct {
-		Status string `json:"status"`
+	git := fixturegit.Isolated(t, t.TempDir())
+	if _, err := git.Try(consumer.checkout, "git", "merge-base", "--is-ancestor", head, "HEAD"); err != nil {
+		t.Fatalf("h's first checkout at %s does not hold f3's last commit %s: %v", consumer.start.Checkout, head, err)
 	}
-	f.sourceGitHubInto("compare f3's join with h's launch head", http.MethodGet, "/compare/"+joined+"..."+placement.Revision, nil, http.StatusOK, &compared)
-	if compared.Status != "ahead" && compared.Status != "identical" {
-		t.Fatalf("h's launch head %s does not hold f3's join %s: compare status %q", placement.Revision, joined, compared.Status)
+	shared, err := os.ReadFile(filepath.Join(consumer.checkout, nestedSharedFile))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for id, commit := range commits {
-		file := id + ".txt"
-		if got, want := f.sourceTreeBlob(placement.Revision, file), f.sourceTreeBlob(commit, file); got == "" || got != want {
-			t.Fatalf("h's launch head %s holds %s as %q, want %s's change %q", placement.Revision, file, got, id, want)
+	for input, line := range map[string]string{"f1": nestedFirstLine, "f2": nestedSecondLine} {
+		if !strings.Contains(string(shared), line) {
+			t.Fatalf("h's first checkout at %s lacks %s's change: %s reads %q", consumer.start.Checkout, input, nestedSharedFile, shared)
 		}
 	}
 	composedCapture(t, "nested-join-h-launch.json", map[string]any{
-		"parent": parent.Key, "child": child.Key, "f1": first, "f2": second, "join": joined,
+		"parent": s.parent.Key, "child": s.child.Key, "f1": s.first, "f2": s.second, "join": head,
 		"protected_head": landed.Merge, "h_placement": placement, "verified_close": evidence,
 	})
-	receipts = append(receipts, f.report(beside, report.Facts{Summary: "The other child's work is ready", Body: `{}`,
-		Commit: f.gitHome.Commit(t, "nested-s", map[string]string{"s.txt": "work of s\n"}, "Produce s")}))
-	architect := string(f.home.roleToken(parent.Key, claim.RoleArchitect))
-	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool { return f.architectMessages()[architect]["child-closed"] != 0 }) {
+	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+		return f.architectMessages()[strings.TrimPrefix(s.parentTopic, notify.RoleTopicPrefix)]["child-closed"] != 0
+	}) {
 		t.Error("the parent's architect was not told that its child closed")
 	}
 	messages := f.architectMessages()
@@ -188,7 +560,64 @@ func composedNestedJoin(t *testing.T) {
 			}
 		}
 	}
-	f.finish([]composedWorkerStart{independent.start, beside.start, one.start, two.start, firstReviewer.start, secondReviewer.start, joiner.start, checkStart, consumer.start}, receipts)
+}
+
+func nestedCheck(id, role, work string) map[string]any {
+	task := composedTaskAs(id, role, work)
+	task["attests"] = []string{work}
+	return task
+}
+
+func nestedIDs(tasks []map[string]any) []string {
+	ids := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		ids = append(ids, task["id"].(string))
+	}
+	return ids
+}
+
+func nestedDocument(ids ...string) string {
+	var text strings.Builder
+	fmt.Fprintf(&text, ":::plan_role{#%s type=\"testing\" model=%q}\n%s\n:::\n\n", nestedInspector, nestedInspectorModel, nestedInspectorPrompt)
+	for _, id := range ids {
+		fmt.Fprintf(&text, ":::plan_task{#%s}\nCarry out task %s.\n:::\n\n", id, id)
+	}
+	return text.String()
+}
+
+func nestedAttempt(t *testing.T, view composedOutsideWorkflow, id string) report.TaskAttempt {
+	t.Helper()
+	for _, raw := range view.Attempts {
+		var attempt report.TaskAttempt
+		if err := json.Unmarshal(raw, &attempt); err != nil {
+			t.Fatal(err)
+		}
+		if attempt.ID == id {
+			return attempt
+		}
+	}
+	t.Fatalf("Dispatch did not enumerate the attempt %s on %s", id, view.Issue)
+	return report.TaskAttempt{}
+}
+
+// nestedAttemptOf answers the attempt that holds task id's slot, or an empty attempt when none does.
+func nestedAttemptOf(t *testing.T, view composedOutsideWorkflow, id string) report.TaskAttempt {
+	t.Helper()
+	if slot := view.slot(t, id); slot.Attempt != "" {
+		return nestedAttempt(t, view, slot.Attempt)
+	}
+	return report.TaskAttempt{}
+}
+
+func nestedLaunchOf(t *testing.T, f *composedOutside, issue string, w composedWorker) runtime.SpawnSpec {
+	t.Helper()
+	for _, launch := range f.workerRuntimes[f.home].launchesFor(issue) {
+		if launch.spec.Claim == w.start.Claim && launch.spec.Generation == w.start.Generation {
+			return launch.spec
+		}
+	}
+	t.Fatalf("UNKNOWN: no runtime launch of %s at generation %d on %s", w.start.Claim, w.start.Generation, issue)
+	return runtime.SpawnSpec{}
 }
 
 // assertChildWaiting fails if task of issue has left its wait while child is still open. It reads
@@ -209,32 +638,6 @@ func (f *composedOutside) sourceGitHub(label, method, path string, body any, wan
 		f.t.Fatalf("%s: HTTP %d %s, want %d", label, status, answer, want)
 	}
 	return answer
-}
-
-func (f *composedOutside) sourceGitHubInto(label, method, path string, body any, want int, into any) {
-	f.t.Helper()
-	if answer := f.sourceGitHub(label, method, path, body, want); json.Unmarshal(answer, into) != nil {
-		f.t.Fatalf("%s: undecodable answer %s", label, answer)
-	}
-}
-
-// sourceTreeBlob answers the blob id of file in the tree of commit, or "" where the tree holds none.
-func (f *composedOutside) sourceTreeBlob(commit, file string) string {
-	f.t.Helper()
-	var tree struct {
-		Tree []struct {
-			Path string `json:"path"`
-			Type string `json:"type"`
-			SHA  string `json:"sha"`
-		} `json:"tree"`
-	}
-	f.sourceGitHubInto("read the tree of "+commit, http.MethodGet, "/git/trees/"+commit+"?recursive=1", nil, http.StatusOK, &tree)
-	for _, entry := range tree.Tree {
-		if entry.Path == file && entry.Type == "blob" {
-			return entry.SHA
-		}
-	}
-	return ""
 }
 
 // composedLaunchPlacement answers the placement Dispatch confirmed for the consumer's launch.
