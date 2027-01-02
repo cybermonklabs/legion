@@ -110,10 +110,10 @@ func previousReads(found []daemonString, targets []columnChange) (map[column]str
 // sees what an earlier one made, and the names it has after each statement join the result, so a DROP
 // in the source takes no name away, since the daemon runs such a statement only in some cases and can
 // stop between two statements. The check reads each string once from no indexes, and once from the
-// indexes that each string makes, kept as they were after each of its statements: so a string that
-// moves a table to public also moves an index that another string created on it, and an index of a
-// name that two strings create on two tables keeps each table. The check cannot read a string that the
-// daemon puts together at run time.
+// indexes that each string has after each of its statements that changes them: so a string that
+// moves a table to public also moves an index that another string created on it, also after that string
+// renamed the table, and an index of a name that two strings create on two tables keeps each table. The
+// check cannot read a string that the daemon puts together at run time.
 func runtimeNames(found []daemonString) map[string]bool {
 	var parsed [][]*pgquery.RawStmt
 	seeds := []map[[2]string]indexOwner{{}}
@@ -126,17 +126,13 @@ func runtimeNames(found []daemonString) map[string]bool {
 			continue
 		}
 		parsed = append(parsed, result.GetStmts())
-		seed, indexes, temporary := map[[2]string]indexOwner{}, map[[2]string]indexOwner{}, map[string]bool{}
+		indexes, temporary := map[[2]string]indexOwner{}, map[string]bool{}
 		for _, statement := range result.GetStmts() {
+			before := maps.Clone(indexes)
 			publicNames(statement.GetStmt(), map[string]bool{}, indexes, temporary)
-			for index, table := range indexes {
-				if _, ok := seed[index]; !ok {
-					seed[index] = table
-				}
+			if len(indexes) > 0 && !maps.Equal(before, indexes) {
+				seeds = append(seeds, maps.Clone(indexes))
 			}
-		}
-		if len(seed) > 0 {
-			seeds = append(seeds, seed)
 		}
 	}
 	names := map[string]bool{}
