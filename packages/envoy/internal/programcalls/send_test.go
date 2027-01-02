@@ -3,6 +3,7 @@ package programcalls
 import (
 	"context"
 	"encoding/base64"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -171,6 +172,7 @@ func TestAFaultTellsNoSessionOfAPrivateProjectFromNone(t *testing.T) {
 	for name, row := range map[string]struct {
 		breaks func(t *testing.T, h *hub) []func(*Config)
 		looked int
+		sent   int
 		listed int
 	}{
 		"the log gives a message and does not say which subjects it holds": {func(t *testing.T, h *hub) []func(*Config) {
@@ -179,18 +181,26 @@ func TestAFaultTellsNoSessionOfAPrivateProjectFromNone(t *testing.T) {
 			relay := testnats.StartPublishRewriteRelayOn(t, h.url, "$JS.API.STREAM.INFO."+bus.Stream, func([]byte) ([]byte, error) { return []byte("{"), nil })
 			client := bustest.Client(t, relay.URL())
 			return []func(*Config){func(config *Config) { config.Client = client }}
-		}, http.StatusServiceUnavailable, http.StatusOK},
+		}, http.StatusServiceUnavailable, http.StatusServiceUnavailable, http.StatusOK},
 		"the last list of the session cannot be understood": {func(t *testing.T, h *hub) []func(*Config) {
 			h.privateProjects("VAULT")
 			_, err := h.js.Publish(native.SessionListPrefix+"ses_hidden", []byte("no list"))
 			require.NoError(t, err)
 			return nil
-		}, http.StatusNotFound, http.StatusOK},
+		}, http.StatusNotFound, http.StatusNotFound, http.StatusOK},
+		"nobody can read which agents Legion knows": {func(t *testing.T, h *hub) []func(*Config) {
+			h.privateProjects("VAULT")
+			h.follows("ses_hidden", []string{"VAULT"})
+			h.legionAgents(map[string]string{"ses_hidden": "VAULT-1"})
+			relay := testnats.StartPublishRewriteRelayOn(t, h.url, "$JS.API.STREAM.MSG.GET.KV_"+bus.LegionAgentBucket, func([]byte) ([]byte, error) { return []byte("{"), nil })
+			client := bustest.Client(t, relay.URL())
+			return []func(*Config){func(config *Config) { config.Client = client }}
+		}, http.StatusNotFound, http.StatusServiceUnavailable, http.StatusOK},
 		"nobody has read which projects are private": {func(_ *testing.T, h *hub) []func(*Config) {
 			h.unfinishedPrivateProjects()
 			h.follows("ses_hidden", []string{"VAULT"})
 			return nil
-		}, http.StatusServiceUnavailable, http.StatusServiceUnavailable},
+		}, http.StatusServiceUnavailable, http.StatusServiceUnavailable, http.StatusServiceUnavailable},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHub(t)
@@ -205,7 +215,7 @@ func TestAFaultTellsNoSessionOfAPrivateProjectFromNone(t *testing.T) {
 				"the lookup":              {row.looked, func(session string) answer { return h.get(script, registryRoute+session) }},
 				"the lookup of a stopped": {row.looked, func(session string) answer { return h.get(script, registryRoute+session+"?include=stopped") }},
 				"the list":                {row.listed, func(session string) answer { return h.get(script, sessionsRoute+"?ids="+session) }},
-				"the send": {row.looked, func(session string) answer {
+				"the send": {row.sent, func(session string) answer {
 					return h.send(script, fields{"target_session": session, "message": "hello"})
 				}},
 			} {
@@ -422,6 +432,18 @@ func TestWhatFailsBeforeItsWriteSaysThatNothingWasSent(t *testing.T) {
 	}
 }
 
+func closedMove(t *testing.T, session string, side native.Side) []byte {
+	t.Helper()
+	move, longAgo := strings.Repeat("a", 32), time.Now().Add(-96*time.Hour).UTC().Truncate(time.Millisecond)
+	record, err := native.EncodeTransfer(native.Transfer{
+		State: native.TransferClosed, SessionID: session, TransferID: move, To: side, OpenedAt: longAgo, Run: move, Log: "log-1",
+		Change: &native.TransferChange{TransferID: move, Place: 7, Link: strings.Repeat("b", 64), At: longAgo, Side: side,
+			Start: &native.TransferStart{Seq: 1, Source: native.StartSourceServer, Log: "log-1", Topics: []string{}}},
+	})
+	require.NoError(t, err)
+	return record
+}
+
 func TestASessionWhoseListTheLogDroppedIsKnownByItsRecord(t *testing.T) {
 	h := newHub(t)
 	h.heard()
@@ -429,20 +451,10 @@ func TestASessionWhoseListTheLogDroppedIsKnownByItsRecord(t *testing.T) {
 	h.open()
 	h.send(script, fields{"target_session": "ses_new", "message": "hello"}).says(t, http.StatusNotFound)
 	testnats.CreateKeyValueOn(t, h.admin, &nats.KeyValueConfig{Bucket: native.TransfersBucket})
-	moved := func(session string, side native.Side) []byte {
-		move, longAgo := strings.Repeat("a", 32), time.Now().Add(-96*time.Hour).UTC().Truncate(time.Millisecond)
-		record, err := native.EncodeTransfer(native.Transfer{
-			State: native.TransferClosed, SessionID: session, TransferID: move, To: side, OpenedAt: longAgo, Run: move, Log: "log-1",
-			Change: &native.TransferChange{TransferID: move, Place: 7, Link: strings.Repeat("b", 64), At: longAgo, Side: side,
-				Start: &native.TransferStart{Seq: 1, Source: native.StartSourceServer, Log: "log-1", Topics: []string{}}},
-		})
-		require.NoError(t, err)
-		return record
-	}
-	h.moves("ses_new", moved("ses_new", native.SideNative))
-	h.moves("ses_back", moved("ses_back", native.SideLegacy))
+	h.moves("ses_new", closedMove(t, "ses_new", native.SideNative))
+	h.moves("ses_back", closedMove(t, "ses_back", native.SideLegacy))
 	h.moves("ses_garbled", []byte("no record"))
-	h.moves("ses_other", moved("ses_new", native.SideNative))
+	h.moves("ses_other", closedMove(t, "ses_new", native.SideNative))
 	send := func(target string) answer {
 		return h.send(script, fields{"target_session": target, "message": "hello"})
 	}
@@ -459,6 +471,61 @@ func TestASessionWhoseListTheLogDroppedIsKnownByItsRecord(t *testing.T) {
 		require.Equal(t, listenerwire.CodeNotSent, send(target).says(t, http.StatusServiceUnavailable).Code, target)
 	}
 	require.Len(t, h.messages(), 1)
+}
+
+func TestAMessageToASleepingLegionAgentWithoutAListIsStored(t *testing.T) {
+	for name, before := range map[string]func(h *hub){
+		"never moved": func(*hub) {},
+		"moved and not started since": func(h *hub) {
+			h.moves("ses_asleep", closedMove(h.t, "ses_asleep", native.SideNative))
+		},
+		"moved back to the old way": func(h *hub) {
+			h.moves("ses_asleep", closedMove(h.t, "ses_asleep", native.SideLegacy))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHub(t)
+			h.heard()
+			h.privateProjects("VAULT")
+			testnats.CreateKeyValueOn(t, h.admin, &nats.KeyValueConfig{Bucket: native.TransfersBucket})
+			h.follows("ses_a", []string{"CORE"})
+			h.legionAgents(map[string]string{"ses_asleep": "CORE-1", "ses_hidden": "VAULT-1"})
+			before(h)
+			h.open()
+			to := func(target string, more fields) fields {
+				body := fields{"source": "agent", "source_session": "ses_a", "target_session": target, "message": "wake up"}
+				maps.Copy(body, more)
+				return body
+			}
+
+			h.send(agent("ses_c", "CORE"), to("ses_asleep", nil)).says(t, http.StatusForbidden)
+			h.send(agent("ses_a", "CORE"), to("ses_asleep", fields{"connected_only": true})).says(t, http.StatusConflict)
+			require.Empty(t, h.messages())
+
+			got := h.send(agent("ses_a", "CORE"), to("ses_asleep", nil)).says(t, http.StatusOK)
+			require.Equal(t, listenerwire.SendStopped, got.State)
+			require.Equal(t, listenerwire.SessionGone, got.RecipientState)
+			require.Len(t, h.mailOf("ses_asleep"), 1)
+			for _, target := range []string{"ses_hidden", "ses_nobody"} {
+				require.Contains(t, h.send(agent("ses_a", "CORE"), to(target, nil)).says(t, http.StatusNotFound).Error, contracts.NoLiveSession+" "+target)
+			}
+			h.send(agent("ses_a", "CORE", "VAULT"), to("ses_hidden", nil)).says(t, http.StatusOK)
+			require.Len(t, h.messages(), 2)
+		})
+	}
+}
+
+func TestAnUnreadRegistryIsNoProofThatALegionAgentIsUnknown(t *testing.T) {
+	h := newHub(t)
+	h.heard()
+	h.privateProjects()
+	h.legionAgents(map[string]string{"ses_asleep": "CORE-1"})
+	_, err := h.js.Publish("$KV."+bus.LegionAgentBucket+".session.ses_garbled", []byte("no entry"))
+	require.NoError(t, err)
+	h.open()
+	send := fields{"target_session": "ses_garbled", "message": "hello"}
+	require.Equal(t, listenerwire.CodeNotSent, h.send(script, send).says(t, http.StatusServiceUnavailable).Code)
+	require.Empty(t, h.messages())
 }
 
 func TestADaemonsTokenForASessionSendsOnlyThatSessionsDirectMessages(t *testing.T) {

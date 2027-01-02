@@ -37,7 +37,7 @@ func (e *DispatchRefusal) Unwrap() error { return e.Err }
 func (f *Front) AnswerDispatch(ctx context.Context, endpoint string, request []byte) (outcome string, answer any, refusal *DispatchRefusal) {
 	ctx, cancel := clock.WithShownTimeout(f.clock, ctx, requestBudget)
 	defer cancel()
-	c := &call{Front: f, lists: map[string]*listEntry{}}
+	c := f.emptyCall()
 	var err error
 	switch endpoint {
 	case native.DispatchEndpointInterestsList:

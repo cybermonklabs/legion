@@ -54,6 +54,14 @@ func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing
 			t.Fatalf("PUT %s without the registry grant = %d %s, want a 503 naming the failed open", route.path, status, answer)
 		}
 	}
+	sendToAgent := func(status int, says string) {
+		t.Helper()
+		got, answer := callListenerWithinTest(t, ctx, listener.port, http.MethodPost, "/v1/messages/send", `{"target_session":"ses-tester","message":"wake up"}`)
+		if got != status || !strings.Contains(answer, says) {
+			t.Fatalf("a send to a Legion agent that has no list = %d %s, want %d with %s\n%s", got, answer, status, says, listener.Output.String())
+		}
+	}
+	sendToAgent(http.StatusServiceUnavailable, `"not_sent"`)
 	if count := countRecords(listener, "legion agent registry unavailable: could not open the legion_agents bucket (a missing grant is the usual cause), so the /v1/legion/agents routes answer 503 while every other route serves; the listener retries the open in the background", func(record map[string]any) bool {
 		return record["level"] == "ERROR" && record["bucket"] == bus.LegionAgentBucket
 	}); count != 1 {
@@ -70,6 +78,7 @@ func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing
 		last = fmt.Sprintf("%d %s", status, answer)
 		return last, status == http.StatusOK
 	})
+	sendToAgent(http.StatusOK, `"stopped"`)
 }
 
 func doInWait(t *testing.T, request *http.Request) (int, string, error) {

@@ -356,7 +356,7 @@ func (s *directSend) deliver(ctx context.Context, sender requestSender) (listene
 	if !native.ValidNativeSessionID(s.recipient) {
 		return listenerwire.SendResponse{}, unknownSession(s.target)
 	}
-	hidden, err := s.looksLikeNone(ctx, s.recipient)
+	hidden, err := s.sendsToNone(ctx, s.recipient)
 	if err != nil {
 		return listenerwire.SendResponse{}, err
 	}
@@ -375,7 +375,7 @@ func (s *directSend) deliver(ctx context.Context, sender requestSender) (listene
 		return listenerwire.SendResponse{}, err
 	}
 	stamped := make(chan *contracts.EnvelopeSender, 1)
-	go func() { stamped <- s.stamp(ctx, s.sender, last.rights().projects) }()
+	go func() { stamped <- s.stamp(ctx, s.sender, s.rightsOf(ctx, s.recipient, last).projects) }()
 	var repeat *keyedRepeat
 	if s.keyed {
 		if repeat, err = s.repeatOf(ctx, s.item, s.target, s.msgID); err != nil {

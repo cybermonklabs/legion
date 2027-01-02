@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "programcalls",
     srcs = [
+        "agents.go",
         "answers.go",
         "dispatch_requests.go",
         "dispatch_requests_resolve.go",
@@ -38,6 +39,7 @@ go_library(
         "//packages/envoy/internal/credentialform",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/legionagents",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
@@ -88,6 +90,7 @@ go_test(
         "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/legionagents",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",

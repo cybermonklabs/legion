@@ -109,7 +109,9 @@ func (s *Store) bucket() bus.KeyValue {
 	return s.kv
 }
 
-func sessionKey(id string) string { return "session." + id }
+// SessionKey is the key of a session's entry in bus.LegionAgentBucket, for a caller that reads the registry without
+// a Store.
+func SessionKey(id string) string { return "session." + id }
 
 func issuePrefix(issue string) string { return "issue." + issue + "." }
 
@@ -121,7 +123,7 @@ func (s *Store) read(ctx context.Context, sessionID string) (Entry, uint64, erro
 	}
 	callCtx, cancel := context.WithTimeout(ctx, s.readWait)
 	defer cancel()
-	found, err := s.bucket().GetWithin(callCtx, sessionKey(sessionID))
+	found, err := s.bucket().GetWithin(callCtx, SessionKey(sessionID))
 	eventline.APIError("Store.read", "DIRECT.GET", err)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return Entry{}, 0, fmt.Errorf("%w %s", ErrNotFound, sessionID)
@@ -250,7 +252,7 @@ func (s *Store) claim(ctx context.Context, kv bus.KeyValue, next prepared, value
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("write legion agent %s: %w", next.entry.SessionID, err)
 	}
-	key := sessionKey(next.entry.SessionID)
+	key := SessionKey(next.entry.SessionID)
 	ctx, cancel := context.WithTimeout(ctx, s.readWait)
 	defer cancel()
 	var err error
