@@ -2058,7 +2058,7 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 
 // startMove makes a move's Job, or none while something holds the move.
 func (c *campaign) startMove(ctx context.Context, d *campaignDump, cp *campaignCopy) (*campaignJob, error) {
-	if cp.Dead != "" || c.searchIndexHolds(d, cp) || c.firstMoveHeld(cp) {
+	if cp.Dead != "" || c.searchIndexHolds(d, cp) || c.firstMoveHeld(cp) || c.moveAwaitsWord(cp) {
 		return nil, nil
 	}
 	if waits, err := c.waitsForClones(ctx, d, cp); err != nil || waits {
@@ -2072,7 +2072,7 @@ func (c *campaign) movesAfterClones(cp *campaignCopy) bool {
 		return false
 	}
 	s, _ := c.table.shape(cp.Shapes[0])
-	return s.Derive != nil && s.Derive.AfterClones
+	return s.Derive != nil && (s.Derive.AfterClones || s.OnWord)
 }
 
 // waitsForClones is whether a move that the table puts after the clones has to wait for one: a move holds

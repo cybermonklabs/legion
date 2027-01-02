@@ -52,6 +52,12 @@ func (c *campaign) awaitsWord(shape string) bool {
 	return s.OnWord && !slices.ContainsFunc(c.st.WordRuns, func(w campaignWordRun) bool { return w.Shape == shape })
 }
 
+// moveAwaitsWord is whether each shape of a move still waits for its word: the move holds the prepared copy for
+// hours, and the word may wait for a clone of that copy that this campaign does not make.
+func (c *campaign) moveAwaitsWord(cp *campaignCopy) bool {
+	return !slices.ContainsFunc(cp.Shapes, func(shape string) bool { return !c.awaitsWord(shape) })
+}
+
 // takeRunWord takes each shape that the word in the ConfigMap names, once for the whole campaign, since the
 // ConfigMap stays after its word is taken.
 func (c *campaign) takeRunWord(ctx context.Context) error {
