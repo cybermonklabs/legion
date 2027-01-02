@@ -79,6 +79,53 @@ function writeAnswerRow(answer: Record<string, unknown>): Record<string, unknown
   return row;
 }
 
+// SLOW(>=2s): two people sign in, and each change is read again after a reload.
+test("the owner adds and removes a person and hands the project over, a reload shows each, and who is not the owner gets no control", async ({
+  browser,
+  page,
+}) => {
+  const bea = await asUser(browser, "bea@example.com");
+  await (await asUser(browser, "xia@example.com")).close();
+  await createProject({ key: "CORE", name: "Core" });
+  await page.goto(SETTINGS);
+  const people = page.getByRole("region", { exact: true, name: "People with access" });
+  const row = (person: string) => people.getByRole("row", { exact: true, name: person });
+  const add = page.getByRole("button", { exact: true, name: "Add a person" });
+  await add.click();
+  const offers = page.getByRole("listbox", { exact: true, name: "People with access options" });
+  await offers.getByRole("option", { exact: true, name: "bea@example.com" }).click();
+  await offers.getByRole("option", { exact: true, name: "xia@example.com" }).click();
+  await page.keyboard.press("Escape");
+  await expect(row("bea@example.com")).toBeVisible();
+  await expect(row("xia@example.com")).toBeVisible();
+  await people.getByRole("button", { exact: true, name: "Remove xia@example.com" }).click();
+  await expect(row("xia@example.com")).toHaveCount(0);
+
+  await page.reload();
+  await expect(row("bea@example.com")).toBeVisible();
+  await expect(row("xia@example.com")).toHaveCount(0);
+
+  await pick(page, "Owner", "bea@example.com");
+  await page
+    .getByRole("dialog", { exact: true, name: "Transfer CORE?" })
+    .getByRole("button", { exact: true, name: "Transfer" })
+    .click();
+  const owner = settingValue(page, "Owner");
+  await expect(owner).toContainText("bea@example.com");
+  await page.reload();
+  await expect(owner).toContainText("Only the owner and administrators can change who can see it");
+  await expect(owner).toContainText("bea@example.com");
+  await expect(owner.getByRole("button")).toHaveCount(0);
+  await expect(add).toHaveCount(0);
+  await expect(page.getByRole("switch")).toHaveCount(0);
+
+  const theirs = await bea.newPage();
+  await theirs.goto(SETTINGS);
+  await expect(theirs.getByRole("button", { exact: true, name: "Add a person" })).toBeVisible();
+  await expect(theirs.getByRole("switch", { name: /^Private project/ })).toBeVisible();
+  await bea.close();
+});
+
 // SLOW(>=2s): Three page loads, two writes read back from the server, and a retry of the save.
 test("a person sets a project's default repository on its tab Settings, a new issue of the project resolves to it, and an empty one puts it back to None", async ({
   browser,

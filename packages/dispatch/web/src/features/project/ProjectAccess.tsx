@@ -1,6 +1,6 @@
 import type { MeV2, ProjectAccess } from "@legion/contracts/dispatch-api-v2";
 import { Property } from "@legion/design/compositions";
-import { Button, Switch } from "@legion/design/ui";
+import { Switch } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -25,6 +25,7 @@ import {
 } from "../../components/ListTable";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
+import type { DrawnColumn } from "../../components/table-columns";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { doubtedNote } from "../writes/keyed-write";
 import { useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -407,6 +408,16 @@ const holds = (words: string, search: string): boolean =>
 
 const signedInWords = ({ signedIn }: ListedPerson): string => (signedIn ? "Yes" : "Not yet");
 
+const SIGNED_IN: DrawnColumn<ListedPerson> = {
+  by: signedInWords,
+  cell: ({ row: { original } }) => <FactCell>{signedInWords(original)}</FactCell>,
+  header: "Has signed in",
+  id: "signed-in",
+  min: 120,
+  size: 140,
+  values: (person) => [signedInWords(person)],
+};
+
 function peopleTable(whole: boolean): ListTableKind<ListedPerson> {
   return listTable<ListedPerson>({
     acts: 92,
@@ -414,10 +425,10 @@ function peopleTable(whole: boolean): ListTableKind<ListedPerson> {
     columns: [
       {
         by: ({ email }) => email,
-        cell: ({ email, signedIn }) => (
+        cell: ({ row: { original } }) => (
           <NameCell
-            facts={whole ? [signedIn ? "has signed in" : "not signed in yet"] : []}
-            name={email}
+            facts={whole ? [original.signedIn ? "has signed in" : "not signed in yet"] : []}
+            name={original.email}
           />
         ),
         header: "Person",
@@ -427,19 +438,7 @@ function peopleTable(whole: boolean): ListTableKind<ListedPerson> {
         size: 320,
         text: ({ email }) => email,
       },
-      ...(whole
-        ? [
-            {
-              by: signedInWords,
-              cell: (row: ListedPerson) => <FactCell>{signedInWords(row)}</FactCell>,
-              header: "Has signed in",
-              id: "signed-in",
-              min: 120,
-              size: 140,
-              values: (row: ListedPerson) => [signedInWords(row)],
-            },
-          ]
-        : []),
+      ...(whole ? [SIGNED_IN] : []),
     ],
     fills: "person",
     getRowId: ({ email }) => email,
@@ -459,7 +458,7 @@ const GROUPS = listTable<string>({
   columns: [
     {
       by: (group) => group,
-      cell: (group) => <NameCell facts={[]} name={group} />,
+      cell: ({ row: { original } }) => <NameCell facts={[]} name={original} />,
       header: "Group",
       id: "group",
       min: 180,
@@ -515,16 +514,14 @@ export function AccessLists({ view }: { readonly view: ProjectAccessView }): Rea
         <ListTable
           acts={
             mayEdit
-              ? ({ email }) => (
-                  <Button
-                    aria-label={`Remove ${email}`}
-                    onClick={(event) => remove(email, event.currentTarget)}
-                    pending={busy}
-                    variant="row"
-                  >
-                    Remove
-                  </Button>
-                )
+              ? ({ email }) => [
+                  {
+                    label: "Remove",
+                    name: `Remove ${email}`,
+                    onPress: (control) => remove(email, control),
+                    pending: busy,
+                  },
+                ]
               : undefined
           }
           empty={
@@ -536,11 +533,12 @@ export function AccessLists({ view }: { readonly view: ProjectAccessView }): Rea
           }
           kind={limited ? OWN_ENTRY : EVERYONE}
           label="People with access"
-          notice={added.length === 0 ? undefined : <SettingProblems problems={added} />}
           read={read}
           rowLabel={({ email }) => email}
           rows={people}
-        />
+        >
+          <SettingProblems problems={added} />
+        </ListTable>
       </ListSection>
       {groups.length === 0 ? null : (
         <ListSection count={groups.length} title="Groups with access">

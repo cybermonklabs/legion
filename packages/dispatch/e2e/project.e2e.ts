@@ -527,14 +527,15 @@ test("on a phone the list of people shows a long address in whole, and stays in 
   expect(search?.above, "the search field leaves no gap above it for a scrolled row").toBe(0);
 
   const at = async (what: Locator) => (await what.boundingBox())?.y;
-  const [buttonAt, listAt] = [await at(button), await at(list)];
+  const before = [await at(button), await at(list)];
   await list.getByRole("option", { exact: true, name: "bea@example.com" }).click();
   await expect(
     page.getByRole("button", { exact: true, name: "Remove bea@example.com" })
   ).toHaveCount(1);
   await nextFrames(page);
-  expect(await at(button), "the name moved nothing below it").toBeGreaterThan(buttonAt ?? 0);
-  expect(await at(list)).toBe(listAt);
+  expect([await at(button), await at(list)], "the new row moved the button or its list").toEqual(
+    before
+  );
 });
 
 // SLOW(>=2s): a person signs in first, and the issue page draws a question.

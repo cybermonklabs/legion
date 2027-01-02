@@ -48,6 +48,7 @@ import {
 import { listRow } from "./list/list-row";
 import { WINDOW_OVERSCAN } from "./list/overscan";
 import { Pager, type PagerOptions } from "./Pager";
+import { QueryError, type QueryErrorProps } from "./QueryError";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
 import { ViewportAnchor } from "./ViewportAnchor";
@@ -320,7 +321,8 @@ export interface DataTableProps<Row> {
   readonly model: DataTableModel<Row>;
   readonly label: string;
   readonly scrollTestId: string;
-  readonly empty: ReactNode;
+  readonly empty: string;
+  readonly failed?: QueryErrorProps | undefined;
   readonly openFilter: string | undefined;
   readonly onOpenFilterChange: (id: string | undefined) => void;
   readonly filterCounts: ReadonlyMap<string, number>;
@@ -468,6 +470,7 @@ function headingAtPlace(
 export function DataTable<Row>({
   children,
   empty,
+  failed,
   fillColumn,
   filterCounted,
   filterCounts,
@@ -624,9 +627,13 @@ export function DataTable<Row>({
           </table>
         </ViewportAnchor>
         {table.getFilteredRowModel().rows.length === 0 ? (
-          <div className={`flex justify-center p-6 text-center text-sm ${textMutedOnCanvas}`}>
-            {empty}
-          </div>
+          failed === undefined ? (
+            <p className={`p-6 text-center text-sm ${textMutedOnCanvas}`}>{empty}</p>
+          ) : (
+            <div className="flex justify-center p-6 text-center">
+              <QueryError {...failed} />
+            </div>
+          )
         ) : null}
       </ListFrame>
 

@@ -8,7 +8,7 @@ import { projectArchitectureSourcesQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough } from "../../api/read-bound";
 import { pressOfWrite } from "../../components/focus-place";
-import { armHeldClick, heldField, heldPress } from "../../components/held-press";
+import { armHeldClick, heldField } from "../../components/held-press";
 import { FactCell, ListTable, listTable, NameCell } from "../../components/ListTable";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
@@ -49,14 +49,14 @@ const REPOSITORIES = listTable<ArchitectureSource>({
   columns: [
     {
       by: ({ repo }) => repo,
-      cell: (source) => (
+      cell: ({ row: { original } }) => (
         <NameCell
           facts={[
-            source.branch,
-            `components: ${source.components}`,
-            <LastReadWords key="read" source={source} />,
+            original.branch,
+            `components: ${original.components}`,
+            <LastReadWords key="read" source={original} />,
           ]}
-          name={source.repo}
+          name={original.repo}
         />
       ),
       header: "Repository",
@@ -68,7 +68,7 @@ const REPOSITORIES = listTable<ArchitectureSource>({
     },
     {
       by: ({ branch }) => branch,
-      cell: ({ branch }) => <FactCell>{branch}</FactCell>,
+      cell: ({ row: { original } }) => <FactCell>{original.branch}</FactCell>,
       header: "Branch",
       id: "branch",
       min: 80,
@@ -76,7 +76,7 @@ const REPOSITORIES = listTable<ArchitectureSource>({
     },
     {
       by: ({ components }) => components,
-      cell: ({ components }) => <FactCell numeric>{components}</FactCell>,
+      cell: ({ row: { original } }) => <FactCell numeric>{original.components}</FactCell>,
       header: "Components",
       id: "components",
       min: 104,
@@ -85,9 +85,9 @@ const REPOSITORIES = listTable<ArchitectureSource>({
     },
     {
       by: ({ last_sync_at }) => last_sync_at ?? "",
-      cell: (source) => (
+      cell: ({ row: { original } }) => (
         <FactCell>
-          <LastReadWords source={source} />
+          <LastReadWords source={original} />
         </FactCell>
       ),
       header: "Last read",
@@ -203,61 +203,46 @@ export function ArchitectureRepositories({
             ? ({ repo }) => {
                 const refreshing = refresh.isPending && refresh.variables === repo;
                 const busy = remove.isPending || refreshing;
-                return (
-                  <>
-                    <Button
-                      aria-label={`Refresh ${repo}`}
-                      onClick={
-                        heldPress(remove.isPending || refresh.isPending, () => refresh.mutate(repo))
-                          .onClick
-                      }
-                      pending={busy}
-                      refused={
-                        busy || !refresh.isPending ? undefined : "Another repository is refreshing."
-                      }
-                      variant="row"
-                    >
-                      {refreshing ? "Refreshing…" : "Refresh"}
-                    </Button>
-                    <Button
-                      aria-label={`Remove ${repo}`}
-                      onClick={heldPress(remove.isPending, () => remove.mutate(repo)).onClick}
-                      pending={remove.isPending}
-                      variant="row"
-                    >
-                      Remove
-                    </Button>
-                  </>
-                );
+                return [
+                  {
+                    label: refreshing ? "Refreshing…" : "Refresh",
+                    name: `Refresh ${repo}`,
+                    onPress: () => refresh.mutate(repo),
+                    pending: busy,
+                    refused:
+                      busy || !refresh.isPending ? undefined : "Another repository is refreshing.",
+                  },
+                  {
+                    label: "Remove",
+                    name: `Remove ${repo}`,
+                    onPress: () => remove.mutate(repo),
+                    pending: remove.isPending,
+                  },
+                ];
               }
             : undefined
         }
         empty={sources.data?.length === 0 ? "No repositories." : "No repository matches."}
         kind={REPOSITORIES}
         label="Architecture repositories"
-        notice={
-          failed === undefined && failures.length === 0 ? undefined : (
-            <>
-              {failed === undefined ? null : (
-                <p className={`text-xs wrap-anywhere ${dangerText}`} role="status">
-                  {failed}
-                </p>
-              )}
-              {failures.map(({ message, retryable, write }) => (
-                <QueryError
-                  key={message}
-                  message={message}
-                  onRetry={retryable ? write.retry : undefined}
-                  retrying={write.isPending}
-                />
-              ))}
-            </>
-          )
-        }
         read={sources}
         rowLabel={({ repo }) => repo}
         rows={sources.data}
-      />
+      >
+        {failed === undefined ? null : (
+          <p className={`text-xs wrap-anywhere ${dangerText}`} role="status">
+            {failed}
+          </p>
+        )}
+        {failures.map(({ message, retryable, write }) => (
+          <QueryError
+            key={message}
+            message={message}
+            onRetry={retryable ? write.retry : undefined}
+            retrying={write.isPending}
+          />
+        ))}
+      </ListTable>
       {adding ? (
         <AddRepositoryDialog
           onClose={() => setAdding(false)}
