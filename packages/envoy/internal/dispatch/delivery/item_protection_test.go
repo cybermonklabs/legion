@@ -608,8 +608,9 @@ func TestAnAnswerWithACutListTakesBackNoStoredKey(t *testing.T) {
 	}
 }
 
-// TestAResponseKeepsTheKeysOfAListThatWasCutOff reads a pull request three times for one request. GitHub cuts the first two lists of
-// commits off, and each names an issue that the other does not. Both count until the third read has every commit.
+// TestAResponseKeepsTheKeysOfAListThatWasCutOff reads a pull request four times for one request. GitHub cuts the first two lists of
+// commits off, and each names an issue that the other does not. Both count until the third read has every commit, and the fourth,
+// which is cut off again, brings back no key that the third took away.
 func TestAResponseKeepsTheKeysOfAListThatWasCutOff(t *testing.T) {
 	t.Parallel()
 	rig := newItemProtectionRig(t)
@@ -636,6 +637,7 @@ func TestAResponseKeepsTheKeysOfAListThatWasCutOff(t *testing.T) {
 		{"a list that was cut off and names " + hiddenIssue, slices.Repeat([]string{"feat: work after " + hiddenIssue}, pullRequestCommitsLimit), pullRequestCommitsLimit + 50, []string{"HIDE"}},
 		{"another one that names " + rig.own + " alone", slices.Repeat([]string{"feat: work after " + rig.own}, pullRequestCommitsLimit), pullRequestCommitsLimit + 50, []string{"GDGT", "HIDE"}},
 		{"a whole list that names " + rig.own, []string{"feat: work after " + rig.own}, 1, []string{"GDGT"}},
+		{"a list that was cut off after the whole one", slices.Repeat([]string{"feat: work after " + rig.own}, pullRequestCommitsLimit), pullRequestCommitsLimit + 50, []string{"GDGT"}},
 	} {
 		pull.commits, commits = answer.listed, answer.commits
 		pulls, err := attributor.ReadPullRequestHead(requestCtx, rig.requests, client, &CommitMessageReads{},
