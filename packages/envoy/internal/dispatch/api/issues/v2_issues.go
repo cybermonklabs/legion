@@ -237,7 +237,7 @@ func (body PatchIssueV2Input) StatusChangeInput() (issuekit.StatusChangeInput, e
 		return issuekit.StatusChangeInput{}, core.Errorf(apicode.StatusChangeInput, "send check_in alone, with actor at most, never beside status-change options")
 	}
 	if body.DesignGates != nil || body.DesignGatesOpen != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
-		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
+		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil || fields.SearchRoute != nil ||
 		fields.Assignee != nil ||
 		fields.Waits.Provided || fields.NeedsAdd != nil || fields.NeedsRemove != nil ||
 		fields.Advances != nil || fields.AdvancesRevision != nil ||

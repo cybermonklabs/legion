@@ -1346,6 +1346,7 @@ func TestAnUnsubscribeReportedBeforeTheListenersChangeLeavesTheRecord(t *testing
 func TestAnUnsubscribeFromAPageThatPredatesRequestsIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newUnsubscribeRig(t, testserver.TestServerOptions{})
+	apitest.RegisterTestDashboard(t, rig.database)
 	for at, sender := range []struct {
 		name, build, capabilities, prefer string
 		refused                           bool

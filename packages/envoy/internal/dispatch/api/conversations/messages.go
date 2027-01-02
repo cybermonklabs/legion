@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -77,10 +76,10 @@ func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, input 
 // confirmSearchIntakeDestination refuses a search intake whose target is no longer the configured new-issue session. It
 // runs in the transaction of the comment that carries the intake, under the lock of the settings.
 func (s *Server) confirmSearchIntakeDestination(ctx context.Context, tx pgx.Tx, target string) error {
-	if err := apiissues.LockNewIssueSettings(ctx, tx); err != nil {
+	if err := core.LockNewIssueSettings(ctx, tx); err != nil {
 		return err
 	}
-	set, err := (&apiissues.Server{Server: s.Server}).ConfiguredNewIssueIn(ctx, tx)
+	set, err := s.ConfiguredNewIssueIn(ctx, tx)
 	if err != nil {
 		return err
 	}

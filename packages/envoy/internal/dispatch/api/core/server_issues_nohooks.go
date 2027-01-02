@@ -6,6 +6,8 @@ import "context"
 
 type issuesTestHooks struct{}
 
+func (*issuesTestHooks) newIssueOverride() *NewIssueSettings { return nil }
+
 func (*issuesTestHooks) AfterIssueLoadForAPI(context.Context, string) {}
 
 func (*issuesTestHooks) AfterCloseSettlementForAPI(context.Context, string) {}

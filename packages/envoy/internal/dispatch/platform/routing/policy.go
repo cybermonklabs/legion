@@ -124,6 +124,7 @@ type Policy struct {
 	TargetsPathIssue        bool
 	OutsideTeam             OutsideTeam
 	ProjectScopedCallers    bool
+	AllowRetiredComposer    bool
 	CallerIntrospection     bool
 	CreatesCredential       bool
 	CreatesCredentialStates []string

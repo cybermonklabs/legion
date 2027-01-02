@@ -38,6 +38,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"ApproveOnly": true, "ApproveStates": true, "ApproveApprovalAsks": true, "Delegation": true, "DelegationState": true,
 		"DelegationRead": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
 		"TargetsPathIssue": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
+		"AllowRetiredComposer": true,
 	}
 	excluded := map[string]string{
 		"Description":            "the declaration's prose",
@@ -160,6 +161,7 @@ func routeFromPolicy(method, pattern string, p routing.Policy, query any, body r
 		Delegation: p.Delegation, DelegationState: p.DelegationState, DelegationRead: p.DelegationRead,
 		Judge: p.Judge, PublisherReads: p.PublisherReads, ResultsScope: p.ResultsScope, DeploysScope: p.DeploysScope,
 		TargetsPathIssue: p.TargetsPathIssue, OutsideTeam: p.OutsideTeam, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
+		AllowRetiredComposer: p.AllowRetiredComposer,
 	}
 	if out != nil {
 		row.Shape.Response = reflect.New(out).Elem().Interface()

@@ -611,6 +611,11 @@ func (w *issueWrite) commitAndPublish(ctx context.Context) (*IssueWriteResult, e
 			return call.Admission.Bind(ctx, tx, point)
 		}
 	}
+	if input.SearchRoute != nil {
+		if err := w.server.checkSearchRoute(ctx, w.opened.Tx, *input.SearchRoute); err != nil {
+			return nil, err
+		}
+	}
 	if err := ledger.CommitReading(ctx, goingCommit); err != nil {
 		return nil, writeIDTaken(err, call.WriteID)
 	}

@@ -15,6 +15,8 @@ type issuesTestHooks struct {
 	StatusChangeAfterStep func(ctx context.Context, step int)   `json:"-" dispatch:"private"`
 }
 
+func (h *issuesTestHooks) newIssueOverride() *NewIssueSettings { return h.NewIssueOverride.Load() }
+
 func (h *issuesTestHooks) AfterIssueLoadForAPI(ctx context.Context, key string) {
 	if h.AfterIssueLoad != nil {
 		h.AfterIssueLoad(ctx, key)

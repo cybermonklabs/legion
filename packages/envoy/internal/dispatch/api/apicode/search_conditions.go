@@ -56,6 +56,7 @@ var (
 	// SearchIntakeReaderUnavailable is a Search capture's first message while the outbox holder is a
 	// relay that cannot read the search-intake reason.
 	SearchIntakeReaderUnavailable = Condition{"the outbox holder cannot relay search intake messages"}
+	SearchRouteClaimUnreadable    = Condition{"the controller claim authority is unavailable for the Search route"}
 )
 
 var (

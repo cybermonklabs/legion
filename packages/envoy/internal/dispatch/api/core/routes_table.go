@@ -50,8 +50,9 @@ type RouteDecl struct {
 
 	DeploysScope bool
 
-	ProjectOf        routing.ProjectPath
-	TargetsPathIssue bool
+	ProjectOf            routing.ProjectPath
+	TargetsPathIssue     bool
+	AllowRetiredComposer bool
 
 	CreatesCredential bool
 

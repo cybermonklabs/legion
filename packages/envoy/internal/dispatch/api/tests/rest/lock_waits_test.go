@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -169,7 +168,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a direct post's row, which its take and a reply to its block lock (lockDirectPost)", Hold: delivered, Wait: delivered},
 		{Name: "a stop's withdrawn posts (lockWithdrawnPosts)", Hold: withdrawn, Wait: withdrawn},
 		{Name: "a mention a Retry claims an attempt of (lockCommentMention)", Hold: mention, Wait: mention},
-		{Name: "the Search intake destination settings (lockNewIssueSettings)", Hold: holdNewIssueSettings, Wait: issues.LockNewIssueSettings},
+		{Name: "the Search intake destination settings (lockNewIssueSettings)", Hold: holdNewIssueSettings, Wait: core.LockNewIssueSettings},
 		{Name: "a mention attempt's row (lockCommentAttemptTx)", Hold: commentAttempt, Wait: commentAttempt},
 		{Name: "a stop's withdrawn attempts (lockWithdrawnAttempts)", Hold: commentAttempt, Wait: withdrawnAttempts},
 		{Name: "the attempts that the end of a role's kept copy can end (LockRoleAttempts)", Hold: commentAttempt, Wait: roleAttempts},
