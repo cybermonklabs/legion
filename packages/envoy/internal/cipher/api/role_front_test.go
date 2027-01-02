@@ -214,6 +214,41 @@ func TestEachPowerIsItsRolesUnderAnEnforcingFront(t *testing.T) {
 	}
 }
 
+func TestUnderAnEnforcingFrontAGitHubAppReadCallerNamesOnlyItsAccountsRepositories(t *testing.T) {
+	t.Parallel()
+	front := withRoleFront(t)
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		front(d)
+		scoped := ciphertest.Caller(t, "legion-daemond")
+		scoped.Repositories = []string{"acme/widgets"}
+		d.APIAccounts[inCluster(roleCallerAccount)] = scoped
+	})
+	repository := func(owner, repo string) roleCall {
+		return roleCall{method: http.MethodPost, path: "/v1/github/app-operations", body: map[string]any{"operation": "getRepositoryInstallation", "owner": owner, "repo": repo}}
+	}
+	getApp := roleCall{method: http.MethodPost, path: "/v1/github/app-operations", body: map[string]any{"operation": "getApp"}}
+	read := groupsHeader("github-app-read")
+	scoped := ts.accountToken(t, roleCallerAccount, "", time.Hour)
+	if status, body := ts.roleCall(t, repository("acme", "widgets"), scoped, read); status != http.StatusServiceUnavailable {
+		t.Fatalf("a scoped caller naming its repository = %d %s, want 503 APP_OPERATIONS_UNBOUND: past the scope check", status, body)
+	}
+	status, body := ts.roleCall(t, repository("acme", "gadgets"), scoped, read)
+	roleRefused(t, "a scoped caller naming another repository", status, body, http.StatusForbidden, "APP_REPOSITORY_NOT_PERMITTED")
+	unscoped := ts.accountToken(t, unlistedAccount, "", time.Hour)
+	status, body = ts.roleCall(t, repository("acme", "widgets"), unscoped, read)
+	roleRefused(t, "a caller the role alone admits, with no scope, naming a repository", status, body, http.StatusForbidden, "APP_REPOSITORY_NOT_PERMITTED")
+	if status, body := ts.roleCall(t, getApp, unscoped, read); status != http.StatusServiceUnavailable {
+		t.Fatalf("a caller with no scope making an operation that names no repository = %d %s, want 503 APP_OPERATIONS_UNBOUND: past the scope check", status, body)
+	}
+	if status, body := ts.roleCall(t, redeliverCall(), unscoped, groupsHeader("github-app")); status != http.StatusServiceUnavailable {
+		t.Fatalf("a github-app caller with no scope = %d %s, want 503: github-app is not held to a scope", status, body)
+	}
+}
+
+func redeliverCall() roleCall {
+	return roleCall{method: http.MethodPost, path: "/v1/github/app-operations", body: map[string]any{"operation": "redeliverHookDelivery", "delivery_id": 7}}
+}
+
 func TestTheListDecidesNothingUnderAnEnforcingFront(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withRoleFront(t))
@@ -483,7 +518,7 @@ func TestTheAppRoleDecidesWhichOperationsACallerMakes(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withRoleFront(t))
 	token := ts.accountToken(t, roleCallerAccount, "", time.Hour)
-	redeliver := roleCall{method: http.MethodPost, path: "/v1/github/app-operations", body: map[string]any{"operation": "redeliverHookDelivery", "delivery_id": 7}}
+	redeliver := redeliverCall()
 	status, body := ts.roleCall(t, redeliver, token, groupsHeader("github-app-read"))
 	roleRefused(t, "a redelivery by a caller in the github-app-read group alone", status, body, http.StatusForbidden, "APP_OPERATION_NOT_PERMITTED")
 	status, body = ts.roleCall(t, redeliver, token, groupsHeader("github-app-read", "github-app"))
@@ -520,6 +555,8 @@ func TestAFamilyTheFrontLeavesOutKeepsItsList(t *testing.T) {
 		if status, body := registerPod(ts, t, daemonAccount, ciphertest.ExchangeRolesAccount, groupsHeader("service-legion-daemon")); status != http.StatusOK {
 			t.Fatalf("a listed registrar in no pod-register group, registering a pod with no subject headers, the registrars family left out = %d %s, want 200: the pairs decide", status, body)
 		}
+		status, body := registerPod(ts, t, daemonAccount, ciphertest.ExchangeAccount, groupsHeader("service-legion-daemon"))
+		roleRefused(t, "a pod whose exchange entry fixes its session, the exchange family on and the registrars family left out", status, body, http.StatusConflict, "SESSION_FIXED")
 	})
 	t.Run("services", func(t *testing.T) {
 		t.Parallel()

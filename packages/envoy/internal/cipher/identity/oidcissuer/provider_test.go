@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 const (
@@ -232,5 +233,46 @@ func TestTheProviderSpellsItsTypesAndPrincipals(t *testing.T) {
 	}
 	if _, shares := any(oidcissuer.Config{}).(identity.SharingConfig); shares {
 		t.Error("the oidc configuration takes the broker's shared deciders (identity.SharingConfig), through which a provider would reach a person roster or a directory")
+	}
+}
+
+func TestUnderAnEnforcingFrontAWorkloadPrincipalsTokenOfAnyIssuerTradesNothing(t *testing.T) {
+	local := newLocalIssuer(t)
+	front, err := rolefront.Enforce("access-broker-{role}@example.com", "wp-")
+	if err != nil {
+		t.Fatalf("rolefront.Enforce: %v", err)
+	}
+	cfg, err := oidcissuer.LoadConfig(env(map[string]string{
+		oidcissuer.IssuersSetting:  issuersValue(local.issuer.URL()),
+		oidcissuer.AccountsSetting: account + "=" + project + "=" + person,
+	}))
+	if err != nil {
+		t.Fatalf("LoadConfig = %v", err)
+	}
+	cfg.WaitArm = testwait.BoundArm(t)
+	enforced, err := oidcissuer.New(cfg.WithShared(identity.Shared{RoleFront: identity.NewRoleFront(front)}).(oidcissuer.Config))
+	if err != nil {
+		t.Fatalf("New = %v", err)
+	}
+	const workload = "wp-team-a@example-project.iam.gserviceaccount.com"
+	decide := func(p *oidcissuer.Provider, space string) error {
+		_, err := p.Decide(identity.Trade{TokenType: oidcissuer.SubjectTokenType, Subject: local.claims(audience, space, instanceA), Session: "actor-session-1"})
+		return err
+	}
+	if err := decide(enforced, workload); !errors.Is(err, identity.ErrWorkloadPrincipal) {
+		t.Errorf("Decide(a token whose account claim names a workload principal), the front enforcing = %v, want %v", err, identity.ErrWorkloadPrincipal)
+	}
+	if err := decide(enforced, "team-a"); err != nil {
+		t.Errorf("Decide(a mapped account's token), the front enforcing = %v, want a decision", err)
+	}
+	if err := decide(local.provider, workload); errors.Is(err, identity.ErrWorkloadPrincipal) {
+		t.Errorf("Decide(a workload principal's token), the front off = %v, want the list's refusal and not %v", err, identity.ErrWorkloadPrincipal)
+	}
+	ctx := testwait.Context(t)
+	if _, err := enforced.PodVerifier(nil).VerifyAccount(ctx, local.issuer.Mint(t, local.key, local.claims(audience, workload, instanceA))); !errors.Is(err, identity.ErrWorkloadPrincipal) {
+		t.Errorf("VerifyAccount(a workload principal's registration token), the front enforcing = %v, want %v", err, identity.ErrWorkloadPrincipal)
+	}
+	if _, err := local.provider.PodVerifier(nil).VerifyAccount(ctx, local.issuer.Mint(t, local.key, local.claims(audience, workload, instanceA))); err != nil {
+		t.Errorf("VerifyAccount(a workload principal's registration token), the front off = %v, want its account", err)
 	}
 }

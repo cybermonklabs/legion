@@ -762,7 +762,8 @@ func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, 
 // account the token proved, with the powers of its roles and whatever BROKER_API_ACCOUNTS lists
 // for it or not: a caller no role admits reaches no route, whose power check then refuses it 403
 // ROLE_REQUIRED. BROKER_GITHUB_APP_REPOSITORIES still narrows the App operations of an account it
-// names (Account.Repositories), which only takes reach away.
+// names (Account.Repositories), which only takes reach away, and a github-app-read caller it
+// scopes to no repository names none (Account.appScoped).
 func (s *server) roleCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	roles, ok := s.roles(w, r)
 	if !ok {

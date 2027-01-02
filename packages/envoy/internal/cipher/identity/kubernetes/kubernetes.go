@@ -218,17 +218,22 @@ type Config struct {
 	// no person's pod.
 	PersonPods identity.PersonPods
 	// RolesDecide is a broker whose role front decides the exchange family
-	// (identity.Shared.RoleFront, identity.RoleExchange): a pod's
-	// exchange takes its scope, person, session and issuer from the role front's headers of its
-	// token (rolePod), and neither Registration nor IssuerNamed reads an entry. It is no setting.
+	// (identity.Shared.RoleFront, identity.RoleExchange): a pod's exchange takes its scope,
+	// person, session and issuer from the role front's headers of its token (rolePod), and
+	// IssuerNamed reads no entry. It is no setting.
 	RolesDecide bool
+	// RegistrarsDecide is a broker whose role front decides the registrars family
+	// (identity.RoleRegistrars): Registration reads no entry, since the registration route holds
+	// the pod's roles to the registrar's. It is no setting.
+	RegistrarsDecide bool
 }
 
 // WithShared is this configuration carrying the broker's decision of whom a person's pod acts
-// for (identity.Shared.PersonPods) and whether its role front decides a pod's exchange
-// (identity.Shared.RoleFront, identity.RoleExchange).
+// for (identity.Shared.PersonPods) and whether its role front decides a pod's exchange and its
+// registration (identity.Shared.RoleFront, identity.RoleExchange, identity.RoleRegistrars).
 func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
 	c.PersonPods, c.RolesDecide = shared.PersonPods, shared.RoleFront.Decides(identity.RoleExchange)
+	c.RegistrarsDecide = shared.RoleFront.Decides(identity.RoleRegistrars)
 	return c
 }
 

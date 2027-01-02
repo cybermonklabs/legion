@@ -3759,7 +3759,8 @@ A role is the part of a group's address that `BROKER_ROLE_GROUP` leaves open: un
 `access-broker-{role}@example.com`, the group `access-broker-exchange-acme@example.com` is the role
 `exchange-acme`. A pod in that group trades for a token that acts for the owner Dispatch names of
 the project `ACME`. `read-only` gives a token that reads as the pod's one `service-<name>` role,
-`jobs-<project>` a job's token over those projects, and `issue-create` lets the token create issues.
+`jobs-<project>` a job's token over those projects, and `issue-create` lets a project worker's token
+create issues.
 A pod's session name comes from its principal: the rest of the name after
 `BROKER_ROLE_PRINCIPAL_PREFIX`.
 

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 const (
@@ -72,6 +73,18 @@ type Config struct {
 	Accounts []AccountEntry
 	WaitArm  oidc.WaitArm
 	Clock    clock.Clock
+	// RoleFront is the broker's role front (identity.Shared.RoleFront, which WithShared stores):
+	// under enforce a token whose account claim names a workload principal is refused
+	// (identity.RefuseWorkloadCredential), as Google's own paths refuse it. It is no setting.
+	RoleFront rolefront.Front
+}
+
+var _ identity.SharingConfig = Config{}
+
+// WithShared is this configuration carrying the broker's role front (identity.Shared.RoleFront).
+func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
+	c.RoleFront = shared.RoleFront.Front
+	return c
 }
 
 // issuerNameForm is a DNS label: lowercase letters, digits and hyphens, at most 63, beginning
