@@ -720,6 +720,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A block that the upload spells otherwise, and that reads as the stored one, keeps its stored text: an upload in an agent's own spelling changes only what its writer changed.
   `docs` reads an upload before its transaction opens, over the document that the load found, so no lock waits for the editor's code.
   The transaction takes that reading only where the text and the places of its blocks are still the same, and otherwise reads the upload once more.
+  The Go copy reads the whole text, and counts what the editor's code would read of it, so that the cost of the switch shows before it is set.
   `internal/dispatch/textparts` finds the parts without a parser, and the package holds no document and stores nothing: `docs` does.
 
 - `internal/dispatch/blockcut` finds the words around a change of a long paragraph, so that the editor's code reads and writes those and not the whole paragraph.

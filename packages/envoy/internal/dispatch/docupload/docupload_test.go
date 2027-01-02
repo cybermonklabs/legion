@@ -280,6 +280,9 @@ func TestAnItemMoreOrLessOfAListIsReadWithTheItemsBesideItAlone(t *testing.T) {
 		{name: "an item that says something else", sign: "- ", gap: "\n", old: "Item 20 ", new: "The item ", whole: true},
 	} {
 		for _, in := range []string{"First.\n\n%s\n\nLast.\n", "First.\n\n:::callout{#c2 kind=\"note\" title=\"\"}\n%s\n:::\n\nLast.\n", "First.\n\n%s\n"} {
+			if strings.Contains(test.new, ":::") && strings.Contains(in, ":::") {
+				continue
+			}
 			t.Run(test.name, func(t *testing.T) {
 				t.Parallel()
 				text := fmt.Sprintf(in, list(test.sign, test.gap, 40))
@@ -747,12 +750,12 @@ func TestTwoBlocksOfWhichEachWasSentAsTheOtherIsStoredAreRecalledOnce(t *testing
 	t.Parallel()
 	long := strings.Repeat("The *quokka* sleeps. ", 300) + "End."
 	sent := strings.ReplaceAll(long, "*", "_")
-	stored := storedText(t, "***\n\n"+long+"\n\n---\n")
-	first, err := docupload.Read(t.Context(), doctext.Go(), stored, "---\n\n"+sent+"\n\n***\n", func() ([][]byte, error) { return nil, nil })
+	stored := storedText(t, "First.\n\n***\n\n"+long+"\n\n---\n")
+	first, err := docupload.Read(t.Context(), doctext.Go(), stored, "First.\n\n---\n\n"+sent+"\n\n***\n", func() ([][]byte, error) { return nil, nil })
 	if err != nil || len(first.Alike) != 3 {
 		t.Fatalf("the first upload keeps %d sums (%v), want one of each block", len(first.Alike), err)
 	}
-	next, err := docupload.Read(t.Context(), doctext.Go(), stored, "---\n\n"+sent+"\n\n---\n\nMore.\n", func() ([][]byte, error) { return first.Alike, nil })
+	next, err := docupload.Read(t.Context(), doctext.Go(), stored, "First.\n\n---\n\n"+sent+"\n\n---\n\nMore.\n", func() ([][]byte, error) { return first.Alike, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

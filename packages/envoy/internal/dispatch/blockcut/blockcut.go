@@ -1,9 +1,11 @@
-// Package blockcut finds the stretch of a long paragraph that holds a change, so that the document
+// Package blockcut finds the stretch of a long block that holds a change, so that the document
 // editor's code reads and writes that stretch and not the whole block. It compares letters and knows
-// little of Markdown: a stretch ends with its paragraph, or at a blank whose neighbours stand once in
-// the block's nodes, once in its text, and in no attribute. Letters, digits and commas are neighbours:
-// another sign can be one that the text alone holds. What it answers is a guess. The editor's code decides
-// whether the stretch reads and writes alone as it does in its block.
+// little of Markdown. What it answers is a guess: the editor's code decides whether the stretch reads
+// and writes alone as it does in its block.
+//
+// A stretch is a whole paragraph of a list, a quotation or a table, or some words of a long paragraph.
+// Words end with their paragraph, or at a blank with the same letters beside it in the block's nodes
+// and in its text, which stand only once in each.
 //
 // The words between two blanks read alone as they read in the paragraph only where a backslash stands
 // before each sign of it that could pair with another one. The editor's code writes paragraphs of at
@@ -12,14 +14,10 @@
 package blockcut
 
 import (
-	"regexp"
-	"sort"
+	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	units "github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textparts"
 )
 
@@ -27,421 +25,242 @@ import (
 // Start is the place of the paragraph's content, counted as ProseMirror counts with the block at 0,
 // Inner is the stretch in that content, and Text the same stretch in the block's text, in bytes.
 // Starts and Ends say that the stretch begins or ends with its paragraph: where it does not, its first
-// or last character is a blank. Nested says that the paragraph stands inside the block, and Cell that
-// it stands in a cell of a table. The stretch holds the changes from First to the one before Last, of
-// those given.
+// or last character is a blank. Nested says that the paragraph stands inside the block, and Seat where.
+//
+// The stretch holds the changes from First to the one before Last, of those given. Sent is its text
+// with the changes of an upload.
 //
 // Paragraph is the whole paragraph in the block's text, and Marks are the types of the marks in the
 // rest of it.
 type Cut struct {
-	Content                    *pmdoc.Node
-	Start                      int
-	Inner                      pmdoc.Range
-	Text, Paragraph            textparts.Range
-	Starts, Ends, Nested, Cell bool
-	Marks                      []string
-	First, Last                int
+	Content              *pmdoc.Node
+	Start                int
+	Inner                pmdoc.Range
+	Text, Paragraph      textparts.Range
+	Starts, Ends, Nested bool
+	Seat                 Seat
+	Sent                 string
+	Marks                []string
+	First, Last          int
 }
 
-// OfUpload answers the stretches that hold changes of the block's text, given in order as the bytes
-// that they replace. everyEscape says of a paragraph whether its text has every backslash. ok is false
-// where a change stands in no stretch.
-func OfUpload(block *pmdoc.Node, text string, everyEscape func(paragraph textparts.Range) bool, changes []textparts.Range) (cuts []Cut, ok bool) {
-	b := blockOf(block, text, everyEscape)
-	for _, change := range changes {
-		first, starts := b.borderOfText(change.Start-1, -1)
-		last, ends := b.borderOfText(change.End, 1)
-		s, found := b.stretchOf(first, last, starts, ends)
-		if !found || change.Start < s.first.text || change.End > s.last.text || b.nested && strings.Contains(text[change.Start:change.End], "\n") || !b.add(s) {
+// Seat is where a paragraph stands in its block. It decides what its first and last letters may be.
+type Seat string
+
+const (
+	// Line is a line of its own.
+	Line Seat = "line"
+	// Cell is a cell of a table.
+	Cell Seat = "cell"
+	// Item is the first line of a list item.
+	Item Seat = "item"
+	// OpenTask is the first line of a list item with an empty box.
+	OpenTask Seat = "open task"
+	// DoneTask is the first line of a list item with a ticked box.
+	DoneTask Seat = "done task"
+)
+
+// Ends says where a stretch may end beside the ends of its paragraph.
+type Ends int
+
+const (
+	// Anywhere is a blank in plain words, or in words whose one mark is bold, italic, struck through or
+	// a link.
+	Anywhere Ends = iota
+	// InPlainWords is a blank in words without a mark.
+	InPlainWords
+	// AtParagraphs is nowhere else.
+	AtParagraphs
+)
+
+// OfUpload answers the stretches that hold the changed parts of the block's text, given in order, where
+// next is its new text. everyEscape says of a paragraph whether its text has every backslash. ok is
+// false where a part stands in no stretch.
+func OfUpload(block *pmdoc.Node, text, next string, everyEscape func(paragraph textparts.Range) bool, ends Ends, parts []textparts.Part) (cuts []Cut, ok bool) {
+	s := searchOf(block, text, everyEscape, ends)
+	from := 0
+	for _, part := range parts {
+		found, ok := s.ofPart(next, part, from)
+		if !ok || !s.add(found) {
 			return nil, false
 		}
+		from = part.Stored.End
 	}
-	return b.answer()
+	return s.answer(next)
 }
 
 // OfEdit answers the stretches that hold changes of the block's nodes, given in order as the places
 // that they replace, counted as ProseMirror counts with the block at 0. everyEscape says of a paragraph
 // whether its text has every backslash. ok is false where a change stands in no stretch.
-func OfEdit(block *pmdoc.Node, text string, everyEscape func(paragraph textparts.Range) bool, changes []pmdoc.Range) (cuts []Cut, ok bool) {
-	b := blockOf(block, text, everyEscape)
+func OfEdit(block *pmdoc.Node, text string, everyEscape func(paragraph textparts.Range) bool, ends Ends, changes []pmdoc.Range) (cuts []Cut, ok bool) {
+	s := searchOf(block, text, everyEscape, ends)
 	for _, change := range changes {
-		p, from, to := b.lettersAt(change)
-		if p == nil {
-			return nil, false
-		}
-		first, starts := b.borderOfLetters(from-1, -1)
-		last, ends := b.borderOfLetters(to, 1)
-		first.in, last.in = p, p
-		if s, found := b.stretchOf(first, last, starts, ends); !found || !b.add(s) {
+		found, ok := s.ofNodes(change)
+		if !ok || !s.add(found) {
 			return nil, false
 		}
 	}
-	return b.answer()
+	return s.answer("")
 }
 
-const (
-	mostBlanks  = 64
-	wordsBeside = 24
-	leaf        = "\ufffc"
-)
+// Elsewhere answers where the stretches of a block may end instead, after the editor's code refused
+// these. ok is false where the whole block is next.
+func Elsewhere(cuts []Cut, ends Ends) (next Ends, ok bool) {
+	marked := func(words []*pmdoc.Node, at int) bool { return len(words) > 0 && len(words[at].Marks) > 0 }
+	if ends == Anywhere && slices.ContainsFunc(cuts, func(cut Cut) bool {
+		words := cut.Content.Children
+		return !cut.Starts && marked(words, 0) || !cut.Ends && marked(words, len(words)-1)
+	}) {
+		return InPlainWords, true
+	}
+	return AtParagraphs, ends != AtParagraphs && slices.ContainsFunc(cuts, func(cut Cut) bool {
+		return cut.Nested && !(cut.Starts && cut.Ends)
+	})
+}
 
-type block struct {
-	text        string
+// Smaller says whether the stretches are so much smaller than the block's text that reading them alone
+// saves something.
+func Smaller(text string, cuts []Cut) bool {
+	size := 0
+	for _, cut := range cuts {
+		size += cut.Text.End - cut.Text.Start
+	}
+	return len(text) >= 256 && 2*size <= len(text)
+}
+
+type search struct {
+	block       *pmdoc.Node
+	text        *seeker
 	everyEscape func(paragraph textparts.Range) bool
+	escaped     map[textparts.Range]bool
+	ends        Ends
 	nested      bool
-	letters     string
-	values      string
-	paragraphs  []*paragraph
-	runs        []run
-	cuts        []stretch
-}
-
-type paragraph struct {
-	node    *pmdoc.Node
-	start   int
-	size    int
-	letters textparts.Range
-	inCell  bool
-	broken  bool
-}
-
-type run struct {
-	in      *paragraph
-	node    *pmdoc.Node
-	unit    int
-	letters textparts.Range
-}
-
-type border struct {
-	in                  *paragraph
-	unit, letters, text int
+	every       *paragraphs
+	edited      *paragraph
+	values      *seeker
+	letters     *letters
+	seats       *seats
+	found       []stretch
 }
 
 type stretch struct {
-	paragraph    textparts.Range
-	first, last  border
-	starts, ends bool
-	changes      int
+	p                        *paragraph
+	letters, text, paragraph textparts.Range
+	starts, ends             bool
+	changes                  int
+	parts                    []textparts.Part
 }
 
-func blockOf(node *pmdoc.Node, text string, everyEscape func(paragraph textparts.Range) bool) *block {
-	b := &block{text: text, everyEscape: everyEscape, nested: node.Type != "paragraph"}
-	var letters, values strings.Builder
-	value := func(text string) {
-		values.WriteString(text)
-		values.WriteString("\n")
-	}
-	pmdoc.Walk(node, func(node *pmdoc.Node) bool {
-		for text := range node.Strings() {
-			value(text)
-		}
-		for _, mark := range node.Marks {
-			for text := range mark.Strings() {
-				value(text)
-			}
-		}
-		return true
-	})
-	var walk func(node *pmdoc.Node, at int, inCell bool)
-	walk = func(node *pmdoc.Node, at int, inCell bool) {
-		if node.Type == "paragraph" {
-			b.addParagraph(&letters, node, at+1, inCell)
-			return
-		}
-		if node.Type == "text" {
-			value(node.Text)
-		}
-		at++
-		for _, child := range node.Children {
-			walk(child, at, strings.HasPrefix(node.Type, "table_"))
-			at += pmdoc.SizeOf(child)
-		}
-	}
-	walk(node, 0, false)
-	b.letters, b.values = letters.String(), values.String()
-	return b
-}
-
-func (b *block) addParagraph(letters *strings.Builder, node *pmdoc.Node, start int, inCell bool) {
-	p := &paragraph{node: node, start: start, inCell: inCell, letters: textparts.Range{Start: letters.Len()}}
-	for _, child := range node.Children {
-		words := child.Text
-		if child.Type != "text" {
-			words = leaf
-		}
-		p.broken = p.broken || child.Type == "hardbreak" || strings.Contains(words, "\n")
-		r := run{in: p, node: child, unit: p.size, letters: textparts.Range{Start: letters.Len()}}
-		letters.WriteString(words)
-		r.letters.End = letters.Len()
-		b.runs = append(b.runs, r)
-		p.size += pmdoc.SizeOf(child)
-	}
-	p.letters.End = letters.Len()
-	letters.WriteString("\n")
-	b.paragraphs = append(b.paragraphs, p)
-}
-
-func (b *block) lettersAt(change pmdoc.Range) (p *paragraph, from, to int) {
-	for _, one := range b.paragraphs {
-		if change.From >= one.start && change.To <= one.start+one.size {
-			return one, b.letterAt(one, change.From-one.start), b.letterAt(one, change.To-one.start)
-		}
-	}
-	return nil, 0, 0
-}
-
-func (b *block) letterAt(p *paragraph, unit int) int {
-	at := p.letters.Start
-	for _, r := range b.runs {
-		if r.in == p && r.unit <= unit {
-			at = r.byteAt(unit - r.unit)
-		}
-	}
-	return at
-}
-
-func (r run) byteAt(unit int) int {
-	if r.node.Type != "text" {
-		if unit > 0 {
-			return r.letters.End
-		}
-		return r.letters.Start
-	}
-	head, _ := units.HeadUnits16(r.node.Text, unit)
-	return r.letters.Start + len(head)
-}
-
-func (b *block) plainRun(at int) (run, bool) {
-	index := sort.Search(len(b.runs), func(index int) bool { return b.runs[index].letters.End > at })
-	if index == len(b.runs) {
-		return run{}, false
-	}
-	r := b.runs[index]
-	return r, r.letters.Start < at && at < r.letters.End-1 && r.node.Type == "text" && len(r.node.Marks) == 0
-}
-
-func (b *block) borderOfText(from, step int) (found border, ok bool) {
-	blanks(b.text, from, step, func(at int) bool {
-		place, stands := b.placeOf(at, b.text, b.letters, textparts.Range{End: len(b.text)})
-		if !stands {
-			return false
-		}
-		found, ok = b.borderAt(place, at)
-		return ok
-	})
-	return found, ok
-}
-
-func (b *block) borderOfLetters(from, step int) (found border, ok bool) {
-	blanks(b.letters, from, step, func(at int) bool {
-		r, plain := b.plainRun(at)
-		if !plain {
-			return false
-		}
-		place, stands := b.placeOf(at, b.letters, b.text, r.letters)
-		if !stands {
-			return false
-		}
-		found, ok = b.borderAt(at, place)
-		return ok
-	})
-	return found, ok
-}
-
-func (b *block) borderAt(letters, text int) (border, bool) {
-	r, plain := b.plainRun(letters)
-	if !plain {
-		return border{}, false
-	}
-	return border{in: r.in, unit: r.unit + units.Units16(b.letters[r.letters.Start:letters]), letters: letters, text: text}, true
-}
-
-func blanks(text string, from, step int, found func(at int) bool) {
-	tried := 0
-	for at := from; at > 0 && at < len(text)-1 && text[at] != '\n' && tried < mostBlanks; at += step {
-		if text[at] != ' ' {
-			continue
-		}
-		if tried++; found(at) {
-			return
-		}
+func searchOf(block *pmdoc.Node, text string, everyEscape func(paragraph textparts.Range) bool, ends Ends) *search {
+	return &search{
+		block: block, text: &seeker{text: text}, everyEscape: everyEscape, escaped: map[textparts.Range]bool{},
+		ends: ends, nested: block.Type != "paragraph",
 	}
 }
 
-func (b *block) placeOf(at int, own, other string, within textparts.Range) (place int, ok bool) {
-	from, to := at, at
-	for from > within.Start && at-from < wordsBeside {
-		char, size := utf8.DecodeLastRuneInString(own[within.Start:from])
-		if !inWords(char) {
-			break
-		}
-		from -= size
-	}
-	for to < within.End && to-at < wordsBeside {
-		char, size := utf8.DecodeRuneInString(own[to:within.End])
-		if !inWords(char) {
-			break
-		}
-		to += size
-	}
-	for from < at && own[from] == ' ' {
-		from++
-	}
-	for to > at+1 && own[to-1] == ' ' {
-		to--
-	}
-	key := own[from:to]
-	if strings.TrimSpace(key) == "" || strings.Index(own, key) != from || strings.Contains(own[from+1:], key) || strings.Contains(b.values, key) {
-		return 0, false
-	}
-	place = strings.Index(other, key)
-	return place + at - from, place >= 0 && !strings.Contains(other[place+1:], key)
-}
-
-func inWords(char rune) bool {
-	return char == ' ' || char == ',' || unicode.IsLetter(char) || unicode.IsDigit(char)
-}
-
-func (b *block) stretchOf(first, last border, starts, ends bool) (stretch, bool) {
-	p := first.in
-	switch {
-	case p == nil && last.in != nil:
-		p = last.in
-	case p == nil && !b.nested:
-		p = b.paragraphs[0]
-	}
-	if p == nil || p.size == 0 || last.in != nil && last.in != p {
+func (s *search) ofPart(next string, part textparts.Part, from int) (stretch, bool) {
+	if s.nested && strings.Contains(s.text.text[part.Stored.Start:part.Stored.End]+next[part.New.Start:part.New.End], "\n") {
 		return stretch{}, false
 	}
-	near := first.text
-	if !starts {
-		near = last.text
-	}
-	if !starts && !ends && b.nested {
-		if near = b.firstLetters(p); near < 0 {
-			return stretch{}, false
-		}
-	}
-	whole, ok := b.textOf(p, near)
-	if !ok {
-		return stretch{}, false
-	}
-	if !b.everyEscape(whole) {
-		starts, ends = false, false
-	}
-	if !starts {
-		first = border{in: p, letters: p.letters.Start, text: whole.Start}
-	}
-	if !ends {
-		last = border{in: p, unit: p.size, letters: p.letters.End, text: whole.End}
-	}
-	return stretch{paragraph: whole, first: first, last: last, starts: !starts, ends: !ends, changes: 1}, first.unit <= last.unit && first.text <= last.text
+	line := s.lineOfText(part.Stored.Start)
+	return s.stretchOf(line.End-line.Start >= Large,
+		func() (stretch, bool) { return s.wordsOfText(next, part, from) },
+		func() (stretch, bool) { return s.seatOfText(next, part, from) })
 }
 
-func (b *block) add(s stretch) bool {
-	if before := len(b.cuts) - 1; before >= 0 && b.cuts[before].last.text >= s.first.text {
-		return b.cuts[before].join(s)
+func (s *search) ofNodes(change pmdoc.Range) (stretch, bool) {
+	p := s.paragraphOf(change)
+	if p == nil {
+		return stretch{}, false
 	}
-	b.cuts = append(b.cuts, s)
+	return s.stretchOf(len(p.letters) >= Large,
+		func() (stretch, bool) { return s.wordsOfNodes(p, change) },
+		func() (stretch, bool) { return s.seatOfNodes(change) })
+}
+
+func (s *search) stretchOf(long bool, words, whole func() (stretch, bool)) (stretch, bool) {
+	some := s.ends != AtParagraphs
+	if some && (long || !s.nested) {
+		if found, ok := words(); ok && s.hasEveryEscape(found.paragraph) {
+			return found, true
+		}
+	}
+	own, ok := whole()
+	if !ok || !some || !s.nested || !s.hasEveryEscape(own.paragraph) {
+		return own, ok
+	}
+	if found, ok := words(); ok && found.p.start == own.p.start && found.paragraph == own.paragraph {
+		return found, true
+	}
+	return own, true
+}
+
+func (s *search) hasEveryEscape(paragraph textparts.Range) bool {
+	has, asked := s.escaped[paragraph]
+	if !asked {
+		has = s.everyEscape(paragraph)
+		s.escaped[paragraph] = has
+	}
+	return has
+}
+
+func (s *search) add(next stretch) bool {
+	for last := len(s.found) - 1; last >= 0 && s.found[last].text.End > next.text.Start; last-- {
+		if !s.found[last].join(next) {
+			return false
+		}
+		next, s.found = s.found[last], s.found[:last]
+	}
+	s.found = append(s.found, next)
 	return true
-}
-
-func (b *block) firstLetters(p *paragraph) int {
-	first := p.node.Children[0]
-	if first.Type != "text" || len(first.Marks) > 0 {
-		return -1
-	}
-	at := p.letters.Start
-	place, ok := b.placeOf(at, b.letters, b.text, textparts.Range{Start: at, End: at + len(first.Text)})
-	if !ok {
-		return -1
-	}
-	return place
-}
-
-var beforeAParagraph = regexp.MustCompile(`^(?:[ >]|[-*+] |[0-9]+[.)] |\[[ xX]\] )*`)
-
-func (b *block) textOf(p *paragraph, near int) (whole textparts.Range, ok bool) {
-	if !b.nested {
-		return textparts.Range{End: len(b.text)}, true
-	}
-	if p.broken {
-		return textparts.Range{}, false
-	}
-	start, end := strings.LastIndexByte(b.text[:near], '\n')+1, len(b.text)
-	if line := strings.IndexByte(b.text[near:], '\n'); line >= 0 {
-		end = near + line
-	}
-	if p.inCell {
-		start, end = start+pipeBefore(b.text[start:near]), near+pipeFrom(b.text[near:end])
-		text := strings.TrimLeft(b.text[start:end], " ")
-		start = end - len(text)
-		return textparts.Range{Start: start, End: start + len(strings.TrimRight(text, " "))}, true
-	}
-	start += len(beforeAParagraph.FindString(b.text[start:end]))
-	return textparts.Range{Start: start, End: end}, start <= near
-}
-
-func pipeBefore(text string) int {
-	after := 0
-	for at := 0; at < len(text); at++ {
-		switch text[at] {
-		case '\\':
-			at++
-		case '|':
-			after = at + 1
-		}
-	}
-	return after
-}
-
-func pipeFrom(text string) int {
-	for at := 0; at < len(text); at++ {
-		switch text[at] {
-		case '\\':
-			at++
-		case '|':
-			return at
-		}
-	}
-	return len(text)
 }
 
 func (s *stretch) join(next stretch) bool {
-	if s.first.in != next.first.in {
+	if s.p.start != next.p.start || next.letters.End < s.letters.End || next.text.End < s.text.End ||
+		next.text.Start < s.text.Start && next.letters.Start > s.letters.Start {
 		return false
 	}
-	if next.first.text < s.first.text {
-		s.first, s.starts = next.first, next.starts
+	if next.text.Start < s.text.Start {
+		s.letters.Start, s.text.Start, s.starts = next.letters.Start, next.text.Start, next.starts
 	}
-	if next.last.text > s.last.text {
-		s.last, s.ends = next.last, next.ends
-	}
-	s.changes++
+	s.letters.End, s.text.End, s.ends = next.letters.End, next.text.End, next.ends
+	s.changes += next.changes
+	s.parts = append(s.parts, next.parts...)
 	return true
 }
 
-func (b *block) answer() ([]Cut, bool) {
-	out := make([]Cut, len(b.cuts))
+func (s *search) answer(next string) ([]Cut, bool) {
+	out := make([]Cut, len(s.found))
 	at := 0
-	for index, s := range b.cuts {
-		p := s.first.in
+	for index, found := range s.found {
+		p := found.p
 		c := Cut{
-			Start: p.start, Inner: pmdoc.Range{From: s.first.unit, To: s.last.unit},
-			Text: textparts.Range{Start: s.first.text, End: s.last.text}, Paragraph: s.paragraph,
-			Starts: s.starts, Ends: s.ends, Nested: b.nested, Cell: p.inCell, First: at, Last: at + s.changes,
-			Marks: b.marksAround(p, textparts.Range{Start: s.first.letters, End: s.last.letters}),
-		}
-		if !s.ends {
-			c.Inner.To++
-			c.Text.End++
+			Start: p.start, Inner: pmdoc.Range{From: p.unitsAt(found.letters.Start), To: p.unitsAt(found.letters.End)},
+			Text: found.text, Paragraph: found.paragraph,
+			Starts: found.starts, Ends: found.ends, Nested: s.nested, Seat: p.seat, First: at, Last: at + found.changes,
+			Marks: p.marksAround(found.letters),
 		}
 		content, err := pmdoc.InlineIn(p.node, c.Inner)
 		if err != nil {
 			return nil, false
 		}
 		c.Content = &pmdoc.Node{Type: p.node.Type, Children: content}
+		if found.parts != nil {
+			c.Sent = withParts(s.text.text, next, found.text, found.parts)
+		}
 		out[index], at = c, c.Last
 	}
 	return out, true
+}
+
+func withParts(stored, next string, within textparts.Range, parts []textparts.Part) string {
+	var out strings.Builder
+	at := within.Start
+	for _, part := range parts {
+		out.WriteString(stored[at:part.Stored.Start])
+		out.WriteString(next[part.New.Start:part.New.End])
+		at = part.Stored.End
+	}
+	out.WriteString(stored[at:within.End])
+	return out.String()
 }

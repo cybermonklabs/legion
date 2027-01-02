@@ -26,11 +26,11 @@ type sentWords struct {
 }
 
 type insideParagraph struct {
-	Starts bool     `json:"starts"`
-	Ends   bool     `json:"ends"`
-	Nested bool     `json:"nested"`
-	Cell   bool     `json:"cell"`
-	Marks  []string `json:"marks"`
+	Starts bool          `json:"starts"`
+	Ends   bool          `json:"ends"`
+	Nested bool          `json:"nested"`
+	Seat   blockcut.Seat `json:"seat"`
+	Marks  []string      `json:"marks"`
 }
 
 type wordsAnswer struct {
@@ -112,18 +112,14 @@ type wordsAsked struct {
 
 func (a *wordsAsked) paragraphs(next string, byEditor []pmdoc.Bytes, notes []string) ([][]sentWords, bool) {
 	parts := textparts.Words(a.stored, next)
-	changed := make([]textparts.Range, len(parts))
-	for index, part := range parts {
-		changed[index] = part.Stored
-	}
 	own := make([]pmdoc.Bytes, len(byEditor))
 	for index, part := range byEditor {
 		own[index] = pmdoc.Bytes{From: part.From - a.base, To: part.To - a.base}
 	}
-	cuts, ok := blockcut.OfUpload(a.block, a.stored, blockcut.EveryEscape(a.stored, own, func(paragraph textparts.Range) int {
+	cuts, ok := blockcut.OfUpload(a.block, a.stored, next, blockcut.EveryEscape(a.stored, own, func(paragraph textparts.Range) int {
 		return grewIn(paragraph, parts)
-	}), changed)
-	if !ok || len(cuts) > mostCuts || slices.ContainsFunc(cuts, func(cut blockcut.Cut) bool { return cut.Starts && cut.Ends && !cut.Nested }) {
+	}), blockcut.InPlainWords, parts)
+	if !ok || len(cuts) > mostCuts || !blockcut.Smaller(a.stored, cuts) {
 		return nil, false
 	}
 	a.cuts = cuts
@@ -138,9 +134,8 @@ func (a *wordsAsked) paragraphs(next string, byEditor []pmdoc.Bytes, notes []str
 		}
 		last := len(out) - 1
 		out[last] = append(out[last], sentWords{
-			Line: line, Markdown: a.stored[cut.Text.Start:cut.Text.End], Footnotes: notes,
-			Sent:   withParts(a.stored, next, cut.Text, parts[cut.First:cut.Last]),
-			Inside: insideParagraph{Starts: cut.Starts, Ends: cut.Ends, Nested: cut.Nested, Cell: cut.Cell, Marks: cut.Marks},
+			Line: line, Markdown: a.stored[cut.Text.Start:cut.Text.End], Footnotes: notes, Sent: cut.Sent,
+			Inside: insideParagraph{Starts: cut.Starts, Ends: cut.Ends, Nested: cut.Nested, Seat: cut.Seat, Marks: cut.Marks},
 		})
 	}
 	a.last = a.first + len(out)
@@ -155,18 +150,6 @@ func grewIn(paragraph textparts.Range, parts []textparts.Part) int {
 		}
 	}
 	return grew
-}
-
-func withParts(stored, next string, within textparts.Range, parts []textparts.Part) string {
-	var out strings.Builder
-	at := within.Start
-	for _, part := range parts {
-		out.WriteString(stored[at:part.Stored.Start])
-		out.WriteString(next[part.New.Start:part.New.End])
-		at = part.Stored.End
-	}
-	out.WriteString(stored[at:within.End])
-	return out.String()
 }
 
 func (s *stretch) withinOneBlock() (stored, next string, ok bool) {

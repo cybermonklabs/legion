@@ -7,6 +7,7 @@ import { createServerText, type ServerText } from "../src/server-text.js";
 import {
   type Inside,
   readStretch,
+  type Seat,
   type StoredStretch,
   type WrittenStretch,
   writeStretches,
@@ -24,7 +25,7 @@ const inside = (given: Partial<Inside> = {}): Inside => ({
   starts: false,
   ends: false,
   nested: true,
-  cell: false,
+  seat: "line",
   marks: [],
   ...given,
 });
@@ -111,8 +112,8 @@ describe("a stretch of a paragraph", () => {
 
   test.each([
     ["a line break in a list", " one\ntwo ", {}],
-    ["the border of a cell", " `a | b` ", { cell: true }],
-    ["a box of a task", "[x] one ", { starts: true }],
+    ["the border of a cell", " `a | b` ", { seat: "cell" }],
+    ["a box of a task", "[x] one ", { starts: true, seat: "item" }],
     ["a line that makes a table of the one above it", " one\n| --- ", { nested: false }],
     ["an end of a paragraph", " one\n\ntwo ", { nested: false }],
     ["no blank at its border", "one ", {}],
@@ -149,6 +150,29 @@ describe("a stretch of a paragraph", () => {
     [" a *word* ", "strong", true],
   ])("is taken unless a lone sign may pair with a mark outside it: %s, %s", (sent, mark, is) => {
     expect(upload(sent, { marks: [mark] }) !== undefined).toBe(is);
+  });
+
+  test.each<[string, Seat, string, string]>([
+    ["a cell", "cell", "two \\| three", "# one"],
+    ["an item", "item", "two [x]", "one"],
+    ["an open task", "open task", "*two*", "one"],
+  ])("is written as in %s", (_, seat, sent, markdown) => {
+    const whole = { starts: true, ends: true, seat };
+    expect(upload(sent, whole, markdown, lineOf(markdown))?.markdown).toBe(sent);
+  });
+
+  test.each([
+    ["strong", " two ", " two "],
+    ["strong", " two*three ", undefined],
+    ["strong", " two** three **four ", undefined],
+    ["emphasis", " two **three** ", " two **three** "],
+    ["inlineCode", " two ", undefined],
+  ])("ends in words that are %s: %p", (mark, sent, markdown) => {
+    const line: DocumentJSON = {
+      type: "paragraph",
+      content: [{ type: "text", text: " one ", marks: [{ type: mark }] }],
+    };
+    expect(upload(sent, { marks: [mark] }, " one ", line)?.markdown).toBe(markdown);
   });
 
   test.each([
@@ -197,22 +221,31 @@ const MARKED: readonly ((words: string) => string)[] = [
   (words) => `***${words}***`,
 ];
 
-const BLOCKS: readonly ((line: string) => string)[] = [
-  (line) => line,
-  (line) => line,
-  (line) => `- ${line}\n- other`,
-  (line) => `- [ ] ${line}`,
-  (line) => `> ${line}`,
-  (line) => `:::callout{kind="note" title="T"}\n${line}\n:::`,
-  (line) => `| ${line} | b |\n| --- | --- |\n| c | d |`,
+const BLOCKS: readonly (readonly [Seat, (line: string) => string])[] = [
+  ["line", (line) => line],
+  ["line", (line) => line],
+  ["item", (line) => `- ${line}\n- other`],
+  ["line", (line) => `- other\n\n  ${line}`],
+  ["open task", (line) => `- [ ] ${line}`],
+  ["done task", (line) => `- [x] ${line}`],
+  ["line", (line) => `> ${line}`],
+  ["line", (line) => `:::callout{kind="note" title="T"}\n${line}\n:::`],
+  ["cell", (line) => `| ${line} | b |\n| --- | --- |\n| c | d |`],
+  ["cell", (line) => `| a | b |\n| --- | --- |\n| ${line} | d |`],
 ];
 
 const LINE_ENDS = ["", "\n", "\n\n", "\n- a", "\n--- | ---", "  ", "# a", "- a"];
 
 interface Stored {
+  readonly seat: Seat;
   readonly markdown: string;
   readonly block: ProseMirrorNode;
   readonly everyEscape: boolean;
+}
+
+function endsInAMark({ line, inside: { starts, ends } }: StoredStretch): boolean {
+  const marked = (node: ProseMirrorNode | null) => (node?.marks.length ?? 0) > 0;
+  return (!starts && marked(line.firstChild)) || (!ends && marked(line.lastChild));
 }
 
 interface Found {
@@ -231,32 +264,30 @@ describe("the same block as the whole one", () => {
   const part = () =>
     pick([words(1), words(2), words(3), pick(MARKED)(pick(WORDS)), pick(MARKED)(words(2))]);
 
-  function stored(markdown: string): Stored | undefined {
+  function stored([seat, around]: (typeof BLOCKS)[number], line: string): Stored | undefined {
+    const markdown = around(line);
     const block = readBlock(markdown);
     if (block === undefined) return undefined;
     const everyEscape = random() < 0.7;
     const [written] = text.writeRuns([{ blocks: [block], place: "inside", everyEscape }]);
     if (written.kind !== "written" || !written.same) return undefined;
-    return { markdown: written.markdown, block, everyEscape };
+    return { seat, markdown: written.markdown, block, everyEscape };
   }
 
-  function stretchesOf({ markdown, block, everyEscape }: Stored): Found[] {
+  function stretchesOf({ seat, markdown, block, everyEscape }: Stored): Found[] {
     let line = block;
     let start = 0;
-    let holder = block;
-    block.descendants((node, position, parent) => {
+    block.descendants((node, position) => {
       if (!node.isTextblock || !node.textContent.includes("m1 ")) return;
       line = node;
       start = position + 1;
-      holder = parent ?? block;
     });
     const nested = line !== block;
-    const cell = holder.type.name.startsWith("table");
     if (!everyEscape) {
-      const own = /^(?:\| |- \[ \] |- |> |:::.*\n)?(.*?)(?: \| b \|)?\n/.exec(markdown);
+      const own = /^(?:\| |- \[[ x]\] |- | {2}|> )?(.*m1 .*?)(?: \| [bd] \|)?$/m.exec(markdown);
       if (own === null) return [];
-      const from = own[0].indexOf(own[1]);
-      const inside = { starts: true, ends: true, nested, cell, marks: [] };
+      const from = own.index + own[0].indexOf(own[1]);
+      const inside = { starts: true, ends: true, nested, seat, marks: [] };
       const to = from + own[1].length;
       return [{ at: start, from, to, stored: { line, markdown: own[1], inside } }];
     }
@@ -281,7 +312,7 @@ describe("the same block as the whole one", () => {
             starts,
             ends,
             nested,
-            cell,
+            seat,
             marks: around.flatMap((side) =>
               side.children.flatMap((node) => node.marks.map(({ type }) => type.name))
             ),
@@ -326,13 +357,14 @@ describe("the same block as the whole one", () => {
   }
 
   test("for words that are sent, and for words that an edit puts there", () => {
-    const taken = { sent: 0, edited: 0, both: 0, whole: 0 };
+    const taken = { sent: 0, edited: 0, both: 0, whole: 0, marked: 0 };
     const wrong: unknown[] = [];
     for (let round = 0; round < ROUNDS; round++) {
       signs = pick([0.05, 0.15, 0.3]);
       const parts = Array.from({ length: 8 }, part);
       const line = [0, 2, 4, 5].map((at, index) => `${parts[at]} m${index + 1} ${parts[at + 1]}`);
-      const on = stored(pick(BLOCKS)(line.join(" ")));
+      const around = pick([(words: string) => words, (words: string) => words, pick(MARKED)]);
+      const on = stored(pick(BLOCKS), around(line.join(" ")));
       if (on === undefined) continue;
       const stretches = stretchesOf(on);
       if (stretches.length === 0) continue;
@@ -358,6 +390,7 @@ describe("the same block as the whole one", () => {
           taken[of]++;
           if (written.length === 2) taken.both++;
           if (!on.everyEscape) taken.whole++;
+          if (changes.some(({ found: { stored: one } }) => endsInAMark(one))) taken.marked++;
           const texts = [written.map(({ markdown }) => markdown)];
           if (of === "sent") texts.push(changes.map(({ sent }) => sent));
           for (const by of texts) {

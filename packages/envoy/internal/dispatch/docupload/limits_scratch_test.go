@@ -315,6 +315,13 @@ func TestLimits(t *testing.T) {
 				fmt.Printf("%-34s %-30s %s  %s  %d parts read alike\n", document.name, "the first upload, reading alone", arm, measured(walls), len(sumsOf[arm]))
 			}
 		}
+		var counting []time.Duration
+		for _, text := range sentOf["go    "] {
+			started := time.Now()
+			docupload.ReachOf(storedOf["go    "], text)
+			counting = append(counting, time.Since(started))
+		}
+		fmt.Printf("%-34s %-30s %s  %s\n", document.name, "the count alone", "go    ", measured(counting))
 		results := map[string][]string{}
 		for _, load := range []struct {
 			name    string

@@ -153,6 +153,8 @@ func (a asked) covers(from, to int) bool {
 	})
 }
 
+const mostRounds = 8
+
 // settled reads a, whose text has the stored spelling in the place of each of recalled. ok is false
 // where a part says nothing of a text that has them as they were sent. Each round gives the blocks that
 // read as stored ones their stored text, and the next one reads the changes between them, where such
@@ -165,7 +167,7 @@ func (r *reader) settled(ctx context.Context, a asked, recalled []alike) (out Re
 	if slices.ContainsFunc(recalled, func(one alike) bool { return a.covers(one.span()) }) {
 		return Reading{}, false, nil
 	}
-	for len(found) > 0 {
+	for round := 0; len(found) > 0 && round < mostRounds; round++ {
 		r.rememberAlike(a.text, found)
 		next := r.asked(withStored(a.text, found))
 		kept, inside, stays, err := r.read(ctx, next, true)
