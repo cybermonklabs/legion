@@ -53,6 +53,12 @@ func (s *server) declareTaskWait(w http.ResponseWriter, r *http.Request, held su
 		s.refuseWait(w, r, held.Token, http.StatusConflict, "WAIT_NOT_OPEN_PHASE", "this session holds no current task launch; nothing was recorded")
 		return true
 	}
+	for _, slot := range snapshot.Tasks {
+		if slot.Key == current.Task && slot.Role == "retro" && slot.Serves != nil {
+			s.refuseWait(w, r, held.Token, http.StatusConflict, "WAIT_NOT_OPEN_PHASE", "a retro beside the merge works no open phase; nothing was recorded")
+			return true
+		}
+	}
 	ok, err := store.TaskDeliveryHeld(ctx, s.pool, current.TaskLaunch, current.TaskLaunchProof, held.Token, held.Generation, held.Session)
 	if err != nil {
 		s.taskWaitWriteFailed(w, r, held, err)
