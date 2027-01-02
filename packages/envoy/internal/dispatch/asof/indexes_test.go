@@ -62,12 +62,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			index:     "events_comment_state",
 		},
 		{
-			name:      "the messages of an issue",
-			statement: `select m.id, m.body, m.edited_at from messages m where m.issue_key = $1 order by m.created_at`,
-			arguments: []any{"IDX-7"},
-			index:     "events_message_state",
-		},
-		{
 			name:      "the followers of an ask",
 			statement: `select f.session_id, f.since from ask_followers f where f.ask_id = md5('ask-7')::uuid`,
 			index:     "events_ask_follower",
@@ -290,31 +284,19 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					name:      "the page's read of one comment hit",
 					statement: `select coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) from comments c where c.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
+					indexes:   []string{"events_comment_state", "events_message_state"},
 				},
 				{
 					name:      "a comment's body",
 					statement: `select c.body from comments c where c.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
-				},
-				{
-					name:      "a message's body",
-					statement: `select m.body from messages m where m.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_message_state"},
+					indexes:   []string{"events_comment_state", "events_message_state"},
 				},
 				{
 					name:      "a comment's delivery attempts",
 					statement: `select d.target, d.state from comment_deliveries d where d.comment_id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_receipts", "events_comment_state"},
-				},
-				{
-					name:      "a message's delivery attempts",
-					statement: `select d.attempt, d.state from message_deliveries d where d.message_id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_message_copy"},
+					indexes:   []string{"events_comment_receipts", "events_message_copy", "events_comment_state"},
 				},
 				{
 					name:      "the comment bodies no record holds",
@@ -344,13 +326,7 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					name:      "a comment's history rows",
 					statement: `select ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + ` from comments p where p.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
-				},
-				{
-					name:      "a message's history rows",
-					statement: `select ` + asof.MessageHistoryRowsAtCut(cut.Literal()) + ` from messages p where p.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_message_state"},
+					indexes:   []string{"events_comment_state", "events_message_state"},
 				},
 				{
 					name:      "an ask",
@@ -577,9 +553,9 @@ func seedIndexedReads(t *testing.T, w world) {
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + 23)
 		from generate_series(1, 400) n`)
 	w.exec(`
-		insert into messages (id, issue_key, author, body, created_at)
+		insert into comments (id, issue_key, author, body, created_at, moved)
 		select md5('message-' || n)::uuid, 'IDX-' || n, '{"kind":"user","id":"alice"}', 'Hello',
-			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + 2)
+			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + 2), true
 		from generate_series(1, 400) n`)
 	w.exec(`
 		insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
@@ -652,8 +628,8 @@ func seedIndexedReads(t *testing.T, w world) {
 	seedLongHistory(t, w)
 	w.exec(`update issues set last_seq = (select max(e.seq) from events e where e.issue_key = issues.key)`)
 	w.exec(`update artifacts set last_seq = (select max(e.seq) from events e where e.artifact_id = artifacts.id) where issue_key is null`)
-	if err := testdb.ExecSetupMaintenance(context.Background(), w.database.Pool, `vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements`); err != nil {
-		t.Fatalf("seed (vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements): %v", err)
+	if err := testdb.ExecSetupMaintenance(context.Background(), w.database.Pool, `vacuum analyze events, issues, asks, comments, artifacts, artifact_retirements`); err != nil {
+		t.Fatalf("seed (vacuum analyze events, issues, asks, comments, artifacts, artifact_retirements): %v", err)
 	}
 }
 

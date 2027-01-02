@@ -505,13 +505,15 @@ start_envoy() {
     [[ $setting =~ $setting_grammar ]] ||
       fail "Dispatch's identity setting ${setting%%=*} cannot be written into $work/envoy.compose.yml"
   done
+  local hub_settings=''
+  [ ! -f "${envoy_compose_file%/*}/single-node.nats.conf" ] || hub_settings='--config=/etc/nats/single-node.conf, '
   cat >"$work/envoy.compose.yml" <<EOF
 services:
   nats:
     container_name: legion-sna-nats-$run_word-$$
     cpus: 1
     mem_limit: 512m
-    command: [--name=envoy-nats, "--addr=$nats_host", "--port=$port_nats", "--http_port=$monitor", --jetstream, --store_dir=/data]
+    command: [$hub_settings--name=envoy-nats, "--addr=$nats_host", "--port=$port_nats", "--http_port=$monitor", --jetstream, --store_dir=/data]
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, "http://$nats_host:$monitor/healthz?js-enabled-only=true"]
   buckets:
@@ -1554,8 +1556,8 @@ EOF
 First run: gh api --method POST 'repos/$repo/pulls/$pr/reviews' -f event=COMMENT -f body='$direct' -f commit_id=\"\$LEGION_REVIEW_HEAD\".
 Once GitHub accepts it, call the legion tool with op submit_review, event comment, and exact body '$posted'.
 Give no approval, request no changes, and do not call handoff_complete. Stop after the two writes."
-  dispatch_human POST "issues/$issue/messages" "$(jq -cn --arg body "$message" --arg session "$reviewer" \
-    '{body:$body,target:("session:" + $session),delivery:"steer"}')" >/dev/null
+  dispatch_human POST "issues/$issue/comments" "$(jq -cn --arg body "$message" --arg session "$reviewer" \
+    '{body:$body,mentions:[{target:("session:" + $session)}],delivery:"steer"}')" >/dev/null
   until_true 300 "GitHub to show both comment reviews on $repo#$pr" counter_reviews_visible "$pr" "$direct" "$posted"
   until_true 300 "the daemon to record the submitted review ID of $repo#$pr" \
     counter_review_recorded "$pr"

@@ -208,6 +208,25 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 	return services, nil
 }
 
+// RecordServices are the entries of a BROKER_NATS_SERVICES value as natsgrant.ParseProgramRecords judges a
+// stack's records by them. It leaves out the issuers that an entry names, because a record may not stand for
+// an account of Envoy's own in any cluster, so a caller needs no identity settings.
+func RecordServices(raw string) ([]natsgrant.Service, error) {
+	entries := strings.Fields(raw)
+	for i, text := range entries {
+		entries[i], _, _ = cutIssuerNames(text)
+	}
+	listed, err := ParseNATSServices(strings.Join(entries, " "), boot.Settings{})
+	if err != nil {
+		return nil, err
+	}
+	services := make([]natsgrant.Service, len(listed))
+	for i, entry := range listed {
+		services[i] = natsgrant.Service{Kind: string(entry.Kind), MachineID: entry.MachineID, Account: entry.Account.Address}
+	}
+	return services, nil
+}
+
 func oneFanoutAccount(services []NATSService) error {
 	at := func(kind NATSServiceKind) int {
 		return slices.IndexFunc(services, func(entry NATSService) bool { return entry.Kind == kind })

@@ -424,6 +424,7 @@ func main() {
 	var holdGate *hold.Gate
 	if projectAccess != nil {
 		exchangeConfig.Projects = projectAccess
+		exchangeConfig.Logins = projectaccess.NewLogins(clock.Real(), projectClient)
 		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry})
 		exchangeConfig.Hold = holdGate
 		slog.Info("project access check", "state", "on", "url", redact.URL(cfg.ProjectAccessURL))
@@ -632,6 +633,7 @@ func main() {
 			Log: slog.Default(), Metrics: natsMetrics,
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
+			Program:             "cipher",
 		}
 		if cfg.NATS.HoldRead {
 			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Schema, cfg.NATS.HoldPoolSize), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
@@ -705,6 +707,7 @@ func main() {
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)
 	go func() {
+		// arch: receives id=frontdoor-broker at="Secrets broker" from="Other outside services" via="HTTP behind an AWS load balancer or Tailscale HTTPS proxy" crosses="forwarded credential API requests, broker approval pages, and health checks" direction="two-way" when="certificateArn or tailnet"
 		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("broker: serve", "error", err)
 			stopNotify()
@@ -2124,6 +2127,7 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, arm oidc.Wai
 // the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand), `old-sessions`
 // (oldSessionsCommand, old_sessions.go), `after-restore` (afterRestoreCommand, after_restore.go), `issuer-keys`
 // (issuerKeysCommand, issuer_keys.go), `profiles check` (profilesCommand, profilescheck.go),
+// `program-records check` (programRecordsCommand, program_records_check.go),
 // `approvals count` (approvalsCommand, approvals.go), `policy-config` (policyConfigCommand,
 // policyconfig.go), `policy-head` (policyHeadCommand, policyhead.go) and `policy-addresses`
 // (policyAddressesCommand, policyaddresses.go).
@@ -2173,6 +2177,12 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return 2
 		}
 		return runProfilesCheck(args[2:], stdout, stderr)
+	case programRecordsCommand:
+		if len(args) < 2 || args[1] != programRecordsCheckCommand {
+			fmt.Fprintln(stderr, programRecordsCheckUsage)
+			return 2
+		}
+		return runProgramRecordsCheck(args[2:], stdout, stderr)
 	case approvalsCommand:
 		if len(args) < 2 || args[1] != approvalsCountCommand {
 			fmt.Fprintln(stderr, approvalsCountUsage)
@@ -2192,8 +2202,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, afterRestoreCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, afterRestoreCommand, issuerKeysCommand, profilesCheckForm, programRecordsCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
 	return 2
 }
 

@@ -547,6 +547,8 @@ func (s *Server) Serve(ln net.Listener) error {
 			_ = s.inner.Serve(s.innerLn)
 		}()
 	})
+	// arch: receives id=agent-broker-access at="Secrets broker"
+	// arch: receives id=dispatch-broker-github at="Secrets broker"
 	return s.outer.Serve(ln)
 }
 

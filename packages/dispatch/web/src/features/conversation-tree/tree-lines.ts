@@ -489,8 +489,9 @@ export function createRequest(
         path: `/api/v2/issues/${issue}/comments`,
       };
     case "question":
+      // The text is the question as its author wrote it: Dispatch infers no reference from it.
       return {
-        body: { question: text, ...place, ...responds },
+        body: { authored_question: text, question: text, ...place, ...responds },
         method: "POST",
         path: `/api/v2/issues/${issue}/asks`,
       };
@@ -581,20 +582,37 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
 
 type KeptLine = Line & { readonly typedAt?: unknown };
 
+export function namelessTab(key: string, at: number): string {
+  return `${key} ${at}`;
+}
+
+export function isNameless({ key, typed }: Line): boolean {
+  return typed !== undefined && typed.by === namelessTab(key, typed.at);
+}
+
 function withTyped({ typedAt, ...line }: KeptLine): Line {
   if (typeof typedAt !== "number" || (line.typed?.at ?? Number.NEGATIVE_INFINITY) >= typedAt) {
     return line;
   }
-  return { ...line, typed: { at: typedAt, by: "" } };
+  return { ...line, typed: { at: typedAt, by: namelessTab(line.key, typedAt) } };
 }
 
 function withTypedAt(line: Line): KeptLine {
   const { typed } = line;
-  return typed === undefined || typed.left === true ? line : { ...line, typedAt: typed.at };
+  if (typed === undefined || typed.left === true) return line;
+  return { ...line, typed: isNameless(line) ? undefined : typed, typedAt: typed.at };
 }
 
 export function keptText(lines: readonly Line[]): string {
   return JSON.stringify(lines.map(withTypedAt));
+}
+
+export function keptTextWithoutName(lines: readonly Line[], tab: string): string {
+  return JSON.stringify(
+    lines.map((line) =>
+      line.typed?.by === tab ? { ...withTypedAt(line), typed: undefined } : withTypedAt(line)
+    )
+  );
 }
 
 export function linesOfKept(raw: string | null): readonly Line[] {

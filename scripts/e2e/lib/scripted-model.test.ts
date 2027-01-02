@@ -17,7 +17,7 @@ type Got = { status: number; text?: string; id?: string; name?: string; input?: 
 
 const bash = { name: "bash", input_schema: { properties: { command: {}, pty: {} } } };
 const roleText = (slot: string) =>
-  `# ${slot[0].toUpperCase()}${slot.slice(1).replace(/-\d+$/, "")}\n\nyour role topic is \`notifications.role.legion-smoke-smoke-7-${slot}\`; the architect`;
+  `# ${slot[0].toUpperCase()}${slot.slice(1).replace(/-\d+$/, "")}\n\nA message on \`notifications.role.<role>\` reaches its holder.\n\nyour role topic is \`notifications.role.legion-smoke-smoke-7-${slot}\`; the architect`;
 
 function world(list: Steps) {
   const name = join(dir, `${servers.length}`);
@@ -122,6 +122,16 @@ test("the place in the list is in the conversation, so a restart of the model lo
     { command: "a" },
     { command: "b" },
   ]);
+});
+
+test("a step with `until` is given again only until those words came", async () => {
+  const { agent } = world({
+    implementer: [{ say: "idle", times: 1000, until: "Plan version 2" }, { bash: "b" }],
+  });
+  const one = agent(roleText("implementer"));
+  expect((await one.prompt("Go.")).text).toStartWith("idle");
+  expect((await one.prompt("Another message.")).text).toStartWith("idle");
+  expect((await one.prompt("Plan version 2: do it.")).input).toEqual({ command: "b" });
 });
 
 test("a slot, a role and an agent without a role each have a list, and a new list counts at once", async () => {

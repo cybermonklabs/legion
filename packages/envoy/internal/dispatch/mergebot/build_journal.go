@@ -155,13 +155,16 @@ var ErrBuildJobIntentExists = errors.New("the plan or part already has a build j
 // that push would run beside the next push's, or after its staging.
 var ErrBuildRunEnded = errors.New("build service: the push's run ended, so no Job of it starts")
 
-// BuildJournal is the build-service tester's journal.
+// BuildJournal is the build-service tester's journal. A run's result is recorded once
+// (RecordBuildResult): its first result row is the one every step acts on.
 type BuildJournal interface {
 	AppendBuildEvent(ctx context.Context, e BuildEvent) error
 	BuildEvents(ctx context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error)
 	BuildJobEvents(ctx context.Context, repo, name string) ([]BuildEvent, error)
+	RecordBuildResult(ctx context.Context, e BuildEvent) (bool, error)
 	RecordBuildCause(ctx context.Context, e BuildEvent) (Cause, error)
 	UnfinishedBuildIntents(ctx context.Context) ([]BuildEvent, error)
+	TryBuildSend(ctx context.Context, send func(context.Context) error) (bool, error)
 }
 
 type buildJobState struct {

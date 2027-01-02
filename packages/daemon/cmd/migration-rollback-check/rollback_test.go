@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/store/migrationtest"
 )
 
 func TestRollbackColumnReads(t *testing.T) {
@@ -633,6 +635,7 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 			if !strings.Contains(out.String(), tc.wantOutput) {
 				t.Errorf("output = %q, want %q", out.String(), tc.wantOutput)
 			}
+			checkUncoveredSummary(t, out.String(), "v41.11.9")
 		})
 	}
 }
@@ -1771,6 +1774,80 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			if got := notCoveredLines(out.String()); !slices.Equal(got, want) {
 				t.Errorf("not-covered lines = %q, want exactly %q", got, want)
 			}
+			checkUncoveredSummary(t, out.String(), "v41.29.0")
+		})
+	}
+}
+
+// checkUncoveredSummary checks that a replay's output that reaches its pass counts also holds one
+// line with the count and names of each test and package output whose own line says that the replay
+// does not cover it, because it fails the same way on both schemas; the line counts 0 when there is
+// none.
+func checkUncoveredSummary(t *testing.T, out, release string) {
+	t.Helper()
+	if !strings.Contains(out, " tests passed on both schemas and used a candidate-migrated database.") {
+		return
+	}
+	lines := strings.Split(out, "\n")
+	var tests, packages []string
+	for _, line := range lines {
+		name, found := strings.CutSuffix(line, " not covered: fails on the untouched "+release+" schema")
+		switch {
+		case !found:
+		case strings.HasSuffix(name, " package"):
+			packages = append(packages, name)
+		default:
+			tests = append(tests, name)
+		}
+	}
+	names := slices.Sorted(slices.Values(tests))
+	for _, pkg := range replayPackages {
+		if slices.Contains(packages, pkg+" package") {
+			names = append(names, pkg+" package")
+		}
+	}
+	want := fmt.Sprintf("%d previous daemon tests, subtests or package outputs fail the same way on both schemas, so the replay does not cover them", len(names))
+	if len(names) == 1 {
+		want = "1 previous daemon test, subtest or package output fails the same way on both schemas, so the replay does not cover it"
+	}
+	if len(names) > 0 {
+		want += ": " + strings.Join(names, ", ")
+	}
+	if n := len(slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return line != want })); n != 1 {
+		t.Errorf("output holds %d lines %q, want one:\n%s", n, want, out)
+	}
+}
+
+// TestTheReplayEndsWithTheCountAndNamesOfWhatItDoesNotCover writes the line that ends the replay's
+// comparison, with no name, one and three, off and on GitHub Actions. A parent test and its failing
+// subtest count one each, and one name takes the singular. On GitHub Actions a count above 0 also
+// becomes a warning annotation, whose text escapes the characters that GitHub reads as its own.
+func TestTheReplayEndsWithTheCountAndNamesOfWhatItDoesNotCover(t *testing.T) {
+	const many = " previous daemon tests, subtests or package outputs fail the same way on both schemas, so the replay does not cover them"
+	const one = "1 previous daemon test, subtest or package output fails the same way on both schemas, so the replay does not cover it"
+	const annotation = "::warning title=Daemon rollback replay::"
+	for _, tc := range []struct {
+		name, actions string
+		names, want   []string
+	}{
+		{"none off GitHub Actions", "", nil, []string{"0" + many}},
+		{"none on GitHub Actions", "true", nil, []string{"0" + many}},
+		{"one test off GitHub Actions", "", []string{"a/TestOne"}, []string{one + ": a/TestOne"}},
+		{"one package on GitHub Actions", "true", []string{"b package"}, []string{one + ": b package", annotation + one + ": b package"}},
+		{"a test, its subtest and a package off GitHub Actions", "", []string{"a/TestOne", "a/TestOne/lane_1", "b package"},
+			[]string{"3" + many + ": a/TestOne, a/TestOne/lane_1, b package"}},
+		{"a test, its subtest and a package on GitHub Actions", "true", []string{"a/TestOne", "a/TestOne/lane_1", "b package"},
+			[]string{"3" + many + ": a/TestOne, a/TestOne/lane_1, b package", annotation + "3" + many + ": a/TestOne, a/TestOne/lane_1, b package"}},
+		{"a name with a percent sign and a line break on GitHub Actions", "true", []string{"a/TestOne/100%\rrest\nend"},
+			[]string{one + ": a/TestOne/100%\rrest", "end", annotation + one + ": a/TestOne/100%25%0Drest%0Aend"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GITHUB_ACTIONS", tc.actions)
+			var out strings.Builder
+			reportUncovered(&out, tc.names)
+			if got := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n"); !slices.Equal(got, tc.want) {
+				t.Errorf("reportUncovered(%q) with GITHUB_ACTIONS=%q wrote %q, want %q", tc.names, tc.actions, got, tc.want)
+			}
 		})
 	}
 }
@@ -2600,6 +2677,121 @@ func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
 	}
 	if err := readReplayDatabases(filepath.Join(dir, "missing"), map[string]bool{}); err == nil {
 		t.Error("readReplayDatabases read a file that does not exist")
+	}
+}
+
+// TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease prepares a previous release
+// as the replay does, below a candidate that adds a migration. The previous release's store
+// migrations differ from those this commit embeds: it holds one migration more, and another one's SQL
+// text differs. On the untouched and on the candidate-migrated schema, a stand-in test binary of the
+// store package prints the two variables that runReplayPackage gives it. migrationtest.LoadBase, which
+// the previous release's store tests call, reads the change base with exactly those values, with
+// GITHUB_ACTIONS true as on the release runner, and finds each migration of the previous release, with
+// its SQL text, and not the candidate's.
+func TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease(t *testing.T) {
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := daemon + "/internal/store/migrations/"
+	previous := map[string]string{
+		dir + "embed.go": "package migrations\n",
+		dir + "29991230000000_replay_previous_only.up.sql": "create table replay_previous_only (id integer);\n",
+	}
+	for name, source := range replayOverlayFixture(t) {
+		previous[daemon+"/"+name] = source
+	}
+	for _, m := range all {
+		previous[dir+m.Name] = m.SQL
+	}
+	previous[dir+all[0].Name] += "\n-- as the previous release holds it\n"
+	type migration struct {
+		version   int
+		name, sql string
+	}
+	var want []migration
+	for path, sql := range previous {
+		name, found := strings.CutPrefix(path, dir)
+		if !found || !strings.HasSuffix(name, ".up.sql") {
+			continue
+		}
+		digits, _, _ := strings.Cut(name, "_")
+		version, err := strconv.Atoi(digits)
+		if err != nil {
+			t.Fatalf("the fixture's migration %s has no version: %v", name, err)
+		}
+		want = append(want, migration{version, name, sql})
+	}
+	slices.SortFunc(want, func(a, b migration) int { return a.version - b.version })
+	gitRepository(t, previous, map[string]string{dir + "29991231000000_replay_probe.up.sql": "create table replay_probe (id integer);\n"})
+	build := t.TempDir()
+	tree, _, err := prepareReplayPrevious(build, commitAt(t, "HEAD~1"), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const test = "TestADatabaseMainMigratedTakesThisBranchsMigrationsLast"
+	store := replayModule + "internal/store"
+	script := "#!/bin/sh\necho '=== RUN   " + test + "'\n" +
+		`echo "    RUNFILES_DIR=$RUNFILES_DIR"` + "\n" +
+		`echo "    DAEMON_MIGRATION_BASE_STATE=$DAEMON_MIGRATION_BASE_STATE"` + "\n" +
+		"echo '--- PASS: " + test + " (0.00s)'\necho PASS\n"
+	if err := testexec.WriteFile(filepath.Join(build, "store.test"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GITHUB_ACTIONS", "true")
+	for _, schema := range []struct{ name, migrationsDir string }{
+		{"untouched schema", ""},
+		{"candidate-migrated schema", t.TempDir()},
+	} {
+		t.Run(schema.name, func(t *testing.T) {
+			var out bytes.Buffer
+			suite, err := runReplayPackage(&out, tree, build, "", schema.migrationsDir, store, 0, nil)
+			if err != nil || suite.cases[store+"/"+test] == nil || suite.cases[store+"/"+test].result != "pass" {
+				t.Fatalf("runReplayPackage = %v, with %s: %+v\n%s", err, test, suite.cases[store+"/"+test], out.String())
+			}
+			received := map[string]string{}
+			for line := range strings.Lines(out.String()) {
+				name, value, found := strings.Cut(strings.TrimSpace(line), "=")
+				if found && (name == "RUNFILES_DIR" || name == "DAEMON_MIGRATION_BASE_STATE") {
+					received[name] = value
+				}
+			}
+			if len(received) != 2 {
+				t.Fatalf("the stand-in printed %v, want RUNFILES_DIR and DAEMON_MIGRATION_BASE_STATE\n%s", received, out.String())
+			}
+			for name, value := range received {
+				t.Setenv(name, value)
+			}
+			got := migrationtest.LoadBase(t)
+			gotNames, wantNames := map[string]bool{}, map[string]bool{}
+			for _, m := range got {
+				gotNames[m.Name] = true
+			}
+			for _, m := range want {
+				wantNames[m.name] = true
+			}
+			for i := range max(len(got), len(want)) {
+				var differs string
+				switch {
+				case i < len(want) && !gotNames[want[i].name]:
+					differs = fmt.Sprintf("migration %d is missing; the previous release's is %s", i, want[i].name)
+				case i < len(got) && !wantNames[got[i].Name]:
+					differs = fmt.Sprintf("migration %d, %s, is not in the previous release", i, got[i].Name)
+				case i >= len(got):
+					differs = fmt.Sprintf("migration %d is missing; the previous release's is %s", i, want[i].name)
+				case i >= len(want):
+					differs = fmt.Sprintf("migration %d, %s, is not in the previous release", i, got[i].Name)
+				case got[i].Name != want[i].name:
+					differs = fmt.Sprintf("migration %d is %s; its name differs from the previous release's %s", i, got[i].Name, want[i].name)
+				case got[i].SQL != want[i].sql:
+					differs = fmt.Sprintf("migration %d, %s; its SQL differs from the previous release's", i, got[i].Name)
+				default:
+					continue
+				}
+				t.Errorf("LoadBase with %v read %d migrations, want the %d of the previous release; the first that differs: %s", received, len(got), len(want), differs)
+				break
+			}
+		})
 	}
 }
 

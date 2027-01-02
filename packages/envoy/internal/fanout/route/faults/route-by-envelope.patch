@@ -1,10 +1,10 @@
 diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
 --- a/packages/envoy/internal/fanout/route/apply.go
 +++ b/packages/envoy/internal/fanout/route/apply.go
-@@ -38,7 +38,7 @@
+@@ -39,7 +39,7 @@
+ 		return Verdict{Forged: refusal}, nil
  	}
- 	s.order, s.held = s.order[:0], Counts{}
- 	if !s.addDirect(m, &verdict) && !closed {
+ 	if !direct && !closed {
 -		s.addTopics(m)
 +		s.addTopics(Message{Subject: msg.copied.Text().Topic, StoredAt: m.StoredAt})
  	}

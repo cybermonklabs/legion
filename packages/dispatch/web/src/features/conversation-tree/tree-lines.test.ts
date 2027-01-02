@@ -63,7 +63,11 @@ test("each kind goes to its own create route, under the node it was written unde
   });
   expect(
     createRequest(KEY, line({ key: "line:b", kind: "question", text: "Why?" }), under)
-  ).toMatchObject({ body: { question: "Why?", under }, path: `/api/v2/issues/${KEY}/asks` });
+  ).toEqual({
+    body: { authored_question: "Why?", question: "Why?", under },
+    method: "POST",
+    path: `/api/v2/issues/${KEY}/asks`,
+  });
   expect(
     createRequest(KEY, line({ key: "line:c", kind: "requirement", text: "A rule." }), under)
   ).toMatchObject({

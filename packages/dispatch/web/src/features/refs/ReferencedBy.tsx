@@ -20,7 +20,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useReadAgainFocus } from "../doc/read-again-focus";
-import { blockFragment } from "./block-reference";
+import { blockExcerpt, blockFragment } from "./block-reference";
 import { edgeCase } from "./edge-names";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -482,6 +482,7 @@ export function ListDrawing({
                       : referencePath(edge.node.ref, edge.excerpt?.block_id);
                   const cited = referencePath(edge.block?.ref);
                   const deleted = postDeletion(edge.node);
+                  const shown = blockExcerpt(edge.excerpt, edge.excerpt?.block_id !== undefined);
                   return (
                     <li
                       data-reference-row={referencedByRowKey(edge)}
@@ -522,13 +523,13 @@ export function ListDrawing({
                       </div>
                       {deleted !== null ? (
                         <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
-                      ) : edge.excerpt === undefined || edge.excerpt.text === "" ? null : (
+                      ) : shown.markdown === "" ? null : (
                         <Excerpt
                           rendered={excerptIsBody(edge)}
                           source={excerptSource(edge.node)}
-                          text={edge.excerpt.text}
+                          text={shown.markdown}
                           tokens={tokens}
-                          tree={edge.excerpt.text_tree}
+                          tree={shown.tree}
                           whole={page}
                           wholeText={excerptIsWholeText(edge)}
                         />

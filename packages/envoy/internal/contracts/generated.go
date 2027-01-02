@@ -114,8 +114,8 @@ const MessageNotSentPrefix = "envoy: the message was not sent, and may be sent a
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
 // notification stream and by every host that reads it. Generated from
-// DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment states the retry promise
-// this window bounds, so the stream, the hosts and the dashboard read one number.
+// DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment says which repeats this
+// window drops, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = 259200000 * time.Millisecond
 
 // DeliveryAcceptWindowInterval is how long after an attempt opens Dispatch takes a session's
@@ -488,6 +488,12 @@ const ResultCarryReasonMax = 300
 // cut cannot drift apart.
 const PriorityIDMax = 200
 
+// DispatchAskOptionsMax is the most options one ask may offer. Generated from
+// DISPATCH_ASK_OPTIONS_MAX in packages/contracts; the server enforces it, names it in its refusal,
+// and publishes it through GET /api/v1/limits, and the ask tools' schemas, which the CLI checks
+// before any request, state it.
+const DispatchAskOptionsMax = 8
+
 // DispatchBlockUnits is the longest one block of a comment, comment edit, message, broadcast or
 // ask part may be, in UTF-16 units. Generated from DISPATCH_BLOCK_UNITS in packages/contracts;
 // the server enforces it, names it in its refusal, and publishes it through GET /api/v1/limits.
@@ -539,6 +545,7 @@ var DispatchEventTypes = []string{
 	"child.added",
 	"child.removed",
 	"child.status",
+	"comment.accepted",
 	"comment.anchor_refreshed",
 	"comment.answered",
 	"comment.created",
@@ -547,6 +554,7 @@ var DispatchEventTypes = []string{
 	"comment.edited",
 	"comment.reopened",
 	"comment.resolved",
+	"comment.withdrawn",
 	"controller.feed",
 	"decision.kept",
 	"deploy.recorded",
@@ -976,12 +984,12 @@ func AllowsDispatchTiming(method, route string) bool {
 	switch method {
 	case "GET":
 		switch route {
-		case "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages/{id}", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages":
+		case "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/issues/{key}/comments", "/api/v1/artifacts/{id}/comments", "/api/v2/agents/{session_id}/comments":
 			return true
 		}
 	case "POST":
 		switch route {
-		case "/api/v1/agents/{session_id}/messages", "/api/v1/asks/{id}/answer", "/api/v1/issues/{key}/comments":
+		case "/api/v2/agents/{session_id}/comments", "/api/v1/asks/{id}/answer", "/api/v1/issues/{key}/comments":
 			return true
 		}
 	}

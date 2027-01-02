@@ -38,7 +38,7 @@ import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { DismissControl, RowDismissContext } from "./DismissControl";
 import { AS_OF, renderInbox, seedInbox, threadsRead } from "./dismiss-fixture";
-import { answerEntry, answersPage, dismissedAskThread } from "./done-fixture";
+import { answerEntry, answersPage, dismissedAskThread, threadsV2Of } from "./done-fixture";
 import { issueAsk } from "./inbox-fixture";
 import { inPhoneLayoutByDefault, selectionActions } from "./inbox-page-fixture";
 import { type InboxListRow, rowId } from "./list-row";
@@ -539,10 +539,14 @@ test("a row a refused dismiss put back is the reader's hand's again, held under 
 
 test("a read of either view or the count asked while a dismiss is out waits for its answer, and never puts the thread back", async () => {
   const server = { dismissed: [] as MyReplyRow[], inbox: [replyRow("c1"), replyRow("c9")] };
-  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (page) =>
-    threadsRead(page.state === "dismissed" ? server.dismissed : server.inbox)
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () =>
+    threadsRead(server.inbox)
   );
-  restores.push(listMyReplies);
+  const listMyThreadsV2 = spyOn(api, "listMyThreadsV2").mockImplementation(async () =>
+    threadsV2Of(threadsRead(server.dismissed))
+  );
+  restores.push(listMyReplies, listMyThreadsV2);
+  const readCount = () => listMyReplies.mock.calls.length + listMyThreadsV2.mock.calls.length;
   const dismissed = answerInboxDismisses();
   const answer = Promise.withResolvers<{ dismissed: number }>();
   dismissed.mockReturnValue(answer.promise);
@@ -575,12 +579,12 @@ test("a read of either view or the count asked while a dismiss is out waits for 
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
   expect(result.current).toMatchObject({ count: 1, inboxThreads: ["c9"] });
 
-  const reads = listMyReplies.mock.calls.length;
+  const reads = readCount();
   await act(async () => {
     void client.invalidateQueries({ queryKey: myRepliesKey });
     await settle();
   });
-  expect(listMyReplies).toHaveBeenCalledTimes(reads);
+  expect(readCount()).toBe(reads);
   expect(result.current).toMatchObject({ count: 1, dismissedThreads: [], inboxThreads: ["c9"] });
 
   server.inbox = [replyRow("c9"), replyRow("c5")];
@@ -589,7 +593,7 @@ test("a read of either view or the count asked while a dismiss is out waits for 
     answer.resolve({ dismissed: 1 });
     await settle();
   });
-  await waitFor(() => expect(listMyReplies.mock.calls.length).toBeGreaterThan(reads));
+  await waitFor(() => expect(readCount()).toBeGreaterThan(reads));
   await waitFor(() =>
     expect(result.current).toMatchObject({
       count: 2,
@@ -667,10 +671,14 @@ function threadStateEvent(payload: { login: string; thread_id?: string }): Dispa
 
 test("a thread somebody else starts while a dismiss is out shows once the dismiss's thread-state event has come", async () => {
   const server = { dismissed: [] as MyReplyRow[], inbox: [replyRow("c1"), replyRow("c9")] };
-  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (page) =>
-    threadsRead(page.state === "dismissed" ? server.dismissed : server.inbox)
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () =>
+    threadsRead(server.inbox)
   );
-  restores.push(listMyReplies);
+  const listMyThreadsV2 = spyOn(api, "listMyThreadsV2").mockImplementation(async () =>
+    threadsV2Of(threadsRead(server.dismissed))
+  );
+  restores.push(listMyReplies, listMyThreadsV2);
+  const readCount = () => listMyReplies.mock.calls.length + listMyThreadsV2.mock.calls.length;
   const dismissed = answerInboxDismisses();
   const answer = Promise.withResolvers<{ dismissed: number }>();
   dismissed.mockReturnValue(answer.promise);
@@ -709,14 +717,14 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
     { ...started, reply: { ...started.reply, author: { id: "bob", kind: "user" } } },
   ];
   server.dismissed = [replyRow("c1")];
-  const reads = listMyReplies.mock.calls.length;
+  const reads = readCount();
   await act(async () => {
     hearLiveEvent(client, threadStateEvent({ login: "alice", thread_id: "c9" }), "alice");
     hearLiveEvent(client, threadStateEvent({ login: "bob" }), "alice");
     void client.invalidateQueries({ queryKey: myRepliesKey });
     await settle();
   });
-  expect(listMyReplies).toHaveBeenCalledTimes(reads);
+  expect(readCount()).toBe(reads);
   expect(result.current).toMatchObject({ count: 1, dismissedThreads: [], inboxThreads: ["c9"] });
 
   await act(async () => {
@@ -730,7 +738,7 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
       inboxThreads: ["c9", "c5"],
     })
   );
-  expect(listMyReplies.mock.calls.length).toBeGreaterThan(reads);
+  expect(readCount()).toBeGreaterThan(reads);
   expect(client.isMutating()).toBe(1);
 
   await act(async () => {
@@ -1383,8 +1391,8 @@ test.each(lateEndings)(
     try {
       await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
       await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
-      spyOn(api, "listMyReplies").mockResolvedValue(
-        threadsRead([replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" })])
+      spyOn(api, "listMyThreadsV2").mockResolvedValue(
+        threadsV2Of(threadsRead([replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" })]))
       );
       await end(client, dismissed);
       expect(rowIds(), "the list was not read again").toEqual(["reply:c9"]);

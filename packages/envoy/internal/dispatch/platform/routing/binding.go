@@ -147,10 +147,19 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // A lookup gets the path's values and no request, since the chain also judges a write that nobody has
 // sent: whether a caller may write what it reads.
 //
-// AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do now,
-// before the server answers it from what it stored under the key. The first runs before the key is
-// looked up. The second gets the body of the stored success, before it is answered again, and answers what this
-// caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing.
+// AuthorizeBeforeRun, AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do
+// now, before the server answers it from what it stored under the key. The first runs before the check of the
+// command bar's run that the write names, and not at all where it names none. The second runs before the key is
+// looked up. The third gets the body of the stored success, before it is answered again, and answers what this
+// caller gets: that body, or a cut of it. An error of any refuses the request, and a nil hook checks nothing.
+//
+// KeepsDecision says whether the module keeps, under the key of owner, a decision about the write that the server
+// did not store. A write whose run is over, or is another person's, is answered from that decision.
+//
+// BeforeClaim gives that decision, before the server stores the key for the write and wherever the server holds
+// no answer of its own. Where kept is false the write goes on. Where it is true the handler does not run, and the
+// caller gets the answer, or the refusal that err is, marked as a replay. An err with no kept decision refuses the
+// request. digest is the server's digest of the request, and "" where the server read no body.
 //
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
@@ -158,8 +167,11 @@ type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	ID                     func(ctx context.Context, viewer any, path PathValues, hole, prefix string) (id string, err error)
+	AuthorizeBeforeRun     func(ctx context.Context, request *Request) error
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	BeforeClaim            func(ctx context.Context, request *Request, owner, key, digest string) (answer Recovered, kept bool, err error)
+	KeepsDecision          func(ctx context.Context, request *Request, owner, key string) (kept bool, err error)
 	Recovery               *Recovery
 }
 
@@ -500,14 +512,17 @@ type RawOrJSON[T any] struct {
 	Body               any
 }
 
-// JSONOf names the type of an answer's JSON where the output's Body is an any. An output embeds it.
+// JSONOf names the type of an answer's JSON where the output's Body does not. An output embeds it.
 type JSONOf[T any] struct{}
 
 func (JSONOf[T]) jsonType() reflect.Type { return reflect.TypeFor[T]() }
 
-// answerType is the type that output answers as JSON, or nil where it answers bytes, a stream or
+// answerType is the type that output answers as JSON, or nil where it answers only bytes or a stream, or
 // nothing.
 func answerType(output reflect.Type) (typ reflect.Type, err error) {
+	if named, ok := reflect.Zero(output).Interface().(interface{ jsonType() reflect.Type }); ok {
+		return named.jsonType(), nil
+	}
 	body, has := output.FieldByName("Body")
 	if !has || body.Type.Kind() == reflect.Func || body.Type == reflect.TypeFor[[]byte]() {
 		return nil, nil
@@ -515,11 +530,7 @@ func answerType(output reflect.Type) (typ reflect.Type, err error) {
 	if body.Type.Kind() != reflect.Interface {
 		return body.Type, nil
 	}
-	named, ok := reflect.Zero(output).Interface().(interface{ jsonType() reflect.Type })
-	if !ok {
-		return nil, fmt.Errorf("the Body of its output %s is an %s, and the output embeds no routing.JSONOf that names its JSON", output, body.Type)
-	}
-	return named.jsonType(), nil
+	return nil, fmt.Errorf("the Body of its output %s is an %s, and the output embeds no routing.JSONOf that names its JSON", output, body.Type)
 }
 
 // Stream is an answer whose body function sets its headers and status, then writes and flushes
@@ -528,8 +539,9 @@ type Stream = huma.StreamResponse
 
 // Answer is one decoded answer of an operation: its status and headers, and its output, whose
 // body is the JSON answer decoded into the output type's Body, or a raw answer's bytes; for a
-// stream, its frames. WriteRecipients is the write_recipients member that the server adds to a
-// write's answer, as its JSON, which no output type states; it is nil where the answer holds none.
+// stream, its frames. A JSONOrEvents is one of the two: its Value, or the frames. WriteRecipients is
+// the write_recipients member that the server adds to a write's answer, as its JSON, which no output
+// type states; it is nil where the answer holds none.
 type Answer[O any] struct {
 	Status          int
 	Header          http.Header
@@ -579,14 +591,19 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 		}
 		return nil
 	}
+	media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
+	either, both := any(output).(jsonOrEvents)
 	switch {
 	case !bodyField.IsValid(), status == http.StatusNoContent, status == http.StatusNotModified:
+	case both && media != EventStreamType:
+		if err := decodeInto(either.json()); err != nil {
+			return answer, err
+		}
 	case bodyField.Kind() == reflect.Func:
 		answer.Frames = splitFrames(body)
 	case bodyField.Type() == reflect.TypeFor[[]byte]():
 		bodyField.SetBytes(body)
 	case bodyField.Kind() == reflect.Interface:
-		media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
 		typ, err := answerType(value.Type())
 		if err != nil {
 			return answer, err

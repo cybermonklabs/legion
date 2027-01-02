@@ -50,6 +50,7 @@ This package has no `AGENTS.md`.
   As the path goes back to the relay, the native host lets a Stop that is under way end, gives back what the harness has not begun (`handBack`), and stays open beside the relay only until what it began has ended.
   The relay's copy of such a message waits for that end (`untilEnded` of the session's transport) and then reads the record, and no other message waits.
   A Stop on the relay therefore asks that host too (`stopUnfinished`), and the waiting copy counts as withdrawn only where the record says so.
+  It also ends each saved card of a person that has not shown yet (`openSavedCards`).
   The next native path and the end of the session close that host first, and then the record decides as after a restart.
   A harness takes up an attempt that this session accepted before only where the host says so: the records hold no end, no Stop and no line of it, and no other copy of it is open.
   Losses of one mailbox, or of one role, of which the agent has not read yet are one line: the host takes the line of the first back, and saves all of them in one write once the joined line stands.
@@ -87,6 +88,9 @@ This package has no `AGENTS.md`.
   The library also gets back the newest record of projects that the host saved, and `lost` only where the host has none.
   If such a record stands when the host finds that its record of messages was lost, or is saved after that, the host itself tells once what may be missing.
   The host never saves such a time as a confirmed one, so a line on missing mail still says "or earlier" where nothing was confirmed.
+  Envoy can tell one loss twice, in a page and with a list.
+  The second line is left out where the first one covers its time (`tellsLoss`) and the agent surely has not read that one (`isUnread` of the harness).
+  Where the page's line still waits for the agent, the list's line is saved as owed all the same, and the record of the page's line ends both (`linesToCome`): a program that stops before that tells the loss at its next start.
   If Envoy names a last handled message that the record does not know, the record counts as lost, from its first time on, unless a completion in it is of the session's own mailbox (`logStoredAt`): then the conversation was put back.
   Each message of that mailbox waits for this check, also where a Stop takes it back, so a start that stopped before the check leaves no such completion.
   A saved list, `repeats`, and completions of the relay or of a role can stand without the check, so they do not count.
@@ -220,6 +224,16 @@ This package has no `AGENTS.md`.
 It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host package.
 
 ## Invariants
+
+- The shell runner accepts one command at a time for each session.
+Each host supplies the session identity, working directory and shell environment.
+  Hosts check the sender before invoking the runner.
+  The runner checks for a managed worker, shutdown and a session change before execution.
+  The command releases its place when it exits.
+  A slow handover to the agent cannot hold the reply or block the next command.
+  If the session closed before the report was ready, the reply says that the agent did not receive the output.
+  A timeout or host shutdown stops the command's process group.
+  Stopping a model turn does not.
 
 - Every inbound envelope renders through `renderInbound`, which never throws on a frame: a throw would fail every delivery of it.
   On the native path a card writes its sender's role with that role's project, which it reads from the sender's claim: the message's own project is the one it was sent to.
@@ -378,10 +392,11 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   On the native path the mail host names its own waits too (`held` in `src/host/session-mail-host.ts`): those of a person's message, and of no other.
   It reads the records before it asks for the message's row, since a host can wait for its records in that question too, and such a wait does not count.
   One session has one reporter for both paths, since a second one would erase the first one's number.
-  The number goes out once a message has waited 10 seconds, again when it changes, and as 0 when no message waits, at a clean end, and once at each start.
-  An end waits only for a 0 that it owes, and tries that 0 again after a failure while the process runs.
-  A host that can open one session twice takes its reporters from `heldMessagesOfSessions`: the later one of a session sends a count above 0 only once the earlier one's last request is answered, so a late 0 cannot erase it.
-  Its own 0 goes out at once when that last request is a 0 too, and it takes over a 0 that the earlier one still owed.
+  The number goes out once a message has waited 10 seconds, again when it changes, as 0 when no message waits, and once at each start.
+  An end sends nothing: Dispatch shows the number only while the session is live, and keeps the last report until the session's next start reports the present value.
+  So at a stop or a leave the host ends the reporter before it lets any wait go, or the waits it lets go would send a smaller number.
+  Oh My Pi can change the session's id before it tells the plugin, as when another process takes the session's file; the reporter of the id it left then sends nothing.
+  A host that can open one session twice takes its reporters from `heldMessagesOfSessions`: the later one of a session sends its first report only once the earlier one's last request is answered, so Dispatch keeps the newer value.
   No delivery waits for that report, and a Dispatch without the route (404, 405 or `API_ROUTE_ENDED`) or one that refuses the session with 403 hears nothing more until the next start.
 
 - A person's request to unsubscribe has one owner for every host with records, `createRemovals` (`src/host/removals.ts`): the host only says what it follows, how it saves, and how it asks the listener.
@@ -535,7 +550,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - The place of Envoy's list (`at` in `native.list`) is kept whole, also with fields that this build does not know, so the library can add one without a change here.
   Only a `bigint` needs one, since JSON has none: `listSeq` and `cameBy` are saved as digits (`session-mail-news.ts`).
   Nothing here compares it, since only the library can judge by it whether the list still counts; the host reads `untold` there, the topics of the list of which the agent has not heard yet.
-  `projectRecord` is the library's own record of its projects: it is kept whole too, and nothing here acts on it.
+  `projectRecord` is the library's own record of its projects: it is kept whole too, and the host reads it only to see whether a saved card's project is lost (`hasLost`).
   The changes that the library made itself (`libraryChanges`) stand in front of every open change of the host, although they are saved later: the last change of a topic counts, and an end that the agent made while the list was on its way has to stay the last.
   A change that is saved again while it waits replaces the earlier copy whole and keeps its place, also in `libraryChanges`, since the last change of a topic counts.
   So the save that tells the agent of a topic that was added again can take `wasFollowed` off every follow of it that waits.
@@ -1494,7 +1509,10 @@ The service refuses a token while another connection of the session holds anothe
 The dial ends at the first such refusal, the host hears `sign-in-refused` once until a sign-in stands, and the next tries wait 5, 10, 20 and then every 30 seconds (`mail-dial.ts`).
 A standing connection whose own redial is refused like that says nothing of it, and the host hears `mail-silent`.
 
-Each loss stands in `projectRecord`, which the host saves whole and only the library reads (`project-record.ts`, `session-projects.ts`).
+Each loss stands in `projectRecord`, which the host saves whole (`project-record.ts`, `session-projects.ts`).
+Beside the library only `hasLost` reads it, for a card that the host saved.
+So that file stands outside `src/native`: a session on the relay reads it too, and loads nothing of the native path.
+The native path takes it through `src/native/project-record.ts`, the name that `biome.json` lists among the decisions about mail.
 The record also holds the projects of the last rights and the words of the service, and each change of it goes into the write of the list or the page that told of it.
 A loss ends with the first list under the program's own rights, and one of a project that those rights lack, or about which a word is still open, stays open.
 The rights at the time of the service's answer decide that, also where that list waits for the host's topics and the rights change meanwhile.
@@ -1812,7 +1830,7 @@ In each play the mail behind that message has to come in order, once, or twice w
 ### What a host relies on
 
 `SessionMailOpening` (`mail-open.ts`) is all that the library asks of a host: what it has saved, `signIn`, `presence`, `log`, and the `SessionMailHost` (`host.ts`) that takes its mail.
-`SessionMail` (`mail-options.ts`) is all that a host can ask of the library.
+`SessionMail` (`mail-options.ts`) is all that a host can ask of a library that runs.
 
 | From | To | What crosses the boundary |
 | --- | --- | --- |
@@ -1882,6 +1900,10 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   A copy that the relay brings waits for it.
   The debt itself holds the message's id, its time and the session that it was for, so that a `/clear` of Claude Code can hand it on.
   It ends once it has shown, with a Stop, or with its project.
+  The session can lose the project while its program does not run.
+  So the card waits for the session's list on the native path, and for the token's rights on the relay, and ends unseen where its project is gone (`hasLost`).
+  After a `/clear` the new session's record does not name the projects of the one before, so the debt says whether that one had this project by name (`wasNamed`).
+  A saved command does not run: the card shows it, and its sender hears that from an answer that the record owes, also where the program stops between the two.
 
 - `handOn` is for a plugin whose subagents have their mail through the session.
   It gives `undefined` for mail that is the session's alone.

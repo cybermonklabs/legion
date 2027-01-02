@@ -138,26 +138,36 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	rows, err := plant.Query(ctx, `
 		with made as (
-			insert into messages (issue_key, author, body, target)
-			select $1, `+workerAloneActor+`, 'Owed delivery ' || n, 'session:' || $2
-			from generate_series(1, $3) as n
-			returning id, author
-		), attempts as (
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-			select id, 1, 'steer', $2, 'pending', now() - interval '10 minutes', now() - interval '10 minutes', author from made
-			returning message_id
+			insert into comments (issue_key, author, body, moved)
+			select $1, `+workerAloneActor+`, 'Owed delivery ' || n, true from generate_series(1, $3) as n
+			returning id
 		)
-		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at, created_at)
-		select $4, message_id, 'session:' || $2, 1, $2, $5, 'steer', message_id::text || ':steer',
-		       now() - interval '10 minutes', now() - interval '10 minutes'
-		from attempts returning post_id::text
-	`, issue, resumeSession.SessionID, attempts, model.IntentPostMessage, model.IntentReasonDirect)
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		select id, 'session:' || $2, 'steer', $2 from made
+		returning comment_id::text
+	`, issue, resumeSession.SessionID, attempts)
 	if err != nil {
-		t.Fatalf("plant the owed attempts: %v", err)
+		t.Fatalf("plant the messages of the owed attempts: %v", err)
 	}
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil || len(ids) != attempts {
-		t.Fatalf("planted %d owed attempts, want %d: %v", len(ids), attempts, err)
+		t.Fatalf("planted %d messages, want %d: %v", len(ids), attempts, err)
+	}
+	owed, err := plant.Exec(ctx, `
+		with attempts as (
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at, requested_by,
+				queues_unknown_session)
+			select id, 'session:' || $2, 1, 'steer', $2, 'pending', now() - interval '10 minutes', now() - interval '10 minutes', author, true
+			from comments where id = any($1::uuid[])
+			returning comment_id
+		)
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at, created_at)
+		select $3, comment_id, 'session:' || $2, 1, $2, $4, 'steer', comment_id::text || ':steer',
+		       now() - interval '10 minutes', now() - interval '10 minutes'
+		from attempts
+	`, ids, resumeSession.SessionID, model.IntentPostMessage, model.IntentReasonDirect)
+	if err != nil || owed.RowsAffected() != attempts {
+		t.Fatalf("planted %d owed attempts, want %d: %v", owed.RowsAffected(), attempts, err)
 	}
 	rows, err = plant.Query(ctx, `
 		insert into definitions (id, person, artifact_id, words, writer, agent_question, question_owed, created_at)
@@ -529,7 +539,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	waitUntil(t, time.Minute, "the relays of C and D to send all 300 owed attempts", func() bool {
 		var sent int
 		if err := pair.database.Pool.QueryRow(ctx, `
-			select count(*) from message_deliveries where message_id = any($1::uuid[]) and attempt = 1 and state = 'sent'
+			select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and attempt = 1 and state = 'sent'
 		`, ids).Scan(&sent); err != nil {
 			t.Fatalf("read the sent attempts: %v", err)
 		}
@@ -537,7 +547,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	})
 	rows, err = pair.database.Pool.Query(ctx, `
 		select i.post_id::text, i.state, coalesce(i.receipt_event_id::text, 'none'),
-		       coalesce(e.type = 'message.delivery' and e.payload->>'message_id' = i.post_id::text
+		       coalesce(e.type = 'comment.delivery' and e.payload->>'comment_id' = i.post_id::text
 		                and (e.payload->>'attempt')::int = 1, false)
 		from delivery_intents i left join events e on e.id = i.receipt_event_id
 		where i.post_kind = $2 and i.post_id = any($1::uuid[]) and i.attempt = 1
@@ -570,7 +580,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	repeats := 0
 	for _, id := range ids {
-		delivery := messageDelivery("owed message "+id, id+":steer")
+		delivery := commentDelivery("owed message "+id, id+":steer")
 		if states := delivery.attempts(t, pair.database); !slices.Equal(states, []string{"1:sent"}) {
 			t.Errorf("%s reads %v; want attempt 1 alone, sent", delivery.what, states)
 		}

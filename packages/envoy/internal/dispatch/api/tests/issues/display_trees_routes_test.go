@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -137,7 +138,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.AskEditPrevious{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask's recorded rewordings", Only: nil},
 	{Row: displaymodel.RewriteWordingRead{}, Field: "Body", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask rewrite's original question", Only: nil},
 	{Row: askroutes.OpenAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/asks/open", Only: nil},
-	{Row: displaymodel.MyAnswerItem{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the caller's answer history, the item that the rows of /api/v1 and /api/v2 embed", Only: nil},
+	{Row: displaymodel.MyAnswerAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the caller's answer history, the row of /api/v1 and each item of /api/v2, answer or reply", Only: nil},
 	{Row: displaymodel.SessionAnswerWithTrees{}, Field: "Text", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the session answers reads", Only: nil},
 	{Row: displaymodel.SessionAnswerWithTrees{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "the session answers reads", Only: nil},
 	{Row: model.SessionAnswerAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the session answers reads", Only: nil},
@@ -158,8 +159,8 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.ArchitectureTreeNone{}, Field: "Reason", Form: apitest.TreeSibling, Mode: nil, Reads: "the architecture reads", Only: nil},
 	{Row: displaymodel.RequirementCoverage{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the coverage reads", Only: nil},
 	{Row: displaymodel.Decision{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the decisions reads", Only: nil},
-	{Row: issues.DecisionEntryForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the decisions read", Only: nil},
-	{Row: issues.DecisionEntryForTest{}, Field: "Answer", Form: apitest.TreeSibling, Mode: nil, Reads: "the decisions read", Only: nil},
+	{Row: nodes.DecisionEntryForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the decisions read", Only: nil},
+	{Row: nodes.DecisionEntryForTest{}, Field: "Answer", Form: apitest.TreeSibling, Mode: nil, Reads: "the decisions read", Only: nil},
 	{Row: displaymodel.CheckBlock{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the results reads", Only: nil},
 	{Row: displaymodel.CheckResult{}, Field: "Observed", Form: apitest.TreeSibling, Mode: nil, Reads: "the results reads", Only: nil},
 	{
@@ -174,7 +175,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.ReferencedBy{}, Field: "Excerpt", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the artifact references reads", Only: nil},
 	{Row: apidocuments.ArtifactReferenceV2ForTest{}, Field: "Excerpt", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v2/artifacts/{id}/references", Only: nil},
 	{Row: model.ReferenceLink{}, Field: "Name", Form: apitest.TreeSibling, Mode: rowNodeMode, Reads: "the issue references reads", Only: nil},
-	{Row: issues.ReferenceLinkReadForTest{}, Field: "Name", Form: apitest.TreeSibling, Mode: rowNodeMode, Reads: "GET /api/v1/issues/{key}/references", Only: nil},
+	{Row: nodes.ReferenceLinkReadForTest{}, Field: "Name", Form: apitest.TreeSibling, Mode: rowNodeMode, Reads: "GET /api/v1/issues/{key}/references", Only: nil},
 	{Row: displaymodel.MyReplyRow{}, Field: "Subject", Form: apitest.TreeSibling, Mode: replyRowMode, Reads: "the caller's replies read", Only: nil},
 	{Row: displaymodel.MyReplyReply{}, Field: "FirstLine", Form: apitest.TreeSibling, Mode: replyLineMode, Reads: "the caller's replies read", Only: nil},
 	{Row: graph.PersonNodeForTest{}, Field: "Title", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v1/people/{login}/nodes and GET /api/v2/nodes", Only: nil},
@@ -188,8 +189,8 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: going.GoingRequestForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "the going requests' writes", Only: nil},
 	{
 		Row: goingrun.Run{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/going-runs/{id}", Only: nil},
-	{Row: issues.DecisionEntryForTest{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v1/issues/{key}/decisions", Only: nil},
-	{Row: issues.DecisionReadingForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/issues/{key}/decisions", Only: nil},
+	{Row: nodes.DecisionEntryForTest{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v1/issues/{key}/decisions", Only: nil},
+	{Row: nodes.DecisionReadingForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/issues/{key}/decisions", Only: nil},
 	{Row: conversations.CommentBodyV2ForTest{}, Field: "Body", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
 	{Row: conversations.CommentBodyBlockV2ForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
 	{Row: report.Facts{}, Field: "Body", Form: apitest.TreeHandoffFields, Mode: nil, Reads: "the run report reads and the workflow read", Only: nil},
@@ -237,8 +238,8 @@ var plainTextFields = []plainTextField{
 	{issues.IssueSummaryForTest{}, "Title", plainIssueTitle},
 	{issues.TimelineTaskForTest{}, "Label", "a timeline task's label is the first line of its plan task, or the name the server makes for it, drawn as plain words"},
 	{displaymodel.InboxIssue{}, "Title", plainIssueTitle},
-	{issues.IssueMapHeadForTest{}, "Title", plainIssueTitle},
-	{issues.IssueMapOutsideForTest{}, "Title", plainIssueTitle},
+	{nodes.IssueMapHeadForTest{}, "Title", plainIssueTitle},
+	{nodes.IssueMapOutsideForTest{}, "Title", plainIssueTitle},
 	{core.LegionBoardCardForTest{}, "Title", plainIssueTitle},
 	{model.OpenAskIssue{}, "Title", plainIssueTitle},
 	{model.PriorityIssue{}, "Title", plainIssueTitle},
@@ -260,7 +261,7 @@ var plainTextFields = []plainTextField{
 	{workflowstore.Milestone{}, "Name", "a milestone's name is plain text"},
 	{displaymodel.Priority{}, "Title", "a priority's title is plain text"},
 	{model.ArchitectureTreeComponent{}, "Title", "a component's title is plain text"},
-	{issues.DecisionEntryForTest{}, "Question", "the question of an entry is its text, and text_tree draws it"},
+	{nodes.DecisionEntryForTest{}, "Question", "the question of an entry is its text, and text_tree draws it"},
 	{report.PlanTaskGuidance{}, "Skills", plainTaskGuidance},
 	{report.PlanTaskGuidance{}, "Docs", plainTaskGuidance},
 	{report.TaskSlot{}, "CancelReason", plainUndrawn},
@@ -278,7 +279,7 @@ var plainTextFields = []plainTextField{
 	{displaymodel.SessionAnswerWithTrees{}, "DispatchWords", plainUndrawn},
 	{displaymodel.AskRewriteRead{}, "Reason", plainUndrawn},
 	{displaymodel.AskRewriteRead{}, "Instructions", plainUndrawn},
-	{issues.DecisionEntryForTest{}, "UncertaintyReason", plainUndrawn},
+	{nodes.DecisionEntryForTest{}, "UncertaintyReason", plainUndrawn},
 	{graphkit.DefinitionRead{}, "Words", "the words as the person selected them"},
 	{graphkit.DefinitionAgent{}, "Question", plainUndrawn},
 	{graphkit.DefinitionAgent{}, "Answer", plainUndrawn},
@@ -556,6 +557,9 @@ func walkStoredTexts(row reflect.Type, steps []string, index map[reflect.Type]ma
 		}
 		walkStoredTexts(field.Type, at, index, walking, found)
 	}
+	for _, arm := range api.ItemUnionArmsForTest(row) {
+		walkStoredTexts(arm, steps, index, walking, found)
+	}
 }
 
 func storedTextPathsOf(route core.ApiRouteForTest, index map[reflect.Type]map[string]apitest.StoredTextField) []apitest.StoredTextPath {
@@ -637,10 +641,10 @@ var storedTextReads = map[string]storedTextRead{
 
 // TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader walks every GET route of the
 // table, and the two reads served over POST, for the paths at which a stored text of the registry
-// stands in the Go type the route answers. It walks a route of two addresses at the public one. For
-// each such path, on each variant of the read: the emitted document of that version declares the tree
-// beside it, a request carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSONWithout
-// makes of exactly the text beside it, and a request without the header is answered no tree at all.
+// stands in the Go type the route answers, including each arm of an item union. It walks a route of
+// two addresses at the public one. For each such path, on each variant of the read, that version's
+// emitted document declares the tree beside it. A request carrying `Dispatch-Trees: 1` receives the
+// tree pmdoc.DisplayJSONWithout makes from that text. A request without the header receives no tree.
 // A route that answers a past time is read there too, in a form it serves then.
 //
 // It fails naming a route and a path that no variant's answer holds as a non-empty text, and an

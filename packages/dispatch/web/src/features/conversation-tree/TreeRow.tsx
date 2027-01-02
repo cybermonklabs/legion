@@ -29,6 +29,7 @@ import type { NodePlace } from "./conversation-wire";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
+import { TreeDecided } from "./TreeDecided";
 import { TreeMentionFailures } from "./TreeMentionFailures";
 import { ACT_BOX, closedKind, TreeRowLabel } from "./TreeRowLabel";
 import { kindsUnder } from "./tree-lines";
@@ -85,6 +86,7 @@ export interface TreeRowProps {
   readonly pending: boolean;
   readonly unsaved?: boolean;
   readonly note: string | undefined;
+  readonly copyNote?: string;
   readonly editing: boolean;
   readonly draft: string;
   readonly serves: readonly ServedRow[];
@@ -312,7 +314,7 @@ function Editor({
         pickerFloats
         textarea={RowTextarea}
         textareaDataAttributes={{ "data-tree-editor": id }}
-        writing={dispatchWritingBox("conversation-composer", "message-reply")}
+        writing={dispatchWritingBox("conversation-composer", "comment")}
       />
     </span>
   );
@@ -330,13 +332,7 @@ export function TreeRowMarkdown({
       ? undefined
       : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null, row.by?.kind);
   return (
-    <MarkdownBody
-      localizeAgentTimestamps={source?.kind === "comment" && source.authorKind === "session"}
-      markdown={row.text}
-      source={source}
-      taskComments={WHOLE_TEXT}
-      tree={row.tree}
-    />
+    <MarkdownBody markdown={row.text} source={source} taskComments={WHOLE_TEXT} tree={row.tree} />
   );
 }
 
@@ -492,6 +488,7 @@ function TreeRowView({
   pending,
   unsaved = false,
   note,
+  copyNote,
   editing,
   draft,
   serves,
@@ -677,6 +674,14 @@ function TreeRowView({
               {note}
             </span>
           )}
+          {copyNote === undefined ? null : (
+            <span
+              className="col-span-full min-w-0 py-1 text-xs font-semibold text-page-failed [overflow-wrap:anywhere]"
+              data-tree-copy-note=""
+            >
+              {copyNote}
+            </span>
+          )}
           {row.kind !== "post" || row.node.failed_deliveries === undefined ? null : (
             <TreeMentionFailures
               attempts={row.node.failed_deliveries}
@@ -701,6 +706,7 @@ function TreeRowView({
             </div>
           )}
           {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
+          <TreeDecided row={row} />
         </div>
       </div>
       <span className="sr-only" data-tree-note={row.id} role="status">
