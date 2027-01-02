@@ -22,7 +22,7 @@ func TestEachReadOfABlockTextAnswersItsVersion(t *testing.T) {
 	documents := refstest.SeedBlockTexts(t, database)
 	document, returned, long, became, ceased := documents[0], "returned", strings.Repeat("l", 256), "became", "ceased"
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into document_block_texts (artifact_id, block_id, version, text)
+		insert into document_block_text_store (artifact_id, block_id, version, kept_text)
 		values ($1, $2, 1, $4), ($1, $2, 3, null), ($1, $2, 4, $4), ($1, $2, 5, $4 || ' '), ($1, $3, 2, $5),
 		       ($1, $6, 1, ':::check{#' || $6 || E'}\nRead it.\n:::'), ($1, $6, 2, ':::plan_task{#' || $6 || E'}\nBuild it.\n:::'),
 		       ($1, $7, 1, ':::plan_task{#' || $7 || E'}\nBuild it.\n:::'), ($1, $7, 2, ':::check{#' || $7 || E'}\nRead it.\n:::')`,

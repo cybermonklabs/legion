@@ -71,7 +71,9 @@ type Settings struct {
 	// WakeReaders are the readers that the wake-advisories subscriber's grant enrolls
 	// (config.NATSWakeReadersVariable, natsgrant.WakeAdvisories).
 	WakeReaders []string
-	replica     *replicaSettings
+	// Programs says who signs in as a program that follows topics, and nil lets no program in.
+	Programs *Programs
+	replica  *replicaSettings
 }
 
 type Service struct {
@@ -183,6 +185,9 @@ func prepare(settings Settings, deps Deps, decide DecideFunc) (*Prepared, error)
 	if settings.Protected == nil {
 		return nil, errors.New("natscallout: BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS must build the protected-consumer inventory before the auth service starts")
 	}
+	if err := settings.Programs.check(deps); err != nil {
+		return nil, err
+	}
 	deps = hubDeps(settings, deps)
 	rs := deployed()
 	if settings.replica != nil {
@@ -290,7 +295,7 @@ func (p *Prepared) Answer() (*Service, error) {
 // hubDeps gives deps the readers that settings enroll in the wake-advisories subscriber's grant
 // (Deps.wakeReaders).
 func hubDeps(settings Settings, deps Deps) Deps {
-	deps.wakeReaders = slices.Clone(settings.WakeReaders)
+	deps.wakeReaders, deps.programs = slices.Clone(settings.WakeReaders), settings.Programs
 	return deps
 }
 
