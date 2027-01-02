@@ -1,0 +1,49 @@
+kind: Fixed
+body: |-
+  When a launch without a claim restores a file of a Claude Code session from the session database,
+  the launcher now syncs the directories on the restored file's path before the start goes on. In such
+  a launch the session confirms a host record once it is on local disk, which can be before the
+  keeper's next successful save copies it to the session database (the keeper saves every two
+  seconds), so until then the local file is the only copy of that record. Before, a power loss right
+  after such a restore could bring back the older file or lose a directory on its path.
+
+  The syncs stop at the session's root: the role's XDG_STATE_HOME when it is absolute, is not / and
+  holds CLAUDE_CONFIG_DIR, else CLAUDE_CONFIG_DIR. The launcher refuses a launch without a claim whose
+  session it keeps in the session database and whose CLAUDE_CONFIG_DIR is /. It refuses a file that is
+  not below the root before it makes any directory. When the restore makes the root, or directories
+  above it, it first syncs the directory that holds each directory it made, / included. Before the
+  rename that puts the restored file in place, it opens the file's directory, so a directory it cannot
+  open leaves the older file, and it syncs each directory that holds a directory on the path, the root
+  included. After the rename it syncs the file's own directory. When the file already begins with its
+  saved bytes, or a newer local file is kept, it syncs the same directories, because an earlier start
+  can have put that file in place and failed before its syncs finished; it renames only where it cuts
+  a torn last line from the newer local file. A restore that cannot open or sync one of these
+  directories fails the start.
+
+  Four limits remain. First, when the root, or a directory above it, was already there when the
+  restore ran, the restore does not sync the directory that holds it. An earlier start can have made
+  that directory and then failed, or been killed, before its syncs ran. Until the kernel writes the
+  holding directory back on its own, a power loss can drop that directory, and with it every session
+  file below it, host records that the session confirmed after the later restore included. Second, the
+  launcher takes no lock on the path. The rename and the last sync reach the file's directory through
+  one walk of the path, but every other sync looks its directory up by path again. The keeper restores
+  before the launcher starts the generation's agent and the keeper's save loop, so no process of the
+  session writes in those directories then. If another process renamed or replaced a directory on the
+  path after the restore synced the directory that holds it, that new entry would not be synced, and a
+  power loss could lose the path to the restored file. Third, as before, a restore that writes the
+  saved transcript first removes the transcript's local source list. If that restore then fails before
+  its rename, now also when it cannot open or sync a directory, an older transcript stays without its
+  list; if it fails at the last sync, the restored transcript stays without it. Either way the start
+  fails. Fourth, the restore syncs the directories of a file that it keeps, not the file's bytes. The
+  keeper's own restores sync the bytes that they write. The host-record writer syncs the records that
+  it reads, and each append, before it confirms them. The bytes of a kept phase reminder or transcript
+  are as durable as their writer made them, as before.
+
+  A restore with a claim syncs no directories: that launch confirms each record against the session
+  database. A launch with a claim whose CLAUDE_CONFIG_DIR is / fails as before, when it restores its
+  host record file under /. No production sender in this repository sends a start without a claim: the
+  actor, sandbox and tmux starts each send one, and the e2e host harness also sets one. The launcher
+  protocol allows an empty claim, so a direct client of the protocol can reach this path.
+time: 2027-01-01T17:20:16Z
+custom:
+  Issue: INFRA-8090

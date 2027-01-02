@@ -49,6 +49,7 @@
 //packages/daemon/internal/config:config_test_shard_1	medium	moderate	-	//packages/daemon/internal/config:config_test
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	medium	moderate	-
 //packages/daemon/internal/corerun:corerun_test	medium	moderate	-
+//packages/daemon/internal/daemon:daemon_blocked_scratch_dispatch_test	medium	moderate	120	//packages/daemon/internal/daemon:daemon_test_shard_110
 //packages/daemon/internal/daemon:daemon_delivered_end_timeout_test	medium	moderate	120	//packages/daemon/internal/daemon:daemon_test_shard_112
 //packages/daemon/internal/daemon:daemon_kept_property_test	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_mark_launch_test	medium	moderate	120	//packages/daemon/internal/daemon:daemon_test_shard_111
@@ -857,7 +858,6 @@
 //packages/envoy/internal/dispatch/modeltest:modeltest_test	medium	moderate	-
 //packages/envoy/internal/dispatch/openapifiles:openapifiles_test	medium	moderate	-
 //packages/envoy/internal/dispatch/outbox:outbox_alone_test	large	long	600
-//packages/envoy/internal/dispatch/outbox:outbox_expects_reply_test	medium	moderate	300
 //packages/envoy/internal/dispatch/outbox:outbox_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/outbox:outbox_test
 //packages/envoy/internal/dispatch/outbox:outbox_test_shard_2	medium	moderate	300
 //packages/envoy/internal/dispatch/pmdoc/gen:differential	medium	moderate	180
@@ -895,7 +895,7 @@
 //packages/envoy/internal/dispatch/store/peoplestore:peoplestore_test	medium	moderate	-
 //packages/envoy/internal/dispatch/store/projectowners:projectowners_test	medium	moderate	-
 //packages/envoy/internal/dispatch/store/storetest/hubtest:hubtest_test	medium	moderate	-
-//packages/envoy/internal/dispatch/store/storetest:storetest_test	medium	eternal	1800
+//packages/envoy/internal/dispatch/store/storetest:storetest_test_shard_1	medium	eternal	1800	//packages/envoy/internal/dispatch/store/storetest:storetest_test
 //packages/envoy/internal/dispatch/store:store_test_shard_1	medium	eternal	1800	//packages/envoy/internal/dispatch/store:store_test
 //packages/envoy/internal/dispatch/store:store_test_shard_10	medium	eternal	1800
 //packages/envoy/internal/dispatch/store:store_test_shard_11	medium	eternal	1800

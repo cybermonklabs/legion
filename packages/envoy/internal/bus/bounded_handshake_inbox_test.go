@@ -90,7 +90,10 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("control: flush the client's connection: %v", err)
 	}
-	untilPending(t, forward.replies, "the stream's acknowledgement to reach the forward's inbox")
+	testwait.Until(t, "the stream's acknowledgement to reach the forward's inbox (the last read is how many messages the inbox held)", func() (int, bool) {
+		held := len(forward.arrived)
+		return held, held > 0
+	})
 	if subscribed := conn.NumSubscriptions() - before; subscribed < 3 {
 		t.Fatalf("control: the requests hold %d subscriptions on the connection, want their three inboxes", subscribed)
 	}

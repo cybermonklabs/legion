@@ -17,12 +17,16 @@ func ScanCommentDelivery(row pgx.Row, extra ...any) (model.CommentDelivery, erro
 		&attempt.EnvelopeID, &attempt.Duplicate, &attempt.State, &attempt.Error, &attempt.ResolveError,
 		&attempt.ReplyID, &attempt.CreatedAt, &attempt.RequestedBy, &attempt.AcceptedAt, &attempt.AcceptedAs,
 		&attempt.WithdrawnAt, &attempt.Urgency, &attempt.ConnectedOnly, &attempt.CommandOutcome,
-		&attempt.QueuesUnknownSession,
+		&attempt.QueuesUnknownSession, &attempt.WriteReceipt, &attempt.WriteReceiptAt,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.CommentDelivery{}, err
 	}
 	return attempt, nil
+}
+
+func AttemptIsFor(attemptSession, session string) bool {
+	return attemptSession != "" && attemptSession == session
 }
 
 func LoadCommentDelivery(ctx context.Context, q core.Queryer, commentID, target string, attemptNumber int) (model.CommentDelivery, error) {
