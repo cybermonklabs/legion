@@ -168,7 +168,7 @@ func (s *reachStand) makesReachStores(t *testing.T) {
 		made = append(made, declared)
 	}
 	for _, stream := range made {
-		stream.MaxBytes = -1
+		stream.MaxBytes = 1 << 50
 		testnats.CreateStreamOn(t, s.maker(stream.Name), stream)
 	}
 
