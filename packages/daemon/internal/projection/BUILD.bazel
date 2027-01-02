@@ -74,6 +74,7 @@ go_test(
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",

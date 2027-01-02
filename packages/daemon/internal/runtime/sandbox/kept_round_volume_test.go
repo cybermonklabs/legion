@@ -517,15 +517,28 @@ func scopedCodexIssueInANewTree(t *testing.T, ready, carried bool) {
 		}
 		assertRetained(old.Sandbox.PodUID, sandboxTree, testTree, from)
 		if carried && ready {
-			if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &old}, stillDue); err != nil {
+			spec.DefaultBranch = "release/carried"
+			if err := g.r.ReplaceIssuePodInRepository(g.ctx, spec.Issue, old.Sandbox.PodUID, to, spec.DefaultBranch, func(ctx context.Context) error {
+				return g.r.CheckIssueRepositoryCache(ctx, spec.Issue, to)
+			}); err != nil {
 				t.Fatalf("the round for the new repository: %v", err)
+			}
+			pod := g.pod(old.Sandbox.Name)
+			if pod == nil || string(pod.UID) == old.Sandbox.PodUID {
+				t.Fatalf("the round left pod %+v, want a successor to %s", pod, old.Sandbox.PodUID)
+			}
+			assertRetained(string(pod.UID), spec.Tree, spec.Tree, to)
+			if branch, _ := initFlag(pod.Spec, "--default-branch"); branch != spec.DefaultBranch {
+				t.Fatalf("replacement pod uses default branch %q, want %q", branch, spec.DefaultBranch)
+			}
+			if got := g.sandbox(pod.Name).Annotations[roundDisplacedAnnotation]; got != old.Sandbox.PodUID {
+				t.Fatalf("replacement displaced pod %q, want %q", got, old.Sandbox.PodUID)
 			}
 			spec = nextGeneration(spec, 3)
 			after, err := g.r.Resume(g.ctx, &old, spec)
-			if err != nil || after.Sandbox == nil || after.Sandbox.PodUID == old.Sandbox.PodUID {
-				t.Fatalf("the launch after the round = %+v, %v, want a new pod", after, err)
+			if err != nil || after.Sandbox == nil || after.Sandbox.PodUID != string(pod.UID) {
+				t.Fatalf("the launch after the round = %+v, %v, want the replacement pod %s", after, err, pod.UID)
 			}
-			assertRetained(after.Sandbox.PodUID, spec.Tree, spec.Tree, to)
 			g.eventually("the new pod's launcher to accept the resumed generation", func() bool {
 				state, connected := g.r.launchers.State(spec.Claim, after.Sandbox.PodUID)
 				return connected && state.Child != nil && state.Child.Generation == spec.Generation

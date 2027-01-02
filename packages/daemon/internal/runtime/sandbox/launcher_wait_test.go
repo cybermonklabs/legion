@@ -18,12 +18,37 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
+
+func requireLauncherTimeout(t *testing.T, err error, token claim.Token, want time.Duration) string {
+	t.Helper()
+	var failure *fault.Error
+	if !errors.As(err, &failure) || failure.Boundary != fault.WorkerRuntimeBoundary || failure.Op != fault.RegisterWorker ||
+		failure.Class != fault.Transient || failure.Code != "RegistrationTimeout" || failure.Err == nil ||
+		!strings.Contains(err.Error(), "wait for its role launcher: "+failure.Error()) {
+		t.Fatalf("launch = %v, want a transient registration timeout waiting for the role launcher", err)
+	}
+	detail := failure.Err.Error()
+	wait, timeout := strings.CutPrefix(detail, "timed out after ")
+	duration, launcher, waiting := strings.Cut(wait, " waiting for role launcher ")
+	got, _, _ := strings.Cut(launcher, ";")
+	if !timeout || !waiting || got != string(token) {
+		t.Fatalf("registration failure = %q, want a timeout waiting for role launcher %s", detail, token)
+	}
+	if elapsed, err := time.ParseDuration(duration); err != nil || elapsed <= 0 {
+		t.Fatalf("registration failure = %q, want a positive wait", detail)
+	}
+	if want > 0 && duration != want.String() {
+		t.Fatalf("registration failure = %q, want a timeout after %s", detail, want)
+	}
+	return detail
+}
 
 func initializing(p *corev1.Pod) {
 	p.Status = corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: []corev1.ContainerStatus{
@@ -269,10 +294,7 @@ func TestALaunchGivesUpTheBootTimeoutAfterItsPodStopsProvisioning(t *testing.T) 
 	g.stepTo(fc, lastProvisioned.Add(g.r.bootTimeout), l.ended)
 
 	err := testwait.Receive(t, "the launch", l.result)
-	want := "wait for its role launcher: timed out after " + (2*g.r.bootTimeout + time.Second).String() + " waiting for role launcher " + string(spec.Claim)
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("Spawn = %v, want %q", err, want)
-	}
+	requireLauncherTimeout(t, err, spec.Claim, 2*g.r.bootTimeout+time.Second)
 	if waited := l.endedAt.Sub(lastProvisioned); waited < g.r.bootTimeout-2*recheckInterval {
 		t.Fatalf("the launch gave up %s after its pod provisioned, want about the boot timeout %s", waited, g.r.bootTimeout)
 	}
@@ -454,10 +476,7 @@ func TestALaunchReplacesAPodItsNodeNeverStartedOncePastTheBootTimeout(t *testing
 			stuck := g.pod(name).UID
 			g.givesUpAt(fc, g.launcherWaitBegun(fc, g.r.bootTimeout), g.r.bootTimeout, func() bool { return len(result) > 0 }, "the launch for a pod that never started")
 			err := testwait.Receive(t, "the launch for a pod that never started", result)
-			want := "wait for its role launcher: timed out after " + g.opts.BootTimeout.String()
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("Spawn = %v, want %q, the failure the supervisor charges", err, want)
-			}
+			requireLauncherTimeout(t, err, spec.Claim, g.opts.BootTimeout)
 			g.r.clock = was
 
 			g.advance(tc.aged)
@@ -555,7 +574,7 @@ func TestALaunchThatGivesUpOnWorkspaceInitNamesTheRepositorysCache(t *testing.T)
 
 	err := testwait.Receive(t, "the launch", l.result)
 	want := "; its workspace-init is still running; the repository cache of " + spec.Repository.String() + ", which workspace-init fills the clone from, is "
-	if err == nil || !strings.Contains(err.Error(), "wait for its role launcher: timed out after") || !strings.Contains(err.Error(), want) {
+	if !strings.Contains(requireLauncherTimeout(t, err, spec.Claim, 0), want) {
 		t.Fatalf("Spawn = %v, want the launcher wait's timeout naming workspace-init and %q", err, want)
 	}
 }
@@ -649,7 +668,7 @@ func TestIssueBlockWorkKeptPodWaitsOnItsCheckoutRestartsSinceItsGuestVMStarted(t
 	g.stepTo(fc, l.began.Add(launcherBackstop(start, g.r.bootTimeout, bound)), l.ended)
 	err := testwait.Receive(t, "the launch", l.result)
 	const fetching = "; its workspace-init is starting again, restarted 0 times"
-	if err == nil || !strings.Contains(err.Error(), "wait for its role launcher: timed out after") || !strings.Contains(err.Error(), fetching) {
+	if !strings.Contains(requireLauncherTimeout(t, err, spec.Claim, 0), fetching) {
 		t.Fatalf("Spawn = %v, want the launcher wait's timeout naming the checkout's restarts since its guest VM started, %q", err, fetching)
 	}
 }
@@ -908,10 +927,7 @@ func TestAKeptVolumePodWaitsOutADetach(t *testing.T) {
 			}
 			g.stepTo(fc, l.began.Add(tc.want), l.ended)
 			err := testwait.Receive(t, "the launch", l.result)
-			want := "wait for its role launcher: timed out after " + tc.want.String() + " waiting for role launcher " + string(spec.Claim)
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("Spawn = %v, want %q", err, want)
-			}
+			requireLauncherTimeout(t, err, spec.Claim, tc.want)
 			if kept := ownsKeptVolume(g.sandbox(l.name)); kept != tc.keeps {
 				t.Fatalf("the issue's Sandbox owns a kept volume: %t, want %t", kept, tc.keeps)
 			}

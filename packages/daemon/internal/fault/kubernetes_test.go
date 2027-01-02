@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -173,3 +177,54 @@ func TestKubernetesCodeIsTheStatusCodeInTheChainOrZero(t *testing.T) {
 		}
 	}
 }
+
+func TestKubernetesLaunchTransportFailures(t *testing.T) {
+	t.Parallel()
+	status := func(code int, reason metav1.StatusReason, message string) error {
+		return &apierrors.StatusError{ErrStatus: metav1.Status{Code: int32(code), Reason: reason, Message: message}}
+	}
+	for _, tc := range []struct {
+		name  string
+		err   error
+		class fault.Class
+		code  string
+	}{
+		{"connection refused", &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}, fault.Transient, "ConnectionRefused"},
+		{"connection reset", &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}, fault.Transient, "ConnectionReset"},
+		{"EOF", io.EOF, fault.Transient, "EOF"},
+		{"unexpected EOF", io.ErrUnexpectedEOF, fault.Transient, "UnexpectedEOF"},
+		{"i/o timeout", &net.OpError{Op: "read", Net: "tcp", Err: syscall.ETIMEDOUT}, fault.Transient, "TransportTimeout"},
+		{"net.Error timeout", launchNetTimeout("client timed out awaiting headers"), fault.Transient, "TransportTimeout"},
+		{"TLS handshake timeout", launchNetTimeout("net/http: TLS handshake timeout"), fault.Transient, "TLSHandshakeTimeout"},
+		{"HTTP/2 GOAWAY", errors.New("http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=NO_ERROR, debug=\"\""), fault.Transient, "HTTP2GoAway"},
+		{"HTTP/2 lost connection", errors.New("http2: client connection lost"), fault.Transient, "HTTP2ConnectionLost"},
+		{"context deadline", context.DeadlineExceeded, fault.Transient, "DeadlineExceeded"},
+		{"HTTP 500 with no reason", status(500, "", "internal server error"), fault.Transient, "500"},
+		{"HTTP 502 with no reason", status(502, "", "bad gateway"), fault.Transient, "502"},
+		{"HTTP 503", apierrors.NewServiceUnavailable("server unavailable"), fault.Transient, "ServiceUnavailable"},
+		{"HTTP 504 with an unfamiliar reason", status(504, "GatewayTimeout", "upstream timed out"), fault.Transient, "504"},
+		{"HTTP 429", apierrors.NewTooManyRequests("retry later", 1), fault.Transient, "TooManyRequests"},
+		{"unauthorized", apierrors.NewUnauthorized("credentials refused"), fault.Permanent, "Unauthorized"},
+		{"forbidden", status(403, metav1.StatusReasonForbidden, "RBAC refused the request"), fault.Permanent, "Forbidden"},
+		{"invalid", status(422, metav1.StatusReasonInvalid, "the manifest is invalid"), fault.Permanent, "Invalid"},
+		{"webhook denied with HTTP 500", status(500, metav1.StatusReasonForbidden, "admission webhook denied the request"), fault.Permanent, "admission_denied"},
+		{"unknown response", status(418, "", "unexpected response"), fault.Permanent, "418"},
+		{"unknown local error", errors.New("the request could not be encoded"), fault.Permanent, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cause := fmt.Errorf("update the boot Secret: %w", &url.Error{Op: "Put", URL: "https://192.0.2.1", Err: tc.err})
+			err := fault.KubernetesLaunchError(fault.KubeSecretUpdate, cause)
+			var got *fault.Error
+			if !errors.As(err, &got) {
+				t.Fatalf("launch error = %v, want a Kubernetes infrastructure fault", err)
+			}
+			checkFault(t, got, fault.KubernetesBoundary, fault.KubeSecretUpdate, tc.class, tc.code, cause)
+		})
+	}
+}
+
+type launchNetTimeout string
+
+func (e launchNetTimeout) Error() string   { return string(e) }
+func (e launchNetTimeout) Timeout() bool   { return true }
+func (e launchNetTimeout) Temporary() bool { return true }

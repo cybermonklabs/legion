@@ -1196,10 +1196,13 @@ func fixtureRows() []planRow {
 				return err
 			},
 		},
-		one("internal/store projectReleaseStopSet 1", liveOf(planLive), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.ProjectReleaseStopSet(ctx, "legion")
-			return err
-		}),
+		one("internal/store projectReleaseStopSet 1",
+			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: planLive},
+				pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: 0}),
+			func(ctx context.Context, f *planFixture) error {
+				_, err := f.st.ProjectReleaseStopSet(ctx, "legion")
+				return err
+			}),
 	}
 }
 

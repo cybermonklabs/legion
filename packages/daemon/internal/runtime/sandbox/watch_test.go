@@ -3,6 +3,8 @@ package sandbox
 import (
 	"context"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +16,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -108,7 +112,11 @@ func TestAnObservationCarriesTheRecordedIncarnation(t *testing.T) {
 	t.Run("gone", func(t *testing.T) {
 		g := newRig(t, []k8sruntime.Object{runningSandbox(t, workerToken, claim.RoleTester), runningPod(workerToken, recorded, claim.RoleTester)},
 			withoutController())
-		g.reportLauncher(workerToken, shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42}})
+		session := g.r.launchers.Accept(workerToken, launcherIssue(workerToken), g.keptSince(workerToken),
+			shimwire.LauncherHello{LauncherID: "test-" + string(workerToken), PodUID: recorded})
+		launcher, _ := serveLauncherPipe(t, session)
+		sendFrame(t, launcher, launcherFirstState(1))
+		g.eventually("the launcher to report its running child", session.Ready)
 		observations, err := g.r.Observe(g.ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -127,6 +135,17 @@ func TestAnObservationCarriesTheRecordedIncarnation(t *testing.T) {
 		if obs := nextChange(t, observations, first); obs.Kind != runtime.Gone || obs.Locator != loc {
 			t.Fatalf("%s at %+v, want Gone at the recorded locator", obs.Kind, obs.Locator)
 		}
+		if ended, err := g.r.TaskScopeEnd(g.ctx, loc, 1); err != nil || ended {
+			t.Fatalf("the failed pod alone proved scope end: %t, %v", ended, err)
+		}
+		sendFrame(t, launcher, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: 137, ScopeEnded: true}})
+		if final := next(t, observations); final.Kind != runtime.Gone || final.Locator != loc {
+			t.Fatalf("%s at %+v, want Gone at the recorded locator on scope closure", final.Kind, final.Locator)
+		}
+		g.eventually("the watch to forget the closed generation", func() bool {
+			_, ok := g.r.recorded(workerToken)
+			return !ok
+		})
 		g.update(g.pod(SandboxName(workerToken)), func(p *corev1.Pod) { p.Labels["touched"] = "yes" })
 		quiet(t, observations, 200*time.Millisecond)
 	})
@@ -180,6 +199,22 @@ func TestALaunchersReportOfAnExitIsObservedWhenItArrives(t *testing.T) {
 	if obs.Kind != runtime.Gone || obs.Locator != loc || !strings.Contains(obs.Detail, "reports generation 1 exited (code 1") {
 		t.Fatalf("%s at %+v (%s), want Gone at the recorded locator for the exit the launcher reported", obs.Kind, obs.Locator, obs.Detail)
 	}
+	if ended, err := g.r.TaskScopeEnd(g.ctx, loc, 1); err != nil || ended {
+		t.Fatalf("early exit proved scope end: %t, %v", ended, err)
+	}
+	sendFrame(t, launcher, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: 1, ScopeEnded: true}})
+	select {
+	case final := <-observations:
+		if final.Locator != loc || final.Kind != runtime.Gone {
+			t.Fatalf("observation at final closure = %+v", final)
+		}
+	case <-time.After(testwait.Bounded(t, 2*time.Second, time.Second)):
+		t.Fatal("the watch dropped the generation before its final scope report")
+	}
+	g.eventually("the watch to forget the closed generation", func() bool {
+		_, ok := g.r.recorded(workerToken)
+		return !ok
+	})
 }
 
 func TestAPodKilledWhileNoRuntimeRanIsGoneAtReadoption(t *testing.T) {
@@ -301,9 +336,26 @@ func TestSuspendTakesTheClaimOutOfTheWatch(t *testing.T) {
 
 func TestAVerdictEvaluatedAcrossSuspendIsNotDelivered(t *testing.T) {
 	t.Parallel()
+	reading := make(chan struct{})
+	allowRead, resumeRead := context.WithCancel(t.Context())
+	defer resumeRead()
+	var once sync.Once
+	logServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		once.Do(func() { close(reading) })
+		select {
+		case <-allowRead.Done():
+			w.WriteHeader(http.StatusOK)
+		case <-req.Context().Done():
+		}
+	}))
+	t.Cleanup(logServer.Close)
+	logs, err := corev1client.NewForConfig(&rest.Config{Host: logServer.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
 	g := newRig(t, []k8sruntime.Object{runningSandbox(t, workerToken, claim.RoleTester), runningPod(workerToken, recorded, claim.RoleTester)},
-		withoutController())
-	g.reportLauncher(workerToken, shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42}})
+		withoutController(), func(g *rig, _ *Options) { g.podLogs = logs })
+	g.connectRunning(workerToken, 1)
 	observations, err := g.r.Observe(g.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -316,16 +368,6 @@ func TestAVerdictEvaluatedAcrossSuspendIsNotDelivered(t *testing.T) {
 	if first.Kind != runtime.Alive {
 		t.Fatalf("%s, want Alive", first.Kind)
 	}
-	reading, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	g.kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
-		if action.GetSubresource() != "log" {
-			return false, nil, nil
-		}
-		once.Do(func() { close(reading) })
-		<-release
-		return false, nil, nil
-	})
 	g.update(g.pod(SandboxName(workerToken)), func(p *corev1.Pod) {
 		p.Status = corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{terminated(workerContainer, 143, "Error")}}
 	})
@@ -345,7 +387,7 @@ func TestAVerdictEvaluatedAcrossSuspendIsNotDelivered(t *testing.T) {
 	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
-	close(release)
+	resumeRead()
 	quiet(t, observations, 300*time.Millisecond)
 }
 

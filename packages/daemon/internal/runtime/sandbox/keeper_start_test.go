@@ -28,9 +28,9 @@ func TestClaudeKeeperStartCarriesItsStableClaimAndGeneration(t *testing.T) {
 		if !ok {
 			t.Fatalf("the launcher reads %T, want a launcher_start", frame)
 		}
-		if start.Claim == "" || start.Claim != string(spec.Claim) || start.Generation != spec.Generation || start.TaskScope != scoped {
-			t.Fatalf("the launcher reads claim %q at generation %d, task scope %t; want %q at %d, %t",
-				start.Claim, start.Generation, start.TaskScope, spec.Claim, spec.Generation, scoped)
+		if start.Claim == "" || start.Claim != string(spec.Claim) || start.Generation != spec.Generation || !start.TaskScope {
+			t.Fatalf("the launcher reads claim %q at generation %d, task scope %t; want %q at %d with scope tracking",
+				start.Claim, start.Generation, start.TaskScope, spec.Claim, spec.Generation)
 		}
 		if err := start.Validate(); err != nil {
 			t.Fatal(err)

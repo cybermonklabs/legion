@@ -47,8 +47,8 @@ func (m *Machine) markStartGeneration() {
 	m.startMu.Unlock()
 }
 
-func (m *Machine) recordCutStartWithoutProcess(starting context.Context, err error) {
-	if err == nil || !errors.Is(err, runtime.ErrNoProcessStarted) || !errors.Is(context.Cause(starting), ErrStartCutShort) {
+func (m *Machine) recordCutStartWithoutProcess(starting context.Context, err error, noProcessStarted bool) {
+	if !noProcessStarted || !errors.Is(context.Cause(starting), ErrStartCutShort) {
 		return
 	}
 	m.startMu.Lock()

@@ -37,7 +37,7 @@ type failedPodRig struct {
 func newFailedPodRig(t *testing.T) *failedPodRig {
 	t.Helper()
 	r := &failedPodRig{t: t, failures: &podFailures{}, pool: isolatedOutboxPool(t), now: time.Now().UTC().Truncate(time.Microsecond)}
-	r.w = &workflowRuntime{log: quietLogger(), life: t.Context(), pool: r.pool, records: record.NewStore(), limits: supervise.Limits{LaunchFailures: 3}}
+	r.w = &workflowRuntime{log: quietLogger(), life: t.Context(), pool: r.pool, records: record.NewStore(), projectID: "legion", limits: supervise.Limits{LaunchFailures: 3}}
 	r.failures.workflow.Store(r.w)
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
 		if _, err := r.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
@@ -1001,7 +1001,9 @@ func TestAnIssuePodWaitingForCapacityTellsTheControllerOnce(t *testing.T) {
 		}
 	}
 	deliver()
-	rig.failures.workflow.Store(&workflowRuntime{log: quietLogger(), life: ctx, pool: rig.pool, records: record.NewStore(), limits: deps.Limits})
+	rig.failures.workflow.Store(&workflowRuntime{
+		log: quietLogger(), life: ctx, pool: rig.pool, records: record.NewStore(), projectID: "legion", limits: deps.Limits,
+	})
 	retry()
 	deliver()
 	sent := listener.publishes()
@@ -1019,5 +1021,100 @@ func TestAnIssuePodWaitingForCapacityTellsTheControllerOnce(t *testing.T) {
 	}
 	if rig.stopped(issue) {
 		t.Error("the capacity wait stopped the issue's pod tries")
+	}
+}
+
+func TestCapacityWaitsTellTheProjectControllerAfterEachStreak(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const issue = "LEGION-1"
+	r := newFailedPodRig(t)
+	r.seedIssues()
+	st := outboxTreeStore(t, r.pool, issue)
+	token := mustClaimToken(t, issue, claim.RoleImplementer)
+	c, found, err := st.ReadClaim(ctx, token)
+	if err != nil || !found {
+		t.Fatalf("read %s: found=%t, %v", token, found, err)
+	}
+	put := func() {
+		t.Helper()
+		if _, err := st.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fail := func(detail string) {
+		t.Helper()
+		r.now = r.now.Add(time.Second)
+		c.InfrastructureFailure = &supervise.InfrastructureFailure{
+			ID: r.now.String(), Stage: fault.RegisterWorker, Boundary: fault.WorkerRuntimeBoundary,
+			Class: fault.Transient.String(), Code: "RegistrationTimeout", Cause: supervise.CauseNeverRegistered,
+			Detail: detail, At: r.now,
+		}
+		c.InfrastructureChanged = true
+		put()
+	}
+	wait := func() {
+		t.Helper()
+		r.now = r.now.Add(time.Second)
+		if err := r.failures.failed(ctx, runtime.PodFailure{
+			Issue: issue, Claim: token, Pod: "agents/legion-legion-1", PodUID: "uid-same-pod", At: r.now,
+			Cause: "Insufficient cpu", WaitingForCapacity: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(count, notices int) {
+		t.Helper()
+		var got, sent, pods int
+		err := r.pool.QueryRow(ctx, `select (state->>'failures')::int,
+			(select count(*) from outbox where payload->>'kind' = $1),
+			(select count(*) from processed_events where source = 'pod-capacity-told' and event_id = $2)
+			from core_obligation_tables where core = 'worker-infrastructure' and project = 'LEGION'`,
+			record.InfrastructureFailuresNotice, issue+"/uid-same-pod").Scan(&got, &sent, &pods)
+		if err != nil || got != count || sent != notices || pods != 1 {
+			t.Fatalf("failure streak=%d general notices=%d pod receipts=%d, %v; want %d, %d, 1", got, sent, pods, err, count, notices)
+		}
+	}
+	lastNotice := func(detail string) {
+		t.Helper()
+		var gotIssue, reason string
+		err := r.pool.QueryRow(ctx, `select issue, payload->>'reason' from outbox where payload->>'kind' = $1 order by id desc limit 1`,
+			record.InfrastructureFailuresNotice).Scan(&gotIssue, &reason)
+		if err != nil || gotIssue != issue || !strings.Contains(reason, detail) {
+			t.Fatalf("general notice for %q: %q, %v; want issue %q and reason containing %q", gotIssue, reason, err, issue, detail)
+		}
+	}
+	fail("an older registration refused")
+	wait()
+	fail("the latest registration refused")
+	wait()
+	wait()
+	want(5, 0)
+	fail("the sixth failure was a registration refusal")
+	want(6, 1)
+	lastNotice("the sixth failure was a registration refusal")
+	fail("a later failure after the notice")
+	want(6, 1)
+
+	c.InfrastructureChanged, c.InfrastructureFailure = false, nil
+	c.State = supervise.StateRegistered
+	put()
+	c.State, c.LastReady, c.InfrastructureChanged = supervise.StateReady, r.now.Add(time.Second), true
+	put()
+	c.State = supervise.StateQueued
+	want(0, 1)
+	for range 5 {
+		wait()
+	}
+	want(5, 1)
+	wait()
+	want(6, 2)
+	lastNotice("Insufficient cpu")
+	wait()
+	want(6, 2)
+	fail("a second failure after the notice")
+	want(6, 2)
+	if got := controllerNoticeRows(t, r.pool); got != 3 {
+		t.Fatalf("controller notices=%d, want one exact pod notice and two distinct general notices", got)
 	}
 }

@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
@@ -558,13 +559,32 @@ func TestALaunchReplacesTheIssueSandboxOfTheSupersededDiskShape(t *testing.T) {
 	}
 }
 
+func suspendForLaunch(t *testing.T, g *rig, name string) {
+	t.Helper()
+	s, err := g.r.suspendOver(g.ctx, g.sandbox(name), g.pod(name), daemonEnd{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.r.awaitPodGone(g.ctx, s, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func previousIssuePod(name, owner string, labels map[string]string) *corev1.Pod {
+	pod := podObject(name, "uid-pod-old", owner, labels, runningStatus())
+	pod.Spec.InitContainers = []corev1.Container{{Name: initContainer, Command: []string{
+		"legion", "workspace-init", "provision", "--issue", testTree, "--repo", "sjawhar/legion-smoke", "--default-branch", "main",
+	}}}
+	return pod
+}
+
 func supersededIssue(t *testing.T, options ...rigOption) *rig {
 	t.Helper()
 	name := SandboxName(workerToken)
 	labels := claimLabels(claim.RoleTester)
 	g := newRig(t, []k8sruntime.Object{
 		withSupersededDisk(t, sandboxObject(t, name, "uid-sandbox-superseded", modeRunning, labels)),
-		podObject(name, "uid-pod-old", "uid-sandbox-superseded", labels, runningStatus()),
+		previousIssuePod(name, "uid-sandbox-superseded", labels),
 	}, options...)
 	g.suspendDelay.Store(int64(50 * time.Millisecond))
 	return g
@@ -648,8 +668,9 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 			}
 			r2 := restartedOver(t, g, loc, logged(log, keeping))
 			roundOver(t, g, r2, loc)
+			displaced := string(g.pod(name).UID)
 			g.clearActions()
-			remade(t, g, resumeTester(t, g, r2, loc), s.UID, loc.Sandbox.PodUID, true, log, replacedToKeepVolume)
+			remade(t, g, resumeTester(t, g, r2, loc), s.UID, displaced, true, log, replacedToKeepVolume)
 		})
 	}
 
@@ -663,8 +684,9 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 		}
 		r2 := restartedOver(t, g, loc, logged(log, sandboxBlock(SandboxMicroVM)))
 		roundOver(t, g, r2, loc)
+		displaced := string(g.pod(name).UID)
 		g.clearActions()
-		remade(t, g, resumeTester(t, g, r2, loc), s.UID, loc.Sandbox.PodUID, false, log, replacedToKeepNone)
+		remade(t, g, resumeTester(t, g, r2, loc), s.UID, displaced, false, log, replacedToKeepNone)
 	})
 
 	for row, tc := range map[string]struct {
@@ -692,12 +714,13 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 				log := &logBuffer{}
 				g := newRig(t, []k8sruntime.Object{
 					tc.template(t, sandboxObject(t, name, "uid-sandbox-other", modeRunning, labels)),
-					podObject(name, "uid-pod-old", "uid-sandbox-other", labels, runningStatus()),
+					previousIssuePod(name, "uid-sandbox-other", labels),
 				}, withOptions(logged(log, keeping)))
 				g.suspendDelay.Store(int64(50 * time.Millisecond))
 				roundOver(t, g, g.r, sandboxLocator(workerToken, "uid-pod-old"))
+				displaced := string(g.pod(name).UID)
 				g.clearActions()
-				remade(t, g, g.spawn(workerSpec(t)), "uid-sandbox-other", "uid-pod-old", true, log, tc.reason)
+				remade(t, g, g.spawn(workerSpec(t)), "uid-sandbox-other", displaced, true, log, tc.reason)
 			})
 		}
 	}
@@ -1921,9 +1944,7 @@ func TestAFailedLauncherBindingReadNeverLeavesASupervisedRoleChildRunning(t *tes
 	if err == nil || !strings.Contains(err.Error(), "read its pod's launcher bindings") {
 		t.Fatalf("StaleAddress = %v, want the binding-read failure", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-		t.Fatalf("claim after the persistent failures = %+v, want exhausted with three launch failures and no locator", got)
-	}
+	checkBindingTimeout(t, machine.Claim(), store.claim)
 	if recorded, found := g.r.recorded(spec.Claim); found {
 		t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
 	}
@@ -1931,8 +1952,15 @@ func TestAFailedLauncherBindingReadNeverLeavesASupervisedRoleChildRunning(t *tes
 	if !connected || state.Child != nil {
 		t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 	}
-	if stored := store.claim; stored.State != supervise.StateExhausted || stored.Locator != nil {
-		t.Errorf("stored claim after failure = %+v, want exhausted with no locator", stored)
+}
+
+func checkBindingTimeout(t *testing.T, claims ...supervise.Claim) {
+	t.Helper()
+	for _, c := range claims {
+		if c.State != supervise.StateLaunching || c.Budgets.LaunchFailures != 0 || c.Locator != nil ||
+			c.InfrastructureFailure == nil || c.InfrastructureFailure.Code != "DeadlineExceeded" {
+			t.Errorf("launcher binding timeout left state %s, %d charged failures, locator %+v and fault %+v", c.State, c.Budgets.LaunchFailures, c.Locator, c.InfrastructureFailure)
+		}
 	}
 }
 
@@ -1941,6 +1969,8 @@ func TestAnAPIServerThrottleOnTheAddressRecordSpendsNoLaunchBudget(t *testing.T)
 	for name, tc := range map[string]struct {
 		answer  func(refused int32) error
 		err     string
+		class   fault.Class
+		code    string
 		refused func(int32) bool
 		want    string
 	}{
@@ -1957,28 +1987,35 @@ func TestAnAPIServerThrottleOnTheAddressRecordSpendsNoLaunchBudget(t *testing.T)
 			},
 			refused: func(n int32) bool { return n == 5 }, want: "5",
 		},
-		"a refusal of the record, charged once per try": {
+		"a permanent refusal of the record": {
 			answer: func(int32) error {
 				return apierrors.NewForbidden(sandboxGVR.GroupResource(), SandboxName(workerToken), errors.New("the daemon's identity may not patch it"))
 			},
 			err:     "record the addresses its generation is handed",
-			refused: func(n int32) bool { return n == 3 }, want: "3, once per charged try",
+			class:   fault.Permanent,
+			code:    "Forbidden",
+			refused: func(n int32) bool { return n == 1 }, want: "one permanent refusal, with no retry",
 		},
-		"a throttle past the launch's deadline, charged once per try": {
+		"a throttle past the launch's deadline": {
 			answer:  func(int32) error { return apierrors.NewInternalError(errors.New(etcdThrottle)) },
 			err:     "etcdserver: throttle: too many requests",
-			refused: func(n int32) bool { return n > 3 }, want: "more than 3, each try sending it again while the throttle lasted",
+			class:   fault.Transient,
+			code:    "InternalError",
+			refused: func(n int32) bool { return n > 3 }, want: "more than 3 during the first try while the throttle lasted",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			g := newRig(t, nil, withTestBootTimeout())
 			spec := workerSpec(t)
-			machine, _, _ := supervisedSandboxMachine(t, g, spec)
+			machine, retry := sandboxRelaunchMachine(t, g, spec, supervise.Claim{
+				Token: spec.Claim, Project: spec.Project, Tree: spec.Tree, Issue: spec.Issue, Role: spec.Role, State: supervise.StateQueued,
+			}, time.Minute)
 			first := startSupervisedSandboxRole(t, g, machine, spec, resumeSession)
 			var refused atomic.Int32
+			var recovered atomic.Bool
 			g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-				if !strings.Contains(string(a.(k8stesting.PatchAction).GetPatch()), addressesAnnotation(claim.RoleTester)) {
+				if recovered.Load() || !strings.Contains(string(a.(k8stesting.PatchAction).GetPatch()), addressesAnnotation(claim.RoleTester)) {
 					return false, nil, nil
 				}
 				answer := tc.answer(refused.Load())
@@ -1994,23 +2031,48 @@ func TestAnAPIServerThrottleOnTheAddressRecordSpendsNoLaunchBudget(t *testing.T)
 				t.Fatalf("the relaunch took %s, want its tries bounded by the two-second boot timeout", elapsed)
 			}
 			got := machine.Claim()
-			if tc.err == "" {
-				if err != nil {
-					t.Fatalf("relaunch: %v", err)
-				}
-				if got.State == supervise.StateFailed || got.Budgets.LaunchFailures != 0 || got.Locator == nil {
-					t.Fatalf("claim after the relaunch = %+v, want launched with no launch failure", got)
-				}
-			} else {
-				if err == nil || !strings.Contains(err.Error(), tc.err) {
-					t.Fatalf("relaunch = %v, want %q", err, tc.err)
-				}
-				if got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-					t.Fatalf("claim after the relaunch = %+v, want exhausted with three launch failures", got)
-				}
-			}
 			if n := refused.Load(); !tc.refused(n) {
 				t.Fatalf("the server refused %d address records, want %s", n, tc.want)
+			}
+			if got.Generation != 2 || got.Budgets != (supervise.Budgets{}) {
+				t.Fatalf("relaunch reached generation %d with budgets %+v, want generation 2 without charge", got.Generation, got.Budgets)
+			}
+			if tc.err == "" {
+				if err != nil || got.State != supervise.StateLaunching || got.Locator == nil || got.Locator.Sandbox == nil ||
+					got.Locator.Sandbox.Generation != 2 || got.InfrastructureFailure != nil || retry.fire != nil {
+					t.Fatalf("relaunch = %v, state %s, locator %+v, fault %+v, retry %t, want generation 2 started without a retry",
+						err, got.State, got.Locator, got.InfrastructureFailure, retry.fire != nil)
+				}
+				return
+			}
+			if !errors.Is(err, runtime.ErrNoProcessStarted) || !strings.Contains(err.Error(), tc.err) ||
+				!strings.Contains(err.Error(), "record the addresses its generation is handed") {
+				t.Fatalf("relaunch = %v, want %q before any process started", err, tc.err)
+			}
+			f := got.InfrastructureFailure
+			if got.Locator != nil || f == nil || f.Boundary != fault.KubernetesBoundary || f.Stage != fault.LaunchWorker ||
+				f.Class != tc.class.String() || f.Code != tc.code || f.Cause != supervise.CauseLaunchRefused || f.Retry != 0 ||
+				!strings.Contains(f.Detail, tc.err) {
+				t.Fatalf("locator %+v and fault %+v, want no locator and %s %s recording the addresses", got.Locator, f, tc.class, tc.code)
+			}
+			if tc.class == fault.Permanent {
+				if !apierrors.IsForbidden(err) || got.State != supervise.StateFailed || got.FailureCause != supervise.CauseLaunchRefused ||
+					got.PermanentInfrastructureFailure() == nil || retry.fire != nil {
+					t.Fatalf("relaunch = %v, state %s, cause %s, retry %t, want a permanent refusal without retry", err, got.State, got.FailureCause, retry.fire != nil)
+				}
+				return
+			}
+			if !apierrors.IsInternalError(err) || !strings.Contains(err.Error(), "until the launch's deadline") ||
+				got.State != supervise.StateLaunching || retry.fire == nil || retry.delay != time.Second {
+				t.Fatalf("relaunch = %v, state %s, retry %t after %s, want the throttle to schedule a retry after 1s", err, got.State, retry.fire != nil, retry.delay)
+			}
+			recovered.Store(true)
+			retry.fire()
+			got = machine.Claim()
+			if got.Generation != 3 || got.Locator == nil || got.Locator.Sandbox == nil || got.Locator.Sandbox.Generation != 3 ||
+				got.Locator.Sandbox.PodUID != first.Sandbox.PodUID || got.Budgets != (supervise.Budgets{}) {
+				t.Fatalf("after recovery, generation %d, locator %+v, budgets %+v, want generation 3 started in the same pod without charge",
+					got.Generation, got.Locator, got.Budgets)
 			}
 		})
 	}
@@ -2124,18 +2186,13 @@ func TestASpawnRefusalForAnUnregisteredClaimNeverLeavesItsChildRunning(t *testin
 	if err == nil || !strings.Contains(err.Error(), "read its pod's launcher bindings") {
 		t.Fatalf("StaleAddress = %v, want the binding-read failure", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-		t.Fatalf("claim after the persistent Spawn refusal = %+v, want exhausted with three launch failures and no locator", got)
-	}
+	checkBindingTimeout(t, machine.Claim(), store.claim)
 	if recorded, found := g.r.recorded(spec.Claim); found {
 		t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
 	}
 	state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 	if !connected || state.Child != nil {
 		t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
-	}
-	if stored := store.claim; stored.State != supervise.StateExhausted || stored.Locator != nil {
-		t.Errorf("stored claim after failure = %+v, want exhausted with no locator", stored)
 	}
 }
 
@@ -2262,6 +2319,9 @@ func TestAGenerationThatMayStillRunHoldsTheNextStart(t *testing.T) {
 	if _, err := g.r.Resume(g.ctx, &first, spec); err == nil || !strings.Contains(err.Error(), refusal) {
 		t.Fatalf("Resume = %v, want the launcher's refusal to call generation 1 ended", err)
 	}
+	if watched, ok := g.r.recorded(spec.Claim); !ok || watched.Incarnation != first.Incarnation {
+		t.Fatalf("a refused stop lost generation %s", first.Incarnation)
+	}
 	select {
 	case start := <-launcher.starts:
 		t.Fatalf("generation %d was started while generation 1 may still run", start.Generation)
@@ -2274,7 +2334,34 @@ func TestAGenerationThatMayStillRunHoldsTheNextStart(t *testing.T) {
 	launcher.start(t, 2)
 }
 
-func TestAReleaseEndsWithoutTheLaunchersProofOnlyOnceTheGenerationHasExited(t *testing.T) {
+func TestARetryOfASandboxStopDoesNotReuseTheRefusedRequest(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	loc := g.spawn(spec)
+	launcher := g.scriptedStartLauncher(spec.Claim, spec.Generation, func(shimwire.LauncherStart) *shimwire.LauncherStartResult {
+		return nil
+	})
+	launcher.stopRefusal.Store("the role's scope is not yet empty")
+	g.eventually("the launcher to report the recorded process", func() bool {
+		state, connected := g.r.launchers.State(spec.Claim, loc.Sandbox.PodUID)
+		return connected && state.Child != nil && state.Child.Generation == loc.Sandbox.Generation
+	})
+	if err := g.r.Stop(g.ctx, loc); err == nil {
+		t.Fatal("the launcher refused the stop while the scope still held work")
+	}
+	first := testwait.Receive(t, "the refused stop", launcher.stops)
+	launcher.stopRefusal.Store("")
+	if err := g.r.Stop(g.ctx, loc); err != nil {
+		t.Fatalf("stop after the scope recovered: %v", err)
+	}
+	second := testwait.Receive(t, "a new stop for the same scope", launcher.stops)
+	if !first.ProveScope || !second.ProveScope || first.ID == second.ID || first.Generation != loc.Sandbox.Generation || second.Generation != first.Generation {
+		t.Fatalf("stops %v and %v do not name distinct attempts on the same generation %d", first, second, loc.Sandbox.Generation)
+	}
+}
+
+func TestReleaseKeepsTheGenerationUntilTheLauncherProvesItsScopeEnded(t *testing.T) {
 	t.Parallel()
 	for name, exited := range map[string]bool{"exited": true, "running": false} {
 		t.Run(name, func(t *testing.T) {
@@ -2291,8 +2378,11 @@ func TestAReleaseEndsWithoutTheLaunchersProofOnlyOnceTheGenerationHasExited(t *t
 				state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
-			if err := g.r.Release(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &first}); (err == nil) != exited {
-				t.Fatalf("Release = %v with the generation %s, want it to end only once the generation has exited", err, name)
+			if err := g.r.Release(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &first}); err == nil {
+				t.Fatalf("Release succeeded with the generation %s and cleanup still unproved", name)
+			}
+			if watched, ok := g.r.recorded(spec.Claim); !ok || watched.Incarnation != first.Incarnation {
+				t.Fatalf("Release dropped the watch for %s while cleanup was unproved", first.Incarnation)
 			}
 			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", resumeSession
 			if _, err := g.r.Resume(g.ctx, &first, spec); err == nil || !strings.Contains(err.Error(), "the launcher's refusal") {
@@ -2303,11 +2393,12 @@ func TestAReleaseEndsWithoutTheLaunchersProofOnlyOnceTheGenerationHasExited(t *t
 }
 
 type scriptedStartLauncher struct {
-	stopRefusal atomic.Value
-	exited      atomic.Bool
-	session     *launcherconn.Session
-	starts      chan shimwire.LauncherStart
-	stops       chan shimwire.LauncherStop
+	stopRefusal   atomic.Value
+	exited        atomic.Bool
+	withholdProof atomic.Bool
+	session       *launcherconn.Session
+	starts        chan shimwire.LauncherStart
+	stops         chan shimwire.LauncherStop
 }
 
 func (g *rig) scriptedStartLauncher(
@@ -2380,8 +2471,9 @@ func (g *rig) scriptedStartLauncherOver(
 					continue
 				}
 				running = 0
-				_ = writer.WriteFrame(shimwire.LauncherStopResult{ID: command.ID, OK: true})
-				_ = writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: command.Generation, Code: 143, Signal: "terminated"}})
+				ended := command.ProveScope && !scripted.withholdProof.Load()
+				_ = writer.WriteFrame(shimwire.LauncherStopResult{ID: command.ID, OK: true, ScopeEnded: ended})
+				_ = writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: command.Generation, Code: 143, Signal: "terminated", ScopeEnded: ended}})
 			case shimwire.LauncherRefreshGitHub:
 				answers, _ := answerGeneration(frame, &running)
 				for _, answer := range answers {

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -53,6 +54,39 @@ func TestARetroAfterACloseThatNobodyReportsEndsWhenItsAgentsClaimFails(t *testin
 	}
 	if _, ends, rated := retroStepsSince(t, r.pool, "LEGION-209", late); len(ends) != 0 || len(rated) != 0 {
 		t.Fatalf("a refused report after the agent's failure wrote ends %+v and ratings %+v, want nothing", ends, rated)
+	}
+}
+
+func TestARetroAfterCloseEndsOnItsWorkersPermanentInfrastructureFailure(t *testing.T) {
+	t.Parallel()
+	r := newRetroRig(t)
+	r.root(t, phase.Implementing)
+	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
+	startRetroFixtureRun(t, r, "LEGION-209")
+	r.person(t, "LEGION-209", "done")
+	agent := treeRoleToken(t, "LEGION-209", claim.RoleImplementer)
+	c := supervise.Claim{Issue: "LEGION-209", Project: "legion", Role: claim.RoleImplementer, Token: claim.Token(agent)}
+	mark := lastOutboxID(t, r.pool)
+
+	r.apply("implementer-stop-refused", permanentKubernetesClaimFailure(t, c, fault.StopWorker))
+	row, found := runRetroOf(t, r.pool, "LEGION-209", 3)
+	if !found || !row.open() || row.openedAt == nil {
+		t.Fatalf("retro after the refused stop = %+v (found %t), want it open until the process end is proved", row, found)
+	}
+	if got := rowsSince(t, r.pool, "LEGION-209", string(record.OutboxKindIssueSuspend), mark); len(got) != 0 {
+		t.Fatalf("issue_suspend rows after the refused stop = %d, want none", len(got))
+	}
+
+	failed := permanentKubernetesClaimFailure(t, c, fault.LaunchWorker)
+	failed.FailedAt = row.openedAt.Add(time.Second)
+	failed.Infrastructure.At = failed.FailedAt
+	r.apply("implementer-infrastructure-failure", failed)
+	if row, found := runRetroOf(t, r.pool, "LEGION-209", 3); !found || row.ended == nil ||
+		row.outcome != record.RetroOutcomeStopped || row.endedBy != record.RetroEndAgentGone {
+		t.Fatalf("retro after the worker's infrastructure failure = %+v (found %t), want it stopped because its agent is gone", row, found)
+	}
+	if got := rowsSince(t, r.pool, "LEGION-209", string(record.OutboxKindIssueSuspend), mark); len(got) != 1 {
+		t.Fatalf("issue_suspend rows after the failure = %d, want one to take the pod", len(got))
 	}
 }
 

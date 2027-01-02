@@ -544,6 +544,31 @@
       "name": "pod_update_room",
       "sha256": "2420d30e34ebb36306fde82b223e4103a2f0576fe108bb64a48f63f59e0ea92e",
       "effect": "adds"
+    },
+    {
+      "name": "project_infrastructure_failures",
+      "sha256": "471c5bb22606ed8b4006e0923dc510622ab92ab9f707d5b1f02383fcedc681f3",
+      "effect": "adds"
+    },
+    {
+      "name": "execution_scopes",
+      "sha256": "fbc672fd5167a46cbacd81b18977081820c6b95ee6eaddccd456422440cad5da",
+      "effect": "adds"
+    },
+    {
+      "name": "historical_task_scope",
+      "sha256": "b13bfcea9e64285bdc603c2c25678f6de0661bc2b6d2cb76e19ab7500c6ae6eb",
+      "effect": "adds"
+    },
+    {
+      "name": "execution_scope_fences",
+      "sha256": "2414ef3915726cd58930f1eeec9b62f83a4e0c8995defbb55310136560ceda60",
+      "effect": "adds"
+    },
+    {
+      "name": "pod_update_room_request_reason",
+      "sha256": "a7dda3b3584574811bfcb39717be6098b82770d353ad1a49ef2f00ebe0ecee70",
+      "effect": "adds"
     }
   ],
   "maps": {

@@ -62,7 +62,7 @@ func TestPodUpdateRoomReadsUseAProjectGatedStore(t *testing.T) {
 	if err := base.StartPodUpdateRoom(ctx, project, issue, pod, began); err != nil {
 		t.Fatal(err)
 	}
-	if err := base.WithdrawPodUpdateForRoom(ctx, project, issue, pod, 0, true, func(context.Context, pgx.Tx) error {
+	if err := base.WithdrawPodUpdateForRoom(ctx, project, issue, pod, 0, "controller request", func(context.Context, pgx.Tx) error {
 		return nil
 	}); err != nil {
 		t.Fatal(err)

@@ -276,6 +276,15 @@ func podUpdateLocator(token claim.Token, issue, pod string) *runtime.Locator {
 	}
 }
 
+func (r *podUpdateRig) nextPodUpdateLocator(role claim.Role, pod string) *runtime.Locator {
+	r.t.Helper()
+	c := r.claimOf(role)
+	loc := podUpdateLocator(c.Token, c.Issue, pod)
+	loc.Sandbox.Generation = c.Generation + 1
+	loc.Incarnation = runtime.SandboxIncarnation(pod, loc.Sandbox.Generation)
+	return loc
+}
+
 func (r *podUpdateRig) drifts(texts ...string) {
 	r.t.Helper()
 	r.driftsBy(breaking(texts...)...)
@@ -510,18 +519,25 @@ func (r *podUpdateRig) startInPod(role claim.Role, pod string) {
 			r.t.Fatalf("release the %s's unfinished launch: %v", role, err)
 		}
 	}
-	r.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, pod)})
+	r.rt.ScriptSpawn(fake.SpawnResult{Locator: *r.nextPodUpdateLocator(role, pod)})
 	r.handle(role, supervise.RequestSpawn{Claim: token})
 	r.registerInto(role, pod)
 }
 
 func (r *podUpdateRig) displacedInto(role claim.Role, pod string) {
 	r.t.Helper()
-	r.displacedFor(role, pod)
+	ended := r.claimOf(role).Locator
+	if ended == nil {
+		r.t.Fatalf("the %s records no process to end with its pod", role)
+	}
+	if err := r.rt.Stop(r.ctx, *ended); err != nil {
+		r.t.Fatal(err)
+	}
+	r.displacedFor(role, r.nextPodUpdateLocator(role, pod))
 	r.registerInto(role, pod)
 }
 
-func (r *podUpdateRig) displacedFor(role claim.Role, pod string) {
+func (r *podUpdateRig) displacedFor(role claim.Role, next *runtime.Locator) {
 	r.t.Helper()
 	token := r.tokens[role]
 	ended := r.claimOf(role).Locator
@@ -531,7 +547,7 @@ func (r *podUpdateRig) displacedFor(role claim.Role, pod string) {
 	conn := fake.NewConn()
 	r.conns.Register(token, conn)
 	r.workers[role] = conn
-	r.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, pod)})
+	r.rt.ScriptResume(fake.SpawnResult{Locator: *next})
 	r.handle(role, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *ended, Kind: runtime.Gone, At: r.clock.Now(), Displaced: true,
 	}})
@@ -1208,7 +1224,7 @@ func (r *podUpdateRig) resumeInPod(role claim.Role) {
 	conn := fake.NewConn()
 	r.conns.Register(token, conn)
 	r.workers[role] = conn
-	r.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdatePod)})
+	r.rt.ScriptResume(fake.SpawnResult{Locator: *r.nextPodUpdateLocator(role, podUpdatePod)})
 	r.handle(role, supervise.RequestSpawn{Claim: token, Exempt: true})
 	generation := r.claimOf(role).Generation
 	for _, ev := range []supervise.Event{
@@ -2199,7 +2215,7 @@ func TestPodUpdateEndsAStaleRoundAfterAFreshSession(t *testing.T) {
 	conn := fake.NewConn()
 	rig.conns.Register(token, conn)
 	rig.workers[claim.RoleImplementer] = conn
-	rig.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdateReplacementPod)})
+	rig.rt.ScriptSpawn(fake.SpawnResult{Locator: *rig.nextPodUpdateLocator(claim.RoleImplementer, podUpdateReplacementPod)})
 	rig.handle(claim.RoleImplementer, supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator})
 	generation := rig.claimOf(claim.RoleImplementer).Generation
 	for _, ev := range []supervise.Event{
@@ -2405,4 +2421,108 @@ func TestPodUpdateEndsAnOldRoundOnceWhenAWorkerAnswersInTheNewPod(t *testing.T) 
 	rig.tick()
 
 	rig.wantReportedPodDeparture(podWentOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
+}
+
+func TestPodUpdateReadsStopsOutsideTheCurrentClaims(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		uid  string
+		hold bool
+	}{
+		{"same pod", podUpdatePod, true},
+		{"unlocated", "", true},
+		{"different pod", podUpdatePreviousPod, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const role = claim.RoleImplementer
+			withPendingStop := func(t *testing.T) *podUpdateRig {
+				t.Helper()
+				rig := newPodUpdateRig(t, releasedUnasked(role))
+				rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+				rig.ownsKeptVolume(roundPodMadeAt)
+				stop := runtime.ExecutionScope{Claim: mustClaimToken(t, podUpdateIssue, claim.RoleTester), Generation: 1,
+					Project: podUpdateProject, Issue: podUpdateIssue, Tree: podUpdateIssue}
+				if tc.uid != "" {
+					stop.Locator = podUpdateLocator(stop.Claim, stop.Issue, tc.uid)
+				}
+				if err := rig.st.RequestExecutionScopeStop(rig.ctx, stop); err != nil {
+					t.Fatal(err)
+				}
+				return rig
+			}
+			t.Run("replacement by issue", func(t *testing.T) {
+				rig := withPendingStop(t)
+				rig.s.replaceIssuePodForRound(rig.ctx, podReplacement{
+					issue: podUpdateIssue, round: podUpdateRound, wireRound: podUpdateRound,
+					pod: podUpdatePod, reasons: podUpdateDrift, by: viaIssue,
+				})
+				if asks := rig.byIssueAsks(); len(asks) != 1 || asks[0].PodUID != podUpdatePod {
+					t.Fatalf("replacement by issue made calls %v, want one against %s", asks, podUpdatePod)
+				}
+				if replaced := len(rig.issueReplacements()) == 1; replaced == tc.hold {
+					t.Errorf("replaced by issue = %t, want hold = %t", replaced, tc.hold)
+				}
+				if tc.hold && !strings.Contains(rig.logs.String(), "has not confirmed the stop") {
+					t.Error("the issue replacement did not name the unconfirmed stop")
+				}
+			})
+			t.Run("replacement at launch", func(t *testing.T) {
+				rig := withPendingStop(t)
+				token := rig.tokens[role]
+				if replace, err := rig.s.roundPodEndsAtLaunch(rig.ctx, token, podUpdatePod, roundTestRepository); err != nil || replace == tc.hold {
+					t.Errorf("launch replacement = %t, %v, hold %t", replace, err, tc.hold)
+				}
+				if tc.hold {
+					sweepCapacityRound(rig)
+					wantNoCapacityPodAction(t, rig)
+				}
+			})
+		})
+	}
+}
+
+func TestLaunchRechecksTheScopeAfterTheReplacementDecision(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, releasedUnasked(claim.RoleImplementer))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	token := rig.tokens[claim.RoleImplementer]
+	if replace, err := rig.s.roundPodEndsAtLaunch(rig.ctx, token, podUpdatePod, roundTestRepository); err != nil || !replace {
+		t.Fatalf("before the stop, launch replacement = %t, %v", replace, err)
+	}
+	if err := rig.st.RequestExecutionScopeStop(rig.ctx, runtime.ExecutionScope{Claim: token, Generation: 1,
+		Project: podUpdateProject, Issue: podUpdateIssue, Tree: podUpdateIssue}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.s.roundPodLastWordAtLaunch(rig.ctx, token, podUpdatePod); !errors.Is(err, supervise.ErrLaunchWaits) {
+		t.Fatalf("the launch could still replace the pod after a stop: %v", err)
+	}
+	if rows, err := rig.st.PodReplacements(rig.ctx, podUpdateProject); err != nil || len(rows) != 0 {
+		t.Fatalf("refused launch left replacements %+v, %v", rows, err)
+	}
+}
+
+func TestASweepRechecksStopsAfterEndingAnAuthorizedOutsideScope(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, releasedUnasked(claim.RoleImplementer), answeredThenSuspended(claim.RoleTester))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	worker := rig.claimOf(claim.RoleImplementer)
+	worker.Locator = podUpdateLocator(worker.Token, podUpdateIssue, podUpdatePod)
+	ended := rig.bindOutsideTask(worker)
+	if err := rig.st.OpenExecutionScope(rig.ctx, runtime.ExecutionScope{Claim: worker.Token, Generation: worker.Generation,
+		Project: worker.Project, Issue: worker.Issue, Tree: worker.Tree, Locator: worker.Locator}); err != nil {
+		t.Fatal(err)
+	}
+	late := runtime.ExecutionScope{Claim: rig.tokens[claim.RoleTester], Generation: 1,
+		Project: podUpdateProject, Issue: podUpdateIssue, Tree: podUpdateIssue}
+	rig.s.runtime = &scopeStoppingRuntime{Runtime: rig.rt, stop: func(ctx context.Context, _ runtime.Locator, _ uint64) error {
+		return rig.st.RequestExecutionScopeStop(ctx, late)
+	}}
+	testwait.Eventually(t, "the sweep to reach its authorized outside stop", func() bool {
+		sweepCapacityRound(rig)
+		return ended() || len(rig.issueReplacements()) != 0
+	})
+	if !ended() || len(rig.issueReplacements()) != 0 || len(rig.rt.CallsOf("ReplaceIssuePodNotDue")) == 0 {
+		t.Fatalf("outside task ended = %t, replacements = %v, want the late stop to keep the pod", ended(), rig.issueReplacements())
+	}
 }

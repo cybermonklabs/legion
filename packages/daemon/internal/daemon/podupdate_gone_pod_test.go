@@ -450,6 +450,9 @@ func (r *podUpdateRig) holdRelaunch(role claim.Role, displaced bool, pod string)
 	if ended == nil {
 		r.t.Fatalf("the %s records no process to end", role)
 	}
+	if err := r.rt.Stop(r.ctx, *ended); err != nil {
+		r.t.Fatal(err)
+	}
 	holding, let := r.holdNextResume(role, pod)
 	r.sup.post(token, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *ended, Kind: runtime.Gone, At: r.clock.Now(), Detail: "the process ended with its pod", Displaced: displaced,

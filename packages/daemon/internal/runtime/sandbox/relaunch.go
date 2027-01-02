@@ -93,9 +93,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return runtime.Locator{}, err
 	}
 	taskPod := spec.TaskPodUID != ""
-	if !taskPod && !spec.KeepIssueVolume {
-		r.forget(spec.Claim)
-	}
 	release, err := r.lockPod(ctx, l.name)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: take its pod's launch turn: %w", spec.Claim, err)
@@ -178,9 +175,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 			return fail("ensure its sandbox", err)
 		}
-	}
-	if !taskPod && spec.KeepIssueVolume {
-		r.forget(spec.Claim)
 	}
 	if ownsScopedVolume(s) && !l.spec.KeepIssueVolume {
 		l.spec.KeepIssueVolume = true
@@ -481,7 +475,30 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if !replace && !installing && l.resumesOMP() && r.anotherContract(s, l.shapeKey()) {
 		l.spec.Plugins = r.plugins
 	}
-	if replace {
+	if replace && kind == roundReplacement {
+		lastWord := func(ctx context.Context) error {
+			if nativeTaskStart {
+				if _, _, err := r.readJudgedIssuePod(ctx, s, pod); err != nil {
+					return err
+				}
+			}
+			if r.roundPodLastWord != nil {
+				return r.roundPodLastWord(ctx, spec.Claim, string(pod.UID))
+			}
+			return nil
+		}
+		published, next, err := r.replaceByEviction(bounded, s, pod, &l, lastWord)
+		if errors.Is(err, errRoundEviction) || errors.Is(err, errPodNotTheTarget) {
+			return fail("replace the update round's pod", &runtime.AwaitingPodRound{
+				Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+				Reason: err.Error(),
+			})
+		}
+		if err != nil {
+			return fail("replace the update round's pod", err)
+		}
+		s, pod = published, next
+	} else if replace {
 		if taskPod {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 		}
@@ -528,19 +545,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		step := "suspend its sandbox"
 		switch {
 		case live:
-			if kind == roundReplacement {
-				if r.roundPodLastWord != nil {
-					if err := r.roundPodLastWord(bounded, spec.Claim, string(pod.UID)); err != nil {
-						return fail("confirm the update round still replaces its pod", err)
-					}
-				}
-				if err := r.evictRoundPod(bounded, s.Name, pod.UID); err != nil {
-					return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
-						Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
-						Reason: "the eviction of the update round's pod did not land: " + err.Error(),
-					})
-				}
-			}
 			names = displacement{uid: pod.UID, kind: kind}
 		case s.mode() != modeSuspended:
 			names = suspensionEnd(s, pod)
@@ -627,7 +631,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, s, spec.Role, nativeTaskStart)
 	if err != nil {
 		var waiting clusterRoomWait
-		if errors.As(err, &waiting) {
+		if kind == roundReplacement || errors.As(err, &waiting) {
 			return fail("wait for its role launcher", err)
 		}
 		if !podServes(r.storedPod(s.Name)) {
@@ -664,9 +668,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	} else if connected && state.Child != nil && state.Child.Generation < spec.Generation {
 		stale := state.Child.Generation
-		if err := r.launchers.Stop(starting, spec.Claim, string(pod.UID), r.stopFrame(stale)); err != nil {
+		if err := r.stopLauncher(starting, spec.Claim, string(pod.UID), stale); err != nil {
 			return fail(fmt.Sprintf("stop its earlier generation %d", stale), err)
 		}
+		r.forgetIf(r.locatorFor(spec.Claim, spec.Role, pod.UID, stale))
 	}
 	carried := l.secrets[dispatchTokenKey] != ""
 	if err := r.recordAddresses(starting, s, launcherOf(l.slot()), spec.Generation, l.enrolls(r), carried, spec.RoleProfile()); err != nil {
@@ -790,9 +795,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err := prepareTaskPodStart(starting, spec, prepared); err != nil {
 		return fail("confirm the task in its selected role slot", err)
 	}
-	if taskPod {
-		r.forget(spec.Claim)
-	}
 	if spec.CheckProcessStart != nil {
 		if err := spec.CheckProcessStart(starting); err != nil {
 			return fail("check the issue before starting its role", err)
@@ -830,6 +832,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 		}
 		stopErr := r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)
+		var disconnected launcherconn.RequestDisconnected
+		if stopErr == nil && errors.As(err, &disconnected) {
+			err = &fault.Error{Boundary: fault.WorkerRuntimeBoundary, Op: fault.LaunchWorker, Class: fault.Transient,
+				Code: "LauncherDisconnected", Err: err}
+		}
 		var refused launcherconn.StartRefusal
 		refusedStart := errors.As(err, &refused)
 		noProcess := errors.Is(err, runtime.ErrNoProcessStarted)
@@ -1162,8 +1169,8 @@ func (r *Runtime) awaitingPodRound(l *launch, pod *corev1.Pod, missing string) e
 }
 
 func (r *Runtime) stopIssuedChild(ctx context.Context, token claim.Token, podUID string, generation uint64, startErr error) error {
-	var refused launcherconn.StartRefusal
-	if errors.As(startErr, &refused) {
+	var notWritten launcherconn.RequestNotWritten
+	if errors.Is(startErr, runtime.ErrNoProcessStarted) || errors.As(startErr, &notWritten) || r.launcherScopeEnded(token, podUID, generation) {
 		return nil
 	}
 	stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.bootTimeout+r.terminationGrace)
@@ -1189,21 +1196,20 @@ func (r *Runtime) retryIssuedStop(token claim.Token, name, uid string, generatio
 	return func(ctx context.Context) error {
 		stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 		defer cancel()
+		if r.launcherScopeEnded(token, uid, generation) {
+			return nil
+		}
 		if _, connected := r.launchers.State(token, uid); !connected {
-			current, err := r.kube.CoreV1().Pods(r.namespace).Get(stopping, name, metav1.GetOptions{})
-			if fault.Kubernetes(fault.KubePodGet, err).Class == fault.Gone {
+			loc := runtime.Locator{Sandbox: &runtime.SandboxLocator{Name: name, PodUID: uid}}
+			_, err := r.recordedPod(stopping, loc)
+			if errors.Is(err, runtime.ErrPodGone) {
 				return nil
 			}
 			if err != nil {
 				return err
 			}
-			if string(current.UID) != uid || terminal(current) {
-				return nil
-			}
 		}
-		stop := r.stopFrame(generation)
-		stop.ID += "-" + uuid.NewString()
-		return r.launchers.Stop(stopping, token, uid, stop)
+		return r.stopLauncher(stopping, token, uid, generation)
 	}
 }
 
@@ -1354,7 +1360,8 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 			if fetching != "" && unserved != "" {
 				fetching += "; the wait gave the pod no more time once that cache " + unserved
 			}
-			return false, fmt.Errorf("timed out after %s waiting for %s%s", deadline.Sub(began), what, fetching)
+			return false, &fault.Error{Boundary: fault.WorkerRuntimeBoundary, Op: fault.RegisterWorker, Class: fault.Transient, Code: "RegistrationTimeout",
+				Err: fmt.Errorf("timed out after %s waiting for %s%s", deadline.Sub(began), what, fetching)}
 		}
 		if provisioning(r.sinceGuestBoot(view.pod)) {
 			if first.IsZero() {
@@ -1867,7 +1874,7 @@ func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error)
 		"value", classValue(want.high()), "counter", strconv.FormatInt(want.counter(), 10), "cause", want.cause())
 	if err != nil {
 		r.warnMarkRefusal(err, fields)
-		return nil, &createAnswer{err: err}
+		return nil, &createAnswer{err: launchRequestError(ctx, fault.KubeSandboxCreate, err)}
 	}
 	if want.high() {
 		r.log.Info(markWrittenLine, fields...)
@@ -2114,7 +2121,7 @@ func (r *Runtime) setLaunchRunning(ctx context.Context, l launch, last *sandbox,
 	backs, backFenced := 0, false
 	for {
 		if !backFenced {
-			patched, err := resend(ctx, r, "patch sandboxes "+last.Name, func() (*sandbox, error) {
+			patched, err := resend(ctx, r, fault.KubeSandboxPatch, "patch sandboxes "+last.Name, func() (*sandbox, error) {
 				return r.sendMark(ctx, fence, runningOps(fence, settled))
 			})
 			if err == nil {
@@ -2268,11 +2275,11 @@ func (r *Runtime) awaitNewPod(ctx context.Context, s *sandbox, old map[types.UID
 		if err != nil && fault.Kubernetes(fault.KubePodGet, err).Class != fault.Gone {
 			return false, err
 		}
-		if err != nil || held.UID != pod.UID || held.DeletionTimestamp != nil {
+		if err != nil || !ownedBy(held, s.UID) || held.UID != pod.UID || held.DeletionTimestamp != nil {
 			old[pod.UID] = true
 			return false, nil
 		}
-		found = pod
+		found = held
 		return true, nil
 	})
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
@@ -2309,6 +2316,10 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 	if err != nil {
 		return err
 	}
+	return r.writeRoleBundles(ctx, s, l, bundles)
+}
+
+func (r *Runtime) writeRoleBundles(ctx context.Context, s *sandbox, l *launch, bundles map[claim.Role]ghconfig.Bundle) error {
 	launching := l.slot()
 	l.launcherSecrets = make(map[claim.Role]*corev1.Secret, len(l.roles))
 	absent := false
@@ -2375,7 +2386,9 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 			holders = map[slotKey]slotHolder{}
 		}
 		launching = l.slot()
-		holders[slotKey{sandbox: l.name, slot: launching}] = slotHolder{role: l.spec.Role, generation: l.spec.Generation}
+		if launching != "" {
+			holders[slotKey{sandbox: l.name, slot: launching}] = slotHolder{role: l.spec.Role, generation: l.spec.Generation}
+		}
 	}
 	memo := r.newGitHubBundles()
 	for i, role := range l.roles {
@@ -2578,10 +2591,6 @@ const (
 	roundReplacement  replacementKind = true
 )
 
-func (r *Runtime) suspendDisplacing(ctx context.Context, s *sandbox, pod *corev1.Pod, kind replacementKind) (*sandbox, error) {
-	return r.suspendOver(ctx, s, pod, displacement{uid: pod.UID, kind: kind}, false)
-}
-
 func displacing(uid types.UID, kind replacementKind) map[string]*string {
 	displaced := string(uid)
 	annotations := map[string]*string{displacedAnnotation: &displaced}
@@ -2652,7 +2661,7 @@ func suspensionEnd(s *sandbox, pod *corev1.Pod) suspensionNames {
 	return daemonEnd{}
 }
 
-func (r *Runtime) suspendOver(ctx context.Context, s *sandbox, pod *corev1.Pod, names suspensionNames, guarded bool) (*sandbox, error) {
+func replacementAnnotations(s *sandbox, pod *corev1.Pod, names suspensionNames) map[string]*string {
 	annotations := names.annotations()
 	if ownsScopedVolume(s) {
 		if _, marked := s.Annotations[volumeResetAnnotation]; marked {
@@ -2661,6 +2670,11 @@ func (r *Runtime) suspendOver(ctx context.Context, s *sandbox, pod *corev1.Pod, 
 	} else if fault := volumeFault(s, pod); fault != "" {
 		annotations[volumeResetAnnotation] = &fault
 	}
+	return annotations
+}
+
+func (r *Runtime) suspendOver(ctx context.Context, s *sandbox, pod *corev1.Pod, names suspensionNames, guarded bool) (*sandbox, error) {
+	annotations := replacementAnnotations(s, pod, names)
 	if s.mode() != modeSuspended {
 		if !guarded {
 			names.meanToEnd(ctx, r, s)

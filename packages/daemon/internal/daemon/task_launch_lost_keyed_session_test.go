@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -90,6 +91,13 @@ func TestALostKeyedSessionStartsTheNextTaskFreshAndTellsTheArchitectOnce(t *test
 	slot := dispatch.WorkflowTaskSlot{ID: "next", Key: "next", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
 	w.dispatch = &taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}
 
+	if err := w.launchSelectedTask(ctx, snapshot, slot); !errors.Is(err, supervise.ErrLaunchWaits) ||
+		len(r.rt.CallsOf("Resume")) != 0 || len(r.rt.CallsOf("Spawn")) != 1 {
+		t.Fatalf("next task before the old worker's scope ended = %v, want a wait without a resume or start", err)
+	}
+	if err := r.rt.Stop(ctx, *held.Locator); err != nil {
+		t.Fatal(err)
+	}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
 	}

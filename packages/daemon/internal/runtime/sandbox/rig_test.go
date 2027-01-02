@@ -1028,6 +1028,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	for _, client := range []*k8stesting.Fake{&g.dyn.Fake, &g.kube.Fake} {
 		client.PrependReactor("*", "*", g.record)
 	}
+	answerEvictions(g)
 	opts := testOptions()
 	opts.BootTimeout = 0
 	opts.Conns = g.conns
@@ -1360,7 +1361,8 @@ func (g *rig) trackerChanges() <-chan struct{} {
 	for _, watched := range []struct {
 		tracker k8stesting.ObjectTracker
 		gvr     schema.GroupVersionResource
-	}{{g.dyn.Tracker(), sandboxGVR}, {g.kube.Tracker(), podsGVR}, {g.kube.Tracker(), servicesGVR}} {
+	}{{g.dyn.Tracker(), sandboxGVR}, {g.kube.Tracker(), podsGVR}, {g.kube.Tracker(), servicesGVR},
+		{g.kube.Tracker(), corev1.SchemeGroupVersion.WithResource("secrets")}} {
 		w, err := watched.tracker.Watch(watched.gvr, testNamespace)
 		if err != nil {
 			g.t.Fatal(err)
@@ -1418,6 +1420,9 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 		owned := ownedBy(pod, s.UID)
 		switch {
 		case owned && pod.DeletionTimestamp != nil:
+			if _, ok := terminating[pod.UID]; !ok && s.Annotations[roundDisplacedAnnotation] == string(pod.UID) {
+				terminating[pod.UID] = time.Now()
+			}
 			if started, ok := terminating[pod.UID]; ok && time.Since(started) >= time.Duration(g.suspendDelay.Load()) {
 				_ = g.kube.Tracker().Delete(podsGVR, testNamespace, pod.Name)
 			}
@@ -1428,6 +1433,17 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 			}
 		case s.mode() == modeSuspended && pod == nil:
 			settled = g.reportSuspended(s, items.GetResourceVersion()) && settled
+		case owned && pod.Status.Reason == "WaitingForProvision" && !g.waitingForProvision(pod):
+			g.update(pod, func(p *corev1.Pod) {
+				p.Status.Reason = ""
+				if g.autoStart.Load() {
+					p.Spec.NodeName = "ip-192-0-2-7"
+					p.Status = runningStatusOf(p.Spec)
+				}
+			})
+			for _, token := range g.wantedRolesOf(s.Name) {
+				g.connect(token)
+			}
 		case s.mode() == modeRunning && pod == nil && !hold && g.stillMode(s, modeRunning):
 			if g.beforePodCreate != nil {
 				g.beforePodCreate(s)
@@ -1523,6 +1539,21 @@ var servicesGVR = corev1.SchemeGroupVersion.WithResource("services")
 
 var podsGVR = corev1.SchemeGroupVersion.WithResource("pods")
 
+func (g *rig) waitingForProvision(pod *corev1.Pod) bool {
+	for _, v := range pod.Spec.Volumes {
+		if v.Name != provisionVolume || v.Secret == nil {
+			continue
+		}
+		for _, item := range v.Secret.Items {
+			if item.Path == "replacement" {
+				boot := g.secret(v.Secret.SecretName)
+				return boot == nil || len(boot.Data[item.Key]) == 0
+			}
+		}
+	}
+	return false
+}
+
 func (g *rig) createPod(s *sandbox) {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1533,6 +1564,11 @@ func (g *rig) createPod(s *sandbox) {
 		},
 		Spec:   s.Spec.PodTemplate.Spec,
 		Status: corev1.PodStatus{Phase: corev1.PodPending},
+	}
+	if g.waitingForProvision(pod) {
+		pod.Status.Reason = "WaitingForProvision"
+		_ = g.kube.Tracker().Add(pod)
+		return
 	}
 	if g.autoStart.Load() {
 		pod.Spec.NodeName = "ip-192-0-2-7"
@@ -1804,7 +1840,8 @@ func (g *rig) launcher(token claim.Token) {
 	}
 	g.wanted[token] = true
 	g.commandsMu.Unlock()
-	if launcherSessionOf(g, token) != nil || g.pod(g.r.sandboxOf(token)) == nil {
+	pod := g.pod(g.r.sandboxOf(token))
+	if launcherSessionOf(g, token) != nil || pod == nil || g.waitingForProvision(pod) {
 		return
 	}
 	g.connect(token)
@@ -1845,9 +1882,9 @@ func answerGeneration(command shimwire.Frame, running *uint64) (answers []shimwi
 		*running = 0
 		state := shimwire.LauncherState{}
 		if stopped != 0 {
-			state.LastExit = &shimwire.LauncherExit{Generation: stopped, Code: 143, Signal: "terminated"}
+			state.LastExit = &shimwire.LauncherExit{Generation: stopped, Code: 143, Signal: "terminated", ScopeEnded: command.ProveScope}
 		}
-		return []shimwire.Frame{shimwire.LauncherStopResult{ID: command.ID, OK: true}, state}, false
+		return []shimwire.Frame{shimwire.LauncherStopResult{ID: command.ID, OK: true, ScopeEnded: command.ProveScope}, state}, false
 	case shimwire.LauncherRefreshGitHub:
 		return []shimwire.Frame{shimwire.LauncherRefreshGitHubResult{ID: command.ID, OK: true}}, false
 	}
@@ -1887,6 +1924,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		}
 		checks := map[string]map[int]bool{}
 		installed := g.leakCheckInstalled
+		var lastExit *shimwire.LauncherExit
 		reader := bufio.NewReader(client)
 		for {
 			line, err := reader.ReadBytes('\n')
@@ -1927,6 +1965,13 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 				answers, _ := answerGeneration(frame, &running)
 				for _, answer := range answers {
+					if state, ok := answer.(shimwire.LauncherState); ok {
+						if state.LastExit != nil {
+							lastExit = state.LastExit
+						}
+						state.LastExit = lastExit
+						answer = state
+					}
 					_ = writer.WriteFrame(answer)
 				}
 			case shimwire.LauncherLeakCheck:

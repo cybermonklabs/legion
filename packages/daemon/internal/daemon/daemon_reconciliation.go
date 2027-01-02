@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -123,7 +124,7 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 	for attempt := 1; attempt <= bootOrphanReconcileAttempts; attempt++ {
 		claims, err := s.supervisor.LiveClaims(ctx)
 		if err == nil {
-			err = s.runtime.ReconcileOrphans(ctx, knownClaims(claims, nil), 0)
+			err = s.reconcileScopeInventory(ctx, knownClaims(claims, nil), 0)
 		}
 		if err == nil {
 			return true
@@ -188,7 +189,7 @@ func (s *supervision) sweepOnce(ctx context.Context) {
 		return
 	}
 	s.plan.release.sweep(func() {
-		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims, unread), orphanGrace); err != nil && ctx.Err() == nil {
+		if err := s.reconcileScopeInventory(ctx, knownClaims(claims, unread), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
 		if caches, hasCaches := s.runtime.(runtime.RepositoryCacheSweeper); hasCaches {
@@ -198,6 +199,33 @@ func (s *supervision) sweepOnce(ctx context.Context) {
 		s.refreshStalePlugins(ctx, claims, "sweep")
 		s.reconcilePodUpdates(ctx, claims)
 	})
+}
+
+func (s *supervision) reconcileScopeInventory(ctx context.Context, known []runtime.Known, grace time.Duration) error {
+	scopes, err := s.supervisor.store.UnresolvedProjectScopes(ctx, s.supervisor.project)
+	if err != nil {
+		return err
+	}
+	var recoveryErr error
+	protected := make([]runtime.Known, 0, len(scopes)+len(known))
+	for _, scope := range scopes {
+		settled, err := s.supervisor.settleAvailableScopeEnd(ctx, s.runtime, scope)
+		if settled {
+			continue
+		}
+		if err != nil && ctx.Err() == nil {
+			s.log.Debug("reconcile execution scope: proof unavailable", "claim", scope.Claim, "generation", scope.Generation, "error", err)
+		}
+		if scope.Locator != nil && !scope.StopRequestedAt.IsZero() {
+			if _, _, _, _, err := s.supervisor.acquire(ctx, scope.Claim, nil, true); err != nil {
+				recoveryErr = errors.Join(recoveryErr, err)
+			}
+		}
+		protected = append(protected, runtime.Known{
+			Claim: scope.Claim, Generation: scope.Generation, Locator: scope.Locator, UnresolvedScope: true,
+		})
+	}
+	return errors.Join(recoveryErr, s.runtime.ReconcileOrphans(ctx, append(protected, known...), grace))
 }
 
 func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.RepositoryCacheSweeper) {

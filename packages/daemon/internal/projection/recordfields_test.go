@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -239,7 +240,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		PodReplacement: supervise.PodReplacementHold{Operation: "replacement-internal", Incarnation: podUID + "/5", PodUID: podUID},
 		PluginContract: api.DaemonAPIVersion(), PluginRelaunchFor: api.DaemonAPIVersion() - 1, AgentResumeGeneration: 3, SessionAgent: "key:a",
 		ReviewLaunchHead: "7d3f9a1c2b4e6d8f0a1b3c5d7e9f1a2b4c6d8e0f", ReviewLaunchGeneration: 3, LaunchProfile: "rebuilt",
-		UpdateRound: "pod:" + podUID, UpdateReasons: "the pod template changed: the image moved",
+		UpdateRound: "pod:" + podUID, UpdateRoundWithdrawals: 1, UpdateReasons: "the pod template changed: the image moved",
 		UpdateRepository: ghrepo.MustParse("acme/widgets"),
 		UpdateOpenedAt:   &openedAt, UpdateTaskedAt: &openedAt, UpdateSignalledAt: &answeredAt,
 		UpdateHead:         "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
@@ -253,6 +254,11 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		LastDeathAt:        projectedAt.Add(-4 * time.Minute),
 		LastStartFailure:   "the launcher refused the start",
 		LastStartFailureAt: projectedAt.Add(-5 * time.Minute),
+		InfrastructureFailure: &supervise.InfrastructureFailure{
+			Stage: fault.RegisterWorker, Boundary: fault.WorkerRuntimeBoundary, Class: fault.Transient.String(),
+			Code: "RegistrationTimeout", Cause: supervise.CauseNeverRegistered,
+			Detail: "the role launcher did not register before its deadline", At: projectedAt.Add(-5 * time.Minute),
+		},
 		TurnOutcomes: []supervise.TurnOutcome{{
 			Generation: 3, Sequence: 2, Refused: true, Message: "the provider refused this turn",
 		}},
@@ -318,7 +324,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			"locator":            current.Locator,
 			"servingGeneration":  current.ServingGeneration,
 			"pluginContract":     current.PluginContract,
-			"updateRound":        current.UpdateRound,
+			"updateRound":        current.UpdateWireRound(),
 			"updateHead":         current.UpdateHead,
 			"updateReasons":      current.UpdateReasons,
 			"updateState":        api.UpdateStateAnswered,
@@ -330,6 +336,12 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			"lastDeathAt":        current.LastDeathAt,
 			"lastStartFailure":   current.LastStartFailure,
 			"lastStartFailureAt": current.LastStartFailureAt,
+			"infrastructureFailure": map[string]any{
+				"stage": current.InfrastructureFailure.Stage, "boundary": current.InfrastructureFailure.Boundary,
+				"class": current.InfrastructureFailure.Class, "code": current.InfrastructureFailure.Code,
+				"cause": current.InfrastructureFailure.Cause, "detail": current.InfrastructureFailure.Detail,
+				"at": current.InfrastructureFailure.At,
+			},
 			"pendingTask": map[string]any{
 				"phase":         current.Pending.Phase,
 				"queuedAt":      current.Pending.QueuedAt,

@@ -10,6 +10,7 @@ go_library(
         "postgres.go",
         "proc.go",
         "provider.go",
+        "worker_runtime.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/fault",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -25,6 +26,7 @@ go_library(
         "@com_github_nats_io_nats_go//jetstream",
         "@io_k8s_apimachinery//pkg/api/errors",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_apimachinery//pkg/util/net",
     ],
 )
 

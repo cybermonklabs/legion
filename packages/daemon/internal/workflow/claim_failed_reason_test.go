@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -12,13 +13,42 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
+
+func permanentKubernetesClaimFailure(t *testing.T, c supervise.Claim, stage fault.Op) intake.ClaimFailed {
+	t.Helper()
+	err := apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "worker", errors.New("denied by policy"))
+	finding := fault.WorkerRuntime(stage, err)
+	if finding == nil || finding.Class != fault.Permanent || finding.Code != "Forbidden" {
+		t.Fatalf("Kubernetes fault = %+v, want permanent Forbidden", finding)
+	}
+	c.State, c.FailedAt = supervise.StateFailed, stepClock
+	c.FailureCause, c.Failure = supervise.CauseLaunchRefused, fmt.Sprintf("%s: %s", finding.Label(), err)
+	if stage == fault.StopWorker {
+		c.FailureCause = supervise.CauseUnrecorded
+	}
+	c.InfrastructureFailure = &supervise.InfrastructureFailure{
+		ID: "permanent-fault", Stage: stage, Boundary: finding.Boundary, Class: finding.Class.String(),
+		Code: finding.Code, Cause: supervise.CauseLaunchRefused, Detail: err.Error(), At: c.FailedAt,
+	}
+	if stage == fault.StopWorker {
+		c.InfrastructureFailure.Cause = supervise.CauseStopRefused
+	}
+	fact := intake.ClaimFailedOf(c, supervise.Limits{LaunchFailures: 3})
+	if fact.Infrastructure == nil {
+		t.Fatal("the persisted failure produced no infrastructure failure fact")
+	}
+	return fact
+}
 
 const evictionMessage = "The node was low on resource: ephemeral-storage. Container roles was using 48Gi, which exceeds its request of 0."
 

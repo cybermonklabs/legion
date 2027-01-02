@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	worksession "github.com/sjawhar/legion/daemon/internal/core/workflow/session"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -77,6 +78,7 @@ type Claim struct {
 	Role                         claim.Role
 	Generation                   uint64
 	NativeTaskStartBinding       string `json:"-"`
+	UnissuedProcessStart         uint64 `json:"-"`
 	OperatorTree                 bool
 	WakePlace                    *wakepace.SavedPlace `json:"-"`
 	Session                      string
@@ -134,6 +136,10 @@ type Claim struct {
 	LastDeathAt                  time.Time
 	LastStartFailure             string
 	LastStartFailureAt           time.Time
+	InfrastructureFailure        *InfrastructureFailure `json:"-"`
+	InfrastructureChanged        bool                   `json:"-"`
+	UnresolvedExecutionScopes    bool                   `json:"-"`
+	ExecutionStopOwed            bool                   `json:"-"`
 	LastReady                    time.Time
 	BootTokenHash                []byte
 	CapabilityHash               []byte
@@ -325,6 +331,11 @@ func (c Claim) ProcessEndedAt() time.Time {
 	return c.ProcessEnded.At
 }
 
+// ProcessStartUnissued reports whether this exact generation still has its start permit.
+func (c Claim) ProcessStartUnissued() bool {
+	return c.Generation != 0 && c.UnissuedProcessStart == c.Generation
+}
+
 func (c Claim) OwedStartSince() time.Time {
 	if IsGone(c.State) || c.StartOwedGeneration != c.Generation {
 		return time.Time{}
@@ -441,6 +452,7 @@ type Deps struct {
 	Runtime                 runtime.Runtime
 	Conns                   runtime.Conns
 	Store                   Store
+	ExecutionScopes         executionScopeStore
 	CheckProcessStart       func(context.Context, Claim) error
 	OrderProcessStart       runtime.OrderProcessStart
 	Specs                   Specs
@@ -483,6 +495,7 @@ type Deps struct {
 	ReportTaskText          func(context.Context, Claim, Delivery) string
 	TaskClaim               func(context.Context, claim.Token) (bool, error)
 	TaskProcessHeld         func(context.Context, Claim) (bool, error)
+	SealUnlocatedTaskScope  func(context.Context, Claim) (bool, error)
 	TaskSessionOwed         func(context.Context, Delivery) (bool, error)
 	// TaskStartDue asks the daemon's task roster to run the claim's task launch again: the wake pacing held
 	// the claim's task process start (ErrTaskStartPaced) and its turn has come, or the pod update round that the
@@ -699,6 +712,7 @@ type Machine struct {
 	processGone           bool
 	goneDeath             runtime.Observation
 	previous              *runtime.Locator
+	previousGeneration    uint64
 	stopUnconfirmed       bool
 	relaunch              *waitingRelaunch
 	launchCheckWaiting    bool
@@ -814,6 +828,8 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	}
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
 	m.idle = sync.NewCond(&m.mu)
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.build(c, doubtEventRestart)
 	if p := c.Pending; c.State == StateIdle && p != nil && p.Relaunch() && p.Ran {
 		m.endUnreported = true
@@ -889,6 +905,7 @@ func (m *Machine) build(c Claim, event string) {
 	case StateWorking:
 		m.restoredTurn = true
 	}
+	m.armInfrastructureStop()
 	m.publish()
 }
 
@@ -1335,6 +1352,7 @@ func (m *Machine) ResumeImportedFailedTaskClaim(ctx context.Context, generation 
 	before := m.claim
 	if generation == 0 || before.Generation != generation || before.State != StateFailed ||
 		before.Over || before.Locator != nil || before.Session == "" || before.StopHolds() ||
+		before.InfrastructureChanged || before.PermanentInfrastructureFailure() != nil ||
 		!slices.Contains(ImportedFailedLaunchCauses(), string(before.FailureCause)) {
 		return false, nil
 	}
@@ -1407,6 +1425,10 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	if matches != nil && !matches(m.claim) {
 		return nil
 	}
+	if f := m.claim.InfrastructureFailure; f != nil && f.PendingStop != nil {
+		m.armInfrastructureStop()
+		return ErrLaunchWaits
+	}
 	if matches != nil && m.claim.Session != "" {
 		role = ""
 	}
@@ -1415,6 +1437,9 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	}
 	if m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
 		return nil
+	}
+	if _, err := m.checkUnlocatedTmuxTaskScope(ctx); err != nil {
+		return err
 	}
 	if !m.claim.ProcessEndedAt().IsZero() && m.owedWrite != nil {
 		if err := m.persist(ctx); err != nil {
@@ -1426,7 +1451,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	if m.deps.BeforeProcessStart != nil {
 		m.deps.BeforeProcessStart(starting, m.claim)
 	}
-	if err := m.checkProcessStart(starting); err != nil {
+	if err := m.checkProcessStart(starting, false); err != nil {
 		return err
 	}
 	charged := m.claim.Budgets.LaunchFailures != 0
@@ -1501,11 +1526,28 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	}
 	m.awaitRecord(m.letGo(ctx, noEnd))
 	m.awaitsPod = awaited
-	boot, err := m.writeTry(starting, launchTry{charged: charged, nativeTaskStartBinding: startBinding}, waited)
+	_, fencesStart := m.deps.Runtime.(runtime.TaskProcessStartFencer)
+	fencedStart := fencesStart && binding != "" && prepare != nil
+	before := m.claim.Generation
+	boot, err := m.writeTry(starting, launchTry{charged: charged, nativeTaskStartBinding: startBinding, fencedTaskStart: fencedStart}, waited || fencedStart)
 	if err != nil {
+		if fencedStart && m.owedWrite != nil && m.claim.Generation != before && m.claim.ProcessStartUnissued() {
+			m.owedWrite.startRefusal = taskStartRefusal{binding: binding, generation: m.claim.Generation}
+		}
 		return err
 	}
-	loc, _, repository, err := m.start(context.WithValue(starting, taskProcessPreparation{}, prepare), boot, prebuilt)
+	starting = context.WithValue(starting, processStartBinding{}, binding)
+	var loc runtime.Locator
+	var repository ghrepo.Repository
+	if fencedStart && charged && !waited {
+		err = m.backOff(starting)
+	}
+	if err == nil {
+		loc, _, repository, err = m.start(context.WithValue(starting, taskProcessPreparation{}, prepare), boot, prebuilt)
+	}
+	if err != nil && fencedStart && !m.claim.ProcessStartUnissued() && !errors.Is(err, runtime.ErrNoProcessStarted) {
+		return errors.Join(ErrLaunchWaits, err)
+	}
 	freshPodWait := m.recordAwaitedPod(err)
 	if err == nil {
 		m.previous = nil
@@ -1523,14 +1565,16 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	}
 	preparationRefused := errors.Is(err, errTaskPreparation) ||
 		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrLaunchOfLeftTree)
-	noProcessStarted := errors.Is(err, runtime.ErrNoProcessStarted)
+	noProcessStarted := errors.Is(err, runtime.ErrNoProcessStarted) || fencedStart && m.claim.ProcessStartUnissued()
 	checkoutNeedsScopeProof := binding != "" && errors.Is(err, runtime.ErrPreparedCheckoutNeedsScopeProof)
 	refusal := taskStartRefusal{binding: binding, generation: m.claim.Generation, checkoutNeedsScopeProof: checkoutNeedsScopeProof}
 	if starting.Err() != nil {
-		m.recordCutStartWithoutProcess(starting, err)
-		if binding == "" || errors.Is(context.Cause(starting), ErrStartCutShort) ||
+		cut := errors.Is(context.Cause(starting), ErrStartCutShort)
+		proved := noProcessStarted && !checkoutNeedsScopeProof
+		m.recordCutStartWithoutProcess(starting, err, proved)
+		if binding == "" || cut ||
 			!preparationRefused && !noProcessStarted {
-			if checkoutNeedsScopeProof {
+			if checkoutNeedsScopeProof || cut && fencedStart && proved {
 				recording := context.WithValue(context.WithoutCancel(starting), refusedTaskStart{}, refusal)
 				return errors.Join(err, m.persist(recording))
 			}
@@ -1539,19 +1583,22 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 		preparationRefused = true
 		starting = context.WithoutCancel(starting)
 	}
+	if binding != "" && (preparationRefused || noProcessStarted || checkoutNeedsScopeProof) {
+		ctx = context.WithValue(ctx, refusedTaskStart{}, refusal)
+		starting = context.WithValue(starting, refusedTaskStart{}, refusal)
+	}
 	podFailed := errors.Is(err, runtime.ErrPodFailed)
-	if podFailed || launchWaitsForHeldPod(err) {
+	infrastructure := m.infrastructureFailure(starting, fault.LaunchWorker, CauseLaunchRefused, err)
+	if infrastructure == nil && (podFailed || launchWaitsForHeldPod(err)) {
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	}
-	held := podFailed || errors.Is(err, ErrLaunchWaits) || preparationRefused || errors.Is(err, runtime.ErrTaskPodHeld) ||
+	if infrastructure != nil && infrastructure.Class == fault.Permanent {
+		return errors.Join(err, m.persistEndedClaim(starting, StateFailed, m.claim.InfrastructureFailure.Cause, m.claim.LastStartFailure))
+	}
+	held := infrastructure != nil || podFailed || errors.Is(err, ErrLaunchWaits) || preparationRefused || errors.Is(err, runtime.ErrTaskPodHeld) ||
 		errors.Is(err, runtime.ErrAwaitingPodRound) || errors.Is(err, runtime.ErrReportsWait) || errors.Is(err, runtime.ErrProcessStartStopped)
 	if held {
 		ctx = starting
-	}
-	if binding != "" && (preparationRefused || noProcessStarted || checkoutNeedsScopeProof) {
-		ctx = context.WithValue(ctx, refusedTaskStart{}, refusal)
-	}
-	if held {
 		m.claim.State = StateQueued
 		if freshPodWait {
 			m.wantPodRound()
@@ -1698,8 +1745,20 @@ func (m *Machine) leaveForTask(ctx context.Context, epoch uint64, role claim.Rol
 }
 
 func (m *Machine) stopAndProbeTaskProcess(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
-	if err := m.makeStop(ctx, processStop{loc: &loc}); err != nil {
+	if err := m.stopAction(ctx, processStop{loc: &loc}); err != nil {
+		if m.claim.ExecutionStopOwed && ctx.Err() == nil {
+			err = errors.Join(err, m.probePendingScopeLiveness(ctx, loc))
+		}
 		return runtime.Observation{}, err
+	}
+	if m.scopeStore() != nil {
+		m.claim.UncertainStreak = 0
+		if failure := m.claim.InfrastructureFailure; failure != nil && failure.PendingStop != nil && !failure.PendingStop.Release {
+			if err := m.settleInfrastructureStop(ctx, loc); err != nil {
+				return runtime.Observation{}, err
+			}
+		}
+		return runtime.Observation{Kind: runtime.Gone, Locator: loc, At: m.deps.Clock.Now()}, nil
 	}
 	observed, err := m.deps.Runtime.Probe(ctx, loc)
 	if err == nil && confirmsTaskProcessEnd(loc, observed) {
@@ -1738,6 +1797,16 @@ func (m *Machine) taskProcessHeld(ctx context.Context) (bool, error) {
 }
 
 func (m *Machine) endTaskProcessForRecovery(ctx context.Context, why string) error {
+	if m.scopeStore() != nil && m.claim.Locator != nil {
+		observed, err := m.stopAndProbeTaskProcess(ctx, *m.claim.Locator)
+		if err != nil {
+			return err
+		}
+		m.markObservedProcessEnd(observed)
+		m.recordGoneEnd(ctx, why, observed.Cause.Kind, false, false, false)
+		m.finishTaskProcessEnd()
+		return nil
+	}
 	if m.claim.ProcessEndedAt().IsZero() {
 		loc := *m.claim.Locator
 		observed, err := m.deps.Runtime.Probe(ctx, loc)
@@ -1849,6 +1918,9 @@ func (m *Machine) releaseUnfinishedLaunch(ctx context.Context, check func(contex
 	}
 	if until, waits := m.writesWait(); waits {
 		return false, writesHeldUntil(until)
+	}
+	if _, err := m.checkUnlocatedTmuxTaskScope(ctx); err != nil {
+		return false, err
 	}
 	if requeued && m.rowState == StateQueued {
 		return true, nil
@@ -2293,6 +2365,9 @@ func (m *Machine) unlock() {
 	}
 	m.armWindowEnd()
 	m.armPauseOwedRetry()
+	if m.claim.InfrastructureChanged && m.owedWrite != nil {
+		m.armInfrastructureStop()
+	}
 	m.armRestoredResult()
 	m.endRefreshLane()
 	m.endPodPark()
@@ -2350,6 +2425,9 @@ func (m *Machine) rereadOver(ctx context.Context) error {
 }
 
 func (m *Machine) evictableLocked() bool {
+	if _, armed := m.timers[TimerInfrastructureStop]; armed {
+		return false
+	}
 	return ClaimOver(&m.claim) && !m.retroKeepsTurn() && m.relaunch == nil && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
 }
 
@@ -2478,9 +2556,14 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 	pending := m.claim.Pending
 	switch ev := ev.(type) {
 	case RuntimeObservation:
+		if err := m.settleObservedExecutionScope(ctx, ev.Observation); err != nil {
+			return false, err
+		}
 		held := ""
 		if m.claim.Locator != nil {
 			held = m.claim.Locator.Incarnation
+		} else if stop := m.claim.UnconfirmedInfrastructureStop(); stop != nil {
+			held = stop.Incarnation
 		}
 		if got := ev.Observation.Locator.Incarnation; held == "" || got != held {
 			m.dropStale("RuntimeObservation", "incarnation", got, held)
@@ -2912,6 +2995,9 @@ func (m *Machine) startLeft(ctx context.Context, err error) error {
 }
 
 func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string) error {
+	if _, err := m.checkUnlocatedTmuxTaskScope(ctx); err != nil {
+		return err
+	}
 	if pause, holds := m.pauseHolds(); holds && m.claim.Locator != nil {
 		run := func(ctx context.Context) error {
 			return m.launchNow(ctx, charged, exempt, requested, cause)
@@ -2935,6 +3021,7 @@ type launchTry struct {
 	credentialWaits                                        int
 	sessionKept                                            bool
 	nativeTaskStartBinding                                 string
+	fencedTaskStart                                        bool
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
@@ -3026,17 +3113,22 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			if hold, parked = m.askPod(starting, l, token); parked {
 				return nil
 			}
-			if l.stopFirst {
-				l.stopFirst, stopAsked = false, true
-				if err := m.stopPrevious(starting); err != nil {
-					m.log.Warn("supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out",
-						"generation", m.claim.Generation, "error", err)
+		}
+		if l.stopFirst || m.stopUnconfirmed && m.previous != nil && m.claim.hasStopFault() ||
+			m.claim.InfrastructureFailure != nil && m.claim.InfrastructureFailure.PendingStop != nil {
+			l.stopFirst, stopAsked = false, true
+			if err := m.stopPrevious(starting); err != nil {
+				m.log.Warn("supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out",
+					"generation", m.claim.Generation, "error", err)
+				if m.claim.hasStopFault() {
+					m.podStartFailed(hold, err)
+					return m.retryAfterPreviousStop(starting, l, err)
 				}
 			}
 		}
 		m.markStartGeneration()
 		loc, way, specRepository, err := m.start(starting, token, nil)
-		m.recordCutStartWithoutProcess(starting, err)
+		m.recordCutStartWithoutProcess(starting, err, errors.Is(err, runtime.ErrNoProcessStarted))
 		if errors.Is(err, runtime.ErrProcessStartStopped) || errors.Is(err, runtime.ErrReportsWait) {
 			err = errors.Join(ErrLaunchWaits, err)
 		}
@@ -3084,7 +3176,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return m.tryUnwritten(starting, l, err)
 		}
 		if errors.Is(err, errHoldUnanswered) {
-			err = errors.Join(err, m.stopPrevious(starting))
+			if stopped := m.stopPrevious(starting); stopped != nil {
+				err = errors.Join(err, stopped)
+				if m.claim.hasStopFault() {
+					return m.retryAfterPreviousStop(starting, l, err)
+				}
+			}
 			m.log.Warn("supervise: the store did not answer the session's hold; trying the launch again at the probe interval, charging nothing",
 				"generation", m.claim.Generation, "error", err)
 			m.relaunchAtProbe(l)
@@ -3120,7 +3217,16 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return m.persist(starting)
 		}
 		if errors.Is(err, ErrLaunchWaits) {
-			err = errors.Join(err, m.stopPrevious(starting))
+			var runtimeFault *fault.Error
+			if errors.As(err, &runtimeFault) && (runtimeFault.Boundary == fault.WorkerRuntimeBoundary || runtimeFault.Boundary == fault.KubernetesBoundary) {
+				m.infrastructureFailure(starting, fault.LaunchWorker, CauseLaunchRefused, runtimeFault)
+			}
+			if stopped := m.stopPrevious(starting); stopped != nil {
+				err = errors.Join(err, stopped)
+				if m.claim.hasStopFault() {
+					return m.retryAfterPreviousStop(starting, l, err)
+				}
+			}
 			delay := m.deps.Timeouts.Probe
 			if errors.Is(err, ErrReviewPullRequestWaits) {
 				delay = min(delay, reviewPullRequestRetry)
@@ -3142,6 +3248,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)
 		}
+		infrastructure := m.infrastructureFailure(starting, fault.LaunchWorker, CauseLaunchRefused, err)
+		if infrastructure != nil && infrastructure.Class == fault.Permanent {
+			return errors.Join(err, m.persistEndedClaim(starting, StateFailed, m.claim.InfrastructureFailure.Cause, m.claim.LastStartFailure))
+		}
 		if errors.Is(err, runtime.ErrPodFailed) {
 			m.recordStartFailure(starting, err)
 			m.stopLetGo(starting, "the next try of its issue's pod")
@@ -3151,10 +3261,20 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.relaunchAtProbe(l)
 			return m.persist(starting)
 		}
+		if infrastructure != nil {
+			m.credentialSince = time.Time{}
+			m.relaunchAfter(l, fault.Backoff(m.claim.InfrastructureFailure.Retry))
+			return errors.Join(err, m.persist(starting))
+		}
 		if !errors.Is(err, wait.ErrWaiting) {
 			m.recordStartFailure(starting, err)
 		}
-		err = errors.Join(err, m.stopPrevious(starting))
+		if stopped := m.stopPrevious(starting); stopped != nil {
+			err = errors.Join(err, stopped)
+			if m.claim.hasStopFault() {
+				return m.retryAfterPreviousStop(starting, l, err)
+			}
+		}
 		m.endCauseFailedStart(m.claim.LastStartFailure)
 		spent := m.chargeLaunch(runtime.OutcomeLaunchFailed)
 		m.credentialSince = time.Time{}
@@ -3169,6 +3289,14 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		l.charged = true
 		l.waiting = false
 	}
+}
+
+func (m *Machine) retryAfterPreviousStop(ctx context.Context, l launchTry, err error) error {
+	if m.claim.State == StateFailed || ctx.Err() != nil {
+		return err
+	}
+	m.relaunchAfter(l, fault.Backoff(m.claim.InfrastructureFailure.Retry))
+	return err
 }
 
 func (m *Machine) heldTryWake(l launchTry, token string) *wake {
@@ -3201,6 +3329,10 @@ func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (
 	}
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
+	m.claim.UnissuedProcessStart = 0
+	if l.fencedTaskStart {
+		m.claim.UnissuedProcessStart = m.claim.Generation
+	}
 	m.nameStart()
 	m.claim.NativeTaskStartBinding = l.nativeTaskStartBinding
 	m.claim.CapabilityHash = nil
@@ -3247,7 +3379,7 @@ func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error)
 	default:
 		err = errors.Join(err, m.stopPrevious(starting))
 	}
-	if starting.Err() == nil {
+	if !l.fencedTaskStart && starting.Err() == nil {
 		m.log.Warn("supervise: the launch could not be written; trying it again at the probe interval",
 			"generation", m.claim.Generation, "error", err)
 		m.relaunchAtProbe(l)
@@ -3885,8 +4017,34 @@ func (m *Machine) resumeProcess(ctx context.Context, spec runtime.SpawnSpec) (ru
 	return loc, err
 }
 
+type processStartIssue struct{}
+type processStartBinding struct{}
+
+// IssuingProcessStart returns the exact task binding whose tmux start permit the write consumes.
+func IssuingProcessStart(ctx context.Context) string {
+	issuing, _ := ctx.Value(processStartIssue{}).(string)
+	return issuing
+}
+
+func (m *Machine) issueProcessStart(ctx context.Context) error {
+	binding, _ := ctx.Value(processStartBinding{}).(string)
+	if binding == "" {
+		return runtime.ErrProcessStartStopped
+	}
+	if !m.claim.ProcessStartUnissued() {
+		return fmt.Errorf("the start permit for %s generation %d was already consumed: %w", m.claim.Token, m.claim.Generation, runtime.ErrProcessStartStopped)
+	}
+	gen := m.claim.UnissuedProcessStart
+	m.claim.UnissuedProcessStart = 0
+	if err := m.persist(context.WithValue(ctx, processStartIssue{}, binding)); err != nil {
+		m.claim.UnissuedProcessStart = gen
+		return err
+	}
+	return nil
+}
+
 func (m *Machine) prepareProcessStart(ctx context.Context, spec *runtime.SpawnSpec) error {
-	if err := m.checkProcessStart(ctx); err != nil {
+	if err := m.checkProcessStart(ctx, true); err != nil {
 		return err
 	}
 	issueArchitect := !spec.TaskScope && spec.Role == claim.RoleArchitect
@@ -3900,10 +4058,16 @@ func (m *Machine) prepareProcessStart(ctx context.Context, spec *runtime.SpawnSp
 			return check(ctx, standing)
 		}
 	}
+	if m.claim.ProcessStartUnissued() {
+		spec.IssueProcessStart = m.issueProcessStart
+	}
 	return prepareTaskProcess(ctx, *spec)
 }
 
-func (m *Machine) checkProcessStart(ctx context.Context) error {
+func (m *Machine) checkProcessStart(ctx context.Context, reserved bool) error {
+	if err := m.scopeAllowsStart(ctx, reserved); err != nil {
+		return err
+	}
 	if m.deps.CheckProcessStart != nil {
 		return m.deps.CheckProcessStart(ctx, m.claim)
 	}
@@ -3911,15 +4075,30 @@ func (m *Machine) checkProcessStart(ctx context.Context) error {
 }
 
 func (m *Machine) stopPrevious(ctx context.Context) error {
-	if m.previous == nil {
+	previous := m.previous
+	f := m.claim.InfrastructureFailure
+	var owed *infrastructureStop
+	if f != nil && f.PendingStop != nil {
+		owed = f.PendingStop
+		previous = &owed.Locator
+	}
+	if previous == nil {
 		return nil
 	}
-	if err := m.deps.Runtime.Stop(ctx, *m.previous); err != nil {
+	action := processStop{loc: previous}
+	if owed != nil {
+		action.generation = owed.Generation
+		action.release, action.session, action.sessionFile = owed.Release, owed.Session, owed.SessionFile
+	}
+	if err := m.makeStop(ctx, action); err != nil {
 		m.stopUnconfirmed = true
-		return fmt.Errorf("stop the process %s let go before its relaunch: %w", m.previous.Incarnation, err)
+		if owed == nil {
+			owed = &infrastructureStop{Locator: *previous, Generation: m.stopScope(action).Generation}
+		}
+		return fmt.Errorf("stop the process %s let go before its relaunch: %w", previous.Incarnation, m.recordStopFailure(ctx, err, owed, false))
 	}
 	m.stopUnconfirmed = false
-	return nil
+	return m.settleInfrastructureStop(ctx, *previous)
 }
 
 func (m *Machine) endsWhileChildrenWait(ctx context.Context) bool {
@@ -4230,6 +4409,9 @@ func (m *Machine) persistEndedClaim(ctx context.Context, state ClaimState, cause
 	m.claim.BootRelaunchOwed = false
 	m.claim.ArchitectExitStep = ""
 	m.claim.FailureCause, m.claim.FailedAt = cause, m.deps.Clock.Now()
+	if f := m.claim.InfrastructureFailure; m.claim.InfrastructureChanged && f != nil && f.Class == fault.Permanent.String() {
+		m.claim.FailedAt = m.claim.InfrastructureFailure.At
+	}
 	m.claim.PendingCause = ""
 	m.claim.endSignOffMark()
 	m.log.Error("supervise: claim "+string(state), "cause", string(cause), "why", why,
@@ -4250,16 +4432,38 @@ func (m *Machine) logFarSideError(ctx context.Context, level slog.Level, msg str
 	return kept
 }
 
+func (m *Machine) checkUnlocatedTmuxTaskScope(ctx context.Context) (bool, error) {
+	c := m.claim
+	_, tmux := m.deps.Runtime.(runtime.TaskProcessStartFencer)
+	if !tmux || c.Generation == 0 || c.Locator != nil || m.deps.TaskClaim == nil {
+		return false, nil
+	}
+	task, err := m.deps.TaskClaim(ctx, c.Token)
+	if err != nil || !task {
+		return false, err
+	}
+	if seal := m.deps.SealUnlocatedTaskScope; seal != nil {
+		if ended, err := seal(ctx, c); ended {
+			return true, nil
+		} else if err != nil {
+			return true, errors.Join(ErrLaunchWaits, err)
+		}
+	}
+	return true, fmt.Errorf("%w: claim %s generation %d has no proof that it did not start or that its tmux writer scope ended", ErrLaunchWaits, c.Token, c.Generation)
+}
+
 func (m *Machine) release(ctx context.Context) error {
-	defer m.stoppingProcess()()
-	if err := m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: m.claim.Locator}); err != nil {
+	if checked, err := m.checkUnlocatedTmuxTaskScope(ctx); checked || err != nil {
+		return err
+	}
+	if err := m.stopAction(ctx, processStop{loc: m.claim.Locator, release: true}); err != nil {
 		return fmt.Errorf("release %s: %w", m.claim.Token, err)
 	}
 	return nil
 }
 
 func (m *Machine) stopProcess(ctx context.Context, cause string) error {
-	if err := m.deps.Runtime.Stop(ctx, *m.claim.Locator); err != nil {
+	if err := m.stopAction(ctx, processStop{loc: m.claim.Locator, inPlaceRelaunch: true}); err != nil {
 		return err
 	}
 	m.awaitRecord(m.letGo(ctx, cause))
@@ -4307,6 +4511,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		after.revoke = []Enrollment{*enrollment}
 	}
 	if m.claim.Locator != nil {
+		m.previousGeneration = m.claim.Generation
 		m.previous, m.claim.Locator = m.claim.Locator, nil
 	}
 	m.claim.WorkingRepository = nil
@@ -4715,6 +4920,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 		return err
 	}
 	if err == nil {
+		m.claim.InfrastructureChanged = false
 		m.confirmWork(c.WorkAdvance)
 		m.rowWritten(c.State)
 	}
@@ -4782,6 +4988,7 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 	}); err != nil {
 		return err
 	}
+	m.claim.InfrastructureChanged = false
 	m.confirmWork(c.WorkAdvance)
 	m.rowWritten(c.State)
 	return nil

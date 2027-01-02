@@ -381,7 +381,7 @@ func TestAKeptReplacementHoldsTheTurnFromItsDeleteToItsCreate(t *testing.T) {
 			class := "example-other-rwo"
 			spec.StorageClassName = &class
 		}),
-		podObject(name, "uid-pod-old", "uid-sandbox-other", labels, runningStatus()),
+		previousIssuePod(name, "uid-sandbox-other", labels),
 	}, withOptions(keptLimit(1)), withJSONLog(&logs))
 	g.suspendDelay.Store(int64(50 * time.Millisecond))
 	was := g.r.clock
@@ -829,9 +829,7 @@ func TestAPinnedLaunchAcceptsTheToldMarkAloneAsAChangeToTheSandboxItJudged(t *te
 			if refusalRecord(g.sandbox(name)) == "" {
 				t.Fatalf("Sandbox %s records no refusal, so this case proves nothing", name)
 			}
-			if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: rootToken, Locator: &root}, stillDue); err != nil {
-				t.Fatalf("ReplacePod: %v", err)
-			}
+			suspendForLaunch(t, g, name)
 			if _, err := g.dyn.Resource(sandboxGVR).Namespace(testNamespace).Patch(g.ctx, name, types.MergePatchType,
 				[]byte(`{"metadata":{"annotations":{"legion.dev/kept-volume-refusal-told":null}}}`), metav1.PatchOptions{}); err != nil {
 				t.Fatal(err)

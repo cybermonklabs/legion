@@ -9,7 +9,11 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -706,6 +710,388 @@ func TestATaskStartWaitingForClusterRoomStaysQueuedWithoutCharging(t *testing.T)
 	h.wantBudgets(Budgets{})
 }
 
+func TestAnInfrastructureFailureChargesNoBudget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, code string
+		kind       fault.Class
+		want       ClaimState
+		err        error
+	}{
+		{"capacity", "Unschedulable", fault.Transient, StateQueued, &fault.Error{
+			Boundary: fault.KubernetesBoundary, Op: fault.LaunchWorker, Class: fault.Transient, Code: "Unschedulable", Err: errBoom}},
+		{"launcher registration", "RegistrationTimeout", fault.Transient, StateQueued, &fault.Error{
+			Boundary: fault.WorkerRuntimeBoundary, Op: fault.RegisterWorker, Class: fault.Transient, Code: "RegistrationTimeout", Err: errBoom}},
+		{"Kubernetes unavailable", "ServiceUnavailable", fault.Transient, StateQueued, apierrors.NewServiceUnavailable("API server is not ready")},
+		{"Kubernetes forbidden", "Forbidden", fault.Permanent, StateFailed, apierrors.NewForbidden(schema.GroupResource{Resource: "sandboxes"}, "worker", errBoom)},
+		{"Kubernetes unauthorized", "Unauthorized", fault.Permanent, StateFailed, apierrors.NewUnauthorized("API server refused the daemon's login")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			c := queuedClaim()
+			h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return c.Token == token, nil }
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			h.rt.OnSpawn = func(context.Context) error { return tc.err }
+			attempts := 1
+			if tc.kind == fault.Transient {
+				attempts += h.deps.Limits.LaunchFailures
+			}
+			for range attempts {
+				_ = h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil)
+				h.wantState(tc.want)
+				h.wantBudgets(Budgets{})
+			}
+			h.wantCalls("Spawn", attempts)
+			observed := h.claim()
+			if f := observed.InfrastructureFailure; f == nil || f.Code != tc.code || f.Class != tc.kind.String() {
+				t.Fatalf("the recorded start returned %+v, want its class and code (%s, %s)", f, tc.kind, tc.code)
+			}
+		})
+	}
+	for _, outcome := range []runtime.ObservationKind{runtime.Alive, runtime.Gone} {
+		t.Run("a started Sandbox agent is "+string(outcome)+" at the registration deadline", func(t *testing.T) {
+			h := newHarness(t)
+			h.rt.ScriptSpawn(inIssuePod(h.token, 1))
+			h.launch()
+			h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: outcome})
+			h.advance(deadline)
+			wantStops := 0
+			if outcome == runtime.Alive {
+				wantStops = 1
+			}
+			h.wantCalls("Stop", wantStops)
+			h.wantBudgets(Budgets{LaunchFailures: 1})
+			if f := h.store.load(h.token).InfrastructureFailure; f != nil {
+				t.Fatalf("a started agent that failed to register was recorded as infrastructure: %+v", f)
+			}
+		})
+	}
+	t.Run("a resumed agent exits before registering", func(t *testing.T) {
+		h := newBareHarness(t)
+		c := queuedClaim()
+		c.Session, c.SessionFile = session, sessionFile
+		h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return c.Token == token, nil }
+		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		h.start(c)
+		if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
+			t.Fatal(err)
+		}
+		h.wantCalls("Resume", 1)
+		h.observe(runtime.Gone)
+		h.wantBudgets(Budgets{LaunchFailures: 1})
+		h.wantState(StateQueued)
+	})
+	for _, permanent := range []bool{false, true} {
+		name, code, state, err := "temporary stop refusal", "ServiceUnavailable", StateReady,
+			error(apierrors.NewServiceUnavailable("API server is not ready"))
+		if permanent {
+			name, code, state, err = "permanent stop refusal", "Forbidden", StateFailed,
+				apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "worker", errBoom)
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateReady)
+			h.rt.FailStop(err)
+			if got := h.m.StopReadyTaskProcess(h.ctx, h.claim()); !errors.Is(got, err) {
+				t.Fatalf("stop returned %v; want the runtime refusal", got)
+			}
+			h.wantState(state)
+			h.wantBudgets(Budgets{})
+			c := h.claim()
+			if c.Locator == nil || !c.ProcessEndedAt().IsZero() {
+				t.Fatalf("a refused stop lost the process: %+v", c)
+			}
+			if f := c.InfrastructureFailure; f == nil || f.Code != code || f.Stage != fault.StopWorker {
+				t.Fatalf("recorded failure: %+v; want a stop failure with code %s", f, code)
+			}
+			if !permanent {
+				h.rt.FailStop(nil)
+				if err := h.m.StopReadyTaskProcess(h.ctx, c); err != nil {
+					t.Fatalf("the stop did not recover when the runtime recovered: %v", err)
+				}
+				h.wantState(StateQueued)
+			} else {
+				h.observe(runtime.Alive)
+				if got := h.claim().UnconfirmedInfrastructureStop(); got == nil {
+					t.Fatal("observing the live process settled its refused stop")
+				}
+				h.observe(runtime.Gone)
+				if got := h.store.load(h.token); got.UnconfirmedInfrastructureStop() != nil || got.ProcessEndedAt().IsZero() {
+					t.Fatalf("observing the exact process end did not settle its refused stop: %+v", got)
+				}
+				h.wantBudgets(Budgets{})
+				h.wantState(StateFailed)
+			}
+		})
+	}
+}
+
+type infrastructureScopeRuntime struct {
+	*fake.Runtime
+	proved *runtime.Locator
+}
+
+func (r infrastructureScopeRuntime) TaskScopeEnd(_ context.Context, loc runtime.Locator, generation uint64) (bool, error) {
+	return r.proved.Sandbox != nil && loc.Incarnation == r.proved.Incarnation && generation == r.proved.Sandbox.Generation, nil
+}
+
+func TestTheSandboxStopWaitsForScopeEndNotJustChildExit(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	var proved runtime.Locator
+	h.deps.Runtime = infrastructureScopeRuntime{Runtime: h.rt, proved: &proved}
+	c := queuedClaim()
+	h.start(c)
+	h.rt.ScriptSpawn(inIssuePod(c.Token, 1))
+	h.reach(StateReady)
+	loc := h.locator()
+	refusal := apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "worker", errBoom)
+	h.rt.FailStop(refusal)
+	if err := h.m.StopReadyTaskProcess(h.ctx, h.claim()); !errors.Is(err, refusal) {
+		t.Fatalf("stop returned %v, want the runtime refusal", err)
+	}
+	h.observe(runtime.Gone)
+	if got := h.claim(); got.UnconfirmedInfrastructureStop() == nil || !got.ProcessEndedAt().IsZero() {
+		t.Fatalf("child exit without scope proof settled the stop: %+v", got)
+	}
+	proved = loc
+	h.observe(runtime.Gone)
+	if got := h.claim(); got.UnconfirmedInfrastructureStop() != nil || got.ProcessEndedAt().IsZero() {
+		t.Fatalf("the exact scope end did not settle the stop: %+v", got)
+	}
+	h.wantState(StateFailed)
+	h.wantBudgets(Budgets{})
+}
+
+func TestAPreviousProcessStopFaultDoesNotChargeOrStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		code      string
+		err       error
+		permanent bool
+	}{
+		{"ServiceUnavailable", apierrors.NewServiceUnavailable("API server is not ready"), false},
+		{"Forbidden", apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "worker", errBoom), true},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateIdle)
+			running := h.locator()
+			h.rt.RefuseRunningPrevious = true
+			h.rt.FailStop(tc.err)
+			_ = h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: running, Kind: runtime.StaleAddress}})
+
+			if stops := h.wantCalls("Stop", 1); stops[0].Locator != running {
+				t.Fatalf("stop addressed %+v, want the previous process %+v", stops[0].Locator, running)
+			}
+			h.wantCalls("Resume", 0)
+			h.wantBudgets(Budgets{})
+			c := h.store.load(h.token)
+			if f := c.InfrastructureFailure; f == nil || f.Stage != fault.StopWorker || f.Code != tc.code {
+				t.Fatalf("previous stop fault = %+v, want stop/%s", f, tc.code)
+			}
+			h.rt.FailStop(nil)
+			h.advance(fault.Backoff(0))
+			if tc.permanent {
+				h.wantState(StateFailed)
+				h.wantCalls("Stop", 1)
+				h.wantCalls("Resume", 0)
+			} else {
+				if stops := h.wantCalls("Stop", 2); stops[1].Locator != running {
+					t.Fatalf("retry addressed %+v, want the same previous process %+v", stops[1].Locator, running)
+				}
+				h.wantCalls("Resume", 1)
+				h.wantState(StateLaunching)
+			}
+			h.wantBudgets(Budgets{})
+		})
+	}
+}
+
+func TestAPermanentInfrastructureFaultIsNotReportableUntilCommitted(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := queuedClaim()
+	h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return c.Token == token, nil }
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	refusal := apierrors.NewForbidden(schema.GroupResource{Resource: "sandboxes"}, "worker", errBoom)
+	h.rt.OnSpawn = func(context.Context) error {
+		h.store.fail("PutClaim", errBoom)
+		return refusal
+	}
+	err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil)
+	if !errors.Is(err, refusal) {
+		t.Fatalf("launch returned %v, want the runtime refusal", err)
+	}
+	if got := h.store.load(h.token); got.State == StateFailed || got.InfrastructureFailure != nil {
+		t.Fatalf("failed write changed the stored claim: %+v", got)
+	}
+	if got := h.m.View().Claim.PermanentInfrastructureFailure(); got != nil {
+		t.Fatalf("the uncommitted infrastructure failure became reportable: %+v", got)
+	}
+	h.store.fail("PutClaim", nil)
+	h.advance(testProbe)
+	got := h.m.View().Claim.PermanentInfrastructureFailure()
+	if got == nil || got.Code != "Forbidden" {
+		t.Fatalf("saved failure = %+v, want the permanent runtime refusal after the write retries", got)
+	}
+	h.wantCalls("Spawn", 1)
+}
+
+func TestAReplacementDoesNotReserveAGenerationWhileTheCurrentScopeIsUnknown(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := queuedClaim()
+	c.Generation = 9
+	st := &storeWithUnknownScope{memStore: h.store, scope: runtime.ExecutionScope{
+		Claim: c.Token, Generation: c.Generation, Project: c.Project, Issue: c.Issue, Tree: c.Tree,
+	}}
+	h.deps.Store = st
+	h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return c.Token == token, nil }
+	if _, err := st.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); !errors.Is(err, ErrLaunchWaits) {
+		t.Fatalf("start with an unresolved locatorless scope = %v, want %v", err, ErrLaunchWaits)
+	}
+	if stored := st.load(c.Token); stored.Generation != c.Generation {
+		t.Fatalf("the replacement stored generation %d while generation %d was still unknown", stored.Generation, c.Generation)
+	}
+	h.wantCalls("Spawn", 0)
+}
+
+type storeWithUnknownScope struct {
+	*memStore
+	scope runtime.ExecutionScope
+}
+
+func (s *storeWithUnknownScope) UnresolvedClaimScopes(_ context.Context, token claim.Token) ([]runtime.ExecutionScope, error) {
+	if s.scope.Claim != token {
+		return nil, nil
+	}
+	return []runtime.ExecutionScope{s.scope}, nil
+}
+
+func (s *storeWithUnknownScope) ReadExecutionScope(_ context.Context, token claim.Token, generation uint64) (runtime.ExecutionScope, bool, error) {
+	return s.scope, s.scope.Claim == token && s.scope.Generation == generation, nil
+}
+
+func (*storeWithUnknownScope) RequestExecutionScopeStop(context.Context, runtime.ExecutionScope) error {
+	return errors.New("unexpected request to stop a locatorless scope")
+}
+
+func (*storeWithUnknownScope) ResolveExecutionScope(context.Context, runtime.ExecutionScopeEnd) error {
+	return errors.New("unexpected resolution of a locatorless scope")
+}
+
+func TestAnExactStopReceiptDoesNotNeedALauncherStateUpdate(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := queuedClaim()
+	h.start(c)
+	const generation = 9
+	loc := runtime.Locator{Claim: c.Token, Runtime: runtime.RuntimeSandbox, Incarnation: "pod:9",
+		Sandbox: &runtime.SandboxLocator{Generation: generation}}
+	rt := &receiptOnlyScopeRuntime{Runtime: h.rt}
+	h.m.deps.Runtime = rt
+	kind, err := h.m.askExactScopeStop(h.ctx, runtime.ExecutionScope{Claim: c.Token, Generation: generation, Locator: &loc})
+	if err != nil || kind != runtime.ScopeEnded {
+		t.Fatalf("exact Stop receipt without launcher state = %q, %v, want %q", kind, err, runtime.ScopeEnded)
+	}
+	if rt.stopped != generation || rt.loc.Incarnation != loc.Incarnation {
+		t.Fatalf("stop addressed %d/%q, want %d/%q", rt.stopped, rt.loc.Incarnation, generation, loc.Incarnation)
+	}
+}
+
+type receiptOnlyScopeRuntime struct {
+	*fake.Runtime
+	loc     runtime.Locator
+	stopped uint64
+}
+
+func (r *receiptOnlyScopeRuntime) StopTaskScope(_ context.Context, loc runtime.Locator, generation uint64) error {
+	r.loc, r.stopped = loc, generation
+	return nil
+}
+
+func (*receiptOnlyScopeRuntime) ExecutionScopeEnd(context.Context, runtime.Locator, uint64) (runtime.ExecutionScopeEndKind, error) {
+	return "", nil
+}
+
+func TestAnImportedTaskDoesNotReopenAPermanentInfrastructureFailure(t *testing.T) {
+	t.Parallel()
+	for _, permanent := range []bool{false, true} {
+		h := newBareHarness(t)
+		c := queuedClaim()
+		c.Generation, c.State, c.Session, c.SessionFile = 7, StateFailed, session, sessionFile
+		c.FailureCause, c.FailedAt = CauseLaunchRefused, h.clock.Now()
+		if permanent {
+			c.InfrastructureFailure = &InfrastructureFailure{ID: "permanent", Stage: fault.LaunchWorker,
+				Boundary: fault.KubernetesBoundary, Class: "permanent", Code: "Forbidden", Cause: CauseLaunchRefused, At: c.FailedAt}
+		}
+		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		h.start(h.store.load(c.Token))
+		resumed, err := h.m.ResumeImportedFailedTaskClaim(h.ctx, c.Generation, func(context.Context) (bool, error) {
+			return true, nil
+		})
+		if err != nil || resumed == permanent {
+			t.Fatalf("import over previous failure (permanent=%t): resumed=%t, err=%v", permanent, resumed, err)
+		}
+	}
+}
+
+func TestADeferredStopRetriesTheSameProcessAfterRestart(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	prior := h.locator()
+	refusal := apierrors.NewServiceUnavailable("API server is not ready")
+	h.rt.FailStop(refusal)
+	h.m.mu.Lock()
+	err := h.m.endClaim(h.ctx, StateFailed, CauseUnrecorded, "the claim has failed")
+	h.m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if calls := h.wantCalls("Stop", 1); calls[0].Locator != prior {
+		t.Fatalf("stop addressed %+v, want %+v", calls[0].Locator, prior)
+	}
+	if stop := h.store.load(h.token).UnconfirmedInfrastructureStop(); stop == nil || *stop != prior {
+		t.Fatalf("persisted stop debt = %+v, want %+v", stop, prior)
+	}
+	h.rt.FailStop(errBoom)
+	h.advance(fault.Backoff(0))
+	if calls := h.wantCalls("Stop", 2); calls[1].Locator != prior {
+		t.Fatalf("the temporary stop retry addressed %+v, want %+v", calls[1].Locator, prior)
+	}
+	if stop := h.store.load(h.token).UnconfirmedInfrastructureStop(); stop == nil || *stop != prior {
+		t.Fatalf("a second unclassified refusal lost the persistent stop for %+v: %+v", prior, stop)
+	}
+	h.restart()
+	h.rt.FailStop(nil)
+	h.advance(fault.Backoff(0))
+	if calls := h.wantCalls("Stop", 3); calls[2].Locator != prior {
+		t.Fatalf("stop after restart addressed %+v, want %+v", calls[2].Locator, prior)
+	}
+	if stop := h.store.load(h.token).UnconfirmedInfrastructureStop(); stop != nil {
+		t.Fatalf("the stopped process is still owed: %+v", stop)
+	}
+	h.wantBudgets(Budgets{})
+	h.wantCalls("Resume", 0)
+}
+
 func TestATaskProcessThatEndsWithItsFrozenPodBeforeItsAgentIsReadyIsChargedNothing(t *testing.T) {
 	t.Parallel()
 	h, dies, told := taskProcessHarness(t)
@@ -765,6 +1151,22 @@ func TestALaunchWhoseSpecWaitsChargesNothingAndIsTriedAgain(t *testing.T) {
 	h.advance(testProbe)
 	h.wantCalls("Spawn", 1)
 	h.wantBudgets(Budgets{})
+}
+
+func TestALaunchSpecDeadlineDoesNotCountAsAnInfrastructureFailure(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.specs.err = fmt.Errorf("read the launch spec: %w: %w", ErrLaunchWaits, context.DeadlineExceeded)
+
+	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, ErrLaunchWaits) {
+		t.Fatalf("spawn whose spec waits = %v, want the spec's wait", err)
+	}
+	h.wantState(StateLaunching)
+	h.wantBudgets(Budgets{})
+	h.wantCalls("Spawn", 0)
+	if failure := h.claim().InfrastructureFailure; failure != nil {
+		t.Fatalf("a spec read recorded a runtime fault: %+v", failure)
+	}
 }
 
 func TestAResumeTheRuntimeRefusesIsALaunchFailure(t *testing.T) {
@@ -1226,7 +1628,36 @@ func TestRetryWaitsOutTheProcessTheClaimLastRan(t *testing.T) {
 		last := h.locator()
 		h.observe(runtime.Gone)
 		h.wantState(StateExhausted)
-		wantRetryWaitsOut(t, h, last)
+		h.advance(time.Hour)
+		resumes, stops := len(h.calls("Resume")), len(h.calls("Stop"))
+		if err := h.handle(RequestRetry{Claim: testToken}); !errors.Is(err, errBoom) {
+			t.Fatalf("retry returned %v, want the runtime's stop refusal", err)
+		}
+		if stop := h.wantCalls("Stop", stops+1)[stops]; stop.Locator != last {
+			t.Fatalf("retry stopped %+v, want the last process %+v", stop.Locator, last)
+		}
+		h.wantCalls("Resume", resumes)
+		if err := h.fireNow(TimerRelaunch); !errors.Is(err, errBoom) {
+			t.Fatalf("scheduled retry returned %v, want the runtime's stop refusal", err)
+		}
+		if stop := h.wantCalls("Stop", stops+2)[stops+1]; stop.Locator != last {
+			t.Fatalf("scheduled retry stopped %+v, want the last process %+v", stop.Locator, last)
+		}
+		h.wantCalls("Resume", resumes)
+		h.wantBudgets(Budgets{})
+
+		h.rt.FailStop(nil)
+		if err := h.fireNow(TimerRelaunch); err != nil {
+			t.Fatalf("retry after the confirmed stop: %v", err)
+		}
+		if stop := h.wantCalls("Stop", stops+3)[stops+2]; stop.Locator != last {
+			t.Fatalf("the confirmed stop addressed %+v, want the last process %+v", stop.Locator, last)
+		}
+		resume := h.wantCalls("Resume", resumes+1)[resumes]
+		if resume.Previous == nil || *resume.Previous != last {
+			t.Errorf("retry resumed waiting out %+v, want the process the claim last ran %+v", resume.Previous, last)
+		}
+		h.wantBudgets(Budgets{})
 	})
 	t.Run("exhausted when prompt retirements ran out", func(t *testing.T) {
 		h := newHarness(t)

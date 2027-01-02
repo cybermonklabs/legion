@@ -72,7 +72,7 @@ func TestOnlyTheClustersOwnAnswerSaysThatATaskHasNoSandbox(t *testing.T) {
 	}
 }
 
-func TestSandboxTaskScopeEndUsesTheRecordedTerminatedPodAfterRestart(t *testing.T) {
+func TestSandboxTaskScopeEndRequiresLossOfTheRecordedTerminatedPodAfterRestart(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	spec := workerSpec(t)
@@ -85,9 +85,22 @@ func TestSandboxTaskScopeEndUsesTheRecordedTerminatedPodAfterRestart(t *testing.
 			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137}},
 		}}
 	})
-	restarted := secondRuntime(t, g, func(*Options) {})()
+	restarted := secondRuntime(t, g, func(o *Options) { o.BootTimeout, o.TerminationGrace = time.Second, time.Millisecond })()
+	if proven, err := restarted.TaskScopeEnd(g.ctx, loc, spec.Generation); err != nil || proven {
+		t.Fatalf("the terminated container with its pod still present proved closure: %t, %v", proven, err)
+	}
+	if proven, err := restarted.NativeTaskScopeEnd(g.ctx, loc, spec.Generation, nil); err != nil || proven {
+		t.Fatalf("native closure with its pod still present: %t, %v", proven, err)
+	}
+	if err := restarted.StopTaskScope(g.ctx, loc, spec.Generation); err == nil {
+		t.Fatal("a stop without a launcher accepted terminal pod status")
+	}
+	g.setHold(true)
+	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, loc.Sandbox.Name); err != nil {
+		t.Fatal(err)
+	}
 	if proven, err := restarted.TaskScopeEnd(g.ctx, loc, spec.Generation); err != nil || !proven {
-		t.Fatalf("recover process end without stopping from the original terminated pod: %t, %v", proven, err)
+		t.Fatalf("the exact pod is gone: %t, %v", proven, err)
 	}
 	if err := restarted.StopTaskScope(g.ctx, loc, spec.Generation); err != nil {
 		t.Fatalf("release using the same process proof: %v", err)
@@ -263,6 +276,7 @@ func TestEachProofOfOneGenerationsEndHasAnIDOfItsOwn(t *testing.T) {
 	spec := workerSpec(t)
 	loc := g.spawn(spec)
 	scripted := g.scriptedStartLauncher(spec.Claim, spec.Generation, func(shimwire.LauncherStart) *shimwire.LauncherStartResult { return nil })
+	scripted.withholdProof.Store(true)
 	g.eventually("the runtime to hold the scripted launcher's first state", func() bool {
 		_, ready := g.r.launchers.State(spec.Claim, loc.Sandbox.PodUID)
 		return ready

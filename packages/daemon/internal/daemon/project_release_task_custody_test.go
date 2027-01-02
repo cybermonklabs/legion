@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -30,18 +32,19 @@ const releaseCustodyOperator = "project-release-operator"
 const releaseCustodySession = "session-release-worker"
 
 type projectReleaseCustodyFixture struct {
-	t       *testing.T
-	store   *store.Store
-	rig     *issueRig
-	pods    *releasePods
-	launch  store.SavedTaskLaunch
-	client  *dispatch.HTTPClient
-	handler http.Handler
-	closed  atomic.Bool
-	opened  atomic.Bool
-	closeID atomic.Pointer[string]
-	closeAt time.Time
-	outage  bool
+	t        *testing.T
+	store    *store.Store
+	rig      *issueRig
+	pods     *releasePods
+	launch   store.SavedTaskLaunch
+	client   *dispatch.HTTPClient
+	handler  http.Handler
+	releaser *projectReleaser
+	closed   atomic.Bool
+	opened   atomic.Bool
+	closeID  atomic.Pointer[string]
+	closeAt  time.Time
+	outage   bool
 }
 
 func newProjectReleaseCustodyFixture(t *testing.T, withPod, outage bool) *projectReleaseCustodyFixture {
@@ -78,6 +81,7 @@ func newProjectReleaseCustodyFixture(t *testing.T, withPod, outage bool) *projec
 	w := &workflowRuntime{bootStore: st, dispatch: fixture.client, projectID: rig.project, dispatchProject: "LEGION",
 		outbox: &outbox{pool: st.Pool(), supervisor: rig.sup, records: record.NewStore(), dispatchProject: "LEGION"}}
 	releaser := newProjectReleaser(s, st, w)
+	fixture.releaser = releaser
 	releaser.ctx = t.Context()
 	fixture.handler = api.NewServer("127.0.0.1", 0, api.Options{
 		Supervisor: rig.sup, BootTokens: api.NewBootTokens(st), Project: rig.project, DispatchProject: "LEGION",
@@ -437,5 +441,112 @@ func TestProjectTaskOpenRefusesConfirmedLaunchWithoutLocalProof(t *testing.T) {
 	err := w.openTaskGrant(t.Context(), f.client, custodyTestIssue, f.launch.TeamRun, closed, true)
 	if !errors.Is(err, store.ErrTaskCustodyChanged) || f.opened.Load() {
 		t.Fatalf("release without a durable local row returned %v and opened = %t", err, f.opened.Load())
+	}
+}
+
+type scopeReceiptRuntime struct {
+	*fake.Runtime
+	receipt atomic.Pointer[runtime.Locator]
+}
+
+func (r *scopeReceiptRuntime) ExecutionScopeEnd(_ context.Context, loc runtime.Locator, generation uint64) (runtime.ExecutionScopeEndKind, error) {
+	if generation == 1 && reflect.DeepEqual(r.receipt.Load(), &loc) {
+		return runtime.ScopeEnded, nil
+	}
+	return "", nil
+}
+
+type lateReleasePods struct {
+	*releasePods
+	beforeSuspend func(context.Context) error
+}
+
+func (p lateReleasePods) ProjectSandboxes(context.Context) ([]runtime.ProjectSandbox, error) {
+	return nil, nil
+}
+
+func (p lateReleasePods) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
+	settle ...func(context.Context, runtime.ActRead) error) error {
+	if p.beforeSuspend != nil {
+		if err := p.beforeSuspend(ctx); err != nil {
+			return err
+		}
+	}
+	return p.releasePods.SuspendIssue(ctx, issue, tree, authorize, settle...)
+}
+
+func TestProjectReleaseKeepsARefusedScopeAcrossTheSecondListAndBoot(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"stored", "supervised"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newProjectReleaseCustodyFixture(t, true, false)
+			f.releaser.pods = lateReleasePods{releasePods: f.pods}
+			f.releaser.defaultBound, f.releaser.stopTimeout = time.Millisecond, time.Millisecond
+			rt := &scopeReceiptRuntime{Runtime: f.rig.rt}
+			f.rig.sup.deps.Runtime = rt
+			c := supervise.Claim{Token: f.launch.Claim, Project: f.rig.project, Issue: custodyTestIssue, Tree: custodyTestIssue,
+				Role: claim.RoleImplementer, State: supervise.StateFailed, Generation: 2, LastStartRow: 41,
+				FailedAt: time.Now().UTC().Truncate(time.Microsecond)}
+			if _, err := f.store.PutClaim(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			loc := podUpdateLocator(c.Token, c.Issue, "uid-release-pod")
+			if err := f.store.RequestExecutionScopeStop(ctx, runtime.ExecutionScope{
+				Project: c.Project, Issue: c.Issue, Tree: c.Tree, Claim: c.Token, Generation: 1, Locator: loc,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.store.Pool().Exec(ctx, `update claims set infrastructure_failure = $2::jsonb where token = $1`, c.Token,
+				map[string]any{"id": "refused", "stage": "stop", "boundary": "kubernetes", "class": "permanent", "code": "Forbidden", "cause": "stop_refused", "at": c.FailedAt}); err != nil {
+				t.Fatal(err)
+			}
+			if name == "supervised" {
+				_, unpin, found, err := f.rig.sup.MachineOf(ctx, c.Token)
+				if err != nil || !found {
+					t.Fatalf("load failed claim = %v, %v", found, err)
+				}
+				defer unpin()
+			}
+			rt.receipt.Store(podUpdateLocator(c.Token, c.Issue, podUpdateReplacementPod))
+			f.start()
+			result := f.result()
+			if len(result.Result.Sandboxes) != 1 || result.Result.Sandboxes[0].Outcome != api.ReleaseLeft ||
+				len(f.pods.deleted) != 0 || !f.closed.Load() || f.opened.Load() {
+				t.Fatalf("after the late list, result = %+v, deleted %v, closed %t, opened %t", result.Result, f.pods.deleted, f.closed.Load(), f.opened.Load())
+			}
+			snapshot, err := f.client.WorkflowSnapshot(ctx, custodyTestIssue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			boot := &workflowRuntime{bootStore: f.store, dispatch: f.client, projectID: f.rig.project,
+				outbox: &outbox{supervisor: f.rig.sup}, releaseStopped: &releaseStoppedClaims{projectReleaseIDs: []int64{result.ID}}}
+			if err := boot.resumeProjectTaskReleases(ctx, f.client, snapshot); err == nil || f.opened.Load() {
+				t.Fatalf("boot with a receipt for a different pod = %v, opened %t", err, f.opened.Load())
+			}
+			rt.receipt.Store(loc)
+			if err := boot.resumeProjectTaskReleases(ctx, f.client, snapshot); err != nil || !f.opened.Load() {
+				t.Fatalf("boot with the exact receipt = %v, opened %t", err, f.opened.Load())
+			}
+			if pending, err := f.store.UnresolvedClaimScopes(ctx, c.Token); err != nil || len(pending) != 0 {
+				t.Fatalf("the exact receipt left %+v, %v", pending, err)
+			}
+		})
+	}
+}
+
+func TestProjectReleaseRechecksScopesUnderThePodLaunchTurn(t *testing.T) {
+	t.Parallel()
+	f := newProjectReleaseCustodyFixture(t, true, false)
+	var entered atomic.Bool
+	f.releaser.pods = lateReleasePods{releasePods: f.pods, beforeSuspend: func(ctx context.Context) error {
+		entered.Store(true)
+		return f.store.RequestExecutionScopeStop(ctx, runtime.ExecutionScope{Project: f.rig.project, Issue: custodyTestIssue,
+			Tree: custodyTestIssue, Claim: f.launch.Claim, Generation: 1})
+	}}
+	f.start()
+	result := f.result().Result
+	if !entered.Load() || len(result.Sandboxes) != 1 || result.Sandboxes[0].Outcome != api.ReleaseLeft || len(f.pods.deleted) != 0 {
+		t.Fatalf("late stop during suspension = %+v, deleted %v", result, f.pods.deleted)
 	}
 }

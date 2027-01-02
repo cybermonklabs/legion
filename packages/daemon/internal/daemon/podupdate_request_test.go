@@ -134,7 +134,7 @@ func TestReplacePodAndStateNameTheSameReopenedRound(t *testing.T) {
 	operator := api.NewServer("127.0.0.1", 0, api.Options{
 		Supervisor: rig.sup, Project: podUpdateProject, DispatchProject: "LEGION", OperatorToken: testOperatorToken, Log: rig.log,
 	}).Handler
-	if err := rig.st.AdvancePodUpdateRoomEpoch(rig.ctx, podUpdateProject, podUpdateIssue, podUpdatePod, 0); err != nil {
+	if err := rig.st.AdvancePodUpdateRoomEpoch(rig.ctx, podUpdateProject, podUpdateIssue, podUpdatePod, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	want := podUpdateRound + "/2"
@@ -607,8 +607,15 @@ func TestPodUpdateTheControllerAsksForIsAnsweredOnlyOnceAClaimRecordsItsRound(t 
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 
 	architect := rig.token(issue, claim.RoleArchitect)
-	died := *rig.claimOf(issue, claim.RoleArchitect).Locator
-	rig.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(architect, issue, rig.pods[issue])})
+	previous := rig.claimOf(issue, claim.RoleArchitect)
+	died := *previous.Locator
+	if err := rig.rt.Stop(rig.ctx, died); err != nil {
+		t.Fatal(err)
+	}
+	next := podUpdateLocator(architect, issue, rig.pods[issue])
+	next.Sandbox.Generation = previous.Generation + 1
+	next.Incarnation = runtime.SandboxIncarnation(next.Sandbox.PodUID, next.Sandbox.Generation)
+	rig.rt.ScriptResume(fake.SpawnResult{Locator: *next})
 	entered, release := make(chan struct{}), make(chan struct{})
 	releaseMachine := sync.OnceFunc(func() { close(release) })
 	rig.rt.HoldResume(func() {
@@ -617,14 +624,17 @@ func TestPodUpdateTheControllerAsksForIsAnsweredOnlyOnceAClaimRecordsItsRound(t 
 		<-release
 	})
 	defer releaseMachine()
+	resumed := make(chan error, 1)
 	go func() {
 		m, _ := rig.sup.Machine(architect)
-		_ = m.Handle(rig.ctx, supervise.RuntimeObservation{
-			Observation: runtime.Observation{Locator: died, Kind: runtime.Gone, Detail: "the process ended"},
+		resumed <- m.Handle(rig.ctx, supervise.RuntimeObservation{
+			Observation: runtime.Observation{Locator: died, Kind: runtime.Gone, At: rig.clock.Now(), Detail: "the process ended"},
 		})
 	}()
 	select {
 	case <-entered:
+	case err := <-resumed:
+		t.Fatalf("the architect's machine returned %v before reaching Resume", err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("the architect's machine never reached the Resume this test holds it in")
 	}

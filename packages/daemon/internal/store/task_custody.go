@@ -588,6 +588,36 @@ func (s *Store) ActiveTaskLaunches(ctx context.Context, issue string) ([]SavedTa
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.ended_at is null`, issue)
 }
 
+// EndedSessionlessTaskLaunches reads the launches of issue's own team that ended here before any session
+// registered and whose end this daemon has not sent to Dispatch.
+func (s *Store) EndedSessionlessTaskLaunches(ctx context.Context, issue string) ([]SavedTaskLaunch, error) {
+	return taskLaunchList(ctx, s.pool, `join task_issue_custody t on t.team_run = l.team_run and t.issue = l.issue
+		where l.issue = $1 and l.session = '' and l.ended_at is not null and l.execution_ended_at is null
+		order by l.attempt, l.launch`, issue)
+}
+
+// RecordSessionlessTaskExecutionEnd sends Dispatch, once, the local end of a launch of issue's own team that
+// ended before any session registered.
+func (s *Store) RecordSessionlessTaskExecutionEnd(ctx context.Context, saved SavedTaskLaunch) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var ended time.Time
+		err := tx.QueryRow(ctx, `update task_agent_launches l set execution_ended_at = l.ended_at
+			from task_issue_custody t where t.team_run = l.team_run and t.issue = l.issue
+			  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid and l.team_run = $5::uuid
+			  and l.task_key = $6 and l.claim_token = $7 and l.session = '' and l.ended_at is not null and l.execution_ended_at is null
+			returning l.ended_at`, saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Task, saved.Claim).Scan(&ended)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		ended = ended.UTC().Truncate(time.Microsecond)
+		return queueTaskLaunchExecution(ctx, tx, saved.Issue, workerevent.TaskLaunchExecution{SourceIssue: saved.Issue, Attempt: saved.Attempt,
+			Launch: saved.Launch, Execution: report.LaunchExecution{BindingID: saved.BindingID, TeamRun: saved.TeamRun, EndedAt: &ended}})
+	})
+}
+
 type NativeTaskScope struct {
 	Claim             claim.Token
 	ProcessGeneration uint64
@@ -641,16 +671,43 @@ func (s *Store) TaskProcessLaunches(ctx context.Context, token claim.Token, gene
 	return taskLaunchList(ctx, s.pool, `where l.claim_token = $1 and l.process_generation = $2 and $2 > 0`, token, generation)
 }
 
-func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Token, generation uint64, unlocatedAbsent bool, absentPods map[string]*runtime.Locator) (bool, error) {
+const taskLaunchWriterReceipt = `(coalesce(l.scope_end->>'generation' = l.process_generation::text, false)
+	or exists (select from processed_events e where e.source = 'task-start-refusal'
+	  and e.event_id = l.binding_id::text || ':' || l.process_generation::text))`
+
+const sameIssueTmuxWriterEnd = `exists (select from execution_scopes s
+	where s.claim_token = l.claim_token and s.generation = l.process_generation and s.issue = l.issue
+	  and s.ended_at is not null and s.end_kind in ('local-ended', 'scope-ended')
+	  and s.locator->>'runtime' = 'tmux' and l.process_locator->>'runtime' = 'tmux'
+	  and s.locator->>'claim' = l.process_locator->>'claim'
+	  and s.locator->>'incarnation' = l.process_locator->>'incarnation'
+	  and s.locator->'tmux' = l.process_locator->'tmux')`
+
+func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Token, generation uint64, unlocatedAbsent, requireWriterScope bool, absentPods map[string]*runtime.Locator) (bool, error) {
 	var cleared bool
+	var held error
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var issue string
-		err := tx.QueryRow(ctx, `select issue from claims
-			where token = $1 and generation = $2 and locator is null for update`, token, generation).Scan(&issue)
+		scope := runtime.ExecutionScope{Claim: token, Generation: generation}
+		err := tx.QueryRow(ctx, `select issue, project, tree from claims
+			where token = $1 and generation = $2 and generation > 0 and locator is null for update`,
+			token, generation).Scan(&scope.Issue, &scope.Project, &scope.Tree)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTaskCustodyChanged
 		}
 		if err != nil {
+			return err
+		}
+		if requireWriterScope && !unlocatedAbsent && len(absentPods) == 0 {
+			binding, err := retainHistoricalTaskScope(ctx, tx, scope)
+			if err != nil {
+				return err
+			}
+			if binding != "" {
+				held = unprovedTaskLaunch(scope, binding)
+				return nil
+			}
+		}
+		if err := settlePreparedTaskScopes(ctx, tx, scope, absentPods); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0, prepared_pod = null,
@@ -662,24 +719,124 @@ func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Tok
 			    or coalesce(l.prepared_pod, 'null'::jsonb) = ($5::jsonb -> (l.binding_id::text))
 			    or exists (select 1 from processed_events e where e.source = 'task-start-refusal'
 			      and e.event_id = l.binding_id::text || ':' || l.process_generation::text))`,
-			token, generation, issue, unlocatedAbsent, absentPods)
+			token, generation, scope.Issue, unlocatedAbsent, absentPods)
 		if err != nil {
 			return err
 		}
 		cleared = tag.RowsAffected() > 0
 		var bound string
-		err = tx.QueryRow(ctx, `select binding_id::text from task_agent_launches
-			where claim_token = $1 and process_generation = $2 and $2 > 0
-			  and execution_ended_at is null and scope_end is null limit 1`, token, generation).Scan(&bound)
+		err = tx.QueryRow(ctx, `select l.binding_id::text from task_agent_launches l
+			where l.claim_token = $1 and l.process_generation = $2
+			  and not (`+taskLaunchWriterReceipt+` or ($3 and `+sameIssueTmuxWriterEnd+`))
+			  and ($3 or l.execution_ended_at is null and l.scope_end is null) limit 1`, token, generation, requireWriterScope).Scan(&bound)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+			if cleared {
+				return recordUnlocatedTaskScopeEnd(ctx, tx, token, generation)
+			}
+			cleared, err = hasUnlocatedTaskScopeEnd(ctx, tx, token, generation, requireWriterScope)
+			return err
 		}
 		if err != nil {
 			return err
 		}
-		return fmt.Errorf("the launcher has not accounted for bound task launch %s at generation %d", bound, generation)
+		return unprovedTaskLaunch(scope, bound)
 	})
+	if err == nil {
+		err = held
+	}
 	return cleared && err == nil, err
+}
+
+func settlePreparedTaskScopes(ctx context.Context, tx pgx.Tx, scope runtime.ExecutionScope, absentPods map[string]*runtime.Locator) error {
+	type preparedEnd struct {
+		Binding   string
+		Locator   runtime.Locator
+		RefusedAt *time.Time
+	}
+	rows, err := tx.Query(ctx, `select l.binding_id::text, l.prepared_pod, e.processed_at
+		from task_agent_launches l left join processed_events e on e.source = 'task-start-refusal'
+		  and e.event_id = l.binding_id::text || ':' || l.process_generation::text
+		where l.claim_token = $1 and l.process_generation = $2 and l.issue = $3
+		  and l.process_locator is null and l.ended_at is null and l.prepared_pod is not null
+		  and (e.event_id is not null or l.prepared_pod = ($4::jsonb -> (l.binding_id::text)))
+		order by l.binding_id`, scope.Claim, scope.Generation, scope.Issue, absentPods)
+	if err != nil {
+		return err
+	}
+	ends, err := pgx.CollectRows(rows, pgx.RowToStructByPos[preparedEnd])
+	if err != nil {
+		return err
+	}
+	for _, end := range ends {
+		loc := &end.Locator
+		if loc.Runtime != runtime.RuntimeSandbox || loc.OutsideTask || !validScopeIdentity(scope.Claim, scope.Generation, loc) {
+			continue
+		}
+		at, refusedBinding := time.Now().UTC(), ""
+		if end.RefusedAt != nil {
+			at, refusedBinding = *end.RefusedAt, end.Binding
+		}
+		if err := resolvePreparedExecutionScope(ctx, tx, scope.Claim, loc, at, refusedBinding); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func unprovedTaskLaunch(scope runtime.ExecutionScope, binding string) error {
+	return fmt.Errorf("the task launch %s on claim %s generation %d has no proof that it did not start or that its writer scope ended",
+		binding, scope.Claim, scope.Generation)
+}
+
+func retainHistoricalTaskScope(ctx context.Context, tx pgx.Tx, scope runtime.ExecutionScope) (string, error) {
+	var binding string
+	err := tx.QueryRow(ctx, `select l.binding_id::text from task_agent_launches l
+		where l.claim_token = $1 and l.process_generation = $2
+		  and l.process_locator is null and l.prepared_pod is null
+		  and not `+taskLaunchWriterReceipt+`
+		order by l.binding_id limit 1`, scope.Claim, scope.Generation).Scan(&binding)
+	if err == nil {
+		return binding, OpenExecutionScope(ctx, tx, scope)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	_, err = tx.Exec(ctx, `update execution_scopes s set ended_at = now(), end_kind = 'start-refused'
+		where s.claim_token = $1 and s.generation = $2 and s.start_binding = ''
+		  and s.locator is null and s.ended_at is null
+		  and coalesce((select bool_and(exists (select from processed_events e where e.source = 'task-start-refusal'
+		    and e.event_id = l.binding_id::text || ':' || l.process_generation::text))
+		    from task_agent_launches l where l.claim_token = s.claim_token and l.process_generation = s.generation), false)`,
+		scope.Claim, scope.Generation)
+	return "", err
+}
+
+// SealUnlocatedTaskScope resolves a locator-free claim only with durable proof.
+func (s *Store) SealUnlocatedTaskScope(ctx context.Context, c supervise.Claim) (bool, error) {
+	ended, err := s.SettleUnlocatedTaskLaunches(ctx, c.Token, c.Generation, false, true, nil)
+	if errors.Is(err, ErrTaskCustodyChanged) {
+		return false, nil
+	}
+	return ended, err
+}
+
+func recordUnlocatedTaskScopeEnd(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64) error {
+	_, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
+		values ('task-process-scope-settled', $1 || ':' || $2::bigint::text)
+		on conflict (source, event_id) do nothing`, token, generation)
+	return err
+}
+
+func hasUnlocatedTaskScopeEnd(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64, requireWriterScope bool) (bool, error) {
+	var ended bool
+	err := tx.QueryRow(ctx, `select exists (
+		select from processed_events e where e.source = 'task-process-scope-settled'
+		  and e.event_id = $1 || ':' || $2::bigint::text
+	) or coalesce((
+		select bool_and(`+taskLaunchWriterReceipt+` or ($3 and `+sameIssueTmuxWriterEnd+`))
+		from task_agent_launches l where l.claim_token = $1 and l.process_generation = $2
+	), false)`, token, generation, requireWriterScope).Scan(&ended)
+	return ended, err
 }
 
 func taskLaunchList(ctx context.Context, pool *Pool, where string, args ...any) ([]SavedTaskLaunch, error) {
@@ -812,14 +969,41 @@ func TaskDeliveryHeld(ctx context.Context, pool *Pool, launch claim.TaskLaunch, 
 	})
 }
 
+func sealCutTaskProcessScope(ctx context.Context, tx pgx.Tx, saved SavedTaskLaunch, generation uint64) error {
+	tag, err := tx.Exec(ctx, `update execution_scopes s set ended_at = now(), end_kind = 'start-refused'
+		where s.claim_token = $1 and s.generation = $2 and s.issue = $3
+		  and s.ended_at is null and s.locator is null and s.start_binding in ('', $4)
+		  and exists (select from task_agent_launches l join processed_events e
+		    on e.source = 'task-start-refusal' and e.event_id = l.binding_id::text || ':' || l.process_generation::text
+		    where l.claim_token = s.claim_token and l.process_generation = s.generation
+		    and l.binding_id::text = $4)
+		  and not exists (select from task_agent_launches l where l.claim_token = s.claim_token
+		    and l.process_generation = s.generation and l.binding_id::text <> $4)`,
+		saved.Claim, generation, saved.Issue, saved.BindingID)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	return recordUnlocatedTaskScopeEnd(ctx, tx, saved.Claim, generation)
+}
+
 func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockTaskClaim(ctx, tx, saved.Claim); err != nil {
+			return err
+		}
+		if err := sealCutTaskProcessScope(ctx, tx, saved, generation); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0, prepared_pod = null
 			from claims c where c.token = l.claim_token and c.token = $7 and c.generation = $8 and $8 > 0
 			and c.issue = l.issue and c.locator is null and c.state = any($9)
 			and l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid and l.launch = $4
 			and l.binding_id = $5::uuid and l.team_run = $6::uuid and l.claim_token = $7
-			and l.process_generation in (0, $8) and l.process_locator is null and l.ended_at is null`,
+			and l.process_generation in (0, $8) and l.process_locator is null and l.ended_at is null
+			and (not exists (select from execution_scopes s where s.claim_token = c.token
+			  and s.generation = $8 and s.locator is null and s.ended_at is null)
+			  or exists (select from task_agent_launches kept where kept.claim_token = c.token
+			    and kept.process_generation = $8 and kept.binding_id <> l.binding_id and kept.ended_at is null))`,
 			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Claim, generation,
 			claimStateNames(append(supervise.LiveStates(), supervise.RunsNothingStates()...)))
 		if err == nil && tag.RowsAffected() != 1 {
@@ -1089,7 +1273,45 @@ func (s *Store) BindPreparedTaskPod(ctx context.Context, saved SavedTaskLaunch, 
 	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || loc.Runtime != runtime.RuntimeSandbox || loc.OutsideTask {
 		return ErrTaskCustodyChanged
 	}
-	return s.bindTaskProcess(ctx, saved, loc.Sandbox.Generation, nil, &loc)
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockTaskClaim(ctx, tx, saved.Claim); err != nil {
+			return err
+		}
+		if err := openPreparedExecutionScope(ctx, tx, saved.Claim, &loc); err != nil {
+			return err
+		}
+		return bindTaskProcess(ctx, tx, saved, loc.Sandbox.Generation, nil, &loc)
+	})
+}
+
+func openPreparedExecutionScope(ctx context.Context, tx pgx.Tx, token claim.Token, loc *runtime.Locator) error {
+	scope := runtime.ExecutionScope{Claim: token, Generation: loc.Sandbox.Generation, Locator: loc}
+	if err := tx.QueryRow(ctx, `select project, issue, tree from claims where token = $1`, token).
+		Scan(&scope.Project, &scope.Issue, &scope.Tree); err != nil {
+		return err
+	}
+	return OpenExecutionScope(ctx, tx, scope)
+}
+
+func resolvePreparedExecutionScope(ctx context.Context, tx pgx.Tx, token claim.Token, loc *runtime.Locator, at time.Time, refusedBinding string) error {
+	if err := openPreparedExecutionScope(ctx, tx, token, loc); err != nil {
+		return err
+	}
+	scope, err := lockExecutionScope(ctx, tx, token, loc.Sandbox.Generation)
+	if err != nil {
+		return err
+	}
+	kind := runtime.ScopeEnded
+	if refusedBinding != "" {
+		if scope.StartBinding != "" && scope.StartBinding != refusedBinding {
+			return ErrExecutionScopeChanged
+		}
+		kind = runtime.ScopeStartRefused
+	}
+	return ResolveExecutionScope(ctx, tx, runtime.ExecutionScopeEnd{
+		Claim: scope.Claim, Generation: scope.Generation, StartBinding: scope.StartBinding,
+		Locator: loc, Kind: kind, At: at,
+	})
 }
 
 func (s *Store) RestorePreparedTaskBinding(ctx context.Context, saved SavedTaskLaunch) error {
@@ -1258,6 +1480,20 @@ func (s *Store) RecordTaskProcessExit(ctx context.Context, saved SavedTaskLaunch
 		}
 		return err
 	})
+}
+
+func sealRefusedUnboundTaskStart(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
+	tag, err := tx.Exec(ctx, `update execution_scopes s set ended_at = now(), end_kind = 'start-refused'
+		where s.claim_token = $1 and s.generation = $2 and s.issue = $3
+		  and s.ended_at is null and s.locator is null and s.start_binding = ''
+		  and exists (select from claims c where c.token = s.claim_token and c.generation = s.generation
+		    and c.issue = s.issue and c.locator is null)
+		  and not exists (select from task_agent_launches l where l.claim_token = s.claim_token
+		    and l.process_generation = s.generation)`, c.Token, c.Generation, c.Issue)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	return recordUnlocatedTaskScopeEnd(ctx, tx, c.Token, c.Generation)
 }
 
 func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
@@ -1450,6 +1686,9 @@ func (s *Store) RecordPreparedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		if err != nil {
 			return err
 		}
+		if err := resolvePreparedExecutionScope(ctx, tx, saved.Claim, &loc, observed.At, ""); err != nil {
+			return err
+		}
 		var session string
 		err = tx.QueryRow(ctx, `update task_agent_launches set ended_at = coalesce(ended_at, $7),
 			process_generation = case when ($12 or checkout_refusal_generation = process_generation) and session = '' then 0 else process_generation end,
@@ -1464,27 +1703,86 @@ func (s *Store) RecordPreparedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTaskCustodyChanged
 		}
-		if err != nil || session == "" {
+		if err != nil {
 			return err
+		}
+		if session == "" {
+			return nil
 		}
 		return recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, loc.Incarnation, observed.At)
 	})
 }
 
 func (s *Store) RecordObservedTaskExit(ctx context.Context, saved SavedTaskLaunch, observed runtime.Observation) error {
-	return s.recordObservedTaskExit(ctx, saved, observed, false)
+	return s.recordObservedTaskExit(ctx, saved, observed)
 }
 
 // RecordTaskScopeEnd is for observations backed by the runtime's exact scope proof.
 // A probe of the worker alone is only a process observation.
 func (s *Store) RecordTaskScopeEnd(ctx context.Context, saved SavedTaskLaunch, observed runtime.Observation) error {
-	if observed.Kind != runtime.Gone || observed.Displaced || saved.ProcessGeneration == 0 {
+	loc := &observed.Locator
+	if observed.Kind != runtime.Gone || observed.Displaced || observed.At.IsZero() || saved.ProcessGeneration == 0 ||
+		saved.ProcessLocator == nil || !sameScopeLocator(saved.ProcessLocator, loc) {
 		return ErrTaskCustodyChanged
 	}
-	return s.recordObservedTaskExit(ctx, saved, observed, true)
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		current, err := readSavedTaskLaunch(ctx, tx, saved.TaskLaunch, saved.TeamRun)
+		if err != nil {
+			return err
+		}
+		if current.BindingID != saved.BindingID || current.Claim != saved.Claim ||
+			current.ProcessGeneration != saved.ProcessGeneration || !sameScopeLocator(current.ProcessLocator, loc) {
+			return ErrTaskCustodyChanged
+		}
+		scope, err := lockExecutionScope(ctx, tx, saved.Claim, saved.ProcessGeneration)
+		if errors.Is(err, ErrExecutionScopeChanged) {
+			scope = runtime.ExecutionScope{Claim: saved.Claim, Generation: saved.ProcessGeneration, Locator: loc}
+			err = tx.QueryRow(ctx, `select project, issue, tree from claims where token = $1`, saved.Claim).
+				Scan(&scope.Project, &scope.Issue, &scope.Tree)
+			if err == nil {
+				err = OpenExecutionScope(ctx, tx, scope)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if scope.Locator == nil {
+			scope.Locator = loc
+			if err := OpenExecutionScope(ctx, tx, scope); err != nil {
+				return err
+			}
+		}
+		kind := runtime.ScopeEnded
+		if loc.Tmux != nil {
+			kind = runtime.ScopeLocalEnded
+		}
+		if err := ResolveExecutionScope(ctx, tx, runtime.ExecutionScopeEnd{
+			Claim: scope.Claim, Generation: scope.Generation, StartBinding: scope.StartBinding, Locator: loc,
+			Kind: kind, At: observed.At,
+		}); err != nil {
+			return err
+		}
+		ended := scope.EndedAt
+		if ended.IsZero() {
+			ended = observed.At
+		}
+		var session string
+		err = tx.QueryRow(ctx, `update task_agent_launches set ended_at = coalesce(ended_at, $10)
+			where issue = $1 and task_key = $2 and attempt = $3::uuid and launch = $4 and binding_id = $5::uuid
+			  and team_run = $6::uuid and claim_token = $7 and process_generation = $8 and process_locator = $9::jsonb
+			returning session`, current.Issue, current.Task, current.Attempt, current.Launch, current.BindingID,
+			current.TeamRun, current.Claim, current.ProcessGeneration, current.ProcessLocator, observed.At).Scan(&session)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTaskCustodyChanged
+		}
+		if err != nil {
+			return err
+		}
+		return recordOutsideTaskScopeEnd(ctx, tx, current, session, ended)
+	})
 }
 
-func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunch, observed runtime.Observation, scopeProven bool) error {
+func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunch, observed runtime.Observation) error {
 	if observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess ||
 		saved.ProcessLocator == nil || observed.Locator.Claim != saved.Claim ||
 		observed.Locator.Incarnation != saved.ProcessLocator.Incarnation || observed.At.IsZero() {
@@ -1509,9 +1807,6 @@ func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		}
 		if err != nil {
 			return err
-		}
-		if scopeProven {
-			return recordOutsideTaskScopeEnd(ctx, tx, saved, session, observed.At)
 		}
 		if observed.Kind == runtime.Gone && !observed.Displaced && session != "" {
 			return recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, observed.Locator.Incarnation, observed.At)

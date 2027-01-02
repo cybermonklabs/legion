@@ -32,6 +32,11 @@ type HelloResolver func(bootToken string) (c claim.Token, generation uint64, sta
 
 type LauncherResolver func(shimwire.LauncherHello) (LauncherHandler, shimwire.LauncherHelloAck, string)
 
+// LocalLauncherResolver receives the process ID supplied by the kernel for this Unix connection.
+type LocalLauncherResolver func(context.Context, shimwire.LauncherHello, int) (LauncherHandler, shimwire.LauncherHelloAck, string)
+
+type launcherResolver func(context.Context, shimwire.LauncherHello, net.Conn) (LauncherHandler, shimwire.LauncherHelloAck, string)
+
 type LauncherHandler interface {
 	ServeLauncher(net.Conn, *bufio.Reader, *shimwire.Writer)
 }
@@ -45,6 +50,7 @@ type Options struct {
 	Listen       func(network, address string) (net.Listener, error)
 	Modes        paneuser.Modes
 
+	ScopeStopResolver             HelloResolver
 	RecordTaskScopeEnd            func(context.Context, claim.Token, uint64, int) error
 	NegotiateModelTotalsOnConnect bool
 }
@@ -53,12 +59,14 @@ type Listener struct {
 	addr              string
 	ln                net.Listener
 	resolve           HelloResolver
-	launcher          LauncherResolver
+	resolveScopeStop  HelloResolver
+	launcher          launcherResolver
 	timeout           time.Duration
 	log               *slog.Logger
 	events            *eventQueue
 	mu                sync.Mutex
 	conns             map[claim.Token]*Conn
+	scopeStops        map[claim.Token]*Conn
 	accepted          map[net.Conn]struct{}
 	registered        chan struct{}
 	closed            bool
@@ -115,10 +123,12 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		addr:              addr,
 		ln:                ln,
 		resolve:           resolve,
+		resolveScopeStop:  opts.ScopeStopResolver,
 		timeout:           opts.RPCTimeout,
 		log:               log,
 		events:            newEventQueue(),
 		conns:             map[claim.Token]*Conn{},
+		scopeStops:        map[claim.Token]*Conn{},
 		accepted:          map[net.Conn]struct{}{},
 		registered:        make(chan struct{}),
 		shut:              make(chan struct{}),
@@ -169,6 +179,27 @@ func (l *Listener) Pass() <-chan struct{} {
 }
 
 func (l *Listener) SetLauncherResolver(resolver LauncherResolver) {
+	if resolver == nil {
+		l.setLauncherResolver(nil)
+		return
+	}
+	l.setLauncherResolver(func(_ context.Context, hello shimwire.LauncherHello, _ net.Conn) (LauncherHandler, shimwire.LauncherHelloAck, string) {
+		return resolver(hello)
+	})
+}
+
+// SetLocalLauncherResolver admits launchers only over a Unix socket with kernel peer credentials.
+func (l *Listener) SetLocalLauncherResolver(resolver LocalLauncherResolver) {
+	l.setLauncherResolver(func(ctx context.Context, hello shimwire.LauncherHello, nc net.Conn) (LauncherHandler, shimwire.LauncherHelloAck, string) {
+		pid, err := unixPeerPID(nc)
+		if err != nil {
+			return nil, shimwire.LauncherHelloAck{}, err.Error()
+		}
+		return resolver(ctx, hello, pid)
+	})
+}
+
+func (l *Listener) setLauncherResolver(resolver launcherResolver) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
@@ -192,6 +223,16 @@ func (l *Listener) Conn(c claim.Token) (runtime.Conn, bool) {
 		return nil, false
 	}
 	return conn, true
+}
+
+// ScopeStopConn returns the connection admitted to settle an outstanding task scope stop.
+func (l *Listener) ScopeStopConn(c claim.Token) (runtime.Conn, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if conn := l.scopeStops[c]; conn != nil {
+		return conn, true
+	}
+	return nil, false
 }
 
 func (l *Listener) Await(ctx context.Context, c claim.Token) (runtime.Conn, error) {
@@ -331,8 +372,12 @@ func (l *Listener) serve(nc net.Conn) {
 	conn.read(src)
 	conn.finish()
 	l.mu.Lock()
-	l.events.push(Closed{Claim: conn.claim})
-	delete(l.conns, conn.claim)
+	if conn.scopeStop {
+		delete(l.scopeStops, conn.claim)
+	} else {
+		l.events.push(Closed{Claim: conn.claim})
+		delete(l.conns, conn.claim)
+	}
 	l.mu.Unlock()
 }
 
@@ -366,7 +411,9 @@ func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler
 		if resolver == nil {
 			return nil, nil, reason
 		}
-		handler, ack, reason := resolver(launcherHello)
+		ctx, cancel := context.WithDeadline(context.Background(), deadline)
+		handler, ack, reason := resolver(ctx, launcherHello, nc)
+		cancel()
 		if handler == nil {
 			if reason == "" {
 				reason = "launcher refused"
@@ -397,6 +444,17 @@ func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler
 		return nil, nil, ""
 	}
 	token, generation, stale, known, err := l.resolve(hello.BootToken)
+	scopeStop := false
+	if err == nil && (!known || stale) && l.resolveScopeStop != nil && !l.isNarrowed() {
+		stopToken, stopGeneration, stopStale, stopKnown, stopErr := l.resolveScopeStop(hello.BootToken)
+		switch {
+		case stopErr != nil:
+			err = stopErr
+		case stopKnown && !stopStale:
+			token, generation, known, stale = stopToken, stopGeneration, true, false
+			scopeStop = true
+		}
+	}
 	switch {
 	case l.isNarrowed():
 		l.log.Info("worker-stream: the daemon's stop began while a hello's boot token was resolved; the shim redials the next daemon")
@@ -409,11 +467,11 @@ func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler
 	case stale:
 		return nil, nil, "stale worker generation"
 	}
-	conn, reason := l.register(nc, token, generation, hello)
+	conn, reason := l.register(nc, token, generation, hello, scopeStop)
 	return conn, nil, reason
 }
 
-func (l *Listener) awaitLauncherResolver(deadline time.Time) (LauncherResolver, string) {
+func (l *Listener) awaitLauncherResolver(deadline time.Time) (launcherResolver, string) {
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
@@ -452,17 +510,17 @@ func (l *Listener) awaitLauncherResolver(deadline time.Time) (LauncherResolver, 
 	}
 }
 
-func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, hello shimwire.Hello2) (*Conn, string) {
-	var identity *AgentSecretsIdentity
-	if hello.AgentSecrets != nil {
-		identity = &AgentSecretsIdentity{Thumbprint: hello.AgentSecrets.Thumbprint, PodToken: hello.AgentSecrets.PodToken}
-	}
+func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, hello shimwire.Hello2, scopeStop bool) (*Conn, string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed || l.narrowed {
 		return nil, ""
 	}
-	if _, bound := l.conns[token]; bound {
+	conns := l.conns
+	if scopeStop {
+		conns = l.scopeStops
+	}
+	if _, bound := conns[token]; bound {
 		return nil, "already bound to a live stream"
 	}
 	if err := nc.SetReadDeadline(time.Time{}); err != nil {
@@ -470,12 +528,22 @@ func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, h
 	}
 	conn := newConn(nc, token, l.timeout, l.log, l.events)
 	conn.recordTaskScopeEnd = l.recordTaskScopeEnd
-	l.registrations++
-	conn.seq, conn.generation, conn.modelTotals = l.registrations, generation, hello.ModelTotals
-	if err := conn.writer.WriteFrame(shimwire.HelloAck{RecordTaskScopeEnd: l.recordTaskScopeEnd != nil, TurnEndAcks: true}); err != nil {
+	conn.generation, conn.scopeStop = generation, scopeStop
+	if !scopeStop {
+		l.registrations++
+		conn.seq, conn.modelTotals = l.registrations, hello.ModelTotals
+	}
+	if err := conn.writer.WriteFrame(shimwire.HelloAck{RecordTaskScopeEnd: l.recordTaskScopeEnd != nil, TurnEndAcks: !scopeStop}); err != nil {
 		return nil, "connection closed before hello_ack"
 	}
-	l.conns[token] = conn
+	conns[token] = conn
+	if scopeStop {
+		return conn, ""
+	}
+	var identity *AgentSecretsIdentity
+	if hello.AgentSecrets != nil {
+		identity = &AgentSecretsIdentity{Thumbprint: hello.AgentSecrets.Thumbprint, PodToken: hello.AgentSecrets.PodToken}
+	}
 	l.events.push(Hello{Claim: token, Generation: generation, AgentSecrets: identity, TurnEnds: hello.TurnEnds})
 	close(l.registered)
 	l.registered = make(chan struct{})
@@ -498,9 +566,11 @@ func (l *Listener) Narrow(keep func(claim.Token) bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.narrowed = true
-	for token, conn := range l.conns {
-		if !keep(token) {
-			_ = conn.nc.Close()
+	for _, conns := range []map[claim.Token]*Conn{l.conns, l.scopeStops} {
+		for token, conn := range conns {
+			if !keep(token) {
+				_ = conn.nc.Close()
+			}
 		}
 	}
 }

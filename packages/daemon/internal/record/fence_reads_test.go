@@ -387,6 +387,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		"store Store.RetireObsoleteWorkAtBoot": func(ctx context.Context, _ pgx.Tx) error {
 			return st.RetireObsoleteWorkAtBoot(ctx, "TEST", time.Now())
 		},
+		"store Store.PodUpdateWithdrawn": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.PodUpdateWithdrawn(ctx, testpg.Project, "TEST-1", supervise.PodRound("scope-test-pod"))
+			return err
+		},
 		"store Store.ShownIssuesTx": func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, selectedClaimSeed); err != nil {
 				return err

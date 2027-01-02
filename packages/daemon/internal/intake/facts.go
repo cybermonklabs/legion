@@ -1059,7 +1059,8 @@ type ClaimFailed struct {
 
 	PendingLook *supervise.CheckLook `json:",omitempty"`
 
-	StartRow int64 `json:",omitzero"`
+	StartRow       int64                            `json:",omitzero"`
+	Infrastructure *supervise.InfrastructureFailure `json:",omitempty"`
 
 	// RetroOnly says that the fact only ends the open retro the claim works, and the claim's task observation handles the
 	// rest of the failure: the claim is in task custody (the daemon's failsAnOpenRetro).
@@ -1084,7 +1085,8 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	}
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
-		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow, FailedAt: c.FailedAt}
+		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow,
+		FailedAt: c.FailedAt, Infrastructure: c.PermanentInfrastructureFailure()}
 }
 
 // ChildArchitectStopped says that a person or the controller stopped the own architect of a child issue. Such a stop
@@ -1179,7 +1181,9 @@ type ClaimReady struct {
 	Claim  claim.Token
 	Launch uint64
 
-	Paced bool
+	Paced        bool
+	CatchUpClaim claim.Token
+	CatchUpInput string
 
 	Relaunch string
 }

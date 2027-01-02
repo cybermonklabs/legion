@@ -7,17 +7,22 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type PodUpdateRoom struct {
-	Since       time.Time
-	ActiveFor   time.Duration
-	Withdrawals int
-	ExpirySeen  bool
+	Since         time.Time
+	ActiveFor     time.Duration
+	Withdrawals   int
+	ExpirySeen    bool
+	RequestReason string
 }
 
 func (s *Store) PodUpdateRoomRequests(ctx context.Context, project string) (map[string][]string, error) {
 	return ReadOnly(ctx, s.pool, "read the pod update requests of "+project, func(ctx context.Context, tx pgx.Tx) (map[string][]string, error) {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return nil, err
+		}
 		rows, err := tx.Query(ctx, `select issue, pod_uid from pod_update_room where project = $1 and requested`, project)
 		if err != nil {
 			return nil, err
@@ -40,13 +45,13 @@ func (s *Store) ReadPodUpdateRoom(ctx context.Context, project, issue, pod strin
 		var room PodUpdateRoom
 		var since *time.Time
 		var pausedMicros int64
-		err := tx.QueryRow(ctx, `select nullif(room.began_at, '-infinity'::timestamptz), room.withdrawals, room.expiry_seen,
+		err := tx.QueryRow(ctx, `select nullif(room.began_at, '-infinity'::timestamptz), room.withdrawals, room.expiry_seen, room.request_reason,
 			coalesce((select (extract(epoch from sum(greatest(interval '0',
 				least(coalesce(p.ended_at, $4::timestamptz), $4) - greatest(p.began_at, room.began_at)))) * 1000000)::bigint
 				from project_pauses p where isfinite(room.began_at) and p.project = upper(room.project) and p.began_at < $4
 				and (p.ended_at is null or p.ended_at > room.began_at)), 0)
 			from pod_update_room room where room.project = $1 and room.issue = $2 and room.pod_uid = $3`,
-			project, issue, pod, now).Scan(&since, &room.Withdrawals, &room.ExpirySeen, &pausedMicros)
+			project, issue, pod, now).Scan(&since, &room.Withdrawals, &room.ExpirySeen, &room.RequestReason, &pausedMicros)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return PodUpdateRoom{}, nil
 		}
@@ -87,11 +92,11 @@ func (s *Store) StartPodUpdateRoom(ctx context.Context, project, issue, pod stri
 	})
 }
 
-func (s *Store) WithdrawPodUpdateForRoom(ctx context.Context, project, issue, pod string, withdrawals int, requested bool,
+func (s *Store) WithdrawPodUpdateForRoom(ctx context.Context, project, issue, pod string, withdrawals int, requestReason string,
 	enqueue func(context.Context, pgx.Tx) error) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `update pod_update_room set withdrawals = withdrawals + 1, requested = $5
-			where project = $1 and issue = $2 and pod_uid = $3 and withdrawals = $4`, project, issue, pod, withdrawals, requested)
+		tag, err := tx.Exec(ctx, `update pod_update_room set withdrawals = withdrawals + 1, requested = $5 <> '', request_reason = $5
+			where project = $1 and issue = $2 and pod_uid = $3 and withdrawals = $4`, project, issue, pod, withdrawals, requestReason)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
@@ -125,12 +130,22 @@ func (s *Store) ReportPodUpdateRequestWaitingForWorker(ctx context.Context, proj
 	})
 }
 
-func (s *Store) AdvancePodUpdateRoomEpoch(ctx context.Context, project, issue, pod string, epoch int) error {
+func (s *Store) AdvancePodUpdateRoomEpoch(ctx context.Context, project, issue, pod string, epoch int, clearRequest bool) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `insert into pod_update_room (project, issue, pod_uid, began_at, withdrawals)
 			values ($1, $2, $3, '-infinity'::timestamptz, $4::integer + 1)
-			on conflict (project, issue, pod_uid) do update set withdrawals = excluded.withdrawals
-			where pod_update_room.withdrawals = $4`, project, issue, pod, epoch)
+			on conflict (project, issue, pod_uid) do update set withdrawals = excluded.withdrawals,
+				requested = not $5::boolean and pod_update_room.requested,
+				request_reason = case when $5 then '' else pod_update_room.request_reason end
+			where pod_update_room.withdrawals = $4`, project, issue, pod, epoch, clearRequest)
+		return err
+	})
+}
+
+func (s *Store) CancelPodUpdateRoomRequest(ctx context.Context, project, issue, pod, reason string) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update pod_update_room set requested = false, request_reason = ''
+			where project = $1 and issue = $2 and pod_uid = $3 and request_reason = $4`, project, issue, pod, reason)
 		return err
 	})
 }

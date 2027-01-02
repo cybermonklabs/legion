@@ -44,9 +44,10 @@ func (l Locator) LauncherID() string {
 // TmuxLocator names a pane. Generation is set for a pane that runs a launcher, whose agent the
 // daemon starts and stops over the launcher's connection.
 type TmuxLocator struct {
-	Window     string `json:"window"`
-	Pane       string `json:"pane"`
-	Generation uint64 `json:"generation,omitempty"`
+	Window              string `json:"window"`
+	Pane                string `json:"pane"`
+	Generation          uint64 `json:"generation,omitempty"`
+	LauncherIncarnation string `json:"launcherIncarnation,omitempty"`
 }
 
 type SandboxLocator struct {

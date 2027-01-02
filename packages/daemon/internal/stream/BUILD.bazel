@@ -6,7 +6,10 @@ go_library(
         "conn.go",
         "events.go",
         "listener.go",
+        "task_scope.go",
+        "task_scope_darwin.go",
         "task_scope_linux.go",
+        "task_scope_other.go",
         "unpushed.go",
         "wss.go",
     ],
@@ -21,6 +24,12 @@ go_library(
         "//packages/envoy/clock",
     ] + select({
         "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:ios": [
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux": [

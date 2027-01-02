@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 type NoticeKind string
@@ -77,6 +78,8 @@ const MessageRefusedNotice NoticeKind = "message-refused"
 
 // ConversationsUnsavedNotice tells the controller that the conversations of many agents are not saved.
 const ConversationsUnsavedNotice NoticeKind = "conversations-unsaved"
+
+const InfrastructureFailuresNotice NoticeKind = workerevent.InfrastructureFailureRunNotice
 
 func validNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)

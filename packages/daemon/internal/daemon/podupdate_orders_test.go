@@ -625,6 +625,9 @@ func (r *podUpdateRig) goneRefused(refusals *launchRefusals, role claim.Role, po
 	if ended == nil {
 		r.t.Fatalf("the %s records no process to end", role)
 	}
+	if err := r.rt.Stop(r.ctx, *ended); err != nil {
+		r.t.Fatal(err)
+	}
 	refusals.refuse(role, pod)
 	err := r.machineOf(role).Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *ended, Kind: runtime.Gone, At: r.clock.Now(), Displaced: displaced,
@@ -644,6 +647,9 @@ func (r *podUpdateRig) loseSessionRefused(refusals *launchRefusals, role claim.R
 	ended := r.claimOf(role).Locator
 	if ended == nil {
 		r.t.Fatalf("the %s records no process to end", role)
+	}
+	if err := r.rt.Stop(r.ctx, *ended); err != nil {
+		r.t.Fatal(err)
 	}
 	refusals.refuse(role, pod)
 	refusals.mu.Lock()
@@ -669,11 +675,14 @@ func (r *podUpdateRig) startsFreshInto(role claim.Role, pod string, displaced bo
 	if ended == nil {
 		r.t.Fatalf("the %s records no process to end", role)
 	}
+	if err := r.rt.Stop(r.ctx, *ended); err != nil {
+		r.t.Fatal(err)
+	}
 	conn := fake.NewConn()
 	r.conns.Register(token, conn)
 	r.workers[role] = conn
 	r.rt.ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume %s: %w: the session table holds no such session", token, runtime.ErrSessionFileMissing)})
-	r.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, pod)})
+	r.rt.ScriptSpawn(fake.SpawnResult{Locator: *r.nextPodUpdateLocator(role, pod)})
 	r.handle(role, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *ended, Kind: runtime.Gone, At: r.clock.Now(), Displaced: displaced,
 	}})
@@ -691,7 +700,7 @@ func (r *podUpdateRig) retriesInto(refusals *launchRefusals, role claim.Role, po
 	conn := fake.NewConn()
 	r.conns.Register(token, conn)
 	r.workers[role] = conn
-	launch := fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, pod)}
+	launch := fake.SpawnResult{Locator: *r.nextPodUpdateLocator(role, pod)}
 	if r.claimOf(role).Session != "" {
 		r.rt.ScriptResume(launch)
 	} else {
@@ -1010,6 +1019,9 @@ func (r *podUpdateRig) relaunchedUnregistered(role claim.Role, pod string) {
 	ended := r.claimOf(role).Locator
 	if ended == nil {
 		r.t.Fatalf("the %s records no process to end with its pod", role)
+	}
+	if err := r.rt.Stop(r.ctx, *ended); err != nil {
+		r.t.Fatal(err)
 	}
 	r.intoPod(role, pod)
 	r.handle(role, supervise.RuntimeObservation{Observation: runtime.Observation{

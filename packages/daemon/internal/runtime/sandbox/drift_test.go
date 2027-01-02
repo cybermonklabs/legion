@@ -893,9 +893,9 @@ func TestPodDriftTellsTheRoundsOwnReplacementFromALaunchs(t *testing.T) {
 
 			replaced := make(chan error, 1)
 			go func() { replaced <- tc.replace(g, r2, loc, spec) }()
-			g.eventually("the replacement to suspend the sandbox naming this pod", func() bool {
+			g.eventually("the replacement to name the displaced pod", func() bool {
 				s, err := r2.storedSandbox(sandboxName)
-				return err == nil && s != nil && s.mode() == modeSuspended && s.Annotations[displacedAnnotation] == loc.Sandbox.PodUID
+				return err == nil && s != nil && (s.mode() == modeSuspended) == tc.gone && s.Annotations[displacedAnnotation] == loc.Sandbox.PodUID
 			})
 			if pod := g.pod(sandboxName); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
 				t.Fatalf("the pod of %s went before the reading, so this case reads a pod that is gone rather than one on its way out", sandboxName)
@@ -937,8 +937,8 @@ func TestReplacePodNamesTheDisplacedPodAndWaitsItOut(t *testing.T) {
 		t.Fatalf("the Sandbox names %q as the pod this round replaced, want %s: it is the mark that tells this replacement from a launch's (PodDrift)",
 			named, testerLoc.Sandbox.PodUID)
 	}
-	if mode := g.sandbox(name).mode(); mode != modeSuspended {
-		t.Fatalf("the Sandbox is %s after its pod was replaced, want it suspended", mode)
+	if mode := g.sandbox(name).mode(); mode != modeRunning {
+		t.Fatalf("the Sandbox is %s after its pod was replaced, want it running", mode)
 	}
 	if pod := g.pod(name); pod != nil && string(pod.UID) == testerLoc.Sandbox.PodUID {
 		t.Fatalf("ReplacePod returned with pod %s still in the cluster", pod.UID)
@@ -1088,14 +1088,14 @@ func checkReplacementTaskCopy(t *testing.T, spec runtime.SpawnSpec, suffix, file
 	store.branches = branches
 	store.mu.Unlock()
 
-	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &originalLoc}, stillDue); err != nil {
-		t.Fatalf("ReplacePod: %v", err)
-	}
-	local.delete(original)
 	g.autoStart.Store(false)
 	g.commandsMu.Lock()
 	clear(g.wanted)
 	g.commandsMu.Unlock()
+	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &originalLoc}, stillDue); err != nil {
+		t.Fatalf("ReplacePod: %v", err)
+	}
+	local.delete(original)
 	spec = nextGeneration(spec, spec.Generation+1)
 	spec.ResumeSessionFile = resumeSession
 	type resumeResult struct {
@@ -1198,8 +1198,8 @@ func TestReplacePodAsksWhetherItIsStillDueBeforeItSuspends(t *testing.T) {
 	if err := g.r.ReplacePod(g.ctx, known, func(context.Context) error { return nil }); err != nil {
 		t.Fatalf("ReplacePod of a replacement still due: %v", err)
 	}
-	if mode := g.sandbox(name).mode(); mode != modeSuspended {
-		t.Fatalf("the Sandbox is %s after a replacement that was still due, want it suspended", mode)
+	if mode := g.sandbox(name).mode(); mode != modeRunning || g.sandbox(name).Annotations[roundDisplacedAnnotation] != loc.Sandbox.PodUID {
+		t.Fatalf("the Sandbox is %s after replacement, want it running with %s displaced", mode, loc.Sandbox.PodUID)
 	}
 }
 
@@ -1291,23 +1291,23 @@ func TestReplaceIssuePodEndsTheRoundsPodUnderItsLaunchTurn(t *testing.T) {
 		t.Fatalf("ReplaceIssuePod of a replacement still due: %v", err)
 	}
 	s := g.sandbox(name)
-	if s.mode() != modeSuspended || s.Annotations[displacedAnnotation] != pod || s.Annotations[roundDisplacedAnnotation] != pod {
-		t.Fatalf("the Sandbox after the replacement is %s naming %q displaced and %q replaced by its round, want it suspended naming %s for both",
+	if s.mode() != modeRunning || s.Annotations[displacedAnnotation] != pod || s.Annotations[roundDisplacedAnnotation] != pod {
+		t.Fatalf("the Sandbox after the replacement is %s naming %q displaced and %q replaced by its round, want it running naming %s for both",
 			s.mode(), s.Annotations[displacedAnnotation], s.Annotations[roundDisplacedAnnotation], pod)
 	}
 	if p := g.pod(name); p != nil && string(p.UID) == pod {
 		t.Fatalf("ReplaceIssuePod returned with pod %s still in the cluster", pod)
 	}
-	if held, read := g.r.IssuePod(testTree); !read || held != "" {
-		t.Fatalf("IssuePod of %s after the replacement = %q, read %t; want no pod, read", testTree, held, read)
+	if held, read := g.r.IssuePod(testTree); !read || held == "" || held == pod || held != string(g.pod(name).UID) {
+		t.Fatalf("IssuePod of %s after replacement = %q, read %t, want the new pod", testTree, held, read)
 	}
 
 	g.clearActions()
 	if err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, notAsked); err != nil {
-		t.Fatalf("ReplaceIssuePod of a suspended Sandbox: %v", err)
+		t.Fatalf("ReplaceIssuePod for the previous UID: %v", err)
 	}
 	if wrote := g.writes(); len(wrote) > 0 {
-		t.Fatalf("ReplaceIssuePod of a suspended Sandbox wrote %v", wrote)
+		t.Fatalf("ReplaceIssuePod for the previous UID wrote %v", wrote)
 	}
 	if asked != 0 {
 		t.Fatalf("a replacement with no pod of its round to end asked whether it was due %d times, want never", asked)

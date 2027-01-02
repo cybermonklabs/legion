@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -98,9 +99,11 @@ func adoptedAndObserved(t *testing.T, g *rig, r *Runtime, locs ...runtime.Locato
 
 func replacedByItsRound(t *testing.T, g *rig, r *Runtime, observations <-chan runtime.Observation, loc runtime.Locator) {
 	t.Helper()
-	if err := r.ReplacePod(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}, stillDue); err != nil {
-		t.Fatalf("ReplacePod %s: %v", loc.Claim, err)
-	}
+	g.setHold(true)
+	replaced := make(chan error, 1)
+	go func() {
+		replaced <- r.ReplacePod(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}, stillDue)
+	}()
 	ended := testwait.Context(t)
 	for {
 		select {
@@ -109,8 +112,17 @@ func replacedByItsRound(t *testing.T, g *rig, r *Runtime, observations <-chan ru
 				t.Fatalf("the observation channel closed before the Gone of %s", loc.Claim)
 			}
 			if obs.Locator.Claim == loc.Claim && obs.Kind == runtime.Gone {
+				if obs.Locator != loc || !obs.Displaced {
+					t.Fatalf("Gone at %+v (displaced %t), want the round's displacement of %s", obs.Locator, obs.Displaced, loc.Incarnation)
+				}
+				g.setHold(false)
+				if err := testwait.Receive(t, "the round's replacement pod", replaced); err != nil {
+					t.Fatalf("ReplacePod %s: %v", loc.Claim, err)
+				}
 				return
 			}
+		case err := <-replaced:
+			t.Fatalf("ReplacePod %s returned before the controller could create its successor: %v", loc.Claim, err)
 		case <-ended.Done():
 			t.Fatalf("no Gone of %s after its pod's replacement before its testwait bound expired", loc.Claim)
 		}
@@ -304,13 +316,32 @@ func TestAnUncertainAdoptedClaimKeepsTheCountIncomplete(t *testing.T) {
 		},
 		{
 			name: "the implementer's launcher reconnects with no child", want: 1,
-			act: func(_ *testing.T, g *rig, _ *Runtime, implementer runtime.Locator) {
+			act: func(t *testing.T, g *rig, r *Runtime, implementer runtime.Locator) {
 				g.connectRunning(implementer.Claim, 0)
+				g.eventually("the reconnected launcher to report no child", func() bool {
+					obs, err := r.Probe(g.ctx, implementer)
+					return err == nil && obs.Kind == runtime.Gone
+				})
+				if got := r.DispatchTokens(); got.Complete || got.LiveLaunches != 1 {
+					t.Fatalf("after a launcher reconnect without scope proof the count is %+v, want 1 and incomplete", got)
+				}
+				if err := r.StopTaskScope(g.ctx, implementer, implementer.Sandbox.Generation); err != nil {
+					t.Fatal(err)
+				}
 			},
 		},
 		{
 			name: "the implementer's claim is released with no locator", want: 1,
 			act: func(t *testing.T, g *rig, r *Runtime, implementer runtime.Locator) {
+				releasing, cancel := context.WithTimeout(g.ctx, 100*time.Millisecond)
+				defer cancel()
+				if err := r.Release(releasing, runtime.Known{Claim: implementer.Claim}); err == nil {
+					t.Fatal("release succeeded before the launcher could confirm the exact scope ended")
+				}
+				if got := r.DispatchTokens(); got.Complete || got.LiveLaunches != 1 {
+					t.Fatalf("after the unproved release the count is %+v, want 1 and incomplete", got)
+				}
+				g.connectRunning(implementer.Claim, implementer.Sandbox.Generation)
 				if err := r.Release(g.ctx, runtime.Known{Claim: implementer.Claim}); err != nil {
 					t.Fatal(err)
 				}

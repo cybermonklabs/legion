@@ -866,6 +866,145 @@ func TestRealTmuxTaskScopeStopRequiresTheExactPeerAndEnd(t *testing.T) {
 	}
 }
 
+func TestRealTmuxPlainWorkerStopsExactlyAndStartsAgain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	first := r.spec("LEGION-20", "LEGION-20", claim.RoleImplementer)
+	next := r.spec(first.Tree, first.Issue, first.Role)
+	next.Generation = first.Generation + 1
+	addr := "unix://" + filepath.Join(r.dir, "plain-peer.sock")
+	listenCtx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	recorded := make(chan runtime.Locator, 1)
+	var rt *Runtime
+	listener, err := stream.Listen(listenCtx, addr, func(token string) (claim.Token, uint64, bool, bool, error) {
+		for _, spec := range []runtime.SpawnSpec{first, next} {
+			if token == spec.BootToken {
+				return spec.Claim, spec.Generation, false, true, nil
+			}
+		}
+		return "", 0, false, false, nil
+	}, stream.Options{
+		RPCTimeout: 5 * time.Second, Log: quietLog(),
+		RecordTaskScopeEnd: func(ctx context.Context, token claim.Token, generation uint64, pid int) error {
+			select {
+			case loc := <-recorded:
+				if token == loc.Claim && generation == first.Generation {
+					return rt.VerifyTaskScopePeer(ctx, loc, pid)
+				}
+				return fmt.Errorf("unexpected scope receipt for %s generation %d", token, generation)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt = r.newRuntime(func(o *Options) {
+		o.StreamAddress, o.Conns = addr, listener
+	})
+	loc, err := rt.Spawn(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loc.OutsideTask {
+		t.Fatal("the plain worker was recorded as an outside task")
+	}
+	recorded <- loc
+	if _, err := listener.Await(ctx, loc.Claim); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.StopTaskScope(ctx, loc, first.Generation); err != nil {
+		t.Fatalf("stop the plain worker with proof: %v", err)
+	}
+	if err := rt.Release(ctx, runtime.Known{Claim: loc.Claim, Locator: &loc, Generation: first.Generation}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the first worker to disconnect", func() bool {
+		_, connected := listener.Conn(loc.Claim)
+		return !connected
+	})
+	restarted, err := rt.Spawn(ctx, next)
+	if err != nil || restarted.Incarnation == loc.Incarnation {
+		t.Fatalf("start the next generation: locator %+v, error %v", restarted, err)
+	}
+	if _, err := listener.Await(ctx, restarted.Claim); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRealTmuxAnUpgradedDaemonStopsAPreScopeShimBeforeReplacement(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	first := r.spec("LEGION-20", "LEGION-20", claim.RoleImplementer)
+	next := r.spec(first.Tree, first.Issue, first.Role)
+	next.Generation = first.Generation + 1
+	r.daemon.mu.Lock()
+	boot := r.daemon.claims[next.BootToken]
+	boot.generation = next.Generation
+	r.daemon.claims[next.BootToken] = boot
+	r.daemon.mu.Unlock()
+	addr := "unix://" + filepath.Join(r.dir, "upgraded-daemon.sock")
+	listenCtx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	listener, err := stream.Listen(listenCtx, addr, func(token string) (claim.Token, uint64, bool, bool, error) {
+		registered, ok := r.daemon.resolve(token)
+		return registered.token, registered.generation, false, ok, nil
+	}, stream.Options{RPCTimeout: 5 * time.Second, Log: quietLog()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	useStream := func(o *Options) { o.StreamAddress, o.Conns = addr, listener }
+	old := r.newRuntime(useStream)
+
+	run := old.run
+	preScope := false
+	old.run = func(ctx context.Context, argv []string) (result, error) {
+		argv = slices.Clone(argv)
+		for i, arg := range argv {
+			rewritten := strings.Replace(arg, " --task-process-scope ", " ", 1)
+			preScope = preScope || rewritten != arg
+			argv[i] = rewritten
+		}
+		return run(ctx, argv)
+	}
+	loc, err := old.Spawn(ctx, first)
+	if err != nil || !preScope {
+		t.Fatalf("start the pre-scope worker: changed flag=%t, error=%v", preScope, err)
+	}
+	r.daemon.awaitReady(t, first.BootToken)
+	if _, err := listener.Await(ctx, loc.Claim); err != nil {
+		t.Fatal(err)
+	}
+
+	ledger := &paneScopeLedger{scope: runtime.ExecutionScope{Claim: loc.Claim, Generation: first.Generation, Locator: &loc}}
+	rt := r.newRuntime(useStream, func(o *Options) { o.ExecutionScopes = ledger })
+	known := []runtime.Known{{Claim: loc.Claim, Locator: &loc, Generation: first.Generation, UnresolvedScope: true}}
+	if err := rt.ReconcileOrphans(ctx, known, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.StopTaskScope(ctx, loc, first.Generation); err != nil {
+		t.Fatalf("replacement stays blocked after Stop of the pre-scope shim: %v", err)
+	}
+	kind, err := rt.ExecutionScopeEnd(ctx, loc, first.Generation)
+	if err != nil || kind != runtime.ScopeLocalEnded || ledger.scope.EndKind != kind {
+		t.Fatalf("scope proof before the replacement = %q, %v; scope = %+v", kind, err, ledger.scope)
+	}
+	restarted, err := rt.Spawn(ctx, next)
+	if err != nil || restarted.Incarnation == loc.Incarnation {
+		t.Fatalf("start the next generation: locator %+v, error %v", restarted, err)
+	}
+	r.daemon.awaitReady(t, next.BootToken)
+	r.daemon.mu.Lock()
+	defer r.daemon.mu.Unlock()
+	if len(r.daemon.registers) != 2 || r.daemon.registers[1].BootToken != next.BootToken {
+		t.Fatalf("registrations = %v, want exactly one replacement", r.daemon.registers)
+	}
+}
+
 // TestRealTmuxShimWithoutKernelChildrenLists runs both processes under one Unix
 // account. TestPaneShimCallersFindTheChildWithoutKernelLists tests the choice of
 // UID when the wrapper and shim belong to different users.

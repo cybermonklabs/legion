@@ -3,6 +3,7 @@ package tmux
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/procchildren"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
@@ -66,6 +68,7 @@ type Options struct {
 	TakeOver                string
 	CommandTimeout          time.Duration
 	Conns                   runtime.Conns
+	ExecutionScopes         executionScopeStore
 	AgentRuns               launcherconn.AgentRuns
 	PaneUser                *paneuser.Deployment
 	LaunchGate              func(ctx context.Context) error
@@ -76,6 +79,13 @@ type Options struct {
 	Now                     func() time.Time
 	Clock                   clock.Clock
 	Log                     *slog.Logger
+}
+
+type executionScopeStore interface {
+	ReadExecutionScope(context.Context, claim.Token, uint64) (runtime.ExecutionScope, bool, error)
+	UnresolvedClaimScopes(context.Context, claim.Token) ([]runtime.ExecutionScope, error)
+	RequestExecutionScopeStop(context.Context, runtime.ExecutionScope) error
+	ResolveExecutionScope(context.Context, runtime.ExecutionScopeEnd) error
 }
 
 type Runtime struct {
@@ -103,6 +113,7 @@ type Runtime struct {
 	commandTimeout          time.Duration
 	pipeDrainDelay          time.Duration
 	conns                   runtime.Conns
+	executionScopes         executionScopeStore
 	paneEnv                 map[string]string
 	environ                 []string
 	pane                    *paneuser.Deployment
@@ -262,6 +273,7 @@ func New(opts Options) (*Runtime, error) {
 		probeInterval:           opts.ProbeInterval,
 		commandTimeout:          opts.CommandTimeout,
 		conns:                   opts.Conns,
+		executionScopes:         opts.ExecutionScopes,
 		paneEnv:                 paneEnv,
 		pane:                    opts.PaneUser,
 		launchGate:              opts.LaunchGate,
@@ -479,6 +491,13 @@ func (r *Runtime) TrackTaskScope(ctx context.Context, loc runtime.Locator, gener
 func (r *Runtime) taskScopeConn(ctx context.Context, loc runtime.Locator, generation uint64) (runtime.Conn, runtime.TaskScopeConn, error) {
 	conn, ok := r.conns.Conn(loc.Claim)
 	if !ok {
+		if scoped, available := r.conns.(interface {
+			ScopeStopConn(claim.Token) (runtime.Conn, bool)
+		}); available {
+			conn, ok = scoped.ScopeStopConn(loc.Claim)
+		}
+	}
+	if !ok {
 		return nil, nil, fmt.Errorf("task scope of %s has no worker connection", loc.Claim)
 	}
 	peer, ok := conn.(runtime.TaskScopeConn)
@@ -520,9 +539,55 @@ func (r *Runtime) VerifyTaskScopePeer(ctx context.Context, loc runtime.Locator, 
 	return nil
 }
 
-func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+func (r *Runtime) ExecutionScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64) (runtime.ExecutionScopeEndKind, error) {
+	if r.foreign(loc) || loc.Tmux == nil || generation == 0 {
+		return "", nil
+	}
+	scope, found, err := r.storedScope(ctx, loc, generation)
+	if err != nil || found && !scope.EndedAt.IsZero() {
+		return scope.EndKind, err
+	}
+	if found && scope.StopReason != "" {
+		return r.scopeEndFromPane(ctx, loc)
+	}
 	if loc.LauncherID() != "" {
-		return r.stop(ctx, loc) // The end of the launcher is the proof (stopLauncherPane).
+		if loc.Tmux.Generation == generation && r.launcherScopeEnded(loc, generation) {
+			return runtime.ScopeLocalEnded, nil
+		}
+		return "", nil
+	}
+	_, peer, err := r.taskScopeConn(ctx, loc, generation)
+	if err != nil {
+		return "", nil
+	}
+	check, cancel := context.WithCancel(ctx)
+	cancel()
+	if peer.TaskScopeEnded(check) {
+		return runtime.ScopeLocalEnded, nil
+	}
+	return "", nil
+}
+
+func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	if r.foreign(loc) || loc.Tmux == nil || generation == 0 {
+		return fmt.Errorf("stop %s generation %d: the exact local scope is unknown", loc.Claim, generation)
+	}
+	if loc.LauncherID() != "" {
+		return r.stopLauncherScope(ctx, loc, generation)
+	}
+	scope, found, err := r.storedScope(ctx, loc, generation)
+	if err != nil || found && !scope.EndedAt.IsZero() {
+		return err
+	}
+	if found && scope.StopReason != "" {
+		return r.stopScopeViaPane(ctx, scope)
+	}
+	if found && !scope.Locator.OutsideTask && r.paneHasPreScopeShim(ctx, loc) {
+		scope.StopReason = "the worker shim started before scope receipts were enabled"
+		if err := r.executionScopes.RequestExecutionScopeStop(ctx, scope); err != nil {
+			return err
+		}
+		return r.stopScopeViaPane(ctx, scope)
 	}
 	conn, peer, err := r.taskScopeConn(ctx, loc, generation)
 	if err != nil {
@@ -539,7 +604,164 @@ func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, genera
 	return nil
 }
 
+func (r *Runtime) paneHasPreScopeShim(ctx context.Context, loc runtime.Locator) bool {
+	pane, inc, err := r.paneOf(loc)
+	if err != nil {
+		return false
+	}
+	v, err := r.verifyPane(ctx, pane, inc)
+	if err != nil || !v.verified() {
+		return false
+	}
+	hasReceiptFlag := false
+	_, _, err = r.paneProgram(inc, "worker shim", func(cmdline []byte) bool {
+		args := bytes.Split(cmdline, []byte{0})
+		if len(args) < 3 || string(args[1]) != "worker-shim" {
+			return false
+		}
+		for _, arg := range args[2:] {
+			if string(arg) == "--" {
+				break
+			}
+			if key, _, _ := strings.Cut(string(arg), "="); key == "--task-process-scope" {
+				hasReceiptFlag = true
+			}
+		}
+		return true
+	})
+	return err == nil && !hasReceiptFlag
+}
+
+func (r *Runtime) scopeEndFromPane(ctx context.Context, loc runtime.Locator) (runtime.ExecutionScopeEndKind, error) {
+	pane, inc, err := r.paneOf(loc)
+	if err != nil {
+		return "", err
+	}
+	v, err := r.readPane(ctx, pane, inc)
+	if err != nil || v.reason != reasonPaneGone && v.reason != reasonStatUnreadable {
+		return "", err
+	}
+	ticks, alive, err := r.startTicks(inc.pid)
+	if err != nil || alive && ticks == inc.ticks {
+		return "", err
+	}
+	if saved := loc.Tmux.LauncherIncarnation; saved != "" && saved != loc.Incarnation {
+		launcher, err := parseIncarnation(saved)
+		if err != nil {
+			return "", err
+		}
+		ticks, alive, err := r.startTicks(launcher.pid)
+		if err != nil || alive && ticks == launcher.ticks {
+			return "", err
+		}
+	}
+	return runtime.ScopeLocalEnded, nil
+}
+
+func (r *Runtime) stopScopeViaPane(ctx context.Context, scope runtime.ExecutionScope) error {
+	loc := *scope.Locator
+	if err := r.stop(ctx, loc); err != nil {
+		return scopeEndUnconfirmed(loc, scope.Generation, fmt.Errorf("%s: %w", scope.StopReason, err))
+	}
+	kind, err := r.scopeEndFromPane(ctx, loc)
+	if err != nil {
+		return scopeEndUnconfirmed(loc, scope.Generation, fmt.Errorf("%s: %w", scope.StopReason, err))
+	}
+	if kind == "" {
+		return scopeEndUnconfirmed(loc, scope.Generation, fmt.Errorf("%s: its recorded pane process has no confirmed end", scope.StopReason))
+	}
+	return r.executionScopes.ResolveExecutionScope(ctx, scope.End(kind, r.now()))
+}
+
+func (r *Runtime) storedScope(ctx context.Context, loc runtime.Locator, generation uint64) (runtime.ExecutionScope, bool, error) {
+	if r.executionScopes == nil {
+		return runtime.ExecutionScope{}, false, nil
+	}
+	matches := func(saved *runtime.Locator) bool {
+		return saved != nil && saved.Runtime == loc.Runtime && saved.Claim == loc.Claim &&
+			saved.Incarnation == loc.Incarnation && saved.Tmux != nil && *saved.Tmux == *loc.Tmux
+	}
+	scope, found, err := r.executionScopes.ReadExecutionScope(ctx, loc.Claim, generation)
+	if err != nil {
+		return runtime.ExecutionScope{}, false, err
+	}
+	if found {
+		if !matches(scope.Locator) {
+			return runtime.ExecutionScope{}, false, scopeEndUnconfirmed(loc, generation, errors.New("saved scope has a different locator"))
+		}
+		return scope, true, nil
+	}
+	scopes, err := r.executionScopes.UnresolvedClaimScopes(ctx, loc.Claim)
+	if err != nil {
+		return runtime.ExecutionScope{}, false, err
+	}
+	for _, scope := range scopes {
+		if scope.Generation == generation && matches(scope.Locator) {
+			return scope, true, nil
+		}
+	}
+	return runtime.ExecutionScope{}, false, nil
+}
+
+func (r *Runtime) launcherScopeEnded(loc runtime.Locator, generation uint64) bool {
+	return loc.Tmux != nil && loc.Tmux.Generation == generation && r.paneLaunchers.PaneScopeEnded(loc)
+}
+
+func scopeEndUnconfirmed(loc runtime.Locator, generation uint64, err error) error {
+	return &fault.Error{Boundary: fault.WorkerRuntimeBoundary, Op: fault.StopWorker, Class: fault.Transient, Code: "ScopeEndUnconfirmed",
+		Err: fmt.Errorf("stop %s generation %d in %s: %w", loc.Claim, generation, loc.Label(), err)}
+}
+
+func (r *Runtime) stopLauncherScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	if loc.Tmux.Generation != generation {
+		return scopeEndUnconfirmed(loc, generation, errors.New("its launcher belongs to another generation"))
+	}
+	scope, found, err := r.storedScope(ctx, loc, generation)
+	if err != nil {
+		return err
+	}
+	if r.executionScopes != nil && !found {
+		return scopeEndUnconfirmed(loc, generation, errors.New("the daemon has no saved execution scope"))
+	}
+	if found && !scope.EndedAt.IsZero() {
+		return r.stop(ctx, loc)
+	}
+	if found && scope.StopRequestedAt.IsZero() {
+		if err := r.executionScopes.RequestExecutionScopeStop(ctx, scope); err != nil {
+			return err
+		}
+	}
+	if !r.launcherScopeEnded(loc, generation) {
+		if found && scope.StopReason != "" {
+			return r.stopScopeViaPane(ctx, scope)
+		}
+		if err := r.requestLauncherScopeEnd(ctx, loc, generation); err != nil {
+			return err
+		}
+	}
+	if found {
+		if err := r.executionScopes.ResolveExecutionScope(ctx, scope.End(runtime.ScopeLocalEnded, r.now())); err != nil {
+			return err
+		}
+	}
+	return r.stop(ctx, loc)
+}
+
+func (r *Runtime) requestLauncherScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	command := shimwire.LauncherStop{ID: "scope-stop-" + rand.Text(), Generation: generation, ProveScope: true,
+		GraceMs: int(r.stopGrace.Milliseconds())}
+	request, cancel := context.WithTimeout(ctx, r.stopGrace+r.commandTimeout)
+	defer cancel()
+	if err := r.paneLaunchers.StopPane(request, loc, command); err != nil {
+		return scopeEndUnconfirmed(loc, generation, fmt.Errorf("launcher did not confirm the scope ended: %w", err))
+	}
+	return nil
+}
+
 func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
+	if r.executionScopes != nil && loc.LauncherID() != "" && loc.Tmux != nil && !r.foreign(loc) {
+		return r.stopLauncherScope(ctx, loc, loc.Tmux.Generation)
+	}
 	return r.stop(ctx, loc)
 }
 

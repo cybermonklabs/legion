@@ -7,9 +7,14 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -132,5 +137,219 @@ func TestAStopOfTheTreeAnIssueLeftCutsNoTurn(t *testing.T) {
 	endTurn(ctx, t, machine, token)
 	if err := runner.execute(ctx, stop); err != nil || !machine.Claim().RunsNothing() || ends() != 1 {
 		t.Fatalf("the stop after the turn = %v, with the worker %s after %d ends; want the worker ended once", err, machine.Claim().State, ends())
+	}
+}
+
+func TestOutboxStopLeavesTheRefusedGenerationUntilItsOwnReceipt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newProjectReleaseCustodyFixture(t, false, false)
+	rt := &scopeReceiptRuntime{Runtime: f.rig.rt}
+	f.rig.sup.deps.Runtime = rt
+	loc := podUpdateLocator(f.launch.Claim, custodyTestIssue, podUpdatePod)
+	rt.ScriptSpawn(fake.SpawnResult{Locator: *loc})
+	c, _ := f.process(supervise.StateReady, true)
+	scope := runtime.ExecutionScope{Claim: c.Token, Generation: c.Generation, Project: c.Project, Issue: c.Issue, Tree: c.Tree, Locator: loc}
+	if err := f.store.OpenExecutionScope(ctx, scope); err != nil {
+		t.Fatal(err)
+	}
+	r := f.releaser.taskWorkflow.outbox
+	r.project, r.trees, r.log = c.Project, f.store, quietLogger()
+	req := record.SuperviseRequest{Op: "end_session", Role: c.Role, Tree: c.Tree, Generation: 1, CutsTurn: true}
+	row := mustOutboxRow(t, c.Issue, req, time.Now())
+	row.ID = 40
+	rt.FailStop(apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "worker", errors.New("stop refused")))
+	if err := r.supervise(ctx, row, req); err == nil || len(rt.CallsOf("Stop")) != 1 {
+		t.Fatalf("the live process must reach the refused stop once, got %v and %v", err, rt.CallsOf("Stop"))
+	}
+	failed, found, err := f.store.ReadClaim(ctx, c.Token)
+	if err != nil || !found || failed.State != supervise.StateFailed || failed.InfrastructureFailure == nil || failed.InfrastructureFailure.Code != "Forbidden" {
+		t.Fatalf("stored stop refusal = %+v, found %t, %v", failed, found, err)
+	}
+	if err := f.store.RequestExecutionScopeStop(ctx, scope); err != nil {
+		t.Fatal(err)
+	}
+	rt.receipt.Store(podUpdateLocator(c.Token, c.Issue, podUpdateReplacementPod))
+	if err := r.supervise(ctx, row, req); !wait.OnlyWaits(err) || len(rt.CallsOf("Stop")) != 1 {
+		t.Fatalf("mismatched proof = %v, stops %d", err, len(rt.CallsOf("Stop")))
+	}
+	if _, err := f.store.Pool().Exec(ctx, `update claims set last_start_row = 41, locator = null, generation = 2 where token = $1`, c.Token); err != nil {
+		t.Fatal(err)
+	}
+	after := newIssueRig(t)
+	after.sup.store, after.sup.deps.Store, after.sup.deps.Runtime = f.store, f.store, rt
+	r.supervisor = after.sup
+	if err := r.stopWithoutMachine(ctx, row, c.Token); err != nil {
+		t.Fatalf("stale stop without a machine: %v", err)
+	}
+	if err := r.supervise(ctx, row, req); err != nil {
+		t.Fatalf("stale stop after restore: %v", err)
+	}
+	if pending, err := f.store.UnresolvedClaimScopes(ctx, c.Token); err != nil || len(pending) != 1 || pending[0].Generation != 1 {
+		t.Fatalf("stale command changed the old scope: %+v, %v", pending, err)
+	}
+	row.ID = 42
+	if err := r.supervise(ctx, row, req); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("a current stop over the retired locator = %v, want a wait", err)
+	}
+	rt.receipt.Store(loc)
+	if err := r.supervise(ctx, row, req); err != nil {
+		t.Fatalf("exact receipt = %v", err)
+	}
+	if pending, err := f.store.UnresolvedClaimScopes(ctx, c.Token); err != nil || len(pending) != 0 || len(rt.CallsOf("Stop")) != 1 {
+		t.Fatalf("after receipt, pending = %+v, %v, stops %d", pending, err, len(rt.CallsOf("Stop")))
+	}
+}
+
+func TestAStopRetainsTheExactScopeAcrossAnUnknownRefusalAndRestart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newProjectReleaseCustodyFixture(t, false, false)
+	rt := &scopeReceiptRuntime{Runtime: f.rig.rt}
+	firstClock := &heldClock{at: fleetStart}
+	f.rig.sup.deps.Runtime, f.rig.sup.deps.Clock = rt, firstClock
+	want := podUpdateLocator(f.launch.Claim, custodyTestIssue, podUpdatePod)
+	rt.ScriptSpawn(fake.SpawnResult{Locator: *want})
+	c, loc := f.process(supervise.StateReady, true)
+	m, found := f.rig.sup.Machine(c.Token)
+	if !found {
+		t.Fatal("the ready claim was not supervised")
+	}
+	rt.HoldStop(func(address runtime.Locator) {
+		scope, found, err := f.store.ReadExecutionScope(ctx, c.Token, c.Generation)
+		if err != nil || !found || scope.StopRequestedAt.IsZero() || scope.Locator == nil ||
+			scope.Locator.Incarnation != address.Incarnation {
+			t.Errorf("Stop reached %s before the exact obligation was durable: %+v, %t, %v", address.Incarnation, scope, found, err)
+		}
+		if len(rt.CallsOf("Stop")) == 2 {
+			rt.receipt.Store(&address)
+		}
+	})
+	checkFailure := func(code string) supervise.Claim {
+		t.Helper()
+		stored, found, err := f.store.ReadClaim(ctx, c.Token)
+		if err != nil || !found || stored.InfrastructureFailure == nil ||
+			stored.InfrastructureFailure.Code != code || stored.Budgets != (supervise.Budgets{}) {
+			t.Fatalf("stored Stop failure = %+v, %t, %v, want %s without a budget charge", stored.InfrastructureFailure, found, err, code)
+		}
+		return stored
+	}
+
+	rt.FailStop(apierrors.NewServiceUnavailable("the API server is restarting"))
+	if err := m.Handle(ctx, supervise.RequestEnd{Claim: c.Token, Tree: c.Tree, CutsTurn: true}); err == nil {
+		t.Fatal("the first Stop unexpectedly succeeded")
+	}
+	checkFailure("ServiceUnavailable")
+	original, found, err := f.store.ReadExecutionScope(ctx, c.Token, c.Generation)
+	if err != nil || !found || original.StopRequestedAt.IsZero() {
+		t.Fatalf("first durable stop = %+v, %t, %v", original, found, err)
+	}
+
+	rt.FailStop(errors.New("connection lost before the cause was classified"))
+	if timers := firstClock.fireKind(supervise.TimerInfrastructureStop); timers != 1 {
+		t.Fatalf("transient Stop armed %d retry timers, want one", timers)
+	}
+	stored := checkFailure("unknown")
+	f.rig.sup.stop()
+	restarted := newIssueRig(t)
+	secondClock := &heldClock{at: fleetStart.Add(time.Minute)}
+	restarted.sup.store, restarted.sup.deps.Store, restarted.sup.deps.Runtime, restarted.sup.deps.Clock = f.store, f.store, rt, secondClock
+	if _, err := restarted.sup.restore(ctx, []supervise.Claim{stored}); err != nil {
+		t.Fatal(err)
+	}
+	m, found = restarted.sup.Machine(c.Token)
+	if !found {
+		t.Fatal("the stopped claim's supervisor was not restored")
+	}
+	if err := m.StartTaskProcess(ctx, "", false, supervise.EndsWithIssue, nil); !errors.Is(err, supervise.ErrLaunchWaits) {
+		t.Fatalf("start before the old scope ended = %v, want a wait", err)
+	}
+	if starts := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")); starts != 1 {
+		t.Fatalf("%d processes started before the receipt, want only the original", starts)
+	}
+	rt.FailStop(nil)
+	if timers := secondClock.fireKind(supervise.TimerInfrastructureStop); timers != 1 {
+		t.Fatalf("restored unresolved Stop armed %d retry timers, want one", timers)
+	}
+	calls := rt.CallsOf("Stop")
+	if len(calls) != 3 {
+		t.Fatalf("Stop calls = %v, want two refused calls and one successful retry", calls)
+	}
+	for _, call := range calls {
+		if call.Locator.Claim != loc.Claim || call.Locator.Incarnation != loc.Incarnation || call.Locator.Sandbox == nil ||
+			*call.Locator.Sandbox != *loc.Sandbox {
+			t.Fatalf("Stop targeted %+v, want %+v", call.Locator, loc)
+		}
+	}
+	closed, found, err := f.store.ReadExecutionScope(ctx, c.Token, c.Generation)
+	if err != nil || !found || !closed.StopRequestedAt.Equal(original.StopRequestedAt) ||
+		closed.EndedAt.IsZero() || closed.EndKind != runtime.ScopeEnded {
+		t.Fatalf("settled stop = %+v, %t, %v, want the original obligation with exact proof", closed, found, err)
+	}
+}
+
+func TestLeftTreeWaitsForAnUnlocatedStopEvenWithoutAMachine(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newProjectReleaseCustodyFixture(t, false, false)
+	r := f.releaser.taskWorkflow.outbox
+	r.project, r.trees = f.rig.project, f.store
+	issue := record.Issue{Key: custodyTestIssue, Tree: "LEGION-210"}
+	c := supervise.Claim{Token: f.launch.Claim, Project: f.rig.project, Tree: custodyTestIssue, Issue: custodyTestIssue,
+		Role: claim.RoleImplementer, State: supervise.StateFailed, Generation: 1}
+	if _, err := f.store.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	row := record.OutboxRow{ID: 2, Issue: c.Issue}
+	req := record.SuperviseRequest{Op: "end_session", Role: c.Role, Tree: c.Tree}
+	if err := r.stopInLeftTree(ctx, row, req, issue, c.Token); err != nil {
+		t.Fatalf("no issued launch and no stop: %v", err)
+	}
+	if err := f.store.RequestExecutionScopeStop(ctx, runtime.ExecutionScope{Claim: c.Token, Generation: 1,
+		Project: c.Project, Issue: c.Issue, Tree: c.Tree}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.stopWithoutMachine(ctx, row, c.Token); !errors.Is(err, wait.ErrWaiting) {
+		t.Errorf("ordinary stop without a machine = %v", err)
+	}
+	if err := r.stopInLeftTree(ctx, row, req, issue, c.Token); !errors.Is(err, wait.ErrWaiting) {
+		t.Errorf("left-tree stop without a machine = %v", err)
+	}
+	if err := r.stopElsewhere(ctx, issue); !errors.Is(err, wait.ErrWaiting) {
+		t.Error("the successor could start despite the unresolved scope in the old tree")
+	}
+	if _, _, err := createPinnedForTest(t, f.rig.sup, ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.stopInLeftTree(ctx, row, req, issue, c.Token); !errors.Is(err, wait.ErrWaiting) {
+		t.Errorf("left-tree stop with a terminal machine = %v", err)
+	}
+}
+
+func TestFoldedCloseNeedsMoreThanChildExit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newProjectReleaseCustodyFixture(t, false, false)
+	rt := &scopeReceiptRuntime{Runtime: f.rig.rt}
+	f.rig.sup.deps.Runtime = rt
+	c, loc := f.process(supervise.StateReady, true)
+	if err := f.store.RequestExecutionScopeStop(ctx, runtime.ExecutionScope{Claim: c.Token, Generation: c.Generation,
+		Project: c.Project, Issue: c.Issue, Tree: c.Tree, Locator: &loc}); err != nil {
+		t.Fatal(err)
+	}
+	r := f.releaser.taskWorkflow.outbox
+	woken := false
+	r.wakeFoldTasks = func(string) { woken = true }
+	rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if err := r.waitForFoldTaskRelease(ctx, c.Issue); !errors.Is(err, wait.ErrWaiting) || !woken {
+		t.Fatalf("child exit alone = %v, woke release %t", err, woken)
+	}
+	rt.receipt.Store(&loc)
+	if err := r.waitForFoldTaskRelease(ctx, c.Issue); err != nil {
+		t.Fatal(err)
+	}
+	launch, err := f.store.ReadTaskLaunch(ctx, f.launch.TaskLaunch, f.launch.TeamRun)
+	if err != nil || launch.EndedAt == nil {
+		t.Fatalf("launch after proof = %+v, %v", launch, err)
 	}
 }

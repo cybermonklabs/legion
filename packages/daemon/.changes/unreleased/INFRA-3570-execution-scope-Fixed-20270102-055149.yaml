@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Legion records which worker a stop must reach and keeps that record across restarts.
+  A replacement waits for proof that the worker and its remaining processes have ended.
+  Temporary infrastructure failures do not use the agent's retry budget. The daemon retries a
+  temporary stop against the original worker. A planned pod update preserves a successor pod
+  that Kubernetes has already created.
+time: 2027-01-02T05:51:49Z
+custom:
+  Issue: INFRA-3570

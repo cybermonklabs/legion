@@ -9,11 +9,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
@@ -185,6 +188,194 @@ func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 	replacement, err := st.ReserveTaskLaunch(ctx, next, take.TeamRun, worker.Token)
 	if err != nil || replacement.Launch != 2 || replacement.BindingID == reserved.BindingID {
 		t.Fatalf("replacement = %+v, %v, want a new exact launch after the process ended", replacement, err)
+	}
+}
+
+func TestLocatorlessTmuxClaimNeedsItsLaunchesExactWriterScopeEnd(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"exact stop", "process exit only", "older generation", "other pane", "foreign launch"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, st := t.Context(), migratedStore(t)
+			seedTaskCustodyIssue(t, st)
+			worker := tmuxClaim("legion-LEGION-209-implementer")
+			if _, err := st.PutClaim(ctx, worker); err != nil {
+				t.Fatal(err)
+			}
+			proof := runtime.ExecutionScopeEnd{Claim: worker.Token, Generation: worker.Generation,
+				Locator: worker.Locator, Kind: runtime.ScopeLocalEnded, At: at(6)}
+			reserve := func() SavedTaskLaunch {
+				t.Helper()
+				task, source := "work", worker.Issue
+				if name == "foreign launch" {
+					task, source = "@plan", "SOURCE-11"
+					if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, worker.Issue); err != nil {
+						t.Fatal(err)
+					}
+				}
+				take, err := st.ReserveTaskTake(ctx, worker.Issue, task, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				attempt := uuid.NewString()
+				if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+					t.Fatal(err)
+				}
+				saved, err := st.ReserveTaskLaunch(ctx,
+					claim.TaskLaunch{Issue: source, Task: "work", Attempt: attempt, Launch: 1}, take.TeamRun, worker.Token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				loc := *worker.Locator
+				if name == "other pane" {
+					loc.Tmux = &runtime.TmuxLocator{Window: loc.Tmux.Window, Pane: "%42"}
+				}
+				if err := st.BindTaskProcessSeen(ctx, saved, worker.Generation, &loc); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.RecordTaskSession(ctx, saved, worker.Session); err != nil {
+					t.Fatal(err)
+				}
+				saved, err = st.ReadTaskLaunch(ctx, saved.TaskLaunch, saved.TeamRun)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return saved
+			}
+			if name == "foreign launch" {
+				if err := st.ResolveExecutionScope(ctx, proof); err != nil {
+					t.Fatal(err)
+				}
+			}
+			saved := reserve()
+			switch name {
+			case "process exit only":
+				if err := st.RecordObservedTaskExit(ctx, saved, runtime.Observation{
+					Kind: runtime.Gone, Locator: *saved.ProcessLocator, At: proof.At,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			case "older generation":
+				proof.Generation--
+				scope := runtime.ExecutionScope{Claim: worker.Token, Generation: proof.Generation,
+					Project: worker.Project, Issue: worker.Issue, Tree: worker.Tree, Locator: worker.Locator}
+				if err := st.OpenExecutionScope(ctx, scope); err != nil {
+					t.Fatal(err)
+				}
+				fallthrough
+			case "exact stop", "other pane":
+				if err := st.ResolveExecutionScope(ctx, proof); err != nil {
+					t.Fatal(err)
+				}
+			}
+			worker.State, worker.Locator = supervise.StateQueued, nil
+			if _, err := st.PutClaim(ctx, worker); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				settled, err := st.SettleUnlocatedTaskLaunches(ctx, worker.Token, worker.Generation, false, true, nil)
+				if name == "exact stop" {
+					if !settled || err != nil {
+						t.Fatalf("the exact same-issue stop must settle the launch, got %t, %v", settled, err)
+					}
+				} else if settled || err == nil || !strings.Contains(err.Error(), saved.BindingID) {
+					t.Fatalf("the launch must still wait for its writer, got %t, %v", settled, err)
+				}
+			}
+		})
+	}
+}
+
+func TestLocatorlessTaskScopeRequiresExactPreStartRefusals(t *testing.T) {
+	t.Parallel()
+	ctx, st := t.Context(), migratedStore(t)
+	seedTaskCustodyIssue(t, st)
+	worker := tmuxClaim("legion-LEGION-209-implementer")
+	worker.State, worker.Locator, worker.Session, worker.SessionFile = supervise.StateLaunching, nil, "", ""
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	reserve := func(task string) SavedTaskLaunch {
+		t.Helper()
+		take, err := st.ReserveTaskTake(ctx, worker.Issue, task, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempt := uuid.NewString()
+		if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+			t.Fatal(err)
+		}
+		key := claim.TaskLaunch{Issue: worker.Issue, Task: task, Attempt: attempt, Launch: 1}
+		launch, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.BindTaskProcess(ctx, launch, worker.Generation); err != nil {
+			t.Fatal(err)
+		}
+		return launch
+	}
+	first, second := reserve("work"), reserve("review")
+	refuse := func(binding string, generation uint64) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `insert into processed_events (source, event_id)
+			values ('task-start-refusal', $1 || ':' || $2::bigint::text)`, binding, generation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() runtime.ExecutionScope {
+		t.Helper()
+		scope, found, err := st.ReadExecutionScope(ctx, worker.Token, worker.Generation)
+		if err != nil || !found || scope.Project != worker.Project || scope.Issue != worker.Issue || scope.Tree != worker.Tree ||
+			scope.StartBinding != "" || scope.Locator != nil || !scope.StopRequestedAt.IsZero() {
+			t.Fatalf("read the unknown historical scope = %+v, found=%t, %v", scope, found, err)
+		}
+		return scope
+	}
+	requireOpen := func() {
+		t.Helper()
+		if ended, err := st.SealUnlocatedTaskScope(ctx, worker); ended || err == nil {
+			t.Fatalf("an unproved historical scope cannot settle, got ended=%t, %v", ended, err)
+		}
+		if scope := read(); !scope.EndedAt.IsZero() {
+			t.Fatalf("the unproved historical scope ended: %+v", scope)
+		}
+		if launches, err := st.TaskProcessLaunches(ctx, worker.Token, worker.Generation); err != nil || len(launches) != 2 {
+			t.Fatalf("the original generation no longer holds both task launches: %+v, %v", launches, err)
+		}
+	}
+	requireOpen()
+	_, err := st.Pool().Exec(ctx, `update task_agent_launches set process_generation = 0, checkout_refusal_generation = null
+		where binding_id = $1`, first.BindingID)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "LGW05" {
+		t.Fatalf("the historical trigger must hold the unproved binding against an older daemon, got %v", err)
+	}
+	back, err := migrations.WayBack(20270102055553)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rollback := openWayBackConn(t, st)
+	if _, err := rollback.run(t, back, ""); !errors.As(err, &pgErr) || pgErr.Code != "LGW05" {
+		t.Fatalf("rollback must wait for proof of the historical scope, got %v", err)
+	}
+	refuse(first.BindingID, worker.Generation-1)
+	refuse(uuid.NewString(), worker.Generation)
+	requireOpen()
+	refuse(first.BindingID, worker.Generation)
+	requireOpen()
+	refuse(second.BindingID, worker.Generation)
+	if ended, err := st.SealUnlocatedTaskScope(ctx, worker); !ended || err != nil {
+		t.Fatalf("exact refusals of both launches must settle the original scope, got ended=%t, %v", ended, err)
+	}
+	scope := read()
+	if scope.EndedAt.IsZero() || scope.EndKind != runtime.ScopeStartRefused {
+		t.Fatalf("both exact refusals must close the historical scope: %+v", scope)
+	}
+	if ended, err := st.SealUnlocatedTaskScope(ctx, worker); !ended || err != nil || read() != scope {
+		t.Fatalf("replaying exact refusals changed the settled scope, got ended=%t, %v", ended, err)
+	}
+	if _, err := rollback.run(t, back, ""); err != nil {
+		t.Fatalf("rollback after exact refusals: %v", err)
 	}
 }
 
@@ -368,6 +559,52 @@ func TestClearingAnUnstartedTaskProcessNamesItsExactLaunch(t *testing.T) {
 	}
 	if imported, err := st.ReadTaskLaunch(ctx, other.TaskLaunch, other.TeamRun); err != nil || imported.ProcessGeneration != 0 || imported.Session != "ses-imported" {
 		t.Fatalf("the cleared launch with a session reads process generation %d and session %q, %v, want 0 and its session kept", imported.ProcessGeneration, imported.Session, err)
+	}
+}
+
+func TestAnUnboundAbandonedLaunchEndsOnlyWithoutAnUnconfirmedStop(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	seedTaskCustodyIssue(t, st)
+	worker := tmuxClaim("legion-LEGION-209-implementer")
+	oldSession, oldProcess := worker.Session, worker.Locator
+	worker.State, worker.Locator, worker.Session, worker.SessionFile = supervise.StateQueued, nil, "", ""
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	take, err := st.ReserveTaskTake(ctx, worker.Issue, "work", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := uuid.NewString()
+	if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+		t.Fatal(err)
+	}
+	key := claim.TaskLaunch{Issue: worker.Issue, Task: "work", Attempt: attempt, Launch: 1}
+	saved, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.Session = oldSession
+	if _, err := st.Pool().Exec(ctx, `update claims
+		set abandoned_session = jsonb_build_object('session', $2::text),
+		infrastructure_failure = jsonb_build_object('pendingStop', jsonb_build_object('locator', $3::jsonb))
+		where token = $1`, worker.Token, oldSession, oldProcess); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EndLostTaskSession(ctx, saved, at(5)); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Fatalf("ending the launch while its old process might run returned %v, want an unchanged launch", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `update claims set infrastructure_failure = null where token = $1`, worker.Token); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EndLostTaskSession(ctx, saved, at(5)); err != nil {
+		t.Fatalf("ending the launch with no process and no infrastructure fault: %v", err)
+	}
+	ended, err := st.ReadTaskLaunch(ctx, key, take.TeamRun)
+	if err != nil || !ended.EndedAt.Equal(at(5)) || ended.Session != oldSession {
+		t.Fatalf("the ended launch reads %+v, %v, want the old session and its end", ended, err)
 	}
 }
 
@@ -573,8 +810,10 @@ func TestObservedUnregisteredOutsideProcessEndPublishesItsExactBinding(t *testin
 	if err := st.RecordTaskSession(ctx, beforeRegistration, "session-registered-before-end"); err != nil {
 		t.Fatal(err)
 	}
+	replayed := exited
+	replayed.At = at(7)
 	for range 2 {
-		if err := st.RecordTaskScopeEnd(ctx, beforeRegistration, exited); err != nil {
+		if err := st.RecordTaskScopeEnd(ctx, beforeRegistration, replayed); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -611,6 +850,153 @@ func TestObservedUnregisteredOutsideProcessEndPublishesItsExactBinding(t *testin
 	}
 	if err := rows.Err(); err != nil || counts[original.Launch] != 1 || counts[next.Launch] != 1 {
 		t.Fatalf("expected one durable end per exact binding after replay, got %v, %v", counts, err)
+	}
+}
+
+func TestARefusedUnlocatedLaunchPublishesItsExactBinding(t *testing.T) {
+	t.Parallel()
+	st, ctx := migratedStore(t), t.Context()
+	seedTaskCustodyIssue(t, st)
+	worker := tmuxClaim("legion-LEGION-209-implementer")
+	worker.State, worker.Locator, worker.Session = supervise.StateLaunching, nil, ""
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	team, err := st.ReserveTaskTake(ctx, worker.Issue, "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := claim.TaskLaunch{Issue: worker.Issue, Task: "work", Attempt: uuid.NewString(), Launch: 1}
+	saved, err := st.ReserveTaskLaunch(ctx, launch, team.TeamRun, worker.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `update task_agent_launches set process_generation = $2 where binding_id = $1`,
+		saved.BindingID, worker.Generation); err != nil {
+		t.Fatal(err)
+	}
+	scope := runtime.ExecutionScope{Claim: worker.Token, Generation: worker.Generation,
+		Project: worker.Project, Issue: worker.Issue, Tree: worker.Tree, StartBinding: saved.BindingID}
+	if err := st.OpenExecutionScope(ctx, scope); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RequestExecutionScopeStop(ctx, scope); err != nil {
+		t.Fatal(err)
+	}
+	proof := runtime.ExecutionScopeEnd{Claim: scope.Claim, Generation: scope.Generation,
+		StartBinding: scope.StartBinding, Kind: runtime.ScopeStartRefused, At: at(6)}
+	for range 2 {
+		if err := st.ResolveExecutionScope(ctx, proof); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := st.Pool().Query(ctx, `select payload from outbox where issue = $1 and kind = $2`,
+		worker.Issue, workerevent.TaskLaunchExecutionKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (workerevent.TaskLaunchExecution, error) {
+		var event workerevent.TaskLaunchExecution
+		err := row.Scan(&event)
+		return event, err
+	})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("Dispatch execution ends for the refused launch = %+v, %v, want one", events, err)
+	}
+	event := events[0]
+	end := event.Execution.ScopeEnd
+	if event.SourceIssue != launch.Issue || event.Attempt != launch.Attempt || event.Launch != launch.Launch ||
+		event.Execution.TeamRun != team.TeamRun || event.Execution.BindingID != saved.BindingID ||
+		end == nil || end.Kind != "not_started" || !end.Valid() || !end.At.Equal(proof.At) {
+		t.Fatalf("Dispatch execution end does not match the refused launch: %+v, end %+v", event, end)
+	}
+}
+
+func TestAnUnlocatedScopeDoesNotDuplicateAPublishedPreparedExit(t *testing.T) {
+	t.Parallel()
+	st, ctx := migratedStore(t), t.Context()
+	seedTaskCustodyIssue(t, st)
+	worker := tmuxClaim("legion-legion-legion-209-implementer")
+	worker.State, worker.Locator, worker.Session, worker.SessionFile = supervise.StateLaunching, nil, "", ""
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	team, err := st.ReserveTaskTake(ctx, worker.Issue, "work", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := uuid.NewString()
+	if err := st.RecordTaskTake(ctx, team, attempt); err != nil {
+		t.Fatal(err)
+	}
+	key := claim.TaskLaunch{Issue: worker.Issue, Task: team.Task, Attempt: attempt, Launch: 1}
+	saved, err := st.ReserveTaskLaunch(ctx, key, team.TeamRun, worker.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: worker.Token,
+		Incarnation: runtime.SandboxIncarnation("prepared-pod", worker.Generation),
+		Sandbox: &runtime.SandboxLocator{Namespace: "workers", Name: "prepared", PodUID: "prepared-pod",
+			Container: runtime.IssuePodContainer, Generation: worker.Generation}}
+	if err := st.BindPreparedTaskPod(ctx, saved, loc); err != nil {
+		t.Fatal(err)
+	}
+	worker.State = supervise.StateQueued
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = st.ReadTaskLaunch(ctx, key, team.TeamRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := at(6)
+	if err := st.RecordPreparedTaskExit(ctx, saved, runtime.Observation{Kind: runtime.Gone, Locator: loc, At: ended}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update task_agent_launches
+			set execution_ended_at = $2, process_locator = null
+			where binding_id = $1 and ended_at = $2 and session = ''
+			  and execution_ended_at is null and scope_end is null`, saved.BindingID, ended)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			t.Fatalf("prepared exit did not leave one sessionless launch to publish, got %d", tag.RowsAffected())
+		}
+		return queueTaskLaunchExecution(ctx, tx, worker.Issue, workerevent.TaskLaunchExecution{
+			SourceIssue: key.Issue, Attempt: key.Attempt, Launch: key.Launch,
+			Execution: report.LaunchExecution{TeamRun: team.TeamRun, BindingID: saved.BindingID, EndedAt: &ended},
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scope := runtime.ExecutionScope{Claim: worker.Token, Generation: worker.Generation,
+		Project: worker.Project, Issue: worker.Issue, Tree: worker.Tree, StartBinding: saved.BindingID}
+	proof := runtime.ExecutionScopeEnd{Claim: scope.Claim, Generation: scope.Generation,
+		StartBinding: scope.StartBinding, Kind: runtime.ScopeStartRefused, At: at(7)}
+	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return recordScopedTaskEnds(ctx, tx, scope, proof)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.Pool().Query(ctx, `select payload from outbox where issue = $1 and kind = $2`,
+		worker.Issue, workerevent.TaskLaunchExecutionKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (workerevent.TaskLaunchExecution, error) {
+		var event workerevent.TaskLaunchExecution
+		err := row.Scan(&event)
+		return event, err
+	})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("Dispatch received %d execution ends for binding %s, want one: %+v, %v",
+			len(events), saved.BindingID, events, err)
+	}
+	event := events[0].Execution
+	if event.BindingID != saved.BindingID || event.EndedAt == nil || !event.EndedAt.Equal(ended) || event.ScopeEnd != nil {
+		t.Fatalf("Dispatch received %+v, want the original prepared process end", event)
 	}
 }
 
@@ -916,5 +1302,73 @@ func seedTaskCustodyIssue(t *testing.T, st *Store) {
 	if _, err := st.Pool().Exec(t.Context(), `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('LEGION-209', 'LEGION', 'LEGION-208', 'Durable launch', 'implementing', 1, 'in_progress', 'A', 1)`); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAPreparedTaskBindsAndClosesItsExactPodScope(t *testing.T) {
+	t.Parallel()
+	ctx, st := t.Context(), migratedStore(t)
+	seedTaskCustodyIssue(t, st)
+	take, err := st.ReserveTaskTake(ctx, "LEGION-209", "work", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := uuid.NewString()
+	if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+		t.Fatal(err)
+	}
+	c := tmuxClaim("legion-legion-legion-209-implementer")
+	key := claim.TaskLaunch{Issue: c.Issue, Task: take.Task, Attempt: attempt, Launch: 1}
+	saved, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, c.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.State, c.Locator, c.NativeTaskStartBinding = supervise.StateLaunching, nil, saved.BindingID
+	c.Session, c.SessionFile = "", ""
+	if _, err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if prior, found, err := st.ReadExecutionScope(ctx, c.Token, c.Generation); err != nil || found {
+		t.Fatalf("the unprepared native generation has a scope: %+v, found %t, %v", prior, found, err)
+	}
+	c.State, c.NativeTaskStartBinding = supervise.StateQueued, ""
+	if _, err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	c.Generation++
+	c.State, c.NativeTaskStartBinding = supervise.StateLaunching, saved.BindingID
+	if _, err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	loc := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: c.Token, Incarnation: runtime.SandboxIncarnation("prepared-uid", c.Generation),
+		Sandbox: &runtime.SandboxLocator{Namespace: "workers", Name: "prepared", PodUID: "prepared-uid",
+			Container: runtime.IssuePodContainer, Generation: c.Generation}}
+	if err := st.BindPreparedTaskPod(ctx, saved, loc); err != nil {
+		t.Fatal(err)
+	}
+	scope, found, err := st.ReadExecutionScope(ctx, c.Token, c.Generation)
+	if err != nil || !found || !sameScopeLocator(scope.Locator, &loc) || !scope.EndedAt.IsZero() {
+		t.Fatalf("the prepared pod did not bind the live, unknown scope: %+v, %t, %v", scope, found, err)
+	}
+	c.State = supervise.StateQueued
+	if _, err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = st.ReadTaskLaunch(ctx, key, take.TeamRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := loc
+	wrong.Sandbox = &runtime.SandboxLocator{Namespace: "workers", Name: "prepared", PodUID: "successor-uid",
+		Container: runtime.IssuePodContainer, Generation: c.Generation}
+	if err := st.RecordPreparedTaskExit(ctx, saved, runtime.Observation{Kind: runtime.Gone, Locator: wrong, At: at(5)}); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Fatalf("end of the successor pod = %v, want stale custody", err)
+	}
+	if err := st.RecordPreparedTaskExit(ctx, saved, runtime.Observation{Kind: runtime.Gone, Locator: loc, At: at(6)}); err != nil {
+		t.Fatal(err)
+	}
+	scope, found, err = st.ReadExecutionScope(ctx, c.Token, c.Generation)
+	if err != nil || !found || !scope.EndedAt.Equal(at(6)) || !sameScopeLocator(scope.Locator, &loc) {
+		t.Fatalf("the exact prepared scope did not end: %+v, %t, %v", scope, found, err)
 	}
 }

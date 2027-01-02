@@ -120,6 +120,98 @@ func TestSuspendWithAStaleLocator(t *testing.T) {
 	})
 }
 
+func TestStopRequiresProofWhenTheLauncherNoLongerReportsTheChild(t *testing.T) {
+	t.Parallel()
+	for name, state := range map[string]shimwire.LauncherState{
+		"empty":              {},
+		"other generation":   {Child: &shimwire.LauncherChild{Generation: 2, PID: 42}},
+		"early exit":         {LastExit: &shimwire.LauncherExit{Generation: 1}},
+		"another exit":       {LastExit: &shimwire.LauncherExit{Generation: 2, ScopeEnded: true}},
+		"contradictory exit": {Child: &shimwire.LauncherChild{Generation: 1, PID: 42}, LastExit: &shimwire.LauncherExit{Generation: 1, ScopeEnded: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			loc := g.spawn(workerSpec(t))
+			g.reportLauncher(workerToken, state)
+			if kind, err := g.r.ExecutionScopeEnd(g.ctx, loc, 1); err != nil || kind != "" {
+				t.Fatalf("unproved state returned %q, %v", kind, err)
+			}
+			if proven, err := g.r.TaskScopeEnd(g.ctx, loc, 1); proven || err != nil {
+				t.Fatalf("scope ended %t, error %v, for %+v", proven, err, state)
+			}
+			ctx, cancel := context.WithTimeout(g.ctx, 150*time.Millisecond)
+			defer cancel()
+			if err := g.r.Stop(ctx, loc); err == nil {
+				t.Fatal("Stop accepted a state without exact closure")
+			}
+			if current, ok := g.r.recorded(workerToken); !ok || current.Incarnation != loc.Incarnation {
+				t.Fatal("the stop lost its unresolved scope")
+			}
+			g.reportLauncher(workerToken, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, ScopeEnded: true}})
+			if kind, err := g.r.ExecutionScopeEnd(g.ctx, loc, 1); err != nil || kind != runtime.ScopeEnded {
+				t.Fatalf("final launcher report returned %q, %v", kind, err)
+			}
+			if err := g.r.Stop(g.ctx, loc); err != nil {
+				t.Fatalf("stop after final report: %v", err)
+			}
+		})
+	}
+}
+
+func TestControllerReleaseCannotForgetOrDeleteASuccessor(t *testing.T) {
+	t.Parallel()
+	for _, replaced := range []bool{false, true} {
+		t.Run(map[bool]string{true: "new pod", false: "same pod"}[replaced], func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			spec := controllerSpec(t)
+			old := g.spawn(spec)
+			if replaced {
+				g.recreatePod(old.Sandbox.Name, old.Sandbox.PodUID)
+			} else if err := g.r.Stop(g.ctx, old); err != nil {
+				t.Fatal(err)
+			}
+			next := g.spawn(nextGeneration(spec, old.Sandbox.Generation+1))
+			if (next.Sandbox.PodUID != old.Sandbox.PodUID) != replaced {
+				t.Fatalf("wrong successor: %s after %s", next.Incarnation, old.Incarnation)
+			}
+			g.clearActions()
+			stops := stopsSent(g, controllerToken)
+			if err := g.r.Release(g.ctx, runtime.Known{Claim: controllerToken, Locator: &old}); err == nil {
+				t.Error("the stale release was accepted")
+			}
+			if current, ok := g.r.recorded(controllerToken); !ok || current.Incarnation != next.Incarnation {
+				t.Fatalf("the stale release forgot the new generation %s", next.Incarnation)
+			}
+			if g.sandbox(next.Sandbox.Name) == nil || len(g.writes()) != 0 || stopsSent(g, controllerToken) != stops {
+				t.Fatalf("the stale release acted on the successor: %v", g.writes())
+			}
+		})
+	}
+}
+
+func TestATerminatingLauncherDoesNotHideLossOfItsPod(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	g.reportLauncher(workerToken, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1}})
+	next := g.pod(loc.Sandbox.Name)
+	next.UID = "replacement"
+	g.kube.PrependReactor("get", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		return true, next, nil
+	})
+	if proven, err := g.r.TaskScopeEnd(g.ctx, loc, 1); err != nil || !proven {
+		t.Fatalf("the API reports a successor but the old launcher still has no proof: %t, %v", proven, err)
+	}
+	if kind, err := g.r.ExecutionScopeEnd(g.ctx, loc, 1); err != nil || kind != runtime.ScopePodLost {
+		t.Fatalf("a verified successor returned %q, %v", kind, err)
+	}
+	if err := g.r.Stop(g.ctx, loc); err != nil || stopsSent(g, workerToken) != 0 {
+		t.Fatalf("stopping an absent pod sent a stop or failed: %v", err)
+	}
+}
+
 func TestReleaseNeverDeletesTheIssueSandbox(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)

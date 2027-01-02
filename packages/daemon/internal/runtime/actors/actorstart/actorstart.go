@@ -242,7 +242,7 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 	var agent []string
 	claudeDir := ""
 	frame := shimwire.LauncherStart{ID: "start-" + strconv.FormatUint(spec.Generation, 10), Generation: spec.Generation,
-		Claim: string(spec.Claim), TaskScope: spec.TaskScope}
+		Claim: string(spec.Claim), TaskScope: true}
 	var claude claudeStart
 	switch runtime.Of(spec.Backend) {
 	case runtime.BackendOmp:

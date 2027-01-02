@@ -14,12 +14,36 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const reconnectBoot = 15 * time.Second
+
+func requireLauncherDisconnect(t *testing.T, err error, beforeWrite bool) {
+	t.Helper()
+	var failure *fault.Error
+	if !errors.As(err, &failure) || failure.Boundary != fault.WorkerRuntimeBoundary || failure.Op != fault.LaunchWorker ||
+		failure.Class != fault.Transient || failure.Code != "LauncherDisconnected" ||
+		!strings.Contains(err.Error(), "start through its authenticated launcher: "+failure.Error()) {
+		t.Fatalf("Spawn = %v, want a transient launcher disconnect at the authenticated start", err)
+	}
+	want := "launcher connection closed before its answer"
+	if beforeWrite {
+		want = "launcher connection closed"
+	}
+	var disconnected launcherconn.RequestDisconnected
+	var unwritten launcherconn.RequestNotWritten
+	if !errors.As(failure.Err, &disconnected) || disconnected.Error() != want || errors.As(failure.Err, &unwritten) != beforeWrite {
+		t.Fatalf("start failure = %T %v, want RequestDisconnected %q with RequestNotWritten = %t", failure.Err, failure.Err, want, beforeWrite)
+	}
+	if absent := errors.Is(err, runtime.ErrNoProcessStarted); absent != beforeWrite {
+		t.Fatalf("start failure = %v, proof of no process = %t, want %t", err, absent, beforeWrite)
+	}
+}
 
 func TestALaunchStartsItsRoleOnALauncherThatReconnectsDuringIt(t *testing.T) {
 	t.Parallel()
@@ -107,18 +131,16 @@ func TestALaunchWhoseLauncherReconnectsBeforeItsStartIsWrittenFailsAndTheNextTry
 
 	done := awaitLaunch(t, result)
 	t.Logf("Spawn of generation 2, its launcher reconnected before the Start was written: locator %+v, error %v", done.loc.Sandbox, done.err)
-	if done.err == nil || !strings.Contains(done.err.Error(), "start through its authenticated launcher: launcher connection closed") {
-		t.Fatalf("Spawn = %+v, %v; want it failed on the closed session its start was prepared for", done.loc.Sandbox, done.err)
-	}
+	requireLauncherDisconnect(t, done.err, true)
 	if got := commandsOf(g.sent(workerToken)); got != "start 1, stop 1" {
 		t.Fatalf("the connection that dropped was sent %q, want generation 1 started and stopped, and no start of generation 2", got)
 	}
-	if got := again.commands(); got != "stop 2" {
-		t.Fatalf("the reconnected launcher was sent %q, want the stop of the generation the unwritten Start named", got)
+	if got := again.commands(); got != "" {
+		t.Fatalf("the reconnected launcher was sent %q, want no command for generation 2 because its Start was never written", got)
 	}
 
 	retried := retryLaunch(t, g, first, 3)
-	if got := again.commands(); got != "stop 2, start 3" {
+	if got := again.commands(); got != "start 3" {
 		t.Fatalf("after the next try the reconnected launcher was sent %q, want generation 3 started (%+v)", got, retried.Sandbox)
 	}
 }
@@ -152,9 +174,7 @@ func checkStartReplyLost(t *testing.T, native bool) {
 
 	done := awaitLaunch(t, result)
 	t.Logf("Spawn of generation 2, its launcher dropped after reading the Start: locator %+v, error %v", done.loc.Sandbox, done.err)
-	if done.err == nil || !strings.Contains(done.err.Error(), "start through its authenticated launcher: launcher connection closed before its answer") {
-		t.Fatalf("Spawn = %+v, %v; want it failed on the connection that closed before its answer", done.loc.Sandbox, done.err)
-	}
+	requireLauncherDisconnect(t, done.err, false)
 	if errors.Is(done.err, runtime.ErrTaskPreparation) {
 		t.Fatalf("generation 2 reached the launcher and lost its reply, but was classified as a pre-issue refusal: %v", done.err)
 	}
@@ -220,8 +240,8 @@ func TestALaunchWhoseLauncherDroppedAfterReadingItsStartWaitsToStopItUntilLaunch
 			again := redial(t, g, workerToken, 2, false)
 			done := awaitLaunch(t, result)
 			t.Logf("Spawn of generation 2, its launcher reconnected after the daemon's supervision ended: locator %+v, error %v", done.loc.Sandbox, done.err)
-			if done.err == nil || !strings.Contains(done.err.Error(), "start through its authenticated launcher: launcher connection closed before its answer") ||
-				strings.Contains(done.err.Error(), "stop generation 2") {
+			requireLauncherDisconnect(t, done.err, false)
+			if strings.Contains(done.err.Error(), "stop generation 2") {
 				t.Fatalf("Spawn = %+v, %v; want it failed on the connection that closed before its answer, with generation 2 stopped", done.loc.Sandbox, done.err)
 			}
 			if got := again.commands(); got != "stop 2" {

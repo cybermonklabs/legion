@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -22,6 +23,18 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
+	}
+	died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
+	infrastructure := fact.Infrastructure != nil
+	if infrastructure {
+		died.Reason = "The runtime refused this operation permanently. The agent spent no retries."
+		if fact.Infrastructure.Stage == fault.StopWorker {
+			if fact.RetroOnly {
+				return intake.Result{}, nil
+			}
+			died.Reason = "The runtime refused to stop the process permanently. Its exit is unconfirmed. The agent spent no retries."
+			return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
+		}
 	}
 	// A failed claim ends the open retros it works before anything else its failure holds, so the owner's restart, the
 	// close of a production check and the loss of a phase step all still follow it. A fact marked RetroOnly reaches the
@@ -35,8 +48,11 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		}
 	}
 	if claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {
-		died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Reason: deathReason(fact, false)}
-		if issue.Phase == phase.Done {
+		if !infrastructure {
+			died.Failure = nil
+			died.Reason = deathReason(fact, false)
+		}
+		if issue.Phase == phase.Done || infrastructure {
 			return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 		}
 		restart, err := e.restartFailedOwner(ctx, tx, *issue)
@@ -53,12 +69,22 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return intake.Result{}, err
 		}
-		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
-		restart, err := e.restartFailedOwner(ctx, tx, *issue)
-		switch {
-		case err != nil:
-			return intake.Result{}, err
-		case restart == ownerStopped:
+		restart := ownerElsewhere
+		if infrastructure {
+			s, err := e.standingScope(ctx, tx, *issue)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if stoppedAtAcceptance(s) {
+				restart = ownerStopped
+			}
+		} else {
+			restart, err = e.restartFailedOwner(ctx, tx, *issue)
+			if err != nil {
+				return intake.Result{}, err
+			}
+		}
+		if restart == ownerStopped {
 			e.logOnCommit(ctx, "workflow: the owner of a stopped acceptance failed; nothing starts it", "issue", issue.Key, "tree", issue.Tree)
 			return intake.Result{}, nil
 		}
@@ -68,8 +94,12 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 				return intake.Result{}, err
 			}
 		}
-		failed.Reason = childRestartReason(*issue, restart)
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
+		if infrastructure {
+			died.Reason += " You receive the child's notices until its own architect runs again."
+		} else {
+			died.Reason = childRestartReason(*issue, restart)
+		}
+		return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 	}
 	running := record.RunsAgain(*issue)
 	named := fact.PendingLook != nil && fact.PendingLook.Look > 0
@@ -86,9 +116,12 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			if err := e.closeCheck(ctx, tx, check, record.CheckNotRun); err != nil {
 				return intake.Result{}, err
 			}
-			return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{
-				Kind: "worker-died", Role: fact.Role, Reason: lost + ": " + checkRoleFailedReason(fact, *check),
-			})
+			notice := record.Notice{Kind: "worker-died", Role: fact.Role, Reason: lost + ": " + checkRoleFailedReason(fact, *check)}
+			if infrastructure {
+				notice.Failure = died.Failure
+				notice.Reason += ". " + died.Reason
+			}
+			return intake.Result{}, e.notice(ctx, tx, issue.Key, notice)
 		}
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
@@ -123,18 +156,20 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if s.at() == phase.Held {
 		return intake.Result{}, nil
 	}
-	worker, err := claimOf(*issue, fact.Role, fact.Claim)
-	if err != nil {
-		return intake.Result{}, err
+	if !infrastructure {
+		worker, err := claimOf(*issue, fact.Role, fact.Claim)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		lost, err := e.coreEvents.Request(ctx, tx, issue.Key, workerLostKey(issue.Key, worker, fact.StartRow),
+			coreworkflow.NewWorkerLost(0, coreworkflow.WorkerLost{Claim: string(worker), Role: string(fact.Role), Limit: int64(e.launchFailureLimit())}))
+		if err != nil || lost.Duplicate {
+			return intake.Result{}, err
+		}
+		died.Reason = deathReason(fact, died.Failure != nil)
 	}
-	lost, err := e.coreEvents.Request(ctx, tx, issue.Key, workerLostKey(issue.Key, worker, fact.StartRow),
-		coreworkflow.NewWorkerLost(0, coreworkflow.WorkerLost{Claim: string(worker), Role: string(fact.Role), Limit: int64(e.launchFailureLimit())}))
-	if err != nil || lost.Duplicate {
-		return intake.Result{}, err
-	}
-	failure := noticeFailure(fact)
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(),
-		Failure: failure, Reason: deathReason(fact, failure != nil)})
+	died.Phase = s.at()
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 }
 
 const failedClaimHeldNothing = "workflow: a claim that does not work the issue's phase failed; nothing is held"

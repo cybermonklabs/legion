@@ -261,7 +261,7 @@ func TestALaunchThatReplacesASandboxOfTheSupersededDiskShapeSaysWhatItTook(t *te
 	if loc.Sandbox.PodUID == "uid-pod-old" {
 		t.Fatalf("the launch kept the pod uid-pod-old of the superseded disk shape, want a pod of the Sandbox it created")
 	}
-	want := takenBy(workerToken, "uid-pod-old", runtime.VolumeAct("uid-sandbox-superseded"), "")
+	want := takenBy(workerToken, "uid-pod-old", runtime.VolumeAct("uid-sandbox-superseded"), "sjawhar/legion-smoke")
 	want.WithPod = true
 	took.want(t, want, "disk shape")
 }
@@ -309,20 +309,19 @@ func suspendedKept(t *testing.T, failInit bool, options ...rigOption) (*rig, run
 	t.Helper()
 	g := newRig(t, nil, append([]rigOption{withOptions(keptVolumes(SandboxMicroVM))}, options...)...)
 	loc := g.spawn(workerSpec(t))
+	name := loc.Sandbox.Name
+	old := g.sandbox(name).UID
 	if failInit {
-		g.editPod(loc.Sandbox.Name, "the pod store to see the failed workspace-init", func(p *corev1.Pod) {
+		g.editPod(name, "the pod store to see the failed workspace-init", func(p *corev1.Pod) {
 			p.Status = corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: []corev1.ContainerStatus{{
 				Name: initContainer, RestartCount: initRestartGrace + 1,
 				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}},
 			}}}
 		})
 	}
-	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
-		t.Fatalf("ReplacePod: %v", err)
-	}
-	g.eventually("the replaced pod to go", func() bool { return g.r.storedPod(loc.Sandbox.Name) == nil })
-	if s := g.sandbox(loc.Sandbox.Name); s == nil || s.mode() != modeSuspended || len(s.Spec.VolumeClaimTemplates) != 1 {
-		t.Fatalf("after ReplacePod the issue's Sandbox is %+v, want it Suspended with its kept volume", s)
+	suspendForLaunch(t, g, name)
+	if s := g.sandbox(name); s == nil || s.UID != old || s.mode() != modeSuspended || len(s.Spec.VolumeClaimTemplates) != 1 {
+		t.Fatalf("after suspension the issue's Sandbox is %+v, want Sandbox %s suspended with its kept volume", s, old)
 	}
 	return g, loc
 }
@@ -388,34 +387,33 @@ func TestALaunchThatDeletesAKeptVolumeWithNoPodSaysWhatItTook(t *testing.T) {
 func TestARecordedVolumeDeleteIsMadeOnlyOnceItsSandboxIsGone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name         string
-		stopAtRecord bool
-		refuseDelete bool
-		want         runtime.ActState
+		name      string
+		recordErr error
+		deleteErr error
+		want      runtime.ActState
 	}{
-		{name: "the launch stops before it deletes the Sandbox", stopAtRecord: true, want: runtime.ActUncertain},
-		{name: "the API server refuses the Sandbox's delete", refuseDelete: true, want: runtime.ActUncertain},
+		{name: "the launch stops before it deletes the Sandbox", recordErr: errors.New("the daemon stops"), want: runtime.ActUncertain},
+		{name: "the API server refuses the Sandbox's delete", deleteErr: errors.New("the API server refuses the delete"), want: runtime.ActUncertain},
 		{name: "the launch deletes the Sandbox", want: runtime.ActMade},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var takes tookLaunches
 			record := func(ctx context.Context, taken runtime.TakenPod) error {
 				takes.record(ctx, taken)
-				if tc.stopAtRecord {
-					return errors.New("the daemon stops")
-				}
-				return nil
+				return tc.recordErr
 			}
 			g, loc := suspendedKept(t, true, withOptions(func(o *Options) { o.LaunchTakes = record }))
 			old := g.sandbox(loc.Sandbox.Name).UID
-			if tc.refuseDelete {
+			wantErr := tc.recordErr
+			if tc.deleteErr != nil {
+				wantErr = tc.deleteErr
 				g.dyn.PrependReactor("delete", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
-					return true, nil, errors.New("the api server refuses the delete")
+					return true, nil, tc.deleteErr
 				})
 			}
 			_, err := relaunchKept(g, g.r, loc)
-			if stopped := tc.stopAtRecord || tc.refuseDelete; stopped != (err != nil) {
-				t.Fatalf("Resume = %v, want it to fail=%t", err, stopped)
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("Resume = %v, want %v", err, wantErr)
 			}
 			takes.want(t, volumeTaken(old), "the volume it keeps")
 			state, decided := runtime.ActUncertain, false

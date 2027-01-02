@@ -49,6 +49,11 @@ type TaskProcessAbsenceVerifier interface {
 	TaskProcessMissProvesAbsence() bool
 }
 
+// TaskProcessStartFencer identifies a runtime that consumes the claim's start permit before create.
+type TaskProcessStartFencer interface {
+	FencesTaskProcessStart()
+}
+
 type PreparedTaskPodReader interface {
 	ReadPreparedTaskStart(context.Context, Locator) (found, absent bool, err error)
 	ReadLegacyTaskStart(context.Context, claim.Token) (absent bool, err error)
@@ -412,6 +417,11 @@ type IssuePodReplacer interface {
 	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error
 }
 
+// RepositoryPodReplacer renders the planned checkout when replacing an issue's exact pod.
+type RepositoryPodReplacer interface {
+	ReplaceIssuePodInRepository(ctx context.Context, issue, podUID string, repo ghrepo.Repository, branch string, due func(context.Context) error) error
+}
+
 // IssuePodDeleter ends the pod that an issue has now, whatever its agents do, and answers its name. end says why,
 // for the record of each agent in it. The name is empty when the issue has no pod, or its pod is ending already.
 // The error is ErrTurnBusy while a start or another end holds the pod.
@@ -706,10 +716,11 @@ func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration
 }
 
 type Known struct {
-	Claim      claim.Token
-	Locator    *Locator
-	Backend    Backend
-	Generation uint64
+	Claim           claim.Token
+	Locator         *Locator
+	Backend         Backend
+	Generation      uint64
+	UnresolvedScope bool
 }
 
 func (k Known) Validate() error {
@@ -748,6 +759,9 @@ type TaskScopeStopper interface {
 }
 
 var ErrTaskPodHeld = errors.New("the task's selected team pod or role slot is unavailable")
+
+// ErrStartupPodRecovered means the same pod is ready or its launcher has connected.
+var ErrStartupPodRecovered = errors.New("the pod recovered from its startup failure")
 
 var ErrTaskPreparation = errors.New("the task process was held before starting")
 
@@ -808,6 +822,7 @@ type SpawnSpec struct {
 	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
 	CheckProcessStart        func(context.Context) error          `json:"-"`
 	OrderProcessStart        OrderProcessStart                    `json:"-"`
+	IssueProcessStart        func(context.Context) error          `json:"-"`
 	WaitForPodRound          bool
 
 	TaskScope       bool

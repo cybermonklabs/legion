@@ -16,14 +16,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 var (
-	_ runtime.IssuePodReplacer = (*Runtime)(nil)
-	_ runtime.IssuePodDeleter  = (*Runtime)(nil)
-	_ runtime.ActReader        = (*Runtime)(nil)
-	_ runtime.PlanSlotsDrift   = (*Runtime)(nil)
+	_ runtime.IssuePodReplacer      = (*Runtime)(nil)
+	_ runtime.RepositoryPodReplacer = (*Runtime)(nil)
+	_ runtime.IssuePodDeleter       = (*Runtime)(nil)
+	_ runtime.ActReader             = (*Runtime)(nil)
+	_ runtime.PlanSlotsDrift        = (*Runtime)(nil)
 )
 
 func roundCovers(kind podKind) bool {
@@ -368,15 +370,27 @@ func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(cont
 	if err := r.checkLocator(*k.Locator); err != nil {
 		return err
 	}
-	return r.replaceRoundPod(ctx, k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, due, "claim", string(k.Claim))
+	return r.replaceRoundPod(ctx, k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, ghrepo.Repository{}, "", due, "claim", string(k.Claim))
 }
 
 func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
+	return r.replaceIssueRoundPod(ctx, issue, podUID, ghrepo.Repository{}, "", due)
+}
+
+// ReplaceIssuePodInRepository replaces the exact old pod with a pod built from the planned checkout.
+func (r *Runtime) ReplaceIssuePodInRepository(ctx context.Context, issue, podUID string, repo ghrepo.Repository, branch string, due func(context.Context) error) error {
+	if repo.IsZero() || branch == "" {
+		return fmt.Errorf("replace the pod of %s: the replacement needs its repository and default branch", issue)
+	}
+	return r.replaceIssueRoundPod(ctx, issue, podUID, repo, branch, due)
+}
+
+func (r *Runtime) replaceIssueRoundPod(ctx context.Context, issue, podUID string, repo ghrepo.Repository, branch string, due func(context.Context) error) error {
 	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: replace the pod of %s: %w", issue, err)
 	}
-	return r.replaceRoundPod(ctx, name, podUID, due, "issue", issue)
+	return r.replaceRoundPod(ctx, name, podUID, repo, branch, due, "issue", issue)
 }
 
 func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
@@ -450,13 +464,13 @@ func (r *Runtime) apiPod(ctx context.Context, name string) (*corev1.Pod, error) 
 	return pod, nil
 }
 
-func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due func(context.Context) error, key, of string) error {
+func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, repo ghrepo.Repository, branch string, due func(context.Context) error, key, of string) error {
 	release, err := r.lockPod(ctx, name)
 	if err != nil {
 		return fmt.Errorf("replace %s's pod: take its pod's launch turn: %w", of, err)
 	}
 	defer release()
-	s, err := r.storedSandbox(name)
+	s, err := r.readSandbox(ctx, name)
 	if err != nil {
 		return fmt.Errorf("replace %s's pod: %w", of, err)
 	}
@@ -470,22 +484,22 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 	if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
 		return err
 	}
-	if err := due(ctx); err != nil {
-		return err
+	if repo.IsZero() {
+		retained, found, err := r.checkoutRepository(ctx, s, v.pod)
+		if err != nil {
+			return fmt.Errorf("replace %s's pod: %w", of, err)
+		}
+		if !found {
+			return fmt.Errorf("replace %s's pod: cannot identify the repository of pod %s", of, podUID)
+		}
+		repo = retained
 	}
-	if err := r.evictRoundPod(ctx, name, v.pod.UID); err != nil {
+	if err := r.replaceRunningPod(ctx, s, v.pod, repo, branch, due); err != nil {
 		if errors.Is(err, errPodNotTheTarget) {
 			r.log.Info("sandbox runtime: the pod a finished update round would replace is already gone or replaced", "sandbox", name, "pod", v.pod.UID, key, of, "error", err)
 			return nil
 		}
 		return fmt.Errorf("replace %s's pod: %w", of, err)
-	}
-	if _, err := r.suspendDisplacing(ctx, s, v.pod, roundReplacement); err != nil {
-		return fmt.Errorf("replace %s's pod: suspend its sandbox: %w", of, err)
-	}
-	if _, err := r.awaitPodGone(ctx, s, false); err != nil {
-		r.tellFailure(ctx, s, runtime.PodFailure{Update: true}, err)
-		return fmt.Errorf("replace %s's pod: wait out its pod: %w", of, err)
 	}
 	r.log.Info("sandbox runtime: the pod of a finished update round is replaced", "sandbox", name, "pod", v.pod.UID, key, of)
 	return nil

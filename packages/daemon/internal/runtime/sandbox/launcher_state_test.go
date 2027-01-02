@@ -12,12 +12,61 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+type nativeScopeTestStore struct {
+	Store
+	scope runtime.ExecutionScope
+}
+
+func (s nativeScopeTestStore) ReadExecutionScope(_ context.Context, token claim.Token, generation uint64) (runtime.ExecutionScope, bool, error) {
+	return s.scope, s.scope.Claim == token && s.scope.Generation == generation, nil
+}
+
+func TestNativeScopeUsesTheExactStoredEndAfterLauncherReuse(t *testing.T) {
+	t.Parallel()
+	loc := rolesLocator(workerToken, recorded)
+	for _, matching := range []bool{true, false} {
+		t.Run(map[bool]string{true: "same pod", false: "another pod"}[matching], func(t *testing.T) {
+			t.Parallel()
+			ended := loc
+			if !matching {
+				ended = rolesLocator(workerToken, "other-pod")
+			}
+			g := runningIssuePod(t, withOptions(func(o *Options) {
+				o.Store = nativeScopeTestStore{o.Store, runtime.ExecutionScope{
+					Claim: workerToken, Project: o.Project, Generation: loc.Sandbox.Generation,
+					Locator: &ended, EndedAt: rigNow, EndKind: runtime.ScopeEnded,
+				}}
+			}))
+			g.reportLauncher(workerToken, shimwire.LauncherState{
+				LastExit: &shimwire.LauncherExit{Generation: loc.Sandbox.Generation + 1, ScopeEnded: true},
+			})
+			if got, err := g.r.NativeTaskScopeEnd(g.ctx, loc, loc.Sandbox.Generation, nil); err != nil || got != matching {
+				t.Fatalf("native scope ended=%t, error=%v, want ended=%t", got, err, matching)
+			}
+		})
+	}
+}
+
+func TestNativeScopeDoesNotAcceptAnExitWithoutProofWhenALaterGenerationRuns(t *testing.T) {
+	t.Parallel()
+	g := runningIssuePod(t)
+	loc := rolesLocator(workerToken, recorded)
+	g.reportLauncher(workerToken, shimwire.LauncherState{
+		Child:    &shimwire.LauncherChild{Generation: loc.Sandbox.Generation + 1, PID: 42},
+		LastExit: &shimwire.LauncherExit{Generation: loc.Sandbox.Generation},
+	})
+	if ended, err := g.r.NativeTaskScopeEnd(g.ctx, loc, loc.Sandbox.Generation, nil); err != nil || ended {
+		t.Fatalf("unproved native scope = %t, %v; want it still pending", ended, err)
+	}
+}
 
 func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
 	t.Parallel()
@@ -59,12 +108,12 @@ func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
 		}
 		frame, err := shimwire.Decode(line)
 		stop, ok := frame.(shimwire.LauncherStop)
-		if err != nil || !ok || stop.Generation != 7 || stop.GraceMs != 1000 || stop.ID == "" {
+		if err != nil || !ok || !stop.ProveScope || stop.Generation != 7 || stop.GraceMs != 1000 || stop.ID == "" {
 			t.Fatalf("attempt %d sent %+v, %v, want a stop of generation 7", attempt, frame, err)
 		}
 		reply, seen := cached[stop.ID]
 		if !seen {
-			reply = shimwire.LauncherStopResult{ID: stop.ID, OK: attempt == 3}
+			reply = shimwire.LauncherStopResult{ID: stop.ID, OK: attempt >= 2, ScopeEnded: attempt == 3}
 			if !reply.OK {
 				reply.Error = "the generation did not exit"
 			}
@@ -85,16 +134,16 @@ func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
 	if !connected || state.Child != nil || state.LastExit == nil || state.LastExit.Generation != 7 {
 		t.Fatalf("launcher state after the confirmed stop = %+v, connected %t", state, connected)
 	}
-	if r.launchers.NativeScopeEnded(rootToken, "pod", 7, false) {
+	if r.launchers.NativeScopeEnded(rootToken, "pod", 7, "launcher") {
 		t.Fatal("the successful stop reply was mistaken for a native scope observation")
 	}
-	if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 7}}); err != nil {
+	if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 7, ScopeEnded: true}}); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the launcher reports generation 7 drained", func() bool {
-		return r.launchers.NativeScopeEnded(rootToken, "pod", 7, false)
+		return r.launchers.NativeScopeEnded(rootToken, "pod", 7, "launcher")
 	})
-	if r.launchers.NativeScopeEnded(rootToken, "replacement", 7, false) || r.launchers.NativeScopeEnded(rootToken, "pod", 8, false) {
+	if r.launchers.NativeScopeEnded(rootToken, "replacement", 7, "launcher") || r.launchers.NativeScopeEnded(rootToken, "pod", 8, "launcher") {
 		t.Fatal("the launcher reported a drain for another pod or generation")
 	}
 }
@@ -196,7 +245,7 @@ func heldStops(t *testing.T, r *Runtime, answer <-chan struct{}) <-chan shimwire
 			case <-ended:
 				return
 			}
-			if writer.WriteFrame(shimwire.LauncherStopResult{ID: stop.ID, OK: true}) != nil {
+			if writer.WriteFrame(shimwire.LauncherStopResult{ID: stop.ID, OK: true, ScopeEnded: stop.ProveScope}) != nil {
 				return
 			}
 		}
@@ -290,22 +339,27 @@ func TestALaterGenerationProvesTheEarlierOneDrained(t *testing.T) {
 		state, ok := r.launchers.State(rootToken, "pod")
 		return ok && state.Child != nil
 	})
-	if !r.launchers.NativeScopeEnded(rootToken, "pod", 2, false) {
-		t.Error("generation 3 runs, so generation 2 of the same agent drained before it began, and still counts as running")
+	if r.launchers.NativeScopeEnded(rootToken, "pod", 2, "launcher") {
+		t.Error("generation 3 started without a scope receipt, and generation 2 counts as drained")
 	}
-	if r.launchers.NativeScopeEnded(rootToken, "pod", 3, false) {
+	if r.launchers.NativeScopeEnded(rootToken, "pod", 3, "launcher") {
 		t.Error("generation 3 runs, and counts as drained")
 	}
-	if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 3}}); err != nil {
+	if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 3, ScopeEnded: true}}); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the launcher reports generation 3 drained", func() bool {
-		return r.launchers.NativeScopeEnded(rootToken, "pod", 3, false)
+		return r.launchers.NativeScopeEnded(rootToken, "pod", 3, "launcher")
 	})
-	if !r.launchers.NativeScopeEnded(rootToken, "pod", 2, false) {
+	if !r.launchers.NativeScopeEnded(rootToken, "pod", 2, "launcher") {
 		t.Error("task B's generation 3 has started and drained, and task A still waits for generation 2 of the same agent")
 	}
-	if r.launchers.NativeScopeEnded(rootToken, "pod", 4, false) {
+	if r.launchers.NativeScopeEnded(rootToken, "pod", 4, "launcher") {
 		t.Error("generation 4 has not run, and counts as drained")
+	}
+	for _, id := range []string{"", "another-launcher"} {
+		if r.launchers.NativeScopeEnded(rootToken, "pod", 2, id) {
+			t.Errorf("generation 3 proved generation 2 drained without that generation's launcher identity %q", id)
+		}
 	}
 }

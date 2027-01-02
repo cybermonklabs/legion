@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -83,27 +84,59 @@ func awaitingItsRoleLauncher(t *testing.T, g *rig, spec runtime.SpawnSpec) {
 }
 
 //nolint:paralleltest // it reads the second 500 ms try while that try runs, which other tests' load could make it read only after the try ran out.
-func TestALaunchTryThatRunsOutIsChargedAndTheNextTryRuns(t *testing.T) {
+func TestALaunchTryThatRunsOutIsNotChargedAndTheNextTryRuns(t *testing.T) {
 	g := newRig(t, nil)
 	g.autoStart.Store(false)
 	g.r.launchBound = 500 * time.Millisecond
 	spec := workerSpec(t)
-	machine, _, _ := supervisedSandboxMachine(t, g, spec)
-	launched := make(chan error, 1)
-	go func() { launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
+	machine, retry := sandboxRelaunchMachine(t, g, spec, supervise.Claim{
+		Token: spec.Claim, Project: spec.Project, Tree: spec.Tree, Issue: spec.Issue, Role: spec.Role, State: supervise.StateQueued,
+	}, time.Minute)
+	const bound = "the launch try's bound of 500ms ran out"
+	checkDeadline := func(attempt int, delay time.Duration) {
+		t.Helper()
+		got := machine.Claim()
+		if got.State != supervise.StateLaunching || got.Generation != uint64(attempt) || got.Budgets != (supervise.Budgets{}) || got.Locator != nil {
+			t.Fatalf("try %d left state %s, generation %d, budgets %+v, locator %+v, want an uncharged retry",
+				attempt, got.State, got.Generation, got.Budgets, got.Locator)
+		}
+		f := got.InfrastructureFailure
+		if f == nil || f.Boundary != fault.WorkerRuntimeBoundary || f.Stage != fault.LaunchWorker || f.Class != fault.Transient.String() ||
+			f.Code != "DeadlineExceeded" || f.Cause != supervise.CauseLaunchRefused || f.Retry != attempt-1 || !strings.Contains(f.Detail, bound) {
+			t.Fatalf("try %d recorded %+v, want a transient launch deadline naming the bound", attempt, f)
+		}
+		if retry.fire == nil || retry.delay != delay {
+			t.Fatalf("try %d scheduled a retry = %t after %s, want a retry after %s", attempt, retry.fire != nil, retry.delay, delay)
+		}
+	}
+	err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim})
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, runtime.ErrNoProcessStarted) || !strings.Contains(err.Error(), bound) {
+		t.Fatalf("launch = %v, want the launch deadline before a process started, naming the bound", err)
+	}
+	checkDeadline(1, time.Second)
 
+	second := make(chan struct{})
+	go func() {
+		defer close(second)
+		retry.fire()
+	}()
 	testwait.Eventually(t, "the second try to begin", func() bool { return machine.View().Generation >= 2 })
-	if view := machine.View(); view.Generation != 2 || view.State != supervise.StateLaunching || view.Budgets.LaunchFailures != 1 || view.Locator != nil {
-		t.Fatalf("as the second try begins the claim is %s at generation %d with %d launch failures and locator %+v, want launching at 2 with one and none",
+	if view := machine.View(); view.Generation != 2 || view.State != supervise.StateLaunching || view.Budgets.LaunchFailures != 0 || view.Locator != nil {
+		t.Fatalf("as the second try begins the claim is %s at generation %d with %d launch failures and locator %+v, want launching at 2 without charge or locator",
 			view.State, view.Generation, view.Budgets.LaunchFailures, view.Locator)
 	}
+	testwait.Receive(t, "the second launch to reach its bound", second)
+	checkDeadline(2, 2*time.Second)
+	retry.fire()
+	checkDeadline(3, 4*time.Second)
 
-	err := testwait.Receive(t, "the supervised launch", launched)
-	if err == nil || !strings.Contains(err.Error(), "the launch try's bound of 500ms ran out") {
-		t.Fatalf("the launch ended with %v, want the last try's error naming the bound", err)
-	}
-	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Generation != 3 {
-		t.Fatalf("claim after the launch = %s at generation %d with %d launch failures, want exhausted at 3 with 3", got.State, got.Generation, got.Budgets.LaunchFailures)
+	g.launcherConnects(spec.Claim, SandboxName(spec.Claim))
+	retry.fire()
+	got := machine.Claim()
+	if got.Generation != 4 || got.Locator == nil || got.Locator.Sandbox == nil || got.Locator.Sandbox.Generation != 4 ||
+		got.Budgets != (supervise.Budgets{}) || commandsOf(g.sent(spec.Claim)) != "start 4" {
+		t.Fatalf("after recovery, generation %d, locator %+v, budgets %+v, commands %q, want only generation 4 started without charge",
+			got.Generation, got.Locator, got.Budgets, commandsOf(g.sent(spec.Claim)))
 	}
 	if g.ctx.Err() != nil {
 		t.Fatalf("the caller's context ended with the tries: %v", g.ctx.Err())

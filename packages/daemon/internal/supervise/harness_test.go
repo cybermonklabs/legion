@@ -768,6 +768,7 @@ func (s *memStore) load(token claim.Token) Claim {
 
 func (s *memStore) loadLocked(token claim.Token) Claim {
 	c := copyClaim(s.claims[token])
+	c.InfrastructureChanged = false
 	if d, ok := s.deliveries[token]; ok {
 		c.Pending = &d
 	}

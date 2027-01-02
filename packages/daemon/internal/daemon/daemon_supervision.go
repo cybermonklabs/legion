@@ -173,9 +173,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup.beforeDecision = p.beforeDecision
 	sup.claimCall = p.claimCall
 	hello := sup.helloResolver(tokens, cfg.WorkerRPCTimeout)
+	scopeStopHello := sup.workerHelloResolver(tokens, cfg.WorkerRPCTimeout, true)
 	listener, err := stream.Listen(draining, p.stream,
 		hello, stream.Options{
 			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes,
+			ScopeStopResolver:             scopeStopHello,
 			RecordTaskScopeEnd:            sup.recordTaskScopeEnd,
 			NegotiateModelTotalsOnConnect: true,
 		})
@@ -209,7 +211,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
 	if panes, ok := rt.(*tmux.Runtime); ok {
-		listener.SetLauncherResolver(panes.LauncherResolver(hello))
+		listener.SetLocalLauncherResolver(panes.LauncherResolver(hello, scopeStopHello))
 	}
 	var sessionStops sessionStopsInFlight
 	launches := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
@@ -224,6 +226,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Runtime:           rt,
 		Conns:             conns,
 		Store:             pruning(gated, runtime.SecretsDir(cfg.StateDir), log),
+		ExecutionScopes:   st,
 		CheckProcessStart: p.checkProcessStart,
 		OrderProcessStart: p.orderProcessStart,
 		Specs:             specs,
@@ -265,6 +268,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PodRoundWanted:          sup.wantPodRound,
 		PodUpdateWithdrawn:      st.PodUpdateWithdrawn,
 		TaskProcessHeld:         st.TaskProcessHeld,
+		SealUnlocatedTaskScope:  st.SealUnlocatedTaskScope,
 		TaskSessionOwed:         st.TaskSessionOwed,
 		RetireBoundReports:      p.retireBoundReports,
 		ReadReportRetryStart:    p.readReportRetryStart,

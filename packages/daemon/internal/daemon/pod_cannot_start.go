@@ -74,7 +74,10 @@ func (w *workflowRuntime) recordPodCapacityWait(ctx context.Context, f runtime.P
 	}
 	ctx, cancel := context.WithTimeout(ctx, readyReleaseTimeout)
 	defer cancel()
+	capacity := fmt.Sprintf("The pod of %s is still waiting for room in the cluster. Pod: %s, UID %s. The scheduler reported: %s",
+		f.Issue, f.Pod, f.PodUID, storetext.FarSideError(f.Cause))
 	var queued bool
+	var streakIssue string
 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)
 			on conflict (source, event_id) do nothing`, podCapacityToldSource, f.Issue+"/"+f.PodUID, f.At)
@@ -82,24 +85,32 @@ func (w *workflowRuntime) recordPodCapacityWait(ctx context.Context, f runtime.P
 			return fmt.Errorf("record the capacity notice for the pod of %s: %w", f.Issue, err)
 		}
 		queued = tag.RowsAffected() != 0
+		streakIssue, err = store.RecordPodCapacityInfrastructureOutcome(ctx, tx, w.projectID, f.Issue, capacity, f.At)
+		if err != nil {
+			return err
+		}
 		if !queued {
 			return nil
 		}
 		slot, _ := f.Claim.Slot()
-		reason := fmt.Sprintf("The pod of %s is still waiting for room in the cluster. Pod: %s, UID %s. The scheduler reported: %s\n\n"+
-			"The daemon keeps this pod and will keep trying. If it needs to be replaced, check the UID first, then run "+
-			"`legion controller delete-pod --issue %s --reason <why>`.",
-			f.Issue, f.Pod, f.PodUID, storetext.FarSideError(f.Cause), f.Issue)
+		reason := capacity + fmt.Sprintf("\n\nThe daemon keeps this pod and will keep trying. If it needs to be replaced, check the UID first, then run "+
+			"`legion controller delete-pod --issue %s --reason <why>`.", f.Issue)
 		row, err := record.NewOutboxRow(f.Issue, record.ControllerNotice{Kind: "worker-died", Role: claim.Role(slot), Reason: reason}, w.clockNow())
 		if err != nil {
 			return err
 		}
 		return w.records.Enqueue(ctx, tx, row)
 	})
-	if err == nil && queued {
+	if err != nil {
+		return err
+	}
+	if queued {
 		w.wakeOutbox(f.Issue, record.OutboxKindControllerNotice)
 	}
-	return err
+	if streakIssue != "" && (streakIssue != f.Issue || !queued) {
+		w.wakeOutbox(streakIssue, record.OutboxKindControllerNotice)
+	}
+	return nil
 }
 
 type podCount struct{ inRow, updates, freezes int }

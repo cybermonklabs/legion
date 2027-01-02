@@ -83,9 +83,20 @@ const claimColumnsTail = `, c.session,
 	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
 	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, '')`
 
+const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `, c.boot_relaunch_owed, c.exhausted_at, c.architect_exit_streak, c.architect_exit_step, c.end_cause, c.infrastructure_failure` + claimScopeColumns + claimRoundWithdrawals
+
+const claimScopeColumns = `,
+	exists (select 1 from execution_scopes e where e.claim_token = c.token and e.ended_at is null)
+	or c.locator is not null and not exists (
+		select 1 from execution_scopes e where e.claim_token = c.token and e.generation = c.generation)
+	or (c.infrastructure_failure ? 'pendingStop') is true and not exists (
+		select 1 from execution_scopes e where e.claim_token = c.token and
+			(e.locator->>'incarnation' = c.infrastructure_failure #>> '{pendingStop,locator,incarnation}'
+			or e.generation = c.generation and (c.infrastructure_failure #>> '{pendingStop,locator,incarnation}') is null)),
+	exists (select 1 from execution_scopes e where e.claim_token = c.token and e.ended_at is null and e.stop_requested_at is not null)`
+
 const claimRoundWithdrawals = `, case when c.update_round_epoch_opened_at = c.update_opened_at then c.update_round_withdrawals else 0 end`
 
-const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `, c.boot_relaunch_owed, c.exhausted_at, c.architect_exit_streak, c.architect_exit_step, c.end_cause` + claimRoundWithdrawals
 const claimFrom = ` from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 const claimSelect = claimColumns + claimFrom
 
@@ -241,9 +252,31 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim, o
 	if err := clearAtEpoch(ctx, tx, c); err != nil {
 		return false, false, err
 	}
+	if binding := supervise.IssuingProcessStart(ctx); binding != "" {
+		var stopped bool
+		err := tx.QueryRow(ctx, `select stopped_by <> '' from issues where key = $1 for share`, c.Issue).Scan(&stopped)
+		if err != nil {
+			return false, false, fmt.Errorf("check issue %s before issuing the process start: %w", c.Issue, err)
+		}
+		if stopped {
+			return false, false, runtime.ErrProcessStartStopped
+		}
+		var available bool
+		err = tx.QueryRow(ctx, `select state = 'launching' and locator is null and not over
+			and (stopped_start_row = 0 or last_start_row > greatest(stopped_start_row, 0))
+			and exists (select from task_agent_launches l where l.claim_token = claims.token
+				and l.process_generation = claims.generation and l.binding_id = $4::uuid and l.ended_at is null)
+			from claims where token = $1 and issue = $2 and generation = $3 for update`, c.Token, c.Issue, c.Generation, binding).Scan(&available)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && !available {
+			return false, false, runtime.ErrProcessStartStopped
+		}
+		if err != nil {
+			return false, false, err
+		}
+	}
 	save := upsertClaimAndWork
+	var taskClaim bool
 	if c.Issue != "" {
-		var taskClaim bool
 		err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, c.Token).Scan(&taskClaim)
 		if err != nil {
 			return false, false, err
@@ -256,10 +289,6 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim, o
 	worker := s.queuesWorker(c)
 	failure := s.architectFailureAtLimit(c)
 	news := s.newsLookOf(c)
-	if !holders && !left && worker == nil && failure == nil && news == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() {
-		over, err := save(ctx, tx, c)
-		return over, false, err
-	}
 	stored, err := lockedClaim(ctx, tx, c)
 	if err != nil {
 		return false, false, fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -273,6 +302,19 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim, o
 	over, err = save(ctx, tx, c)
 	if err != nil {
 		return false, false, err
+	}
+	if err := recordClaimScopes(ctx, tx, c, stored, over); err != nil {
+		return false, false, fmt.Errorf("put claim %s: store execution scopes: %w", c.Token, err)
+	}
+	if taskClaim && c.Locator == nil && c.ProcessStartUnissued() && supervise.RefusedTaskStartBinding(ctx, c.Generation) != "" {
+		if err := sealRefusedUnboundTaskStart(ctx, tx, c); err != nil {
+			return false, false, fmt.Errorf("put claim %s: seal the refused task start: %w", c.Token, err)
+		}
+	}
+	if c.InfrastructureChanged {
+		if err := recordInfrastructureOutcome(ctx, tx, c, stored, over); err != nil {
+			return false, false, fmt.Errorf("put claim %s: record its infrastructure outcome: %w", c.Token, err)
+		}
 	}
 	if failure != nil && stored.role == claim.RoleArchitect && !over {
 		if stored.launchFailures < c.Budgets.LaunchFailures && failure.atLimit(c.Budgets.LaunchFailures) {
@@ -323,17 +365,22 @@ type storedClaim struct {
 	generation     uint64
 	tree           string
 	incarnation    string
+	locator        *runtime.Locator
+	project        string
+	issue          string
 	launchFailures int
 	deaths         int
+	bootTokenHash  []byte
 }
 
 func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (storedClaim, error) {
 	var stored storedClaim
 	var storedState, session *string
-	err := tx.QueryRow(ctx, `select state, session, over, locator is not null, role, generation, tree,
-		coalesce(locator->>'incarnation', ''), launch_failures, deaths from claims where token = $1 for update`,
-		string(c.Token)).Scan(&storedState, &session, &stored.over, &stored.hasProcess, &stored.role, &stored.generation, &stored.tree,
-		&stored.incarnation, &stored.launchFailures, &stored.deaths)
+	err := tx.QueryRow(ctx, `select state, session, over, locator is not null, role, generation,
+		coalesce(locator->>'incarnation', ''), launch_failures, deaths, locator, project, issue, tree, boot_token_hash
+		from claims where token = $1 for update`,
+		string(c.Token)).Scan(&storedState, &session, &stored.over, &stored.hasProcess, &stored.role, &stored.generation,
+		&stored.incarnation, &stored.launchFailures, &stored.deaths, &stored.locator, &stored.project, &stored.issue, &stored.tree, &stored.bootTokenHash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return stored, nil
 	}
@@ -871,7 +918,7 @@ func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]
 	}
 	claims, err := read(claimSelect)
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "42703" {
+	if !errors.As(err, &pgErr) || pgErr.Code != "42703" && pgErr.Code != "42P01" {
 		return claims, err
 	}
 	rows, checkErr := tx.Query(ctx, `select attname::text from pg_attribute where attrelid = 'claims'::regclass and not attisdropped`)
@@ -882,7 +929,11 @@ func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]
 	if checkErr != nil {
 		return nil, errors.Join(err, fmt.Errorf("check the live claims schema: %w", checkErr))
 	}
-	older, missing := claimColumnsStored(stored)
+	var scopeTable bool
+	if checkErr := tx.QueryRow(ctx, `select to_regclass('execution_scopes') is not null`).Scan(&scopeTable); checkErr != nil {
+		return nil, errors.Join(err, fmt.Errorf("check the execution scope schema: %w", checkErr))
+	}
+	older, missing := claimColumnsStored(stored, scopeTable)
 	if !missing {
 		return nil, err
 	}
@@ -891,8 +942,8 @@ func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]
 
 // claimColumnsStored selects a claim from a claims table that lacks some of the newest columns, as
 // the table of an earlier release does until this release's migrations run. missing is false where
-// the table has them all.
-func claimColumnsStored(stored []string) (columns string, missing bool) {
+// the schema has every column and the execution scope table.
+func claimColumnsStored(stored []string, scopeTable bool) (columns string, missing bool) {
 	operatorTree := claimOperatorTree
 	if !slices.Contains(stored, "operator_tree") {
 		operatorTree, missing = claimOperatorTreeBeforeColumn, true
@@ -901,12 +952,22 @@ func claimColumnsStored(stored []string) (columns string, missing bool) {
 	for _, column := range []struct{ name, absent string }{
 		{"boot_relaunch_owed", "false"}, {"exhausted_at", "null::timestamptz"},
 		{"architect_exit_streak", "0"}, {"architect_exit_step", "''"}, {"end_cause", "null::jsonb"},
+		{"infrastructure_failure", "null::jsonb"},
 	} {
 		if slices.Contains(stored, column.name) {
 			columns += ", c." + column.name
 			continue
 		}
 		columns, missing = columns+", "+column.absent, true
+	}
+	hasInfrastructureFailure := slices.Contains(stored, "infrastructure_failure")
+	switch {
+	case scopeTable && hasInfrastructureFailure:
+		columns += claimScopeColumns
+	case hasInfrastructureFailure:
+		columns, missing = columns+`, c.locator is not null or (c.infrastructure_failure ? 'pendingStop') is true, false`, true
+	default:
+		columns, missing = columns+", c.locator is not null, false", true
 	}
 	if slices.Contains(stored, "update_round_epoch_opened_at") && slices.Contains(stored, "update_round_withdrawals") {
 		columns += claimRoundWithdrawals
@@ -1101,10 +1162,14 @@ func (s *Store) ConfirmLaunch(ctx context.Context, token claim.Token, generation
 	return confirmed, nil
 }
 
-const claimMayRun = `(state not in ('queued', 'failed') or (locator is not null and (
-	process_ended_at is null or process_ended_generation <> generation
-	or nullif(locator->>'incarnation', '') is distinct from process_ended_incarnation
-)))`
+const claimMayRun = `(state not in ('queued', 'failed')
+	or exists (select 1 from execution_scopes e where e.claim_token = claims.token and e.ended_at is null)
+	or (infrastructure_failure ? 'pendingStop') is true and not exists (
+		select 1 from execution_scopes e where e.claim_token = claims.token and
+			(e.locator->>'incarnation' = infrastructure_failure #>> '{pendingStop,locator,incarnation}'
+			or e.generation = claims.generation and (infrastructure_failure #>> '{pendingStop,locator,incarnation}') is null))
+	or locator is not null and not exists (
+		select 1 from execution_scopes e where e.claim_token = claims.token and e.generation = claims.generation))`
 
 func (s *Store) StoredClaimMayRun(ctx context.Context, token claim.Token, row int64) (bool, error) {
 	var may bool
@@ -1759,7 +1824,8 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
 		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor,
 		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &c.NativeTaskStartBinding, &c.BootRelaunchOwed, &exhaustedAt,
-		&c.ArchitectExitStreak, &c.ArchitectExitStep, &endCause, &c.UpdateRoundWithdrawals)
+		&c.ArchitectExitStreak, &c.ArchitectExitStep, &endCause, &c.InfrastructureFailure,
+		&c.UnresolvedExecutionScopes, &c.ExecutionStopOwed, &c.UpdateRoundWithdrawals)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}

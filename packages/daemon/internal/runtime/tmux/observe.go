@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,8 +32,6 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	return loc, true, nil
 }
 
-func (*Runtime) TaskProcessMissProvesAbsence() bool { return true }
-
 func (r *Runtime) findTaskPane(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
 	result, err := r.run(ctx, utf8Argv(r.socket, "list-panes", "-a", "-F",
 		"#{pane_id}\t#{window_id}\t#{pane_pid}\t#{pane_dead}\t#{pane_start_command}"))
@@ -45,8 +42,7 @@ func (r *Runtime) findTaskPane(ctx context.Context, token claim.Token, generatio
 		return runtime.Locator{}, false, fmt.Errorf("find the task process: list-panes%s", exited(result))
 	}
 	stamp := "export LEGION_GENERATION=" + strconv.FormatUint(generation, 10) + " && "
-	bootFile := filepath.Join(runtime.SecretsDir(r.stateDir), string(token))
-	shimFile, launcherFile := " --boot-token-file "+shellprefix.Word(bootFile)+" ", launcherTokenFlag(bootFile)
+	shimFile, launcherFile := r.paneTokenFlags(token)
 	var found runtime.Locator
 	for _, line := range strings.Split(result.stdout, "\n") {
 		fields := strings.SplitN(line, "\t", 5)
@@ -81,6 +77,11 @@ func (r *Runtime) findTaskPane(ctx context.Context, token claim.Token, generatio
 	return found, found.Claim != "", nil
 }
 
+func (r *Runtime) paneTokenFlags(token claim.Token) (shim, launcher string) {
+	bootFile := runtime.SecretFilePath(r.stateDir, string(token))
+	return " --boot-token-file " + shellprefix.Word(bootFile) + " ", launcherTokenFlag(bootFile)
+}
+
 func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
 	out := make(chan runtime.Observation)
 	go r.refreshGitHubCredentialsEvery(ctx, gitHubRefreshInterval)
@@ -109,7 +110,7 @@ func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) boo
 		}
 		r.forgetDisplaced(loc)
 	}
-	for _, obs := range r.endedReplacements() {
+	for _, obs := range r.endedReplacements(ctx) {
 		select {
 		case <-ctx.Done():
 			return false
@@ -143,11 +144,15 @@ func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) boo
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
 	var located, foreigners []runtime.Locator
 	var retained []retainedPane
+	unlocatedScopes := map[claim.Token]bool{}
 	for _, entry := range known {
 		if err := entry.Validate(); err != nil {
 			return fmt.Errorf("reconcile orphans: %w", err)
 		}
 		if entry.Locator == nil {
+			if entry.UnresolvedScope {
+				unlocatedScopes[entry.Claim] = true
+			}
 			continue
 		}
 		if r.foreign(*entry.Locator) {
@@ -161,7 +166,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		if r.pane == nil {
 			located = append(located, *entry.Locator)
 		} else {
-			retained = append(retained, retainedPane{locator: *entry.Locator, pane: pane, inc: inc})
+			retained = append(retained, retainedPane{locator: *entry.Locator, pane: pane, inc: inc, generation: entry.Generation})
 		}
 	}
 	r.launchMu.Lock()
@@ -192,6 +197,16 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	if windows.exitCode != 0 && !targetAbsent(windows) {
 		return fmt.Errorf("reconcile orphans: list-windows%s", exited(windows))
 	}
+	scopeFlags := make([]string, 0, 2*len(unlocatedScopes))
+	for token := range unlocatedScopes {
+		shim, launcher := r.paneTokenFlags(token)
+		scopeFlags = append(scopeFlags, shim, launcher)
+	}
+	if len(scopeFlags) > 0 {
+		if err := r.protectUnlocatedScopeWindows(ctx, scopeFlags, knownWindows); err != nil {
+			return errors.Join(identity, err)
+		}
+	}
 	if windows.exitCode == 0 {
 		now := r.now()
 		for _, window := range readUnknownWindows(windows.stdout, r.socket, knownWindows) {
@@ -215,7 +230,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	if panes.exitCode == 0 {
 		now := r.now()
 		for _, pane := range readUnknownPanes(panes.stdout, r.socket, knownPanes) {
-			if now.Sub(pane.activity) < grace {
+			if pane.holdsUnlocatedScope(scopeFlags) || now.Sub(pane.activity) < grace {
 				continue
 			}
 			r.log.Warn("tmux runtime: killing an orphaned pane", "pane", pane.id, "window", pane.window)
@@ -225,6 +240,22 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func (r *Runtime) protectUnlocatedScopeWindows(ctx context.Context, flags []string, windows map[string]bool) error {
+	listed, err := r.run(ctx, listAllPanesArgv(r.socket))
+	if err != nil || targetAbsent(listed) {
+		return err
+	}
+	if listed.exitCode != 0 {
+		return fmt.Errorf("reconcile orphans: list-panes%s", exited(listed))
+	}
+	for _, pane := range readUnknownPanes(listed.stdout, r.socket, nil) {
+		if pane.holdsUnlocatedScope(flags) {
+			windows[pane.window] = true
+		}
+	}
+	return nil
 }
 
 func (r *Runtime) kill(ctx context.Context, argv []string, target string) error {
@@ -260,8 +291,45 @@ func readUnknownWindows(stdout, owner string, known map[string]bool) []ownedWind
 }
 
 type ownedPane struct {
-	id, window string
-	activity   time.Time
+	id, window, command string
+	activity            time.Time
+}
+
+func (pane ownedPane) holdsUnlocatedScope(flags []string) bool {
+	if len(flags) == 0 {
+		return false
+	}
+	command := unescapePaneCommand(pane.command)
+	return slices.ContainsFunc(flags, func(flag string) bool { return strings.Contains(command, flag) })
+}
+
+func unescapePaneCommand(command string) string {
+	if !strings.Contains(command, `\`) {
+		return command
+	}
+	var text strings.Builder
+	text.Grow(len(command))
+	for i := 0; i < len(command); i++ {
+		if command[i] == '\\' && i+1 < len(command) {
+			switch command[i+1] {
+			case 'n':
+				text.WriteByte('\n')
+				i++
+				continue
+			case 't':
+				text.WriteByte('\t')
+				i++
+				continue
+			}
+			if c, width, ok := valueEscape(command, i); ok {
+				text.WriteByte(c)
+				i += width - 1
+				continue
+			}
+		}
+		text.WriteByte(command[i])
+	}
+	return text.String()
 }
 
 var panePrograms = []string{"worker-shim", "pane-host"}
@@ -281,7 +349,7 @@ func readUnknownPanes(stdout, owner string, known map[string]bool) []ownedPane {
 		if !ok {
 			continue
 		}
-		out = append(out, ownedPane{id: fields[0], window: fields[1], activity: activity})
+		out = append(out, ownedPane{id: fields[0], window: fields[1], command: command, activity: activity})
 	}
 	return out
 }

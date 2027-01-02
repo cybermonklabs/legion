@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -91,7 +92,7 @@ func (l claudeLauncher) agentRun(spec runtime.SpawnSpec, host Host, run paneRun)
 	}
 	return shimwire.LauncherStart{
 		ID: "start-" + strconv.FormatUint(spec.Generation, 10), Generation: spec.Generation, Claim: string(spec.Claim),
-		TaskScope: spec.TaskScope, Argv: l.launch.Adapter,
+		TaskScope: true, Argv: l.launch.Adapter,
 		Env: append(claudelaunch.Environment(configDir), "XDG_STATE_HOME="+configDir,
 			shimwire.ProcessKeyFileVariable+"="+filepath.Join(configDir, processKeyFile)), Agent: order,
 	}, nil
@@ -130,30 +131,114 @@ func (r *Runtime) launcherRecord(token claim.Token) string {
 	return filepath.Join(r.stateDir, launcherRecordsDir, string(token)+".json")
 }
 
-// recordedLauncher is the claim's launcher that was recorded last, if that process still runs.
-func (r *Runtime) recordedLauncher(token claim.Token) (loc runtime.Locator, runs bool, err error) {
+func (r *Runtime) readLauncherRecord(token claim.Token) (loc runtime.Locator, err error) {
 	raw, err := os.ReadFile(r.launcherRecord(token))
 	if errors.Is(err, fs.ErrNotExist) {
-		return runtime.Locator{}, false, nil
+		return runtime.Locator{}, nil
 	}
 	if err == nil {
 		err = json.Unmarshal(raw, &loc)
 	}
 	if err != nil {
-		return runtime.Locator{}, false, fmt.Errorf("read the recorded launcher of %s: %w", token, err)
+		return runtime.Locator{}, fmt.Errorf("read the recorded launcher of %s: %w", token, err)
+	}
+	return loc, nil
+}
+
+// recordedLauncher is the claim's launcher that was recorded last, if that process still runs.
+func (r *Runtime) recordedLauncher(token claim.Token) (loc runtime.Locator, runs bool, err error) {
+	loc, err = r.readLauncherRecord(token)
+	if err != nil || loc.Claim == "" {
+		return runtime.Locator{}, false, err
 	}
 	_, inc, err := r.paneOf(loc)
 	if err != nil {
 		return runtime.Locator{}, false, err
 	}
 	ticks, alive, err := r.startTicks(inc.pid)
+	if err != nil || (alive && ticks == inc.ticks) {
+		return loc, alive && ticks == inc.ticks, err
+	}
+	if saved := loc.Tmux.LauncherIncarnation; saved != "" && saved != loc.Incarnation {
+		inc, err = parseIncarnation(saved)
+		if err != nil {
+			return runtime.Locator{}, false, err
+		}
+		ticks, alive, err = r.startTicks(inc.pid)
+	}
 	return loc, alive && ticks == inc.ticks, err
+}
+
+func isPaneLauncher(cmdline []byte) bool {
+	args := bytes.SplitN(cmdline, []byte{0}, 4)
+	return len(args) >= 3 && string(args[1]) == "pane-host" && string(args[2]) == "launcher"
+}
+
+func (r *Runtime) awaitPaneLauncherProcess(ctx context.Context, pane incarnation) (incarnation, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.commandTimeout)
+	defer cancel()
+	retry := time.NewTicker(25 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		process, _, err := r.paneProgram(pane, "launcher", isPaneLauncher)
+		if err == nil {
+			return process, nil
+		}
+		select {
+		case <-ctx.Done():
+			return incarnation{}, fmt.Errorf("could not locate the pane's launcher: %w: %w", ctx.Err(), err)
+		case <-retry.C:
+		}
+	}
+}
+
+func (r *Runtime) verifyLauncherPeer(loc runtime.Locator, pid int) error {
+	_, inc, err := r.paneOf(loc)
+	if err != nil {
+		return err
+	}
+	if saved := loc.Tmux.LauncherIncarnation; saved != "" {
+		inc, err = parseIncarnation(saved)
+	} else {
+		inc, _, err = r.paneProgram(inc, "launcher", isPaneLauncher)
+	}
+	if err != nil {
+		return err
+	}
+	if inc.pid != pid {
+		return errors.New("the launcher connection is from another process")
+	}
+	ticks, alive, err := r.startTicks(pid)
+	if err != nil {
+		return err
+	}
+	if !alive || ticks != inc.ticks {
+		return errors.New("the recorded launcher process ended or was replaced")
+	}
+	return nil
+}
+
+func (r *Runtime) launcherHelloLocator(ctx context.Context, token claim.Token, generation uint64, stopOnly bool) (runtime.Locator, error) {
+	if !stopOnly {
+		return r.readLauncherRecord(token)
+	}
+	if r.executionScopes == nil {
+		return runtime.Locator{}, errors.New("no execution scope store")
+	}
+	scope, found, err := r.executionScopes.ReadExecutionScope(ctx, token, generation)
+	if err != nil {
+		return runtime.Locator{}, err
+	}
+	if !found || scope.Locator == nil || scope.StopRequestedAt.IsZero() || !scope.EndedAt.IsZero() {
+		return runtime.Locator{}, errors.New("no outstanding launcher scope Stop")
+	}
+	return *scope.Locator, nil
 }
 
 func (r *Runtime) awaitLauncher(ctx context.Context, loc runtime.Locator) (*launcherconn.Session, error) {
 	for {
 		turn, cancel := context.WithTimeout(ctx, time.Second)
-		session, err := r.paneLaunchers.Await(turn, loc.Claim, loc.LauncherID())
+		session, err := r.paneLaunchers.AwaitPane(turn, loc)
 		cancel()
 		if err == nil || ctx.Err() != nil {
 			return session, err
@@ -165,11 +250,15 @@ func (r *Runtime) awaitLauncher(ctx context.Context, loc runtime.Locator) (*laun
 	}
 }
 
-// LauncherResolver admits the launcher of a pane by the boot token of its run, which resolve reads
-// as it does for a worker shim.
-func (r *Runtime) LauncherResolver(resolve stream.HelloResolver) stream.LauncherResolver {
-	return func(hello shimwire.LauncherHello) (stream.LauncherHandler, shimwire.LauncherHelloAck, string) {
+// LauncherResolver admits only the saved Unix process of the run identified by the boot token.
+func (r *Runtime) LauncherResolver(resolve stream.HelloResolver, scopeStop ...stream.HelloResolver) stream.LocalLauncherResolver {
+	return func(ctx context.Context, hello shimwire.LauncherHello, pid int) (stream.LauncherHandler, shimwire.LauncherHelloAck, string) {
 		token, generation, stale, known, err := resolve(hello.Token)
+		stopOnly := false
+		if err == nil && (!known || stale) && len(scopeStop) > 0 && scopeStop[0] != nil {
+			token, generation, stale, known, err = scopeStop[0](hello.Token)
+			stopOnly = true
+		}
 		own := runtime.Locator{Claim: token, Tmux: &runtime.TmuxLocator{Generation: generation}}
 		switch {
 		case err != nil:
@@ -180,8 +269,18 @@ func (r *Runtime) LauncherResolver(resolve stream.HelloResolver) stream.Launcher
 		case stale || hello.PodUID != own.LauncherID():
 			return nil, shimwire.LauncherHelloAck{}, "launcher of another run"
 		}
-		issue, _ := token.Issue()
-		return r.paneLaunchers.Accept(token, issue, time.Time{}, hello), shimwire.LauncherHelloAck{AgentRuns: true}, ""
+		loc, err := r.launcherHelloLocator(ctx, token, generation, stopOnly)
+		if err == nil && (loc.Claim != token || loc.LauncherID() != own.LauncherID()) {
+			err = errors.New("the run's launcher has not been recorded")
+		}
+		if err == nil {
+			err = r.verifyLauncherPeer(loc, pid)
+		}
+		if err != nil {
+			r.log.Debug("tmux runtime: launcher did not match its recorded process; it dials again", "claim", token, "generation", generation, "error", err)
+			return nil, shimwire.LauncherHelloAck{}, "no exact launcher peer"
+		}
+		return r.paneLaunchers.AcceptPane(loc, hello, stopOnly), shimwire.LauncherHelloAck{AgentRuns: !stopOnly}, ""
 	}
 }
 

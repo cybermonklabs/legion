@@ -199,8 +199,8 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 		if err := g.r.ReplacePod(g.ctx, known, func(context.Context) error { return nil }); err != nil {
 			t.Fatalf("the replacement with the mark clear: %v", err)
 		}
-		if mode := g.sandbox(name).mode(); mode != modeSuspended {
-			t.Fatalf("the replacement with the mark clear left the Sandbox %s, want it suspended", mode)
+		if mode := g.sandbox(name).mode(); mode != modeRunning || g.sandbox(name).Annotations[roundDisplacedAnnotation] != loc.Sandbox.PodUID {
+			t.Fatalf("the replacement with the mark clear left the Sandbox %s, want it running with %s displaced", mode, loc.Sandbox.PodUID)
 		}
 	})
 
@@ -227,8 +227,8 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 		if err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, func(context.Context) error { return nil }); err != nil {
 			t.Fatalf("the replacement by issue with the mark clear: %v", err)
 		}
-		if mode := g.sandbox(name).mode(); mode != modeSuspended {
-			t.Fatalf("the replacement by issue with the mark clear left the Sandbox %s, want it suspended", mode)
+		if mode := g.sandbox(name).mode(); mode != modeRunning || g.sandbox(name).Annotations[roundDisplacedAnnotation] != pod {
+			t.Fatalf("the replacement by issue with the mark clear left the Sandbox %s, want it running with %s displaced", mode, pod)
 		}
 	})
 }

@@ -57,7 +57,11 @@ func seedCapacitySandbox(t *testing.T, cluster *issueSandboxAPI, issue string) (
 	s := issueSandbox(name, "sandbox-"+name, issue, issue)
 	s["spec"].(map[string]any)["podTemplate"] = map[string]any{
 		"metadata": map[string]any{"labels": s["metadata"].(map[string]any)["labels"]},
-		"spec":     map[string]any{"containers": []any{map[string]any{"name": runtime.IssuePodContainer, "image": "fixture"}}},
+		"spec": map[string]any{
+			"initContainers": []any{map[string]any{"name": "workspace-init", "image": "fixture",
+				"command": []any{"/opt/legion/bin/legion", "workspace-init", "provision", "--issue", issue, "--repo", podUpdateRepo, "--default-branch", "main"}}},
+			"containers": []any{map[string]any{"name": runtime.IssuePodContainer, "image": "fixture"}},
+		},
 	}
 	cluster.mu.Lock()
 	defer cluster.mu.Unlock()
@@ -395,7 +399,7 @@ func TestUpgradeDoesNotRequeueARetiredControllerRoundOpenedByTheCurrentDaemon(t 
 	if before.UpdateWireRound() != podUpdateRound || before.UpdateReasons != requestedPodUpdateReasons {
 		t.Fatalf("the first controller round was not recorded: %+v", before)
 	}
-	if err := rig.st.AdvancePodUpdateRoomEpoch(rig.ctx, podUpdateProject, podUpdateIssue, podUpdatePod, 0); err != nil {
+	if err := rig.st.AdvancePodUpdateRoomEpoch(rig.ctx, podUpdateProject, podUpdateIssue, podUpdatePod, 0, false); err != nil {
 		t.Fatalf("retire the first epoch before its claims clear: %v", err)
 	}
 
@@ -1022,6 +1026,7 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 		nameA, podA := seedCapacitySandbox(t, cluster, fleetIssueA)
 		nameB, podB := seedCapacitySandbox(t, cluster, fleetIssueB)
 		roomName, _ := seedCapacitySandbox(t, cluster, "LEGION-421")
+		cluster.run(t)
 		issueA, issueB := limitIssue(1, fleetIssueA), limitIssue(2, fleetIssueB)
 		issueA.pod, issueB.pod = podA, podB
 		issueA.roles, issueB.roles = []claim.Role{role}, []claim.Role{role}
@@ -1087,9 +1092,28 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 			if calls := rig.replacementsOf(uid); len(calls) != 1 {
 				t.Fatalf("%s's original pod %s has %d replacements, want one", issue, uid, len(calls))
 			}
-			if got := cluster.podUIDOf(name); got != "" || cluster.mode(name) != "Suspended" {
-				t.Fatalf("%s has pod %q and Sandbox mode %q after replacement; want the old pod gone and its Sandbox suspended",
-					issue, got, cluster.mode(name))
+			if got := cluster.podUIDOf(name); got == "" || got == uid || cluster.mode(name) != "Running" {
+				t.Fatalf("%s has pod %q and Sandbox mode %q after replacement of %s, want a new pod on the running template", issue, got, cluster.mode(name), uid)
+			}
+			cluster.mu.Lock()
+			spec := kubeClone(cluster.objects["pods"][name]["spec"].(map[string]any))
+			cluster.mu.Unlock()
+			projected := false
+			for _, raw := range spec["volumes"].([]any) {
+				v := raw.(map[string]any)
+				if v["name"] != "provision" {
+					continue
+				}
+				secret := v["secret"].(map[string]any)
+				for _, raw := range secret["items"].([]any) {
+					item := raw.(map[string]any)
+					if item["path"] == "replacement" && strings.HasPrefix(item["key"].(string), "replacement-") && secret["optional"] != true {
+						projected = true
+					}
+				}
+			}
+			if !projected {
+				t.Fatalf("the replacement pod for %s does not require the new provision key", issue)
 			}
 			meta := cluster.sandbox(name)["metadata"].(map[string]any)
 			marks, _ := meta["annotations"].(map[string]any)
@@ -1110,9 +1134,20 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 		tick(first.Add(5 * time.Minute))
 		initial := rig.awaitRound(fleetIssueA, role)
 		reportIdle(fleetIssueA)
+		version := cluster.sandbox(nameA)["metadata"].(map[string]any)["resourceVersion"]
 		setCapacityWait(t, cluster, pods, roomName, true)
 		tick(first.Add(10 * time.Minute))
 		wantHeld(fleetIssueA, nameA)
+		room, err := rig.sup.store.ReadPodUpdateRoom(rig.ctx, podUpdateProject, fleetIssueA, podA, rig.clock.Now())
+		if err != nil || room.Withdrawals != 1 || !room.Since.Equal(first) {
+			t.Fatalf("pressure returned with room hold %+v, error %v, want one withdrawal and the original hold at %v", room, err, first)
+		}
+		cluster.mu.Lock()
+		_, provisioned := cluster.objects["secrets"][nameA+"-boot"]
+		cluster.mu.Unlock()
+		if provisioned || cluster.sandbox(nameA)["metadata"].(map[string]any)["resourceVersion"] != version {
+			t.Fatal("the withdrawn round changed the working Sandbox or provisioned its successor")
+		}
 
 		second := first.Add(15 * time.Minute)
 		rig.drifts(fleetIssueB, fleetDrift)
@@ -1161,12 +1196,15 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 		launchCtx, stop := context.WithCancel(t.Context())
 		defer stop()
 		starts := make(chan shimwire.LauncherStart, 1)
-		cluster.onPodReady = func(name, uid string, keys map[string]string) {
-			if key := keys[string(role)]; name == nameA && key != "" {
-				go func() { _ = readImplementerOrder(launchCtx, pods, name, uid, key, starts) }()
-			}
+		replacedA := cluster.podUIDOf(nameA)
+		cluster.mu.Lock()
+		key := cluster.launcherTokensLocked(nameA)[string(role)]
+		bound := cluster.launchersBoundLocked(nameA, startingPod{uid: replacedA, unbound: []string{string(role)}})
+		cluster.mu.Unlock()
+		if key == "" || !bound {
+			t.Fatalf("the replacement pod %s has no bound implementer launcher", replacedA)
 		}
-		cluster.run(t)
+		go func() { _ = readImplementerOrder(launchCtx, pods, nameA, replacedA, key, starts) }()
 		prompt := filepath.Join(t.TempDir(), "role.md")
 		writeRoleFile(t, prompt, "You implement.")
 		loc, err := pods.Spawn(launchCtx, runtime.SpawnSpec{
@@ -1178,7 +1216,7 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 			t.Fatalf("launch %s after its completed round: %v", fleetIssueA, err)
 		}
 		newA := podOf(&loc)
-		if newA == "" || newA == podA || cluster.podUIDOf(nameA) != newA {
+		if newA != replacedA || cluster.podUIDOf(nameA) != newA {
 			t.Fatalf("%s's launch records pod %q, Kubernetes shows %q; want a new pod replacing %s", fleetIssueA, newA, cluster.podUIDOf(nameA), podA)
 		}
 		seen, found := cluster.controllerSandboxPodOf(nameA)
@@ -1315,6 +1353,50 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 			sweepCapacityRound(rig.podUpdateRig)
 			if calls := rig.replacements(); len(calls) != 1 || podOf(calls[0].Pod.Locator) != podUpdatePod {
 				t.Fatalf("first sweep after the accepted report replaced %+v, want exactly the original pod %s", calls, podUpdatePod)
+			}
+		})
+	}
+}
+
+func TestTheUpdateRoundKeepsAPodWithAnUnconfirmedStopAfterRestart(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"launch", "sweep"} {
+		t.Run(route, func(t *testing.T) {
+			member := func(role claim.Role) podUpdateRole {
+				c := readyWorker(role)
+				c.round, c.reasons, c.unasked = podUpdateRound, requestedPodUpdateReasons, true
+				c.state, c.inPod = supervise.StateQueued, false
+				return c
+			}
+			rig := newPodUpdateRig(t, member(claim.RoleImplementer), member(claim.RoleTester))
+			stopped := rig.claimOf(claim.RoleTester)
+			loc := podUpdateLocator(stopped.Token, podUpdateIssue, podUpdatePod)
+			receipt := map[string]any{
+				"id": "one-unconfirmed-stop", "stage": "stop", "boundary": "kubernetes", "class": "permanent",
+				"code": "Forbidden", "cause": "stop_refused", "at": podUpdateStart,
+				"pendingStop": map[string]any{"locator": loc},
+			}
+			if _, err := rig.pool.Exec(rig.ctx, `update claims set state = 'failed', infrastructure_failure = $2::jsonb where token = $1`, stopped.Token, receipt); err != nil {
+				t.Fatal(err)
+			}
+			rig = rig.restart()
+			rig.s.log = rig.log
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			rig.ownsKeptVolume(roundPodMadeAt)
+			if got := rig.claimOf(claim.RoleTester); got.Locator != nil || podOf(got.UnconfirmedInfrastructureStop()) != podUpdatePod {
+				t.Fatalf("the restarted claim does not hold the old pod only through its refused stop: %+v", got)
+			}
+			if route == "launch" {
+				if replace, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.claimOf(claim.RoleImplementer).Token, podUpdatePod, roundTestRepository); err != nil || replace {
+					t.Fatalf("the launcher can replace a pod whose stop was refused: replace=%t, %v", replace, err)
+				}
+			} else {
+				sweepCapacityRound(rig)
+			}
+			wantNoCapacityPodAction(t, rig)
+			rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+			if !strings.Contains(rig.logs.String(), "has not confirmed the stop") {
+				t.Fatalf("the %s did not identify the unconfirmed stop as the hold", route)
 			}
 		})
 	}

@@ -608,6 +608,29 @@ func (r *Runtime) Release(_ context.Context, k runtime.Known) error {
 	return nil
 }
 
+func (r *Runtime) ExecutionScopeEnd(_ context.Context, loc runtime.Locator, generation uint64) (runtime.ExecutionScopeEndKind, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if loc.Sandbox != nil {
+		if loc.Sandbox.Generation != generation {
+			return "", nil
+		}
+		if pod, standing := r.podNow(loc.Sandbox.PodUID); !standing || pod != loc.Sandbox.PodUID {
+			return runtime.ScopePodLost, nil
+		}
+	}
+	if loc.Tmux != nil && loc.Tmux.Generation != 0 && loc.Tmux.Generation != generation {
+		return "", nil
+	}
+	if !r.stopped[stoppedOf(loc)] {
+		return "", nil
+	}
+	if loc.Tmux != nil {
+		return runtime.ScopeLocalEnded, nil
+	}
+	return runtime.ScopeEnded, nil
+}
+
 func (r *Runtime) Probe(_ context.Context, loc runtime.Locator) (runtime.Observation, error) {
 	r.mu.Lock()
 	hold := r.holdProbe
