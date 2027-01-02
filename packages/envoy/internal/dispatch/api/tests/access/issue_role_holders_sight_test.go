@@ -48,7 +48,7 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 		set             []legionkit.IssueRoleHolderSetEntryForTest
 		each, one       map[string][]holder
 		heldAndReplaced map[string][]string
-		address         map[string]string
+		address, typed  map[string]string
 	}{
 		{
 			name: "both hold one role",
@@ -68,6 +68,7 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 				apitest.SightControl:  {first + " architect", hidden + " architect", tester + " tester"},
 			},
 			address: map[string]string{apitest.SightOutsider: byName, apitest.SightControl: place},
+			typed:   map[string]string{apitest.SightOutsider: byName, apitest.SightControl: byName},
 		},
 		{
 			name: "the hidden agent holds it alone",
@@ -85,6 +86,7 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 				apitest.SightControl:  {first + " architect, then " + hidden, hidden + " architect", tester + " tester"},
 			},
 			address: map[string]string{apitest.SightOutsider: byName, apitest.SightControl: place},
+			typed:   map[string]string{apitest.SightOutsider: byName, apitest.SightControl: place},
 		},
 	} {
 		testserver.PublishRoleHolderSessionSet(t, f.Rig.Handler, f.Seen.Issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: first}})
@@ -129,6 +131,11 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 					if !slices.Equal(got, want) {
 						t.Errorf("%s lists the role holders %q, want %q", path, got, want)
 					}
+				}
+				written := apitest.DecodeMentionedComment(t, apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/issues/"+f.Seen.Issue+"/comments",
+					map[string]any{"body": "To the architect.", "mentions": []map[string]any{{"target": "role:" + byName}}}, login))
+				if len(written.Mentions) != 1 || written.Mentions[0].Target != "role:"+published.typed[login] {
+					t.Errorf("a comment to role:%s has the mentions %+v, want role:%s", byName, written.Mentions, published.typed[login])
 				}
 			})
 		}
