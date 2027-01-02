@@ -47,8 +47,8 @@ func readRankedRows(t *testing.T, ctx context.Context, database *store.Store, li
 
 func TestRankWritesOfBothBuildsAreStoredWholeWithNoRankTwice(t *testing.T) {
 	t.Parallel()
-	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	previous := builds.startNamed(t, true, previousApplication)
 	current := builds.startNamed(t, false, currentApplication)
 	project := uniqueProjectKey(t, "RANK")
