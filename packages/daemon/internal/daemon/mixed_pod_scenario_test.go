@@ -364,9 +364,10 @@ func (m *mixedPodRig) observeEnd(machine *supervise.Machine, token claim.Token) 
 	machine.Wait()
 	after := machine.Claim()
 	switch {
-	case after.Locator == nil || after.Locator.Incarnation != loc.Incarnation:
+	case err != nil:
+	case after.Locator == nil || after.Locator.Incarnation != loc.Incarnation || after.State == supervise.StateQueued:
 		delete(m.ended, token)
-	case err == nil && after.State != supervise.StateQueued:
+	default:
 		m.t.Fatalf("the end of the pod left %s %s on its process %s", token, after.State, loc.Incarnation)
 	}
 }
