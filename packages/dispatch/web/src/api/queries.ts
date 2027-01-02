@@ -535,12 +535,8 @@ export const inboxThreadsQuery = () =>
     meta: { inboxListHalf: true },
   });
 
-/** The picked labels of a Done read, in its key only where some are picked, so the read of all of
- *  Done keeps the key it always had. */
 const doneLabelKey = (labels: readonly string[]) => (labels.length === 0 ? [] : [{ label: labels }]);
 
-/** A page of GET /api/v2/me/threads in the shape of a v1 page: a full page names the position of
- *  its last row as its next_cursor, as v1 does. */
 export function dismissedPageOf(page: MyThreadsV2): MyRepliesResponse {
   const rows: MyReplyRow[] = page.items ?? [];
   const last = rows.at(-1);
@@ -550,13 +546,12 @@ export function dismissedPageOf(page: MyThreadsV2): MyRepliesResponse {
     limit: page.limit,
     offset: page.offset,
     rows,
-    total: rows.length,
+    total: page.total ?? rows.length,
     ...(full ? { next_cursor: `${last.dismissed_at},${last.thread_id}` } : {}),
   };
 }
 
-/** Done's dismissed threads, newest dismissal first, where the issue of each carries every one of
- *  labels (none picked: every one). */
+const DISMISSED_PAGE = 200;
 export const dismissedThreadsQuery = (labels: readonly string[] = []) =>
   infiniteQueryOptions({
     queryKey: [...inboxThreadsKey, "dismissed", ...doneLabelKey(labels)],
@@ -565,6 +560,7 @@ export const dismissedThreadsQuery = (labels: readonly string[] = []) =>
         await api.listMyThreadsV2(
           {
             kind: [...INBOX_THREAD_KINDS],
+            limit: DISMISSED_PAGE,
             state: "dismissed",
             ...(labels.length === 0 ? {} : { label: [...labels] }),
             ...(pageParam === undefined ? {} : { before: pageParam }),
@@ -862,8 +858,6 @@ export const nextOffsetPage = (last: {
   return read < last.total ? read : undefined;
 };
 
-/** A page of GET /api/v2/me/answers in the shape of a v1 page, whose rows name the answer's event
- *  event_id. */
 export function answersPageOf(page: PageOfMyAnswerRow): MyAnswersResponse {
   const rows = (page.items ?? []).map(({ answer_event_id, ...item }): MyAnswerRow => {
     const row: MyAnswerRow = item;
@@ -873,8 +867,6 @@ export function answersPageOf(page: PageOfMyAnswerRow): MyAnswersResponse {
 }
 
 const MY_ANSWERS_PAGE = 50;
-/** The person's answers and replies, newest first, where the issue of each carries every one of
- *  labels (none picked: every one). */
 export const myAnswersQuery = (labels: readonly string[] = []) =>
   infiniteQueryOptions({
     getNextPageParam: nextOffsetPage,

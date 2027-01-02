@@ -3,8 +3,11 @@ import type {
   MyAnswerRow,
   MyAnswersResponse,
   MyAnswerToken,
+  MyRepliesResponse,
   MyReplyThreadRow,
 } from "@legion/contracts";
+import type { MyThreadsV2, PageOfMyAnswerRow } from "@legion/contracts/dispatch-api-v2";
+import { rowLabelsOf } from "../../api/inbox-one-read";
 import { compareTimestamps } from "../../lib/timestamps";
 import { replyRow } from "../threads/replies-fixture";
 import type { AnsweredAsk } from "./list-row";
@@ -92,4 +95,29 @@ export function answersPage(
   offset = 0
 ): MyAnswersResponse {
   return { limit: 50, offset, rows: [...rows], total };
+}
+
+const carriedLabels = (row: object): string[] => [...(rowLabelsOf(row) ?? [])];
+
+export function threadsV2Of(page: MyRepliesResponse): MyThreadsV2 {
+  return {
+    as_of: page.as_of ?? "2026-10-12T00:00:00Z",
+    items: (page.rows ?? []).map((row) => ({ ...row, labels: carriedLabels(row) })),
+    limit: page.limit,
+    offset: page.offset,
+    total: page.total ?? null,
+  };
+}
+
+export function answersV2Of(page: MyAnswersResponse): PageOfMyAnswerRow {
+  return {
+    items: (page.rows ?? []).map(({ event_id, ...row }) => ({
+      ...row,
+      labels: carriedLabels(row),
+      ...(event_id === undefined ? {} : { answer_event_id: event_id }),
+    })),
+    limit: page.limit,
+    offset: page.offset,
+    total: page.total,
+  };
 }

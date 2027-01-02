@@ -139,8 +139,6 @@ export function useInboxThreadRows({
   asksOnly: boolean;
   checkIns?: boolean;
   keptAt: ReadonlyMap<string, string>;
-  /** The picked labels, which Done's reads narrow to once a Done row has shown the server sends
-   *  labels: a server of an earlier release takes no label and answers rows as it always has. */
   labels?: readonly string[];
   listRef: RefObject<HTMLElement | null>;
   show: InboxShow;
