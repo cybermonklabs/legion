@@ -1045,6 +1045,77 @@ func TestADecisionInAQuoteOrAListItemIsAnEntryOfTheDecisionsRead(t *testing.T) {
 	}
 }
 
+func TestAReadingOrADecisionInADocumentReservedForItsAuthorReadsToItsAuthorAlone(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	documents := deps.Docs.(*docs.Service)
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
+	apitest.UploadAs(t, handler, issue.Key, "asks.md", ":::"+readingA1+":::\n", "alice")
+	apitest.SettleIssue(t, documents, issue.Key)
+	ask := apitest.BlockAskID(t, handler, issue.Key, "a1")
+	apitest.AnswerDecisionBlock(t, handler, ask, "bob", []string{"REST"}, "", nil)
+	const (
+		readingWords  = "The agent reads the answer as REST in the reserved notes."
+		decisionWords = "The reserved notes keep one region."
+		outsider      = "kim@example.com"
+	)
+	apitest.UploadAs(t, handler, issue.Key, "notes.md",
+		"::::"+readingA1+"\n:::reading{#g1}\n"+readingWords+"\n:::\n::::\n\n:::decision{#d7}\n"+decisionWords+"\n:::\n", "alice")
+	apitest.SettleIssue(t, documents, issue.Key)
+	testserver.SeedMember(t, database, deps, outsider, "restricted", "")
+	notes := apitest.ReadDecisionDocument(t, database, issue.Key, "notes-md")
+	askNode, decision, reading := graphstore.KindAsk+":"+ask, refs.BlockNodeKind+":"+notes.Address("d7"), notes.Address("g1")
+	held := func(login string) (rows []string) {
+		t.Helper()
+		for _, target := range []string{"/api/v1/issues/" + issue.Key + "/decisions", "/api/v2/issues/" + issue.Key + "/decisions?include=entries"} {
+			version := strings.Split(target, "/")[2]
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
+			if body := response.Body.String(); strings.Contains(body, readingWords) || strings.Contains(body, decisionWords) {
+				rows = append(rows, version+" names the words of notes.md")
+			}
+			if response.Code != http.StatusOK {
+				t.Logf("GET %s as %s answers %d", target, login, response.Code)
+				continue
+			}
+			for _, entry := range apitest.DecodeBody[struct {
+				Entries []nodes.DecisionEntryForTest `json:"entries"`
+			}](t, response).Entries {
+				if key := testserver.EntryKey(entry); key == decision || key == askNode {
+					rows = append(rows, version+" entry "+key)
+				}
+				for _, read := range entry.Readings {
+					if read.Node.ID == reading {
+						rows = append(rows, version+" reading "+read.Node.ID+" of "+testserver.EntryKey(entry))
+					}
+				}
+			}
+		}
+		slices.Sort(rows)
+		return rows
+	}
+	var every, askAlone []string
+	for _, version := range []string{"v1", "v2"} {
+		every = append(every, version+" entry "+askNode, version+" entry "+decision, version+" names the words of notes.md",
+			version+" reading "+reading+" of "+askNode)
+		askAlone = append(askAlone, version+" entry "+askNode)
+	}
+	slices.Sort(every)
+	if got := held("bob"); !slices.Equal(got, every) {
+		t.Fatalf("control: while notes.md is the project's, bob reads %q, want %q", got, every)
+	}
+	apitest.QmSetNodeVisibility(t, database, graphstore.KindArtifact, notes.RefKey, graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
+	if got := held("alice"); !slices.Equal(got, every) {
+		t.Errorf("once notes.md is reserved for alice, its author, she reads %q, want %q", got, every)
+	}
+	if got := held("bob"); !slices.Equal(got, askAlone) {
+		t.Errorf("once notes.md is reserved for alice, bob, another member, reads %q, want only the ask, whose own document stands: %q", got, askAlone)
+	}
+	if got := slices.DeleteFunc(held(outsider), func(row string) bool { return slices.Contains(askAlone, row) }); len(got) != 0 {
+		t.Errorf("once notes.md is reserved for alice, %s, who may not read the project, reads %q of notes.md, want nothing", outsider, got)
+	}
+}
+
 func withAskReading(t *testing.T, markdown, blockID, readingID, words string) string {
 	t.Helper()
 	at := strings.Index(markdown, "ask{#"+blockID+" ")

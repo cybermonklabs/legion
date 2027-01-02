@@ -1042,19 +1042,39 @@ func decisionsRowsNaming(t *testing.T, handler http.Handler, issue string, docum
 			}
 		}
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/decisions", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/decisions?include=entries", nil, "alice")
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2/issues/%s/decisions: status=%d body=%s", issue, response.Code, response.Body.String())
+		t.Fatalf("GET /api/v2/issues/%s/decisions?include=entries: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
-	for _, item := range apitest.DecodeBody[struct {
-		Items []displaymodel.Decision `json:"items"`
-	}](t, response).Items {
+	v2 := apitest.DecodeBody[struct {
+		Items   []displaymodel.Decision       `json:"items"`
+		Entries *[]nodes.DecisionEntryForTest `json:"entries"`
+	}](t, response)
+	if v2.Entries == nil {
+		t.Fatalf("GET /api/v2/issues/%s/decisions?include=entries answers no entries: %s", issue, response.Body.String())
+	}
+	for _, item := range v2.Items {
 		if ofAddress(item.Ref) {
 			rows = append(rows, "v2 item "+item.Ref)
 		}
 		for _, link := range item.Links {
 			if into(link) {
 				rows = append(rows, "v2 item link "+link.To.ID+" of "+item.Ref)
+			}
+		}
+	}
+	for _, entry := range *v2.Entries {
+		if ofDocument(entry.Node.ID) || ofAddress(entry.Ref) || (entry.Document != nil && entry.Document.ArtifactID == document.Id) {
+			rows = append(rows, "v2 entry "+entry.Node.ID)
+		}
+		for _, reading := range entry.Readings {
+			if ofDocument(reading.Node.ID) || (reading.ArtifactID != nil && *reading.ArtifactID == document.Id) {
+				rows = append(rows, "v2 reading "+reading.Node.ID+" of "+entry.Node.ID)
+			}
+		}
+		for _, link := range entry.Shaped {
+			if into(link) {
+				rows = append(rows, "v2 shaped "+link.To.ID+" of "+entry.Node.ID)
 			}
 		}
 	}
@@ -1091,7 +1111,8 @@ func TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions(t *testing.T) {
 	requireLeftOutWhileDeleted(t, handler, database, issue.Key, document, ref, func() {
 		apitest.RequireDeletedAnswer(t, "PUT "+keep+" for the deleted "+choices.Name,
 			apitest.DispatchRequest(t, handler, http.MethodPut, keep, map[string]any{"state": "kept", "text_sha256": walkDigest}, "alice"))
-	}, "v1 entry "+decision, "v1 reading "+reading+" of "+decision, "v1 decision "+address, "v2 item "+address)
+	}, "v1 entry "+decision, "v1 reading "+reading+" of "+decision, "v1 decision "+address, "v2 item "+address,
+		"v2 entry "+decision, "v2 reading "+reading+" of "+decision)
 }
 
 func TestTheDecisionsReadsLeaveOutAReadingOfADeletedDocument(t *testing.T) {
@@ -1109,7 +1130,7 @@ func TestTheDecisionsReadsLeaveOutAReadingOfADeletedDocument(t *testing.T) {
 		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry nodes.DecisionEntryForTest) bool { return entry.Node.ID == ask }) {
 			t.Errorf("while copy.md is deleted the Decisions read holds no entry of the ask %s, whose own document stands: %#v", ask, view.Entries)
 		}
-	}, "v1 reading "+refs.BlockAddress(copied.RefKey, "g1")+" of "+ask)
+	}, "v1 reading "+refs.BlockAddress(copied.RefKey, "g1")+" of "+ask, "v2 reading "+refs.BlockAddress(copied.RefKey, "g1")+" of "+ask)
 }
 
 func TestTheDecisionsReadsLeaveOutAShapedLinkIntoADeletedDocument(t *testing.T) {
@@ -1129,7 +1150,8 @@ func TestTheDecisionsReadsLeaveOutAShapedLinkIntoADeletedDocument(t *testing.T) 
 		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry nodes.DecisionEntryForTest) bool { return entry.Node.ID == decision }) {
 			t.Errorf("while target.md is deleted the Decisions read holds no entry of the decision %s, whose own document stands: %#v", decision, view.Entries)
 		}
-	}, "v1 shaped "+shaped+" of "+decision, "v1 decision link "+shaped+" of "+address, "v2 item link "+shaped+" of "+address)
+	}, "v1 shaped "+shaped+" of "+decision, "v1 decision link "+shaped+" of "+address, "v2 item link "+shaped+" of "+address,
+		"v2 shaped "+shaped+" of "+decision)
 }
 
 func TestTheV2KeepTakesALiveDecisionOverADeletedOneOfTheSameBlock(t *testing.T) {
