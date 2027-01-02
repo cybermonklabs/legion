@@ -610,6 +610,7 @@ test("Enter on the Retry of the margin's comments, while a live event's read hol
 interface FailedPlace {
   readonly at: string;
   readonly back: Locator;
+  readonly drawnAnew?: Locator;
   readonly error: Locator;
   readonly open?: () => Promise<void>;
   readonly read: string;
@@ -657,6 +658,7 @@ const PRESSED_THEN_REFUSED: Record<string, (page: Page) => Promise<FailedPlace>>
     return {
       at: `/issues/${issueKey}/threads?threads=1`,
       back: tab.locator(`[data-ask-card="${askId}"]`).filter({ visible: true }),
+      drawnAnew: tab.getByRole("region", { exact: true, name: "Question body" }),
       error: tab.getByRole("alert").filter({ hasText: "Could not load this thread." }),
       open: () =>
         tab.locator(`[data-inbox-row="${askId}"] time[data-list-part="age"]`).first().click(),
@@ -686,7 +688,7 @@ for (const [place, seed] of Object.entries(PRESSED_THEN_REFUSED)) {
   test(`Retry of ${place}, pressed with Enter, goes once Dispatch refuses its read and hands the focus on, comes again after a read with no answer, and the return to the tab brings the place back`, async ({
     page,
   }) => {
-    const { at, back, error, open, read } = await seed(page);
+    const { at, back, drawnAnew, error, open, read } = await seed(page);
     const held = Promise.withResolvers<void>();
     let answer: 200 | 403 | 503 = 503;
     await page.route(
@@ -712,7 +714,15 @@ for (const [place, seed] of Object.entries(PRESSED_THEN_REFUSED)) {
       timeout: 1000,
     });
     held.resolve();
-    await expectHandedOn(error);
+    if (drawnAnew === undefined) await expectHandedOn(error);
+    else {
+      await expect(error).toBeVisible();
+      await expect(retry).toHaveCount(0);
+      await expectFocus(drawnAnew, {
+        message: "the pane that the refusal draws anew takes the focus",
+        timeout: 5000,
+      });
+    }
 
     answer = 503;
     await returnToTab(page);
