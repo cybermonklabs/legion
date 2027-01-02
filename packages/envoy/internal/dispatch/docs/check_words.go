@@ -209,18 +209,27 @@ func CheckTexts(markdown string, offsets []pmdoc.BlockOffset) map[string]string 
 }
 
 // EqualCheckWords reports whether two texts of a check block hold the same words. Each text is read
-// without the prefixes of the quote or list item that holds it. The two checks must then have the
-// same attributes, branches aside, and the same content, editor marks aside. A body that holds a
-// bracket can read differently with a footnote or link definition elsewhere in its document, so
-// such a body must also be written the same.
+// with line feeds for its line endings and without the prefixes of the quote or list item that holds
+// it. The two checks must then have the same attributes, branches aside, and the same content,
+// editor marks aside. A body that holds a bracket can read differently with a footnote or link
+// definition elsewhere in its document, so such a body must also be written the same: the lines
+// between the opener and the closing fence, blank lines and spaces at their end aside.
 func EqualCheckWords(before, after string) bool {
 	before, after = unnestedCheckText(before), unnestedCheckText(after)
 	if !sameCheckWords(parsedCheck(before), parsedCheck(after)) {
 		return false
 	}
-	_, beforeBody, _ := strings.Cut(before, "\n")
-	_, afterBody, _ := strings.Cut(after, "\n")
+	beforeBody, afterBody := checkBody(before), checkBody(after)
 	return beforeBody == afterBody || !strings.ContainsRune(beforeBody+afterBody, '[')
+}
+
+func checkBody(text string) string {
+	_, body, _ := strings.Cut(text, "\n")
+	fence := strings.LastIndexByte(body, '\n')
+	if fence < 0 {
+		return ""
+	}
+	return strings.TrimRight(body[:fence], " \t\n")
 }
 
 func parsedCheck(text string) *pmdoc.Node {
@@ -236,11 +245,11 @@ func parsedCheck(text string) *pmdoc.Node {
 }
 
 func unnestedCheckText(text string) string {
-	lines := strings.Split(text, "\n")
-	closing := lines[len(lines)-1]
+	lines := strings.Split(strings.TrimRight(lineending.ToLF(text), "\n"), "\n")
+	closing := strings.TrimRight(lines[len(lines)-1], " \t")
 	prefix := strings.TrimRight(closing, ":")
 	if prefix == "" || prefix == closing || strings.Trim(prefix, "> ") != "" {
-		return text
+		return strings.Join(lines, "\n")
 	}
 	bare := strings.TrimRight(prefix, " ")
 	for index := 1; index < len(lines); index++ {
