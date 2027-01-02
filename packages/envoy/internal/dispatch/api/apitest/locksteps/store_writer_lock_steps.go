@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package testserver
+package locksteps
 
 import (
 	"context"
@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -88,7 +89,7 @@ func (r *StoreWriterRig) MentionReply() apitest.StoreWriter {
 				"body": "Does this ship, @s1?", "mentions": []map[string]any{{"target": "session:s1"}},
 			}))
 			r.SettleIntents(t, answered.ID)
-			SettledCommentDeliveries(t, r.Database, answered.ID)
+			testserver.SettledCommentDeliveries(t, r.Database, answered.ID)
 			session := r.usedSession(t, ctx, "lock-steps-session")
 			if _, err := r.Database.Pool.Exec(ctx, `
 				update comment_deliveries
@@ -969,7 +970,7 @@ func NewStoreWriterRig(t *testing.T) *StoreWriterRig {
 	return NewStoreWriterRigServing(t, nil)
 }
 
-func NewStoreWriterRigServing(t *testing.T, register RegisterServer) *StoreWriterRig {
+func NewStoreWriterRigServing(t *testing.T, register testserver.RegisterServer) *StoreWriterRig {
 	t.Helper()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -986,12 +987,12 @@ func NewStoreWriterRigServing(t *testing.T, register RegisterServer) *StoreWrite
 	}))
 	testcleanup.Add(t, listener.Close)
 	broker := ciphertokentest.NewStubBroker(t)
-	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, DocumentClock: clocktest.New(time.Now()), BrokerTokens: apitest.StubBrokerTokens(t, broker),
 		Register: register,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
-	document := CreateProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
+	document := testserver.CreateProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
 	rig := &StoreWriterRig{
 		Handler: handler, Database: database, Served: served, Broker: broker,
 		project: "LOCK", Issue: issue.Key, spec: issue.PrimaryArtifactID, Document: document.ID,
@@ -1003,7 +1004,7 @@ func NewStoreWriterRigServing(t *testing.T, register RegisterServer) *StoreWrite
 	call := http.NewServeMux()
 	testcleanup.Add(t, api.Register(call, t.Context(), callDeps).Wait)
 	rig.call = call
-	rig.Direct = DirectServer(callDeps)
+	rig.Direct = testserver.DirectServer(callDeps)
 
 	mentioned := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, rig.Issue, map[string]any{
 		"body": "Can this ship, @s1?", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -1013,7 +1014,7 @@ func NewStoreWriterRigServing(t *testing.T, register RegisterServer) *StoreWrite
 		"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
 	}, "alice")
 	rig.SettleIntents(t, mentioned.ID, rig.message.ID)
-	SettledCommentDeliveries(t, database, mentioned.ID)
+	testserver.SettledCommentDeliveries(t, database, mentioned.ID)
 	rig.ask = apitest.DecodeBody[model.Ask](t, apitest.Created(t, "open the ask the follows follow", apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+rig.Issue+"/asks", map[string]any{"question": "Who follows the lock steps?"}, "alice"))).ID
 	apitest.Created(t, "request the approval of the spec the renewals renew", apitest.SessionRequest(t, handler, http.MethodPost,
@@ -1023,7 +1024,7 @@ func NewStoreWriterRigServing(t *testing.T, register RegisterServer) *StoreWrite
 
 func (r *StoreWriterRig) SettleIntents(t *testing.T, posts ...string) {
 	t.Helper()
-	RelaySeededIntents(t, r.Served, r.Database, posts...)
+	testserver.RelaySeededIntents(t, r.Served, r.Database, posts...)
 }
 
 func (r *StoreWriterRig) fresh(prefix string) string {

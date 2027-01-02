@@ -390,16 +390,18 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 		})
 	})
 	family("BlockTargets", func(recorder *recordingQueryer, record recordCall) {
-		record("BlockTargets", "BlockTargets of a task need in another issue", func() error {
-			writer := who
-			writer.Credential = &model.Credential{Scopes: model.Scopes}
-			task := &pmdoc.Node{Type: "plan_task", Attrs: pmdoc.Attrs{
-				Block: pmdoc.BlockValues{"needs": []string{"dispatch://CENSUS-2/artifact/plan-md#b-build"}},
-			}}
-			address := DocumentAddress{RefKey: "CENSUS-1/plan-md", IssueKey: "CENSUS-1"}
-			_, _, err := BlockTargets(ctx, recorder, "", address, nil, pmdoc.BlockPointers(task), writer)
-			return err
-		})
+		writer := who
+		writer.Credential = &model.Credential{Scopes: model.Scopes}
+		address := DocumentAddress{RefKey: "CENSUS-1/plan-md", IssueKey: "CENSUS-1"}
+		for _, pointing := range []struct{ blockType, attribute string }{{"plan_task", "needs"}, {"check", "serves"}} {
+			record("BlockTargets", "BlockTargets of a "+pointing.blockType+"'s "+pointing.attribute+" in another issue", func() error {
+				block := &pmdoc.Node{Type: pointing.blockType, Attrs: pmdoc.Attrs{
+					Block: pmdoc.BlockValues{pointing.attribute: []string{"dispatch://CENSUS-2/artifact/plan-md#b-build"}},
+				}}
+				_, _, err := BlockTargets(ctx, recorder, "", address, nil, pmdoc.BlockPointers(block), writer)
+				return err
+			})
+		}
 	})
 	family("Closure", func(recorder *recordingQueryer, record recordCall) {
 		record("Closure", "Closure of CORE-1", func() error {

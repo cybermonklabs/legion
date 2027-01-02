@@ -110,6 +110,7 @@ func withoutListsAndThreads(t testing.TB, database *store.Store) {
 	// for thousands of rows than everything that the search takes from them.
 	apitest.SeedExec(t, database, "comments without their lists and threads", `alter table comments
 		disable trigger comments_scope_marks, disable trigger comments_watermark, disable trigger user_threads_comment`)
+	apitest.SeedExec(t, database, "the ties to people without their notes", `alter table graph_tuples disable trigger person_nodes_note_tie`)
 }
 
 func seedKeywordRows(t testing.TB, database *store.Store, rows []keywordRow) {

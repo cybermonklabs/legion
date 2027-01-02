@@ -130,6 +130,14 @@ func TestHiddenRowsDoNotChooseTheWayASearchIsRead(t *testing.T) {
 		insert into comments (issue_key, author, body)
 		select 'PRIV-1', '{"kind":"user","id":"alice"}', 'Concealed padaa padbb padcc entry ' || n from generate_series(1, $1::int) n`, pathFlipHidden)
 	apitest.DrainThenAnalyze(t, context.Background(), database, "analyze search_items")
+	hiddenRowsFor := func(reader model.Viewer) int64 {
+		fields := searchkit.SearchParametersFieldsForTest{Viewer: reader, Project: "PRIV", Text: "concealed"}
+		return readPathAnswer(t, database, keywordListSearch{fields: fields}.parameters(t, oneList)).matched
+	}
+	if member, other := hiddenRowsFor(readerOf("PRIV")), hiddenRowsFor(readerOf("HOME")); member <= contracts.SearchTotalCap || other != 0 {
+		t.Fatalf("by the word concealed a reader of PRIV counts %d of the %d rows of PRIV and a reader of HOME alone %d, want more than %d and none",
+			member, pathFlipHidden, other, contracts.SearchTotalCap)
+	}
 	if shareAfter := share(); shareBefore < searchkit.SearchBM25WideShareForTest || shareAfter <= 0 || shareAfter >= searchkit.SearchBM25WideShareForTest {
 		t.Fatalf("HOME holds the share %v of the table before the hidden rows and %v after, want them to take it from at least %v to less", shareBefore, shareAfter, searchkit.SearchBM25WideShareForTest)
 	}
