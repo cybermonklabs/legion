@@ -471,6 +471,21 @@ test("the new page draws the rows of the old page, in their order, as fast", asy
             });
           });
           if (!control.name.startsWith("inbox")) return;
+          await page.route(/\/api\/v2\/reference-reads\?/, async (route) => {
+            const answer = await route.fetch();
+            const body = (await answer.json()) as { items: { body: { replies?: unknown[] }; read: string }[] };
+            await route.fulfill({
+              json: {
+                ...body,
+                items: body.items.map((item) =>
+                  item.read.startsWith("/api/v2/comments/")
+                    ? { ...item, body: { ...item.body, replies: item.body.replies?.slice(0, 20) } }
+                    : item
+                ),
+              },
+              response: answer,
+            });
+          });
           await page.route(/\/api\/v2\/comments\/[0-9a-f-]+$/, async (route) => {
             if (route.request().method() !== "GET") return route.fallback();
             const answer = await route.fetch();
