@@ -593,35 +593,42 @@ frozen_judge='
     [
       (if any($r.before.pod, $r.before.task, $r.before.conversation; . == null) then "UNKNOWN the agent before the fault is missing" else empty end),
       (if $r.from == null then "UNKNOWN the fault did not begin"
-        elif $r.call.began == null or $r.call.began > $r.from or ($r.call.answered // $r.from) < $r.from then "UNKNOWN no call of the agent ran when the fault began" else empty end),
+        elif $r.call.began == null or $r.call.began > $r.from or ($r.call.answered // $r.from) < $r.from then "UNKNOWN no call of the agent ran when the fault began" else empty end)
+    ] as $missing |
+    if $missing != [] then $missing[] elif $run != "paused" and $r.replaced then "the pod was replaced" else
+    [
       (if ($r.unseen // 61) > 60 then "UNKNOWN nobody looked at the pod for \($r.unseen // "any") seconds" else empty end),
       (if $r.came_back then "UNKNOWN the daemon ran again before the run started it" else empty end),
       (if $run == "paused" and $r.from != null and $r.unready != null and $r.unready < $r.from - 10 then "UNKNOWN the container was not ready before the pause" else empty end),
       (if $r.messages == 0 then "UNKNOWN nobody saw a message about the issue" else empty end),
       (if [$r.told, $r.wrote | type] != ["array", "array"] then "UNKNOWN who was told is missing" else empty end)
-    ] as $missing |
-    if $missing != [] then $missing[] elif $run != "paused" and $r.replaced then "the pod was replaced"
-    elif ($r.held // 0) < $least then "UNKNOWN the fault held \($r.held // 0) seconds, want at least \($least)" else
-    (if $r.probe == null then "the pod has no readiness probe"
-      elif $r.probe != {period: 10, failures: 30} then "the probe asks every \($r.probe.period) seconds and gives up after \($r.probe.failures) failures, want 10 and 30" else empty end),
-    ((if $run == "paused" then "task", "conversation" else "pod", "launch", "task", "conversation" end) |
-      select($r.after[.] != $r.before[.]) | "the \(.) of the agent was \($r.before[.]) and is \($r.after[.])"),
-    (if $run != "paused" and ($r.before.process // []) - ($r.after.process // []) == ($r.before.process // [])
-      then "the process of the agent was \($r.before.process) and is \($r.after.process)" else empty end),
-    (if $r.wrote != [] then "somebody wrote to the agent: \($r.wrote[0])" else empty end),
-    (if $r.told != [] then "somebody was told: \($r.told[0])" else empty end),
-    if $run == "paused" then
-      (if $r.unready == null then "Kubernetes did not mark the container as not ready"
-        else (if $r.unready > $r.from + 360 then "Kubernetes marked the container \($r.unready - $r.from) seconds after the pause, want at most 360" else empty end),
-          (if $r.ending == null then "the daemon did not end the pod"
-            elif $r.ending < $r.unready - 10 then "the daemon ended the pod \($r.unready - $r.ending) seconds before the mark"
-            elif $r.ending > $r.unready + 90 then "the daemon ended the pod \($r.ending - $r.unready) seconds after the mark, want at most 90" else empty end) end),
-      (if $r.both then "a new pod was there before the old one was gone" else empty end),
-      (if $r.died // "" | contains("did not answer") | not then "the record of the agent does not say that the launcher did not answer: \($r.died)" else empty end),
-      (if $r.after.pod == null or $r.after.pod == $r.before.pod then "the agent runs in no new pod" else empty end),
-      ($r | resumed)
-    elif $run == "no-daemon" and $r.call.answered == null then "the command that ran when the daemon stopped got no result" else empty end
-    end;'
+    ] as $unseen |
+    if $unseen != [] then $unseen[] else
+    [
+      (if $r.probe == null then "the pod has no readiness probe"
+        elif $r.probe != {period: 10, failures: 30} then "the probe asks every \($r.probe.period) seconds and gives up after \($r.probe.failures) failures, want 10 and 30" else empty end),
+      ((if $run == "paused" then "task", "conversation" else "pod", "launch", "task", "conversation" end) |
+        select($r.after[.] != $r.before[.]) | "the \(.) of the agent was \($r.before[.]) and is \($r.after[.])"),
+      (if $run != "paused" and ($r.before.process // []) - ($r.after.process // []) == ($r.before.process // [])
+        then "the process of the agent was \($r.before.process) and is \($r.after.process)" else empty end),
+      (if $r.wrote != [] then "somebody wrote to the agent: \($r.wrote[0])" else empty end),
+      (if $r.told != [] then "somebody was told: \($r.told[0])" else empty end),
+      if $run == "paused" then
+        (if $r.unready == null then "Kubernetes did not mark the container as not ready"
+          else (if $r.unready > $r.from + 360 then "Kubernetes marked the container \($r.unready - $r.from) seconds after the pause, want at most 360" else empty end),
+            (if $r.ending == null then "the daemon did not end the pod"
+              elif $r.ending < $r.unready - 10 then "the daemon ended the pod \($r.unready - $r.ending) seconds before the mark"
+              elif $r.ending > $r.unready + 90 then "the daemon ended the pod \($r.ending - $r.unready) seconds after the mark, want at most 90" else empty end) end),
+        (if $r.both then "a new pod was there before the old one was gone" else empty end),
+        (if $r.died // "" | contains("did not answer") | not then "the record of the agent does not say that the launcher did not answer: \($r.died)" else empty end),
+        (if $r.after.pod == null or $r.after.pod == $r.before.pod then "the agent runs in no new pod" else empty end),
+        ($r | resumed)
+      elif $r.call.cancelled != null then "the call of the agent was cancelled"
+      elif $run == "no-daemon" and $r.call.answered == null then "the command that ran when the daemon stopped got no result" else empty end
+    ] as $wrong |
+    if $wrong != [] then $wrong[]
+    elif ($r.held // 0) < $least then "UNKNOWN the fault held \($r.held // 0) seconds, want at least \($least)" else empty end
+    end end;'
 
 judge_frozen() { jq -r --arg run "$1" "$resumed$frozen_judge"' wrong($run)' "$2"; }
 
@@ -659,6 +666,9 @@ self_test_frozen() {
     ($runs / " " | .[1:][] |
       says("the pod was replaced"; .; .replaced = true),
       says("the pod was replaced"; .; .replaced = true | .held = null | .to = null | .call.answered = null),
+      says("the pod was replaced"; .; .replaced = true | .unseen = 90 | .messages = 0),
+      says("the call of the agent was cancelled"; .; .held = null | .to = null | .call.answered = null | .call.cancelled = 1200),
+      says("the launch of the agent was 1 and is 2"; .; .after.launch = 2 | .held = null | .to = null | .call.answered = null),
       says(""; .; .before.process = [7, 8] | .after.process = [7]),
       says("the pod of the agent was P and is Q"; .; .after.pod = "Q"),
       says("the process of the agent was [7] and is [8]"; .; .after.process = [8])),
@@ -818,8 +828,9 @@ talk='
     else [$agents[] | select(.conversation == $to) | .role] | first // $to end;
   # Envoy took a notice when it answered with a 2xx, and a notice that the daemon sends again keeps its key.
   def told($published; $agents; $from):
-    [[$published[] | select($from != null and .at >= $from and .status != null and .status >= 200 and .status < 300)] |
-      group_by([.to, .key // .at])[] | first | {to: (.to | receiver($agents)), kind: .payload.kind?, text}];'
+    [[$published[] | select($from != null and .at >= $from and .status != null and .status >= 200 and .status < 300 and
+        (.to | startswith("notifications.role.") or (startswith("notifications.") | not)))] |
+      group_by([.to, .key // .at])[] | first | {to: (.to | receiver($agents)), kind: (.payload.kind? // null), text}];'
 
 # hung_reading RUN ROLE ISSUE DIR makes run.json of the readings of a run of hung-call.
 hung_reading() {
@@ -1006,7 +1017,7 @@ self_test_readings() {
   looks 1050 1380 1355
   jq -c '.[3].at = 1400 | .[4].at = 1401 | .[5].at = 1402' "$work/conversation.json" >"$work/later.json" && mv "$work/later.json" "$work/conversation.json"
   printf '[{"role":"architect","died":null},{"role":"implementer","died":"the launcher of pod x did not answer, so the daemon ended the pod"}]' >"$work/claims.json"
-  printf '[{"at":900,"to":"A","key":"K","status":200,"text":"the plan"},{"at":1410,"to":"C","key":"W","status":200,"text":"a task waits","payload":{"kind":"task-waiting"}},{"at":1500,"to":"A","key":"L","status":null,"text":"lost"}]' >"$work/published.json"
+  printf '[{"at":900,"to":"A","key":"K","status":200,"text":"the plan"},{"at":1410,"to":"C","key":"W","status":200,"text":"a task waits","payload":{"kind":"task-waiting"}},{"at":1411,"to":"notifications.legion.x.worker","key":"E","status":200,"text":"x worker event","payload":{"kind":"end"}},{"at":1500,"to":"A","key":"L","status":null,"text":"lost"}]' >"$work/published.json"
   cp "$work/published.json" "$work/quiet.json"
   frozen_reading paused "$work" >"$work/run.json" && judge_frozen paused "$work/run.json"
   jq -c '. + [{at: 1400, to: "notifications.role.legion-x-controller", key: "M", status: 200, text: "the pod"}]' "$work/published.json" >"$work/later.json" && mv "$work/later.json" "$work/published.json"
@@ -1015,6 +1026,9 @@ self_test_readings() {
   printf '[]' >"$work/published.json"
   frozen_reading paused "$work" >"$work/run.json"
   says "UNKNOWN nobody saw a message about the issue" "$(judge_frozen paused "$work/run.json")"
+  jq -c '. + [{at: 1400, to: "C", key: "N", status: 200, text: "go on", payload: "go on"}]' "$work/quiet.json" >"$work/published.json"
+  frozen_reading paused "$work" >"$work/run.json"
+  says "somebody wrote to the agent: go on" "$(judge_frozen paused "$work/run.json")"
   cp "$work/quiet.json" "$work/published.json"
   jq -c 'select(.at < 1200 or .at > 1300)' "$work/looks.jsonl" >"$work/later.json" && mv "$work/later.json" "$work/looks.jsonl"
   frozen_reading paused "$work" >"$work/run.json"
@@ -1334,7 +1348,10 @@ freezes() {
       watches 420 false || true
       ! staging read daemon >/dev/null 2>&1 || came_back=true
       up_at=$(date +%s)
-      order_daemon start
+      staging "do" daemon start &
+      while kill -0 $! 2>/dev/null; do watches 5 false || true; done
+      wait $! || unknown "the daemon did not start"
+      down=''
       watches 180 false || true
       ;;
   esac
