@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  Three reads of issues have ended, and Dispatch answers each with `410` and the address to use.
+  Use `GET /api/v2/issues` in place of `GET /api/v1/issues`, and follow `next` to read each page.
+  Use `GET /api/v2/issues?ref={ref}` in place of `GET /api/v1/issues/resolve`.
+  Use `GET /api/v2/issues/{key}?exclude=artifacts` in place of `GET /api/v1/issues/{key}/summary`, and read the
+  documents that you need by `GET /api/v2/issues/{key}/artifacts`.
+  `GET /api/v2/reference-reads` answers `410` as a whole when it names a read that has ended.
+time: 2027-01-02T13:00:00Z
+custom:
+    Issue: INFRA-10588

@@ -47,7 +47,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(issues.RankReadSet{}): "ReadSet",
 	reflect.TypeOf(issues.RankUnread{}):  "Unread",
 
-	reflect.TypeOf(apiissues.IssueSummary{}):                 "IssueReferenceSummary",
 	reflect.TypeOf(askroutes.OpenAskOwner{}):                 "OpenAskItemOwner",
 	reflect.TypeOf(displaymodel.MyAnswerV2{}):                "MyAnswerRow",
 	reflect.TypeOf(core.Page[displaymodel.MyAnswerV2]{}):     "PageOfMyAnswerRow",
@@ -73,7 +72,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(apiinbox.InboxAsk{}):                  "InboxRow",
 	reflect.TypeOf(apiissues.IssueDetail{}):              "IssueDetails",
 	reflect.TypeOf(core.RankInput{}):                     "IssueRankInput",
-	reflect.TypeOf(apiissues.IssueSummaryDocument{}):     "IssueReferenceSummaryDocument",
 	reflect.TypeOf(core.ReplyRead{}):                     "MessageReplyResult",
 	reflect.TypeOf(checkkit.CheckResultInput{}):          "RecordCheckResultInput",
 	reflect.TypeOf(checkkit.CarryCheckResultInput{}):     "CarryCheckResultInput",
