@@ -71,6 +71,12 @@ for (const [what, argv] of Object.entries(refused)) {
   });
 }
 
+test("a --path, in either form, is refused with the reason that the service sets it", () => {
+  for (const argv of [["query", "Foo", "--path", "/etc"], ["files", "--path=."], ["node", "--file", "src/a.ts", "--path", "."]]) {
+    assert.deepEqual(validateArgv(argv), { ok: false, reason: "--path is set by the service" }, JSON.stringify(argv));
+  }
+});
+
 test("refuses more than 16 arguments and more than 4 KiB by size, before any other rule", () => {
   assert.match(validateArgv(["files", ...Array(16).fill("--no-metadata")]).reason, /16 arguments/);
   assert.match(validateArgv(["query", "x".repeat(4097)]).reason, /4 KiB/);

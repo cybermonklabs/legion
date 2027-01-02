@@ -1,7 +1,7 @@
 // The service, eviction during a query: a ready ancestor that is evicted between the service's pick of it and its run
 // is never run on. Only the default branch answers from a ready ancestor (spec v45 R35), and eviction keeps the newest
 // ready commit seen as the default head, so the ancestor here is an older head: main went c2 -> c3 and then was
-// force-moved to a child of c2.
+// force-moved to a child of c2. service-race-marks.test.mjs holds the same race during the withdrawal marks read.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -49,8 +49,9 @@ test("an ancestor evicted while the service picks it is not answered from: 202, 
   q.clock.offset += 2 * EVICT_GRACE_MS; // c2 is past the grace time and still within the bound
 
   fs.writeFileSync(gate.armed, "");
+  const pending = q.ask("");
+  pending.catch(() => {}); // awaited below or in finally
   try {
-    const pending = q.ask("");
     await waitFor("the ancestor search", () => fs.existsSync(gate.waiting), 30_000);
     q.free.ratio = 0;
     const evicted = q.service.store.evict({});
@@ -63,6 +64,10 @@ test("an ancestor evicted while the service picks it is not answered from: 202, 
     assert.equal(q.service.store.readReady(ID, c2), null);
     assert.ok(!q.lines().some((l) => l.event === "query" && l.status !== 202 && l.requestedCommit === head), "no run, no error, for the head");
   } finally {
+    // A failed assertion must not leave the service's git waiting for go: release it, then let the request end.
+    fs.rmSync(gate.armed, { force: true });
+    fs.writeFileSync(gate.go, "");
+    await pending.catch(() => {});
     for (const file of Object.values(gate)) fs.rmSync(file, { force: true });
     q.free.ratio = 1;
   }

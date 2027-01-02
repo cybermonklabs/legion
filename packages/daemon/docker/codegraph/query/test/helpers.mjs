@@ -322,17 +322,21 @@ export async function fakeMetadata(token = "metadata-token") {
 
 // GCS's JSON API for reads: objects by bucket and name with generations; a bucket in denied answers 403. With
 // ignoreGeneration the server answers the newest version whatever generation the request names (a lax cache or proxy).
+// The returned hold, when a test sets it, is called with each read's bucket and object name; a promise it returns
+// delays that answer until it settles.
 export async function fakeGcs({ token = "gcs-token", denied = [], ignoreGeneration = false } = {}) {
   const objects = new Map();
   let generation = 100;
   const requests = [];
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://x");
     requests.push(url.pathname + url.search);
     const m = url.pathname.match(/^\/(?:download\/)?storage\/v1\/b\/([^/]+)\/o\/(.+)$/);
     if (req.headers.authorization !== `Bearer ${token}`) return res.writeHead(401).end();
     if (!m || url.searchParams.get("alt") !== "media") return res.writeHead(400).end();
     const bucket = decodeURIComponent(m[1]);
+    const held = api.hold?.(bucket, decodeURIComponent(m[2]));
+    if (held) await held;
     if (denied.includes(bucket)) return res.writeHead(403).end();
     const versions = objects.get(`${bucket}/${decodeURIComponent(m[2])}`) ?? [];
     const want = url.searchParams.get("generation");
@@ -342,9 +346,10 @@ export async function fakeGcs({ token = "gcs-token", denied = [], ignoreGenerati
     res.end(found.data);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return {
+  const api = {
     endpoint: `http://127.0.0.1:${server.address().port}`,
     requests,
+    hold: null,
     put(bucket, name, data) {
       const key = `${bucket}/${name}`;
       const versions = objects.get(key) ?? [];
@@ -354,6 +359,7 @@ export async function fakeGcs({ token = "gcs-token", denied = [], ignoreGenerati
     },
     close: () => new Promise((resolve) => server.close(resolve)),
   };
+  return api;
 }
 
 const sha256hex = (b) => createHash("sha256").update(b).digest("hex");

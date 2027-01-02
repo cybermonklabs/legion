@@ -91,15 +91,20 @@ async function queued(commit) {
   throw new Error(`${commit} never reached the queue: ${JSON.stringify(service.status().preparing)}`);
 }
 
-test("30 successive default-branch heads leave one queued build per repository; the running build survives; a pull request goes first", async () => {
+test("4 successive default-branch heads leave one queued build per repository; the running build survives; a pull request goes first", async () => {
   const { c3, pr } = up.commits;
   assert.equal((await ask(undefined)).body.requestedCommit, c3);
   assert.equal(await queued(c3), "job", "the default branch's head c3 holds the only build slot");
-  const heads = makeHeads(c3, 30);
+  const heads = makeHeads(c3, 4);
   const queuedDefault = () => service.status().preparing.filter((p) => p.state === "queued" && p.repositoryId === ID).map((p) => p.commit);
   for (const [i, head] of heads.entries()) {
     execFileSync("git", ["-C", up.bare, "update-ref", "refs/heads/main", head], { env: GIT_ENV });
     assert.equal((await ask(undefined)).body.requestedCommit, head);
+    // The first heads wait until they are queued: the next head must then take the queued one's place.
+    if (i < 3) {
+      assert.equal(await queued(head), "queued");
+      assert.deepEqual(queuedDefault(), [head], `after head ${i + 1}: an already queued older head leaves the queue`);
+    }
     const waiting = queuedDefault();
     assert.ok(waiting.length <= 1, `after head ${i + 1}: ${waiting.length} queued default-branch builds`);
   }
