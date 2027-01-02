@@ -137,7 +137,7 @@ func (d *wavesDisk) settle(now wavesCommit, measure func(least time.Duration) wa
 		if d.rest == 0 || took.beside < d.rest {
 			d.rest = took.beside
 		}
-		off, shortest := d.target+wavesCommitSpare-took.all, d.target+wavesCommitOff-d.rest
+		off, shortest := d.target+wavesCommitSpare-took.all, d.target-took.beside
 		if off.Abs() <= wavesCommitOff && least >= shortest {
 			return least, took, true
 		}
