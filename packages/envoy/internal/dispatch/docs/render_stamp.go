@@ -30,7 +30,7 @@ const RenderStampValues = `(select version from head),
 			where u.artifact_id = $1 and u.version = (select version from head) and not $10::boolean)`
 
 func renderStampOf(logger *slog.Logger, artifactID string, rendered renderedTree, schema pmdoc.Schema) RenderStamp {
-	if rendered.tree == nil {
+	if rendered.tree == nil || rendered.writer == 0 {
 		return RenderStamp{}
 	}
 	token := rendered.token

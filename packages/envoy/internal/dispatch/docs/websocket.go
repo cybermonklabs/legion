@@ -410,7 +410,6 @@ func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, 
 
 type loadRendering struct {
 	admissionRendering
-	schema    pmdoc.Schema
 	askBlocks map[string]struct{}
 	blocks    []roomBlock
 	err       error
@@ -488,13 +487,14 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if value, ok := s.roomLoads.Load(room); ok {
 		size, rendered = value.(*roomLoad).takeLoaded()
 	}
-	loaded, err := underOneSchema(ctx, func(_ context.Context, schema pmdoc.Schema) (loadRendering, error) {
-		attempt := loadRendering{admissionRendering: rendered, schema: schema}
-		if attempt.tree == nil || !attempt.rendering.madeUnder(schema) {
+	loaded, err := underOneSchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (loadRendering, error) {
+		attempt := loadRendering{admissionRendering: rendered}
+		if attempt.tree == nil || attempt.schema != schema {
+			attempt.admissionRendering = admissionRendering{schema: schema}
 			attempt.tree, attempt.err = treeOf(doc)
 			if attempt.err == nil {
 				s.serviceSeams.runAdmissionRendered(room)
-				attempt.rendering, attempt.err = layoutRenderingOf(schema, attempt.tree)
+				attempt.admissionRendering, attempt.err = s.firstTextOf(ctx, rooms, room, schema, attempt.tree)
 			}
 		}
 		if attempt.tree != nil {
@@ -553,7 +553,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if gone && !settlementLoads {
 		s.roomReread.roomRemoved(ctx, room)
 	}
-	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), counted, loadedText{rendering: rendered.rendering, blocks: loaded.blocks, refused: renderErr, schema: loaded.schema})
+	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), counted, loadedText{admissionRendering: rendered, blocks: loaded.blocks, refused: renderErr})
 	instance := s.keepInstance(room, doc, counted, &roomClients{retired: retired, refused: refused}, deletes)
 	rendering.cursor, rendering.instance = &instance.cursor, instance
 	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks readAsks) (bool, bool, bool) {

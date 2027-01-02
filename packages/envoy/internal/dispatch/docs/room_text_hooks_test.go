@@ -49,8 +49,8 @@ func TestACommitSaysWhetherTheContentChanged(t *testing.T) {
 		changes bool
 	}{
 		{"a typed letter", typeInto("blk-2", "x"), true},
-		{"the mark of a comment", markQuote("First words", pmdoc.Mark{Type: string(MarkComment), Attrs: map[string]any{"id": "c1"}}), false},
-		{"the mark of a suggestion", markQuote("First words", pmdoc.Mark{Type: string(MarkSuggestion), Attrs: map[string]any{"id": "s1"}}), false},
+		{"the mark of a comment", markQuote("First words", pmdoc.Mark{Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("c1"), By: pmdoc.Some("user:alice")}}}), false},
+		{"the mark of a suggestion", markQuote("First words", pmdoc.Mark{Type: string(MarkSuggestion), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("s1"), By: pmdoc.Some("user:alice")}}}), false},
 		{"bold words", formatText("blk-2", 0, len("First"), crdt.Attributes{"strong": map[string]any{}}), true},
 		{"the id of a paragraph", renameBlock("blk-2", "another"), false},
 		{"the id of a question", renameBlock("scope", "another"), true},

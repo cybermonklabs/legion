@@ -119,6 +119,7 @@ type renderPathCounts struct {
 	noteUntouched      atomic.Uint64
 	noteBlockReads     atomic.Uint64
 	textCurrent        atomic.Uint64
+	textRead           atomic.Uint64
 	textSpliced        atomic.Uint64
 	textWhole          atomic.Uint64
 	beforeFromRoom     atomic.Uint64
@@ -724,10 +725,9 @@ type pointRead struct {
 }
 
 type loadedText struct {
-	rendering *layoutRendering
-	blocks    []roomBlock
-	refused   error
-	schema    pmdoc.Schema
+	admissionRendering
+	blocks  []roomBlock
+	refused error
 }
 
 func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, load *residentLoad, loaded loadedText) *roomRendering {
@@ -742,7 +742,7 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 	} else {
 		rendering.measureVerdict(verdictInsideSchema, loaded.schema)
 		rendering.asks = askUnion(loaded.blocks)
-		rendering.publish(0, loaded.rendering, loaded.blocks)
+		rendering.publishFirst(loaded)
 	}
 	listResident(&s.renderings, live, weak.Make(rendering))
 	return rendering

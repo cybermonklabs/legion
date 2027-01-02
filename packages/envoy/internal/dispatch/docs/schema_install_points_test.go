@@ -490,7 +490,6 @@ func TestACommitAfterOneOutsideTheSchemaRendersTheDocumentWhole(t *testing.T) {
 	const markdown = "First paragraph.\n\nSecond paragraph.\n"
 	service, id := newResidentReadService(t, markdown)
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
-	room := peer.room()
 	waitForLandedAppends(t, service, id)
 	if _, _, err := service.TextWithBlocks(context.Background(), id); err != nil {
 		t.Fatalf("the resident read before the commits: %v", err)

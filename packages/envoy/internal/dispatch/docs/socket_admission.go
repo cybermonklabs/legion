@@ -27,7 +27,9 @@ import (
 
 type admissionRendering struct {
 	tree      *pmdoc.Node
+	schema    pmdoc.Schema
 	rendering *layoutRendering
+	saved     *savedText
 }
 
 type preloadedDocument struct {
@@ -499,9 +501,11 @@ func (s *Service) admitUnder(ctx context.Context, room string, schema pmdoc.Sche
 	rendered := admissionRendering{tree: tree}
 	if err == nil && tree != nil && verdict != verdictInsideSchema {
 		s.serviceSeams.runAdmissionRendered(room)
-		var renderErr error
-		rendered.rendering, renderErr = layoutRenderingOf(schema, tree)
-		if errors.Is(renderErr, ErrDocOutsideSchema) || errors.Is(renderErr, ErrDocNewerContent) {
+		first, renderErr := s.firstTextOf(ctx, s.queryFrom(ctx), room, schema, tree)
+		switch {
+		case renderErr == nil:
+			rendered = first
+		case errors.Is(renderErr, ErrDocOutsideSchema) || errors.Is(renderErr, ErrDocNewerContent):
 			err = renderErr
 		}
 	}

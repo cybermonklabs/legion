@@ -1076,9 +1076,9 @@ func TestRenderReuseACommittedWriteKeepsNoRendering(t *testing.T) {
 		applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 24 opens", With: "Paragraph 24 now opens"}),
 		applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 25 opens", With: "Paragraph 25 now opens"}),
 	)
-	if write.fork != nil || write.rendered != nil || write.updates != nil || write.renderings != nil || write.forkRendering != nil {
-		t.Errorf("the committed write kept fork=%t rendered=%t updates=%d renderings=%d forkRendering=%t",
-			write.fork != nil, write.rendered != nil, len(write.updates), len(write.renderings), write.forkRendering != nil)
+	if write.fork != nil || write.rendered != nil || write.updates != nil || write.renderings != nil || write.before.blocks != nil {
+		t.Errorf("the committed write kept fork=%t rendered=%t updates=%d renderings=%d before=%t",
+			write.fork != nil, write.rendered != nil, len(write.updates), len(write.renderings), write.before.blocks != nil)
 	}
 	sh.check(t)
 	m.expect(t, renderPaths{beforeFromRoom: 1, beforeFromWrite: 1, noteReused: 2})

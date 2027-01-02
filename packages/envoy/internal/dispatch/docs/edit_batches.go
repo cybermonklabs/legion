@@ -56,7 +56,10 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 		write.prepared = read
 	}
 	tree := write.prepared.tree.Node()
-	return tree, write.renderingOf(tree), nil
+	if write.rendered == nil && write.before.room != nil {
+		return tree, write.before.finished(tree), nil
+	}
+	return tree, write.rendered, nil
 }
 
 func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
