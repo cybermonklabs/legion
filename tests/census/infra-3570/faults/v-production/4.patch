@@ -1,15 +1,16 @@
-Fault: the daemon never starts the assigned agent of a task its team already holds, so the assigned start is missing.
-Expect: the native verify prompt
-diff --git a/packages/daemon/internal/core/taskgraph/decide.go b/packages/daemon/internal/core/taskgraph/decide.go
-index 1563f6429962..5ed8fe96040c 100644
---- a/packages/daemon/internal/core/taskgraph/decide.go
-+++ b/packages/daemon/internal/core/taskgraph/decide.go
-@@ -72,7 +72,7 @@ func Decide(issue Issue) []Action {
- 		if !(issue.Runnable && issue.Admitted || afterClose && own) {
- 			continue
- 		}
--		if slot.Ready || own && slot.LaunchReady {
-+		if slot.Ready {
- 			action.Kind = Launch
- 			actions = append(actions, action)
- 		}
+Fault: the daemon skips the start of a new task whose assigned agent already holds a claim, so the assigned start never happens.
+Expect: the planned task verify started no launch within \S+, want one start of its assigned agent
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 298b2c5ceb00..8e6f2ceaaa13 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -503,6 +503,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 	}
+ 	if exists {
+ 		defer unpin()
++		if newAttempt && attempt.Definition.Agent != "" {
++			return nil
++		}
+ 		c := m.View().Claim
+ 		if !found && podPlacement != nil && (c.Locator != nil && c.ProcessEndedAt().IsZero() ||
+ 			c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil) {

@@ -194,11 +194,11 @@ Check the protected delivery.
 	}
 	s.stage("plan")
 
-	work := takeAttestationTask(r, client, "work", claim.RoleImplementer, base, 0)
+	work := s.take("work", claim.RoleImplementer, base, 0)
 	work.submit(t, client, report.Facts{Summary: "Implemented the change.", Commit: head, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: number}})
 	work.worker.endTurn()
-	test := takeAttestationTask(r, client, "test", claim.RoleTester, head, number)
+	test := s.take("test", claim.RoleTester, head, number)
 	t.Run("assigned_pull_confirmed_before_the_launch_is_saved", func(t *testing.T) {
 		t.Skip("switched on at the head that joins the check-task change with the signed assigned-pull change")
 		s.signedPullBeforeLaunch(t, test, number, head)
@@ -222,7 +222,7 @@ Check the protected delivery.
 	s.requireUnchangedSelection(before, readTypedPlan(t, client, key), work.start.Run, test, tested)
 	s.stage("architect pass")
 
-	verify := takeAttestationTask(r, client, "verify", claim.RoleTester, merged, 0)
+	verify := s.take("verify", claim.RoleTester, merged, 0)
 	if verify.worker.token != test.worker.token || verify.saved.Session != test.saved.Session {
 		t.Errorf("the check step verify runs as claim %s session %s, want the agent its task assigns: claim %s session %s of the pre-merge tester",
 			verify.worker.token, verify.saved.Session, test.worker.token, test.saved.Session)
@@ -237,6 +237,7 @@ Check the protected delivery.
 		return attestationAttempt(t, readTypedPlan(t, client, key), verify.start.Run).Decision == string(report.TaskPass)
 	})
 	verify.worker.endTurn()
+	s.requireOneLaunch(verify)
 	s.stage("assigned pass")
 	s.verifiedOnce(key)
 	s.requireOneAssignedTester(key, plan, test)
@@ -250,6 +251,7 @@ Check the protected delivery.
 	s.requireSignedActor("merge-smoke", smoke.ID, r.worker(claim.RoleArchitect).session)
 	s.requireSignedActor("merge-verify", checked.ID, test.saved.Session)
 	s.requireUnchangedSelection(before, readTypedPlan(t, client, key), work.start.Run, test, tested)
+	s.requireOneLaunch(verify)
 	s.stage("replayed and rebooted")
 }
 
@@ -630,6 +632,34 @@ func (s *productionStory) starts(issue string, role claim.Role) (assigned, unass
 		}
 	}
 	return assigned, unassigned
+}
+
+const productionStartWait = 30 * time.Second
+
+func (s *productionStory) take(id string, role claim.Role, head string, pull int) attestationTask {
+	r := s.r
+	t := r.t
+	t.Helper()
+	var slot dispatch.WorkflowTaskSlot
+	if !testwait.Holds(productionStartWait, testwait.Poll, func() bool {
+		view := readTypedPlan(t, s.client, r.key)
+		slot = typedPlanSlot(t, view, id)
+		attempt, found := taskAttemptOf(view, slot.Attempt)
+		return found && slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+			return !launch.Retired && launch.Placement != nil
+		})
+	}) {
+		t.Fatalf("the planned task %s started no launch within %s, want one start of its assigned agent: %+v", id, productionStartWait, slot)
+	}
+	return takeAttestationTask(r, s.client, id, role, head, pull)
+}
+
+func (s *productionStory) requireOneLaunch(task attestationTask) {
+	t := s.r.t
+	t.Helper()
+	if attempt := attestationAttempt(t, readTypedPlan(t, s.client, s.r.key), task.start.Run); len(attempt.Launches) != 1 {
+		t.Errorf("the check step %s started %d launches, want its assigned agent once: %+v", attempt.Definition.ID, len(attempt.Launches), attempt.Launches)
+	}
 }
 
 type productionResult struct {
