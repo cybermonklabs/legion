@@ -68,7 +68,10 @@ func source(file string) (parsed, error) {
 	return sourceOf(f), nil
 }
 
-// sourceOf reads the cases of f as the pinned rules_go test main takes them.
+// sourceOf reads the cases of f as the pinned rules_go test main takes them: a func whose parameter
+// is *X.T or *X.F, whatever X names, and none whose parameter has no qualifier. It reads no type
+// parameters, so its generated list names a generic func too: Go 1.27.5 stops with an internal
+// compiler error there, but a compiler that instantiates the func runs it.
 func sourceOf(f *ast.File) parsed {
 	var p parsed
 	for _, group := range f.Comments {
@@ -81,19 +84,9 @@ func sourceOf(f *ast.File) parsed {
 			}
 		}
 	}
-	aliases := map[string]bool{}
-	for _, imp := range f.Imports {
-		if imp.Path.Value == `"testing"` {
-			alias := "testing"
-			if imp.Name != nil {
-				alias = imp.Name.Name
-			}
-			aliases[alias] = true
-		}
-	}
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || fn.Type.Results != nil || fn.Type.TypeParams != nil || len(fn.Type.Params.List) != 1 {
+		if !ok || fn.Recv != nil || fn.Type.Results != nil || len(fn.Type.Params.List) != 1 {
 			continue
 		}
 		param := fn.Type.Params.List[0]
@@ -105,15 +98,8 @@ func sourceOf(f *ast.File) parsed {
 			continue
 		}
 		var typeName string
-		switch typ := ptr.X.(type) {
-		case *ast.SelectorExpr:
-			if id, ok := typ.X.(*ast.Ident); ok && aliases[id.Name] {
-				typeName = typ.Sel.Name
-			}
-		case *ast.Ident:
-			if aliases["."] {
-				typeName = typ.Name
-			}
+		if typ, ok := ptr.X.(*ast.SelectorExpr); ok {
+			typeName = typ.Sel.Name
 		}
 		switch {
 		case strings.HasPrefix(fn.Name.Name, "Test") && typeName == "T":
@@ -271,12 +257,12 @@ func collect(req request, cache map[string]parsed, matched map[string]bool) ([]s
 }
 
 // goCase is a func of a test file that go test or the pinned rules_go test main takes as a case.
-// isTestFunc and isTest in cmd/go/internal/load/test.go take a func with no receiver and no type
-// parameters, an empty or absent result list, a name with no lower-case letter after its prefix,
-// and one parameter of the type *<typeName> or *<qualifier>.<typeName>, T for Test and F for Fuzz;
-// the rules_go generator takes *<qualifier>.<typeName> after the prefix with no result list, whatever
-// follows the prefix. Each then builds the test only where that type, typ under the pointer, is
-// testing's.
+// isTestFunc and isTest in cmd/go/internal/load/test.go take a func with no receiver, an empty or
+// absent result list, a name with no lower-case letter after its prefix, and one parameter of the
+// type *<typeName> or *<qualifier>.<typeName>, T for Test and F for Fuzz, and no type parameters
+// unless it is TestMain; the rules_go generator takes *<qualifier>.<typeName> after the prefix with
+// no result list, whatever follows the prefix and whatever its type parameters. Each then builds the
+// test only where that type, typ under the pointer, is testing's.
 type goCase struct {
 	name, typeName string
 	typ            ast.Expr
@@ -328,10 +314,11 @@ func goCases(f *ast.File) (sure []string, open []goCase) {
 	im := importsOf(f)
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || fn.Type.TypeParams != nil || fn.Type.Results.NumFields() != 0 ||
+		if !ok || fn.Recv != nil || fn.Type.Results.NumFields() != 0 ||
 			len(fn.Type.Params.List) != 1 || len(fn.Type.Params.List[0].Names) > 1 {
 			continue
 		}
+		name, generic := fn.Name.Name, fn.Type.TypeParams != nil
 		ptr, ok := fn.Type.Params.List[0].Type.(*ast.StarExpr)
 		if !ok {
 			continue
@@ -343,16 +330,16 @@ func goCases(f *ast.File) (sure []string, open []goCase) {
 			qualifier, ok := typ.X.(*ast.Ident)
 			typeName, certain, selector = typ.Sel.Name, ok && im.testing[qualifier.Name], true
 		case *ast.Ident:
-			typeName, certain = typ.Name, im.dot
+			typeName, certain = typ.Name, im.dot || typeParam(fn, typ.Name)
 		default:
 			continue
 		}
-		name := fn.Name.Name
 		for _, kind := range [...]goCase{{name: "Test", typeName: "T"}, {name: "Fuzz", typeName: "F"}} {
 			if typeName != kind.typeName || !strings.HasPrefix(name, kind.name) {
 				continue
 			}
-			goTest, rulesGo := goTestName(name, kind.name), selector && fn.Type.Results == nil
+			goTest := goTestName(name, kind.name) && (!generic || name == "TestMain")
+			rulesGo := selector && fn.Type.Results == nil
 			switch {
 			case !goTest && !rulesGo:
 			case certain:
@@ -365,19 +352,34 @@ func goCases(f *ast.File) (sure []string, open []goCase) {
 	return sure, open
 }
 
+// typeParam reports whether name is a type parameter of fn, which is testing's type where a compiler
+// instantiates fn in the generated list of cases (Go 1.27.5 stops with an internal compiler error).
+func typeParam(fn *ast.FuncDecl, name string) bool {
+	if fn.Type.TypeParams == nil {
+		return false
+	}
+	for _, field := range fn.Type.TypeParams.List {
+		if slices.ContainsFunc(field.Names, func(id *ast.Ident) bool { return id.Name == name }) {
+			return true
+		}
+	}
+	return false
+}
+
 // declared reads the test files to read, each ended by a NUL byte. It writes a line
-// "<file>\t<case>" for each case that each test file declares, whatever its build constraint, in the
-// order of the input: the Go cases a repository still has. A case is one that the pinned rules_go
-// test main or go test runs, since some targets build their binary with go test -c:
-// bazel/casecap/prune_stale.py and the stale row check read that. Neither builds a file whose name
-// starts with a dot, or with _ other than _cgo (which the rules_go builder compiles unread), so
-// declared reads none. A case whose parameter does not name testing's type through its file's own
-// import of testing counts unless the census is sure that no build of the file makes it testing's:
-// it reads nothing but the file, since go test can build any Go file of the directory, whatever its
-// build constraint, and a Bazel target names its own sources and the packages it imports. So such a
-// case counts in a file that a build constraint or its name can leave out, and elsewhere unless the
-// file's own declarations show its type is not testing's (see notTesting). A test file that does not
-// parse stops it, since a case it holds would then be missed.
+// "<file>\t<case>" for each case that each test file declares, whatever its build constraint, in
+// the order of the input: the Go cases a repository still has. A case is one that the pinned
+// rules_go test main or go test runs, since some targets build their binary with go test -c:
+// bazel/casecap/prune_stale.py and the stale row check read that. Neither compiles a file whose
+// name starts with a dot, or with _ other than _cgo (the rules_go builder compiles a _cgo source
+// whatever its build constraint), so declared skips each. A case whose parameter does not name
+// testing's type through its file's own import of testing counts unless the census is sure that no
+// build of the file makes it testing's: it reads nothing but the file, since go test can build any
+// Go file of the directory, whatever its build constraint, and a Bazel target names its own sources
+// and the packages it imports. So such a case counts in a file that a build constraint or its name
+// can leave out, and elsewhere unless the file's own declarations show its type is not testing's
+// (see notTesting). A test file that does not parse stops it, since a case it holds would then be
+// missed.
 func declared(in io.Reader, out io.Writer) error {
 	data, err := io.ReadAll(in)
 	if err != nil {
@@ -417,7 +419,15 @@ func declared(in io.Reader, out io.Writer) error {
 						names = append(names, oc.name)
 					}
 				}
-				found[i] = read{p: sourceOf(f), sure: sure, open: names}
+				// The target census takes each *X.T; here the file-local proof decides Test and Fuzz
+				// membership, and sourceOf only sets their order and adds the examples.
+				p, cases := sourceOf(f), map[string]bool{}
+				for _, name := range slices.Concat(sure, names) {
+					cases[name] = true
+				}
+				noCase := func(name string) bool { return !cases[name] }
+				p.tests, p.fuzz = slices.DeleteFunc(p.tests, noCase), slices.DeleteFunc(p.fuzz, noCase)
+				found[i] = read{p: p, sure: sure, open: names}
 			}
 		})
 	}
@@ -447,9 +457,9 @@ func declared(in io.Reader, out io.Writer) error {
 	return w.Flush()
 }
 
-// goIgnores reports whether go test and the rules_go builder skip the Go file at path whatever the
-// build: its name starts with a dot, or with _ other than _cgo (matchFile in go/build, and readFileInfo
-// in the rules_go builder, which takes a _cgo source unread).
+// goIgnores reports whether go test and the rules_go builder compile the Go file at path in no build:
+// its name starts with a dot, or with _ other than _cgo (matchFile in go/build; readFileInfo in the
+// rules_go builder scans the imports of such a file, and takes a _cgo source without MatchFile).
 func goIgnores(path string) bool {
 	base := filepath.Base(path)
 	return strings.HasPrefix(base, ".") || (strings.HasPrefix(base, "_") && !strings.HasPrefix(base, "_cgo"))

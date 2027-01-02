@@ -7,12 +7,12 @@ command. It removes each such row and its line in the target's cap fragment.
 The Go census (bazel/casecap/census/main.go -declared) parses each tracked *_test.go of the working
 tree, whatever its build constraint, and takes a case as the pinned rules_go test main or go test
 does. A deletion that is not committed yet counts, and text in a string or a comment is no case. A
-file whose name starts with a dot, or with _ other than _cgo, declares nothing, since neither builds
+file whose name starts with a dot, or with _ other than _cgo, declares nothing, since neither compiles
 it. A case whose parameter does not name testing's type through its file's own import of testing
 counts unless the file alone shows that no build makes it testing's. The command reads the table
 with the inventory's parser, and checks all it will write before it writes anything. It refuses,
 and changes nothing, when it cannot read the declared cases or reads none (a tracked *_test.go
-outside a sparse checkout among them); when the inventory's parser
+whose name it reads outside a sparse checkout, among them); when the inventory's parser
 rejects the table; when a path to the table or a fragment passes through a symbolic link; when a
 fragment of a target with a stale row is not exactly the lines of that target's rows in the table,
 as the inventory requires; when removing the rows would leave a fragment empty (the target's BUILD
@@ -93,7 +93,7 @@ def declared_go_cases(root):
             f"declared Go cases UNKNOWN: git ls-files exited {listed.returncode}: "
             f"{listed.stderr.decode(errors='replace').strip()}"
         )
-    # Neither go test nor the rules_go builder reads a file whose name starts with a dot, or with _
+    # Neither go test nor the rules_go builder compiles a file whose name starts with a dot, or with _
     # other than _cgo, so it declares no case.
     entries = [
         (tag, name) for tag, _, name in (entry.partition(b" ") for entry in listed.stdout.split(b"\0") if entry)
