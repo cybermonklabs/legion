@@ -344,6 +344,15 @@ PY
       printf '%s\n' "$projects" >"$work/broker-has"
       note "the agents' pods have $projects now"
     fi
+    if [ -e "$work/native-stores-anew" ]; then
+      rm -f "$work/native-stores-anew"
+      code=0
+      "$work/bin/topologyrun" apply --servers "$native_servers" --set native --token-file "$work/topology-token" --max-store-bytes 268435456 --admit-wait 60s --placement-wait 180s \
+        >"$evidence/logs/topology-again.log" 2>&1 || code=$?
+      { printf '%s\n' "$code"; tail -c 1500 "$evidence/logs/topology-again.log"; } >"$work/native-stores-made.tmp"
+      mv "$work/native-stores-made.tmp" "$work/native-stores-made"
+      note "the topology job ran again for the native servers and ended with $code"
+    fi
     sleep 1 &
     wait "$!"
   done
