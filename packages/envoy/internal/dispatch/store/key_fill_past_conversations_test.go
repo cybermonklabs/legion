@@ -41,11 +41,12 @@ func TestTheFillOfTheReleaseBeforeEndsPastConversations(t *testing.T) {
 	changeRow(t, database, `insert into user_agent_reply_read (login, session_id, reply_id) values ('carol', 's1', $1)`, read)
 
 	tables := []string{"user_agent_comment_thread_dismissed", "user_agent_reply_read", "user_agent_thread_dismissed", "user_threads"}
+	earlier := leftThrough(RowSecurityClasses, "")
 	unkey := func(tables ...string) {
 		t.Helper()
 		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 			for _, table := range tables {
-				if err := inReplicaRole(ctx, tx, `update public.`+table+` set `+strings.Join(RowSecurityClasses.KeyColumns(table), " = null, ")+` = null`); err != nil {
+				if err := inReplicaRole(ctx, tx, `update public.`+table+` set `+strings.Join(earlier.KeyColumns(table), " = null, ")+` = null`); err != nil {
 					return err
 				}
 			}
@@ -59,7 +60,6 @@ func TestTheFillOfTheReleaseBeforeEndsPastConversations(t *testing.T) {
 	}
 	changeRow(t, database, `update key_fills set started_at = now(), done_at = now() where table_name <> all($1)`, tables)
 	unkey(tables...)
-	earlier := leftThrough(RowSecurityClasses, "")
 	fill := holdKeyFillOf(t, database, earlier, slices.DeleteFunc(earlier.keyFills(), func(fill keyFill) bool { return !slices.Contains(tables, fill.table) }))
 
 	if err := database.MigrateThrough(ctx, conversationsLastVersion); err != nil {

@@ -38,7 +38,7 @@ begin
     join pg_catalog.pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public'
       and p.proname ~ '_row_security_(stamp|propagate)$'
-      and p.prosrc ~ '\m(messages|message_[a-z_]+|question_message|user_agent_thread_dismissed)\M'
+      and p.prosrc ~ '\m(messages|message_[a-z_]+|question_message)\M'
   loop
     execute format('drop function %s cascade', v_function);
   end loop;
@@ -514,7 +514,7 @@ end;
 $going_inputs$;
 
 drop table message_block_refs, message_blocks, message_block_state, message_send_request_keys,
-  user_agent_thread_dismissed, message_deliveries, messages cascade;
+  message_deliveries, messages cascade;
 alter table post_body_history drop column message_id;
 alter table going_request_posts drop column message_id;
 alter table ask_rewrites drop column question_message;
@@ -523,7 +523,7 @@ alter table item_person_mentions drop column message_id;
 
 drop function write_comment_of_message(), write_comment_history_of_message(), write_comment_person_of_message(),
   write_comment_attempt_of_message(), write_message_attempt_of_comment(), delete_message_of_comment(),
-  write_comment_dismissal_of_message(), write_comment_send_key_of_message(), write_comment_source_of_message(),
+  write_comment_send_key_of_message(), write_comment_source_of_message(),
   name_question_comment_of_message(), name_recipient_of_older_reply(), comment_message_delete(uuid, timestamptz, jsonb),
   message_comment_delete(uuid, timestamptz, jsonb), message_comments_make(uuid[]), message_thread_session(uuid),
   message_thread_head(uuid), message_bridge_enter();
@@ -532,6 +532,5 @@ drop function if exists backlink_mark_message_block_refs();
 drop function if exists backlink_mark_message_blocks();
 drop function if exists refs_decisions_forms_owe_inserted_message_block_refs();
 drop function if exists refs_forms_owe_deleted_message_block_refs();
-drop function if exists user_agent_thread_dismissed_clear();
 drop function if exists messages_scope_marks();
 drop function if exists user_threads_message();

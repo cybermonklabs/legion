@@ -342,8 +342,23 @@ var declaredRowSecurityClasses = cloneRowSecurityClasses(RowSecurityClasses)
 var droppedTables = RowSecurityList{
 	"search_builtin_ranking":          {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
 	"task_run_starts_fill_unreadable": {Class: RowSecurityServer, Holds: "a document version whose text or tasks an earlier release's fill of task run starts could not read, with the class of the error"},
-	"word_records_cursor":             {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+	"user_agent_comment_thread_dismissed": {
+		Class: RowSecurityLink, Parents: from{commentOf("comment_id")}, Targets: secondProjectsOf(from{commentOf("comment_id")}), EachTarget: true, KeysOfParent: true,
+		MeetsInOneRow: "the statement takes one person's threads, and a comment gives its keys to one row of each person",
+		Leaving:       dismissedConversationsLeave, Surface: "content", Activated: true, GeneratorMarks: markedOnePlan,
+	},
+	"user_agent_thread_dismissed": {
+		Class: RowSecurityLink, Parents: from{messageOf("message_id")}, Targets: secondProjectsOf(from{messageOf("message_id")}), EachTarget: true,
+		MeetsInOneRow: "the statement takes one person's threads, and a message gives its keys to one row of each person",
+		Leaving:       dismissedConversationsLeave, Surface: "content", Activated: true, GeneratorMarks: markedOnePlan,
+	},
+	"word_records_cursor": {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
 }
+
+const dismissedConversationsLeave = "20270102084506_dismissed_conversations_leave_the_key_fill"
+
+// markedOnePlan is what the init functions set for each table with a stamp in onePlanFunctions.
+var markedOnePlan = GeneratorMarks{onePlan: true, primaryKeyRead: true}
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {

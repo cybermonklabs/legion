@@ -19,6 +19,15 @@ const movedFirstPost = "00000000-0000-0000-0000-000000000001"
 
 func movedPostsBeforeTheCopy(t *testing.T) (*store.Store, storetest.MessageShapes) {
 	t.Helper()
+	database, shapes := movedPostsBeforeTheirMigrations(t)
+	if err := database.Migrate(context.Background()); err != nil {
+		t.Fatalf("apply this release's migrations: %v", err)
+	}
+	return database, shapes
+}
+
+func movedPostsBeforeTheirMigrations(t *testing.T) (*store.Store, storetest.MessageShapes) {
+	t.Helper()
 	ctx := context.Background()
 	database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
 	for _, statement := range []string{
@@ -40,9 +49,6 @@ func movedPostsBeforeTheCopy(t *testing.T) (*store.Store, storetest.MessageShape
 	})
 	if _, err := database.Pool.Exec(ctx, `update search_upkeep_state set marking = true, activated_at = now() where id`); err != nil {
 		t.Fatalf("activate the search upkeep, without which a later migration refuses the texts that wait: %v", err)
-	}
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply this release's migrations: %v", err)
 	}
 	return database, shapes
 }
@@ -94,8 +100,6 @@ const copiedDifferences = `
 			is not distinct from (select jsonb_agg(jsonb_build_array(r.to_kind, r.to_id, r.kind) order by r.to_id) from refs r where r.from_kind = 'comment' and r.from_id = m.id::text)),
 		('persons', (select jsonb_agg(p.login order by p.login) from item_person_mentions p where p.message_id = m.id)
 			is not distinct from (select jsonb_agg(p.login order by p.login) from item_person_mentions p where p.comment_id = m.id)),
-		('dismissals', (select jsonb_agg(jsonb_build_array(d.login, d.dismissed_at)) from user_agent_thread_dismissed d where d.message_id = m.id)
-			is not distinct from (select jsonb_agg(jsonb_build_array(d.login, d.dismissed_at)) from user_agent_comment_thread_dismissed d where d.comment_id = m.id)),
 		('send key', (select k.send_request_key from message_send_request_keys k where k.message_id = m.id)
 			is not distinct from (select k.send_request_key from comment_send_request_keys k where k.comment_id = m.id)),
 		('going request', (select jsonb_agg(g.request_id) from going_request_posts g where g.message_id = m.id)
@@ -146,27 +150,34 @@ func TestTheCopyMakesTheCommentOfEachShapeOfAMessage(t *testing.T) {
 	}
 }
 
-// TestTheCopyBringsADismissalIntoThreads runs the copy after every migration, as a deployment does that takes two releases in
-// one step. In the control the older table passes no dismissal on.
+// TestTheCopyBringsADismissalIntoThreads runs the copy after the migrations that move the dismissals into user_threads, as a
+// deployment does that takes two releases in one step. The later migrations then drop the older tables. In the control the
+// older table passes no dismissal on, and they stop.
 func TestTheCopyBringsADismissalIntoThreads(t *testing.T) {
 	t.Parallel()
 	for _, passesOn := range []bool{true, false} {
 		t.Run(fmt.Sprintf("the older table passes a dismissal on: %t", passesOn), func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			database, shapes := movedPostsBeforeTheCopy(t)
+			database, shapes := movedPostsBeforeTheirMigrations(t)
+			root := shapes[storetest.ShapeAnsweredDirect][0]
+			if _, err := database.Pool.Exec(ctx, `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('alice', $1, '2026-12-02Z')`, root); err != nil {
+				t.Fatal(err)
+			}
+			if err := storetest.MigrateThrough(ctx, database, conversationsLastVersion); err != nil {
+				t.Fatal(err)
+			}
 			if !passesOn {
 				if _, err := database.Pool.Exec(ctx, `alter table user_agent_comment_thread_dismissed disable trigger user_threads_of_conversation_dismissal`); err != nil {
 					t.Fatal(err)
 				}
 			}
 			storetest.CopyMovedPosts(t, database)
-			if apart := storetest.ConversationsApart(t, database); (len(apart) == 0) != passesOn {
-				t.Errorf("after the copy the two sides differ for %q", apart)
+			if err := database.Migrate(ctx); (err == nil) != passesOn || err != nil && !strings.Contains(err.Error(), "1 dismissed conversations differ") {
+				t.Errorf("the later migrations end with %v, want them done %t", err, passesOn)
 			}
 			held := queryOne[bool](t, ctx, database, "the dismissal", `select exists (
-				select from user_threads held join user_agent_thread_dismissed old on old.message_id = held.thread_id and old.login = held.login
-				where held.thread_id = $1 and held.dismissed_at = old.dismissed_at and held.agent_session_id = 's-moved-two')`, shapes[storetest.ShapeDismissedDirect][0])
+				select from user_threads where login = 'alice' and thread_id = $1 and dismissed_at = '2026-12-02Z' and agent_session_id = 's-moved-two')`, root)
 			if held != passesOn {
 				t.Errorf("user_threads holds the dismissal of the message's conversation %t, want %t", held, passesOn)
 			}

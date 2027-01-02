@@ -52,7 +52,6 @@ var bridgeTriggers = []struct{ table, name string }{
 	{"post_body_history", "write_comment_history_of_message"},
 	{"item_person_mentions", "write_comment_person_of_message"},
 	{"message_deliveries", "write_comment_attempt_of_message"},
-	{"user_agent_thread_dismissed", "write_comment_dismissal_of_message"},
 	{"message_send_request_keys", "write_comment_send_key_of_message"},
 	{"going_request_posts", "write_comment_source_of_message"},
 	{"ask_rewrites", "name_question_comment_of_message"},

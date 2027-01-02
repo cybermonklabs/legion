@@ -9,12 +9,11 @@ import (
 )
 
 // A direct conversation whose root is a comment comes back to the Inbox of each person who
-// dismissed it when its session replies, as one whose root is a message does
-// (user_agent_thread_dismissed_clear): while no project is private, the session's reply deletes
-// every mark of its root in the reply's own transaction, wherever in the thread it replies. The
-// mark of a limited member stays and names the reply, since only a read can tell whether they may
-// read it. A reply by the person, the root's own insert, and a session's reply in another
-// conversation leave the marks where they are.
+// dismissed it when its session replies: while no project is private, the session's reply ends every
+// dismissal of its root in the reply's own transaction, wherever in the thread it replies. The
+// dismissal of a limited member stays and leaves the reply out, since only a read can tell whether
+// they may read it. A reply by the person, the root's own insert, and a session's reply in another
+// conversation leave the dismissals as they are.
 func TestASessionsReplyClearsItsDirectThreadsDismissal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -32,13 +31,14 @@ func TestASessionsReplyClearsItsDirectThreadsDismissal(t *testing.T) {
 	dismiss := func(root string, logins ...string) {
 		t.Helper()
 		for _, login := range logins {
-			exec("dismiss "+root+" for "+login, `insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at)
-				values ($1, $2, now()) on conflict do nothing`, root, login)
+			exec("dismiss "+root+" for "+login, `insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
+				select $2, id, 'comment', direct_session_id, created_at, now() from comments where id = $1
+				on conflict (login, thread_id) do update set dismissed_at = excluded.dismissed_at`, root, login)
 		}
 	}
 	dismissed := func(root string) []string {
 		t.Helper()
-		rows, err := store.Pool.Query(ctx, `select login from user_agent_comment_thread_dismissed where comment_id = $1 order by login`, root)
+		rows, err := store.Pool.Query(ctx, `select login from user_threads where thread_id = $1 and dismissed_at is not null order by login`, root)
 		if err != nil {
 			t.Fatalf("read the marks of %s: %v", root, err)
 		}
@@ -103,16 +103,11 @@ func TestASessionsReplyClearsItsDirectThreadsDismissal(t *testing.T) {
 	if got := dismissed(other); !slices.Equal(got, []string{"carol"}) {
 		t.Errorf("after two replies the thread is dismissed for %v, want carol, a limited member", got)
 	}
-	for _, mark := range []string{
-		`user_agent_comment_thread_dismissed where comment_id = $1 and login = 'carol'`,
-		`user_threads where thread_id = $1 and login = 'carol' and dismissed_at is not null`,
-	} {
-		var uncovered []string
-		if err := store.Pool.QueryRow(ctx, `select uncovered::text[] from `+mark, other).Scan(&uncovered); err != nil {
-			t.Fatalf("read the mark of a limited member from %s: %v", mark, err)
-		}
-		if !slices.Equal(uncovered, replies) {
-			t.Errorf("the mark of a limited member in %s leaves out %v, want the two replies %v", mark, uncovered, replies)
-		}
+	var uncovered []string
+	if err := store.Pool.QueryRow(ctx, `select uncovered::text[] from user_threads where thread_id = $1 and login = 'carol'`, other).Scan(&uncovered); err != nil {
+		t.Fatalf("read the dismissal of a limited member: %v", err)
+	}
+	if !slices.Equal(uncovered, replies) {
+		t.Errorf("the dismissal of a limited member leaves out %v, want the two replies %v", uncovered, replies)
 	}
 }

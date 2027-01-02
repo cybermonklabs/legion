@@ -261,7 +261,6 @@ func belowDirectPost(id string) []belowPost {
 		{"comment_deliveries", `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1::uuid, 'session:direct-unplaced', 1, 'btw', 'sent')`, "comment_id = $1::uuid"},
 		{"comment_acceptances", `insert into comment_acceptances (comment_id) values ($1::uuid)`, "comment_id = $1::uuid"},
 		{"comment_send_request_keys", `insert into comment_send_request_keys (comment_id, send_request_key) values ($1::uuid, 'sent under')`, "comment_id = $1::uuid"},
-		{"user_agent_comment_thread_dismissed", `insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1::uuid, 'carol', now())`, "comment_id = $1::uuid"},
 		{"item_person_mentions", `insert into item_person_mentions (comment_id, login, writer) values ($1::uuid, 'erin', '{"kind":"user","id":"carol"}')`, "comment_id = $1::uuid"},
 		{"kept_delivery_expiries", `insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('kept-' || $1, 'reviewer', 'comment', $1::uuid)`, "post_id = $1::uuid"},
 		{"post_body_history", `insert into post_body_history (comment_id, body, edited_by) values ($1::uuid, 'old words', '{"kind":"user","id":"carol"}')`, "comment_id = $1::uuid"},

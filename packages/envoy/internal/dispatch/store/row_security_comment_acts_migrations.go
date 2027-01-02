@@ -12,6 +12,9 @@ import (
 // commentCopyTables are the server's own record of how far the copy of the messages, and what follows it, has come.
 var commentCopyTables = []string{"comment_block_texts_owed", "comment_parties_cursor", "moved_posts_copy"}
 
+// firstCommentActTables are the tables of 20270102002800_comment_act_tables, the one that a later file drops among them.
+var firstCommentActTables = slices.Concat(commentActTables, []string{"user_agent_comment_thread_dismissed"})
+
 func beforeCommentActs(classes RowSecurityList) RowSecurityList {
 	earlier := cloneRowSecurityClasses(classes)
 	events := earlier["events"]
@@ -22,7 +25,7 @@ func beforeCommentActs(classes RowSecurityList) RowSecurityList {
 		}
 	}
 	earlier["events"] = events
-	for _, name := range commentActTables {
+	for _, name := range firstCommentActTables {
 		earlier[name] = RowSecurityTable{Class: RowSecurityOpen, Surface: "content"}
 	}
 	return earlier
@@ -43,8 +46,8 @@ const commentActTablesHead = `-- 20270102002800_comment_act_tables.up.sql: what 
 -- neither table.
 `
 
-// RowSecurityCommentActTablesSQL renders the columns and the stamps of commentActTables, the stamp of events with
-// commentActTypes in it, and the policies of commentActTables and commentCopyTables.
+// RowSecurityCommentActTablesSQL renders the columns and the stamps of firstCommentActTables, the stamp of events with
+// commentActTypes in it, and the policies of firstCommentActTables and commentCopyTables.
 func RowSecurityCommentActTablesSQL() (string, error) {
 	classes := contentLeftThrough(RowSecurityClasses, "20270102002800_comment_act_tables")
 	changed, err := changedStatements(contentBeforeCommentActs(), classes)
@@ -52,7 +55,7 @@ func RowSecurityCommentActTablesSQL() (string, error) {
 		return "", err
 	}
 	var columns, grants, policies strings.Builder
-	for _, name := range commentActTables {
+	for _, name := range firstCommentActTables {
 		relation := pgx.Identifier{"public", name}.Sanitize()
 		var added, readable []string
 		for _, column := range rowSecurityStoredColumns(classes, name) {
@@ -62,9 +65,9 @@ func RowSecurityCommentActTablesSQL() (string, error) {
 		columns.WriteString("alter table " + relation + " " + strings.Join(added, ", ") + ";\n")
 		grants.WriteString("    grant select (" + strings.Join(readable, ", ") + ") on " + relation + " to dispatch_reader;\n")
 	}
-	tables := slices.Concat(commentActTables, commentCopyTables)
+	tables := slices.Concat(firstCommentActTables, commentCopyTables)
 	for _, name := range tables {
-		policy, err := rowSecurityPolicySQL(RowSecurityClasses, name)
+		policy, err := rowSecurityPolicySQL(classes, name)
 		if err != nil {
 			return "", err
 		}

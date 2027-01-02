@@ -337,14 +337,11 @@ func TestASessionsAnswerBringsBackADismissedConversation(t *testing.T) {
 	t.Parallel()
 	b := newMessageBridge(t)
 	id := b.message(nil, "session:s1", "Hello.", "")
-	b.exec(`insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1, 'alice', now())`, id)
+	b.exec(`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at) values ('alice', $1, 'comment', 's1', now(), now())`, id)
+	dismissed := `select count(*) from user_threads where thread_id = $1 and dismissed_at is not null`
+	b.want("the dismissals before the answer", "1", dismissed, id)
 	b.message(nil, "session:s1", "Hello back.", id)
-	dismissed := `select count(*) from user_agent_comment_thread_dismissed where comment_id = $1`
 	b.want("the dismissals after the answer", "0", dismissed, id)
-	b.exec(`insert into user_agent_thread_dismissed (message_id, login, dismissed_at) values ($1, 'alice', now())`, id)
-	b.want("the dismissals after the older build's", "1", dismissed, id)
-	b.exec(`delete from user_agent_thread_dismissed where message_id = $1`, id)
-	b.want("the dismissals after it took its own back", "0", dismissed, id)
 }
 
 // TestAPersonsReplyOfTheReleaseBeforeGoesToItsThreadsAgent: the reply reaches the agent that the
@@ -387,9 +384,6 @@ const (
 	olderOutcome = `update message_deliveries set command_outcome = $2, command_outcome_at = now()
 		where message_id = $1 and attempt = 1 and command_outcome is null`
 	olderErrorReport = `update message_deliveries set state = 'failed', error = 'The session stopped.' where message_id = $1 and attempt = 1`
-	olderDismissal   = `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('alice', $1, $2)
-		on conflict (login, message_id) do update set dismissed_at = excluded.dismissed_at
-		where user_agent_thread_dismissed.dismissed_at < excluded.dismissed_at`
 )
 
 // If this test fails because it is brittle, delete it.
@@ -455,79 +449,6 @@ func TestAnErrorReportOfTheReleaseBeforeLeavesAnAnsweredAttempt(t *testing.T) {
 	b.answerOfThisRelease(failed, "The answer after the report.")
 	b.want("the comment's attempt after a later answer", "sent", commentState, failed)
 	b.want("the message's attempt after a later answer", "sent", messageState, failed)
-}
-
-// If this test fails because it is brittle, delete it.
-func TestADismissalOfTheReleaseBeforeHidesOnlyWhatItsPageShowed(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	b := newMessageBridge(t)
-	const (
-		dismissed = `select string_agg(login || ' ' || to_char(dismissed_at at time zone 'utc', 'HH24:MI'), ', ') from user_agent_comment_thread_dismissed where comment_id = $1`
-		early     = "2026-12-28T10:00:00Z"
-		late      = "2026-12-28T11:00:00Z"
-		latest    = "2026-12-28T12:00:00Z"
-		thisMark  = `insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ('alice', $1, $2)
-			on conflict (comment_id, login) do update set dismissed_at = excluded.dismissed_at
-			where user_agent_comment_thread_dismissed.dismissed_at < excluded.dismissed_at`
-	)
-	conversation := func() string {
-		id := b.message(nil, "session:s1", "Hello.", "")
-		b.attempt(id, 1, "s1", "sent")
-		return id
-	}
-
-	shown := conversation()
-	b.message(nil, "session:s1", "An answer both pages show.", shown)
-	b.exec(olderDismissal, shown, early)
-	b.want("the dismissal of a conversation both pages show whole", "alice 10:00", dismissed, shown)
-	b.answerOfThisRelease(shown, "An answer after the dismissal.")
-	b.want("the dismissal after this release's later answer", "null", dismissed, shown)
-
-	unseen := conversation()
-	b.answerOfThisRelease(unseen, "An answer the older page does not show.")
-	b.exec(olderDismissal, unseen, early)
-	b.exec(olderDismissal, unseen, late)
-	b.want("the dismissal of a conversation whose answer the older page did not show", "null", dismissed, unseen)
-	b.copyEvery()
-	b.want("the dismissal after the copy passed the conversation", "null", dismissed, unseen)
-
-	own := conversation()
-	b.answerOfThisRelease(own, "An answer dismissed in this release.")
-	b.exec(thisMark, own, late)
-	b.exec(olderDismissal, own, early)
-	b.want("this release's dismissal after an earlier one of the release before", "alice 11:00", dismissed, own)
-	b.exec(olderDismissal, own, latest)
-	b.want("this release's dismissal after a later one of the release before", "alice 12:00", dismissed, own)
-
-	raced := conversation()
-	answering, err := b.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin this release's answer: %v", err)
-	}
-	defer func() { _ = answering.Rollback(ctx) }()
-	if _, err := answering.Exec(ctx, `insert into comments (direct_session_id, author, body, answers, reply_to)
-		values ('s1', '{"kind":"session","id":"s1"}', 'An answer not committed yet.', $1, $1)`, raced); err != nil {
-		t.Fatalf("this release's answer: %v", err)
-	}
-	pressed := make(chan error, 1)
-	go func() {
-		_, err := b.database.Pool.Exec(ctx, olderDismissal, raced, early)
-		pressed <- err
-	}()
-	answeringPID := int32(store.BackendPID(answering))
-	testwait.UntilBeforeAnswer(t, "the dismissal to wait for the open answer", "the dismissal", pressed, func() (bool, bool) {
-		waits := queryOne[bool](t, ctx, b.database, "who waits for the open answer",
-			`select exists (select from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))`, answeringPID)
-		return waits, waits
-	})
-	if err := answering.Commit(ctx); err != nil {
-		t.Fatalf("commit this release's answer: %v", err)
-	}
-	if err := testwait.Receive(t, "the dismissal to end", pressed); err != nil {
-		t.Fatalf("the dismissal of the release before: %v", err)
-	}
-	b.want("the dismissal that met an open answer", "null", dismissed, raced)
 }
 
 func TestAReplyFarDownAChainStaysInItsConversation(t *testing.T) {
@@ -681,16 +602,13 @@ func TestAWriteThatMeetsAnOpenCopyBatchReachesTheComment(t *testing.T) {
 	copied := `select count(*) from comments where moved`
 	b.exec(`alter table messages disable trigger write_comment_of_message`)
 	b.exec(`alter table message_deliveries disable trigger write_comment_attempt_of_message`)
-	b.exec(`alter table user_agent_thread_dismissed disable trigger write_comment_dismissal_of_message`)
-	ids := make([]string, 6)
+	ids := make([]string, 5)
 	for index := range ids {
 		ids[index] = b.message(nil, "session:s1", fmt.Sprintf("Message %d.", index), "")
 		b.attempt(ids[index], 1, "s1", "pending")
 	}
-	b.exec(`insert into user_agent_thread_dismissed (message_id, login, dismissed_at) values ($1, 'alice', now())`, ids[4])
 	b.exec(`alter table messages enable trigger write_comment_of_message`)
 	b.exec(`alter table message_deliveries enable trigger write_comment_attempt_of_message`)
-	b.exec(`alter table user_agent_thread_dismissed enable trigger write_comment_dismissal_of_message`)
 	b.want("the comments before the copy", "0", copied)
 
 	batch, err := b.database.Pool.Begin(ctx)
@@ -712,8 +630,7 @@ func TestAWriteThatMeetsAnOpenCopyBatchReachesTheComment(t *testing.T) {
 		{ids[1], []string{`update message_deliveries set state = 'sent' where message_id = $1`}},
 		{ids[2], []string{`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 2, 'btw', 's1', 'pending')`}},
 		{ids[3], []string{`update messages set body = '', deleted_at = now(), deleted_by = '{}' where id = $1`}},
-		{ids[4], []string{`delete from user_agent_thread_dismissed where message_id = $1`}},
-		{ids[5], []string{`insert into messages (author, body, target, in_reply_to) values ('{"kind":"session","id":"s1"}', 'An answer.', 'session:s1', $1)`}},
+		{ids[4], []string{`insert into messages (author, body, target, in_reply_to) values ('{"kind":"session","id":"s1"}', 'An answer.', 'session:s1', $1)`}},
 	}
 	ended := make(chan error, len(writes))
 	for _, write := range writes {
@@ -747,9 +664,8 @@ func TestAWriteThatMeetsAnOpenCopyBatchReachesTheComment(t *testing.T) {
 	b.want("the settled attempt", "session:s1 1 sent", commentAttempts, ids[1])
 	b.want("the second attempt", "session:s1 1 pending, session:s1 2 pending", commentAttempts, ids[2])
 	b.want("the deleted comment", "", commentBody, ids[3])
-	b.want("the dismissal taken back", "0", `select count(*) from user_agent_comment_thread_dismissed where comment_id = $1`, ids[4])
-	b.want("the answer", "An answer.", `select body from comments where answers = $1::uuid`, ids[5])
-	b.want("the comments after the copy", "7", copied)
+	b.want("the answer", "An answer.", `select body from comments where answers = $1::uuid`, ids[4])
+	b.want("the comments after the copy", "6", copied)
 }
 
 func awaitLockWaits(t *testing.T, ctx context.Context, database *store.Store, count int) {

@@ -33,6 +33,9 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		RowSecurityClasses["user_agent_read"].Leaving: func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses["user_agent_read"].Leaving) },
 		RowSecurityClasses[askSnoozes].Leaving:        func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[askSnoozes].Leaving) },
 		dismissedConversationsLeave:                   func() (string, error) { return RowSecurityLeavingSQL(dismissedConversationsLeave) },
+		RowSecurityClasses["user_agent_reply_read"].Leaving: func() (string, error) {
+			return RowSecurityLeavingSQL(RowSecurityClasses["user_agent_reply_read"].Leaving)
+		},
 	} {
 		sql, err := render()
 		if err != nil {

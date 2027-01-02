@@ -8,7 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -43,4 +45,15 @@ func queueOwnAgentReplyRootLock(b *store.WriteBatch, root string) {
 	b.QueueLockWait("lock the Agent thread root", ownAgentReplyLockRoot, root)
 }
 
-var ownAgentReplyMarksRead, seenOwnAgentReplyMarksRead = core.OwnAgentReplyMarks(""), core.OwnAgentReplyMarks("$5")
+var ownAgentReplyMarksRead, seenOwnAgentReplyMarksRead = ownAgentReplyMarks(""), ownAgentReplyMarks("$5")
+
+// ownAgentReplyMarks marks the replies under the post $4, a conversation of the person $1 with an agent, as read where the
+// request of the person's own reply may read them. $1 and $2 both hold their canonical login, and $3 is null.
+func ownAgentReplyMarks(viewer string) string {
+	shown := "true"
+	if viewer != "" {
+		shown = inboxsql.ReplyRead("reply", "root.session_id", viewer)
+	}
+	return marks.ReadConversationsSQL(inboxsql.ConversationReads(
+		`array(select c.id from comments c where c.id = $4 and `+inboxsql.MyAgentRootFilter("c")+`)`, shown, viewer))
+}

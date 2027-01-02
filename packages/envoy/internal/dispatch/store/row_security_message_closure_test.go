@@ -91,7 +91,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		"ask_block_refs", "block_refs", "broadcasts", "comment_block_refs", "delivery_intents", "embedding_window_states", "embeddings",
 		"events", "going_events", "going_request_posts", "going_request_sources", "graph_nodes", "graph_tuples", "item_person_mentions",
 		"kept_delivery_expiries", "message_block_refs", "message_block_state", "message_blocks", "message_deliveries", "message_send_request_keys",
-		"messages", "post_body_history", "refs", "request_keys", "search_items", "search_text_versions", "user_agent_thread_dismissed", "user_threads",
+		"messages", "post_body_history", "refs", "request_keys", "search_items", "search_text_versions", "user_threads",
 		"workflow_tuples", "write_suggestions",
 	}
 	var canonical []string
@@ -151,8 +151,6 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		{"search_text_versions", "text version", `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 			values ('message', $1, 'ALPHA', 1, 1, now(), 'filled summary', 'row', ''::tsvector)`,
 			`where kind = 'message' and id = '` + closureMessage + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{closureMessage}},
-		{"user_agent_thread_dismissed", "dismissal", `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('erin', $1::uuid, now())`,
-			`where message_id = '` + closureMessage + `' and login = 'erin'`, alpha, alpha, []any{closureMessage}},
 		{"user_threads", "thread", `insert into user_threads (login, thread_id, kind, project_key, read_through)
 			values ('erin', $1::uuid, 'message', 'ALPHA', now()) on conflict (login, thread_id) do update set read_through = excluded.read_through`,
 			`where thread_id = '` + closureMessage + `' and login = 'erin'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{closureMessage}},
@@ -274,7 +272,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		t.Fatal(err)
 	}
 	wantUpdated := slices.DeleteFunc(append(slices.Clone(names), "going_requests"), func(name string) bool {
-		return slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys", "user_agent_thread_dismissed"}, name)
+		return slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys"}, name)
 	})
 	slices.Sort(wantUpdated)
 	slices.Sort(updated)
@@ -300,7 +298,6 @@ func TestRequiredMessageStampsWaitForLateProtectionAndCloseRowsOfMissingSources(
 		required             bool
 	}{
 		{"message_send_request_keys", `insert into message_send_request_keys (message_id, send_request_key) values ($1::uuid, 'late-stamp')`, `where send_request_key = 'late-stamp'`, true},
-		{"user_agent_thread_dismissed", `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('erin', $1::uuid, now())`, `where login = 'erin'`, true},
 		{"embedding_window_states", `insert into embedding_window_states (kind, owner_key, block_state) values ('message_block', 'message/' || $1, 'late-stamp')`, `where block_state = 'late-stamp'`, false},
 	} {
 		t.Run(child.table, func(t *testing.T) {

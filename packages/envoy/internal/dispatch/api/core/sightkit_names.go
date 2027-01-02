@@ -414,10 +414,6 @@ func OutsideProjectScopeError(covers sightkit.ProjectTie) *apicode.Refused {
 	return sightkit.OutsideProjectScopeError(covers)
 }
 
-func OwnAgentReplyMarks(viewer string) string {
-	return sightkit.OwnAgentReplyMarks(viewer)
-}
-
 func OwnerForArtifact(artifact model.Artifact) sightkit.Owner {
 	return sightkit.OwnerForArtifact(artifact)
 }

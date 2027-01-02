@@ -392,9 +392,12 @@ func RowSecurityOwedTables() []string {
 	return tables
 }
 
-// KeyFillStepsEnded says whether every step of the key fill that this release knows has its done_at.
+// KeyFillStepsEnded says whether every step of the key fill that this release knows has its done_at, and so has each row of a
+// table that left the key fill. A pass ends such a row, which a restore can open again.
 func (s *Store) KeyFillStepsEnded(ctx context.Context) (ended bool, err error) {
-	if err := s.Pool.QueryRow(ctx, `select not exists (select `+fromKeyFillStepsLeft+`)`, keyFillSteps()).Scan(&ended); err != nil {
+	if err := s.Pool.QueryRow(ctx, `select not exists (select `+fromKeyFillStepsLeft+`)
+		and not exists (select from public.key_fills where table_name = any($2::text[]) and done_at is null)`,
+		keyFillSteps(), tablesWithoutAStep(RowSecurityClasses)).Scan(&ended); err != nil {
 		return false, fmt.Errorf("read whether the key fill's steps have ended: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}
 	return ended, nil
@@ -441,16 +444,22 @@ func endKeyFillStep(step string) string {
 			next_block = 0, stale = 0, unsourced = 0`
 }
 
+// tablesWithoutAStep are the tables that left the key fill, and the names of earlier tables that are views now.
+func tablesWithoutAStep(classes RowSecurityList) []string {
+	var tables []string
+	for name, table := range classes {
+		if table.Leaving != "" || table.View {
+			tables = append(tables, name)
+		}
+	}
+	return tables
+}
+
 // endStepsOfLeavingTables ends each row of key_fills that a restore opened again although no step walks its table any more:
 // the table left the key fill, or its name is a view now. It also takes the rows of such a table out of waits_for, because no
 // batch walks over them again.
 func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
-	var leaving []string
-	for name, table := range classes {
-		if table.Leaving != "" || table.View {
-			leaving = append(leaving, name)
-		}
-	}
+	leaving := tablesWithoutAStep(classes)
 	if len(leaving) == 0 {
 		return nil
 	}

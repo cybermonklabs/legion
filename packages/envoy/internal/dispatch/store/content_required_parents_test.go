@@ -118,11 +118,6 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 			insert:  `insert into reference_excerpt_owed (artifact_id, version) values ($1, 1)`,
 			sources: []source{documentSource},
 		},
-		{
-			table: "user_agent_thread_dismissed", project: "SEEDA",
-			insert:  `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('carol', $1, now())`,
-			sources: []source{messageSource},
-		},
 	} {
 		t.Run(test.table, func(t *testing.T) {
 			args := make([]any, len(test.sources))

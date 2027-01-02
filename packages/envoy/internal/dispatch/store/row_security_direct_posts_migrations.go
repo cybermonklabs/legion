@@ -205,8 +205,8 @@ revoke all on function public.%[1]s_row_security_stamp() from public;
 // standingContentTables leaves out the tables that an earlier file drops.
 func standingContentTables() []string {
 	return slices.DeleteFunc(contentSQLTables(), func(name string) bool {
-		_, dropped := droppedTables[name]
-		return dropped
+		table, dropped := droppedTables[name]
+		return dropped && table.Leaving == ""
 	})
 }
 

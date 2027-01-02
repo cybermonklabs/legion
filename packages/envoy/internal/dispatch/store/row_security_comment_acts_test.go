@@ -11,8 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// TestWhatBecameOfAHiddenCommentIsForItsReaders: a row that says who took a comment, under which key it was sent or who put
-// its thread away tells of the comment, and so does an event of an agent that took it or gave it back. The post of a hidden
+// TestWhatBecameOfAHiddenCommentIsForItsReaders: a row that says who took a comment or under which key it was sent tells of
+// the comment, and so does an event of an agent that took it or gave it back. The post of a hidden
 // conversation and the comment on a hidden issue have such rows, and an outsider reads none of them. A public issue's comment
 // is the measure: the outsider reads its rows. A third project keeps the member of the private one from reading everything.
 func TestWhatBecameOfAHiddenCommentIsForItsReaders(t *testing.T) {
@@ -41,7 +41,6 @@ func TestWhatBecameOfAHiddenCommentIsForItsReaders(t *testing.T) {
 		for _, row := range []struct{ what, insert, table, where string }{
 			{"who took it", `insert into comment_acceptances (comment_id) values ($1::uuid)`, "comment_acceptances", "comment_id = $1::uuid"},
 			{"its key", `insert into comment_send_request_keys (comment_id, send_request_key) values ($1::uuid, 'sent under')`, "comment_send_request_keys", "comment_id = $1::uuid"},
-			{"who put it away", `insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1::uuid, 'carol', now())`, "user_agent_comment_thread_dismissed", "comment_id = $1::uuid"},
 			{"the event of its taking", `insert into events (issue_key, type, actor, payload, notify, seq) select issue_key, 'comment.accepted', '{"kind":"session","id":"direct-private"}',
 				jsonb_build_object('comment_id', $1::text, 'attempt', 1, 'target', 'session:direct-private'), false, 1 from comments where id = $1::uuid`, "events", "type = 'comment.accepted' and payload ->> 'comment_id' = $1::text"},
 			{"the event of its return", `insert into events (issue_key, type, actor, payload, notify, seq) select issue_key, 'comment.withdrawn', '{"kind":"session","id":"direct-private"}',
@@ -68,7 +67,6 @@ func writeAComment(t *testing.T, request *Pool, id, home, of string) error {
 		{"keep its key", `insert into comment_send_request_keys (comment_id, send_request_key) values ($1::uuid, 'sent under')`},
 		{"try to deliver", `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1::uuid, 'session:direct-private', 1, 'btw', 'sent')`},
 		{"take", `insert into comment_acceptances (comment_id) values ($1::uuid)`},
-		{"put away", `insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1::uuid, 'carol', now())`},
 		{"keep the text before the change", kept},
 		{"change", `update comments set body = 'Changed.', edited_at = now() where id = $1::uuid`},
 		{"keep the text before the deletion", kept},

@@ -6,11 +6,9 @@ import "slices"
 // it, as comment.delivery does.
 var commentActTypes = []string{"comment.accepted", "comment.withdrawn"}
 
-// commentActTables hold what became of one comment: that somebody took it, the key that it was sent under, and who put its
-// thread away. They name nothing else.
-var commentActTables = []string{"comment_acceptances", "comment_send_request_keys", "user_agent_comment_thread_dismissed"}
-
-const dismissedConversationsLeave = "20270102084506_dismissed_conversations_leave_the_key_fill"
+// commentActTables hold what became of one comment: that somebody took it, and the key that it was sent under. They name
+// nothing else.
+var commentActTables = []string{"comment_acceptances", "comment_send_request_keys"}
 
 func judgedBeforeCommentActs() []string {
 	return slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool { return slices.Contains(commentActTypes, kind) })
@@ -31,10 +29,6 @@ func placeCommentActs(classes RowSecurityList) {
 	classes["events"] = events
 	for _, name := range commentActTables {
 		table := RowSecurityTable{Class: RowSecurityLink, Parents: from{commentOf("comment_id")}, EachTarget: true, KeysOfParent: true, Surface: "content", Activated: true}
-		if name == "user_agent_comment_thread_dismissed" {
-			table.MeetsInOneRow = "the statement takes one person's threads, and a comment gives its keys to one row of each person"
-			table.Leaving = dismissedConversationsLeave
-		}
 		table.giveTargets(name, secondProjectsOf(table.Parents))
 		classes[name] = table
 	}
