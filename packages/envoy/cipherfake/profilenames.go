@@ -17,7 +17,7 @@ func ProfileNames() map[string]bool {
 		"9X_STAGE":               false,
 		"github_merge_bot_STAGE": false,
 		"github.scratch_STAGE":   false,
-		"GITHUB-X_STAGE":         false,
+		"GITHUB-X_STAGE":         true,
 		"GITHUB X_STAGE":         false,
 	}
 }
