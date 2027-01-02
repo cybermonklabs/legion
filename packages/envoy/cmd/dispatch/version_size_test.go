@@ -33,6 +33,8 @@ const (
 	smallEdits         = 100
 	largeEdits         = 10
 	equalVersions      = 300
+
+	wholeTextsForOneOfDeltas = 20
 )
 
 func TestASaveAfterEdits1To10OfALargeDocumentStoresNoSecondBody(t *testing.T) {
@@ -121,8 +123,8 @@ func saveAfterLargeEditsStoresNoSecondBody(t *testing.T, from int) {
 // edits and after the save, the bytes added, and the rows inserted, updated and deleted, which
 // VACUUM FULL would otherwise hide. A size counts the rows a relation holds and their indexes: each
 // measure first runs VACUUM FULL. The stop before it can cut off the keyword fill while that narrows
-// the replaced versions, so the figures of search_text_versions differ from run to run. No line
-// fails on a size.
+// the replaced versions, so the figures of search_text_versions differ from run to run. One size
+// fails the test: the deltas of these edits may take a twentieth of as many whole texts.
 func saveAfterEditsStoresNoSecondBody(t *testing.T, rig *versionSizeRig, spec string, newest, from, to int) {
 	t.Helper()
 	before := rig.measure(t, "before")
@@ -142,7 +144,14 @@ func saveAfterEditsStoresNoSecondBody(t *testing.T, rig *versionSizeRig, spec st
 	} else {
 		t.Logf("a named save of version %d's unchanged text left %d versions holding markdown, as before it", newest, saved)
 	}
-	rig.compare(t, before, rig.measure(t, "after"))
+	texts := int64(to-from+1) * int64(len(rig.text(t, spec).Markdown))
+	after := rig.measure(t, "after")
+	rig.compare(t, before, after)
+	deltas := after.delta - before.delta
+	t.Logf("version size: the deltas of %d small edits and a save take %d bytes, and as many whole texts are %d bytes", to-from, deltas, texts)
+	if deltas*wholeTextsForOneOfDeltas > texts {
+		t.Errorf("the deltas of %d small edits and a save take %d bytes, want at most a twentieth of the %d bytes of as many whole texts", to-from, deltas, texts)
+	}
 }
 
 // TestARunOf300EqualVersionsStoresOneBody: the middle version of the run also reads back through
