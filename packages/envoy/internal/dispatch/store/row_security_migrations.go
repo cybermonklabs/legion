@@ -491,8 +491,9 @@ const githubReviewEventKeysMigration = "20270102023444_github_review_event_keys"
 
 const commentActTablesMigration = "20270102002800_comment_act_tables"
 
-func contentBeforeGitHubReview() RowSecurityList {
-	classes := contentNewestRegistry()
+// contentBeforeGitHubReview is what the files through migration install, with no GitHub review judged.
+func contentBeforeGitHubReview(migration string) RowSecurityList {
+	classes := contentLeftThrough(migration)
 	events := classes["events"]
 	events.EveryProjectWhen = everyProjectAfterCommentActs(judgedBeforeGitHubReview())
 	classes["events"] = events
@@ -502,13 +503,13 @@ func contentBeforeGitHubReview() RowSecurityList {
 func rowSecurityGitHubReviewSQL() (string, error) {
 	const head = "-- " + githubReviewEventKeysMigration + ".up.sql: a signed GitHub review takes the project of its owning issue.\n" +
 		"-- This replaces the stamp function and takes no locks on tables.\n"
-	return eventsStampSQL(head, contentNewestRegistry())
+	return eventsStampSQL(head, contentLeftThrough(githubReviewEventKeysMigration))
 }
 
 func rowSecurityGitHubReviewDownSQL() (string, error) {
 	const head = "-- Restores events_row_security_stamp as " + commentActTablesMigration + ".up.sql made it.\n" +
 		"-- Run it only once no process serves a build that writes " + githubReviewEventType + ".\n"
-	return eventsStampSQL(head, contentBeforeGitHubReview())
+	return eventsStampSQL(head, contentBeforeGitHubReview(githubReviewEventKeysMigration))
 }
 
 func withRecordParent(parents from, types []string) from {
