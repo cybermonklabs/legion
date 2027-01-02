@@ -25,7 +25,10 @@ const (
 // egressRules is the egress policy of each actor of the configuration: TLS passthrough to the
 // project's worker stream and to each host the roles reach without inspection, an inspected HTTPS
 // rule for each token route that puts the actor token of the route's audience into the request, and
-// an inspected HTTPS rule for each Google API and build and grade endpoint.
+// an inspected HTTPS rule for each Google API and build and grade endpoint. An endpoint with no host
+// or no port is refused here: Agent Substrate refuses such a rule at the first egress write, which
+// is an actor's start or resume. The config reads none (readActorEgress); a block built another way
+// can hold one.
 func egressRules(cfg *config.Actors) ([]substrate.Rule, error) {
 	var rules []substrate.Rule
 	seen := map[string]bool{}
@@ -40,7 +43,10 @@ func egressRules(cfg *config.Actors) ([]substrate.Rule, error) {
 		add(substrate.Rule{Kind: substrate.RuleTLSPassthrough, Hostnames: []string{host}, Ports: []int32{int32(port)}})
 	}
 	passthrough(cfg.WorkerStreamHost, tlsPort)
-	for _, endpoint := range cfg.Egress.Passthrough() {
+	for i, endpoint := range cfg.Egress.Passthrough() {
+		if endpoint.Host == "" || endpoint.Port < 1 {
+			return nil, fmt.Errorf("actor egress: passthrough endpoint %d is %q port %d, with no host or no port", i, endpoint.Host, endpoint.Port)
+		}
 		passthrough(endpoint.Host, endpoint.Port)
 	}
 	for _, route := range []struct {
@@ -58,7 +64,10 @@ func egressRules(cfg *config.Actors) ([]substrate.Rule, error) {
 			Headers: []substrate.CredentialHeader{{Header: tokenHeader, Prefix: tokenPrefix,
 				ActorJWTAudiences: []string{route.audience}, ActorJWTSeconds: tokenSeconds}}})
 	}
-	for _, endpoint := range cfg.Egress.Inspected() {
+	for i, endpoint := range cfg.Egress.Inspected() {
+		if endpoint.Host == "" || endpoint.Port < 1 {
+			return nil, fmt.Errorf("actor egress: inspected endpoint %d is %q port %d, with no host or no port", i, endpoint.Host, endpoint.Port)
+		}
 		add(substrate.Rule{Kind: substrate.RuleHTTPS, Hostnames: []string{endpoint.Host}, Ports: []int32{int32(endpoint.Port)}})
 	}
 	if len(rules) > maxRules {

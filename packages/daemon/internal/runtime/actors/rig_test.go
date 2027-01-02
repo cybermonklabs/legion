@@ -409,8 +409,9 @@ func (g *rig) launch(actor substrate.Actor) {
 }
 
 // rolesConnected waits until each role of the actor's first adoption since its launch has said
-// hello. Spawn returns once its own role's launcher is connected, and the other roles say hello
-// after it; a test that then closes the actor's record would race their hellos.
+// hello and told its state. Spawn returns once its own role's launcher is connected, and the other
+// roles say hello after it; a test that then closes the actor's record would race their hellos, and
+// a delete's holds read a role's launcher as not connected until it has told its state.
 func (g *rig) rolesConnected(uid string) {
 	g.t.Helper()
 	g.mu.Lock()
@@ -423,6 +424,19 @@ func (g *rig) rolesConnected(uid string) {
 	case <-rolesUp:
 	case <-g.ctx.Done():
 		g.t.Fatalf("the roles of actor %s did not all say hello: %v", uid, context.Cause(g.ctx))
+	}
+	owner, ok, err := g.r.owners.ByUID(g.ctx, uid)
+	if err != nil || !ok {
+		g.t.Fatalf("the owner record of actor %s: found %t, %v", uid, ok, err)
+	}
+	for _, slot := range g.r.slots(owner.Kind) {
+		token, _, err := g.r.roleClaim(owner, slot)
+		if err != nil {
+			g.t.Fatalf("the claim of %s in actor %s: %v", slot, uid, err)
+		}
+		if _, err := g.r.launchers.Await(g.ctx, token, uid); err != nil {
+			g.t.Fatalf("the launcher of %s in actor %s did not tell its state: %v", token, uid, err)
+		}
 	}
 }
 
