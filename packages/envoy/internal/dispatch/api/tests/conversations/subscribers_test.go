@@ -789,7 +789,7 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 			t.Errorf("topics %v: status = %d %s, want 400", invalid, refused.Code, refused.Body.String())
 		}
 	}
-	missingTopics := remove(personToken, map[string]any{})
+	missingTopics := apitest.TokenRequest(t, rig.handler, http.MethodPost, path, map[string]any{}, personToken, "")
 	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, missingTopics); missingTopics.Code != http.StatusBadRequest || refusal.Code != apicode.InvalidBody.Name() {
 		t.Errorf("missing topics: %d %s, want 400 INVALID_BODY", missingTopics.Code, missingTopics.Body.String())
 	}
@@ -840,6 +840,23 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 	if got := rig.Stored(t, place, session); len(got) != 2 || rig.attempts() != 2 {
 		t.Fatalf("ownership refusals left %d events and %d listener writes, want two events and two listener writes", len(got), rig.attempts())
 	}
+
+	daemon := core.LegionDaemonSessionPrefix + "TEST"
+	rig.register(daemon, "A daemon", 200)
+	rig.listener.Mu.Lock()
+	before := len(rig.listener.Requests)
+	rig.listener.Mu.Unlock()
+	for _, id := range []string{daemon, core.LegionDaemonSessionPrefix + "MISSING"} {
+		target := place.removePath + "/" + id + "/github-unsubscribe"
+		refused := apitest.TokenRequest(t, rig.handler, http.MethodPost, target, body, personToken, "")
+		apitest.WantAccess(t, "personal token names a daemon", refused, http.StatusForbidden, apicode.ActorSessionMismatch)
+	}
+	rig.listener.Mu.Lock()
+	afterLookup := len(rig.listener.Requests)
+	rig.listener.Mu.Unlock()
+	if afterLookup != before {
+		t.Errorf("daemon refusals made %d listener calls, want none", afterLookup-before)
+	}
 }
 
 func TestGitHubUnsubscribeRemovesOnlyTheTargetSessionsRegistryTopics(t *testing.T) {
@@ -851,10 +868,11 @@ func TestGitHubUnsubscribeRemovesOnlyTheTargetSessionsRegistryTopics(t *testing.
 	const kept = prefix + "pr.13.checks"
 	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
 	client := envoy.New(server.URL, envoy.WithAccountTokenFile(server.AccountTokenFile(t)))
-	for name, directory := range map[string]envoy.Directory{
+	directories := map[string]envoy.Directory{
 		"HTTP": client,
 		"NATS": envoy.NewDirect(client, server.DispatchSessions(t), nil),
-	} {
+	}
+	for name, directory := range directories {
 		t.Run(name, func(t *testing.T) {
 			targetID, otherID := session+strings.ToLower(name), other+strings.ToLower(name)
 			for _, id := range []string{targetID, otherID} {
@@ -915,6 +933,23 @@ func TestGitHubUnsubscribeRemovesOnlyTheTargetSessionsRegistryTopics(t *testing.
 				t.Errorf("listener removal calls = %d, want one after the first accepted request", len(observed.askers))
 			}
 			rig.requireRequests(t, place, targetID, requested)
+		})
+	}
+	server.Stop(t)
+	for name, directory := range directories {
+		t.Run(name+" listener unavailable", func(t *testing.T) {
+			observed := &askedDirectory{Directory: directory}
+			rig := newUnsubscribeRig(t, testserver.TestServerOptions{
+				EnvoyDirectory: func(*envoy.Client) envoy.Directory { return observed },
+			})
+			place := rig.removals[0]
+			targetID := session + strings.ToLower(name)
+			target := place.removePath + "/" + targetID + "/github-unsubscribe"
+			response := apitest.DispatchRequest(t, rig.handler, http.MethodPost, target, map[string]any{"topics": requested}, "alice")
+			apitest.WantAccess(t, "listener lookup after stopping the listener", response, http.StatusServiceUnavailable, apicode.EnvoyUnavailable)
+			if stored := rig.Stored(t, place, targetID); len(stored) != 0 || len(observed.askers) != 0 {
+				t.Fatalf("failed lookups left %d events and %d listener removal calls, want none", len(stored), len(observed.askers))
+			}
 		})
 	}
 }
@@ -1128,8 +1163,6 @@ func TestGitHubUnsubscribeRechecksAccessAtTheWrite(t *testing.T) {
 		t.Run(check.name, func(t *testing.T) {
 			gate := storetest.NewCommitBetweenReads("select public.dispatch_session_of_another(")
 			rig := newUnsubscribeRig(t, testserver.TestServerOptions{Tracer: gate})
-			apitest.WantStatus(t, "create the project", apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
-				map[string]string{"key": "RACE", "name": "Race"}, "alice"), http.StatusCreated)
 			key := testserver.CreateTestIssue(t, rig.handler, "RACE", "Issue")
 			place := unsubscribePlace{own: core.IssueOwnerForTest(key)}
 			const session, topic = "ses_github_race", "notifications.github.example.widgets.pr.12.checks"

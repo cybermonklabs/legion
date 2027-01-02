@@ -447,13 +447,30 @@ func (s *Server) authorizeGitHubUnsubscribe(w http.ResponseWriter, r *http.Reque
 	if _, ok := s.RequireSeenIssue(w, r, target.issueKey); !ok {
 		return r, target, false
 	}
-	ctx, sight, err := s.AgentRosterVisibility(ctx, w, []string{target.sessionID}, nil)
-	if err == nil && !sight.Seen[target.sessionID] {
-		err = errNotSubscribed()
+	actor, ok := s.ActingPerson(w, r)
+	if !ok {
+		return r, target, false
 	}
-	r = r.WithContext(ctx)
+	target.actor = actor
+	if core.NamesDaemonSession(target.sessionID) {
+		if err := core.PathSessionPersonRefusal(ctx, s.Database(), actor, target.sessionID); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return r, target, false
+		}
+	}
+	after, sight, err := s.AgentRosterVisibility(ctx, w, []string{target.sessionID}, nil)
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)
+		return r, target, false
+	}
+	if after != ctx {
+		ctx, r = after, r.WithContext(after)
+		if _, ok := s.RequireSeenIssue(w, r, target.issueKey); !ok {
+			return r, target, false
+		}
+	}
+	if !sight.Seen[target.sessionID] {
+		s.WriteEnvoyError(w, r, errNotSubscribed())
 		return r, target, false
 	}
 	caller, err := s.CallerProject(r)
@@ -476,15 +493,10 @@ func (s *Server) authorizeGitHubUnsubscribe(w http.ResponseWriter, r *http.Reque
 		s.WriteEnvoyError(w, r, lookupErr)
 		return r, target, false
 	}
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return r, target, false
-	}
 	if err := core.PathSessionPersonRefusal(ctx, s.Database(), actor, target.sessionID); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return r, target, false
 	}
-	target.actor = actor
 	return r, target, true
 }
 
