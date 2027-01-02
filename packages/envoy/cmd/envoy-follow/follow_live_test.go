@@ -272,6 +272,9 @@ func eachMessageOnce(t *testing.T, e *envoy) {
 	if want := []string{"e-bill-1", "e-bill-2", "e-bill-3", "e-bill-4"}; !slices.Equal(got, want) {
 		t.Errorf("the program got %q, want %q", got, want)
 	}
+	if got := p.taken("gap"); len(got) != 1 {
+		t.Errorf("the program got the gaps %q, want that of its first start alone", got)
+	}
 }
 
 func withoutItsPlace(t *testing.T, e *envoy) {

@@ -1,6 +1,7 @@
 package follow
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -138,6 +139,57 @@ func TestHost_AGapOfAListIsStoredOnlyAfterTheProgramsWord(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestHost_MailThatCanBeMissingIsAGapOfItsOwn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		at := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+		isUp := false
+		l.answer = func(w http.ResponseWriter, _ *http.Request, _ int) {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			if !isUp {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+		}
+		var stored []error
+		saves := func(missing ...nativeclient.MissingMail) {
+			l.host.Save(t.Context(), nativeclient.SessionNews{Missing: missing}, func(err error) { stored = append(stored, err) })
+		}
+		saves(nativeclient.MissingMail{Project: "ACME", Since: at})
+		if synctest.Wait(); len(stored) != 1 || len(l.bodies()) != 0 || l.said("2027-01-02T03:04:05Z") != 1 || l.said("ACME") != 0 {
+			t.Errorf("for a project that is still private the library hears %v, the program gets %q, and the command says %q", stored, l.bodies(), l.lines)
+		}
+		saves(nativeclient.MissingMail{}, nativeclient.MissingMail{Project: "ACME", Since: at, Until: at.Add(time.Hour)}, nativeclient.MissingMail{Project: "OPS", Since: at, Until: at.Add(-time.Hour)})
+		time.Sleep(10 * time.Second)
+		if synctest.Wait(); len(stored) != 1 {
+			t.Errorf("before the program takes the gaps the library hears %v", stored[1:])
+		}
+		refused := l.bodies()
+		l.mu.Lock()
+		isUp = true
+		l.mu.Unlock()
+		time.Sleep(time.Minute)
+		if synctest.Wait(); len(stored) != 2 || stored[1] != nil {
+			t.Errorf("after the program took the gaps the library hears %v", stored[1:])
+		}
+		got := l.bodies()[len(refused):]
+		if len(got) != 3 || len(refused) < 2 || got[0] != refused[0] || refused[0] != refused[1] {
+			t.Fatalf("the program refuses %q and takes %q, want three gaps, the first as it came before", refused, got)
+		}
+		ids := map[string]bool{}
+		for i, since := range []uint64{0, uint64(at.UnixMilli()), uint64(at.UnixMilli())} {
+			var gap gapBody
+			if err := json.Unmarshal([]byte(got[i]), &gap); err != nil || gap.Kind != "gap" || gap.Since != since || gap.EventID == "" {
+				t.Errorf("the program gets %s (%v), want a gap since %d", got[i], err, since)
+			}
+			ids[gap.EventID] = true
+		}
+		if len(ids) != 3 {
+			t.Errorf("the three gaps have the ids %v", ids)
+		}
+	})
 }
 
 func TestHost_SaysWhatCountsOnceAndEndsWhereNothingIsLeft(t *testing.T) {

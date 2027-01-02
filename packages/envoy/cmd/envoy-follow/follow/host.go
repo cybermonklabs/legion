@@ -4,10 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 )
 
@@ -76,15 +81,56 @@ func (h *host) Save(_ context.Context, n nativeclient.SessionNews, stored func(e
 	if isSettled && isEmpty {
 		h.fails(errNoTopic)
 	}
-	if n.Gap == nil {
+	h.handsOnGaps(n, stored)
+}
+
+func (h *host) handsOnGaps(n nativeclient.SessionNews, stored func(error)) {
+	var gaps []*nativeclient.SessionGap
+	for _, missing := range n.Missing {
+		if missing.Project != "" && !missing.Since.IsZero() && missing.Until.IsZero() {
+			h.say("messages of a project that has become private do not come since " + missing.Since.UTC().Format(time.RFC3339))
+			continue
+		}
+		gaps = append(gaps, gapOf(missing))
+	}
+	if n.Gap != nil {
+		gaps = append(gaps, n.Gap)
+	}
+	if len(gaps) == 0 {
 		stored(nil)
 		return
 	}
-	gap := &nativeclient.SessionItem{Gap: n.Gap}
-	h.say(gapLine(gap))
-	i := &item{isAlone: true, handled: func() { stored(nil) }, putOff: func() uint64 { stored(errStopping); return 0 }}
-	i.topic, i.eventID, i.body = bodyOf(gap)
-	h.out.addNext(i)
+	var left atomic.Int64
+	var isAnswered sync.Once
+	left.Store(int64(len(gaps)))
+	items := make([]*item, len(gaps))
+	for at, gap := range gaps {
+		shown := &nativeclient.SessionItem{Gap: gap}
+		h.say(gapLine(shown))
+		i := &item{isAlone: true}
+		i.handled = func() {
+			if left.Add(-1) == 0 {
+				isAnswered.Do(func() { stored(nil) })
+			}
+		}
+		i.putOff = func() uint64 {
+			isAnswered.Do(func() { stored(errStopping) })
+			return 0
+		}
+		i.topic, i.eventID, i.body = bodyOf(shown)
+		items[at] = i
+	}
+	for _, i := range slices.Backward(items) {
+		h.out.addNext(i)
+	}
+}
+
+func gapOf(missing nativeclient.MissingMail) *nativeclient.SessionGap {
+	gap := native.SessionMailPageGap{GapID: uuid.Must(uuid.NewV7()).String(), Kind: native.SessionMailGapKindLost, OpenStart: missing.Since.IsZero()}
+	if !gap.OpenStart {
+		gap.Since = uint64(missing.Since.UnixMilli())
+	}
+	return &nativeclient.SessionGap{Gap: gap}
 }
 
 func (h *host) WholeList(_ context.Context, answer func([]nativeclient.TopicChange, bool, error)) {

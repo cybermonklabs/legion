@@ -132,7 +132,7 @@ func (h *handover) ends(i *item) {
 func (h *handover) behind() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return len(h.queue) - 1
+	return max(len(h.queue)-1, 0)
 }
 
 func (h *handover) run(ctx context.Context) error {
