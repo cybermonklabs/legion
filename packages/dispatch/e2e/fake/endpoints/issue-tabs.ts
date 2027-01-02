@@ -121,26 +121,7 @@ function issueQuestionDecisions(world: World, issue: Issue): IssueDecisionsRead 
     };
   });
 
-  const decisions = entries
-    .filter((entry) => entry.answer_state === "answered")
-    .map((entry) => ({
-      asks: [entry.node.id],
-      block_id: "",
-      changed_at: entry.changed_at,
-      changed_version: entry.changed_version,
-      heading: entry.text,
-      kept: entry.kept,
-      kind: entry.kind,
-      links: entry.shaped,
-      ref: entry.ref,
-      replaced: entry.replaced,
-      text: entry.text,
-      text_sha256: entry.text_sha256,
-      ...(entry.text_tree === undefined ? {} : { text_tree: entry.text_tree }),
-      unsure: false,
-      waiting_review: entry.waiting_review,
-    }));
-  return { decisions, document: null, entries, open_questions: [] };
+  return { entries, open_questions: [] };
 }
 
 export function issueTabReads(
