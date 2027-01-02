@@ -55,8 +55,6 @@ func firstMessageTaskClient(t *testing.T, r *rig, origin string) *dispatch.HTTPC
 
 func seedFirstMessageTasks(t *testing.T, r *rig, client *dispatch.HTTPClient, issue string, repo firstMessageRepository, assignedReview bool) {
 	t.Helper()
-	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]string{"default_repository": repo.name}, nil)
-	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	roles := stepplan.BuiltinRoles()
 	tasks := make([]dispatch.WorkflowTask, 0, 3)
 	for _, role := range []string{"implementer", "tester", "reviewer"} {
@@ -70,10 +68,17 @@ func seedFirstMessageTasks(t *testing.T, r *rig, client *dispatch.HTTPClient, is
 		}
 		tasks = append(tasks, task)
 	}
+	seedFirstMessageTaskPlan(t, r, client, issue, repo, tasks)
+}
+
+func seedFirstMessageTaskPlan(t *testing.T, r *rig, client *dispatch.HTTPClient, issue string, repo firstMessageRepository, tasks []dispatch.WorkflowTask) {
+	t.Helper()
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]string{"default_repository": repo.name}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	if selected, err := client.PutTaskPlan(t.Context(), issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{
 		Generation: 1, Source: "default", Group: "owner", Tasks: tasks,
 	}); err != nil || len(selected.Tasks) != len(tasks) {
-		t.Fatalf("select the implementation and its two checks for %s: plan %+v, error %v", issue, selected, err)
+		t.Fatalf("select the fixture task plan for %s: plan %+v, error %v", issue, selected, err)
 	}
 	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutStanding(ctx, tx, record.Issue{

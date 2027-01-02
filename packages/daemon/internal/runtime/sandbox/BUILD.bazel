@@ -443,6 +443,24 @@ go_test(
 
 # keep
 go_test_part(
+    name = "sandbox_launcher_failure_test",
+    of = "sandbox_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAPodIsEndedOnlyForAnUnresponsiveLauncherInARunningSandbox",
+            "TestAPodIsFrozenOnlyWhenItsRunningLauncherStoppedAnswering",
+            "TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut",
+            "TestAStartWaitsForAFrozenPodToGoAndTellsOfItsFailure",
+        ]),
+    ],
+    deadline = 60,
+    shared = True,
+    visibility = ["//visibility:public"],
+)
+
+# keep
+go_test_part(
     name = "sandbox_postgres_test",
     of = "sandbox_test",
     args = [

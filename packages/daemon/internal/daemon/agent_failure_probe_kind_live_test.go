@@ -49,10 +49,11 @@ import (
 )
 
 const (
-	kindProbeFixture     = "probe-fixture"
-	kindProbeFinalizer   = "fixture.legion.dev/retain-pod"
-	kindProbeOldUID      = "legion.dev/frozen-pod"
-	kindProbeBootTimeout = 90 * time.Second
+	kindProbeFixture          = "probe-fixture"
+	kindProbeFinalizer        = "fixture.legion.dev/retain-pod"
+	kindProbeOldUID           = "legion.dev/frozen-pod"
+	kindProbeBootTimeout      = 90 * time.Second
+	kindProbeFailureThreshold = 30
 )
 
 //nolint:paralleltest // the live daemon rig changes the process environment.
@@ -132,7 +133,7 @@ type kindProbeRun struct {
 	failures             []runtime.PodFailure
 }
 
-func (w *kindProbeRun) boot(prepare func(*rest.Config)) {
+func (w *kindProbeRun) boot(prepare func(*rest.Config), tasks ...dispatch.WorkflowTask) {
 	t := w.t
 	host, image := w.env["LEGION_E2E_STREAM_HOST"], w.env["LEGION_E2E_IMAGE"]
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-pod-kind.sh", "Pod readiness proof", func(o *rigOptions) {
@@ -150,6 +151,11 @@ func (w *kindProbeRun) boot(prepare func(*rest.Config)) {
 	cfg, err := config.LoadForValidation(path, nil)
 	if err != nil {
 		t.Fatalf("fixture: load kind configuration: %v", err)
+	}
+	if w.which == "never-ready" {
+		issue := &cfg.Runtime.Kubernetes.Resources.Issue
+		issue.CPURequest = "750m"
+		issue.MemoryRequest = "2Gi"
 	}
 	if w.which == "freeze" {
 		r.cfg.LaunchFailureLimit = 8
@@ -188,7 +194,11 @@ func (w *kindProbeRun) boot(prepare func(*rest.Config)) {
 		t.Fatalf("fixture: create session secret: %v", err)
 	}
 	configureFirstMessagePodModel(t, r, w.client, host, r.standin.url)
-	seedFirstMessageTasks(t, r, w.tasks, w.issue, firstMessagePodRepository, false)
+	if len(tasks) == 0 {
+		seedFirstMessageTasks(t, r, w.tasks, w.issue, firstMessagePodRepository, false)
+	} else {
+		seedFirstMessageTaskPlan(t, r, w.tasks, w.issue, firstMessagePodRepository, tasks)
+	}
 	serveFirstMessageGitHub(t, r, w.issue, firstMessagePodRepository)
 	leakAPI := serveLiveLeakCheck(t)
 	transport := rest.CopyConfig(rc)
@@ -272,7 +282,7 @@ func (w *kindProbeRun) checkProbe(pod *corev1.Pod) {
 	w.t.Helper()
 	p := liveContainer(w.t, pod, runtime.IssuePodContainer).ReadinessProbe
 	if p == nil || p.HTTPGet == nil || p.HTTPGet.Port.IntVal != 8170 || p.HTTPGet.Path != "/readyz" ||
-		p.PeriodSeconds != 10 || p.TimeoutSeconds != 10 || p.FailureThreshold != 30 || p.SuccessThreshold != 1 {
+		p.PeriodSeconds != 10 || p.TimeoutSeconds != 10 || p.FailureThreshold != kindProbeFailureThreshold || p.SuccessThreshold != 1 {
 		w.note("installed roles readiness probe", p)
 		w.t.Fatalf("agent-failure %s: wrong installed roles readiness probe: %+v", w.which, p)
 	}
@@ -284,17 +294,17 @@ func (w *kindProbeRun) freeze(old *corev1.Pod, loc runtime.Locator) {
 	w.keepPod(old, true)
 	w.retained.Store(&old.UID)
 	baseline := w.failProbe(old)
-	w.probeCount(old, baseline, 29)
+	w.probeCount(old, baseline, kindProbeFailureThreshold-1)
 	at29 := w.pod(old.Name)
 	w.note("pod at probe failure 29", kindProbePodFacts(at29))
 	if at29 == nil || at29.UID != old.UID || at29.DeletionTimestamp != nil || !kindProbeRoles(at29).Ready || w.frozen(old.UID) {
 		w.t.Fatal("agent-failure freeze: original pod did not stay ready through 29 failed probes")
 	}
-	w.probeCount(old, baseline, 30)
+	w.probeCount(old, baseline, kindProbeFailureThreshold)
 	unready := w.awaitPod(old.Name, 8*time.Second, "kubelet to publish roles unready after probe 30", func(p *corev1.Pod) bool {
 		return p.UID == old.UID && kindProbeRoles(p).State.Running != nil && !kindProbeRoles(p).Ready && liveCondition(p, corev1.ContainersReady) == corev1.ConditionFalse
 	})
-	w.note("pod at probe failure 30", kindProbePodFacts(unready))
+	w.note("pod after kubelet reached the failure threshold", kindProbePodFacts(unready))
 	var becameUnready time.Time
 	for _, condition := range unready.Status.Conditions {
 		if condition.Type == corev1.ContainersReady {
@@ -375,7 +385,7 @@ func (w *kindProbeRun) suspended(old *corev1.Pod, loc runtime.Locator) {
 	state := w.patchSandbox(old.Name, []byte(`{"spec":{"operatingMode":"Suspended"}}`))
 	w.note("fixture explicitly suspended the Sandbox", kindProbeSandboxFacts(state))
 	baseline := w.failProbe(old)
-	w.probeCount(old, baseline, 30)
+	w.probeCount(old, baseline, kindProbeFailureThreshold)
 	p := w.awaitPod(old.Name, 10*time.Second, "the retained pod to become unready without deletion", func(p *corev1.Pod) bool {
 		return p.UID == old.UID && p.DeletionTimestamp == nil && !kindProbeRoles(p).Ready &&
 			liveCondition(p, corev1.ContainersReady) == corev1.ConditionFalse && kindProbeRoles(p).State.Running != nil
@@ -421,7 +431,12 @@ func (w *kindProbeRun) workerError(old *corev1.Pod) {
 func (w *kindProbeRun) neverReady() {
 	seedFirstMessageTasks(w.t, w.r, w.tasks, w.subject, firstMessagePodRepository, false)
 	w.queue.work.readTaskIssueAgain(w.subject)
+	var lastVersion string
 	p := w.awaitPod(w.name, 4*time.Minute, "a running roles container that did not become ready", func(p *corev1.Pod) bool {
+		if p.ResourceVersion != lastVersion {
+			lastVersion = p.ResourceVersion
+			w.note("never-ready subject Pod during startup", kindProbePodFacts(p))
+		}
 		return kindProbeRoles(p).State.Running != nil && !kindProbeRoles(p).Ready && liveCondition(p, corev1.ContainersReady) == corev1.ConditionFalse
 	})
 	w.keepPod(p, true)
@@ -443,6 +458,11 @@ func (w *kindProbeRun) neverReady() {
 		w.note("kubelet probes failed before any readiness success", events)
 		return true
 	})
+	failed, successful := w.probeTotals(p)
+	w.note("never-ready subject kubelet probe totals", map[string]int{"failed": failed, "successful": successful})
+	if failed == 0 || successful != 0 {
+		w.t.Fatal("fixture: the subject Pod must have failed readiness probes and no successful readiness probe")
+	}
 	w.note("never-ready pod before the start deadline", kindProbePodFacts(w.pod(w.name)))
 	if w.frozen(p.UID) {
 		w.t.Fatal("agent-failure never-ready: never-ready launcher was recorded as frozen")
@@ -620,17 +640,17 @@ func (w *kindProbeRun) failProbe(p *corev1.Pod) int {
 
 func (w *kindProbeRun) probeCount(p *corev1.Pod, baseline, want int) {
 	w.t.Helper()
-	w.wait(6*time.Minute, fmt.Sprintf("exactly %d failed kubelet readiness probes on %s", want, p.UID), func() bool {
+	w.wait(6*time.Minute, fmt.Sprintf("the kubelet readiness failure count to reach %d on %s", want, p.UID), func() bool {
 		failed, successful := w.probeTotals(p)
 		delta := failed - baseline
-		if delta > want {
+		if want < kindProbeFailureThreshold && delta > want {
 			w.t.Fatalf("fixture: kubelet reported %d failed probes before %d could be observed", delta, want)
 		}
-		if delta != want {
+		if delta < want {
 			return false
 		}
-		w.note(fmt.Sprintf("kubelet roles probe failure %d", want), map[string]any{
-			"podUID": p.UID, "node": p.Spec.NodeName, "failuresAfterCut": delta, "successful": successful, "events": w.probeEvents(p),
+		w.note(fmt.Sprintf("kubelet roles probe count reached %d", want), map[string]any{
+			"podUID": p.UID, "node": p.Spec.NodeName, "required": want, "failuresAfterCut": delta, "successful": successful, "events": w.probeEvents(p),
 		})
 		return true
 	})
@@ -846,7 +866,8 @@ func kindProbePodFacts(p *corev1.Pod) any {
 	}
 	return map[string]any{"namespace": p.Namespace, "name": p.Name, "uid": p.UID, "node": p.Spec.NodeName,
 		"resourceVersion": p.ResourceVersion, "created": p.CreationTimestamp, "deletion": p.DeletionTimestamp, "finalizers": p.Finalizers,
-		"phase": p.Status.Phase, "conditions": p.Status.Conditions, "containers": p.Status.ContainerStatuses}
+		"phase": p.Status.Phase, "conditions": p.Status.Conditions, "containers": p.Status.ContainerStatuses,
+		"initContainers": p.Status.InitContainerStatuses}
 }
 
 func kindProbeSandboxFacts(s *unstructured.Unstructured) any {

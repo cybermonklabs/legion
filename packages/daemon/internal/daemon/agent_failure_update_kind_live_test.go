@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -158,7 +160,11 @@ func readUpdateKindCounts(t *testing.T, ctx context.Context, pool *store.Pool, i
 		err := tx.QueryRow(ctx, `select
 			count(*) filter (where source = $2),
 			count(*) filter (where source = $3),
-			(select count(*) from outbox where issue = $1 and kind = $4)
+			(select count(*) from (
+				select id from outbox where issue = $1 and kind = $4 and payload->>'kind' = 'worker-died'
+				union
+				select id from published_controller_notices where issue = $1 and payload->>'kind' = 'worker-died'
+			) as notices)
 			from processed_events where starts_with(event_id, $1 || '/')`, issue,
 			record.PodStartFailedSource, record.PodUpdateFailedSource, string(record.OutboxKindControllerNotice)).
 			Scan(&count.Starts, &count.Updates, &count.Notices)
@@ -180,6 +186,7 @@ func TestAgentFailurePodUpdateInKind(t *testing.T) {
 		t.Fatal("fixture: select update-retry")
 	}
 	const limit = 2
+	const implementer = string(claim.RoleImplementer)
 	w := newAgentFailureKindRun(t, "update-retry")
 	defer w.writeEvidence()
 	var startIssue string
@@ -204,7 +211,10 @@ func TestAgentFailurePodUpdateInKind(t *testing.T) {
 		server := httptest.NewServer(recorder)
 		t.Cleanup(server.Close)
 		r.cfg.DaemonURL = podURLForward(t, w.env["LEGION_E2E_STREAM_HOST"], server.URL)
-	})
+	},
+		dispatch.WorkflowTask{ID: implementer, Role: implementer, Type: "implementation", Agent: implementer, Needs: []string{}, Merges: new(false)},
+		dispatch.WorkflowTask{ID: "continue-implementation", Role: implementer, Type: "implementation", Agent: implementer, Needs: []string{implementer}, Merges: new(false)},
+	)
 	defer func() { w.note("Kubernetes write responses", requests.snapshot()) }()
 	old, _ := w.ready(w.issue)
 	if old.Name != requests.updateSandbox {
@@ -231,6 +241,11 @@ func TestAgentFailurePodUpdateInKind(t *testing.T) {
 		t.Fatalf("fixture: the role's update answer returned HTTP %d", status)
 	}
 	w.note("request accepted from the current issue role", map[string]any{"round": podUpdate.Round, "claim": token, "status": status})
+	receipt := firstMessageMakeChecksReady(t, r, w.tasks, w.issue, firstMessagePodRepository.head)
+	if receipt.Session != held.Session || (receipt.Status != report.Accepted && receipt.Status != report.Applied) {
+		t.Fatalf("fixture: the update round's worker did not finish its original task: %+v", receipt)
+	}
+	w.note("original task report accepted", map[string]any{"attempt": receipt.Run, "launch": receipt.Launch, "status": receipt.Status})
 
 	counts := func(issue string) updateKindCounts { return readUpdateKindCounts(t, w.ctx, r.st.Pool(), issue) }
 	for attempt := 1; attempt <= limit; attempt++ {

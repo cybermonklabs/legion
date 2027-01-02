@@ -132,6 +132,7 @@ jobs:
     timeout-minutes: 75
     env:
       LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
+      CHECK_PROOFS_DRIVER_HEAD: 29c7331a4eb0046dea8fa19f9c930d5ec916c20e
       CHECK_PROOFS_JOB_NAME: infra-3570/v-agent-failures
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -152,6 +153,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/agent-failures-check"
           python3 -I scripts/e2e/agent-failures-kind-check.py verify "$RUNNER_TEMP/agent-failures-installed" \
             | tee "$RUNNER_TEMP/agent-failures-check/installed.txt"
+      - name: Check out the pinned Bazel proof driver
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CHECK_PROOFS_DRIVER_HEAD }}
+          path: agent-failures-proof-driver
+          sparse-checkout: scripts/check-proofs
+          persist-credentials: false
+      - name: Keep the proof driver outside the tested checkout
+        run: mv agent-failures-proof-driver "$RUNNER_TEMP/agent-failures-proof-driver"
       - name: Stage the comparison base for sandboxed tests
         run: |
           set -euo pipefail
@@ -176,7 +186,9 @@ jobs:
         id: bazel
         run: |
           set -euo pipefail
-          export CHECK_PROOFS_MAP_HEAD="$GITHUB_SHA" CHECK_PROOFS_DRIVER_HEAD="$GITHUB_SHA"
+          driver="$RUNNER_TEMP/agent-failures-proof-driver"
+          test "$(git -C "$driver" rev-parse HEAD)" = "$CHECK_PROOFS_DRIVER_HEAD"
+          export CHECK_PROOFS_MAP_HEAD="$GITHUB_SHA"
           export CHECK_PROOFS_BAZEL_FLAGS="--jobs=4 --repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA --repo_env=LEGION_BASE_SNAPSHOTS=$LEGION_BASE_SNAPSHOTS"
           proof_map="tests/census/infra-3570"
           map_blob=$(git rev-parse "HEAD:$proof_map/v-agent-failures.tsv")
@@ -184,7 +196,7 @@ jobs:
             echo 'The complete fake-runtime map is required at the tested revision.' >&2
             exit 1
           fi
-          python3 -I -u scripts/check-proofs/check_proofs.py run v-agent-failures \
+          python3 -I -u "$driver/scripts/check-proofs/check_proofs.py" run v-agent-failures \
             --map "$proof_map" --patch-root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/agent-failures-check"
       - name: Require all installed cases and Bazel controls
         if: ${{ !cancelled() }}
