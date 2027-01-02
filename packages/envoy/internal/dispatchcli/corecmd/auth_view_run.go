@@ -17,7 +17,7 @@ func runAuthView(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 		return err
 	}
 	var me access.MeV2
-	answer, err := x.Step(ctx, "me", dispatchcli.StepInput{}, &me)
+	answer, err := x.Step(ctx, "read-identity", dispatchcli.StepInput{}, &me)
 	if err != nil {
 		return err
 	}
