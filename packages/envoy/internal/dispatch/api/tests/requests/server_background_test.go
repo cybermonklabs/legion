@@ -3,7 +3,9 @@
 package requests_test
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -19,4 +21,14 @@ func TestRegisterRefusesANilLifetime(t *testing.T) {
 	}()
 	api.Register(http.NewServeMux(), nil, core.Deps{})
 	t.Fatal("api.Register with no lifetime returned, want a panic")
+}
+
+func TestRegisterRefusesAServerWithoutTheModules(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if refusal := fmt.Sprint(recover()); !strings.Contains(refusal, "app.MountAPI") {
+			t.Fatalf("api.Register without a composition refused %q, want a refusal naming app.MountAPI", refusal)
+		}
+	}()
+	api.Register(http.NewServeMux(), t.Context(), core.Deps{})
 }

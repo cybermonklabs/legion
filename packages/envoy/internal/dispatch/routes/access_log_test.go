@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/routes/v2"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -251,7 +252,7 @@ func TestNoLineHoldsANameThatAnAddressHolds(t *testing.T) {
 		carries(t, want.lines[0], want.path)
 	}
 	named := 0
-	for _, route := range slices.Sorted(maps.Keys(EndedV2Routes)) {
+	for _, route := range slices.Sorted(maps.Keys(v2.Ended)) {
 		method, pattern, _ := strings.Cut(route, " ")
 		address, held := fill(pattern)
 		if held {

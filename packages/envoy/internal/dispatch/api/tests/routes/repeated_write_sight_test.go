@@ -819,7 +819,7 @@ func TestTheKeyedLayersOwnStatementsRunAsTheOwnerOnARequestPool(t *testing.T) {
 	_, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	testserver.SeedMember(t, database, deps, apitest.BrokerTestPerson, "full", "")
 	deps.Store = storetest.Request(t, database)
-	requests := testserver.DirectServer(deps)
+	requests := testserver.ComposedServer(deps)
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(requests) {
 		if route.Pattern != "/api/v2/going-requests" && route.Pattern != "/api/v2/me/invocations/{id}" {

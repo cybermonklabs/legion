@@ -302,7 +302,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		conversationTreeOff: opts.ConversationTreeOff,
 		rumScript:           rumScript,
 		rumIntakeURL:        rumIntakeURL,
-		endedV2:             newEndedRoutes(EndedV2Routes),
+		endedV2:             newEndedRoutes(v2.Ended),
 		goingV2:             newEndedRoutes(v2.Going),
 	}, nil
 }

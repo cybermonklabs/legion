@@ -7,18 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes/v2"
 )
 
-const (
-	// NoSuccessor is the line of an ended route that no other took the place of.
-	NoSuccessor = "none"
-	// ForPrograms starts the line of an ended route that only Dispatch's own programs call now.
-	ForPrograms = "for programs: "
-	// SuccessorJoin stands between the routes of a line that names several.
-	SuccessorJoin = " and "
-)
-
-// EndedV2Routes maps each route of v2/ended, as "METHOD /api/v2/...", to the line of its file.
-var EndedV2Routes = v2.Ended
-
 type endedRoutes struct {
 	patterns   *http.ServeMux
 	successors map[string]string
@@ -40,10 +28,10 @@ func (e endedRoutes) successorOf(req *http.Request) (successor string, ended boo
 
 func endedV2Refusal(call, successor string) (message, hint string) {
 	noLonger := "Dispatch no longer serves " + call
-	if successor == NoSuccessor {
+	if successor == v2.NoSuccessor {
 		return noLonger + ", and no route takes its place. " + storedNothing, "GET /api/v2"
 	}
-	if address, forPrograms := strings.CutPrefix(successor, ForPrograms); forPrograms {
+	if address, forPrograms := strings.CutPrefix(successor, v2.ForPrograms); forPrograms {
 		return noLonger + ". Only Dispatch's own programs need it now, at " + address + ". " +
 			storedNothing + " " + getTheNewestCommand, address
 	}

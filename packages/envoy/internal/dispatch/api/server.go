@@ -730,6 +730,9 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 	if refused := s.startRefusals(checked); len(refused) > 0 {
 		panic(strings.Join(refused, "; "))
 	}
+	if s.Deps.Routes == nil {
+		panic("api.Register: the server has no composition, so it would leave out the routes of the modules: start it with app.MountAPI, or in a test with app.MountForTest")
+	}
 	table := slices.DeleteFunc(slices.Clone(routes), func(route core.ApiRoute) bool { return route.Ref.NamesOperation() })
 	rows, leftOut := composedRows(s.Deps.Routes, table)
 	if len(leftOut) > 0 {

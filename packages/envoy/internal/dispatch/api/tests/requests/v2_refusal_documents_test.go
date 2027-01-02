@@ -49,7 +49,7 @@ func TestTheV2GuardHoldsEachRoutesRefusalToItsDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hooked := api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
+	hooked := apptest.Table(true)
 	index = slices.IndexFunc(hooked, func(route core.ApiRouteForTest) bool {
 		return route.TestHook.Marked() && route.Version == core.ApiV2ForTest && route.Method == http.MethodGet && !strings.Contains(route.Pattern, "{")
 	})

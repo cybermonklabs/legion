@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/routes/v2"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
@@ -24,7 +25,7 @@ func (r *router) successorOfV1(req *http.Request) string {
 	if successor, ended := r.ctx.endedV2.successorOf(moved); ended {
 		return forCallers(successor)
 	}
-	if successor, going := r.ctx.goingV2.successorOf(moved); going && (successor == NoSuccessor || r.servesEach(successor)) {
+	if successor, going := r.ctx.goingV2.successorOf(moved); going && (successor == v2.NoSuccessor || r.servesEach(successor)) {
 		return forCallers(successor)
 	}
 	pattern := r.servedPattern(moved)
@@ -35,14 +36,14 @@ func (r *router) successorOfV1(req *http.Request) string {
 }
 
 func forCallers(successor string) string {
-	if successor == NoSuccessor || strings.HasPrefix(successor, ForPrograms) {
+	if successor == v2.NoSuccessor || strings.HasPrefix(successor, v2.ForPrograms) {
 		return ""
 	}
 	return successor
 }
 
 func (r *router) servesEach(successor string) bool {
-	return !slices.ContainsFunc(strings.Split(strings.TrimPrefix(successor, ForPrograms), SuccessorJoin), func(route string) bool {
+	return !slices.ContainsFunc(strings.Split(strings.TrimPrefix(successor, v2.ForPrograms), v2.SuccessorJoin), func(route string) bool {
 		route, _, _ = strings.Cut(route, "?")
 		method, address, _ := strings.Cut(route, " ")
 		return r.servedPattern(&http.Request{Method: method, URL: &url.URL{Path: address}}) != route

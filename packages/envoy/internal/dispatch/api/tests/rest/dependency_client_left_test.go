@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -77,8 +76,7 @@ func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) 
 	route := func(method, target string, body any) serving {
 		return func(t *testing.T, deps core.Deps, _ string) (http.Handler, *http.Request) {
 			mux := http.NewServeMux()
-			served := app.MountForTest(mux, t.Context(), deps)
-			testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
+			testserver.RegisterJoined(t, mux, deps)
 			return mux, apitest.NewDispatchRequest(t, method, target, body, "alice")
 		}
 	}

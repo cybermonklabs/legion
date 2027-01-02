@@ -388,12 +388,11 @@ func TestTheConfiguredMeaningSlotsAreSharedAndOneIsLeftToSearches(t *testing.T) 
 func TestTheSearchRouteDescribesTheConfiguredMeaningSlots(t *testing.T) {
 	t.Parallel()
 	described := func(slots int) string {
-		served := &api.ServerForTest{Server: &core.Server{}}
-		(*api.ServerDepsForTest(served)).MeaningSlots = slots
-		at := slices.IndexFunc(api.ServerRoutesForTest(served), func(route core.ApiRoute) bool {
+		routes := api.ServerRoutesForTest(testserver.ComposedServer(core.Deps{MeaningSlots: slots}))
+		at := slices.IndexFunc(routes, func(route core.ApiRoute) bool {
 			return route.Method == http.MethodGet && route.Pattern == "/api/v1/search"
 		})
-		return api.ServerRoutesForTest(served)[at].Description
+		return routes[at].Description
 	}
 	unset := described(0)
 	if described(core.DefaultMeaningSlots) != unset {

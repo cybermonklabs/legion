@@ -5420,7 +5420,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The check reads only import lines and tolerates an import that Go cannot resolve, so it names `go_sdk` alone and sets `GOPROXY=off`.
   One target reads the files that ship, and a second reads the test files and those under the tests' build tags.
   The file ends with a list of the imports in test files that the order does not hold for: those that already broke it, and the import of `app` in a test below `app` that starts the whole server.
-  Only such a test adds an entry, and only while it cannot stand in `api/tests` or `app`; a move renames the entries, and the second target fails on an entry whose import is gone.
+  Only such a test adds an entry: a file that has one for `api` may take one for `app`, and any other only while it cannot stand in `api/tests` or `app`.
+  A move renames the entries, and the second target fails on an entry whose import is gone.
   A test-support package that writes a subject's rows and imports no subject but platform, such as `refs/refstest`, has a rule of its own, so a test of a lower subject may import it by name.
   A subject's read package, which any subject but platform and access may import, stands below every subject but those two and `graphstore`, so it has a rule of its own.
   A subject's routes stand above the use cases and below `app`, so they have one too, and every other subject's rule refuses them.
@@ -5459,6 +5460,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
   The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
+  `api.Register` refuses to start without the composition, so no server, in a test either, serves the rows of package `api` and silently leaves out the routes of the other modules.
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
   Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
 

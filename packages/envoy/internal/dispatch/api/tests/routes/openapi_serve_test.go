@@ -156,13 +156,11 @@ func TestServedOpenAPIDocument(t *testing.T) {
 		name  string
 		hooks bool
 		mux   *http.ServeMux
-		rows  []core.ApiRouteForTest
 	}{{name: "without-hooks"}, {name: "with-hooks", hooks: true}}
 	for i := range mounts {
 		mounted := &mounts[i]
 		mounted.mux = http.NewServeMux()
-		server := app.MountForTest(mounted.mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: mounted.hooks}})
-		mounted.rows = api.ServerServedOpenAPIRoutesForTest(server, requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(server)))
+		app.MountForTest(mounted.mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: mounted.hooks}})
 	}
 	hooked := mounts[1].mux
 
@@ -190,13 +188,13 @@ func TestServedOpenAPIDocument(t *testing.T) {
 				response := testserver.ReadServedOpenAPI(t, mounted.mux, "", "")
 				// two-servers compares the mount with hooks with a second render of its rows.
 				if !mounted.hooks {
-					files, err := app.RenderOpenAPI()
+					files, err := apptest.RenderedOpenAPI()
 					if err != nil {
 						t.Fatal(err)
 					}
 					want := files[slices.IndexFunc(files, func(file api.OpenAPIFile) bool { return file.Path == api.OpenAPIV2DocumentPath })]
 					if !bytes.Equal(response.Body.Bytes(), want.Bytes) {
-						t.Fatal("served bytes differ from the render of the mounted routes")
+						t.Fatal("served bytes differ from the document of the composition")
 					}
 				}
 				marked := map[string]bool{}

@@ -13,11 +13,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 const readCheckHook = "/api/v1/_test/read-check/{kind}/{id}"
@@ -133,7 +133,7 @@ func TestTheReadCheckHookIsMountedOnlyUnderTestHooksAndNamedInNoRefusal(t *testi
 		}
 	}
 	hooked := []string{http.MethodGet + " " + readCheckHook, http.MethodGet + " " + core.TestHookV2PatternForTest(readCheckHook)}
-	without, with := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
+	without, with := apptest.Table(false), apptest.Table(true)
 	for _, name := range hooked {
 		if slices.ContainsFunc(without, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == name }) {
 			t.Errorf("the table without the test hooks mounts %s", name)

@@ -182,8 +182,6 @@ var ServerServeLiveSocketForTest = func(s *server, arg0 apihttp.ResponseWriter, 
 	(&apiaccess.Server{Server: s.Server}).ServeLiveSocket(arg0, arg1)
 }
 
-var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
-
 var ServerStartBoundedCheckForTest = func(s *server, r *apihttp.Request, check func(*apihttp.Request) error) <-chan error {
 	return usecases.Of(s.Server).StartBoundedCheck(r, check)
 }

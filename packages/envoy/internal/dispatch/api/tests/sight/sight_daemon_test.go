@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/routes/v2"
 )
 
 const (
@@ -120,7 +120,7 @@ func sightReadAsTheDaemon(route core.ApiRouteForTest) bool {
 
 func sightEndedRoutes(t *testing.T) map[string]string {
 	t.Helper()
-	ended := maps.Clone(routes.EndedV2Routes)
+	ended := maps.Clone(v2.Ended)
 	files, err := os.ReadDir("../../testdata/v1-ended")
 	if err != nil {
 		t.Fatalf("list the ended routes of /api/v1: %v", err)
@@ -130,7 +130,7 @@ func sightEndedRoutes(t *testing.T) map[string]string {
 		if err != nil {
 			t.Fatalf("read the name of an ended route: %v", err)
 		}
-		ended[name] = routes.NoSuccessor
+		ended[name] = v2.NoSuccessor
 	}
 	return ended
 }

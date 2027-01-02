@@ -9,17 +9,18 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/routes/v2"
 )
 
 func TestAnEndedAPIV2RouteNamesWhatTookItsPlace(t *testing.T) {
 	t.Parallel()
 	handler, ctx := newTestRouter(t)
 	ctx.endedV2 = newEndedRoutes(map[string]string{
-		"GET /api/v2":                       NoSuccessor,
+		"GET /api/v2":                       v2.NoSuccessor,
 		"GET /api/v2/widgets/{id}/paints":   "GET /api/v2/paints?widget={id}",
-		"POST /api/v2/widgets/{id}/answers": "POST /api/v2/paints" + SuccessorJoin + "PATCH /api/v2/widgets/{id}",
-		"GET /api/v2/widget-words":          NoSuccessor,
-		"GET /api/v2/widgets/{id}/actions":  ForPrograms + "GET /api/internal/widget-actions",
+		"POST /api/v2/widgets/{id}/answers": "POST /api/v2/paints" + v2.SuccessorJoin + "PATCH /api/v2/widgets/{id}",
+		"GET /api/v2/widget-words":          v2.NoSuccessor,
+		"GET /api/v2/widgets/{id}/actions":  v2.ForPrograms + "GET /api/internal/widget-actions",
 	})
 	for _, tc := range []struct {
 		what, method, path, says, hint string
@@ -86,7 +87,7 @@ func TestTheServerReadsItsFilesOfEndedAPIV2Routes(t *testing.T) {
 func TestTheAnswerOfAnAddressWithNoRouteNamesNoWritesKeyBack(t *testing.T) {
 	t.Parallel()
 	handler, ctx := newTestRouter(t)
-	ctx.endedV2 = newEndedRoutes(map[string]string{"POST /api/v2/widgets": NoSuccessor})
+	ctx.endedV2 = newEndedRoutes(map[string]string{"POST /api/v2/widgets": v2.NoSuccessor})
 	for path, status := range map[string]int{
 		"/api/v2/widgets":                 http.StatusGone,
 		"/api/v1/no-such-route":           http.StatusGone,

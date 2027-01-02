@@ -13,12 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -105,6 +107,33 @@ func TestTheScratchModuleIsServedOnHuma(t *testing.T) {
 		}
 		if refused := send(http.MethodPost, paints, "alice", `{"name":""}`); refused.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("at %s the handler's refusal has the headers %v, want the Cache-Control it gave", prefix, refused.Header())
+		}
+	}
+}
+
+// TestAnUnmountedServerHoldsAnOperationAsItHoldsARow: a test that takes a route out of the table of a
+// server it does not mount can run its handler, whether package api or a module declares the route.
+func TestAnUnmountedServerHoldsAnOperationAsItHoldsARow(t *testing.T) {
+	t.Parallel()
+	build := func(deps core.Deps) *api.ServerForTest {
+		return api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: t.Context()})
+	}
+	table := api.ServerRoutesForTest(app.UnmountedForTest([]app.Module{scratchModule()}, core.Deps{}, build))
+	reader := core.ResolvedCaller{Human: true, Actor: model.Actor{
+		Kind: "user", ID: "alice", Credential: &model.Credential{Scopes: []string{model.ScopePerson}},
+	}}
+	for _, version := range []int{1, 2} {
+		name := fmt.Sprintf("GET /api/v%d/scratch/paints/{name}", version)
+		at := slices.IndexFunc(table, func(route core.ApiRoute) bool { return route.Method+" "+route.Pattern == name })
+		if at < 0 {
+			t.Fatalf("the table holds no route %s", name)
+		}
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v%d/scratch/paints/red", version), nil)
+		request.SetPathValue("name", "red")
+		response := httptest.NewRecorder()
+		table[at].Handler(response, core.AdmitCaller(request, reader))
+		if response.Code != http.StatusOK || !strings.HasPrefix(response.Body.String(), `{"name":"red",`) {
+			t.Errorf("%s answered %d %s, want the paint", name, response.Code, response.Body.String())
 		}
 	}
 }

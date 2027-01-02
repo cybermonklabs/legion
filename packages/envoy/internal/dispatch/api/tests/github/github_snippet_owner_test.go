@@ -49,7 +49,7 @@ func processUnderRowSecurity(t *testing.T, rig *testserver.SnippetRig) (http.Han
 	t.Helper()
 	deps := rig.Deps
 	deps.Store = storetest.Request(t, rig.Database)
-	served := testserver.DirectServer(deps)
+	served := testserver.ComposedServer(deps)
 	(*core.GitHubSnippetFilesNowForTest(api.ServerGithubSnippetsForTest(served))) = snippetClock
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(served) {

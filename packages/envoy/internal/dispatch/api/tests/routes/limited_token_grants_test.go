@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
@@ -86,7 +87,8 @@ func TestTheV2RoutesThatAdmitALimitedToken(t *testing.T) {
 func TestAV2GrantStandsWithoutTheV1RouteFiles(t *testing.T) {
 	t.Parallel()
 	hooks := slices.DeleteFunc(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()), func(declaration core.RouteDeclForTest) bool { return !declaration.TestHook.Marked() })
-	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
-	served.RouteRegistries = testserver.WithRouteRegistry(hooks)
+	registries := testserver.WithRouteRegistry(hooks)
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: app.ComposedDepsForTest(app.ModulesForTest(registries), core.Deps{TestHooks: core.TestHooks{Enabled: true}})})
+	served.RouteRegistries = registries
 	holdLimitedTokenGrantsV2(t, core.RoutesAndEntries(api.ServerRoutesForTest(served)))
 }

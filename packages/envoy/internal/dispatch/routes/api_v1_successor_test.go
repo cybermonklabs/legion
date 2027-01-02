@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/routes/v2"
 )
 
 type muxWithout struct {
@@ -31,15 +32,15 @@ func TestAnEndedAPIV1AddressNamesWhatTookItsPlace(t *testing.T) {
 	}, func(*AppContextOptions) {})
 	ctx.endedV2 = newEndedRoutes(map[string]string{
 		"GET /api/v2/source-maps/{file}":                                   "GET /assets/{chunk}.js.map",
-		"POST /api/v2/me/capability-checks":                                NoSuccessor,
-		"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text": ForPrograms + "GET /api/internal/agents/{session_id}/task",
+		"POST /api/v2/me/capability-checks":                                v2.NoSuccessor,
+		"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text": v2.ForPrograms + "GET /api/internal/agents/{session_id}/task",
 	})
 	ctx.goingV2 = newEndedRoutes(map[string]string{
 		"GET /api/v2/comments/{id}/body":             "GET /api/v2/artifacts/{id}/versions?limit=1",
-		"GET /api/v2/asks/{id}":                      "GET /api/v2/artifacts/{id}/versions" + SuccessorJoin + "GET /api/v2/routes-to-come",
-		"GET /api/v2/issues/{key}":                   ForPrograms + "GET /api/internal/routes-to-come",
-		"GET /api/v2/projects":                       ForPrograms + "GET /api/internal/openapi",
-		"GET /api/v2/projects/{key}/legion/anything": NoSuccessor,
+		"GET /api/v2/asks/{id}":                      "GET /api/v2/artifacts/{id}/versions" + v2.SuccessorJoin + "GET /api/v2/routes-to-come",
+		"GET /api/v2/issues/{key}":                   v2.ForPrograms + "GET /api/internal/routes-to-come",
+		"GET /api/v2/projects":                       v2.ForPrograms + "GET /api/internal/openapi",
+		"GET /api/v2/projects/{key}/legion/anything": v2.NoSuccessor,
 	})
 	const document, ask = "0b6c1e52-7a43-4d1e-9f5b-2c8d7e6a9b10", "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
 	const list = "its /api/v2 route: "

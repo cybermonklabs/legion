@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/routes/v2"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
@@ -170,7 +171,7 @@ var addressWords = sync.OnceValue(func() *logform.Words {
 	for _, route := range api.DeclaredRoutes() {
 		patterns = append(patterns, route.Pattern)
 	}
-	for route := range EndedV2Routes {
+	for route := range v2.Ended {
 		_, pattern, _ := strings.Cut(route, " ")
 		patterns = append(patterns, pattern)
 	}

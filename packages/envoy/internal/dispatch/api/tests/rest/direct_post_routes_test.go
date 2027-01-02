@@ -13,11 +13,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -50,7 +50,7 @@ func TestEveryCommentIDRouteActsOnADirectPostByItsRule(t *testing.T) {
 	t.Parallel()
 	served := map[string]bool{}
 	var sessionReads []core.ApiRouteForTest
-	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))) {
+	for _, route := range apptest.Table(true) {
 		if route.IDs != nil && (route.IDs.Kind == "comment" || route.IDs.Kind == "message") {
 			name := route.Method + " " + route.Pattern
 			served[name] = true

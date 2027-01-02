@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/routes/v2"
 )
 
 const v2RoutesOf31DecemberFile = "../../testdata/v2-routes-2026-12-31.txt"
@@ -45,7 +45,7 @@ func TestEachEndedV2RouteNamesAServedSuccessor(t *testing.T) {
 	}
 	sourceMap := platform.SourceMapRoute(nil)
 	served[sourceMap.Method+" "+sourceMap.Pattern] = nil
-	for _, fault := range endedRouteFaults(routes.EndedV2Routes, served) {
+	for _, fault := range endedRouteFaults(v2.Ended, served) {
 		t.Errorf("packages/envoy/internal/dispatch/routes/v2/ended/: %s", fault)
 	}
 }
@@ -59,13 +59,13 @@ func TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused(t *testing.T) {
 		"GET /pictures/{paint}.png": nil,
 	}
 	for _, tc := range []struct{ route, line, fault string }{
-		{"GET /api/v2/paints", routes.NoSuccessor, "GET /api/v2/paints is still served, as GET /api/v2/paints"},
-		{"PATCH /api/v2/widgets/{key}", routes.NoSuccessor, "PATCH /api/v2/widgets/{key} is still served, as PATCH /api/v2/widgets/{id}"},
-		{"PATCH /api/v2/widgets/colour", routes.NoSuccessor, "PATCH /api/v2/widgets/colour is still served, as PATCH /api/v2/widgets/{id}"},
-		{"GET /api/v1/paint", routes.NoSuccessor, "GET /api/v1/paint is no /api/v2 route"},
-		{"GET /api/v2/paint/{$}", routes.NoSuccessor, "GET /api/v2/paint/{$} is no /api/v2 route"},
-		{"GET /api/v2/paint/{id...}", routes.NoSuccessor, "GET /api/v2/paint/{id...} is no /api/v2 route"},
-		{"GET /api/v2/paint/", routes.NoSuccessor, "GET /api/v2/paint/ is no /api/v2 route"},
+		{"GET /api/v2/paints", v2.NoSuccessor, "GET /api/v2/paints is still served, as GET /api/v2/paints"},
+		{"PATCH /api/v2/widgets/{key}", v2.NoSuccessor, "PATCH /api/v2/widgets/{key} is still served, as PATCH /api/v2/widgets/{id}"},
+		{"PATCH /api/v2/widgets/colour", v2.NoSuccessor, "PATCH /api/v2/widgets/colour is still served, as PATCH /api/v2/widgets/{id}"},
+		{"GET /api/v1/paint", v2.NoSuccessor, "GET /api/v1/paint is no /api/v2 route"},
+		{"GET /api/v2/paint/{$}", v2.NoSuccessor, "GET /api/v2/paint/{$} is no /api/v2 route"},
+		{"GET /api/v2/paint/{id...}", v2.NoSuccessor, "GET /api/v2/paint/{id...} is no /api/v2 route"},
+		{"GET /api/v2/paint/", v2.NoSuccessor, "GET /api/v2/paint/ is no /api/v2 route"},
 		{"GET /api/v2/paint", "", `GET /api/v2/paint names "", which this build does not serve`},
 		{"GET /api/v2/paint", "GET /api/v2/colours", `GET /api/v2/paint names "GET /api/v2/colours", which this build does not serve`},
 		{"GET /api/v2/paint", "GET /pictures/{paint}.jpg", `GET /api/v2/paint names "GET /pictures/{paint}.jpg", which this build does not serve`},
@@ -76,7 +76,7 @@ func TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused(t *testing.T) {
 		{"GET /api/v2/paint", "for programs: GET /api/internal/paint", `GET /api/v2/paint names "GET /api/internal/paint" for programs, which this build does not serve`},
 		{"GET /api/v2/paint", "for programs: GET /api/internal/paints", ""},
 		{"GET /api/v2/paint", "GET /pictures/{paint}.png", ""},
-		{"GET /api/v2/paint", routes.NoSuccessor, ""},
+		{"GET /api/v2/paint", v2.NoSuccessor, ""},
 		{"POST /api/v2/paint", "GET /api/v2/paints?widget={id}&limit=1 and PATCH /api/v2/widgets/{id}", ""},
 	} {
 		var want []string
@@ -98,7 +98,7 @@ func TestEachV2RouteOf31DecemberIsServedOrEnded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, route := range lostRoutes(strings.Split(strings.TrimSpace(string(listed)), "\n"), servedRoutes(t, "/api/v2"), routes.EndedV2Routes) {
+	for _, route := range lostRoutes(strings.Split(strings.TrimSpace(string(listed)), "\n"), servedRoutes(t, "/api/v2"), v2.Ended) {
 		t.Errorf("%s was served on 2026-12-31 and is gone: add packages/envoy/internal/dispatch/routes/v2/ended/%s, whose one line names the route that took its place, or none", route, url.PathEscape(route))
 	}
 }
@@ -108,7 +108,7 @@ func TestARouteThatIsNeitherServedNorEndedIsLost(t *testing.T) {
 	t.Parallel()
 	listed := []string{"GET /api/v2/paints/{id}", "GET /api/v2/colours", "POST /api/v2/colours", "GET /api/v2/shades"}
 	served := []string{"GET /api/v2/paints/{key}", "GET /api/v2/colours"}
-	ended := map[string]string{"GET /api/v2/shades": routes.NoSuccessor}
+	ended := map[string]string{"GET /api/v2/shades": v2.NoSuccessor}
 	if lost, want := lostRoutes(listed, served, ended), []string{"POST /api/v2/colours"}; !slices.Equal(lost, want) {
 		t.Errorf("the lost routes are %q, want %q", lost, want)
 	}
@@ -145,10 +145,10 @@ func endedRouteFaults(ended map[string]string, served map[string][]string) []str
 			fault("%s is still served, as %s", route, pattern)
 		}
 		line := ended[route]
-		if line == routes.NoSuccessor {
+		if line == v2.NoSuccessor {
 			continue
 		}
-		if address, forPrograms := strings.CutPrefix(line, routes.ForPrograms); forPrograms {
+		if address, forPrograms := strings.CutPrefix(line, v2.ForPrograms); forPrograms {
 			if !programsAddress.MatchString(address) {
 				fault("%s names %q for programs, which is no /api/internal route", route, address)
 			} else if _, serves := served[address]; !serves {
@@ -156,7 +156,7 @@ func endedRouteFaults(ended map[string]string, served map[string][]string) []str
 			}
 			continue
 		}
-		for _, successor := range strings.Split(line, routes.SuccessorJoin) {
+		for _, successor := range strings.Split(line, v2.SuccessorJoin) {
 			name, query, _ := strings.Cut(successor, "?")
 			keys, serves := served[name]
 			if !serves {

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -26,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -76,8 +74,7 @@ func newServedOriginsRig(t *testing.T) *servedOriginsRig {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	registered := app.MountForTest(mux, t.Context(), deps)
-	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, registered) })
+	testserver.RegisterJoined(t, mux, deps)
 
 	rig := &servedOriginsRig{handler: mux, database: database, deps: deps, documents: documents}
 	apitest.CreateReferenceAPIProject(t, mux, "CORE")
