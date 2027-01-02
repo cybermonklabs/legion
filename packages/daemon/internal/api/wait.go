@@ -70,6 +70,10 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 		s.refuseWait(w, r, req.ClaimToken, http.StatusBadRequest, "WAIT_TIME_INVALID", "wakeAt must be an RFC 3339 time with seconds")
 		return
 	}
+	if strings.Contains(req.WaitingOn, "/") {
+		s.refuseWait(w, r, req.ClaimToken, http.StatusBadRequest, "WAIT_TEXT_INVALID", "waitingOn holds /, and a wait text may not hold /; nothing was recorded")
+		return
+	}
 	held, ok := s.waitClaim(w, r, req.ClaimToken, req.SessionID, req.Secret)
 	if !ok {
 		return
