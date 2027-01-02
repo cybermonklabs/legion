@@ -154,6 +154,7 @@ func TestAPassOfTheTesterWaitNoticesLetsTheWritesGoFirstForOneTime(t *testing.T)
 	t.Parallel()
 	w := newTesterWait(t, false)
 	other := w.besideAnotherIssue(t)
+	testserver.AwaitSettledDocuments(t, w.f.Database)
 	storetest.RequireOneTimeToGiveWay(t, w.f.Database, store.IssueOwner(w.f.Issue.Key), store.IssueOwner(other.f.Issue.Key), func(ctx context.Context) error {
 		sent, err := api.NoticeTesterWaitsForTest(ctx, *api.ServerDepsForTest(w.f.Served), other.received.Add(testerWaitTenMinutes), time.Minute)
 		if err == nil && sent != 2 {
