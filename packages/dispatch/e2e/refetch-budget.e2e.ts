@@ -254,12 +254,13 @@ test("milestone forecast: the outline timeline and priority table agree without 
   };
   await putIssueClaim(claimed.key, claimHolder);
   const completed = ["prepare", "build", "check"];
+  const claimPlanId = crypto.randomUUID();
   await putClaimPlan(
     claimed.key,
     {
-      id: crypto.randomUUID(),
+      id: claimPlanId,
       previous_version: 0,
-      tasks: [...completed, "deliver"].map((id) => ({ id })),
+      tasks: [...completed, "deliver", "deferred"].map((id) => ({ id })),
       version: 1,
     },
     { ...claimHolder, idempotencyKey: crypto.randomUUID() }
@@ -356,6 +357,49 @@ test("milestone forecast: the outline timeline and priority table agree without 
     await expect(
       table.locator('[data-priority-issue-milestone="empty"] [data-priority-issue-forecast] > span')
     ).toHaveText(`${emptyWords}.`);
+
+    const partial = await alice.request.patch(`${baseUrl}/api/v2/issues/${claimed.key}`, {
+      headers: { Origin: dashboardOrigin },
+      data: {
+        labels: ["priority"],
+        milestones: {
+          "partial-delivery": {
+            name: "Partial delivery",
+            due_date: finish.toISOString().slice(0, 10),
+            tasks: ["deliver", "deferred"],
+          },
+        },
+      },
+    });
+    expect(partial.status(), await partial.text()).toBe(200);
+    await putClaimPlan(
+      claimed.key,
+      {
+        id: claimPlanId,
+        previous_version: 1,
+        tasks: [...completed, "deliver"].map((id) => ({ id })),
+        version: 2,
+      },
+      { ...claimHolder, idempotencyKey: crypto.randomUUID() }
+    );
+
+    await page.goto(presetPath(claimed.key, "plan"));
+    const earliest = timeline
+      .locator('[data-timeline-milestone="partial-delivery"]')
+      .getByText(/^Not before /u);
+    await expect(earliest).toHaveText(
+      `Not before ${finish.toLocaleDateString("en-US", dateStyle)}. 1 task has no forecast.`
+    );
+    await expect(earliest).not.toHaveClass(/\btext-page-failed\b/u);
+
+    await page.goto("/priority-issues");
+    const claimRow = table.getByRole("row").filter({ hasText: claimed.key });
+    await claimRow.getByRole("button", { name: /^Show the milestones of /u }).click();
+    const earliestInTable = table.locator(
+      '[data-priority-issue-milestone="partial-delivery"] [data-priority-issue-forecast] > span'
+    );
+    await expect(earliestInTable).toHaveText(`Not before ${priorityDay}. 1 task has no forecast.`);
+    await expect(earliestInTable).not.toHaveClass(/\btext-danger\b/u);
   } finally {
     await alice.close();
   }

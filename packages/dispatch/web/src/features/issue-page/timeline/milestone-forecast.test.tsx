@@ -883,6 +883,20 @@ test("a named milestone has no day when every open task lacks a schedule", () =>
   );
 });
 
+test("a clipped forecast is late only when its earliest day is after the due day", () => {
+  const timeline = { ...work(CORE, 72), omitted_tasks: 1 };
+  for (const [due_date, late] of [
+    ["2026-11-26", true],
+    ["2026-11-27", false],
+    ["2026-11-28", false],
+  ] as const) {
+    const active = forecastMilestone({ due_date, tasks: ["finish"] });
+    const forecast = askForecast([active], { [CORE]: timeline }).get("deliver");
+    expect(milestoneForecastWords(forecast)).toBe("Not before Fri 27 Nov. 1 task left out");
+    expect(forecast).toMatchObject({ at: TIMELINE_NOW + 72 * HOUR, late });
+  }
+});
+
 test("an event that adds a new linked issue gives the discovered read a background budget", async () => {
   const client = new QueryClient();
   const added = forecastMilestone({ issues: ["OPS-1"], issue_details: [forecastMember("OPS-1")] });

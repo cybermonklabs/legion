@@ -400,6 +400,30 @@ test("priority rows show the shared forecast dates and missing reason, and count
   expect(lines[0]?.day).toEqual([{ text: "Due Sun 10 Jan." }, { text: " No estimate." }]);
 });
 
+test("an earliest-day forecast stays incomplete before the due day and is red after it", () => {
+  const now = at("2027-01-05T00:00:00Z");
+  const due = "2027-01-10";
+  const incomplete = { undated: 1, tasks: 1, childIssues: 0 };
+  const lines = milestoneLines(
+    [milestone("early", { due_date: due }), milestone("late", { due_date: due })],
+    undefined,
+    now,
+    TOKYO,
+    "ann",
+    dayWords("Asia/Tokyo", now).at,
+    new Map([
+      ["early", { at: at("2027-01-08T00:00:00Z"), incomplete, late: false }],
+      ["late", { at: at("2027-01-12T00:00:00Z"), incomplete, late: true }],
+    ])
+  );
+  expect(lines.map((line) => line.forecast)).toEqual([
+    { text: " Not before Fri 8 Jan. 1 task has no forecast. 1 task left out." },
+    { text: " Not before Tue 12 Jan. 1 task has no forecast. 1 task left out.", tone: "late" },
+  ]);
+  expect(stateFacets({ kind: "read", lines: lines.slice(0, 1) })).toEqual(["Forecast incomplete"]);
+  expect(stateFacets({ kind: "read", lines })).toEqual(["Likely late"]);
+});
+
 test("forecast reads differ when a finish, its certainty or color, or a missing reason changes", () => {
   const one = new Map<string, MilestoneForecast>([
     ["m1", { at: 1, late: false }],
@@ -413,4 +437,14 @@ test("forecast reads differ when a finish, its certainty or color, or a missing 
   );
   expect(sameForecasts(one, new Map(one).set("m1", { at: 1, late: true }))).toBe(false);
   expect(sameForecasts(one, new Map(one).set("m2", { missing: "no plan" }))).toBe(false);
+  const incomplete = { undated: 1, tasks: 0, childIssues: 0 };
+  const partial = new Map(one).set("m1", { at: 1, incomplete, late: false });
+  expect(sameForecasts(one, partial)).toBe(false);
+  expect(sameForecasts(partial, new Map(partial))).toBe(true);
+  expect(
+    sameForecasts(
+      partial,
+      new Map(partial).set("m1", { at: 1, incomplete: { ...incomplete, tasks: 1 }, late: false })
+    )
+  ).toBe(false);
 });

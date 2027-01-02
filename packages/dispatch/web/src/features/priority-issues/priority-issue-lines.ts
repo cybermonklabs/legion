@@ -2,7 +2,11 @@ import type { IssueTimeline, MilestoneRead } from "@legion/contracts/dispatch-ap
 
 import { isNotOfferedYet } from "../../api/client";
 import type { wallClock } from "../issue-page/plan-filter/gantt-time";
-import { asksForReader, type MilestoneAsk, waitedAsks } from "../issue-page/timeline/milestone-asks";
+import {
+  asksForReader,
+  type MilestoneAsk,
+  waitedAsks,
+} from "../issue-page/timeline/milestone-asks";
 import type { MilestoneForecast } from "../issue-page/timeline/milestone-forecast";
 import {
   datePieces,
@@ -49,6 +53,7 @@ export interface MilestoneLine {
   readonly members: readonly MilestoneMember[];
   readonly membersMore: number;
   readonly forecast: StatePiece | undefined;
+  readonly forecastIncomplete?: true;
 }
 
 export interface LinesSummary {
@@ -141,6 +146,12 @@ function lineOf(
     expected,
     forYou: done ? [] : asksForReader(milestone, standing, reader),
     forecast: forecast === undefined ? undefined : dayPiece(forecast),
+    ...(forecast !== undefined &&
+    item.forecast !== undefined &&
+    "at" in item.forecast &&
+    item.forecast.incomplete !== undefined
+      ? { forecastIncomplete: true as const }
+      : {}),
     id: milestone.id,
     late: lateness === "late",
     likelyLate: lateness === "likely_late",
@@ -250,6 +261,7 @@ export const STATE_FACETS = {
   blocked: "Blocked",
   failed: "Could not read",
   for_you: "Waiting on you",
+  incomplete: "Forecast incomplete",
   late: "Late",
   likely_late: "Likely late",
   none: "No milestones",
@@ -263,6 +275,7 @@ export const STATE_ORDER: readonly string[] = [
   STATE_FACETS.likely_late,
   STATE_FACETS.blocked,
   STATE_FACETS.for_you,
+  STATE_FACETS.incomplete,
   STATE_FACETS.on_time,
   STATE_FACETS.all_done,
   STATE_FACETS.none,
@@ -279,7 +292,13 @@ export function stateFacets(read: IssueMilestones): string[] {
   return [
     ...(summary.late > 0 ? [STATE_FACETS.late] : []),
     ...(summary.likelyLate > 0 ? [STATE_FACETS.likely_late] : []),
-    ...(summary.late === 0 && summary.likelyLate === 0 ? [STATE_FACETS.on_time] : []),
+    ...(summary.late === 0 && summary.likelyLate === 0
+      ? [
+          read.lines.some((line) => line.forecastIncomplete)
+            ? STATE_FACETS.incomplete
+            : STATE_FACETS.on_time,
+        ]
+      : []),
     ...(summary.blocked > 0 ? [STATE_FACETS.blocked] : []),
     ...(summary.forYou > 0 ? [STATE_FACETS.for_you] : []),
   ];
@@ -428,7 +447,10 @@ export function sameForecasts(
     } else if (
       forecast.at !== was.at ||
       forecast.late !== was.late ||
-      forecast.sooner !== was.sooner
+      forecast.sooner !== was.sooner ||
+      forecast.incomplete?.undated !== was.incomplete?.undated ||
+      forecast.incomplete?.tasks !== was.incomplete?.tasks ||
+      forecast.incomplete?.childIssues !== was.incomplete?.childIssues
     ) {
       return false;
     }
