@@ -34,6 +34,7 @@ type mixRequest struct {
 	sender             string
 	topUp              bool
 	search             *searchDraw
+	issueWrite         mixIssueWrite
 	closing            *mixCloseIssue
 	drawn, label       string
 	find               *mixRequest
@@ -61,6 +62,8 @@ type mixDrawer struct {
 	search     *searchDraw
 	editUse    *mixEditUse
 	pollGroups *mixPollGroups
+	issueUses  map[*mixItemsRoute]*mixIssueUse
+	issueWrite mixIssueWrite
 }
 
 func newMixDrawer(s *mixSetup, ids []string, nonce int64, marker func() int64) *mixDrawer {
@@ -135,7 +138,7 @@ func (d *mixDrawer) pick(u float64) *mixEntry {
 
 func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	s := d.s
-	d.search = nil
+	d.search, d.issueWrite = nil, mixIssueWrite{}
 	e := d.pick(r.Float64())
 	req := e.drawCaller(r, d.senders(e), s.pools.people)
 	req.topUp = e.toppedUp
@@ -268,7 +271,7 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		}
 		query += form
 	}
-	req.search = d.search
+	req.search, req.issueWrite = d.search, d.issueWrite
 	if req.search != nil && req.search.Missing != "" {
 		return req, false
 	}

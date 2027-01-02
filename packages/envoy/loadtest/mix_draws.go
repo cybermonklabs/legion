@@ -358,6 +358,10 @@ func (d *mixDrawer) correlate(r *rand.Rand, e *mixEntry) (vals, srcs map[string]
 	if e.items != nil {
 		return d.correlateItem(r, e)
 	}
+	return d.correlateMix(r, e)
+}
+
+func (d *mixDrawer) correlateMix(r *rand.Rand, e *mixEntry) (vals, srcs map[string]string, remapped int, issueKey string) {
 	s := d.s
 	switch e.correlation {
 	case correlateRepo:

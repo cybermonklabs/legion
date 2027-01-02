@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// mixGzipFrom is the size from which the server gzips an answer.
 const mixGzipFrom = 2000
 
 var mixNoGzipProducts = []string{"curl", "Python-urllib", "https-probe"}
@@ -53,8 +52,6 @@ func (t *mixItemsTally) add(line requestLine, path string) {
 	}
 }
 
-// noGzipRatio is how many times larger an answer is for a client that takes no gzip: the median over
-// the reads of one path that both kinds of client made.
 func (t *mixItemsTally) noGzipRatio() float64 {
 	var ratios []float64
 	for key, paths := range t.routes {

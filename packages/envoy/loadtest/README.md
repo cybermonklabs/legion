@@ -668,6 +668,8 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      A read that names an issue in its query takes it from the items of `GET /api/v1/issues/{key}`.
      An edit goes to its own document at most as many times as in production's hour for each replica of the copy. The edits above that go to other documents, each the nearest in size and with the same limit.
      *summary.json*'s `mix.edits.items` gives both shares and the share on documents over 200,000 bytes, and `mix.edits.operations` the edits by their number of operations.
+     A write that names its issue by key goes to that issue at most as many times as in production's hour for each replica of the copy. The writes above that go to other issues that take the write, as the mix draws them without the file and with the same limit. Reads have no limit.
+     *summary.json*'s `mix.issue_writes` gives both shares and, where no other issue was free, the writes over the limit.
      Writes that use up their target, other writes that name it by an id, and the requests of the run's own sessions keep the mix's own draw.
      *summary.json*'s `mix.item_draws` gives, for each route, its items and requests, how many of each went to another item, and why a route fell back.
      The answers polls name sessions of the run, which the file does not hold: the file's `answered_polls` gives the share of the hour's polls with an answer over 200 bytes.

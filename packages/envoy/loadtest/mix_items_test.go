@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"net/http"
@@ -319,7 +320,7 @@ func TestTheServerServesEachItemThatTheReplayDraws(t *testing.T) {
 		{"PUT /api/v1/issues/{key}/role-holders", "/api/v1/issues/ED-2/role-holders", []string{"ED-2"}, [][]string{{"PR-1"}, {"GONE-1"}}},
 	} {
 		t.Run(tc.mount, func(t *testing.T) {
-			items := []mixItem{itemOf(1, 100, tc.held...)}
+			items := []mixItem{itemOf(20, 100, tc.held...)}
 			for _, values := range tc.lacking {
 				items = append(items, itemOf(50, 100, values...))
 			}
@@ -343,6 +344,48 @@ func TestTheServerServesEachItemThatTheReplayDraws(t *testing.T) {
 				if status := c.send(t, mr, req); status/100 != 2 {
 					t.Errorf("the server answers %s with %d", tc.mount, status)
 				}
+			}
+		})
+	}
+}
+
+func TestAnIssueTakesNoMoreWritesThanInItsHour(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	for i := range 6 {
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": "ED", "title": fmt.Sprintf("Lane %d", i), "spec": "# Spec\n\nThe lane drains.\n"})
+	}
+	const limit, writes = 4, 40
+	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 9}}}
+	for _, mount := range []string{"POST /api/v1/issues/{key}/messages", "PUT /api/v1/issues/{key}/role-holders"} {
+		t.Run(mount, func(t *testing.T) {
+			doc := itemsMix(mount)
+			doc.Routes[0].Keys = []mixKeySpread{spreadOf("key", []string{"ED-6", "ED-7"})}
+			doc.Routes[0].Statuses = landing
+			doc.Routes[0].Peers.Credentials = map[string]mixCount{accesslog.KindSharedToken: {Requests: 1}}
+			mr, d := c.drawerWith(t, itemsOptions(itemsOf(t, itemsRoute(mount, itemOf(limit, 100, "ED-4"), itemOf(limit, 100, "ED-5")))), doc, rec)
+			r, sent := rand.New(rand.NewPCG(5, 7)), map[string]int{}
+			for i := range writes {
+				req, drawn := d.draw(r)
+				if !drawn {
+					t.Fatalf("write %d drew no issue", i)
+				}
+				if status := c.send(t, mr, req); status/100 != 2 {
+					t.Fatalf("the server answers %s with %d", req.path, status)
+				}
+				sent[pathID(mountPath(mount), req.path)]++
+				if named := sent["ED-4"] + sent["ED-5"] + sent["ED-6"] + sent["ED-7"]; i < 3*limit && named != i+1 {
+					t.Fatalf("the first %d writes go to %v, want the file's issues and then those that the mix names", i+1, sent)
+				}
+			}
+			for n := 1; n <= 9; n++ {
+				key := fmt.Sprintf("ED-%d", n)
+				if n != 4 && n != 5 && sent[key] != limit {
+					t.Errorf("%s takes %d writes, want %d as the issues of the file before any goes over the limit: %v", key, sent[key], limit, sent)
+				}
+			}
+			if got, want := mr.record(nil, nil, nil, mixSocketCounts{}).IssueWrites, (mixIssueWrites{Writes: writes, OwnIssueShare: 0.3, OtherIssueShare: 0.7, OverLimit: 4}); got == nil || *got != want {
+				t.Errorf("the run records its writes by issue as %+v, want %+v", got, want)
 			}
 		})
 	}

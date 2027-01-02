@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// mixItemLookup asks the copy's tables which of the listed values, one list for each of holes, it holds.
-// Its from goes on after the lists, whose columns are l.v1, l.v2 and l.v3, and extra is what the
-// request takes from the row it finds.
 type mixItemLookup struct {
 	list  string
 	holes []string
@@ -225,8 +222,6 @@ func (s *mixSetup) itemIssues() []string {
 	return keys
 }
 
-// takesWrite tells whether the copy's issue key takes a write of e: one that is open where the write
-// needs it, that the shared token reads, and that no close of the run waits for.
 func (s *mixSetup) takesWrite(e *mixEntry, key string) bool {
 	return !s.pools.heldForClose(mixTarget{key: key}) && (s.pools.visibleIssues == nil || s.pools.visibleIssues[key]) &&
 		(s.pools.openIssues == nil || !mixOpenIssueWrites[e.Method+" "+e.Route] || s.pools.openIssues[key])
@@ -247,8 +242,6 @@ func (s *mixSetup) writtenReplica(e *mixEntry, source string, from int) (replica
 	return from, false
 }
 
-// itemHeld tells which of the file's items the copy holds for a request of e, and what the request takes
-// from the copy beside them. A setup that reads no row of the copy takes each that the copy's record allows.
 func (s *mixSetup) itemHeld(e *mixEntry) func(mixItem) (extra string, held bool) {
 	holes := routeHoles(e.Route)
 	resolvers := make([]string, len(holes))

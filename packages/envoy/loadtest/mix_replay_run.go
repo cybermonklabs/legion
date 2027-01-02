@@ -98,6 +98,7 @@ type mixRun struct {
 	closes                 *collector[mixCloseSent]
 	phaseReceipts          *phaseReceiptCollector
 	remapped               atomic.Int64
+	issueWrites            mixIssueWriteCounts
 	uploads                atomic.Int64
 	uploadBytes            atomic.Int64
 	docs                   mixSocketCounts
@@ -576,6 +577,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 		}
 	}
 	mr.remapped.Add(int64(req.remapped))
+	mr.issueWrites.add(req.issueWrite)
 	mr.presented(req).Add(1)
 	if req.closing != nil {
 		mr.closes.add(req.closing.sent(res))
@@ -1203,6 +1205,7 @@ type mixRecord struct {
 	ItemsFile         *mixItemsSource       `json:"items_file,omitempty"`
 	ItemDraws         []routeItemDraw       `json:"item_draws,omitempty"`
 	ItemPolls         *mixItemPolls         `json:"item_polls,omitempty"`
+	IssueWrites       *mixIssueWrites       `json:"issue_writes,omitempty"`
 
 	WriteKinds  map[string][]mixWriteKind `json:"write_kinds,omitempty"`
 	Differences *mixDifferences           `json:"differences,omitempty"`
@@ -1312,7 +1315,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		LeftOut:     s.leftOut, Presented: map[string]int64{}, Frames: mr.framesOf(commits, frames, live.Registered)}
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int64{}
 	out.Schedule = mr.recordedSchedule()
-	out.ItemPolls = s.itemPolls(mr.ids)
+	out.ItemPolls, out.IssueWrites = s.itemPolls(mr.ids), mr.issueWrites.record()
 	out.Documents, out.Callers = s.docReports(mr.docCouplings), s.callers
 	out.PersonClaims = s.pools.personClaims
 	out.ItemsFile, out.ItemDraws = s.itemsSource(), s.itemDraws

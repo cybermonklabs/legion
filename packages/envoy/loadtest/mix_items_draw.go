@@ -10,8 +10,6 @@ import (
 
 const mixItemsStream = 0x6d69786974656d
 
-// mixItemDraw draws a route's whole addresses from the file's items, each by its requests of the hour.
-// sent is the item whose address goes out for each one: itself where the copy holds it, else its stand-in.
 type mixItemDraw struct {
 	items   []mixItem
 	cum     []int64
@@ -162,6 +160,7 @@ func (s *mixSetup) planItems() {
 		mount string
 		pool  *mixTargetPool
 	}
+	s.writtenIssues = s.issuesWithinSpans()
 	made, rows := map[of]*mixItemDraw{}, map[[3]string]bool{}
 	record := func(row routeItemDraw) {
 		if name := [3]string{row.Method, row.Route, row.Kind}; !rows[name] {
@@ -230,8 +229,6 @@ func (s *mixSetup) itemHeldBy(e *mixEntry, pool *mixTargetPool) func(mixItem) (s
 	return func(item mixItem) (string, bool) { return "", pool.named[item.values[key]] }
 }
 
-// poolItemKeys is what the file's items name of a write's targets, an issue's key or an edited document,
-// which the pool reads before others.
 func (s *mixSetup) poolItemKeys(e *mixEntry, spec mixTargetSpec) []string {
 	var keys []string
 	if route := s.editItems(e); route != nil {
@@ -257,6 +254,15 @@ func (d *mixDrawer) correlateItem(r *rand.Rand, e *mixEntry) (vals, srcs map[str
 	s, draw := d.s, e.items
 	at, standIn := draw.draw(r)
 	item := &draw.items[at]
+	if use := d.issueUse(e); use != nil {
+		key := item.values[draw.key]
+		if !use.free(key, key) {
+			if vals, srcs, issueKey = d.otherIssue(r, e, use, key); vals != nil {
+				return vals, srcs, 1, issueKey
+			}
+		}
+		d.issueWrite = use.take(key, key, standIn)
+	}
 	replica := 0
 	if !draw.oneCopy {
 		replica = s.drawReplica(r)

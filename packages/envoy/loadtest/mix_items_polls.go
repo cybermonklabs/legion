@@ -21,8 +21,6 @@ type mixAnsweredPolls struct {
 	Share     float64 `json:"share"`
 }
 
-// mixItemPolls is how the run draws its answers polls: AnsweredShare of them from the sessions that the
-// copy answers with what a person wrote to them, and the others from the rest of the run's sessions.
 type mixItemPolls struct {
 	AnsweredShare    float64 `json:"answered_share"`
 	AnsweredSessions int     `json:"answered_sessions"`

@@ -7,10 +7,6 @@ import (
 
 const mixNoItemHeld = "the copy holds none of its items"
 
-// routeItemDraw is how a route of the items file is drawn: the file's own items and requests, and how many
-// of them go to an item that stands in for one that the copy does not hold. A row with Kind is of a kind
-// of the write whose targets are a pool of their own, beside the route's own row. A row with ItemsOf is
-// of a read that names an issue in its query, which it draws from that other route's items.
 type routeItemDraw struct {
 	Method          string `json:"method"`
 	Route           string `json:"route"`

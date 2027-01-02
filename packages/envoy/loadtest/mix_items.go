@@ -27,8 +27,6 @@ type mixItemsDocument struct {
 	Routes        []mixItemsRoute   `json:"routes"`
 }
 
-// mixNoGzip names the clients that take no gzip and how many times larger than a gzipped answer theirs
-// is. The file's sizes are as the others would have got them.
 type mixNoGzip struct {
 	Products []string `json:"products"`
 	Ratio    float64  `json:"ratio"`
@@ -50,8 +48,6 @@ type mixItemAnswers struct {
 	P95   int64 `json:"p95"`
 }
 
-// mixItem is the values of a path's parameters in the path's order, taken together, with their requests
-// of the hour and the median size of their 2xx answers, nil where they had none.
 type mixItem struct {
 	values   []string
 	requests int64
@@ -182,7 +178,6 @@ func namesIssueInQuery(e *mixEntry) bool {
 	return (q.uses(drawKey) || q.uses(drawKeyRef)) && (resolver != resolveIssue || !slices.Contains(routeHoles(e.Route), "key"))
 }
 
-// itemGap says why the entry's addresses stay with the mix's own draw where the file holds its items.
 func itemGap(e *mixEntry) string {
 	holes := routeHoles(e.Route)
 	if slices.Contains(holes, "session_id") {

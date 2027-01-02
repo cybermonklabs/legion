@@ -336,6 +336,7 @@ type mixSetup struct {
 	issueItems       *mixItemDraw
 	itemDraws        []routeItemDraw
 	editSpread       *mixEditSpread
+	writtenIssues    []string
 	createTargets    map[string][]copyWriteTarget
 	pools            mixPools
 	listText         mixListText

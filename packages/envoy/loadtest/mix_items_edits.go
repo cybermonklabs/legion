@@ -47,9 +47,6 @@ func (d mixDocumentsBySize) nearest(bytes int64, free func(id string) bool) (str
 	return "", false
 }
 
-// mixEditSpread gives the edits of the items file to the copy's documents. A document takes at most its
-// item's edits of the hour times the copy's replicas. The edits above that go to other documents that
-// take an edit, each the nearest in size and each with the same limit.
 type mixEditSpread struct {
 	items     []mixItem
 	cum       []int64
@@ -269,9 +266,6 @@ func (ws *mixEditWalks) place(e *mixEdit) {
 	}
 }
 
-// mixEditItems is where the sent edits of the items file went: to the document that production's edit
-// named, to another one, and to one of more than LargeBytes as the copy's tables gave its text before
-// the run. OverLimit is the edits that a document took above its limit because no other was free.
 type mixEditItems struct {
 	Edits              int64   `json:"edits"`
 	OwnDocumentShare   float64 `json:"own_document_share"`
