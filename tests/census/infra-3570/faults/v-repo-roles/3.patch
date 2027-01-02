@@ -1,5 +1,5 @@
 Fault: Registration refuses a plan whose task names a role that is not resolved at selection (undefined role, or one only a repository file defines), so plans 2 to 4 are not selected
-Expect: register version 1 = 409 .*PLAN_REFUSED.*"task":"check"
+Expect: plan_test.go:752: register version 1 = 409 .*PLAN_REFUSED.*"task":"check"
 diff --git a/packages/daemon/internal/api/task_plan.go b/packages/daemon/internal/api/task_plan.go
 index eacb33d9701..0ac7ed0afc5 100644
 --- a/packages/daemon/internal/api/task_plan.go
