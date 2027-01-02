@@ -19,12 +19,9 @@
 --   - GitHub App: a row that a build before this release wrote has app_id 0, which stands for the
 --     App that the server signs as.
 --
--- What ends each part:
---
---   - The copies and the "mirrored:" name end in the release whose rollback floor is this release, so
---     that no build it runs beside writes the merge_window_* pair. That release compares the two pairs
---     once more, takes "mirrored:" off, and replaces the copies with a trigger that refuses a write.
---   - The lock ends in the release that drops the merge_window_* pair, since one pair needs none.
+-- All of this ends in the release whose rollback floor is this release, so that no build it runs beside writes
+-- the merge_window_* pair. That release compares the two pairs once more, takes "mirrored:" off, and drops the
+-- pair with the copies and the lock.
 set local lock_timeout = '3s';
 
 lock table public.merge_window_verdicts, public.merge_window_post_attempts,
