@@ -118,8 +118,8 @@ func (thread ownerlessThread) requireFixture(t *testing.T) {
 		       (select count(*) from post_body_history h where h.comment_id::text = $2 and strpos(h.body, $3) > 0),
 		       (select count(*) from comment_blocks b join comment_block_texts x on x.comment_id = b.comment_id and x.block_id = b.block_id
 		        where b.comment_id::text = $2 and b.block_id = $4 and b.position is not null and strpos(x.text, $5) > 0),
-		       (select count(distinct r.to_kind || ':' || r.to_id) from refs r
-		        where strpos(r.from_id, $2) > 0
+		       (select count(distinct r.to_kind || ':' || r.to_id) from text_links r
+		        where r.from_kind = 'comment' and r.from_id::text = $2
 		          and (r.to_id = $6 or r.to_id = (select a.ref_key from artifacts a where a.id::text = $7) or strpos(r.to_id, $8) > 0)),
 		       (select count(*) from comments c where strpos(c::text, $9) > 0 or strpos(c::text, $5) > 0 or strpos(c::text, $10) > 0)
 	`, []string{thread.post, thread.reply}, thread.post, ownerlessHead+", the first draft.", thread.tailBlock, ownerlessTail,
@@ -174,8 +174,8 @@ func (thread ownerlessThread) requireFixture(t *testing.T) {
 }
 
 var ownerlessTables = []string{
-	"comments", "comment_blocks", "comment_block_texts", "comment_block_state", "comment_block_refs", "comment_mentions",
-	"comment_deliveries", "delivery_intents", "comment_thread_follows", "post_body_history", "refs", "text_editions",
+	"comments", "comment_blocks", "comment_block_texts", "comment_block_state", "comment_mentions",
+	"comment_deliveries", "delivery_intents", "comment_thread_follows", "post_body_history", "text_editions", "text_links",
 }
 
 func (thread ownerlessThread) ownerlessRows(t *testing.T) map[string]string {

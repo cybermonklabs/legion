@@ -20,6 +20,8 @@ func heldTuples(kinds string, holders ...string) string {
 		  and held.asserted`
 }
 
+var followerPastBound = `select count(*) from ask_followers f where octet_length(f.session_id) > ` + addressBound
+
 func askBlockID(node, address string) string {
 	parent := `split_part(` + node + `, '#', 1) || '#' || d.parent_block_id`
 	return `(select case when own.ref_key = split_part(` + node + `, '#', 1) then k.block_id

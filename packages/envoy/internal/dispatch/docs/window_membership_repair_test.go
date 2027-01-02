@@ -127,6 +127,7 @@ const (
 	eventsCausedByMigration         = 20270101082900
 	graphTuplesLeftOutRowsMigration = 20270101153000
 	textLinksMigration              = 20270101220000
+	textLinksHeldMigration          = 20270102050000
 )
 
 // TestWindowMembershipRepairEndsAfterTheOlderTriggersStop: a deployment may stop the older triggers while
@@ -138,7 +139,7 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenThrough(t, 20261230225300)
-	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration, graphTuplesLeftOutRowsMigration, textLinksMigration}); err != nil {
+	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration, graphTuplesLeftOutRowsMigration, textLinksMigration, textLinksHeldMigration}); err != nil {
 		t.Fatalf("add what this build's append of an event, its writers of graph_tuples and its block index ask for: %v", err)
 	}
 	for _, later := range []int{20261231131700, 20270101132051} {
@@ -422,8 +423,7 @@ func membershipDocumentFacts(t *testing.T, database *store.Store, document strin
 		{"document_blocks", `artifact_id = $1::uuid`},
 		{"document_block_texts", `artifact_id = $1::uuid`},
 		{"document_indexed_versions", `artifact_id = $1::uuid`},
-		documentBlockRefRows,
-		documentRefRows,
+		documentLinkRows,
 	} {
 		facts = append(facts, documentRowsFingerprint(t, database, rows, document))
 	}

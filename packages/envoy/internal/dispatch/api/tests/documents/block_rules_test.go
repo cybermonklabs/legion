@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// document_blocks and block_refs hold the blocks and the links of a document's latest version and
+// document_blocks and text_links hold the blocks and the links of a document's latest version and
 // nothing of the versions before it, which is what bounds them. A restore of the database answers
 // the routes that read them as the source does.
 func TestAVersionThatDropsABlockAndALinkDeletesTheirRows(t *testing.T) {
@@ -131,7 +131,7 @@ func requireBlockRefs(t *testing.T, database *store.Store, artifactID, stage str
 	slices.SortFunc(got, byKey)
 	want = slices.SortedFunc(slices.Values(want), byKey)
 	if !slices.Equal(got, want) {
-		t.Fatalf("%s: block_refs holds %q of %s, want exactly %q", stage, got, artifactID, want)
+		t.Fatalf("%s: text_links holds %q of %s, want exactly %q", stage, got, artifactID, want)
 	}
 }
 

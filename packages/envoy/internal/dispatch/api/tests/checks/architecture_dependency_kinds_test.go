@@ -44,7 +44,7 @@ var dependencyKindEdges = map[string]string{
 // Each row reads the edges as its reader answers them, by SQL or from the JSON of the HTTP answer
 // decoded into maps, and fails when an edge is missing, or when its kind is missing or wrong:
 //
-//   - the depends_on arm of the view graph_edges, its column dependency_kind;
+//   - the depends_on arm of the view graph_ties, its column dependency_kind;
 //   - GET /api/v1/projects/{key}/architecture and GET /api/v2/projects/{key}/architecture, each
 //     component's dependencies, [{"id", "kind"}];
 //   - GET /api/v1/references and GET /api/v2/references with kind=depends_on, from the source and
@@ -69,13 +69,13 @@ func TestEveryReaderOfADependencyReturnsItsKind(t *testing.T) {
 		name string
 		read func(t *testing.T) map[string]string
 	}{
-		{"the depends_on arm of graph_edges", func(t *testing.T) map[string]string {
+		{"the depends_on arm of graph_ties", func(t *testing.T) map[string]string {
 			rows, err := database.Pool.Query(context.Background(), `
-				select from_id, to_id, dependency_kind from graph_edges
+				select from_id, to_id, dependency_kind from graph_ties
 				where from_kind = 'component' and kind = 'depends_on'
 			`)
 			if err != nil {
-				t.Fatalf("read graph_edges: %v", err)
+				t.Fatalf("read graph_ties: %v", err)
 			}
 			defer rows.Close()
 			edges := map[string]string{}
@@ -83,12 +83,12 @@ func TestEveryReaderOfADependencyReturnsItsKind(t *testing.T) {
 				var from, to string
 				var kind *string
 				if err := rows.Scan(&from, &to, &kind); err != nil {
-					t.Fatalf("scan graph_edges: %v", err)
+					t.Fatalf("scan graph_ties: %v", err)
 				}
 				edges[componentEdgeName(strings.TrimPrefix(from, "CORE/"), strings.TrimPrefix(to, "CORE/"))] = optionalKind(kind)
 			}
 			if err := rows.Err(); err != nil {
-				t.Fatalf("read graph_edges: %v", err)
+				t.Fatalf("read graph_ties: %v", err)
 			}
 			return edges
 		}},

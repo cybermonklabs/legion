@@ -43,6 +43,29 @@ func TestTheLinksMoveOnlyAfterTheirCopyHasEnded(t *testing.T) {
 			ended:   `update table_copies set copied_at = now() where copy = 'text_links'`,
 			refusal: "text_links does not hold every link",
 		},
+		{
+			name: "a text that the copy has still to build",
+			holds: `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions');
+				update table_copies set copied_at = now() where copy = 'text_links';
+				insert into table_copy_open (copy, kind, id, why, detail) values ('text_links', 'comment', ` + text + `, 'to_build', 'slow')`,
+			ended:   `delete from table_copy_open where copy = 'text_links'`,
+			refusal: "text_links does not hold every link",
+		},
+		{
+			name: "a link to a part of a question under its older kind",
+			holds: `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions');
+				update table_copies set copied_at = now() where copy = 'text_links';
+				insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+				values ('comment', ` + text + `, '', 'mentions', 'ask_block', 'ask/1#question', now())`,
+			ended:   `set session_replication_role = replica; update text_links set to_kind = 'block'; reset session_replication_role`,
+			refusal: "text_links does not hold every link",
+		},
+		{
+			name: "a text whose two places differ",
+			holds: `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions');
+				update table_copies set copied_at = now() where copy = 'text_links';
+				insert into table_copy_open (copy, kind, id, why, detail) values ('text_links', 'comment', ` + text + `, 'differs', 'created_at')`,
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

@@ -11,12 +11,14 @@ set local lock_timeout = '500ms';
 
 do $$
 begin
-  if exists (select from public.table_copies where copy = 'text_links' and copied_at is null)
+  if (exists (select from public.table_copies where copy = 'text_links' and copied_at is null and ended_at is null)
+      or exists (select from public.table_copy_open where copy = 'text_links' and why in ('failed', 'to_build'))
+      or exists (select from public.text_links where to_kind in ('ask_block', 'comment_block', 'lens_block')))
     and (exists (select from public.refs) or exists (select from public.block_refs)
       or exists (select from public.comment_block_refs) or exists (select from public.ask_block_refs)) then
     raise exception using errcode = 'object_not_in_prerequisite_state',
       message = 'text_links does not hold every link of refs, block_refs, comment_block_refs and ask_block_refs: their copy has not ended',
-      hint = 'Run legion-envoy-vRELEASE-2 on this database, and migrate again once table_copies.copied_at holds a time for text_links.';
+      hint = 'Run legion-envoy-vRELEASE-2 on this database. Migrate again once table_copies.copied_at holds a time for text_links and table_copy_open holds no text_links item that is failed or to_build.';
   end if;
 end
 $$;

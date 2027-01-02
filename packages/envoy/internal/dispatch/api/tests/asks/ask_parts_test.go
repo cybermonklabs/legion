@@ -247,8 +247,8 @@ func TestAnAskOptionIsAddressable(t *testing.T) {
 	optionRef := apitest.AskPartRef(issue.Key, ask.ID, "b2")
 	citer := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "We take " + optionRef + "."}, "alice")
 
-	if got := apitest.ItemBlockRefs(t, database, "comment", citer.ID); strings.Join(got, ",") != "b1->ask_block:ask/"+ask.ID+"#b2" {
-		t.Fatalf("the citing comment's block mentions = %v, want b1 -> ask_block ask/%s#b2", got, ask.ID)
+	if got := apitest.ItemBlockRefs(t, database, "comment", citer.ID); strings.Join(got, ",") != "b1->block:ask/"+ask.ID+"#b2" {
+		t.Fatalf("the citing comment's block mentions = %v, want b1 -> block ask/%s#b2", got, ask.ID)
 	}
 	written := apitest.ReadGraph(t, handler, url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + citer.ID}}).Edges
 	if len(written) != 1 || written[0].Kind != "mentions" {

@@ -57,12 +57,6 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 	`, document).Scan(&version, &versionAt); err != nil {
 		t.Fatalf("read the deferred version: %v", err)
 	}
-	var event int64
-	if err := database.Pool.QueryRow(ctx, `
-		select id from events where type = 'artifact.created' and payload->'artifact'->>'id' = $1
-	`, document).Scan(&event); err != nil {
-		t.Fatalf("read the event that recorded the deferred version: %v", err)
-	}
 	if held, want := storedLinksOf(t, database, document), " mentions issue:CORE-2"; held != want {
 		t.Fatalf("the request left the links [%s], want the whole text's [%s] alone: this test proves nothing", held, want)
 	}
@@ -71,7 +65,7 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	indexVersionAsThePreviousRelease(t, tx, document, version, versionAt, event, markdown, blocks, nil, nil)
+	indexVersionAsThePreviousRelease(t, tx, document, version, versionAt, markdown, blocks)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

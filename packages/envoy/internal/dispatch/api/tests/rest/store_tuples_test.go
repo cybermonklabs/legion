@@ -55,7 +55,7 @@ import (
 //     kind uses (refs.Node), each by what names it: the canonical login, the topic token, the
 //     session id, and the role the page hangs under;
 //   - the refusal of a backlink count for a kind the backlink arms map does not declare;
-//   - the tuple table read through the column list `graph_edges` declares, mapped by position,
+//   - the tuple table read through the column list `graph_ties` declares, mapped by position,
 //     one rendered row of the view compared column by column with the tuple under it;
 //   - the alias a credential that proved both a session and its person leaves, which is the one
 //     row of c-person-graph's identity table no shell driver can present: the broker's token
@@ -360,15 +360,15 @@ var viewColumnsOverNoTuple = []string{"dependency_kind"}
 func requireViewColumnsOverTuples(t *testing.T, database *store.Store, comment string) {
 	t.Helper()
 	ctx := context.Background()
-	view := relationColumns(t, database, "graph_edges")
+	view := relationColumns(t, database, "graph_ties")
 	tuple := relationColumns(t, database, "graph_tuples")
 	if len(view) != len(tupleUnderTheView)+len(viewColumnsOverNoTuple) || !slices.Equal(view[len(tupleUnderTheView):], viewColumnsOverNoTuple) {
-		t.Fatalf("graph_edges declares %v, and %v are the tuple columns under it, then %v, which the tuple arm renders null: a column of the view has no column of the tuple under it",
+		t.Fatalf("graph_ties declares %v, and %v are the tuple columns under it, then %v, which the tuple arm renders null: a column of the view has no column of the tuple under it",
 			view, tupleUnderTheView, viewColumnsOverNoTuple)
 	}
 	for position, column := range tupleUnderTheView {
 		if !slices.Contains(tuple, column) {
-			t.Fatalf("graph_edges declares %s and graph_tuples holds no %s under it", view[position], column)
+			t.Fatalf("graph_ties declares %s and graph_tuples holds no %s under it", view[position], column)
 		}
 	}
 
@@ -387,21 +387,21 @@ func requireViewColumnsOverTuples(t *testing.T, database *store.Store, comment s
 		t.Fatalf("append the tuple the arm renders: %v", err)
 	}
 	rendered, names := oneRow(t, tx, `
-		select * from graph_edges where $1 in (from_kind, from_id, kind, to_kind, to_id)
+		select * from graph_ties where $1 in (from_kind, from_id, kind, to_kind, to_id)
 	`, target)
 	if !slices.Equal(names, view) {
-		t.Fatalf("a row of graph_edges names its columns %v, and the view declares %v", names, view)
+		t.Fatalf("a row of graph_ties names its columns %v, and the view declares %v", names, view)
 	}
 	stated, _ := oneRow(t, tx, `select `+strings.Join(tupleUnderTheView, ", ")+` from graph_tuples where seq = $1`, seq)
 	for position, column := range tupleUnderTheView {
 		if !sameColumnValue(rendered[position], stated[position]) {
-			t.Errorf("graph_edges' %s (column %d) renders %v, and the tuple's %s under it holds %v",
+			t.Errorf("graph_ties' %s (column %d) renders %v, and the tuple's %s under it holds %v",
 				view[position], position+1, rendered[position], column, stated[position])
 		}
 	}
 	for offset, column := range viewColumnsOverNoTuple {
 		if position := len(tupleUnderTheView) + offset; rendered[position] != nil {
-			t.Errorf("graph_edges' %s (column %d) renders %v on the tuple arm, want null: no column of the tuple is under it",
+			t.Errorf("graph_ties' %s (column %d) renders %v on the tuple arm, want null: no column of the tuple is under it",
 				column, position+1, rendered[position])
 		}
 	}

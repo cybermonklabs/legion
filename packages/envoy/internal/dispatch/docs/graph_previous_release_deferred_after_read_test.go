@@ -77,7 +77,7 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	indexVersionAsThePreviousRelease(t, tx, document, deferred.number, deferred.at, deferred.event, deferred.markdown, deferred.blocks, nil, nil)
+	indexVersionAsThePreviousRelease(t, tx, document, deferred.number, deferred.at, deferred.markdown, deferred.blocks)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -121,32 +121,20 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 }
 
 type deferredVersion struct {
-	number         int
-	at             time.Time
-	event          int64
-	markdown       string
-	blocks         []model.ArtifactBlock
-	dropped, added string
+	replacedBlock
+	number   int
+	at       time.Time
+	markdown string
+	blocks   []model.ArtifactBlock
 }
 
 func deferAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, document, slug string) deferredVersion {
 	t.Helper()
 	ctx := context.Background()
-	innerWords, addedWords := "Inner of "+slug, "Added to "+slug
-	deferred := deferredVersion{dropped: holderOf(t, service, document, innerWords)}
-	if held, want := storedLinksOf(t, database, document), deferred.dropped+" mentions issue:CORE-2"; held != want {
-		t.Fatalf("document %s holds the links [%s] before the edit, want the inner paragraph's alone, [%s]", slug, held, want)
-	}
-	cut := false
-	editLiveTree(t, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
-		cut = cutInnermostHolding(tree, "callout", innerWords)
-		return appendBlocks(t, addedWords+", after dispatch://CORE-2.\n")(tree)
-	})
-	if !cut {
-		t.Fatalf("no callout of %s holds %q, so the edit dropped nothing", slug, innerWords)
-	}
-	waitForLandedAppends(t, service, document)
-	deferred.added = holderOf(t, service, document, addedWords)
+	deferred := deferredVersion{replacedBlock: replaceInnerBlock(t, database, service, document, slug, func(edit func(*pmdoc.Node) *pmdoc.Node) {
+		editLiveTree(t, service, document, edit)
+		waitForLandedAppends(t, service, document)
+	})}
 	var err error
 	if deferred.markdown, deferred.blocks, err = service.TextWithBlocks(ctx, document); err != nil {
 		t.Fatalf("read the edited document %s: %v", slug, err)
@@ -156,7 +144,7 @@ func deferAsThePreviousRelease(t *testing.T, database *store.Store, service *Ser
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	deferred.number, deferred.at, deferred.event = settleVersionAsThePreviousRelease(t, tx, document, deferred.markdown)
+	deferred.number, deferred.at = settleVersionAsThePreviousRelease(t, tx, document, deferred.markdown)
 	if _, err := tx.Exec(ctx, `delete from refs_grammar_owed where kind = 'artifact' and id = $1::uuid`, document); err != nil {
 		t.Fatalf("settle the re-index queue's row of %s as the previous release's version write does: %v", slug, err)
 	}
