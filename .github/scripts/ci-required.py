@@ -287,6 +287,16 @@ API_DOCUMENT_READERS = {
     'packages/pi-legion': {'bun_test_controller_p0_api_fields'},
     'scripts/search-measure': {'unittest_measure_test'},
 }
+STATEMENTS = DISPATCH + '/statements'
+STATEMENT_TESTS = {
+    DISPATCH + '/blockwire': {'blockwire_test'},
+    DISPATCH + '/graphstore': {'graphstore_kinds_test'},
+    DISPATCH + '/store': {'store_table_classes_test'},
+    DISPATCH + '/store/storetest': {'storetest_kinds_test'},
+    DISPATCH + '/toolspec': {'toolspec_test'},
+}
+COMMAND = re.compile(DISPATCH + r'/toolspec/dispatch_tool_.+_generated\.go')
+COMMAND_TESTS = {'packages/envoy-client': {'bun_test_dispatch'}}
 MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
 MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
 # Each of these reads Go files across the module. pgchannels_test also reads the functions that the migrations leave.
@@ -305,7 +315,7 @@ E2E_PROGRAM_READERS = {'scripts/e2e/lib': {'typecheck'}}
 E2E_SCRIPT = re.compile(r'scripts/e2e/.+\.sh')
 E2E_SCRIPT_READERS = {'scripts/e2e/lib': {'bun_test_start_settings_checkout'}}
 PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS, E2E_PROGRAM: E2E_PROGRAM_READERS,
-                E2E_SCRIPT: E2E_SCRIPT_READERS}
+                E2E_SCRIPT: E2E_SCRIPT_READERS, COMMAND: COMMAND_TESTS}
 PATH_READERS[re.compile(ENVOY + r'/.+\.go')] = MODULE_READERS
 PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.
@@ -330,6 +340,7 @@ RELATED_TESTS = {
     CENSUS: {'issue_key_census_test'} | MIGRATION_READERS[CENSUS],
     SIGHT_WALK: SIGHT_WALK_PARTS,
     DEAD_CODE: {'deadcode_test', 'unused_test'},
+    **STATEMENT_TESTS,
     **MODULE_READERS,
     **API_DOCUMENT_READERS,
     'scripts/e2e/lib': E2E_PROGRAM_READERS['scripts/e2e/lib'] | E2E_SCRIPT_READERS['scripts/e2e/lib'],
@@ -340,6 +351,7 @@ RELATED_TESTS = {
     CLIENT: {'api_document_test'},
     STORE_CHECK: {'legion-store-check_test'},
     DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
+    'packages/envoy-client': COMMAND_TESTS['packages/envoy-client'],
 }
 
 
@@ -541,7 +553,7 @@ def is_broker_input(path):
                             'packages/envoy/dispatchwire/')) or path in {
         '.bazelversion', 'bazel/sh/deadline.sh', 'bazel/tools/with-tools.sh', 'bazel/nats/nats_server.sh',
         'bazel/postgres/bin/locale', 'bazel/postgres/pg_ready.sh', 'bazel/postgres/pg_server.sh',
-        'bazel/postgres/pg_server_in_memory.sh',
+        'bazel/postgres/pg_server_in_memory.sh', 'bazel/sh/command-result.sh',
         'packages/contracts/fixtures/envoy-native/role-service.json',
         'packages/daemon/internal/daemon/dispatch_broker_live_test.go',
         'packages/daemon/internal/daemon/daemon_credentials.go',
@@ -766,6 +778,8 @@ def related_targets(changed, definitions, script_tests, census):
         targets[LOCK_CLASSES] = RELATED_TESTS[LOCK_CLASSES]
     if changed & {'', 'bazel/tools'}:
         targets['packages/daemon'] = RELATED_TESTS['packages/daemon']
+    if any(within(name, STATEMENTS) for name in changed):
+        targets.update(STATEMENT_TESTS)
     if GRANT in changed:
         for package in ('packages/envoy/infra/core', 'packages/envoy/infra/gcp'):
             targets[package] = RELATED_TESTS[package]

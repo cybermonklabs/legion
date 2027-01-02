@@ -904,6 +904,19 @@ class RequiredTest(RequiredFixture):
                           '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
                          self.select(head, rows).stdout.splitlines())
 
+    def test_a_change_of_the_statements_selects_the_tests_that_compare_them(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        dispatch = 'packages/envoy/internal/dispatch'
+        names = {f'//{dispatch}/blockwire:blockwire_test', f'//{dispatch}/graphstore:graphstore_kinds_test',
+                 f'//{dispatch}/store:store_table_classes_test', f'//{dispatch}/store/storetest:storetest_kinds_test',
+                 f'//{dispatch}/toolspec:toolspec_test'}
+        definitions = {label[2:].partition(':')[0]: '100644' for label in names}
+        for package, expected in (
+            ('statements', names), ('statements/kindstest', names), ('statements-old', set()), ('store', set()), ('toolspec', set()),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(expected, related({f'{dispatch}/{package}'}, definitions, set(), False))
+
     def test_what_the_server_renders_the_documents_from_selects_the_two_tests_that_compare_them(self):
         readers = runpy.run_path(str(SCRIPT))['PATH_READERS']
         api = 'packages/envoy/internal/dispatch/api'

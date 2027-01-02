@@ -2888,6 +2888,7 @@ linters:
             - "**/internal/dispatch/modelpace/**"
             - "**/internal/dispatch/modelrun/**"
             - "**/internal/dispatch/prompttags/**"
+            - "**/internal/dispatch/statements/*.go"
             - "**/internal/dispatch/subjectnames/**"
             - "**/internal/dispatch/writingcheck/plainwords/**"
             - "**/dispatchwire/*.go"
@@ -2956,6 +2957,7 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/rank$"
             - "github.com/sjawhar/envoy/internal/dispatch/retry$"
             - "github.com/sjawhar/envoy/internal/dispatch/roles$"
+            - "github.com/sjawhar/envoy/internal/dispatch/statements$"
             - "github.com/sjawhar/envoy/internal/dispatch/subjectnames$"
             - "github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest$"
             - "github.com/sjawhar/envoy/internal/dispatch/text$"
@@ -2983,6 +2985,7 @@ linters:
             - "**/internal/dispatch/modelpace/**"
             - "**/internal/dispatch/modelrun/**"
             - "**/internal/dispatch/prompttags/**"
+            - "**/internal/dispatch/statements/*.go"
             - "**/internal/dispatch/subjectnames/**"
             - "**/internal/dispatch/writingcheck/plainwords/**"
             - "**/dispatchwire/*.go"
@@ -3038,6 +3041,7 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/rank$"
             - "github.com/sjawhar/envoy/internal/dispatch/retry$"
             - "github.com/sjawhar/envoy/internal/dispatch/roles$"
+            - "github.com/sjawhar/envoy/internal/dispatch/statements$"
             - "github.com/sjawhar/envoy/internal/dispatch/subjectnames$"
             - "github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest$"
             - "github.com/sjawhar/envoy/internal/dispatch/text$"
@@ -3088,7 +3092,7 @@ linters:
             - 'github.com/sjawhar/envoy/internal/dispatch/(answerswindow|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|releaseonepin|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)(/[^"]*)?'
             - 'github.com/sjawhar/envoy/(fixtureenv|going/eval|linequery|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|skewpostgres|wirecheck))(/[^"]*)?'
             - 'github.com/sjawhar/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed|dispatch-side-by-side)(/[^"]*)?'
-            - 'github.com/sjawhar/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)(/[^"]*)?'
+            - 'github.com/sjawhar/envoy/internal/dispatch/(statements|store/cmd/(baseline|classcorpus|coldmigration|connections))(/[^"]*)?'
           exclude:
             - '~/packages/envoy/(.*/)?(test[^/]*|[^/]*test)/'
             - '~/packages/envoy/internal/dispatch/(answerswindow|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|releaseonepin|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)/'
