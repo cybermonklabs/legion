@@ -32,6 +32,8 @@ func (r *podUpdateRig) opensTheRound() {
 	r.t.Helper()
 	r.tick()
 	r.awaitRound(claim.RoleImplementer, podUpdateRound)
+	r.awaitRound(claim.RoleTester, podUpdateRound)
+	r.settleAll()
 	r.clockAt(podUpdateStart.Add(72 * time.Hour))
 }
 
