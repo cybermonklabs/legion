@@ -610,8 +610,6 @@ func TestAnEngineThatStartsFinishesARefusalThatAnotherLeftUndone(t *testing.T) {
 	s.wants(endedSeries+`{how="age"}`, 0)
 }
 
-// A receipt, a refusal and an end by age are recorded, and their service stops before it finishes them. Then the
-// group moves, and a message that was not ended reaches its age. Another one cannot be read, which counts meanwhile.
 func TestAPassFinishesTheEndsThatStandWhileAGroupMovesAndEndsNothingForItsAge(t *testing.T) {
 	for _, row := range []struct {
 		what  string

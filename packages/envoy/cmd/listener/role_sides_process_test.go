@@ -136,7 +136,7 @@ func TestAListenerProcessFollowsBothSidesOnAHubWithAnAuthCallout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, named := "role-rules=1 role-keys=yes", 0
+	want, named := "role-rules=2 role-keys=yes", 0
 	for _, connection := range names.Conns {
 		if strings.HasPrefix(connection.Name, "envoy-listener ") && !strings.HasPrefix(connection.Name, "envoy-listener-lease") {
 			named++
