@@ -355,8 +355,6 @@ func requireEveryStretchEmbedded(t *testing.T, owner, body string, embedded []st
 // than dead-lettering it (the canary call fails too, so the failure is never the row's own).
 // Once the endpoint answers 200 and the queue runs again, the message is embedded under the
 // Azure identity, the coverage report says so, and search ranks it by meaning, not degraded.
-// The post is a message because the present's meaning search reads message windows and finds no
-// comment by meaning alone (searchKindsByWordsAlone).
 func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	t.Parallel()
 	const messageBody = "Recalibrate the theodolite before the survey."
@@ -513,8 +511,7 @@ func TestMeaningSearchFindsAMessageByItsBestBlock(t *testing.T) {
 // only distinctive passage is at its end. The block is embedded as the pieces that cover it
 // (itemblocks.Windows), and the piece holding its tail is the only one this query matches. The
 // query shares no term with the message, so no keyword leg can find it, and the hit names the
-// long block. The block is a message's because the present finds no document or comment by
-// meaning alone (searchKindsByWordsAlone).
+// long block.
 func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 	t.Parallel()
 	const tail = "Vernier scales are read against the limb."
