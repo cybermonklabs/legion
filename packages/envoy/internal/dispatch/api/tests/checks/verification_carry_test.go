@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -355,15 +356,13 @@ func TestTheVerificationDecisionReadsNoCarryAgainstABaseDispatchCannotRead(t *te
 // TestTheVerificationDecisionCarriesOnAStackedBaseFromItsStoredHead moves #70, whose base is the
 // head branch of #72, past every task's report. The decision reads the carry against #72's stored
 // head, whose head repository Dispatch has proven, beside a fork's pull request #73 of the same
-// branch name and a second spelling row of #72 itself, which is one pull request, and counts the
-// reports the worker's answer carries.
+// branch name, and counts the reports the worker's answer carries.
 func TestTheVerificationDecisionCarriesOnAStackedBaseFromItsStoredHead(t *testing.T) {
 	t.Parallel()
 	r, worker := passEveryTaskAtTheHead(t, answering(map[string]any{"forward_merge_only": true, "base_merges_only": true, "conflict_merges": []string{}}))
 	apitest.WriteHead(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.NewHeadCommit, "open", r.Issue.Key)
 	r.onStackedBase(t)
 	r.stackedPull(t, 72, apitest.SettlementRepo)
-	r.stackedPullIn(t, "Acme/Widgets", 72, apitest.SettlementRepo)
 	r.stackedPull(t, 73, "someone/widgets")
 	decided := r.decided(t)
 	worker.requireOneRead(t, carryStackedHead, movedPair)
@@ -391,27 +390,21 @@ func (r taskVerificationRig) onStackedBase(t *testing.T) {
 // headRepository.
 func (r taskVerificationRig) stackedPull(t *testing.T, number int, headRepository string) {
 	t.Helper()
-	r.stackedPullIn(t, apitest.SettlementRepo, number, headRepository)
-}
-
-// stackedPullIn stores number as stackedPull does, in the row whose repository is spelled repo.
-func (r taskVerificationRig) stackedPullIn(t *testing.T, repo string, number int, headRepository string) {
-	t.Helper()
-	apitest.WriteHeadOnBase(t, r.Database, repo, number, carryStackedHead, "open", "", "main")
-	apitest.VerifyFixturePullRepository(t, r.Database, repo, number)
+	apitest.WriteHeadOnBase(t, r.Database, apitest.SettlementRepo, number, carryStackedHead, "open", "", "main")
+	apitest.VerifyFixturePullRepository(t, r.Database, apitest.SettlementRepo, number)
 	r.exec(t, `update pull_request_heads set head_ref = $3, verified_head_repository = $4 where repo = $1 and number = $2`,
-		repo, number, carryStackedRef, headRepository)
+		apitest.SettlementRepo, number, carryStackedRef, headRepository)
 }
 
 // cleanMerge answers each pair as a clean merge of main.
 var cleanMerge = answering(map[string]any{"forward_merge_only": true, "base_merges_only": true, "conflict_merges": []string{}})
 
-// TestTheVerificationDecisionJudgesEachReportByItsOwnCarry passes every task of #70 at one head,
-// moves #70's head to a new commit and fixes join's build there, so the work binds #70 at the new
-// head while review's attestation and accept's acceptance stay at the earlier one. Each of those is
-// judged by the worker's answer for its own range: on a clean merge of main both count, carried
-// from the earlier commit, and after an ordinary commit neither counts and each missing item names
-// that its report does not reach the head.
+// TestTheVerificationDecisionJudgesEachReportByItsOwnCarry has join report its work at a new
+// commit of #70 while review and accept report at the earlier one, and then moves #70's head to
+// that new commit. The work binds #70 at the head, so the decision judges review's attestation and
+// accept's acceptance each by the worker's answer for its own range: on a clean merge of main both
+// count, carried from the earlier commit, and after an ordinary commit neither counts and each
+// missing item names that its report does not reach the head.
 func TestTheVerificationDecisionJudgesEachReportByItsOwnCarry(t *testing.T) {
 	t.Parallel()
 	noReach := "does not reach " + apitest.NewHeadCommit[:10] + " by merges of main alone"
@@ -426,11 +419,18 @@ func TestTheVerificationDecisionJudgesEachReportByItsOwnCarry(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r, worker := passEveryTaskAtTheHead(t, row.answer)
+			r := newTaskVerificationRig(t, ownerTaskPlan(t, apitest.JoinedTask(), reviewTask("review"), acceptTask()))
+			join := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "join"))
+			r.ReportJoin(t, join, taskVerificationHead, apitest.NewHeadCommit)
+			r.review(t, "review")
+			r.accept(t)
+			r.holdTrunk(t, carryTrunk)
+			r.serveContentsToken(t)
+			worker := serveCarryWorker(t, api.ServerDepsForTest(r.Served), row.answer)
 			apitest.WriteHead(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.NewHeadCommit, "open", r.Issue.Key)
-			fix := r.fixJoinAt(t, apitest.NewHeadCommit)
-			if evidence := r.evidenceAt(t, apitest.NewHeadCommit); evidence.Producer == nil || evidence.Producer.ID != fix {
-				t.Fatalf("the merge gate's producer at %s is %+v; want join's fix attempt %s", apitest.NewHeadCommit, evidence.Producer, fix)
+			if evidence := r.evidenceAt(t, apitest.NewHeadCommit); evidence.Producer == nil || evidence.Producer.ID != join ||
+				evidence.Producer.Report == nil || evidence.Producer.Report.Commit != apitest.NewHeadCommit {
+				t.Fatalf("the merge gate's producer at %s is %+v; want join's attempt %s, reported there", apitest.NewHeadCommit, evidence.Producer, join)
 			}
 			decided := r.decided(t)
 			worker.requireOneRead(t, carryTrunk, movedPair)

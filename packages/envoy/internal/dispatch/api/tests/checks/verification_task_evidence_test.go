@@ -933,14 +933,7 @@ func TestTheVerificationDecisionCountsAReviewThatAlsoAttestsADelegatedTask(t *te
 // binds #70, at the head where the earlier join attempt reported.
 func (r taskVerificationRig) fixJoinAtTheHead(t *testing.T) string {
 	t.Helper()
-	return r.fixJoinAt(t, taskVerificationHead)
-}
-
-// fixJoinAt fails #70's build at head, has the fix attempt that the failure opens report its fix
-// there, passes the build there, and answers the fix attempt.
-func (r taskVerificationRig) fixJoinAt(t *testing.T, head string) string {
-	t.Helper()
-	r.PublishAt(t, head, nil, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{
+	r.PublishAt(t, taskVerificationHead, nil, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{
 		Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1}))
 	view := r.Workflow(t)
 	if len(view.CIFailures) != 1 {
@@ -948,9 +941,9 @@ func (r taskVerificationRig) fixJoinAt(t *testing.T, head string) string {
 	}
 	fix := view.CIFailures[0].Fix
 	fixer := r.Worker(t, "session-join-fix")
-	r.ReportFor(t, fix, r.ConfirmAt(t, fix, fixer, head), fixer,
-		report.Facts{Summary: "Fixed the build", Verdict: "pass", Commit: head})
-	r.PublishAt(t, head, nil, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{
+	r.ReportFor(t, fix, r.ConfirmAt(t, fix, fixer, taskVerificationHead), fixer,
+		report.Facts{Summary: "Fixed the build", Verdict: "pass", Commit: taskVerificationHead})
+	r.PublishAt(t, taskVerificationHead, nil, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{
 		Check: "build", State: "yes", CiCase: "success", Version: 1}))
 	return fix
 }
