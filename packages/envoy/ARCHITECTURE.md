@@ -2468,6 +2468,12 @@ The six share one module, which pins their dependency versions, and one image; t
 - Each trigger function that marks a write for the search upkeep's worker (`search_upkeep_*`) runs as its owner, so the mark does not depend on what the writer may see.
   A request writes no table of the search upkeep itself: `dispatch_app` may execute the functions that write a text's windows (`internal/dispatch/store/README.md`, "Row security").
 
+- The triggers of `workflow_nodes` and `workflow_tuples` keep the order of each issue's workflow steps in `workflow_step_order`, through `workflow_sync_step`.
+  Their functions run as the table's owner, so a step's row does not depend on what the writer may see, and `dispatch_app` may not write the table itself.
+  A step stands under one issue only: `workflow_sync_step` refuses a second asserted `part_of` link of a step to an issue.
+  It also refuses a step that is gone or whose visibility is not `project`.
+  The error names the step, and the whole write is undone.
+
 - A trigger function can run code supplied by the owner of the table to which it is bound, so a function that runs as its owner is not safe merely because it returns no data.
   PostgreSQL checks `EXECUTE` when the trigger is bound, not when it fires.
   So one migration revokes public execution on a fixed list of trigger functions from Dispatch's earlier migrations, and only after its commit a second one refuses a role's named right to execute one and existing bindings on another owner's tables, and gives a function its owner's rights.
