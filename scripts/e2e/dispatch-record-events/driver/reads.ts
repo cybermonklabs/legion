@@ -22,7 +22,7 @@ export async function logAfter(afterId: number): Promise<Json[]> {
   let after = afterId;
   for (;;) {
     const page = listOf(
-      await must("GET", `/api/v1/events/log?after=${after}&limit=1000`, {
+      await must("GET", `/api/v2/events?after=${after}&limit=1000`, {
         cookie: sessions.alice,
       })
     );

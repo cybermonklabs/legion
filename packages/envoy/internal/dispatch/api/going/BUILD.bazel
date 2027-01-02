@@ -131,7 +131,10 @@ go_library(
 go_test(
     name = "going_test",
     size = "small",  # keep
-    srcs = ["going_plan_refusal_test.go"],
+    srcs = [
+        "going_agent_call_test.go",
+        "going_plan_refusal_test.go",
+    ],
     embed = [":going"],
     deps = [
         "//packages/envoy/going/agentwire",

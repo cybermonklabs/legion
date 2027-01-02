@@ -31,6 +31,19 @@ func (g *FloatGauge) Set(v float64) {
 	g.bits.Store(math.Float64bits(v))
 }
 
+// Raise stores v unless the current value is higher. A nil gauge stores nothing.
+func (g *FloatGauge) Raise(v float64) {
+	if g == nil {
+		return
+	}
+	for {
+		old := g.bits.Load()
+		if math.Float64frombits(old) >= v || g.bits.CompareAndSwap(old, math.Float64bits(v)) {
+			return
+		}
+	}
+}
+
 func (g *FloatGauge) series() Series { return Series{Name: g.name, Type: "gauge", Fixed: true} }
 
 func (g *FloatGauge) write(w *bytes.Buffer) {
