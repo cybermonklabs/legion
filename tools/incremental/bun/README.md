@@ -101,7 +101,7 @@ That is so for:
   These count as such a name, whatever they are used for: `createRequire`, `Bun.resolve`, `Bun.resolveSync`, `eval`, `Function`, `require` other than as `require("./name")`, and `import.meta` other than for the place of the module itself (`import.meta.dir`, `import.meta.url` and the like) or as `import.meta.resolve("./name")`.
 - **One that asks for a module by a name with a question mark**, as in `import("./clock.ts?again")` or ``import(`./clock.ts?${count}`)``. Bun then loads the module once more, as another one. To be kept, such a test imports the module by its plain name. If it needs a fresh state for each case, let the module give a function that makes one, such as `makeClock()`, and call that in each case.
 - One that loaded a module of the project which no import shows, for example because a package loaded it.
-- One that loaded a module below a `tsconfig.json` or `jsconfig.json` with an option that is not on the list `OPTIONS` in `project.ts`. Of `jsx`, only `react-jsx` is known. `jsxImportSource`, `emitDecoratorMetadata` and `extends` with the name of a package are not known.
+- One that loaded a module below a `tsconfig.json` or `jsconfig.json` with an option that is not on the list `OPTIONS` in `project.ts`. Of `jsx`, `react` is not known. `jsxImportSource`, `emitDecoratorMetadata` and `extends` with the name of a package are not known.
 
 The reason stands in the line of that test file.
 

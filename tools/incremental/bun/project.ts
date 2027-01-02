@@ -39,6 +39,8 @@ const OPTIONS = new Set(
     "target tsBuildInfoFile typeRoots types verbatimModuleSyntax"
   ).split(" ")
 );
+/** Ways to make elements. Bun takes all but the first as if nothing stood there. What makes the elements is a module by a name that Bun writes, and `module-facts.ts` names it. */
+const ELEMENTS = new Set<unknown>(["react-jsx", "react-jsxdev", "preserve", "react-native"]);
 
 /** What a test file used of the modules: each that it loaded, with the functions that ran, or null where it had no marks. */
 export type Used = { ran: [path: string, functions: string[] | null][]; places: Places };
@@ -411,7 +413,7 @@ function settingsIn(path: string): { from: string[]; strange: string[] } {
   const from = [all.extends ?? []].flat().map(String);
   const options = isTable(all.compilerOptions) ? all.compilerOptions : {};
   const others = Object.keys(options).filter(
-    (name) => !OPTIONS.has(name) && !(name === "jsx" && options.jsx === "react-jsx")
+    (name) => !OPTIONS.has(name) && !(name === "jsx" && ELEMENTS.has(options.jsx))
   );
   return {
     from: from.filter((name) => name.startsWith(".")),

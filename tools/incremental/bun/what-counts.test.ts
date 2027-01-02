@@ -1132,6 +1132,7 @@ const ELEMENTS: Record<string, [options: object, isKnown: boolean]> = {
     { jsx: "react-jsx", strict: true, paths: { "@/*": ["./src/*"] } },
     true,
   ],
+  "that elements stay as they are written": [{ jsx: "preserve" }, true],
   "another way to make elements": [{ jsx: "react" }, false],
   "a function that makes elements": [
     { jsx: "react", jsxFactory: "h", jsxFragmentFactory: "Frag" },
@@ -1177,6 +1178,44 @@ test.each(
   if (isKnown) expect(unknownFor("app/src/main.tsx"), name).toBeNull();
   else expect(unknownFor("app/src/main.tsx"), name).toContain(`app/${file} has "`);
   expect(unknownFor("lib/h.ts")).toBeNull();
+});
+/** What Bun makes of an element and of a function without one, for each kind of file, where the settings hold `jsx`. */
+function madeUnder(jsx?: string): string {
+  const at = mkdtempSync(join(scratch, "jsx-"));
+  const maker = (name: string) => `export const ${name} = (what: unknown) => ["${name}", what];\n`;
+  const options = { jsx, paths: { "react/*": ["./made.ts"] } };
+  writeFileSync(join(at, "tsconfig.json"), JSON.stringify({ compilerOptions: options }));
+  writeFileSync(
+    join(at, "made.ts"),
+    `${["jsx", "jsxs", "jsxDEV"].map(maker).join("")}export const React = { createElement: (what: unknown) => ["createElement", what] };\n`
+  );
+  const kinds = ["ts", "tsx", "js", "jsx"];
+  for (const kind of kinds) {
+    const element = kind === "ts" ? "1" : "<a />";
+    writeFileSync(
+      join(at, `one.${kind}`),
+      `import { React } from "./made";\nexport const one = (of = 1) => [of ?? 2, typeof React, ${element}];\n`
+    );
+  }
+  writeFileSync(
+    join(at, "main.ts"),
+    `for (const kind of ${JSON.stringify(kinds)}) {\n  const { one } = await import(\`./one.\${kind}\`);\n  console.log(kind, one(), \`\${one}\`);\n}\n`
+  );
+  const got = Bun.spawnSync([process.execPath, "main.ts"], {
+    cwd: at,
+    env: { PATH: process.env.PATH ?? "" },
+  });
+  expect(got.exitCode, `${got.stderr}`).toBe(0);
+  return `${got.stdout}`;
+}
+test.each(["preserve", "react-jsxdev", "react-native"])(
+  'Bun takes "jsx": "%s" as if nothing stood there',
+  (jsx) => {
+    expect(madeUnder(jsx)).toBe(madeUnder());
+  }
+);
+test('Bun takes "jsx": "react" as another way to make elements', () => {
+  expect(madeUnder("react")).not.toBe(madeUnder());
 });
 test("what makes the elements counts where its name leads to a module of the project", () => {
   const at = mkdtempSync(join(scratch, "elements-"));
