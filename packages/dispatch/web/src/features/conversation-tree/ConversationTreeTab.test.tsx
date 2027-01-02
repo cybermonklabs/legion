@@ -37,6 +37,7 @@ import {
   conversationPage,
   IDS,
   KEY,
+  READ_MARK_ANSWERS,
   READER,
   sampleAsks,
   sampleNodes,
@@ -150,6 +151,7 @@ async function withTree(
   });
   const asks = () => given.asks ?? sampleAsks(given.page.nodes);
   answerRequests(
+    ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () =>
       given.refuseAsks === true
         ? Response.json(
@@ -2170,7 +2172,7 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
         "Reject the proposal; on any other row, write a new row under it",
         "Fold the row, or unfold it",
         "Unfold every row you folded",
-        "Next link in the row's words",
+        "Next link in the row",
         "Back to the row from a link or control in it; from the row, out of the tree",
       ]) {
         expect(within(list).getByText(label)).toBeTruthy();
@@ -3002,6 +3004,32 @@ test("under a statement one quiet line names each decision it does not stand und
     await waitFor(() => expect(row(ANSWER_ROW).getAttribute("aria-selected")).toBe("true"));
     expect(document.activeElement).toBe(row(ANSWER_ROW));
     expect(given.sent).toEqual([]);
+  });
+});
+
+test("f reaches a link in the description of an option of an answered question, whose options are only read", async () => {
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q1
+      ? {
+          ...ask,
+          options: [
+            { description: "As [the rule](https://example.com/rule) says.", label: "In the tree" },
+          ],
+        }
+      : ask
+  );
+  await withTree(given, async ({ row, user }) => {
+    const question = row(`ask/${IDS.q1}`);
+    const link = await linkIn(question, `a[href="https://example.com/rule"]`);
+    expect(
+      within(question)
+        .queryAllByRole("radio")
+        .filter((radio) => radio.tagName === "INPUT")
+    ).toEqual([]);
+    await pick(user, question);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(link);
   });
 });
 

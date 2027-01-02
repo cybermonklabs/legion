@@ -7,10 +7,10 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 var (
@@ -54,7 +54,7 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 	repoRefused := problems.has(gitHubReadRepositorySetting)
 	noWindow := boot.NATSDisabled ||
 		!problems.has("DISPATCH_MERGE_WINDOW_REPOS") && len(boot.MergeWindowRepos) == 0 ||
-		!repoRefused && conflicts.CheckRepo(repo) != nil
+		!repoRefused && dispatchsettings.CheckRepo(repo) != nil
 	if repoRefused && problems.has(gitHubReadProfileSetting) && problems.has(gitHubReadServiceSetting) {
 		if noWindow && contentsProfile != "" {
 			problems.invalid(mergeWindowContentsProfileSetting, errContentsWithoutWindow)
@@ -165,7 +165,7 @@ func collectRefusedReadOnlyWindow(env settingValues, boot *bootConfig, problems 
 		return
 	}
 	var permitted []string
-	if conflicts.CheckRepo(repo) == nil {
+	if dispatchsettings.CheckRepo(repo) == nil {
 		permitted = []string{strings.ToLower(repo)}
 	}
 	collectMergeWindowMembership(env, permitted, problems)

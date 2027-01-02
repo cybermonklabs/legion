@@ -36,7 +36,7 @@ func ConversationReaderOf(viewer model.Viewer) ConversationReader {
 // of a session that it sees (access.SessionClause) and whose whole conversation it may read
 // (access.SessionContentClause), and only a root that it may read itself (access.MessageClause).
 // LimitedReader reads such a root also of each other session that it may write to
-// (access.AddressedSessionClause), where its person wrote the root or an answer below it.
+// (access.AddressedSessionClause), where its person, or an agent on a credential of theirs, wrote the root or an answer below it.
 //
 // It is the one spelling of the rule. The conversation page lists the roots it passes, and Steps
 // names a recorded session as one with a conversation by the same roots, so Steps links no
@@ -55,7 +55,7 @@ func AgentConversationRootClause(reader ConversationReader, alias, sessionExpr, 
 				select answer.id, answer.author from messages answer join thread on answer.in_reply_to = thread.id
 			)
 			select from thread
-			where thread.author->>'kind' = 'user' and thread.author->>'id' = (` + access.ViewerPerson(viewerParam) + `)
+			where (` + access.ViewerPerson(viewerParam) + `) = any (` + access.WriterLoginsSQL("thread.author", "'{}'::text[]") + `)
 			offset 0))`
 	}
 	return `(` + held + ` and ` + access.MessageClause(alias, viewerParam) + `)`

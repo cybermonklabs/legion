@@ -42,6 +42,7 @@ const (
 	stateVar    = "BESIDE_TEST_STATE"
 	agentVar    = "BESIDE_TEST_AGENT"
 	roleVar     = "BESIDE_TEST_ROLE"
+	viewedVar   = "BESIDE_TEST_VIEWED"
 )
 
 // TestMain runs the program instead of the tests in a process that a test started for it.
@@ -50,6 +51,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(socketVar) != "" {
 		os.Exit(Main(context.Background(), Settings{
 			Resumed: os.Getenv(legionacp.ResumedVariable) == "1",
+			Viewed:  os.Getenv(viewedVar) == "1",
 			Socket:  os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
 			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), AgentSocket: os.Getenv(agentVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test", Role: os.Getenv(roleVar),
 			Login: func(string) (http.RoundTripper, []bus.DialOption, error) { return bearer{}, nil, nil },
@@ -72,6 +74,7 @@ type pod struct {
 	server      *listenerservertest.Server
 	listener    string
 	resumed     bool
+	viewed      bool
 	wire        *testnats.Proxy
 	dispatch    *httptest.Server
 	socket      string
@@ -160,6 +163,9 @@ func (p *pod) startProgram(t *testing.T) {
 	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.listener, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state, agentVar+"="+p.agentSocket, roleVar+"="+p.role)
 	if p.resumed {
 		cmd.Env = append(cmd.Env, legionacp.ResumedVariable+"=1")
+	}
+	if p.viewed {
+		cmd.Env = append(cmd.Env, viewedVar+"=1")
 	}
 	p.program = cmdtest.Start(t, "the program", cmd)
 	t.Cleanup(func() {

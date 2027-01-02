@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 
-import { type AssembledTree, answerRowId, assembleTree, rowIdOf, type TreeRow } from "../assemble";
+import { type AssembledTree, answerRowId, assembleTree, type TreeRow } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
+import { rowIdOf } from "../row-id";
 import { answered, KEY, READER, treeNode } from "../tree-fixtures";
 import {
   besideOf,
