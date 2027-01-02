@@ -144,6 +144,21 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
     const places = [...(await ofTheSix()), ...((await session.heldLines?.(old).catch(() => [])) ?? []), ...(third === undefined ? [] : ((await session.heldLines?.(third).catch(() => [])) ?? []))];
     return all.every(({ from }) => places.some((place) => place.includes(from))) ? true : undefined;
   };
+  // Codex shows such a card with the next prompt alone. It opens no way from the new conversation to the cards of the one before, so there the person goes back first.
+  const isBack = third !== undefined && session.startsWithAWord === true;
+  if (session.startsWithAWord === true) {
+    await Bun.sleep(LATE_COPY_MS);
+    if (isBack) {
+      await session.kill();
+      await resumeLeft();
+      await Bun.sleep(LATE_COPY_MS);
+      // A new conversation there asks the model twice at its start, and a resumed one once.
+      driverTurns += 2;
+    }
+    // A prompt with a tool asks the model twice.
+    await session.prompt(marker("a-person-goes-on"));
+    driverTurns += 2;
+  }
   const cameByItself = await until("the six messages to show again", areShown, then === "dies" ? AFTER_A_KILL_MS : MAIL_MS, session.log).catch(() => false);
   await Bun.sleep(LATE_COPY_MS);
   const turnsOfTheirOwn = since(readBefore);
@@ -158,9 +173,9 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
     turnsWithThemUnread = since(from);
   }
   const own = marker("for-the-conversation-left-before");
-  const atTheEnd = third ?? old;
+  const atTheEnd = isBack ? old : (third ?? old);
   await relay.agent(atTheEnd, own);
-  await shows(session, own, third === undefined ? AFTER_A_KILL_MS : MAIL_MS);
+  await shows(session, own, third === undefined || isBack ? AFTER_A_KILL_MS : MAIL_MS);
   await Bun.sleep(QUIET_MS);
   await asks(session);
   await session.capture("before-the-last-start");
