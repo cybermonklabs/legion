@@ -1,0 +1,16 @@
+Fault: Dispatch checks every report for a verdict before it writes anything, so a tester report that leaves the verdict out is refused
+Expect: record the tester's report: status=400 body=.*requires its verdict
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2e..bba293b 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -508,6 +508,9 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if input.Verdict == "" {
++		return nil, core.Errorf(apicode.RunReportInput, "a task report requires its verdict")
++	}
+ 	if write.teamIssue != "" && !write.writer.CallerProject.Is(write.teamProject) {
+ 		return nil, core.ErrReportSession
+ 	}

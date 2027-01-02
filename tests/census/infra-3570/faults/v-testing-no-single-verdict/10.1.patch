@@ -1,0 +1,13 @@
+Fault: the report of a retired tester launch is not kept as history, so the write refuses it as a report for work that is no longer current
+Expect: the retired launch's report without a check answered RUN_REPORT_CONFLICT: the run or launch is not current, want its one historical receipt
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+index 6546a82f97af..332f481584fc 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+@@ -96,5 +96,5 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts
+ 	current := a.Current && latest != nil && latest.Number == launch.Number
+ 	retainedOutside := workflow.RetainsOutsideLaunch(a, launch.Number)
+-	historical := workflow.RevokedByFold(a) || launch.Retired || !workflow.Open && !(current && workflow.HeldRetro(a)) && !retainedOutside ||
++	historical := workflow.RevokedByFold(a) || !workflow.Open && !(current && workflow.HeldRetro(a)) && !retainedOutside ||
+ 		slot != nil && (slot.ClosedAt != nil || slot.Cancelled)
+ 	if !historical && current && !retainedOutside {
