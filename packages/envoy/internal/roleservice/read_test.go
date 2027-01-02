@@ -56,6 +56,115 @@ func TestAPageHoldsWhatItsReaderMaySee(t *testing.T) {
 	}
 }
 
+func protectedEventIn(t *testing.T, id, list string) func(*roleservice.SendRequest) {
+	return func(ask *roleservice.SendRequest) {
+		ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) {
+			item.Source, item.DedupeKey, item.EventID = "dispatch", id, "event-of-"+id
+			item.Payload = strings.Replace(eventOn("ACME-1", "comment.created", `{"body":"one"}`), "{",
+				`{"`+contracts.ProtectedProjectsField+`":`+list+`,`, 1)
+		})
+	}
+}
+
+func TestNobodyReadsACopyWhoseListOfProtectingProjectsCannotBeRead(t *testing.T) {
+	everything := agent(sessionA)
+	everything.SeesAll = true
+	for _, row := range []struct {
+		what    string
+		private map[string]rolelease.Answer
+		by      rolelease.Caller
+	}{
+		{"no project is private", nil, agent(sessionA)},
+		{"a project is private", map[string]rolelease.Answer{"SECRET": rolelease.No}, agent(sessionA)},
+		{"no project is private, for a reader of everything", nil, everything},
+		{"a project is private, for a reader of everything", map[string]rolelease.Answer{"SECRET": rolelease.No}, everything},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s := plainScene(t)
+			s.holds(row.by)
+			for project, public := range row.private {
+				s.world.Private(project, public)
+			}
+			s.send(dispatch, "m-1", protectedEventIn(t, "m-1", `{"projects":["ACME"]}`))
+			s.send(dispatch, "m-2", protectedEventIn(t, "m-2", `["ACME"]`))
+			if s.read(row.by); len(s.copies) != 1 || eventOf(t, s.copies[0].Body) != "event-of-m-2" {
+				t.Errorf("the holder reads %+v, want the copy with a readable list alone", s.copies)
+			}
+		})
+	}
+}
+
+func TestEachHolderReadsACopyOnlyIfItSeesTheProjectsThatProtectIt(t *testing.T) {
+	s, a := plainScene(t), agent(sessionA)
+	s.holds(a)
+	s.world.Private("HIDE", rolelease.No)
+	s.world.Private("SECRET", rolelease.No)
+	s.send(dispatch, "m-1", protectedEventIn(t, "m-1", `["HIDE","SECRET"]`))
+	for _, holder := range []struct {
+		sees   []string
+		copies int
+	}{
+		{[]string{"ACME", "HIDE", "SECRET"}, 1},
+		{[]string{"ACME", "HIDE"}, 0},
+		{[]string{"ACME", "SECRET"}, 0},
+	} {
+		a.Projects = holder.sees
+		s.read(a)
+		if len(s.copies) != holder.copies {
+			t.Errorf("a holder of %q reads %+v, want %d copies", holder.sees, s.copies, holder.copies)
+		}
+		for _, c := range s.copies {
+			if !strings.Contains(c.Body, "one") || strings.Contains(c.Body, contracts.ProtectedProjectsField) {
+				t.Errorf("a holder of %q reads %s, want the comment without the projects that protect it", holder.sees, c.Body)
+			}
+		}
+	}
+}
+
+func TestEachHolderReadsACopyOnlyIfItsLoginNamesAProjectThatTheCopyAsksFor(t *testing.T) {
+	s, a := plainScene(t), agent(sessionA)
+	s.holds(a)
+	s.world.Private("HIDE", rolelease.No)
+	for _, row := range []struct{ id, list string }{
+		{"one", `["login:CORE"]`},
+		{"two", `["login:CORE,OTHER"]`},
+		{"nobody", `["login:"]`},
+		{"broken", `["login:CORE,"]`},
+		{"beside", `["HIDE","login:CORE"]`},
+	} {
+		s.send(dispatch, row.id, protectedEventIn(t, row.id, row.list))
+	}
+	everything := agent(sessionA)
+	everything.SeesAll = true
+	names := func(by rolelease.Caller, projects ...string) rolelease.Caller {
+		by.Projects = projects
+		return by
+	}
+	for _, holder := range []struct {
+		by    rolelease.Caller
+		reads []string
+	}{
+		{names(a, "ACME", "CORE"), []string{"one", "two"}},
+		{names(a, "ACME", "OTHER"), []string{"two"}},
+		{names(a, "ACME"), nil},
+		{names(a, "ACME", "HIDE"), nil},
+		{names(a, "ACME", "CORE", "HIDE"), []string{"one", "two", "beside"}},
+		{names(everything, "ACME"), nil},
+	} {
+		s.read(holder.by)
+		var got []string
+		for _, c := range s.copies {
+			got = append(got, strings.TrimPrefix(eventOf(t, c.Body), "event-of-"))
+			if strings.Contains(c.Body, contracts.ProtectedProjectsField) {
+				t.Errorf("a holder whose login names %q reads %s, want it without the list of protecting projects", holder.by.Projects, c.Body)
+			}
+		}
+		if !slices.Equal(got, holder.reads) {
+			t.Errorf("a holder whose login names %q, and that sees every project: %t, reads %q, want %q", holder.by.Projects, holder.by.SeesAll, got, holder.reads)
+		}
+	}
+}
+
 func TestAnEventIsCutForItsReader(t *testing.T) {
 	const blockers = `{"blocked_by":["SECRET-7","ACME-1"]}`
 	for _, row := range []struct {
@@ -189,6 +298,8 @@ func TestAnEventTellsItsReaderNoMoreThanTheListenerWould(t *testing.T) {
 		{"a list of references that was cut", "issue.updated", cutList, naming("ACME"), listed + `}`},
 		{"the same list, for a reader of everything", "issue.updated", cutList, everything, cutList},
 		{"another session's id", "step.recorded", `{"step":"spec","session":"` + sessionB + `"}`, naming("ACME"), `{"step":"spec","session":""}`},
+		{"the attempt of a run", "step.recorded", `{"step":"spec","attempt":2}`, naming("ACME"), `{"step":"spec"}`},
+		{"an attempt, for a reader of everything", "step.recorded", `{"step":"spec","attempt":2}`, everything, `{"step":"spec","attempt":2}`},
 		{"the reader's own id", "step.recorded", `{"step":"spec","session":"` + sessionA + `"}`, naming("ACME"), `{"step":"spec","session":"` + sessionA + `"}`},
 	} {
 		t.Run(row.what, func(t *testing.T) {

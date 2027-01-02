@@ -17,14 +17,24 @@ import (
 	"github.com/sjawhar/envoy/nativeclient"
 )
 
-const rightsLate = 12 * time.Minute
+const rightsLate, rightsBeat = 12 * time.Minute, 90 * time.Second
 
 func rightsLooks(t *testing.T, r *rig, role nativeclient.Role, claimed time.Time) {
 	t.Helper()
 	tenureLooks(t, r, native.RoleCallVerbRead, role, claimed, rightsLate)
-	for _, q := range r.svc.sent(native.RoleCallVerbRead, role) {
-		if since := q.At.Sub(claimed); since > rightsLate {
-			t.Errorf("a read of the holder went %v after the last claim, want none after %v", since, rightsLate)
+	slowLooks(t, r, role, claimed.Add(rightsLate))
+}
+
+func slowLooks(t *testing.T, r *rig, role nativeclient.Role, from time.Time) {
+	t.Helper()
+	const least, most = 5 * time.Minute, 5*time.Minute + rightsBeat
+	looks := r.svc.sent(native.RoleCallVerbRead, role)
+	for i, q := range looks {
+		if i == 0 || !q.At.After(from) {
+			continue
+		}
+		if since := q.At.Sub(looks[i-1].At); since < least || since > most {
+			t.Errorf("%v after %v a look goes %v after the one before, want %v to %v", q.At.Sub(from), from, since, least, most)
 		}
 	}
 }
@@ -1023,9 +1033,11 @@ func TestCase_A8_TheReadDoesNotNameTheOwnLease(t *testing.T) {
 		after(time.Hour)
 		tenureCount(t, r, native.RoleCallVerbClaim, planner, 2)
 		tenureReleased(t, r, planner)
-		if n := len(r.svc.sent(native.RoleCallVerbRead, planner)); n > 10 {
-			t.Errorf("%d reads went out in an hour, want one at once and one with each heartbeat of twelve minutes", n)
+		quick := r.svc.last(native.RoleCallVerbClaim, planner).At.Add(rightsLate + rightsBeat)
+		if n := len(slices.DeleteFunc(r.svc.sent(native.RoleCallVerbRead, planner), func(q request) bool { return q.At.After(quick) })); n != 9 {
+			t.Errorf("%d reads went out in twelve minutes, want one at once and one with each of the eight heartbeats", n)
 		}
+		slowLooks(t, r, planner, quick)
 		wantHeard(t, r, planner, nativeclient.WordNotAllowed)
 
 		r.SetRights(rights("other"))
@@ -1682,6 +1694,7 @@ func TestCase_A2_AStandingStillEndsWithTheWish(t *testing.T) {
 	for name, run := range map[string]struct {
 		ends, comesBack func(t *testing.T, r *rig)
 		word            nativeclient.WordKind
+		isSilent        bool
 	}{
 		"another session has the role": {
 			ends: func(_ *testing.T, r *rig) { r.svc.take(planner) },
@@ -1689,7 +1702,8 @@ func TestCase_A2_AStandingStillEndsWithTheWish(t *testing.T) {
 				r.svc.with(func() { r.svc.leases[planner].free = true })
 				tenureClaim(t, r, planner, false)
 			},
-			word: nativeclient.WordLost,
+			word:     nativeclient.WordLost,
+			isSilent: true,
 		},
 		"the rights do not reach the role": {
 			ends:      func(_ *testing.T, r *rig) { r.SetRights(rights("narrow")) },
@@ -1726,10 +1740,12 @@ func TestCase_A2_AStandingStillEndsWithTheWish(t *testing.T) {
 						want = append(want, run.word)
 						over = wordsOf(r, planner, run.word)[0].At
 					}
-					want = append(want, nativeclient.WordMoves)
+					if !run.isSilent {
+						want = append(want, nativeclient.WordMoves)
+					}
 					wantHeard(t, r, planner, want...)
-					if moves := wordsOf(r, planner, nativeclient.WordMoves); len(moves) != 1 || !moves[0].At.Equal(over) {
-						t.Errorf("the host hears that the role moves again in %+v, want it once at %s, when the standing still ends", moves, over)
+					if moves := wordsOf(r, planner, nativeclient.WordMoves); len(moves) == 1 && !moves[0].At.Equal(over) {
+						t.Errorf("the host hears that the role moves again in %+v, want it at %s, when the standing still ends", moves, over)
 					}
 
 					if !isBack {
@@ -1816,6 +1832,108 @@ func TestCase_A2_AHeldRoleStandsStillAndTheHostLetsItGo(t *testing.T) {
 	}
 }
 
+func TestCase_A2_AStandingStillThatEndsWithoutRightsIsNotToldLater(t *testing.T) {
+	t.Parallel()
+	for _, hasRights := range []bool{true, false} {
+		for _, handsBack := range []bool{false, true} {
+			t.Run(fmt.Sprintf("rights %t, handed back %t", hasRights, handsBack), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					r.svc.treat = func(q request, n int) *treatment {
+						if q.Verb == native.RoleCallVerbCatchup && n > 1 {
+							return &treatment{loseRequest: true}
+						}
+						return nil
+					}
+					r.start(t)
+					after(time.Second)
+					r.svc.store(reviewer, "one")
+					r.svc.push(reviewer)
+					after(3 * time.Minute)
+					wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill)
+
+					tenureClaim(t, r, reviewer, false)
+					after(time.Second)
+					want := []nativeclient.WordKind{nativeclient.WordHeld, nativeclient.WordStill, nativeclient.WordHeld}
+					wantHeard(t, r, reviewer, want...)
+					if !hasRights {
+						r.SetRights(nativeclient.Rights{})
+						after(time.Second)
+					}
+					let := time.Now()
+					if handsBack {
+						r.HandBack(reviewer)
+					} else {
+						r.Release(reviewer)
+					}
+					after(time.Minute)
+					r.SetRights(rights("full"))
+					after(20 * time.Minute)
+					if hasRights {
+						want = append(want, nativeclient.WordMoves)
+					}
+					wantHeard(t, r, reviewer, want...)
+					for _, w := range wordsOf(r, reviewer, nativeclient.WordMoves) {
+						if !w.At.Equal(let) {
+							t.Errorf("the host hears that the role moves again %s after it has let it go", w.At.Sub(let))
+						}
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestCase_A2_TheStatusInAWordIsTheOneThatTheWordTellsOf(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		type seen struct {
+			at     time.Time
+			word   nativeclient.WordKind
+			status nativeclient.RoleStatus
+		}
+		var all []seen
+		r := newRig(t)
+		isTold, read := make(chan struct{}, 1), uint64(0)
+		r.svc.treat = func(q request, _ int) *treatment {
+			if q.Verb == native.RoleCallVerbCatchup && q.Epoch != read {
+				read = q.Epoch
+				<-isTold
+			}
+			return nil
+		}
+		r.host.busy = func(w nativeclient.Word) {
+			if w.Role != planner {
+				return
+			}
+			if all = append(all, seen{time.Now(), w.Kind, r.Status()[0]}); w.Kind == nativeclient.WordHeld {
+				isTold <- struct{}{}
+			}
+		}
+		r.start(t)
+		after(time.Second)
+		tenureClaim(t, r, planner, false)
+		after(20 * time.Second)
+		r.svc.take(planner)
+		r.svc.store(planner, "one")
+		r.svc.push(planner)
+		after(20 * time.Second)
+		tenureClaim(t, r, planner, true)
+		after(20 * time.Second)
+		wantHeard(t, r, planner, nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordHeld)
+		for _, x := range all {
+			isHeld, since := x.word == nativeclient.WordHeld, time.Time{}
+			if isHeld {
+				since = x.at
+			}
+			if s := x.status; s.Held != isHeld || (s.Epoch != 0) != isHeld || !s.HeldSince.Equal(since) {
+				t.Errorf("in the word %s the status says held %t, epoch %d, since %s", x.word, s.Held, s.Epoch, s.HeldSince)
+			}
+		}
+	})
+}
+
 func TestCase_A2_TheMailWaitsAndTheRoleIsLost(t *testing.T) {
 	t.Parallel()
 	for _, minutes := range []time.Duration{1, 3} {
@@ -1835,12 +1953,9 @@ func TestCase_A2_TheMailWaitsAndTheRoleIsLost(t *testing.T) {
 				after(time.Hour)
 				want := []nativeclient.WordKind{nativeclient.WordHeld, nativeclient.WordLost}
 				if minutes > 2 {
-					want = []nativeclient.WordKind{nativeclient.WordHeld, nativeclient.WordStill, nativeclient.WordLost, nativeclient.WordMoves}
+					want = []nativeclient.WordKind{nativeclient.WordHeld, nativeclient.WordStill, nativeclient.WordLost}
 				}
 				wantHeard(t, r, reviewer, want...)
-				if lost, moves := wordsOf(r, reviewer, nativeclient.WordLost), wordsOf(r, reviewer, nativeclient.WordMoves); len(moves) == 1 && !moves[0].At.Equal(lost[0].At) {
-					t.Errorf("the host hears that the role moves again at %s, want it with the word that it is lost, at %s", moves[0].At, lost[0].At)
-				}
 			})
 		})
 	}

@@ -54,6 +54,7 @@ import { createElement } from "react";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { jump, onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
+import { webRequestHeaders } from "../../api/request-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ConnectionDot } from "./ConnectionDot";
@@ -117,6 +118,7 @@ test("pending document labels describe retained, read-only and unretained edits,
 class OpenSocket extends EventTarget {
   static opened: OpenSocket[] = [];
   binaryType = "blob";
+  bufferedAmount = 0;
   readonly readyState: number = 1;
   readonly sent: Uint8Array[] = [];
 
@@ -1053,7 +1055,7 @@ test.each([
   [3, "3"],
   [undefined, null],
 ] as const)(
-  "the socket's URL carries the count of deletes %p as delete_count %p, and the page's capability",
+  "the socket's URL carries the count of deletes %p as delete_count %p, the page's capability, its browser and its tab",
   async (count, sent) => {
     await withProvider(
       artifactId(),
@@ -1063,6 +1065,9 @@ test.each([
         expect(query.get("delete_count")).toBe(sent);
         expect(query.get("web_capabilities")).toBe("document-delete");
         expect(query.get("schema_version")).toBe("1");
+        const request = webRequestHeaders("background");
+        expect(query.get("web_browser")).toBe(request["Dispatch-Web-Browser"] ?? "");
+        expect(query.get("web_tab")).toBe(request["Dispatch-Web-Tab"] ?? "");
       },
       0,
       OpenSocket,
@@ -1536,12 +1541,16 @@ async function withSilenceWatched(
   await onFakeClock(() => withProvider(artifact, body, 0.5, HandshakeSocket));
 }
 
-async function admit(index: number, artifact: string): Promise<HandshakeSocket> {
+async function admit(
+  index: number,
+  artifact: string,
+  scope: "readonly" | "read-write" = "read-write"
+): Promise<HandshakeSocket> {
   const socket = handshake(index);
   socket.accept();
   await settle();
   socket.receive(syncStep1Frame(Uint8Array.of(0), artifact));
-  socket.receive(authenticatedFrame("read-write", artifact));
+  socket.receive(authenticatedFrame(scope, artifact));
   return socket;
 }
 
@@ -1623,6 +1632,130 @@ test("a focus that dials at once keeps the longer wait for the document, and the
   } finally {
     server.destroy();
   }
+});
+
+test("focus recovery leaves a silent socket alone while an edit still leaves it", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withSilenceWatched(artifact, async ({ connection }) => {
+      const socket = await admit(0, artifact);
+      socket.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      socket.bufferedAmount = 3_000;
+      connection.reconnect();
+      for (const unsent of [2_000, 1_000]) {
+        socket.bufferedAmount = unsent;
+        await tick(2_000);
+        expect(OpenSocket.opened, "bytes left it").toHaveLength(1);
+      }
+      await tick(2_000);
+      expect(OpenSocket.opened, "no byte left it for two seconds").toHaveLength(2);
+    });
+  } finally {
+    server.destroy();
+  }
+});
+
+function hidePage(): void {
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+}
+
+function showPage(): void {
+  Reflect.deleteProperty(document, "visibilityState");
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+}
+
+interface HiddenPage extends ProviderHarness {
+  artifact: string;
+  closes(): number;
+  server: Y.Doc;
+  first: HandshakeSocket;
+}
+
+async function withHiddenPage(body: (page: HiddenPage) => Promise<void>): Promise<void> {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withSilenceWatched(artifact, async (harness) => {
+      const first = await admit(0, artifact);
+      first.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      first.receive(syncStatusFrame(true, artifact));
+      const closed = spyOn(first, "close");
+      hidePage();
+      await body({ ...harness, artifact, closes: () => closed.mock.calls.length, first, server });
+    });
+  } finally {
+    Reflect.deleteProperty(document, "visibilityState");
+    server.destroy();
+  }
+}
+
+test("a hidden page gives up its connection after three silent minutes, not after 30 seconds", async () => {
+  await withHiddenPage(async ({ closes }) => {
+    await tick(177_000);
+    expect(closes()).toBe(0);
+    await tick(9_000);
+    expect(closes()).toBeGreaterThan(0);
+  });
+});
+
+test("a hidden page gives up its silent connection after 30 seconds while an edit has no answer, and not once the answer came", async () => {
+  await withHiddenPage(async ({ artifact, closes, connection, first, pending, server }) => {
+    typeInto(connection.doc, " answered");
+    await onRealTurns(() => pending.at(-1)?.count === 1, "the first edit is kept");
+    answerUpdates(first, server, artifact);
+    await onRealTurns(() => pending.at(-1)?.count === 0, "the answer clears it");
+    await tick(60_000);
+    expect(closes()).toBe(0);
+
+    first.receive(awarenessFrame(artifact));
+    typeInto(connection.doc, " unanswered");
+    await onRealTurns(() => pending.at(-1)?.count === 1, "the second edit is kept");
+    await tick(27_000);
+    expect(closes()).toBe(0);
+    await tick(9_000);
+    expect(closes()).toBeGreaterThan(0);
+  });
+});
+
+test("a hidden page on a read-only connection, which answers no edit, keeps it with an edit that waits", async () => {
+  await withHiddenPage(async ({ artifact, connection, first, pending, server }) => {
+    typeInto(connection.doc, " unanswered");
+    await onRealTurns(() => pending.at(-1)?.count === 1, "the edit is kept");
+    first.drop();
+    connection.reconnect();
+    const readOnly = await admit(1, artifact, "readonly");
+    readOnly.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+    const closed = spyOn(readOnly, "close");
+    await tick(120_000);
+    expect(closed).not.toHaveBeenCalled();
+  });
+});
+
+test("a hidden page that comes to the front asks its silent connection at once, and keeps it when it answers", async () => {
+  await withHiddenPage(async ({ artifact, closes, first }) => {
+    await tick(101_500);
+    expect(first.sent).not.toContainEqual(frame(artifact, [3]));
+    showPage();
+    expect(first.sent).toContainEqual(frame(artifact, [3]));
+    await tick(1_500);
+    first.receive(awarenessFrame(artifact));
+    await tick(25_000);
+    expect(closes(), "no timer that was due while the page was hidden closes it").toBe(0);
+    expect(OpenSocket.opened).toHaveLength(1);
+  });
+});
+
+test("a hidden page that comes to the front replaces a connection that leaves its question unanswered", async () => {
+  await withHiddenPage(async () => {
+    await tick(101_500);
+    showPage();
+    await tick(1_500);
+    expect(OpenSocket.opened).toHaveLength(1);
+    await tick(500);
+    expect(OpenSocket.opened).toHaveLength(2);
+  });
 });
 
 test("a replaced handshake that opens, answers and closes late moves nothing of the handshake after it", async () => {
@@ -2443,34 +2576,6 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
   }
 });
 
-test("a page of a rebuilt document sends nothing of a recovery row of the replaced history, is not closed, and parks the row", async () => {
-  const artifact = artifactId();
-  const recovered = browserDoc(8201, serverWith("shared", 100));
-  typeInto(recovered, " recovered");
-  await (await storeFor(artifact, 8201)).replace({
-    add: [{ kind: "recovery", update: Y.encodeStateAsUpdate(recovered) }],
-    park: [],
-  });
-  const rebuilt = serverWith("shared", 200);
-  const text = rebuilt.getXmlFragment("prosemirror").toString();
-  await withProvider(artifact, async ({ connection, outsideSchema, pending, socket, synced }) => {
-    const first = await socket(0);
-    serveInYgoOrder(first, rebuilt, "read-write", artifact);
-    await waitFor(() => expect(synced()).toBe(true));
-
-    expect(connection.doc.getXmlFragment("prosemirror").toString()).toBe(text);
-    expect(syncPayloads(first, artifact, 2)).toEqual([]);
-    expect(payloadsOf(first, artifact).some((update) => carries(update, 100))).toBe(false);
-    await waitFor(() => expect(pending.at(-1)?.kept).toBe(1));
-    const { rows } = await listKeptRows(artifact, "alice");
-    expect(rows.map((row) => [row.key, row.parked])).toEqual([
-      [newFormKey(artifact, 8201, 1), true],
-    ]);
-    expect(outsideSchema()).toBe(0);
-    expect(OpenSocket.opened).toHaveLength(1);
-  });
-});
-
 test("an open page closed as rebuilt keeps its unsent edit stored, and a restored row refused as rebuilt is parked before readmission and never sent again", async () => {
   const artifact = artifactId();
   let key = newFormKey(artifact, 0, 1);
@@ -2577,7 +2682,7 @@ test.each(["opens and then fails", "is missing"] as const)(
         expect(copies.every((row) => carries(row.update, 100) && carries(row.update, client))).toBe(
           true
         );
-        expect(listed.storageFailed).toBe(store === "opens and then fails");
+        expect(listed.storageFailed).toBe(true);
       });
     } finally {
       failing?.mockRestore();

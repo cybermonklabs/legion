@@ -69,6 +69,12 @@ test("a small secondary icon button has the box of the small button with words",
   expect(icon.className).toBe(words.className);
 });
 
+test("an icon button's type refuses to fill its place with the small look, which has a size of its own", () => {
+  // @ts-expect-error: the small look does not take the size of its place.
+  const filled = <IconButton fill icon="menu" label="Open navigation" variant="secondary-small" />;
+  expect(filled.props.fill).toBe(true);
+});
+
 test("an icon button's type requires its label", () => {
   // @ts-expect-error: an icon button with no label has no accessible name.
   const unnamed = <IconButton icon="more" />;
@@ -99,4 +105,28 @@ test("a refused icon button whose reason is on the page is described by that tex
   expect(screen.getAllByText("Only the owner assigns")).toHaveLength(1);
   expect(button.getAttribute("aria-describedby")).toBe("reason");
   expect(button.title).toBe("Only the owner assigns");
+});
+
+test("an icon button that fills its place takes the size of the place, not of a control", () => {
+  render(<IconButton fill icon="chevron-right" label="Show" />);
+  const words = [...screen.getByRole("button", { name: "Show" }).classList];
+  expect(words.filter((word) => /^(?:md:)?(?:size|[hw])-/.test(word))).toEqual(["size-full"]);
+});
+
+test("an icon button fills its icon when it is told to, and a pressed mark alone fills nothing", () => {
+  render(
+    <>
+      <IconButton filled icon="pin" label="Unpin" />
+      <IconButton aria-pressed icon="pin" label="Pinned" />
+      <IconButton icon="pin" label="Show pins" />
+    </>
+  );
+  const fill = (name: string) =>
+    screen.getByRole("button", { name }).querySelector("svg")?.getAttribute("fill");
+  expect([fill("Unpin"), fill("Pinned"), fill("Show pins")]).toEqual([
+    "currentColor",
+    "none",
+    "none",
+  ]);
+  expect(screen.getByRole("button", { name: "Unpin" }).getAttribute("aria-pressed")).toBeNull();
 });

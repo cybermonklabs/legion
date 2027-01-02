@@ -12,11 +12,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// ReplacedName retains move history beside a replaced session's name.
+// ReplacedName retains move history beside a replaced session's name. Led is as in mailrules.Name.
 type ReplacedName struct {
 	Session string `json:"session"`
 	Since   int64  `json:"since"`
 	BackBy  uint64 `json:"back_by,omitempty"`
+	Led     bool   `json:"led,omitempty"`
 
 	fields Fields
 }
@@ -53,6 +54,10 @@ type Look struct {
 	Fields Fields   `json:"-"`
 }
 
+// DutyLists names the duty that compares the lists. Its holder writes under this name for which stores it has compared
+// them, and whoever finds no copy of a list looks there.
+const DutyLists = "lists"
+
 // Duty retains its lease holder and the list-comparison facts when present.
 type Duty struct {
 	Holder    string          `json:"holder"`
@@ -60,14 +65,26 @@ type Duty struct {
 	DoneFor   json.RawMessage `json:"done_for,omitempty"`
 	FirstSeen json.RawMessage `json:"first_seen,omitempty"`
 	LastRun   *int64          `json:"last_run,omitempty"`
-	Fields    Fields          `json:"-"`
+	// UncopiedFor names the stores for which each session without a copy was looked for in the log and at fan-out. One
+	// that has no copy there has no list, although DoneFor does not say yet that all lists were compared.
+	UncopiedFor json.RawMessage `json:"uncopied_for,omitempty"`
+	// Open names the sessions whose list could not be compared for the stores in DoneFor or UncopiedFor, and those whose
+	// name could not be given back to the session that replaced them. They count as not compared.
+	Open []string `json:"open,omitempty"`
+	// OpenFrom names the stores in which the sessions in Open were last compared: DoneFor as it stood before Open had its
+	// first name. It is missing where no comparison came before that, and where an older build named them. An older build
+	// can also leave an older one standing, so it can be too old, but never too new.
+	OpenFrom json.RawMessage `json:"open_from,omitempty"`
+	Fields   Fields          `json:"-"`
 }
 
-// Comparison is a session's request for the lists duty to run.
+// Comparison is a session's request for the lists duty to run. Begun is when the run that answers it began, before it
+// listed the sessions: a loss that is found after that needs a new request.
 type Comparison struct {
 	Session string `json:"session"`
 	ListSeq uint64 `json:"list_seq"`
 	Since   int64  `json:"since"`
+	Begun   *int64 `json:"begun,omitempty"`
 	Fields  Fields `json:"-"`
 }
 
@@ -135,8 +152,11 @@ func DecodeDuty(body []byte) (Duty, error) {
 	if err != nil {
 		return Duty{}, err
 	}
-	if !listentry.ValidWrite(value.Holder) || value.Since < 0 || (value.LastRun != nil && *value.LastRun < 0) {
+	if !listentry.ValidWrite(value.Holder) || value.Since < 0 || (value.LastRun != nil && *value.LastRun < 0) || len(value.Open) > DutyMaxOpen {
 		return Duty{}, errors.New("stores: duty is malformed")
+	}
+	if slices.ContainsFunc(value.Open, func(session string) bool { return !validSession(session) }) {
+		return Duty{}, errors.New("stores: duty names a malformed session")
 	}
 	value.Fields = fields
 	return value, nil
@@ -158,7 +178,7 @@ func DecodeComparison(body []byte) (Comparison, error) {
 	if err != nil {
 		return Comparison{}, err
 	}
-	if !validSession(value.Session) || !inRange(value.ListSeq) || value.Since < 0 {
+	if !validSession(value.Session) || !inRange(value.ListSeq) || value.Since < 0 || (value.Begun != nil && *value.Begun < 0) {
 		return Comparison{}, errors.New("stores: list comparison is malformed")
 	}
 	value.Fields = fields
@@ -250,7 +270,7 @@ func (s *Store) WriteDuty(ctx context.Context, timeout time.Duration, at Record,
 
 // ReadComparison reads the lists duty's pending comparison request.
 func (s *Store) ReadComparison(ctx context.Context) (Record, Comparison, error) {
-	record, err := s.ReadRecord(ctx, "compare.lists")
+	record, err := s.ReadRecord(ctx, "compare."+DutyLists)
 	if err != nil || record.Value.Data == nil {
 		return record, Comparison{}, err
 	}

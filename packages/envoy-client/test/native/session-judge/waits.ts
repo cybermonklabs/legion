@@ -52,7 +52,9 @@ export const isPageWaiting = ({ store, waits }: Pick<Facts, "store" | "waits">, 
 /** @internal The last page has said that it is not the end of the mail, so the next one is owed. Until that has come the library hands on
  * no live copy, also where the wait of the page is over and a sign-in holds the read. */
 export const isPageOpen = ({ fullOn, page }: Pick<Facts, "fullOn" | "page">): boolean =>
-  fullOn !== undefined || page?.page.more === true || page?.page.retry_after_ms !== undefined;
+  fullOn !== undefined ||
+  (page?.page.more === true && page.page.isShort !== true) ||
+  page?.page.retry_after_ms !== undefined;
 
 /** @internal The key of a wait that the answer to an older try has named. It may count, or be lost like that answer. */
 export const olderOf = (key: string): string => `older ${key}`;

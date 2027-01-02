@@ -19,8 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -66,11 +67,11 @@ func saveComments(t *testing.T, database *store.Store, rows []keywordRow) {
 func TestARowSavedLastStandsInTheKeywordListBeforeTheIndexIsWrittenOut(t *testing.T) {
 	t.Parallel()
 	draw := rand.New(rand.NewPCG(71, 65))
-	rows := edgeComments("HOME", []edgeRows{{7, contracts.SearchKindDepth - edgeSaved}, {6, edgeWritten}, {5, core.SearchKeywordListRows - contracts.SearchKindDepth - edgeWritten - edgeSaved}, {4, edgeWritten}, {2, 60}}, keywordRowsEpoch, draw)
+	rows := edgeComments("HOME", []edgeRows{{7, contracts.SearchKindDepth - edgeSaved}, {6, edgeWritten}, {5, searchkit.SearchKeywordListRows - contracts.SearchKindDepth - edgeWritten - edgeSaved}, {4, edgeWritten}, {2, 60}}, keywordRowsEpoch, draw)
 	database := newKeywordListWorld(t, rows, "HOME", "PRIV")
 	saved := edgeComments("HOME", []edgeRows{{6, edgeSaved}, {4, edgeSaved}}, keywordRowsEpoch.Add(24*time.Hour), draw)
 	saveComments(t, database, saved)
-	reader := core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME"}
+	reader := searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME"}
 	wide := reader
 	wide.WideRows = 1
 	searches := []keywordListSearch{
@@ -86,7 +87,7 @@ func TestARowSavedLastStandsInTheKeywordListBeforeTheIndexIsWrittenOut(t *testin
 			for _, text := range texts {
 				search.fields.Text = text
 				inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-					engine, err := core.ReadSearchEngineForTest(ctx, tx, text)
+					engine, err := searchkit.ReadSearchEngine(ctx, tx, text)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -118,7 +119,7 @@ func TestARowSavedLastStandsInTheKeywordListBeforeTheIndexIsWrittenOut(t *testin
 func TestARowSavedLastMeetsTheQuoteOfItsSearch(t *testing.T) {
 	t.Parallel()
 	const saved = 3
-	for name, written := range map[string]int{"few matches": 10, "more matches than are listed by themselves": core.SearchKeywordListMatches + 10} {
+	for name, written := range map[string]int{"few matches": 10, "more matches than are listed by themselves": searchkit.SearchKeywordListMatches + 10} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			draw := rand.New(rand.NewPCG(uint64(written), 3))
@@ -134,9 +135,9 @@ func TestARowSavedLastMeetsTheQuoteOfItsSearch(t *testing.T) {
 			spillSearchIndexes(t, database)
 			saveComments(t, database, slices.Concat(comments(saved, "aurora tidewater", 20), comments(saved, "tidewater aurora", 5)))
 			const quoted = `"aurora tidewater"`
-			parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: quoted}}.parameters(t, oneList)
+			parameters := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: quoted}}.parameters(t, oneList)
 			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-				engine, err := core.ReadSearchEngineForTest(ctx, tx, quoted)
+				engine, err := searchkit.ReadSearchEngine(ctx, tx, quoted)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -160,7 +161,7 @@ func TestARowSavedLastMeetsTheQuoteOfItsSearch(t *testing.T) {
 // test of the scan is the only one.
 func TestAKindsScanListsNoRowThatMissesTheConditionOfItsSearch(t *testing.T) {
 	t.Parallel()
-	const meeting, missing = core.SearchKeywordListMatches + 10, contracts.SearchKindDepth + 10
+	const meeting, missing = searchkit.SearchKeywordListMatches + 10, contracts.SearchKindDepth + 10
 	kinds, draw := []string{"comment", "document"}, rand.New(rand.NewPCG(130, 110))
 	var rows []keywordRow
 	for _, kind := range kinds {
@@ -174,7 +175,7 @@ func TestAKindsScanListsNoRowThatMissesTheConditionOfItsSearch(t *testing.T) {
 	}
 	database := newKeywordListWorld(t, rows, "HOME")
 	best := func(ctx context.Context, tx pgx.Tx, text string) (all, best []string) {
-		engine, err := core.ReadSearchEngineForTest(ctx, tx, text)
+		engine, err := searchkit.ReadSearchEngine(ctx, tx, text)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,14 +183,14 @@ func TestAKindsScanListsNoRowThatMissesTheConditionOfItsSearch(t *testing.T) {
 		return itemNames(items), itemNames(bestItems(items, nil, true))
 	}
 	for _, text := range []string{`"aurora tidewater"`, "aurora tidewater -ferry"} {
-		for name, without := range map[string]store.SearchIndexSet{"with every index": 0, "without the index of the words": missingSearchIndex(t, core.SearchBM25CountIndexForTest)} {
+		for name, without := range map[string]store.SearchIndexSet{"with every index": 0, "without the index of the words": missingSearchIndex(t, searchkit.SearchBM25CountIndexForTest)} {
 			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 				matches, want := best(ctx, tx, text)
 				_, first := best(ctx, tx, keywordListQuery)
 				if len(matches) != len(kinds)*meeting || slices.ContainsFunc(first, func(item string) bool { return slices.Contains(matches, item) }) {
 					t.Fatalf("%d rows meet %s, want %d, and none of them among the best rows for its words alone", len(matches), text, len(kinds)*meeting)
 				}
-				search := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: text, MissingIndexes: without}}
+				search := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: text, MissingIndexes: without}}
 				requireSameList(t, text+", "+name, bm25BodyList(readKeywordList(t, ctx, tx, search.parameters(t, oneList))), want)
 			})
 		}
@@ -205,7 +206,7 @@ func TestABareRunIDLeadsWithEveryHolderOnTheOneList(t *testing.T) {
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchedRunID: apitest.QueryVector()}}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder, SearchOneKeywordList: true}})
 	host := apitest.CreateInteractionIssue(t, handler, "DEPTH", "Harbour logbook", "Daily entries.").Key
-	holders := seedSearchMessages(t, database, host, core.SearchKeywordListRows+past)
+	holders := seedSearchMessages(t, database, host, searchkit.SearchKeywordListRows+past)
 	apitest.SeedExec(t, database, "the number in every message", `update messages set body = $2 where id::text = any($1::text[])`, holders, "Run "+searchedRunID+" passed.")
 	near := searchIssueMessage(t, handler, host, "alice", "The quay is quiet.")
 	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+near, apitest.AngledVector(0.99, 2))
@@ -213,7 +214,7 @@ func TestABareRunIDLeadsWithEveryHolderOnTheOneList(t *testing.T) {
 	w := runIDWorld{handler: handler}
 	for keywordsOnly, byMeaning := range map[string][]string{"false": {near}, "true": nil} {
 		t.Run("keywords_only="+keywordsOnly, func(t *testing.T) {
-			total, reachable := len(holders)+len(byMeaning), core.SearchKeywordListRows+len(byMeaning)
+			total, reachable := len(holders)+len(byMeaning), searchkit.SearchKeywordListRows+len(byMeaning)
 			var ids []string
 			for len(ids) < reachable {
 				answer := w.search(t, url.Values{"q": {searchedRunID}, "keywords_only": {keywordsOnly}, "limit": {"50"}, "offset": {strconv.Itoa(len(ids))}})
@@ -225,13 +226,13 @@ func TestABareRunIDLeadsWithEveryHolderOnTheOneList(t *testing.T) {
 					ids = append(ids, result.ID)
 				}
 			}
-			if after := ids[core.SearchKeywordListRows:]; !slices.Equal(after, byMeaning) {
+			if after := ids[searchkit.SearchKeywordListRows:]; !slices.Equal(after, byMeaning) {
 				t.Errorf("results after the list = %q, want %q", after, byMeaning)
 			}
-			held := slices.Clone(ids[:core.SearchKeywordListRows])
+			held := slices.Clone(ids[:searchkit.SearchKeywordListRows])
 			slices.Sort(held)
-			if len(slices.Compact(held)) != core.SearchKeywordListRows || slices.ContainsFunc(held, func(id string) bool { return !slices.Contains(holders, id) }) {
-				t.Errorf("the first %d results are not as many messages that hold the number", core.SearchKeywordListRows)
+			if len(slices.Compact(held)) != searchkit.SearchKeywordListRows || slices.ContainsFunc(held, func(id string) bool { return !slices.Contains(holders, id) }) {
+				t.Errorf("the first %d results are not as many messages that hold the number", searchkit.SearchKeywordListRows)
 			}
 		})
 	}
@@ -319,9 +320,9 @@ func TestAnUpdateIsNotedOnlyWhereItGivesAnIndexAnEntry(t *testing.T) {
 
 func listBesideTheBest(t *testing.T, database *store.Store, wide int) (list, best []string) {
 	t.Helper()
-	search := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "aurora", WideRows: wide}}
+	search := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "aurora", WideRows: wide}}
 	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-		engine, err := core.ReadSearchEngineForTest(ctx, tx, "aurora")
+		engine, err := searchkit.ReadSearchEngine(ctx, tx, "aurora")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -331,6 +332,98 @@ func listBesideTheBest(t *testing.T, database *store.Store, wide int) (list, bes
 	return list, best
 }
 
+func requireListRight(t *testing.T, database *store.Store, when string, right bool) {
+	t.Helper()
+	for _, wide := range []int{1, 0} {
+		if list, best := listBesideTheBest(t, database, wide); slices.Equal(list, best) != right {
+			t.Errorf("%s, wide from %d rows on: the keyword list is right: %t, want %t", when, wide, !right, right)
+		}
+	}
+}
+
+const changePlantedComments = `update search_items set planted = coalesce(planted, 0) + 1 where kind = 'comment' and id = any($1::text[])`
+
+func plantComments(t *testing.T, database *store.Store) (ids []string) {
+	t.Helper()
+	for _, statement := range []string{`alter table search_items add column planted bigint`, `create index planted on search_items (planted)`} {
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spillSearchIndexes(t, database)
+	if err := database.Pool.QueryRow(t.Context(), `select array_agg(id) from (select id from search_items where kind = 'comment' order by ctid limit 5) first`).Scan(&ids); err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+// TestTheFirstPassOfAWorkerWritesOutTheRowsSavedBeforeTheNotes has comments in the memory of the indexes
+// with no note, as the migration of the notes finds the rows that were saved before it, and no key fill has
+// run. The list is wrong until the first pass of a worker with the one list, and a pass of a worker with
+// the lists of each kind before it changes nothing. That holds too for a worker that starts after another
+// one found the lease held and ended, and for two workers whose first passes run at once.
+//
+// Negative control: a migration that leaves search_items_moved where it starts keeps the list wrong.
+func TestTheFirstPassOfAWorkerWritesOutTheRowsSavedBeforeTheNotes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := newKeywordListWorld(t, edgeComments("HOME", []edgeRows{{7, 120}, {6, 80}, {5, 80}, {4, 80}, {2, 60}}, keywordRowsEpoch, rand.New(rand.NewPCG(100, 71))), "HOME")
+	apitest.DrainSearchItems(t, ctx, database)
+	ids := plantComments(t, database)
+	saveWithoutNotes := func() {
+		t.Helper()
+		for _, statement := range []struct {
+			text string
+			args []any
+		}{{changePlantedComments, []any{ids}}, {`delete from search_items_unwritten`, nil}} {
+			if tag, err := database.Pool.Exec(ctx, statement.text, statement.args...); err != nil || tag.RowsAffected() != int64(len(ids)) {
+				t.Fatalf("%s: %d rows (%v), want %d", statement.text, tag.RowsAffected(), err, len(ids))
+			}
+		}
+	}
+	firstPass := func() (ok bool) {
+		return search.SearchIndexWriteOutRunForTest(search.NewSearchIndexWriteOutForTest(clock.Real(), database, search.SearchIndexUpkeep{OneList: true}), ctx)
+	}
+
+	saveWithoutNotes()
+	requireListRight(t, database, "before any pass", false)
+	if !search.SearchIndexWriteOutRunForTest(search.NewSearchIndexWriteOutForTest(clock.Real(), database, search.SearchIndexUpkeep{}), ctx) {
+		t.Error("the first pass of a worker with the lists of each kind failed")
+	}
+	requireListRight(t, database, "after the first pass of a worker with the lists of each kind", false)
+	other, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Rollback(ctx)
+	if took, err := duty.TryTransactionLease(ctx, other, "search-index-compaction"); err != nil || !took {
+		t.Fatalf("take the lease as another process's write-out does: took %v, %v", took, err)
+	}
+	if !firstPass() {
+		t.Error("the first pass beside another process's write-out failed")
+	}
+	if err := other.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireListRight(t, database, "after a first pass that found the lease held", false)
+	if !firstPass() {
+		t.Error("the first pass of the worker that started next failed")
+	}
+	requireListRight(t, database, "after the first pass of the worker that started next", true)
+
+	saveWithoutNotes()
+	ended := make(chan bool, 2)
+	for range cap(ended) {
+		go func() { ended <- firstPass() }()
+	}
+	for range cap(ended) {
+		if !testwait.Receive(t, "a first pass beside another one", ended) {
+			t.Error("a first pass beside another one failed")
+		}
+	}
+	requireListRight(t, database, "after two first passes at once", true)
+}
+
 // TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass changes five comments of written segments in
 // batches of a key fill, and each change gives every index new entries. A batch leaves no note, and
 // the list is wrong until the next pass of the worker. The second batch belongs to a fill of another
@@ -338,7 +431,8 @@ func listBesideTheBest(t *testing.T, database *store.Store, wide int) (list, bes
 // is right with no further pass: a write-out writes the rows of an open transaction too. The third
 // stops inside its statement, with its rows in the indexes and the sequence not yet moved, while a pass
 // runs; the pass after it finds the sequence moved. The last is rolled back, which costs a write-out
-// and nothing else.
+// and nothing else. A pass before the first batch takes the move of the migration, so each later
+// write-out follows from a batch.
 //
 // Negative control: a worker that does not look at search_items_moved leaves the list wrong.
 func TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass(t *testing.T) {
@@ -346,12 +440,9 @@ func TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass(t *testing.T) {
 	ctx := t.Context()
 	database := newKeywordListWorld(t, edgeComments("HOME", []edgeRows{{7, 120}, {6, 80}, {5, 80}, {4, 80}, {2, 60}}, keywordRowsEpoch, rand.New(rand.NewPCG(100, 71))), "HOME")
 	apitest.DrainSearchItems(t, ctx, database)
-	const (
-		waits  = 73020
-		change = `update search_items set planted = coalesce(planted, 0) + 1 where kind = 'comment' and id = any($1::text[])`
-	)
+	ids := plantComments(t, database)
+	const waits = 73020
 	for _, statement := range []string{
-		`alter table search_items add column planted bigint`, `create index planted on search_items (planted)`,
 		fmt.Sprintf(`create function planted() returns trigger language plpgsql as $$ begin perform pg_advisory_xact_lock_shared(%d); return null; end $$`, waits),
 		`create trigger planted after update of planted on search_items for each row execute function planted()`,
 	} {
@@ -359,12 +450,7 @@ func TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	spillSearchIndexes(t, database)
-	var ids []string
-	if err := database.Pool.QueryRow(ctx, `select array_agg(id) from (select id from search_items where kind = 'comment' order by ctid limit 5) first`).Scan(&ids); err != nil {
-		t.Fatal(err)
-	}
-	moved := int64(0)
+	var moved int64
 	batch := func(filled string, meanwhile func(), end func(pgx.Tx) error) {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
@@ -375,7 +461,7 @@ func TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass(t *testing.T) {
 		if _, err := tx.Exec(ctx, `select set_config('dispatch.key_fill', $1, true)`, filled); err != nil {
 			t.Fatal(err)
 		}
-		if tag, err := tx.Exec(ctx, change, ids); err != nil || tag.RowsAffected() != int64(len(ids)) {
+		if tag, err := tx.Exec(ctx, changePlantedComments, ids); err != nil || tag.RowsAffected() != int64(len(ids)) {
 			t.Fatalf("a batch changes %d comments (%v), want %d", tag.RowsAffected(), err, len(ids))
 		}
 		before, notes := moved, 0
@@ -390,22 +476,27 @@ func TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	worker := search.NewSearchIndexCompactionForTest(clock.Real(), database)
+	sequence := func() (stands int64) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select last_value from search_items_moved`).Scan(&stands); err != nil {
+			t.Fatal(err)
+		}
+		return stands
+	}
+	worker := search.NewSearchIndexWriteOutForTest(clock.Real(), database, search.SearchIndexUpkeep{OneList: true})
 	pass := func() {
 		t.Helper()
-		if !search.SearchIndexCompactionRunForTest(worker, ctx) {
+		if !search.SearchIndexWriteOutRunForTest(worker, ctx) {
 			t.Error("a pass of the worker failed")
 		}
 	}
 	requireRight := func(when string, right bool) {
 		t.Helper()
-		for _, wide := range []int{1, 0} {
-			if list, best := listBesideTheBest(t, database, wide); slices.Equal(list, best) != right {
-				t.Errorf("%s, wide from %d rows on: the keyword list is right: %t, want %t", when, wide, !right, right)
-			}
-		}
+		requireListRight(t, database, when, right)
 	}
 	commit := func(tx pgx.Tx) error { return tx.Commit(ctx) }
+	pass()
+	moved = sequence()
 	batch("search_items", func() {}, commit)
 	requireRight("after a batch and no pass", false)
 	pass()
@@ -426,15 +517,14 @@ func TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass(t *testing.T) {
 		ended <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `set local dispatch.key_fill = 'search_items'`)
 			if err == nil {
-				_, err = tx.Exec(ctx, change, ids)
+				_, err = tx.Exec(ctx, changePlantedComments, ids)
 			}
 			return err
 		})
 	}()
 	apitest.AwaitLockWaiters(t, database, 1)
-	var stands int64
-	if err := database.Pool.QueryRow(ctx, `select last_value from search_items_moved`).Scan(&stands); err != nil || stands != moved {
-		t.Errorf("inside the batch's statement search_items_moved stands at %d (%v), want %d as before it", stands, err, moved)
+	if stands := sequence(); stands != moved {
+		t.Errorf("inside the batch's statement search_items_moved stands at %d, want %d as before it", stands, moved)
 	}
 	pass()
 	if err := holder.Rollback(ctx); err != nil {
@@ -466,7 +556,7 @@ func TestAWordOfATitleAloneFindsItBesideTheOneKeywordList(t *testing.T) {
 	spillSearchIndexes(t, database)
 	var own store.SearchIndexSet
 	for _, kind := range keywordListKinds {
-		own |= missingSearchIndex(t, core.SearchBM25KindIndexForTest(kind))
+		own |= missingSearchIndex(t, searchkit.SearchBM25KindIndexForTest(kind))
 	}
 	titles := func(project string) (names []string) {
 		rows, err := database.Pool.Query(t.Context(), `select kind || ' ' || id from search_items where project_key = $1 and name = 'quillon ledger' order by 1`, project)
@@ -482,7 +572,7 @@ func TestAWordOfATitleAloneFindsItBesideTheOneKeywordList(t *testing.T) {
 	if len(want) < 2 || len(titles("SIDE")) == 0 {
 		t.Fatalf("the titles are %v and %v, want an issue and a document in HOME and an issue in SIDE", want, titles("SIDE"))
 	}
-	for name, fields := range map[string]core.SearchParametersFieldsForTest{
+	for name, fields := range map[string]searchkit.SearchParametersFieldsForTest{
 		"wide":                            {WideRows: 1},
 		"narrow":                          {},
 		"each kind from the shared index": {MissingIndexes: own},
@@ -492,9 +582,9 @@ func TestAWordOfATitleAloneFindsItBesideTheOneKeywordList(t *testing.T) {
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 			read := readKeywordList(t, ctx, tx, keywordListSearch{fields: fields}.parameters(t, oneList))
 			var titled []string
-			for at, id := range core.SearchBM25ReadIdsForTest(&read) {
-				if core.SearchBM25ReadListsForTest(&read)[at] == core.SearchListTitleForTest {
-					titled = append(titled, core.SearchBM25ReadKindsForTest(&read)[at]+" "+id)
+			for at, id := range searchkit.SearchBM25ReadIdsForTest(&read) {
+				if searchkit.SearchBM25ReadListsForTest(&read)[at] == searchkit.SearchListTitleForTest {
+					titled = append(titled, searchkit.SearchBM25ReadKindsForTest(&read)[at]+" "+id)
 				}
 			}
 			slices.Sort(titled)
@@ -538,9 +628,9 @@ func TestRowsThatDifferInTheirTitleAloneTakeTheirOwnScores(t *testing.T) {
 	seedTitlePairs(t, database, "HOME", 0)
 	spillSearchIndexes(t, database)
 	for kind, pairs := range map[string]int{"issue": 1, "document": 3} {
-		search := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "lantern sextant compass"}, kinds: []string{kind}}
+		search := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "lantern sextant compass"}, kinds: []string{kind}}
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-			engine, err := core.ReadSearchEngineForTest(ctx, tx, search.fields.Text)
+			engine, err := searchkit.ReadSearchEngine(ctx, tx, search.fields.Text)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -576,13 +666,13 @@ func TestHiddenDocumentsOfOneScoreChangeNothingWhereEachIsScoredByItself(t *test
 		for name, wideRows := range map[string]int{"narrow": 0, "wide": 1} {
 			for _, kinds := range [][]string{nil, {"document"}} {
 				searches = append(searches, keywordListSearch{name: fmt.Sprintf("%s, kinds %v, a reader of %v", name, kinds, reader), kinds: kinds,
-					fields: core.SearchParametersFieldsForTest{Viewer: readerOf(reader...), Project: "HOME", Text: "lantern sextant compass", WideRows: wideRows}})
+					fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf(reader...), Project: "HOME", Text: "lantern sextant compass", WideRows: wideRows}})
 			}
 		}
 	}
 	documents := func(project string) (rows []scoredItem) {
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-			engine, err := core.ReadSearchEngineForTest(ctx, tx, "lantern sextant compass")
+			engine, err := searchkit.ReadSearchEngine(ctx, tx, "lantern sextant compass")
 			if err != nil {
 				t.Fatal(err)
 			}

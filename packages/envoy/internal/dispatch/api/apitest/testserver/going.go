@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type GoingRig struct {
@@ -51,22 +52,18 @@ func (rig GoingRig) Frames(t *testing.T, requestID string) []string {
 
 func (rig GoingRig) Age(t *testing.T, requestID string, created, ends time.Duration) {
 	t.Helper()
-	if _, err := rig.Database.Pool.Exec(context.Background(), `
+	facts.Exec(t, rig.Database.Pool, `
 		update going_requests
 		set created_at = now() - make_interval(secs => $2), ends_at = now() - make_interval(secs => $3)
 		where id = $1::uuid
-	`, requestID, created.Seconds(), ends.Seconds()); err != nil {
-		t.Fatalf("age the run: %v", err)
-	}
+	`, requestID, created.Seconds(), ends.Seconds())
 }
 
 func (rig GoingRig) Stage(t *testing.T, requestID string, created, ends time.Time) {
 	t.Helper()
-	if _, err := rig.Database.Pool.Exec(context.Background(), `
+	facts.Exec(t, rig.Database.Pool, `
 		update going_requests set created_at = $2, ends_at = $3 where id = $1::uuid
-	`, requestID, created, ends); err != nil {
-		t.Fatalf("stage the run: %v", err)
-	}
+	`, requestID, created, ends)
 }
 
 // GoingCall is the request that one call of a going action makes, and the catalogue row it takes.
@@ -89,15 +86,15 @@ func GoingCallOf(catalogue core.GoingCatalogue, action string, arguments map[str
 			return GoingCall{}, fmt.Errorf("%s: encode the argument %s: %w", action, name, err)
 		}
 	}
-	if reason := cmp.Or(core.CheckGoingArguments(entry.Request, given), core.CheckGoingOneOf(action, given)); reason != "" {
+	if reason := cmp.Or(core.CheckGoingArguments(entry.Request, given), going.CheckGoingOneOf(action, given)); reason != "" {
 		return GoingCall{}, fmt.Errorf("%s: %s", action, reason)
 	}
-	route, path, chosen := core.ChooseGoingRoute(entry, given, session)
+	route, path, chosen := going.ChooseGoingRoute(entry, given, session)
 	if !chosen {
-		return GoingCall{}, fmt.Errorf("%s: %s", action, core.GoingNoRouteReason(entry))
+		return GoingCall{}, fmt.Errorf("%s: %s", action, going.GoingNoRouteReason(entry))
 	}
 	call := GoingCall{Route: route, Path: path}
-	if err := json.Unmarshal(core.GoingRequestBody(entry, route, given).JSON(), &call.Body); err != nil {
+	if err := json.Unmarshal(going.GoingRequestBody(entry, route, given).JSON(), &call.Body); err != nil {
 		return GoingCall{}, fmt.Errorf("%s: read its body: %w", action, err)
 	}
 	return call, nil

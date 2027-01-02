@@ -33,13 +33,3 @@ func PushTestRequest(t *testing.T, handler http.Handler, method, path, login, or
 	handler.ServeHTTP(response, request)
 	return response
 }
-
-func RequirePushAnswer(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	if response.Code != status {
-		t.Fatalf("push response = %d %s, want %d %s", response.Code, response.Body.String(), status, code)
-	}
-	if code != "" && DecodeBody[RefusalAnswer](t, response).Code != code {
-		t.Fatalf("push response = %s, want refusal %s", response.Body.String(), code)
-	}
-}

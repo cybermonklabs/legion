@@ -3,6 +3,8 @@
 package checks_test
 
 import (
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,18 +15,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 type roleAnswer struct {
-	Result       displaymodel.CheckResult `json:"result"`
-	Line         string                   `json:"line"`
-	RoleNotice   string                   `json:"role_notice"`
-	RoleNotTaken string                   `json:"role_not_taken"`
+	Result     displaymodel.CheckResult `json:"result"`
+	Line       string                   `json:"line"`
+	RoleNotice string                   `json:"role_notice"`
 }
 
 func roleIssue(t *testing.T, handler http.Handler, holders []issues.IssueRoleHolderForTest) string {
@@ -37,13 +40,7 @@ func roleIssue(t *testing.T, handler http.Handler, holders []issues.IssueRoleHol
 
 func recordAs(t *testing.T, handler http.Handler, issue, session string, body map[string]any) roleAnswer {
 	t.Helper()
-	var response *httptest.ResponseRecorder
-	if session == "" {
-		response = apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body, "alice")
-	} else {
-		body["actor"] = map[string]any{"kind": "session", "id": session}
-		response = apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
-	}
+	response := postRoleResult(t, handler, "/api/v1/issues/"+issue+"/results", session, body)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("record a result on %s as %q: status=%d body=%s", issue, session, response.Code, response.Body.String())
 	}
@@ -51,9 +48,7 @@ func recordAs(t *testing.T, handler http.Handler, issue, session string, body ma
 }
 
 func unnamed(check, verdict, commit string) map[string]any {
-	body := apitest.ResultBody(check, verdict, commit, nil)
-	delete(body, "role")
-	return body
+	return apitest.ResultBody(check, verdict, commit, nil)
 }
 
 func named(check, verdict, commit, role string) map[string]any {
@@ -62,11 +57,260 @@ func named(check, verdict, commit, role string) map[string]any {
 	return body
 }
 
+func TestARoleNamedOnAResultIsRefused(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := roleIssue(t, handler, []issues.IssueRoleHolderForTest{
+		{Role: "implementer", Session: "ses-impl"},
+		{Role: "tester", Session: "ses-tester"},
+	})
+	for _, row := range []struct {
+		name    string
+		session string
+		member  string
+		value   any
+	}{
+		{"no role", "ses-none", "role", "tester"},
+		{"other role", "ses-impl", "role", "tester"},
+		{"held role", "ses-tester", "role", "tester"},
+		{"alice", "", "role", "tester"},
+		{"mixed case and null", "ses-tester", "RoLe", nil},
+		{"empty role", "ses-tester", "role", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := apitest.DatabaseFingerprint(t, database)
+			body := unnamed("k1", "pass", apitest.HeadCommit)
+			body[row.member] = row.value
+			response := postRoleResult(t, handler, "/api/v1/issues/"+issue+"/results", row.session, body)
+			assertNamedRoleRefusal(t, response)
+			after := apitest.DatabaseFingerprint(t, database)
+			for _, table := range []string{"check_results", "events"} {
+				if before[table] == "" || after[table] != before[table] {
+					t.Errorf("%s changed during a refused result: before %q, after %q", table, before[table], after[table])
+				}
+			}
+		})
+	}
+}
+
+func TestFurtherResultRoutesRefuseAndLogANamedRole(t *testing.T) {
+	t.Parallel()
+	logs := &logtest.Buffer{}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	issue := roleIssue(t, handler, []issues.IssueRoleHolderForTest{})
+	baseline := apitest.DatabaseFingerprint(t, database)
+	for _, route := range []struct {
+		version, suffix string
+		carry           bool
+	}{
+		{"v1", "results/dry-run", false},
+		{"v2", "results", false},
+		{"v2", "results/dry-run", false},
+		{"v1", "result-carries", true},
+		{"v2", "result-carries", true},
+		{"v1", "result-carries/dry-run", true},
+		{"v2", "result-carries/dry-run", true},
+	} {
+		t.Run(route.version+"/"+route.suffix, func(t *testing.T) {
+			before := len(roleRefusalLines(t, logs))
+			body := named("k1", "pass", apitest.HeadCommit, "tester")
+			if route.carry {
+				body = map[string]any{
+					"check": "k1", "role": "tester", "commit": apitest.HeadCommit,
+					"carried_from": apitest.NewHeadCommit, "reason": "The change does not affect the check.",
+				}
+			}
+			path := "/api/" + route.version + "/issues/" + issue + "/" + route.suffix
+			assertNamedRoleRefusal(t, postRoleResult(t, handler, path, "ses-none", body))
+			lines := roleRefusalLines(t, logs)[before:]
+			if len(lines) != 1 {
+				t.Fatalf("refusal log count = %d, want 1", len(lines))
+			}
+			line := lines[0]
+			if line.Issue != issue || line.Session != "ses-none" || !strings.HasSuffix(line.Route, "/issues/{key}/"+route.suffix) {
+				t.Errorf("refusal log = %+v, want issue %s, session ses-none and route %s", line, issue, path)
+			}
+		})
+	}
+	after := apitest.DatabaseFingerprint(t, database)
+	for _, table := range []string{"check_results", "events"} {
+		if baseline[table] == "" || after[table] != baseline[table] {
+			t.Errorf("%s changed during the refused requests: before %q, after %q", table, baseline[table], after[table])
+		}
+	}
+}
+
+func TestAResultsOnlyCredentialRefusesAndLogsANamedRole(t *testing.T) {
+	t.Parallel()
+	logs := &logtest.Buffer{}
+	rig := testserver.NewSpecResultsRigOn(t, testserver.TestServerOptions{Logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	token := rig.Token(nil)
+	body := apitest.PassOf(apitest.ProbeCheck)
+	body["ROLE"] = nil
+	assertNamedRoleRefusal(t, rig.Post(t, apitest.SpecResultsProject, token, body))
+	if count := rig.Stored(t); count != 0 {
+		t.Errorf("spec_check_results holds %d rows after a refused write, want 0", count)
+	}
+	lines := roleRefusalLines(t, logs)
+	if len(lines) != 1 {
+		t.Fatalf("refusal log count for a results-only credential = %d, want 1", len(lines))
+	}
+	want := roleRefusalLog{
+		Project: apitest.SpecResultsProject, Route: "POST /api/v1/projects/{key}/results",
+		Session: "ci-results:" + apitest.SpecResultsRepository + "/.github/workflows/ci-results.yaml",
+	}
+	if lines[0] != want {
+		t.Errorf("refusal log attributes = %+v, want %+v", lines[0], want)
+	}
+	apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, token, apitest.PassOf(apitest.ProbeCheck)))
+	if count := len(roleRefusalLines(t, logs)); count != 1 {
+		t.Errorf("refusal log count after a legitimate results-only write = %d, want 1", count)
+	}
+}
+
+func TestANamedRoleOnAResultEmitsOneRefusalLine(t *testing.T) {
+	t.Parallel()
+	logs := &logtest.Buffer{}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	issue := roleIssue(t, handler, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}})
+	path := "/api/v1/issues/" + issue + "/results"
+
+	for _, row := range []struct {
+		name, session, actor string
+	}{
+		{name: "session", session: "ses-tester"},
+		{name: "person", actor: "alice"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(roleRefusalLines(t, logs))
+			postRoleResult(t, handler, path, row.session, named("k1", "pass", apitest.HeadCommit, "tester"))
+			lines := roleRefusalLines(t, logs)[before:]
+			if len(lines) != 1 {
+				t.Fatalf("refusal log count = %d, want 1", len(lines))
+			}
+			want := roleRefusalLog{
+				Issue: issue, Session: row.session, Actor: row.actor, Route: "POST /api/v1/issues/{key}/results",
+			}
+			if lines[0] != want {
+				t.Errorf("refusal log attributes = %+v, want %+v", lines[0], want)
+			}
+		})
+	}
+
+	for _, row := range []struct {
+		name, session, role string
+		fields              map[string]any
+	}{
+		{name: "tester without role member", session: "ses-tester", role: "tester"},
+		{name: "session with no role", session: "ses-none"},
+		{name: "nested role", session: "ses-tester", role: "tester", fields: map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "ses-tester", "role": "implementer"},
+		}},
+		{name: "similarly named members", session: "ses-none", fields: map[string]any{"roles": "tester", "role_x": "tester"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(roleRefusalLines(t, logs))
+			body := unnamed("k1", "pass", apitest.HeadCommit)
+			for key, value := range row.fields {
+				body[key] = value
+			}
+			response := postRoleResult(t, handler, path, row.session, body)
+			if got := len(roleRefusalLines(t, logs)) - before; got != 0 {
+				t.Errorf("refusal log count for a write without a top-level role = %d, want 0", got)
+			}
+			apitest.RequireTaken(t, "write without a top-level role", response, http.StatusCreated)
+			result := apitest.DecodeBody[roleAnswer](t, response).Result
+			var role, session string
+			if err := database.Pool.QueryRow(t.Context(), "select role, session from check_results where id = $1", result.ID).Scan(&role, &session); err != nil {
+				t.Fatal(err)
+			}
+			if role != row.role || session != row.session {
+				t.Errorf("stored role %q as %q, want %q as %q", role, session, row.role, row.session)
+			}
+		})
+	}
+}
+
+func TestAKeyedNamedRoleRefusalLogsEachSubmission(t *testing.T) {
+	t.Parallel()
+	logs := &logtest.Buffer{}
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	issue := roleIssue(t, handler, []issues.IssueRoleHolderForTest{})
+	path := "/api/v1/issues/" + issue + "/results"
+	body := named("k1", "pass", apitest.HeadCommit, "tester")
+	for range 2 {
+		assertNamedRoleRefusal(t, apitest.KeyedRequest(t, handler, http.MethodPost, path, body, "alice", "repeated-result"))
+	}
+	if count := len(roleRefusalLines(t, logs)); count != 2 {
+		t.Errorf("refusal log count for two submissions with the same key = %d, want 2", count)
+	}
+}
+
+func postRoleResult(t *testing.T, handler http.Handler, path, session string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	if session == "" {
+		return apitest.DispatchRequest(t, handler, http.MethodPost, path, body, "alice")
+	}
+	if _, ok := body["actor"]; !ok {
+		body["actor"] = map[string]any{"kind": "session", "id": session}
+	}
+	return apitest.BearerRequest(t, handler, http.MethodPost, path, body)
+}
+
+func assertNamedRoleRefusal(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	if response.Code != http.StatusBadRequest {
+		t.Errorf("named role status = %d, want 400 RESULT_INPUT", response.Code)
+		return
+	}
+	answer := apitest.DecodeBody[struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}](t, response)
+	if answer.Code != "RESULT_INPUT" {
+		t.Errorf("named role code = %q, want RESULT_INPUT", answer.Code)
+	}
+	for _, text := range []string{
+		"role is not an input of a result.",
+		"Dispatch records the role that the session holds on the issue.",
+		"pi-envoy 21.110.0 or claude-envoy 6.113.0 or later",
+		"record the result again without --role.",
+	} {
+		if !strings.Contains(answer.Error, text) {
+			t.Errorf("refusal text %q is missing %q", answer.Error, text)
+		}
+	}
+}
+
+type roleRefusalLog struct {
+	Issue   string `json:"issue"`
+	Project string `json:"project"`
+	Session string `json:"session"`
+	Actor   string `json:"actor"`
+	Route   string `json:"route"`
+}
+
+func roleRefusalLines(t *testing.T, logs *logtest.Buffer) []roleRefusalLog {
+	t.Helper()
+	var lines []roleRefusalLog
+	decoder := json.NewDecoder(strings.NewReader(logs.String()))
+	for decoder.More() {
+		var line struct {
+			roleRefusalLog
+			Message string `json:"msg"`
+		}
+		if err := decoder.Decode(&line); err != nil {
+			t.Fatalf("read structured log line: %v", err)
+		}
+		if line.Message == "dispatch: refused a result write that named its role" {
+			lines = append(lines, line.roleRefusalLog)
+		}
+	}
+	return lines
+}
+
 const noRoleLine = "recorded with no role of the issue."
 
-// A session that holds a role records with no role named, and the stored role is its own. It
-// names that role, and the result is stored the same, with a notice that a later release refuses
-// a named role and no role_not_taken.
 func TestTheStoredRoleIsTheRoleTheSessionHolds(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -76,64 +320,12 @@ func TestTheStoredRoleIsTheRoleTheSessionHolds(t *testing.T) {
 	if plain.Result.Role != "tester" || plain.Result.Session != "ses-tester" {
 		t.Fatalf("the tester's session named no role: stored role %q as %q, want tester as ses-tester", plain.Result.Role, plain.Result.Session)
 	}
-	if !strings.Contains(plain.Line, "recorded by tester.") || plain.RoleNotice != "" || plain.RoleNotTaken != "" {
+	if !strings.Contains(plain.Line, "recorded by tester.") || plain.RoleNotice != "" {
 		t.Fatalf("the answer to a call that named no role = %+v, want the line recorded by tester and no notice", plain)
 	}
 
-	held := recordAs(t, handler, issue, "ses-tester", named("k1", "pass", apitest.HeadCommit, "tester"))
-	if held.Result.Role != "tester" {
-		t.Fatalf("the tester's session named tester: stored role %q, want tester", held.Result.Role)
-	}
-	if held.RoleNotice == "" || held.RoleNotTaken != "" {
-		t.Fatalf("the answer to a call that named the held role: role_notice %q, role_not_taken %q, want a notice and none", held.RoleNotice, held.RoleNotTaken)
-	}
-}
-
-// A session that holds no role, one that holds another role, and a person each name tester, and
-// none is stored as tester: each gets the role it holds, or none. The answer names the role it
-// did not take, and to a session it stored with no role it says to record again once the daemon's
-// roles arrive. Dispatch counts and logs each write that named a role, by whether it was held.
-// This is not the refusal of a named role, which a later change of dispatch://INFRA-3994 makes.
-func TestANamedRoleThatTheSessionDoesNotHoldIsNotTaken(t *testing.T) {
-	t.Parallel()
-	registry := metrics.New()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Metrics: registry})
-	issue := roleIssue(t, handler, []issues.IssueRoleHolderForTest{
-		{Role: "implementer", Session: "ses-impl"},
-		{Role: "tester", Session: "ses-tester"},
-	})
-
-	for _, recorder := range []struct {
-		session, held string
-	}{
-		{session: "ses-none", held: ""},
-		{session: "ses-impl", held: "implementer"},
-		{session: "", held: ""},
-	} {
-		answer := recordAs(t, handler, issue, recorder.session, named("k1", "pass", apitest.HeadCommit, "tester"))
-		if answer.Result.Role != recorder.held {
-			t.Errorf("caller %q, which holds role %q of %s, named tester: stored role %q, want %q",
-				recorder.session, recorder.held, issue, answer.Result.Role, recorder.held)
-		}
-		if answer.RoleNotTaken != "tester" {
-			t.Errorf("caller %q: role_not_taken %q, want tester", recorder.session, answer.RoleNotTaken)
-		}
-		if answer.RoleNotice == "" {
-			t.Errorf("caller %q: no role_notice", recorder.session)
-		}
-	}
-	recordAs(t, handler, issue, "ses-tester", named("k1", "pass", apitest.HeadCommit, "tester"))
-	recordAs(t, handler, issue, "ses-tester", unnamed("k1", "pass", apitest.HeadCommit))
-
-	scraped := apitest.Scrape(t, registry)
-	for _, want := range []string{
-		issues.ResultRolesNamedMetricForTest + `{held="no"} 3`,
-		issues.ResultRolesNamedMetricForTest + `{held="yes"} 1`,
-	} {
-		if !strings.Contains(scraped, want) {
-			t.Errorf("the metrics hold no line %q: %s", want, scraped)
-		}
-	}
+	held := postRoleResult(t, handler, "/api/v1/issues/"+issue+"/results", "ses-tester", named("k1", "pass", apitest.HeadCommit, "tester"))
+	assertNamedRoleRefusal(t, held)
 }
 
 // A session that holds no role records its result with no role: the stored role is the empty
@@ -154,11 +346,11 @@ func TestASessionWithNoRoleRecordsItsResultWithNoRole(t *testing.T) {
 	if !strings.Contains(answer.Line, noRoleLine) {
 		t.Fatalf("the line = %q, want it to say %q", answer.Line, noRoleLine)
 	}
-	if answer.RoleNotice == "" || answer.RoleNotTaken != "" {
-		t.Fatalf("a session with no role that named none got role_notice %q, role_not_taken %q, want a notice and none", answer.RoleNotice, answer.RoleNotTaken)
+	if !strings.Contains(answer.RoleNotice, "record the result again in one minute") {
+		t.Fatalf("the no-role reason did not say when to record again: %q", answer.RoleNotice)
 	}
 	if person := recordAs(t, handler, issue, "", unnamed("k1", "pass", apitest.HeadCommit)); person.Result.Role != "" || person.RoleNotice != "" {
-		t.Fatalf("a person's result: stored role %q, role_notice %q, want no role and no notice", person.Result.Role, person.RoleNotice)
+		t.Fatalf("a person's result: stored role %q, no-role reason %q, want no role and no notice", person.Result.Role, person.RoleNotice)
 	}
 
 	stands := apitest.CheckOf(t, readResultsAt(t, handler, issue, apitest.HeadCommit), "k1").PassStands
@@ -167,9 +359,6 @@ func TestASessionWithNoRoleRecordsItsResultWithNoRole(t *testing.T) {
 	}
 }
 
-// The dry run prints the line the record would answer, so it names the role the session holds,
-// not the one the body names.
-// If this test fails because it is brittle, delete it.
 func TestTheDryRunPrintsTheRoleTheSessionHolds(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -178,14 +367,12 @@ func TestTheDryRunPrintsTheRoleTheSessionHolds(t *testing.T) {
 		{session: "ses-tester", want: "recorded by tester."},
 		{session: "ses-none", want: noRoleLine},
 	} {
-		body := named("k1", "pass", apitest.HeadCommit, "implementer")
-		body["actor"] = map[string]any{"kind": "session", "id": each.session}
-		response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results/dry-run", body)
+		response := postRoleResult(t, handler, "/api/v1/issues/"+issue+"/results/dry-run", each.session, unnamed("k1", "pass", apitest.HeadCommit))
 		if response.Code != http.StatusOK {
 			t.Fatalf("the dry run as %s: status=%d body=%s", each.session, response.Code, response.Body.String())
 		}
-		if line := apitest.DecodeBody[issues.CheckResultDryRunForTest](t, response).Line; !strings.Contains(line, each.want) {
-			t.Fatalf("the dry run as %s that named implementer printed %q, want %q", each.session, line, each.want)
+		if line := apitest.DecodeBody[results.CheckResultDryRunForTest](t, response).Line; !strings.Contains(line, each.want) {
+			t.Fatalf("the dry run as %s printed %q, want %q", each.session, line, each.want)
 		}
 	}
 }
@@ -225,9 +412,6 @@ func TestARelaunchedRoleSessionTakesTheRoleFromTheOldSession(t *testing.T) {
 	if old := recordAs(t, handler, issue, "ses-1", unnamed("k1", "pass", apitest.HeadCommit)); old.Result.Role != "" {
 		t.Fatalf("ses-1 after the relaunch: stored role %q, want none", old.Result.Role)
 	}
-	if old := recordAs(t, handler, issue, "ses-1", named("k1", "pass", apitest.HeadCommit, "tester")); old.Result.Role != "" || old.RoleNotTaken != "tester" {
-		t.Fatalf("ses-1 named tester after the relaunch: stored role %q, role_not_taken %q, want none and tester", old.Result.Role, old.RoleNotTaken)
-	}
 	if fresh := recordAs(t, handler, issue, "ses-2", unnamed("k1", "pass", apitest.HeadCommit)); fresh.Result.Role != "tester" {
 		t.Fatalf("ses-2 holds tester: stored role %q", fresh.Result.Role)
 	}
@@ -262,11 +446,11 @@ func TestAPassOfASessionWithNoRoleStandsAndNamesNoRole(t *testing.T) {
 			CreatedAt: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)}
 	}
 	seventy, seventyOne := 70, 71
-	heads := []core.HeadSubjectForTest{
-		*core.NewHeadSubjectForTest(core.HeadSubjectFieldsForTest{Basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: first, PullRequest: &seventy}, Repo: "acme/widgets"}),
-		*core.NewHeadSubjectForTest(core.HeadSubjectFieldsForTest{Basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: second, PullRequest: &seventyOne}, Repo: "acme/widgets"}),
+	heads := []checkkit.HeadSubjectForTest{
+		*checkkit.NewHeadSubjectForTest(core.HeadSubjectFieldsForTest{Basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: first, PullRequest: &seventy}, Repo: "acme/widgets"}),
+		*checkkit.NewHeadSubjectForTest(core.HeadSubjectFieldsForTest{Basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: second, PullRequest: &seventyOne}, Repo: "acme/widgets"}),
 	}
-	compared := *core.NewComparisonForTest(core.ComparisonFieldsForTest{Bases: []model.CheckBasis{core.HeadSubjectBasisForTest(&heads[0]), core.HeadSubjectBasisForTest(&heads[1])}, Subjects: heads})
+	compared := *checkkit.NewComparisonForTest(checkkit.ComparisonFieldsForTest{Bases: []model.CheckBasis{checkkit.HeadSubjectBasisForTest(&heads[0]), checkkit.HeadSubjectBasisForTest(&heads[1])}, Subjects: heads})
 	for _, each := range []struct {
 		name    string
 		results []displaymodel.CheckResult
@@ -277,7 +461,7 @@ func TestAPassOfASessionWithNoRoleStandsAndNamesNoRole(t *testing.T) {
 		{name: "tester and no role at both heads", results: []displaymodel.CheckResult{pass("a", "", first), pass("b", "tester", first), pass("c", "tester", second), pass("d", "", second)}, roles: []string{"tester"}, noRole: true},
 		{name: "no role at one head only", results: []displaymodel.CheckResult{pass("a", "", first), pass("b", "tester", second)}},
 	} {
-		stands := core.PassStandsOfForTest(displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, Results: each.results}, compared)
+		stands := checkkit.PassStandsOfForTest(displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, Results: each.results}, compared)
 		if stands.Answer != model.PassStandsYes || !slices.Equal(stands.Roles, each.roles) || stands.NoRole != each.noRole {
 			t.Errorf("%s: %+v, want yes with roles %v and no_role %v", each.name, stands, each.roles, each.noRole)
 		}
@@ -287,15 +471,15 @@ func TestAPassOfASessionWithNoRoleStandsAndNamesNoRole(t *testing.T) {
 			}
 		}
 	}
-	at := *core.NewComparisonForTest(core.ComparisonFieldsForTest{Bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: first}}})
-	if stands := core.PassStandsOfForTest(displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, Results: []displaymodel.CheckResult{pass("a", "", first)}}, at); stands.Answer != model.PassStandsYes || !stands.NoRole || len(stands.Roles) != 0 {
+	at := *checkkit.NewComparisonForTest(checkkit.ComparisonFieldsForTest{Bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: first}}})
+	if stands := checkkit.PassStandsOfForTest(displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, Results: []displaymodel.CheckResult{pass("a", "", first)}}, at); stands.Answer != model.PassStandsYes || !stands.NoRole || len(stands.Roles) != 0 {
 		t.Errorf("at one basis: %+v, want yes with no_role and no roles", stands)
 	}
 }
 
 // On a project whose proven-sessions setting is on, a result takes a session's role only from a
 // credential that proves that session, as the P0 check of a new child takes an architect's
-// (refuseNewChildP0WithoutScope). The shared token, which proves no session, names the tester's
+// (RefuseNewChildP0WithoutScope). The shared token, which proves no session, names the tester's
 // session: the record and its dry run take no role, and the answer says why. The
 // tester's own broker token records as tester only once the daemon has proved the tester's
 // holder row. Before the setting is on, the shared-token call records as tester.
@@ -322,24 +506,21 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 		t.Fatalf("the shared token named the tester's session on a proven-sessions project: stored role %q as %q, want no role as %s",
 			unproven.Result.Role, unproven.Result.Session, apitest.BrokerTestSession)
 	}
-	if !strings.Contains(unproven.Line, noRoleLine) || unproven.RoleNotice == "" || unproven.RoleNotTaken != "" {
-		t.Fatalf("the answer to the unproven call = %+v, want the no-role line and a role_notice", unproven)
+	if !strings.Contains(unproven.Line, noRoleLine) || !strings.Contains(unproven.RoleNotice, "does not prove session "+apitest.BrokerTestSession) {
+		t.Fatalf("the answer to the unproven call = %+v, want the no-role line and a reason about proving the session", unproven)
 	}
-	namedTester := recordAs(t, rig.Handler, issue, apitest.BrokerTestSession, named("k1", "pass", apitest.HeadCommit, "tester"))
-	if namedTester.Result.Role != "" || namedTester.RoleNotice == "" || namedTester.RoleNotTaken != "tester" {
-		t.Fatalf("the unproven call that named tester = %+v, want no role, a role_notice and role_not_taken tester", namedTester)
-	}
+	assertNamedRoleRefusal(t, postRoleResult(t, rig.Handler, "/api/v1/issues/"+issue+"/results", apitest.BrokerTestSession, named("k1", "pass", apitest.HeadCommit, "tester")))
 	dry := unnamed("k1", "pass", apitest.HeadCommit)
 	dry["actor"] = map[string]any{"kind": "session", "id": apitest.BrokerTestSession}
 	dryRun := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/results/dry-run", dry)
 	apitest.RequireTaken(t, "the unproven dry run", dryRun, http.StatusOK)
-	if line := apitest.DecodeBody[issues.CheckResultDryRunForTest](t, dryRun).Line; !strings.Contains(line, noRoleLine) {
+	if line := apitest.DecodeBody[results.CheckResultDryRunForTest](t, dryRun).Line; !strings.Contains(line, noRoleLine) {
 		t.Fatalf("the unproven dry run printed %q, want %q", line, noRoleLine)
 	}
 
 	staleDryRun := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results/dry-run", token, unnamed("k1", "pass", apitest.HeadCommit)))
 	apitest.RequireTaken(t, "preview with only a shared-token holder", staleDryRun, http.StatusOK)
-	if line := apitest.DecodeBody[issues.CheckResultDryRunForTest](t, staleDryRun).Line; !strings.Contains(line, noRoleLine) {
+	if line := apitest.DecodeBody[results.CheckResultDryRunForTest](t, staleDryRun).Line; !strings.Contains(line, noRoleLine) {
 		t.Errorf("the stale-holder dry run printed %q, want %q", line, noRoleLine)
 	}
 
@@ -350,14 +531,10 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 		t.Errorf("the tester's proven session with an unproven holder = %+v, want no role as %s", staleAnswer.Result, apitest.BrokerTestSession)
 	}
 	if !strings.Contains(staleAnswer.RoleNotice, "daemon must republish "+issue) {
-		t.Errorf("role notice %q does not tell the daemon to republish %s", staleAnswer.RoleNotice, issue)
+		t.Errorf("no-role reason %q does not tell the daemon to republish %s", staleAnswer.RoleNotice, issue)
 	}
 	namedStale := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token, named("k1", "pass", apitest.HeadCommit, "tester")))
-	apitest.RequireTaken(t, "the tester names the role from an unproven publication", namedStale, http.StatusCreated)
-	if answer := apitest.DecodeBody[roleAnswer](t, namedStale); answer.Result.Role != "" || answer.RoleNotTaken != "tester" ||
-		!strings.Contains(answer.RoleNotice, "daemon must republish "+issue) || strings.Contains(answer.RoleNotice, "the session holds") {
-		t.Errorf("the named result = %+v, want no stored role and a notice to republish %s without denying the held role", answer, issue)
-	}
+	assertNamedRoleRefusal(t, namedStale)
 	rig.PublishRoles(t, issue, issues.IssueRoleHolderForTest{Role: "tester", Session: apitest.BrokerTestSession})
 
 	proven := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token, unnamed("k1", "pass", apitest.HeadCommit)))

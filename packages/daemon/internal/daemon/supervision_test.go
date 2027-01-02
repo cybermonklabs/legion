@@ -1430,11 +1430,11 @@ func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 	}
 
 	root := addressing([]string{"m-one", "m-two"}, "S1-1", claim.RoleArchitect)
-	if want := " " + ModelsFragment([]string{"m-one", "m-two"}) + " " + gate + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, want) {
-		t.Errorf("the root architect's addressing = %q, want it to end with %q: the models, then the design gate's line and the production check", root, want)
+	if want := " " + ModelsFragment([]string{"m-one", "m-two"}) + " " + gate; !strings.HasSuffix(root, want) {
+		t.Errorf("the root architect's addressing = %q, want it to end with %q: the models, then the design gate's line", root, want)
 	}
 	reversed := addressing([]string{"m-two", "m-one"}, "S1-2", claim.RoleArchitect)
-	if want := " " + ModelsFragment([]string{"m-two", "m-one"}) + " " + ProductionCheckFragment(""); !strings.HasSuffix(reversed, want) {
+	if want := " " + ModelsFragment([]string{"m-two", "m-one"}); !strings.HasSuffix(reversed, want) {
 		t.Errorf("a sub-architect's addressing under models [m-two m-one] = %q, want it to end with %q", reversed, want)
 	}
 	if two, one := strings.Index(reversed, "m-two"), strings.Index(reversed, "m-one"); two < 0 || one < two {

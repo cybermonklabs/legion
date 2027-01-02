@@ -13,11 +13,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -216,8 +215,8 @@ func TestASessionThatMovesRolesTakesTheTimeOfTheMove(t *testing.T) {
 
 // Under a credential that proves no session, only the daemon's own session for the issue's project
 // writes the set. A role session, the daemon of another project and a person are each refused, and
-// no row is written. The daemon's publication then stores the set on /api/v1, and the same set
-// again on /api/v2, which changes nothing: neither marks the issue's project in
+// no row is written. The daemon's publication then stores the set, and the same set
+// again, which changes nothing: neither marks the issue's project in
 // project_role_holder_marks, and no pair it stores has daemon_proven true.
 func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolders(t *testing.T) {
 	t.Parallel()
@@ -232,7 +231,7 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 		"the daemon of another project": apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{
 			"holders": holders, "actor": apitest.DaemonSessionOf("OTHER"),
 		}),
-		"a person": apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/role-holders", map[string]any{
+		"a person": apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{
 			"holders": holders, "actor": apitest.DaemonSessionOf("ACME"),
 		}, "alice"),
 	}
@@ -243,12 +242,12 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 		}
 	}
 	if count := issuestest.CountRoleHolders(t, database); count != 0 {
-		t.Fatalf("issue_role_holders holds %d rows after the refusals, want 0", count)
+		t.Fatalf("the issue holds %d role holders after the refusals, want 0", count)
 	}
 
 	testserver.PublishRoleHolders(t, handler, issue, holders)
 	stored := apitest.ReadStoredRoleHolders(t, database, issue)
-	testserver.RequireStoredRoleHolders(t, stored, holders)
+	testserver.RequireStoredRoleHolders(t, stored, holders, false)
 	if len(stored) == 0 {
 		t.Fatalf("the daemon's publication of %v stored no pair", holders)
 	}
@@ -277,18 +276,6 @@ func sameStoredRoleHolders(a, b []apitest.StoredRoleHolder) bool {
 	})
 }
 
-func requireStoredRoleHolderTimes(t *testing.T, stored []apitest.StoredRoleHolder, want map[string]time.Time, state string) {
-	t.Helper()
-	matches := len(stored) == len(want)
-	for role, recordedAt := range want {
-		index := slices.IndexFunc(stored, func(holder apitest.StoredRoleHolder) bool { return holder.Role == role })
-		matches = matches && index >= 0 && stored[index].RecordedAt.Equal(recordedAt)
-	}
-	if !matches {
-		t.Errorf("the stored legacy fold %s is %+v, want recorded_at by role %v", state, stored, want)
-	}
-}
-
 // TestOnlyTheDaemonsSessionPublishesRoleHolders: only the issue's daemon publishes its role
 // holders: the daemon's own broker token, which proves session legion-daemon:<PROJECT> and holds
 // legion-status, and the shared token whose actor names that session. Another project's daemon
@@ -297,28 +284,32 @@ func requireStoredRoleHolderTimes(t *testing.T, stored []apitest.StoredRoleHolde
 // ROLE_HOLDER_FORBIDDEN, naming the daemon's session and the legion-status scope, or by the check
 // in front of the handler with its own code, and the stored set and its times stay as they were.
 // The daemon's own token publishes the set the shared token published, which keeps every pair and
-// its time. Neither publication marks the project or sets proof on the legacy fold.
+// its time and gives each pair the daemon's proof. Neither publication marks the project.
 func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	t.Parallel()
 	const sharedAsTheDaemon = "the shared token naming the daemon's session"
 	rig := testserver.NewLegionStatusRig(t)
 	issue := rig.Issue(t, nil, "", "")
-	path := "/api/v1/issues/" + issue + "/role-holders"
+	path := "/api/v2/issues/" + issue + "/role-holder-set"
 	set := []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}, {Role: "implementer", Session: "ses-b"}}
 
 	if taken := rig.Credential(t, sharedAsTheDaemon).Send(t, http.MethodPut, path, map[string]any{"holders": set}); taken.Code != http.StatusOK {
 		t.Fatalf("%s publishes %v: status=%d body=%s", sharedAsTheDaemon, set, taken.Code, taken.Body.String())
 	}
 	first := apitest.ReadStoredRoleHolders(t, rig.Database, issue)
-	testserver.RequireStoredRoleHolders(t, first, set)
+	testserver.RequireStoredRoleHolders(t, first, set, false)
 	if len(first) == 0 {
 		t.Fatalf("the shared token's publication of %v stored no pair", set)
 	}
 	apitest.AwaitDatabasePast(t, rig.Database, first[0].RecordedAt)
 	rig.PublishRoles(t, issue, set...)
 	kept := apitest.ReadStoredRoleHolders(t, rig.Database, issue)
-	if !sameStoredRoleHolders(kept, first) {
-		t.Errorf("the daemon's own token's publication of the same set left %+v, want every pair and its time kept: %+v", kept, first)
+	proven := slices.Clone(first)
+	for index := range proven {
+		proven[index].DaemonProven = true
+	}
+	if !sameStoredRoleHolders(kept, proven) {
+		t.Errorf("the daemon's own token's publication of the same set left %+v, want every pair and its time kept and the daemon's proof on each: %+v", kept, proven)
 	}
 	requireNoRoleHolderMark(t, rig.Database, apitest.BrokerTestProject)
 
@@ -362,11 +353,11 @@ func TestAnotherProjectsDaemonPublishesRoleHoldersOnItsOwnBrokerToken(t *testing
 	issue := apitest.CreatedIssue(t, "file another project's issue", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "OTH", "title": "Another project's issue", "force": true,
 	})).Key
-	path := "/api/v1/issues/" + issue + "/role-holders"
+	path := "/api/v2/issues/" + issue + "/role-holder-set"
 	const daemonToken, roleToken, unscopedDaemonToken = "a-daemon-token", "a-role-token-holding-legion-status", "a-daemon-token-holding-no-legion-status"
 	rig.Broker.Says(daemonToken, testserver.LiveDaemonToken(caller.Jkt))
 	role := apitest.LiveNamedToken(caller.Jkt)
-	role.Scope = ciphertoken.ScopeLegionStatus
+	role.Scope = cipheroauth.ScopeLegionStatus
 	rig.Broker.Says(roleToken, role)
 	unscoped := testserver.LiveDaemonToken(caller.Jkt)
 	unscoped.Scope = "dispatch.write"
@@ -376,7 +367,7 @@ func TestAnotherProjectsDaemonPublishesRoleHoldersOnItsOwnBrokerToken(t *testing
 	published := rig.Serve(caller.Presenting(t, http.MethodPut, path, daemonToken, map[string]any{"holders": set}))
 	apitest.RequireTaken(t, "the publication of another project's daemon", published, http.StatusOK)
 	stored := apitest.ReadStoredRoleHolders(t, rig.Database, issue)
-	testserver.RequireStoredRoleHolders(t, stored, set)
+	testserver.RequireStoredRoleHolders(t, stored, set, true)
 
 	for _, token := range []string{roleToken, unscopedDaemonToken} {
 		t.Run(token, func(t *testing.T) {
@@ -407,7 +398,7 @@ func TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof(t *testing.T)
 	apitest.CreateAdviceProject(t, rig.Handler, apitest.BrokerTestProject)
 	issue := testserver.CreateAdviceIssue(t, rig.Handler, apitest.BrokerTestProject, "Role holders on a proven project", nil).Key
 	daemon := core.LegionDaemonSessionOfForTest(issue)
-	path := "/api/v1/issues/" + issue + "/role-holders"
+	path := "/api/v2/issues/" + issue + "/role-holder-set"
 	provenSessions := "/api/v1/projects/" + apitest.BrokerTestProject + "/proven-sessions"
 	published := []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}, {Role: "tester", Session: "ses-tester"}}
 	next := []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}, {Role: "reviewer", Session: "ses-reviewer"}}
@@ -485,7 +476,7 @@ func TestARoleHoldersPublicationRefusesWhatIsNoSet(t *testing.T) {
 		}
 	}
 	if count := issuestest.CountRoleHolders(t, database); count != 0 {
-		t.Fatalf("issue_role_holders holds %d rows after the refusals, want 0", count)
+		t.Fatalf("the issue holds %d role holders after the refusals, want 0", count)
 	}
 
 	unknown := apitest.PutRoleHoldersAs(t, handler, "ACME-999", map[string]any{"holders": []issues.IssueRoleHolderForTest{}, "actor": apitest.DaemonSessionOf("ACME")})
@@ -719,7 +710,7 @@ func TestTheRoleHoldersTableChecksTheRoleGrammar(t *testing.T) {
 	issue := testserver.RoleHolderIssue(t, handler)
 	insert := func(role, session string) error {
 		_, err := database.Pool.Exec(context.Background(),
-			`insert into issue_role_holders (issue_key, role, session) values ($1, $2, $3)`, issue, role, session)
+			`insert into issue_role_session_holders (issue_key, role, session) values ($1, $2, $3)`, issue, role, session)
 		return err
 	}
 	for role, session := range map[string]string{"checker": "ses-c", "a" + strings.Repeat("b", 31): "ses-32"} {

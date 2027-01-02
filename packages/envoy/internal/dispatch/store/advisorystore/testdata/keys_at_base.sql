@@ -220,16 +220,6 @@ select pg_advisory_xact_lock(0x434F5059, hashtext(:'project')) \g /dev/null
 select 'project-copies', 'exclusive', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
 rollback;
 
--- internal/dispatch/docs/decision_step.go:124,158
-select pg_advisory_lock(0x4444454349534E53) \g /dev/null
-select 'decision-step', 'exclusive', 'session', '', * from fixture_advisory_locks;
-select pg_advisory_unlock_all() \g /dev/null
-
--- internal/dispatch/docs/decision_step.go:124,164
-select pg_try_advisory_lock(0x4444454349534E53) \g /dev/null
-select 'decision-step', 'tried', 'session', '', * from fixture_advisory_locks;
-select pg_advisory_unlock_all() \g /dev/null
-
 -- internal/dispatch/docs/new_document.go:78
 begin;
 select pg_advisory_xact_lock(hashtext('project-artifacts:' || :'project')) \g /dev/null
@@ -346,18 +336,6 @@ select priority_members_lock_shared() \g /dev/null
 select 'priority-members', 'shared', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 
--- e8ab7618 internal/dispatch/docs/decision_step.go:242,276,433
-select pg_advisory_lock(0x44524553544F5245) \g /dev/null
-\echo '# captured at e8ab7618 (internal/dispatch/docs/decision_step.go:242,276)'
-select 'decision-restore', 'exclusive', 'session', '', * from fixture_advisory_locks;
-select pg_advisory_unlock_all() \g /dev/null
-
--- e8ab7618 internal/dispatch/docs/decision_step.go:242,282,433
-select pg_try_advisory_lock(0x44524553544F5245) \g /dev/null
-\echo '# captured at e8ab7618 (internal/dispatch/docs/decision_step.go:242,282)'
-select 'decision-restore', 'tried', 'session', '', * from fixture_advisory_locks;
-select pg_advisory_unlock_all() \g /dev/null
-
 -- 87ea56b8 internal/dispatch/delivery/deploys.go:78, the deploy lock of one program
 \set program renderer
 begin;
@@ -446,15 +424,6 @@ execute fixture_staging_start(:'repo') \g /dev/null
 select 'merge-bot-staging-start', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
 rollback;
 
--- a3763285 internal/dispatch/delivery/ci_merged_heads.go:101, the lock of a merged head's kept
--- CI runs
-\set sha 0123456789abcdef0123456789abcdef01234567
-begin;
-select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower(:'repo') || ':' || :'sha')) \g /dev/null
-\echo '# captured at a3763285 (internal/dispatch/delivery/ci_merged_heads.go:101)'
-select 'ci-merged-head', 'exclusive', 'transaction', 'repo=' || :'repo' || ';sha=' || :'sha', * from fixture_advisory_locks;
-rollback;
-
 -- 23442222 internal/dispatch/hnswfreeze/freeze.go:35,140, the try of a freeze pass's work guard
 select pg_try_advisory_lock(0x46525A45, 0) \g /dev/null
 \echo '# captured at 23442222 (internal/dispatch/hnswfreeze/freeze.go:140)'
@@ -492,12 +461,6 @@ rollback;
 select pg_try_advisory_lock(0x4348534348454D41) \g /dev/null
 \echo '# captured at 055ea888 (internal/dispatch/store/store.go:611)'
 select 'clickhouse-migration', 'tried', 'session', '', * from fixture_advisory_locks;
-select pg_advisory_unlock_all() \g /dev/null
-
--- eebcf0e7 internal/dispatch/store/store.go:374,1087, the try of the optional index builds' key
-select pg_try_advisory_lock(0x494e424f58494458) \g /dev/null
-\echo '# captured at eebcf0e7 (internal/dispatch/store/store.go:1087)'
-select 'deferred-index-build', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 
 -- 5318b926 internal/dispatch/store/migration_run_key.go, the shared key of a migration run
@@ -593,6 +556,12 @@ select pg_advisory_xact_lock(hashtextextended('ci-loss:' || :'receipt', 0)) \g /
 \echo '# captured at 27881922 (internal/dispatch/cievents/repair_receipts.go:193)'
 select 'ci-loss', 'exclusive', 'transaction', 'receipt=' || :'receipt', * from fixture_advisory_locks;
 rollback;
+begin;
+select receipt from (values (:'receipt'::text)) as r(receipt)
+where pg_try_advisory_xact_lock(hashtextextended('ci-loss:' || receipt, 0)) \g /dev/null
+\echo '# captured at 27881922 (source: internal/dispatch/cievents/repair_receipts.go:193, which waits for the key; standalone SQL capture on an isolated database)'
+select 'ci-loss', 'tried', 'transaction', 'receipt=' || :'receipt', * from fixture_advisory_locks;
+rollback;
 
 -- d53d2670 internal/dispatch/delivery/window_facts.go:551, the lock of a repository's merge-window base
 begin;
@@ -619,20 +588,6 @@ select pg_try_advisory_lock(:run_key) \g /dev/null
 \echo '# captured at 26dd3ca8 (internal/dispatch/store/storetest/runs.go:108)'
 select 'storetest-run', 'tried', 'session', 'key=' || :run_key, * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
-
--- 5a587ea0 internal/dispatch/delivery/window_github_readiness_policy.go:21-28, the lock of a
--- repository's GitHub readiness policy, which a policy write (:45) holds exclusive and a readiness
--- write (window_github_readiness_events.go:438, window_github_readiness_sweep.go:317) holds shared
-begin;
-select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-policy:' || :'repo', 0)) \g /dev/null
-\echo '# captured at 5a587ea0 (internal/dispatch/delivery/window_github_readiness_policy.go:24)'
-select 'merge-window-readiness-policy', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
-rollback;
-begin;
-select pg_advisory_xact_lock_shared(hashtextextended('merge-window-readiness-policy:' || :'repo', 0)) \g /dev/null
-\echo '# captured at 5a587ea0 (internal/dispatch/delivery/window_github_readiness_policy.go:28)'
-select 'merge-window-readiness-policy', 'shared', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
-rollback;
 
 -- 5a587ea0 internal/dispatch/delivery/window_github_readiness_events.go:116-118, the lock of the
 -- recorded readiness check runs of one commit, which a status's write (:134) and a subject's read
@@ -778,11 +733,24 @@ select pg_catalog.pg_advisory_xact_lock_shared(0x54524545, pg_catalog.hashtext(:
 select 'dependency-tree', 'shared', 'transaction', 'root=' || :'root', * from fixture_advisory_locks;
 rollback;
 
--- 6a84389c867c internal/dispatch/delivery/change_mover.go:23, the change log's lock, which a move of
--- the waiting changes tries
+-- 77b6bcfc3ada, the lock of one item of the command bar, which that commit's code does not take
+\set item 30000000-0000-4000-8000-000000000001
 begin;
-select pg_try_advisory_xact_lock(6900, 0) \g /dev/null
-\echo '# captured at 6a84389c867c (source: internal/dispatch/delivery/change_mover.go:23; standalone SQL capture on an isolated database)'
-select 'delivery-change-log', 'tried', 'transaction', '', * from fixture_advisory_locks;
+select pg_advisory_xact_lock(hashtextextended('interaction:' || :'item', 0)) \g /dev/null
+\echo '# captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)'
+select 'command-bar-item', 'exclusive', 'transaction', 'item=' || :'item', * from fixture_advisory_locks;
+rollback;
+
+-- c67bbc91ab6a, the lock of one session and of one person that person_nodes_lock takes
+-- (internal/dispatch/store/migrations/20261231213000_person_nodes.up.sql), which that commit's code
+-- does not take
+begin;
+select pg_advisory_xact_lock(hashtext('person-nodes-session'), hashtext(:'session') & 255) \g /dev/null
+\echo '# captured at c67bbc91ab6a (standalone SQL capture on an isolated database)'
+select 'person-nodes-session', 'exclusive', 'transaction', 'value=' || :'session', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock(hashtext('person-nodes-person'), hashtext(:'login') & 255) \g /dev/null
+select 'person-nodes-person', 'exclusive', 'transaction', 'value=' || :'login', * from fixture_advisory_locks;
 rollback;
 \endif

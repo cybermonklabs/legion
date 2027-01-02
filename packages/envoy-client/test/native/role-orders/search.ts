@@ -30,6 +30,19 @@ const FORCE_THAT_WAITS: readonly Order[] = [
   ["want", "claim told to wait", "take blind", "read served"],
   ["take blind", "read served", "claim told to wait"],
 ];
+const REFUSED_WITHOUT_A_NAME: Order = [
+  "hidden session holds",
+  "take blind",
+  "read served",
+  "claim served",
+];
+const HIDDEN_HOLDERS: readonly Order[] = [
+  REFUSED_WITHOUT_A_NAME,
+  ["take blind", "read served"],
+  [...HELD, "hidden session holds", "take blind", "read served"],
+  [...REFUSED_WITHOUT_A_NAME, "claim answer lost", "time", "read served"],
+  [...REFUSED_WITHOUT_A_NAME, "claim lost", "time", "read served", "claim served"],
+];
 const HELD_OPEN: readonly Order[] = [
   [...PASSED_ON, "other takes", "want", "connection", "claim served"],
   [...HELD, "want", "connection", "other takes", "claim told to wait long", "ask", "read served"],
@@ -59,6 +72,7 @@ const RESTORED: readonly Order[] = [
 ];
 const WANTED_AGAIN: Order = [...PASSED_ON, "an old lease comes back", "want"];
 const OLD_RELEASES: readonly Order[] = [
+  [...WANTED_AGAIN, "connection", "claim served", "other takes"],
   [...WANTED_AGAIN, "claim served", "release told to wait long"],
   [
     ...WANTED_AGAIN,
@@ -150,7 +164,12 @@ const STARTS: readonly Order[] = [
   [...HELD, "rights go", "claim served"],
 ];
 
-export const EARLY_STARTS = [...STARTS.slice(0, 14), ...TWO_CLAIMS, ...FORCE_THAT_WAITS];
+export const EARLY_STARTS = [
+  ...STARTS.slice(0, 14),
+  ...TWO_CLAIMS,
+  ...FORCE_THAT_WAITS,
+  ...HIDDEN_HOLDERS,
+];
 export const LATER_STARTS = STARTS.slice(14);
 export const LATE_STARTS = [
   ...LATE_ANSWERS,

@@ -5,23 +5,23 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-type blockSchemaRead struct {
-	Version    int                        `json:"version"`
-	Nodes      installedSchemaElements    `json:"nodes,omitempty"`
-	Marks      installedSchemaElements    `json:"marks,omitempty"`
-	Types      installedSchemaElements    `json:"types"`
-	StoreTypes []storeTypeRead            `json:"store_types,omitzero"`
-	LensKinds  []apiMoveCore.LensKindRead `json:"lens_kinds,omitzero"`
+type schemaRead struct {
+	Version   int                     `json:"version"`
+	Nodes     installedSchemaElements `json:"nodes" nullable:"false"`
+	Marks     installedSchemaElements `json:"marks" nullable:"false"`
+	Types     installedSchemaElements `json:"types" nullable:"false"`
+	LensKinds []graphkit.LensKindRead `json:"lens_kinds" nullable:"false"`
+	Limits    model.DispatchLimitSet  `json:"limits"`
 }
 
 type installedSchemaElements json.RawMessage
@@ -45,52 +45,21 @@ func (installedSchemaElements) JSONSchemaBytes() ([]byte, error) {
 
 func (installedSchemaElements) InlineJSONSchema() {}
 
-type storeTypeRead struct {
-	Name       string               `json:"name"`
-	Attributes []storeAttributeRead `json:"attributes"`
-}
-
-type storeAttributeRead struct {
-	Name string `json:"name"`
-	Kind string `json:"kind"`
-}
-
-func (s *Server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
-	var answer blockSchemaRead
+func (s *Server) getSchema(w http.ResponseWriter, r *http.Request) {
+	answer := schemaRead{Limits: platform.Of(s.Server).LimitSet()}
 	if err := json.Unmarshal(pmdoc.SchemaJSON(), &answer); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the installed block schema: %w", err))
 		return
 	}
-	ctx := r.Context()
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
-	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("begin the read of the store's types and the lens catalogue: %w", err))
-		return
-	}
-	defer tx.Rollback(ctx)
-	types, err := schemanodes.StoreTypesIn(ctx, tx)
+	catalogue, err := refs.LensCatalogue(r.Context(), s.Deps.Store.Pool, model.Actor{})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer.StoreTypes = make([]storeTypeRead, len(types))
-	for index, typ := range types {
-		read := storeTypeRead{Name: typ.Name, Attributes: make([]storeAttributeRead, len(typ.Attributes))}
-		for at, attribute := range typ.Attributes {
-			read.Attributes[at] = storeAttributeRead{Name: attribute.Name, Kind: string(attribute.Kind)}
-		}
-		answer.StoreTypes[index] = read
-	}
-	catalogue, err := refs.LensCatalogue(ctx, tx, model.Actor{})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
-	answer.LensKinds = core.ReadLensKinds(catalogue, reader)
-	_ = tx.Rollback(ctx)
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	answer.LensKinds = graphkit.ReadLensKinds(catalogue, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) getBlockSchemaBytes(w http.ResponseWriter, _ *http.Request) {

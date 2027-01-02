@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -215,7 +216,10 @@ func TestIssueListsKeepNativeStepsInTheirOrderedPrefix(t *testing.T) {
 		request := rig.Request(t, *route, testserver.TourRequest{
 			As: reader, Query: url.Values{"include": {"steps"}, "limit": {"0"}},
 		}, "")
-		apitest.RequireRefused(t, rig.Serve(request), http.StatusBadRequest, "INVALID_LIMIT")
+		counted := apitest.DecodeV2IssueListPage(t, rig.Serve(request))
+		if len(counted.Items) != 0 || counted.Total == nil || *counted.Total != 1 || counted.Next != nil {
+			t.Fatalf("GET %s with include=steps and limit=0 answered %+v, want no issue, the count of 1 and no next page", path, counted)
+		}
 	}
 	write := func(id, task string, at time.Time) {
 		t.Helper()
@@ -600,7 +604,7 @@ func TestIssueListsExcludePrivatePositionalStepsBeforeCounting(t *testing.T) {
 	const positionalSession = "private-positional-worker"
 	rig.Confirm(t, run, team, rig.Worker(t, nativeSession))
 	apitest.CreateTestProject(t, rig.Handler, "HID")
-	publicSibling, privateSibling := uuid.NewString(), uuid.NewString()
+	publicSibling, privateSibling, privateMerge := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	for _, step := range []struct{ id, session string }{
 		{run, positionalSession},
 		{publicSibling, "public-positional-worker"},
@@ -611,9 +615,18 @@ func TestIssueListsExcludePrivatePositionalStepsBeforeCounting(t *testing.T) {
 			"started_at": apitest.StepStart, "session": step.session,
 		}), http.StatusOK)
 	}
-	apitest.SeedExec(t, rig.Database, "retain both positional records made by the foreign daemon",
-		`update workflow_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = any($1)`,
-		[]string{run, privateSibling})
+	apitest.WantStatus(t, "store a merge", rig.Call(t, http.MethodPut, "/steps/"+privateMerge, rig.Daemon, map[string]any{
+		"task": "work", "step": 0, "kind": "merge", "role": "merger", "generation": 1,
+		"started_at": apitest.StepStart, "session": "private-merger", "repo": "acme/widgets", "pull_request": 12,
+	}), http.StatusOK)
+	for id, maker := range map[string]string{
+		run:            `{"kind": "session", "id": "legion-daemon:HID"}`,
+		privateSibling: `{"kind": "session", "id": "worker", "project": "HID"}`,
+		privateMerge:   `{"kind": "session", "id": "helper", "act": {"session": "legion-daemon:HID"}}`,
+	} {
+		apitest.SeedExec(t, rig.Database, "a positional record made by an agent of the foreign project",
+			`update workflow_nodes set made_by = $2::text::jsonb where kind = 'step' and id = $1`, id, maker)
+	}
 
 	check := func(login, path string, wantCount int, wantSessions map[string]string) {
 		t.Helper()
@@ -636,16 +649,30 @@ func TestIssueListsExcludePrivatePositionalStepsBeforeCounting(t *testing.T) {
 				t.Errorf("%s %s returned run %s with session %q, want %q", login, path, record.ID, record.Session, want)
 			}
 		}
+		own := "/api/v2/issues/" + rig.Issue.Key
+		steps := apitest.DecodeBody[nativeParityStepPage](t, apitest.WantStatus(t, login+" "+own+"/steps",
+			apitest.DispatchRequest(t, rig.Handler, http.MethodGet, own+"/steps?limit=200", nil, login), http.StatusOK))
+		if steps.Total != wantCount || !slices.Equal(rawTexts(steps.Items), rawTexts(*row.Steps)) {
+			t.Errorf("%s reads the steps of the issue as %s of %d, want the runs of %s: %s", login, steps.Items, steps.Total, path, *row.Steps)
+		}
+		evidence := apitest.DecodeBody[struct {
+			BlockerEvidence struct {
+				Merges []json.RawMessage `json:"merges"`
+			} `json:"blocker_evidence"`
+		}](t, apitest.WantStatus(t, login+" "+own, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, own+"?include=blocker_evidence", nil, login), http.StatusOK))
+		if _, seen := wantSessions[privateMerge]; (len(evidence.BlockerEvidence.Merges) == 1) != seen {
+			t.Errorf("%s reads the merges %s of the issue, want the private one shown: %t", login, evidence.BlockerEvidence.Merges, seen)
+		}
 	}
 	paths := []string{"/api/v2/issues", "/api/v2/projects/" + core.LegionProjectOfForTest(rig.Issue.Key) + "/issues"}
-	all := map[string]string{run: positionalSession, publicSibling: "public-positional-worker", privateSibling: "private-positional-sibling"}
+	all := map[string]string{run: positionalSession, publicSibling: "public-positional-worker", privateSibling: "private-positional-sibling", privateMerge: "private-merger"}
 	for _, path := range paths {
-		check("bob", path, 3, all)
+		check("bob", path, 4, all)
 	}
 	apitest.SeedExec(t, rig.Database, "make the foreign project's records private",
 		`update projects set visibility = 'private' where key = 'HID'`)
 	for _, path := range paths {
-		check("alice", path, 3, all)
+		check("alice", path, 4, all)
 		check("bob", path, 2, map[string]string{run: nativeSession, publicSibling: "public-positional-worker"})
 	}
 }
@@ -800,7 +827,7 @@ func TestIssueStepsKeepNativeRunWhenItsPositionalRecordBecomesPrivate(t *testing
 					http.MethodGet, path, nil, test.login), http.StatusOK)
 				var records []model.StepRecord
 				if version == "v1" {
-					records = core.StepRecordsOf(apitest.DecodeBody[model.IssueSteps](t, response).Tasks)
+					records = issues.StepRecordsOf(apitest.DecodeBody[model.IssueSteps](t, response).Tasks)
 				} else {
 					page := apitest.DecodeBody[core.LogPage[model.StepRecord]](t, response)
 					records = page.Items
@@ -1101,7 +1128,7 @@ func TestIssueListsKeepTheNativeReportOnItsAcceptingLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	if step.ID != attempt || step.Session != worker.Token || step.Type != "quick-retro" || step.Model != "reported-model" ||
-		step.Report == nil || *step.Report != summary || step.Rating == nil || *step.Rating != 4 ||
+		step.Report != nil || step.Rating == nil || *step.Rating != 4 ||
 		step.RatingReason == nil || *step.RatingReason != reason || step.EndedAt == nil || !step.EndedAt.Equal(accepted) {
 		t.Fatalf("dedicated step lost the standing report or used another launch or end time: %s", steps.Items[0])
 	}
@@ -1142,7 +1169,7 @@ func TestIssueListsReadMixedPagesInAFixedNumberOfStatements(t *testing.T) {
 	}
 	for _, path := range []string{"/api/v2/issues?project=" + project, "/api/v2/projects/" + project + "/issues"} {
 		var counts []int
-		for _, size := range []int{1, len(titles)} {
+		for _, size := range []int{1, len(titles) - 1, len(titles)} {
 			target := apitest.WithQuery(path, "include=steps&limit="+strconv.Itoa(size))
 			counter.TakeBatched()
 			page := apitest.DecodeBody[struct {
@@ -1165,7 +1192,7 @@ func TestIssueListsReadMixedPagesInAFixedNumberOfStatements(t *testing.T) {
 			}
 			reportReads := 0
 			for _, statement := range append(direct, batched...) {
-				if strings.Contains(statement, "from events") && strings.Contains(statement, "payload->>'receipt' = any(") {
+				if strings.Contains(statement, "from public.events") && strings.Contains(statement, "payload->>'receipt' = any(") {
 					reportReads++
 				}
 			}
@@ -1175,7 +1202,10 @@ func TestIssueListsReadMixedPagesInAFixedNumberOfStatements(t *testing.T) {
 			counts = append(counts, count)
 		}
 		if counts[0] == 0 || counts[0] != counts[1] {
-			t.Errorf("%s sent %v statements for one and four mixed issues, want the same nonzero number", path, counts)
+			t.Errorf("%s sent %v statements for one and %d mixed issues of %d, want the same nonzero number", path, counts[:2], len(titles)-1, len(titles))
+		}
+		if counts[2] != counts[0]-1 {
+			t.Errorf("%s sent %d statements for the page that holds the whole list, want one less than the %d of a page with a next: it needs no count", path, counts[2], counts[0])
 		}
 	}
 }

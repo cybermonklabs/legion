@@ -51,7 +51,15 @@ type mixReport struct {
 	Dropped   sidebyside.LeftOut `json:"left_out_of_the_plan"`
 }
 
-func statusClass(status int) string { return fmt.Sprintf("%dxx", status/100) }
+// class is the class of the answer's status. A 101 that the client refuses opens no socket, so it is
+// a class of its own.
+func (got baseAnswer) class() string {
+	class := fmt.Sprintf("%dxx", got.Status/100)
+	if got.Refused {
+		return "refused " + class
+	}
+	return class
+}
 
 func newMixReport(input []sidebyside.Mount, run *runLog, given *planned, exempt map[string]exemption) mixReport {
 	if given == nil {
@@ -82,7 +90,7 @@ func newMixReport(input []sidebyside.Mount, run *runLog, given *planned, exempt 
 		}
 		of := mixedRoute{Route: name, Answered: map[string]int{}, Mixed: route.Statuses}
 		for _, got := range answered[name] {
-			of.Answered[statusClass(got.Status)]++
+			of.Answered[got.class()]++
 		}
 		if exemption, exempted := exempt[name]; exempted {
 			of.Exempt = &exemption
@@ -95,9 +103,9 @@ func newMixReport(input []sidebyside.Mount, run *runLog, given *planned, exempt 
 				r.Unreached = append(r.Unreached, notCovered{What: name, Why: fmt.Sprintf("it is exempt by the answer %d %s, which none of its %d planned requests got: %s",
 					exemption.Status, exemption.Code, len(answered[name]), classesSaid(of.Answered))})
 			}
-		} else if route.Statuses["2xx"] > 0 && of.Answered["2xx"] == 0 {
-			r.Unreached = append(r.Unreached, notCovered{What: name, Why: fmt.Sprintf("the mix holds 2xx answers of it, and the base answered none of its %d planned requests so: %s",
-				len(answered[name]), classesSaid(of.Answered))})
+		} else if class := missedClass(route.Statuses, of.Answered); class != "" {
+			r.Unreached = append(r.Unreached, notCovered{What: name, Why: fmt.Sprintf("the mix holds %s answers of it, and the base answered none of its %d planned requests so: %s",
+				class, len(answered[name]), classesSaid(of.Answered))})
 		}
 		r.Routes = append(r.Routes, of)
 	}
@@ -107,6 +115,16 @@ func newMixReport(input []sidebyside.Mount, run *runLog, given *planned, exempt 
 		}
 	}
 	return r
+}
+
+// A socket's success is 101. A route of which the mix holds both classes must be answered with both.
+func missedClass(mixed, answered map[string]int) string {
+	for _, class := range []string{"1xx", "2xx"} {
+		if mixed[class] > 0 && answered[class] == 0 {
+			return class
+		}
+	}
+	return ""
 }
 
 func classesSaid(counts map[string]int) string {

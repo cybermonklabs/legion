@@ -7,15 +7,68 @@ import (
 	"strings"
 
 	"github.com/yuin/goldmark/ast"
+	extensionast "github.com/yuin/goldmark/extension/ast"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// ReadBodyReferences reads references without delivering a picker link that the body displays
-// inside the alt text of a reference image. It runs the display reader only when the reference
-// scan finds such a candidate.
 func ReadBodyReferences(markdown string, origins text.Origins) []text.Located {
 	return text.ExtractAtWithReferenceImages(markdown, origins, drawnBodyReferenceImages)
+}
+
+// ReadBodyPartyReferences infers recipients only from prose whose source the Markdown read owns.
+// A parse refusal supplies no body recipients. Explicit targets are handled by the caller.
+func ReadBodyPartyReferences(markdown string, origins text.Origins) []text.Located {
+	references := ReadBodyReferences(markdown, origins)
+	if !slices.ContainsFunc(references, func(ref text.Located) bool {
+		return ref.IsParty() && !ref.InCode
+	}) {
+		return nil
+	}
+	ranges := bodyPartyRanges(markdown)
+	return slices.DeleteFunc(references, func(ref text.Located) bool {
+		if ref.InCode || !ref.IsParty() {
+			return true
+		}
+		_, found := slices.BinarySearchFunc(ranges, ref.Offset, func(r textRange, offset int) int {
+			if offset >= r.stop {
+				return -1
+			}
+			if offset < r.start {
+				return 1
+			}
+			return 0
+		})
+		return !found
+	})
+}
+
+func bodyPartyRanges(markdown string) []textRange {
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	body := []byte(nulAsReplacement(LineFeeds(unmarked)))
+	root, _, err := displayRoot(body, false, NewWriteBudget())
+	if err != nil {
+		return nil
+	}
+	var ranges []textRange
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch node.Kind() {
+		case ast.KindBlockquote, extensionast.KindFootnote, extensionast.KindFootnoteList:
+			return ast.WalkSkipChildren, nil
+		case ast.KindParagraph, ast.KindHeading, ast.KindTextBlock, extensionast.KindTableCell:
+			for i := range node.Lines().Len() {
+				line := node.Lines().At(i)
+				ranges = append(ranges, textRange{line.Start, line.Stop})
+			}
+			return ast.WalkSkipChildren, nil
+		}
+		return ast.WalkContinue, nil
+	})
+	back, mark := offsetsBack(markdown)
+	return mergedRanges(mappedBack(ranges, back, mark))
 }
 
 func drawnBodyReferenceImages(markdown string) map[int]struct{} {

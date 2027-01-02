@@ -29,9 +29,5 @@
       "$ref": "#/components/schemas/UnparsedOpeners"
     }
   },
-  "required": [
-    "decision_blocks",
-    "decision_blocks_added"
-  ],
   "type": "object"
 }

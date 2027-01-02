@@ -61,6 +61,10 @@ func eventTextsReader(event model.Event) func(raw json.RawMessage, visit eventTe
 		return renameEventPayloadTexts
 	case "issue.created", "issue.updated", "issue.closed":
 		return issueEventPayloadTexts
+	case model.PlanRecordedEventType:
+		return planEventPayloadTexts
+	case model.NodeChangedEventType:
+		return nodeEventPayloadTexts
 	}
 	switch family, _, _ := strings.Cut(event.Type, "."); family {
 	case "ask":
@@ -80,23 +84,36 @@ func reviewEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
 }
 
 func renameEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
-	var payload struct {
-		Artifact struct {
-			Approval model.ArtifactApproval `json:"approval"`
-		} `json:"artifact"`
-	}
+	var payload model.ArtifactRenamedEventPayload
 	_ = json.Unmarshal(raw, &payload)
-	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".artifact.approval", "reason", Deref(payload.Artifact.Approval.Reason))
+	if approval := payload.Artifact.Approval; approval != nil {
+		visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".artifact.approval", "reason", Deref(approval.Reason))
+	}
 }
 
 func issueEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
-	var payload struct {
-		Components model.IssueComponents `json:"components"`
-		Reason     string                `json:"reason"`
-	}
+	var payload model.IssueEventPayload
 	_ = json.Unmarshal(raw, &payload)
-	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix, "reason", payload.Reason)
+	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix, "reason", Deref(payload.Reason))
 	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".components", "reason", Deref(payload.Components.Reason))
+}
+
+func planEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
+	var payload model.PlanRecordedEventPayload
+	_ = json.Unmarshal(raw, &payload)
+	for index, task := range payload.Tasks {
+		at := eventPayloadPrefix + ".tasks." + strconv.Itoa(index)
+		visitText(visit, pmdoc.DisplayLatest, at, "text", task.Text)
+		visitText(visit, pmdoc.DisplayLatest, at, "role_prompt", Deref(task.RolePrompt))
+	}
+}
+
+func nodeEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
+	var payload model.NodeChangedEventPayload
+	_ = json.Unmarshal(raw, &payload)
+	for index, node := range payload.Nodes {
+		visitText(visit, texttrees.ModeOfKind(node.Kind), eventPayloadPrefix+".nodes."+strconv.Itoa(index), "text", node.Text)
+	}
 }
 
 func commentEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {

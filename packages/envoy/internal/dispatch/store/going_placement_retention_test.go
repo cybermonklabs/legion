@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -5,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // TestAGoingRowKeepsThePlacementThatItsWriterDecided has a person who sees every project stamp each row again, after the
@@ -78,7 +82,7 @@ func TestAGoingRowKeepsThePlacementThatItsWriterDecided(t *testing.T) {
 				return fmt.Errorf("%s: %w", row.name, err)
 			}
 		}
-		return nil
+		return facts.Follow(t.Context(), tx)
 	})
 	require("as written", true)
 

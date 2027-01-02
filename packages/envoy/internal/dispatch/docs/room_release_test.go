@@ -14,6 +14,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -66,7 +67,8 @@ func TestDocumentsOpenAfterMoreThanTheLimitHoldsWereTouched(t *testing.T) {
 
 func TestRoomsTheAPIOpenedGiveTheirSpaceBackOnceIdle(t *testing.T) {
 	t.Parallel()
-	service, database := newRoomReleaseService(t)
+	idle := clocktest.New(time.Now())
+	service, database := newRoomReleaseService(t, func(deps *Deps) { deps.RoomIdleClock = idle })
 	const fit = 10
 	ids := createDocuments(t, database, 2*fit+1)
 	service.roomSlots.limit = fit*roomCharge(storedBytes(t, service, ids[0])) + roomHeapFixed/2
@@ -83,8 +85,9 @@ func TestRoomsTheAPIOpenedGiveTheirSpaceBackOnceIdle(t *testing.T) {
 			t.Fatalf("warm read of document %s: %v", id, err)
 		}
 	}
+	idle.Advance(keptAfterEdit + time.Minute)
 	waitFor(t, 30*time.Second, "the rooms the API opened to go idle", func() bool {
-		sweepIdleRoomsNow(service)
+		service.closeIdleRooms(idle.Now().Add(service.srv.RoomIdleTimeout))
 		return len(service.srv.Rooms()) == 0
 	})
 	connection, err := dialDocument(t, httpServer.URL, untouched)
@@ -93,7 +96,7 @@ func TestRoomsTheAPIOpenedGiveTheirSpaceBackOnceIdle(t *testing.T) {
 	}
 	leaveDocument(connection)
 	waitFor(t, 30*time.Second, "the untouched document's room to go idle", func() bool {
-		sweepIdleRoomsNow(service)
+		service.closeIdleRooms(idle.Now().Add(service.srv.RoomIdleTimeout))
 		return len(service.srv.Rooms()) == 0
 	})
 	waitForStateToFollowLiveRooms(t, service)
@@ -131,7 +134,6 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 	waitFor(t, 30*time.Second, "the closed issue's rooms to close", func() bool {
 		return len(service.srv.Rooms()) == 0
 	})
-	waitForStateToFollowLiveRooms(t, service)
 	var owed int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from doc_settlements_pending where artifact_id::text = any($1)
@@ -141,18 +143,27 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 	if owed != len(ids) {
 		t.Fatalf("%d of %d closed documents still owe their settlement, want all", owed, len(ids))
 	}
+	for _, id := range ids {
+		armSettlement(service, id)
+		waitForNoPendingSettlement(t, service, id, "the settlement after the close")
+	}
+	waitForStateToFollowLiveRooms(t, service)
 }
 
-func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
+func newRoomReleaseService(t *testing.T, changes ...func(*Deps)) (*Service, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
-	service := New(Deps{
+	deps := Deps{
 		Store:    database,
 		Events:   events.NewBroker(),
 		Identity: identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Origins:  testOrigins,
 		Settle:   20 * time.Millisecond,
-	})
+	}
+	for _, change := range changes {
+		change(&deps)
+	}
+	service := New(deps)
 	service.srv.RoomIdleTimeout = time.Second
 	testcleanup.Add(t, func() {
 		drainToGiveUp(t, service)
@@ -164,7 +175,7 @@ func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 }
 
 func sweepIdleRoomsNow(service *Service) {
-	service.srv.SweepIdleRooms(time.Now().Add(service.srv.RoomIdleTimeout))
+	service.closeIdleRooms(time.Now().Add(service.srv.RoomIdleTimeout))
 }
 
 func createDocuments(t *testing.T, database *store.Store, n int) []string {
@@ -219,6 +230,11 @@ func createDocuments(t *testing.T, database *store.Store, n int) []string {
 
 func appendThroughAPI(t *testing.T, service *Service, id string) {
 	t.Helper()
+	appendAs(t, service, id, model.Actor{Kind: "session", ID: "agent"})
+}
+
+func appendAs(t *testing.T, service *Service, id string, actor model.Actor) {
+	t.Helper()
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
@@ -228,7 +244,7 @@ func appendThroughAPI(t *testing.T, service *Service, id string) {
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	ops := []model.EditOp{{Op: "insert", After: "end", Markdown: "Room cap probe."}}
-	if _, err := service.ApplyOps(joined, id, ops, model.Actor{Kind: "session", ID: "agent"}, nil); err != nil {
+	if _, err := service.ApplyOps(joined, id, ops, actor, nil); err != nil {
 		t.Fatalf("edit document %s: %v", id, err)
 	}
 	if err := ledger.Commit(ctx); err != nil {

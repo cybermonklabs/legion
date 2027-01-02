@@ -6,11 +6,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -84,8 +86,12 @@ func sessionsAnswered(t *testing.T, database *store.Store, ids ...int64) []strin
 	if err != nil {
 		t.Fatalf("read whom the events reach: %v", err)
 	}
+	return sessionsNamed(answered)
+}
+
+func sessionsNamed(answers []model.WriteEventDestinations) []string {
 	var named []string
-	for _, answer := range answered {
+	for _, answer := range answers {
 		for _, recipient := range answer.Items {
 			if recipient.Kind == "session" {
 				named = append(named, recipient.ID)
@@ -159,8 +165,19 @@ func TestAFollowersCopyLeavesOnlyWhileItsPersonMaySeeTheProject(t *testing.T) {
 			if reached := sessionsReached(publisher, event.ID); !slices.Equal(reached, want) {
 				t.Errorf("the reply reached %q, want %q", reached, want)
 			}
-			if answered := sessionsAnswered(t, database, event.ID); !slices.Equal(answered, want) {
+			answers, err := SelectWriteDestinations(t.Context(), t.Context, Deps{Store: database}, []int64{event.ID})
+			if err != nil {
+				t.Fatalf("read whom the reply reaches: %v", err)
+			}
+			if answered := sessionsNamed(answers); !slices.Equal(answered, want) {
 				t.Errorf("the reply's writer is told %q, want %q", answered, want)
+			}
+			missed := ""
+			if test.questions > 0 {
+				missed = "TT"
+			}
+			if got := answers[0].MissedProject; got != missed {
+				t.Errorf("the answer says that some person may not see %q, want %q", got, missed)
 			}
 			if readEventRow(t, database, event.ID).publishedAt == nil {
 				t.Error("the reply stays unpublished")
@@ -263,7 +280,7 @@ func TestAQuestionThatFailsHoldsTheCopiesItWasAskedForAlone(t *testing.T) {
 		t.Errorf("the public project's comment reached %q, want its route", reached)
 	}
 
-	execAll(t, database, `update events set next_attempt_at = now() + interval '1 hour' where published_at is null`)
+	execAll(t, database, `update event_delivery_state set next_attempt_at = now() + interval '1 hour' where published_at is null`)
 	questions.fail = false
 	later := reply(second)
 	scan()
@@ -271,7 +288,7 @@ func TestAQuestionThatFailsHoldsTheCopiesItWasAskedForAlone(t *testing.T) {
 		t.Errorf("a later reply in another thread reached %q, want the session that waits for no earlier one alone", reached)
 	}
 
-	execAll(t, database, `delete from project_access where principal = 'outsider'`, `update events set next_attempt_at = now() where published_at is null`)
+	execAll(t, database, `delete from project_access where principal = 'outsider'`, `update event_delivery_state set next_attempt_at = now() where published_at is null`)
 	scan()
 	for _, event := range []model.Event{held, next} {
 		if reached := sessionsReached(publisher, event.ID); !slices.Equal(reached, []string{"of-a-member"}) {
@@ -287,5 +304,106 @@ func TestAQuestionThatFailsHoldsTheCopiesItWasAskedForAlone(t *testing.T) {
 	scan()
 	if reached := sessionsReached(publisher, last.ID); !slices.Equal(reached, []string{"of-a-member", "of-an-outsider"}) {
 		t.Errorf("once the outsider is let in again the next reply reached %q, want both sessions", reached)
+	}
+}
+
+// The recipients that a write recorded are asked about as those that the outbox looks up: a session whose person may not see the
+// project by then gets no copy, its row stays, and the event is published without it. While that cannot be read, the later event waits
+// behind the first for their session, with no failed try of its own. The session's answers list the event only to a reader
+// who may see the project.
+func TestARecordedRecipientGetsItsCopyOnlyWhileItsPersonMaySeeTheProject(t *testing.T) {
+	t.Parallel()
+	const member, outsider = "of-a-member", "of-an-outsider"
+	for name, failures := range map[string]int{"the question is answered": 0, "the question fails once": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", nil)
+			placeSessions(t, database, map[string][]string{member: {tieToMember}, outsider: {tieToOutsider}})
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			comments := map[int64]string{}
+			write := func(recorded ...string) int64 {
+				comment := seedThreadComment(t, database, "T-1", "", alice, nil)
+				event := appendCommentEvent(t, database, events.NewBroker().LeaveRecipients(), "comment.created", alice, model.Comment{ID: comment}).ID
+				var rows []storetest.RecipientRow
+				for index, session := range recorded {
+					rows = append(rows, storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: session,
+						Reason: model.RecipientReasonFollower, Place: int64(index + 1)})
+				}
+				storetest.MarkWithRows(t, database, event, model.PersonWordsEventTypesSQL, rows)
+				comments[event] = comment
+				return event
+			}
+			both, outsiderAlone := write(outsider, member), write(outsider)
+			execAll(t, database, projectClosed)
+
+			questions, publisher := &copiesQuestions{fail: failures != 0}, &recordingPublisher{}
+			deps := Deps{Store: tracedStore(t, database, questions), Publisher: publisher}
+			holder := holding(t, deps).instance
+			scan := func() {
+				t.Helper()
+				if _, err := scanBatch(t.Context(), deps, unfenced{}, holder); err != nil {
+					t.Fatalf("scan the batch: %v", err)
+				}
+			}
+			scan()
+			if questions.fail {
+				for _, event := range []int64{both, outsiderAlone} {
+					if row := readEventRow(t, database, event); row.publishedAt != nil || row.nextAttempt == nil {
+						t.Errorf("event %d is published at %v and tried again at %v, want it to wait for another try", event, row.publishedAt, row.nextAttempt)
+					}
+				}
+				if reached := sessionsReached(publisher, both, outsiderAlone); len(reached) != 0 {
+					t.Errorf("the events reached %q though nothing says who may see them", reached)
+				}
+				questions.fail = false
+				execAll(t, database, `update event_delivery_state set next_attempt_at = now() where published_at is null`)
+				scan()
+			}
+
+			for _, sent := range []struct {
+				event          int64
+				recorded, want []string
+				failures       int
+			}{{both, []string{outsider, member}, []string{member}, failures}, {outsiderAlone, []string{outsider}, nil, 0}} {
+				if reached := sessionsReached(publisher, sent.event); !slices.Equal(reached, sent.want) {
+					t.Errorf("event %d reached %q, want %q", sent.event, reached, sent.want)
+				}
+				if answered := sessionsAnswered(t, database, sent.event); !slices.Equal(answered, sent.want) {
+					t.Errorf("the writer of event %d is told %q, want %q", sent.event, answered, sent.want)
+				}
+				if row := readEventRow(t, database, sent.event); row.publishedAt == nil || row.attempts != sent.failures {
+					t.Errorf("event %d is published at %v after %d failed tries, want it published after %d", sent.event, row.publishedAt, row.attempts, sent.failures)
+				}
+				var kept []string
+				for _, row := range storetest.ReadRecipientRows(t, database, []int64{sent.event})[sent.event] {
+					kept = append(kept, row.Addressee)
+				}
+				if !slices.Equal(kept, sent.recorded) {
+					t.Errorf("event %d keeps the rows of %q, want %q", sent.event, kept, sent.recorded)
+				}
+			}
+
+			for _, reader := range []struct {
+				login string
+				sees  []string
+				want  []string
+			}{{"alice", []string{"TT"}, []string{comments[both], comments[outsiderAlone]}}, {"outsider", nil, nil}} {
+				items, err := sessionanswers.List(t.Context(), database.Pool, model.Viewer{Person: reader.login, Open: true, AnyPrivate: true, Sees: reader.sees},
+					outsider, time.Now().Add(-time.Hour), false)
+				if err != nil {
+					t.Fatalf("%s reads the answers of %s: %v", reader.login, outsider, err)
+				}
+				var listed []string
+				for _, item := range items {
+					listed = append(listed, item.ID)
+				}
+				slices.Sort(listed)
+				slices.Sort(reader.want)
+				if !slices.Equal(listed, reader.want) {
+					t.Errorf("%s reads %q in the answers of %s, want %q", reader.login, listed, outsider, reader.want)
+				}
+			}
+		})
 	}
 }

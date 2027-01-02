@@ -163,6 +163,9 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 		{name: "missing principal", registryProblem: "principal", status: 503, code: "ENVOY_UNAVAILABLE"},
 		{name: "missing key", registryProblem: "key", status: 503, code: "ENVOY_UNAVAILABLE"},
 		{name: "null key", registryProblem: "null", status: 503, code: "ENVOY_UNAVAILABLE"},
+		{name: "source still registered", registryProblem: "registered", status: 409, code: "SESSION_MOVE_SOURCE_REGISTERED"},
+		{name: "conflict without the listener's code", registryProblem: "uncoded conflict", status: 503, code: "ENVOY_UNAVAILABLE"},
+		{name: "earlier listener's 404 for a source still registered", registryProblem: "earlier registered", status: 503, code: "ENVOY_UNAVAILABLE"},
 		{name: "malformed key", principal: testLegacyPrincipal, key: " ", status: 503, code: "ENVOY_UNAVAILABLE"},
 		{name: "untagged record has a key", key: testLegacyThumbprint, status: 403, code: "NOT_AUTHOR"},
 		{name: "person registration", principal: "person:" + testLegacyPerson, status: 403, code: "NOT_AUTHOR"},
@@ -198,6 +201,12 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 				answer.body = fmt.Sprintf(`{"session_id":%q,"principal":""}`, id)
 			case "null":
 				answer.body = fmt.Sprintf(`{"session_id":%q,"principal":"","key_thumbprint":null}`, id)
+			case "registered":
+				answer = &registryResponse{status: http.StatusConflict, body: `{"code":"still_registered","error":"the session still has a registration"}`}
+			case "uncoded conflict":
+				answer = &registryResponse{status: http.StatusConflict, body: `{"error":"the session still has a registration"}`}
+			case "earlier registered":
+				answer = &registryResponse{status: http.StatusNotFound, body: `{"error":"the session still has a registration"}`}
 			}
 			stopped.Store(answer)
 			if tc.wrongWatch == "issuer" {
@@ -357,6 +366,15 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 		stopped.Store(registration(id, "", ""))
 		assertResponse(t, assign(t, handler, input(id, target), centralWatch), 409, "ALREADY_ACTIONED")
 		assertAbsent(t, target)
+	})
+	t.Run("a source that still has a registration is refused until it stops", func(t *testing.T) {
+		id, target := uids(76), uids(77)
+		stopped.Store(&registryResponse{status: http.StatusConflict, body: `{"code":"still_registered","error":"the session still has a registration"}`})
+		refused := assign(t, handler, input(id, target), centralWatch)
+		assertResponse(t, refused, 409, "SESSION_MOVE_SOURCE_REGISTERED")
+		assertAbsent(t, target)
+		stopped.Store(registration(id, "", ""))
+		assertResponse(t, assign(t, handler, input(id, target), centralWatch), 200, "")
 	})
 	t.Run("a new current assignment wins during the registry read", func(t *testing.T) {
 		id, target, otherTarget := uids(73), uids(74), uids(75)

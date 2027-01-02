@@ -399,12 +399,14 @@ func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 		{"a record naming PUB written since an entry naming PRIV", entry("PRIV"), record(3_000, "PUB"), true, true},
 		{"an entry naming PUB after a record naming PRIV (control)", entry("PUB"), record(1_000, "PRIV"), true, false},
 		{"both naming PUB (control)", entry("PUB"), record(3_000, "PUB"), true, false},
+		{"a legacy entry with no machine naming PRIV after a record naming PUB", session.SessionEntry{Projects: []string{"PRIV"}, BrokerToken: true, UpdatedAt: 2_000, CredentialAt: 2_000}, record(1_000, "PUB"), true, true},
+		{"a legacy entry with a machine and no registration time naming PRIV under a record naming PUB", session.SessionEntry{MachineID: "other-machine", Projects: []string{"PRIV"}, BrokerToken: true}, record(1_000, "PUB"), true, true},
 		{"the entry alone naming PRIV", entry("PRIV"), session.KnownSession{}, false, true},
 		{"the record alone naming PRIV", session.SessionEntry{}, record(1_000, "PRIV"), true, true},
 		{"the record alone naming PUB (control)", session.SessionEntry{}, record(1_000, "PUB"), true, false},
 		{"a record no registration of this build scoped", session.SessionEntry{}, session.KnownSession{Principal: "p", PrincipalRecorded: true, LastSeen: 1_000}, true, true},
 	} {
-		scopes, held, err := stoppedScopes(rig.deps.known, row.entry, row.record, row.recorded)
+		scopes, held, err := stoppedScopes(rig.deps.known.Look(), row.entry, row.record, row.recorded)
 		if err != nil || !held {
 			t.Errorf("%s: stoppedScopes answered held %t, %v", row.name, held, err)
 			continue
@@ -413,10 +415,10 @@ func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 			t.Errorf("%s: hidden %t, %v; want %t", row.name, hidden, err, row.hidden)
 		}
 	}
-	if _, held, err := stoppedScopes(rig.deps.known, session.SessionEntry{}, session.KnownSession{}, false); err != nil || held {
+	if _, held, err := stoppedScopes(rig.deps.known.Look(), session.SessionEntry{}, session.KnownSession{}, false); err != nil || held {
 		t.Errorf("a session neither store holds: held %t, %v; want neither", held, err)
 	}
-	if _, _, err := stoppedScopes(nil, entry("PUB"), session.KnownSession{}, false); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+	if _, _, err := stoppedScopes((*session.KnownSessions)(nil).Look(), entry("PUB"), session.KnownSession{}, false); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 		t.Errorf("a store that does not answer: %v, want ErrKnownSessionsUnavailable", err)
 	}
 }
@@ -1060,6 +1062,77 @@ func TestARefusedReadOfThePrivateProjectsIsAskedAgainOnlyAfterAMinute(t *testing
 	testwait.Eventually(t, "a refused read past the minute", func() bool { return refused() > before })
 	if got := refused(); got != 2 {
 		t.Errorf("past the minute the server refused %d reads in all, want 2", got)
+	}
+}
+
+func TestARecordAllowsOnlyTheTopicsOfItsOwnProjects(t *testing.T) {
+	t.Parallel()
+	const team, infra, private = "notifications.team.authorization", contracts.DispatchRecordTopicPrefix + "INFRA.>", contracts.DispatchRecordTopicPrefix + "PRIV.>"
+	const lane, two, pub = contracts.RoleTopicPrefix + "PRIV.reviewer", "notifications.github.acme.two.>", "notifications.github.acme.pub.>"
+	const principal = "person:outside@example.com"
+	topics := []string{team, infra, private, lane, two}
+	scope := func(named, refused []string, brokerToken bool) *session.KnownScope {
+		return session.NewKnownScope(principal, session.TokenProjects{Named: named, Refused: refused}).WithCredential(brokerToken)
+	}
+	both := []string{"INFRA", "PRIV"}
+	listed := func() *listenerDeps { return &listenerDeps{privateProjects: listedCopy("PRIV")} }
+	unread := func() *listenerDeps {
+		return &listenerDeps{privateProjects: newPrivateProjects(nil, logging.New("test"))}
+	}
+	answers := func(projects ...string) func() *listenerDeps {
+		return func() *listenerDeps {
+			repositories := map[string]string{"INFRA": "acme/two", "PRIV": "acme/priv"}
+			edge := &edgeRepositories{now: time.Now, answers: map[string]repositoryAnswer{}}
+			for _, project := range projects {
+				edge.answers[project] = repositoryAnswer{repositories: []string{repositories[project]}, readAt: time.Now()}
+			}
+			return &listenerDeps{repositories: edge}
+		}
+	}
+	for _, row := range []struct {
+		name         string
+		deps         func() *listenerDeps
+		scope        *session.KnownScope
+		topics, want []string
+	}{
+		{"the record's projects hold the private one", listed, scope(both, nil, true), topics, topics},
+		{"the record's projects do not", listed, scope([]string{"INFRA"}, nil, true), topics, []string{team, infra, two}},
+		{"Dispatch refused the session's person the private one", listed, scope(both, []string{"PRIV"}, true), topics, []string{team, infra, two}},
+		{"a session with no token of its own", listed, scope(nil, nil, false), topics, []string{team, infra, two}},
+		{"a record with no scope", listed, nil, topics, nil},
+		{"the private projects cannot be read", unread, scope([]string{"INFRA"}, nil, true), topics, []string{team, infra, two}},
+		{"an edge, and a project of the record holds the repository", answers(both...), scope(both, nil, true), []string{two, pub}, []string{two}},
+		{"an edge, and no project of the record holds it", answers(both...), scope([]string{"PRIV"}, nil, true), []string{two, pub}, nil},
+		{"an edge that has no answer for one project of the record", answers("INFRA"), scope(both, nil, true), []string{two, pub}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			record := session.KnownSession{SessionID: "ses_judged_by_its_record", Principal: principal, PrincipalRecorded: true, Scope: row.scope}
+			if got := row.deps().allowedByRecord(row.topics)(record); !slices.Equal(got, row.want) {
+				t.Errorf("the record may name %v of %v, want %v", got, row.topics, row.want)
+			}
+		})
+	}
+}
+
+func TestARecordIsJudgedByTheListOfPrivateProjectsAtEachLook(t *testing.T) {
+	t.Parallel()
+	infra, priv := contracts.DispatchRecordTopicPrefix+"INFRA.>", contracts.DispatchRecordTopicPrefix+"PRIV.>"
+	const principal = "person:outside@example.com"
+	record := session.KnownSession{SessionID: "ses_judged_at_each_look", Principal: principal, PrincipalRecorded: true,
+		Scope: session.NewKnownScope(principal, session.TokenProjects{Named: []string{"INFRA"}}).WithCredential(true)}
+	private := listedCopy()
+	restored := (&listenerDeps{privateProjects: private}).restoredTopics(record.SessionID, []string{infra, priv}, session.KnownSession{}, nil, nil)
+	for _, look := range []struct {
+		private, want []string
+	}{
+		{nil, []string{infra, priv}},
+		{[]string{"PRIV"}, []string{infra}},
+	} {
+		private.recordRead(look.private, "", private.now())
+		if got := restored.Allowed(record); !slices.Equal(got, look.want) {
+			t.Errorf("with %v private, the record may name %v, want %v", look.private, got, look.want)
+		}
 	}
 }
 

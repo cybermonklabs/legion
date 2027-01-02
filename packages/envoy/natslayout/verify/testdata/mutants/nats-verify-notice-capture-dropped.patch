@@ -5,7 +5,7 @@
 # must fail: TestTheClosedListHoldsOnlyCapturedFamilies
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
-@@ -196,7 +196,7 @@
+@@ -197,7 +197,7 @@
  		for _, stream := range a.JetStream.Streams {
  			switch store, ok := declared[stream]; {
  			case stream == bus.Stream:

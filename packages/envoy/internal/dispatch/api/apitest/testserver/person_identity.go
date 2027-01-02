@@ -10,9 +10,9 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -58,9 +58,9 @@ func NewIdentityRigOn(t *testing.T, envoyURL string) *IdentityRig {
 				BrokerURL: broker.Server.URL,
 				Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, apitest.CredentialTestAccountToken)),
 				Origins:   []string{apitest.TestServerURL},
-				Replay:    dpopreplay.NewPatientDPoPProofsForTest(database.Pool),
+				Replay:    dpopreplay.NewArmedDPoPProofs(database.Pool, apitest.StubBrokerArm(t)),
 				Address:   auth.ForwardedAddress,
-				WaitArm:   testwait.BoundArm(t),
+				WaitArm:   apitest.StubBrokerArm(t),
 			})
 			if err != nil {
 				t.Fatalf("build the broker token verifier: %v", err)
@@ -116,13 +116,13 @@ func (r *IdentityRig) StoredAuthor(t *testing.T, comment string) model.Actor {
 	}](t, response).Comment.Author
 }
 
-func (r *IdentityRig) Page(t *testing.T, person, login string) core.PersonNodesForTest {
+func (r *IdentityRig) Page(t *testing.T, person, login string) graph.PersonNodesForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, r.Handler, http.MethodGet, "/api/v1/people/"+url.PathEscape(person)+"/nodes", nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the page of %q as %s: status=%d body=%s", person, login, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[core.PersonNodesForTest](t, response)
+	return apitest.DecodeBody[graph.PersonNodesForTest](t, response)
 }
 
 func (r *IdentityRig) AliasOf(t *testing.T, session string) string {

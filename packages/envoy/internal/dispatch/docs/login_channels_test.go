@@ -1,24 +1,22 @@
 package docs
 
 import (
-	"context"
 	"encoding/base64"
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -80,27 +78,9 @@ type listeningLogin struct {
 
 func listenWithNoRights(t *testing.T, database *store.Store, channels []string) *listeningLogin {
 	t.Helper()
-	ctx := testwait.Context(t)
-	role, password := "listener_"+strings.ReplaceAll(uuid.NewString(), "-", ""), uuid.NewString()
-	if _, err := database.Pool.Exec(ctx, "create role "+role+" login password '"+password+"'"); err != nil {
-		t.Fatalf("create the listening login (this test needs a role that may create roles): %v", err)
-	}
-	testcleanup.Add(t, func() {
-		if _, err := database.Pool.Exec(context.Background(), "drop role "+role); err != nil {
-			t.Errorf("drop the listening login: %v", err)
-		}
-	})
-	reopened := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.User, config.ConnConfig.Password = role, password
-		config.MinConns, config.MinIdleConns = 0, 0
-	})
-	conn, err := reopened.Pool.Listener(ctx)
-	if err != nil {
-		t.Fatalf("connect the listening login: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
+	conn := storetest.LoginWithNoRights(t, database)
 	for _, channel := range channels {
-		if _, err := conn.Exec(ctx, "listen "+pgx.Identifier{channel}.Sanitize()); err != nil {
+		if _, err := conn.Exec(testwait.Context(t), "listen "+pgx.Identifier{channel}.Sanitize()); err != nil {
 			t.Fatalf("listen on %s: %v", channel, err)
 		}
 	}
@@ -133,6 +113,17 @@ func readableIn(payload string) string {
 	return readable
 }
 
+// awarenessHeard reads a message with or without its seal: whether it has one is for the test to judge.
+func awarenessHeard(notification *pgconn.Notification) awarenessMessage {
+	body, sealed := openPostgresAwareness(testRoomSeal, notification.Payload, time.Now())
+	if !sealed {
+		body = notification.Payload
+	}
+	var message awarenessMessage
+	_ = json.Unmarshal([]byte(body), &message)
+	return message
+}
+
 func TestALoginHearsNoTypedTextAndNoSessionTitle(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -149,6 +140,15 @@ func TestALoginHearsNoTypedTextAndNoSessionTitle(t *testing.T) {
 	login := listenWithNoRights(t, database, channels)
 	seedServiceText(t, service, artifactID, lostEditDocument)
 	runRoomSync(t, newRoomSync(service))
+	other, otherServer := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	runRoomSync(t, newRoomSync(other))
+	// Sealed awareness is random base64, in which a name of three letters stands by chance.
+	const readerLogin = "bartholomew"
+	reader := connectWithScope(t, otherServer.URL, artifactID, readerLogin, "read-write", lostEditDocument)
+	setAwareness(t, reader, bobClient, cursorOf(readerLogin, 1))
+	testwait.Eventually(t, "the other process to hold its reader's cursor before this one has a page that asks for it", func() bool {
+		return relayedClients(other, artifactID) == 1
+	})
 
 	const title = "Moonlit ledger of Wexcombe"
 	session := tokenSession()
@@ -168,10 +168,30 @@ func TestALoginHearsNoTypedTextAndNoSessionTitle(t *testing.T) {
 		return tree
 	})
 
-	setAwareness(t, page, carolClient, cursorOf("carol", 1))
-	login.hearUntil(t, "carol's cursor, sent on Postgres by a process whose bus is down", func(notification *pgconn.Notification) bool {
-		return notification.Channel == documentAwarenessChannel && strings.Contains(readableIn(notification.Payload), `"carol"`)
+	carolState := map[string]any{"user": map[string]any{"name": "carol"}, "cursor": map[string]any{"anchor": 1, "head": 1}, "note": "Tansy whispers"}
+	setAwareness(t, page, carolClient, carolState)
+	requireAwareness(t, reader, holdsAwareness(carolClient, carolState), "carol's state reaching the other process on Postgres, with both room buses down")
+	requireAwareness(t, page, holdsAwareness(bobClient, cursorOf(readerLogin, 1)), "the reader's cursor, with which the other process answered the first page's question")
+
+	forwarded := service.awarenessRelay.order.Load()
+	other.awarenessRelay.ask(artifactID)
+	var answer awarenessMessage
+	login.hearUntil(t, "carol's process answers the other one", func(notification *pgconn.Notification) bool {
+		answer = awarenessHeard(notification)
+		return answer.Sender == service.processID && answer.Data != "" && answer.Order > forwarded
 	})
+	// A process that does not answer still sends one message more: that carol is gone, once her text has
+	// waited too long to be stored and her page is closed.
+	entries, err := relayNotificationUpdate(answer)
+	if err != nil {
+		t.Fatalf("read what carol's process sent: %v", err)
+	}
+	if !slices.ContainsFunc(entries, func(entry awarenessEntry) bool { return entry.client == carolClient && !entry.removed }) {
+		t.Fatal("carol's process did not answer the other one: the next message that it sent does not hold her state")
+	}
+	if gate.waiting.Load() != 1 {
+		t.Fatal("control: carol's text was stored before her process answered, so the answer had no unsaved text to hold back")
+	}
 	gate.release()
 	settleCurrentGeneration(t, service, artifactID)
 	if stored := storedMarkdown(t, database, artifactID); !strings.Contains(stored, "Quillfeather marmalade") || !strings.Contains(stored, "thistledown-gooseberry") {
@@ -182,13 +202,26 @@ func TestALoginHearsNoTypedTextAndNoSessionTitle(t *testing.T) {
 	}
 	login.hearUntil(t, "the marker", func(notification *pgconn.Notification) bool { return notification.Channel == marker })
 
+	awareness := 0
 	for _, notification := range login.heard {
 		readable := readableIn(notification.Payload)
-		for _, text := range []string{"Quillfeather", "marmalade", "Alpha", "juniper", "thistledown", "gooseberry", title, "Moonlit", "Wexcombe"} {
+		for _, text := range []string{"Quillfeather", "marmalade", "Alpha", "juniper", "thistledown", "gooseberry", title, "Moonlit", "Wexcombe", "Tansy", "carol", readerLogin} {
 			if strings.Contains(readable, text) {
 				t.Errorf("a login with no right in the database hears %q on %s: %.700q", text, notification.Channel, readable)
 			}
 		}
+		if notification.Channel != documentAwarenessChannel {
+			continue
+		}
+		awareness++
+		for _, named := range []string{artifactID, service.processID, other.processID} {
+			if strings.Contains(readable, named) {
+				t.Errorf("a login with no right in the database hears the id %s on %s: %.700q", named, notification.Channel, readable)
+			}
+		}
+	}
+	if awareness == 0 {
+		t.Error("control: the login heard no awareness, though both states crossed on Postgres")
 	}
 	for _, channel := range channelsNotifiedBy(t, statements) {
 		if !slices.Contains(channels, channel) {

@@ -11,6 +11,8 @@ export const PAGE_CHROME_ATTRIBUTE = "data-page-chrome";
 
 export const AUTHOR_TEXT_ATTRIBUTE = "data-author-text";
 
+export const STAGE_COLUMN = "mx-auto w-full max-w-[1000px] min-w-0";
+
 export const pageChrome: Readonly<Record<string, string>> = freeze({
   [PAGE_CHROME_ATTRIBUTE]: "",
 });

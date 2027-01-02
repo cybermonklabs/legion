@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  In the live view of a Claude Code session, a subagent that another subagent starts shows in the
+  pinned list of subagents and in its running count, with a link to its own transcript, while the
+  subagent that started it is listed. Its latest record gives its state: it runs after its launch,
+  a resume or new work in its own record, and it shows its end after its result, its notice or a
+  stop of all agents. The list is the same in whatever order the plugin reads the records, live or
+  after a restart, also past the limits of what the plugin keeps. The row leaves the list with the
+  subagent that started it, also while it runs. Only a notice that Claude Code wrote ends a
+  subagent: a person's prompt that quotes a notice no longer ends one of the session's own
+  subagents either. Before, only the session's own subagents showed, so the session could look
+  idle while they worked.
+time: 2027-01-01T18:14:58Z
+custom:
+  Issue: LINUX-2501

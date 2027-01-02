@@ -108,9 +108,8 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 			return err
 		}
 		for index, anchor := range anchors {
-			near := anchor.near
 			outcome := &perCallOutcomes[index]
-			outcome.r, outcome.findErr = FindQuote(target, anchor.quote, nil, &near)
+			outcome.r, outcome.findErr = findNear(NewQuoteFinder(target), anchor.quote, anchor.near)
 			if outcome.findErr == nil {
 				outcome.markErr = MarkRange(txn, perCallFragment, outcome.r, anchor.mark)
 			}
@@ -129,9 +128,8 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 			return err
 		}
 		for index, anchor := range anchors {
-			near := anchor.near
 			outcome := &reusedOutcomes[index]
-			outcome.r, outcome.findErr = finder.Find(anchor.quote, nil, &near)
+			outcome.r, outcome.findErr = findNear(finder, anchor.quote, anchor.near)
 			if !reflect.DeepEqual(outcome.findErr, perCallOutcomes[index].findErr) {
 				t.Errorf("%s: mark %d: the finder's Find returned %T, FindQuote %T", name, index, outcome.findErr, perCallOutcomes[index].findErr)
 			}
@@ -182,7 +180,7 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 		outcome := reusedOutcomes[index]
 		written := outcome.findErr == nil && outcome.markErr == nil
 		want, hasText := textWithin(target, outcome.r)
-		spans := MarkSpans(readBack, ref.Type, ref.ID)
+		spans := frozenMarkSpans(readBack, ref.Type, ref.ID)
 		if written && (!hasText || len(spans) != 1 || spans[0] != want) || !written && len(spans) != 0 {
 			t.Errorf("%s: mark %d (%s): reads back as %d spans, first %v; written %t over the text at %v", name, index, ref.Type, len(spans), append(spans, Range{})[0], written, want)
 		}
@@ -276,8 +274,12 @@ func TestQuoteFinderAnswersLikeFindQuote(t *testing.T) {
 	var hits, misses, ambiguous int
 	for round := range 2 {
 		for index, query := range queries {
-			wantRange, wantErr := FindQuote(doc, query.quote, query.occurrence, query.near)
-			gotRange, gotErr := finder.Find(query.quote, query.occurrence, query.near)
+			wantRange, wantErr := FindQuote(doc, query.quote, query.occurrence)
+			gotRange, gotErr := finder.Find(query.quote, query.occurrence)
+			if query.near != nil {
+				wantRange, wantErr = findNear(NewQuoteFinder(doc), query.quote, *query.near)
+				gotRange, gotErr = findNear(finder, query.quote, *query.near)
+			}
 			if gotRange != wantRange || !reflect.DeepEqual(gotErr, wantErr) {
 				t.Errorf("round %d, query %d (%q): Find = %v, %v; FindQuote = %v, %v", round, index, query.quote, gotRange, gotErr, wantRange, wantErr)
 			}
@@ -307,15 +309,15 @@ func TestQuoteFinderAnswersLikeFindQuote(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			finder := NewQuoteFinder(test.doc)
 			for round := range 2 {
-				_, want := FindQuote(test.doc, "quick", nil, nil)
+				_, want := FindQuote(test.doc, "quick", nil)
 				if want == nil {
 					t.Fatal("FindQuote answered; want a refusal")
 				}
-				if _, got := finder.Find("quick", nil, nil); !reflect.DeepEqual(got, want) {
+				if _, got := finder.Find("quick", nil); !reflect.DeepEqual(got, want) {
 					t.Errorf("round %d: Find refused with %v, FindQuote with %v", round, got, want)
 				}
-				if _, got := finder.NearestFirst("quick", 0); !reflect.DeepEqual(got, want) {
-					t.Errorf("round %d: NearestFirst refused with %v, FindQuote with %v", round, got, want)
+				if _, got := finder.Matches("quick"); !reflect.DeepEqual(got, want) {
+					t.Errorf("round %d: Matches refused with %v, FindQuote with %v", round, got, want)
 				}
 			}
 		})
@@ -406,7 +408,7 @@ func TestMarkWriterRefusesInMarkRangesOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 		doc, frag := writeTree(t, tree)
-		code, err := FindQuote(tree, "code", nil, nil)
+		code, err := FindQuote(tree, "code", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

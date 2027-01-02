@@ -34,9 +34,8 @@ func roomStateOf(t *testing.T, database *store.Store, artifactID string) (genera
 // row that history stood at, in the order it stood there. Appended then rebuilt, that is the
 // rebuild's seed alone: the appended version went with the history the rebuild replaced, so the
 // commit neither writes nor announces it (Ledger.replacedHistory). Rebuilt then appended past the
-// seed, it is the seed and then the append's version. Both ledgers a transaction joins with run
-// each order: Join, which queues the transaction's writes for its commit, and joinAtOnce, which
-// runs each at once.
+// seed, it is the seed and then the append's version. The ledger a transaction joins with, Join,
+// which queues the transaction's writes for its commit, runs each order.
 func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(t *testing.T) {
 	t.Parallel()
 	ledgers := []struct {
@@ -45,7 +44,6 @@ func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(
 		loadedAfterAppend persistence.Version
 	}{
 		{name: "Join", join: (*Service).Join, loadedAfterAppend: 1},
-		{name: "joinAtOnce", join: (*Service).joinAtOnce, loadedAfterAppend: 2},
 	}
 	orders := []struct {
 		name        string

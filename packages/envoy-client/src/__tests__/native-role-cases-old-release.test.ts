@@ -11,23 +11,21 @@ import {
   epochOf,
   free,
   held,
+  holdOf,
+  LOST,
   newBench,
   runTo,
   THIRD_SESSION,
   takeOver,
+  told,
 } from "../../test/native/role-cases";
 import type { Fault } from "../../test/native/role-service";
 
-const LOST = "reviewer lost to ";
-const told = (seconds: number) => ({
-  answer: { raw: `{"protocol":1,"result":"unavailable","retry_after_ms":${seconds * 1_000}}` },
-});
 const LONG = told(30 * MINUTE);
 const SILENT: Fault = { answer: "lost" };
 const SLOW: Fault = { answer: { lateBy: 5_500 } };
 const lostFor = (tries: number): readonly Fault[] =>
   Array.from({ length: tries }, () => ({ request: "lost" }));
-const holdOf = (bench: Bench) => bench.service.role("reviewer").hold;
 const about = (seconds: readonly number[]) => seconds.map((at) => expect.closeTo(at, 0));
 const beats = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => 90 * (from + i));
@@ -125,6 +123,25 @@ describe("the release of an epoch that is over is told to wait", () => {
       release,
       release,
       "read reviewer",
+      "claim reviewer soft",
+    ]);
+    expect(bench.hears()).toEqual(["reviewer held"]);
+  });
+
+  test("rule 10: both its tries have no answer, a look that comes late says nobody, and the claim goes at once", async () => {
+    const { bench, release } = await restored();
+    bench.random = 0.999;
+    bench.service.plan("release", SILENT, SILENT);
+    bench.service.plan("read", SLOW);
+    bench.program.mail.want(REVIEWER);
+    await bench.run(0.5);
+    void bench.program.mail.holder(REVIEWER);
+    await bench.run(10.5);
+    expect(bench.asked("claim", "read", "release")).toEqual([
+      "claim reviewer soft",
+      release,
+      "read reviewer",
+      release,
       "claim reviewer soft",
     ]);
     expect(bench.hears()).toEqual(["reviewer held"]);
@@ -258,7 +275,7 @@ describe("a restore brings back an epoch of this session under a newer one", () 
     expect(bench.hears()).toEqual([]);
   });
 
-  test("rule 8: a heartbeat between the late done and the answer of the look that crossed it takes back no look", async () => {
+  test("rule 8: a heartbeat comes between a late done and the answer of the look that crossed it, and the lease that came back is released too", async () => {
     const bench = newBench();
     bench.start({ roles: [] });
     await bench.run(88.5);

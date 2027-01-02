@@ -58,6 +58,34 @@ func SingleConnection(t testing.TB, database *store.Store) *store.Store {
 	})
 }
 
+// RequireSameConnections fails t unless pool's transactions run on the same backends after work as before
+// it, and pool opened no connection meanwhile. It begins as many transactions at once as pool may hold
+// connections, so work runs beside a full pool that is idle.
+func RequireSameConnections(t testing.TB, pool *store.Pool, work func()) {
+	t.Helper()
+	backends := func() []int {
+		t.Helper()
+		pids := make([]int, pool.Config().MaxConns)
+		for i := range pids {
+			tx, err := pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin on connection %d of the pool: %v", i, err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			if err := tx.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&pids[i]); err != nil {
+				t.Fatalf("read the backend of connection %d of the pool: %v", i, err)
+			}
+		}
+		slices.Sort(pids)
+		return pids
+	}
+	before, dialed := backends(), pool.Stat().NewConnsCount()
+	work()
+	if after, dials := backends(), pool.Stat().NewConnsCount(); !slices.Equal(after, before) || dials != dialed {
+		t.Errorf("the pool's transactions run on the backends %v after %d dials, want %v after %d", after, dials, before, dialed)
+	}
+}
+
 func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[string]string) *store.Pool {
 	t.Helper()
 	traced, _ := reopenedPool(t, pool, func(config *pgxpool.Config) {
@@ -322,7 +350,10 @@ func (g *StatementGate) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pg
 	}
 	g.mu.Unlock()
 	if ended {
-		g.rolledBack <- data.Err
+		select {
+		case g.rolledBack <- data.Err:
+		default:
+		}
 	}
 }
 

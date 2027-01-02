@@ -39,6 +39,8 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 		{name: "a phase worker, whose failure holds nothing", role: claim.RolePlanner, ended: supervise.StateExhausted, want: []toldNotice{
 			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
 		}},
+		// An architect that dies in its turn charges its deaths, not its failed launches, and the daemon launches
+		// it again. Its deaths at the limit queue one notice, which for the tree's own architect stays on its issue.
 		{name: "the tree's own architect, which the daemon keeps launching", role: claim.RoleArchitect, ended: supervise.StateLaunching, want: []toldNotice{
 			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
 		}},
@@ -54,7 +56,9 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			w := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger(), limits: sup.deps.Limits}
 			sup.OnDurableState(w.claimDurableState)
-			sup.deps.ArchitectLaunchesFailing = w.architectLaunchesFailing
+			st := outboxTreeStore(t, pool, issue.Tree)
+			onTheClaimsStore(sup, st, false)
+			st.PublishArchitectFailures(w.limits.LaunchFailures, w.queueArchitectFailure)
 			token, err := claim.NewToken("legion", issue.Key, tc.role)
 			if err != nil {
 				t.Fatal(err)
@@ -90,12 +94,18 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 				t.Fatalf("after its deaths ran out the %s is %s with cause %q and pending cause %q, want %s for its deaths",
 					tc.role, got.State, got.FailureCause, got.PendingCause, tc.ended)
 			}
+			if got := machine.Claim(); got.LastDeathCause != death || got.ArchitectExitStreak != 0 {
+				t.Fatalf("after its deaths the %s keeps the death %q and the exit streak %d, want %q and no streak",
+					tc.role, got.LastDeathCause, got.ArchitectExitStreak, death)
+			}
 
-			var told []toldNotice
-			testwait.Eventually(t, "the failure's notices to be written", func() bool {
-				told = plainCauseNotices(t, pool)
-				return len(told) >= len(tc.want)
-			})
+			told := plainCauseNotices(t, pool)
+			if len(tc.want) > 0 {
+				testwait.Eventually(t, "the failure's notices to be written", func() bool {
+					told = plainCauseNotices(t, pool)
+					return len(told) >= len(tc.want)
+				})
+			}
 			if len(told) != len(tc.want) {
 				t.Fatalf("the failure wrote %+v, want the notices %+v", told, tc.want)
 			}

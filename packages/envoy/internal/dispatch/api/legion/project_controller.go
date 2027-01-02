@@ -2,33 +2,24 @@ package legion
 
 import (
 	"context"
-
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
 
-	"time"
-
 	"github.com/jackc/pgx/v5"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type projectControllerRecord struct {
-	Session       *string    `json:"session"`
-	StatusSession *string    `json:"status_session"`
-	WrittenAt     *time.Time `json:"written_at"`
-	Revision      *int64     `json:"revision" minimum:"0"`
-}
-
 type projectControllerState struct {
-	projectControllerRecord
+	legionwire.ProjectControllerRecord
 	publishedSession       *string
 	publishedStatusSession *string
 }
@@ -81,7 +72,7 @@ func (s *Server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	core.WriteJSON(w, http.StatusOK, state.projectControllerRecord)
+	routing.WriteJSON(w, http.StatusOK, state.ProjectControllerRecord)
 }
 
 func (s *Server) putProjectController(w http.ResponseWriter, r *http.Request) {
@@ -121,35 +112,32 @@ func (s *Server) putProjectController(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, stored)
+	routing.WriteJSON(w, http.StatusOK, stored)
 }
 
-func (s *Server) storeProjectController(ctx context.Context, key string, writer core.IssueWriter, session, statusSession *string, revision *int64) (projectControllerRecord, error) {
-	tx, err := s.Begin(ctx)
+func (s *Server) storeProjectController(ctx context.Context, key string, writer core.IssueWriter, session, statusSession *string, revision *int64) (legionwire.ProjectControllerRecord, error) {
+	tx, err := s.BeginProjectWrite(ctx, key)
 	if err != nil {
-		return projectControllerRecord{}, err
+		return legionwire.ProjectControllerRecord{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(key)); err != nil {
-		return projectControllerRecord{}, err
-	}
 	before, err := readProjectController(ctx, tx, key)
 	if err != nil {
-		return projectControllerRecord{}, err
+		return legionwire.ProjectControllerRecord{}, err
 	}
 	if revision != nil && before.Revision != nil {
 		if *revision < *before.Revision ||
 			(*revision == *before.Revision &&
 				(!core.StringPointersEqual(before.publishedSession, session) || !core.StringPointersEqual(before.publishedStatusSession, statusSession))) {
-			return before.projectControllerRecord, nil
+			return before.ProjectControllerRecord, nil
 		}
 	}
 	p0Changed := !core.StringPointersEqual(before.Session, session)
 	advanced := revision != nil && (before.Revision == nil || *revision > *before.Revision)
 	if !p0Changed && core.StringPointersEqual(before.StatusSession, statusSession) && !advanced {
-		return before.projectControllerRecord, nil
+		return before.ProjectControllerRecord, nil
 	}
-	var stored projectControllerRecord
+	var stored legionwire.ProjectControllerRecord
 	if err := tx.QueryRow(ctx, `
 		insert into project_controllers
 			(project_key, session, status_session, written_at, publication_revision, published_session, published_status_session)
@@ -167,7 +155,7 @@ func (s *Server) storeProjectController(ctx context.Context, key string, writer 
 				then excluded.published_status_session else project_controllers.published_status_session end
 		returning session, status_session, written_at, publication_revision
 	`, key, session, statusSession, p0Changed, revision).Scan(&stored.Session, &stored.StatusSession, &stored.WrittenAt, &stored.Revision); err != nil {
-		return projectControllerRecord{}, fmt.Errorf("store the controller of %s: %w", key, err)
+		return legionwire.ProjectControllerRecord{}, fmt.Errorf("store the controller of %s: %w", key, err)
 	}
 	if !p0Changed {
 		return stored, tx.Commit(ctx)
@@ -176,10 +164,10 @@ func (s *Server) storeProjectController(ctx context.Context, key string, writer 
 		PreviousSession: before.Session, Session: stored.Session, WrittenAt: *stored.WrittenAt,
 	}))
 	if err != nil {
-		return projectControllerRecord{}, err
+		return legionwire.ProjectControllerRecord{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return projectControllerRecord{}, err
+		return legionwire.ProjectControllerRecord{}, err
 	}
 	s.Publish(ctx, event)
 	return stored, nil

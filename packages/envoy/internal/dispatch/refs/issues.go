@@ -96,6 +96,15 @@ func issuesUnder(root, andRoot, andChild string) string {
   ) select key from subtree)`
 }
 
+// VisibleIssuesUnder walks the root and its descendants through issues the actor and viewer may read.
+func VisibleIssuesUnder(root, actorParam, viewerParam string) string {
+	seen := func(alias string) string {
+		return ` and ` + VisibleKind("issue", alias+".key", actorParam) +
+			` and ` + access.ProjectClause(alias+".project_key", viewerParam)
+	}
+	return issuesUnder(root, seen("issues"), seen("child"))
+}
+
 func IssueDescendants(ctx context.Context, q store.Queryer, who model.Actor, key string) ([]string, error) {
 	descendants := []string{}
 	if key == "" {

@@ -21,8 +21,8 @@ Every read then runs a container of that image ID, with `--cpus 1 --memory 512m`
 
 - For Claude Code, `/opt/legion/claude-code/package.json` pins the `@anthropic-ai/claude-code` that `.claude-code-pin` names, `/opt/legion/claude-code/package-lock.json` installs that version, and `/opt/legion/claude-envoy/dist/build-commit` is `HEAD`.
 
-- For Oh My Pi, the image's `dev.legion.omp-version` label is the full build `.omp-pin` pins, such as `18.18.6-sami.20261229-194819`.
-  `/opt/omp/bin/omp --version` prints `omp/` and that build's release, its version before any `-` suffix, since a fork build prints only `omp/18.18.6`.
+- For Oh My Pi, the image's `dev.legion.omp-version` label is the full build `.omp-pin` pins, such as `19.9.0-sami.20261231-143107`.
+  `/opt/omp/bin/omp --version` prints `omp/` and that same full build, such as `omp/19.9.0-sami.20261231-143107`.
   `/opt/legion/pi-envoy/dist/build-commit` is `HEAD`.
 
 A selection of both hosts makes six reads; Claude alone makes four and Oh My Pi alone three.
@@ -38,7 +38,6 @@ When Pi starts a rollback on the base image, its agent omits the candidate versi
 
 For a published test image, use the immutable digest from the workflow summary.
 Run `release.yaml` by hand from `main`, with `source_commit` set to the full commit, to build test images; the publisher on main publishes `test-<full commit SHA>` after that build succeeds.
-See `docs/deployment.md` for the release procedure.
 
 ```sh
 LEGION_E2E_IMAGE='ghcr.io/cybermonklabs/legion-worker@sha256:<digest>' \
@@ -120,6 +119,7 @@ The [access helper](lib/host-records-access.md) describes the credential rotatio
 ### Claude Code pod schedules
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`, `replacement-fence`, `queue-operation-only`.
+  These hold or refuse a step of the plugin or read its proof events, so they need an image whose plugin carries the proof hook; on another image they are refused with exit 2.
 
 - `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `nats-restore`, `answer-behind-a-proxy`.
   The first four run for a session message and for a person's message, and resume on a new pod and disk.

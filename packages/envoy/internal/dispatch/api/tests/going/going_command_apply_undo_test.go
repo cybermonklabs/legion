@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,8 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -148,7 +150,11 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 	})
 
 	t.Run("changed_item_requires_a_fresh_review_without_writing", func(t *testing.T) {
-		w := testserver.NewCommandWitness(t)
+		claimClock := clocktest.New(time.Now())
+		w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{
+			Store:           storetest.Open(t),
+			GoingClaimClock: claimClock,
+		})
 		issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original tide chart")
 		before := w.Issues(t)
 		path, client := w.Propose(t, "Rename the tide chart", apitest.E4Rename(t, issue, "Published tide chart"))
@@ -169,9 +175,34 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 			apitest.RequireCommandStatus(t, "re-review via PUT /api/v2/going-runs/{id}/plan-review", res, http.StatusOK)
 		}
 		w.Unchanged(t, afterBob)
-		claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "stale-review-witness"})
-		if err != nil || claim.Run != nil {
-			t.Fatalf("stale approval released work to a worker: %+v, %v", claim.Run, err)
+		type claimReply struct {
+			answer agentwire.ClaimAnswer
+			err    error
+		}
+		claimed := make(chan claimReply, 1)
+		go func() {
+			answer, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "stale-review-witness"})
+			claimed <- claimReply{answer: answer, err: err}
+		}()
+		const idleClaimWait = 25 * time.Second
+		deadlines := testwait.UntilBeforeAnswer(t, "the idle claim timer to arm", "the stale worker claim", claimed, func() ([]time.Time, bool) {
+			armed := claimClock.Armed()
+			return armed, len(armed) != 0
+		})
+		wantDeadline := claimClock.Now().Add(idleClaimWait)
+		if !slices.Equal(deadlines, []time.Time{wantDeadline}) {
+			t.Fatalf("worker claim timers = %v, want one at %v (idle wait %v)", deadlines, wantDeadline, idleClaimWait)
+		}
+		claimClock.Advance(idleClaimWait - time.Nanosecond)
+		select {
+		case early := <-claimed:
+			t.Fatalf("worker claim ended before its idle deadline: %+v, %v", early.answer.Run, early.err)
+		default:
+		}
+		claimClock.Advance(time.Nanosecond)
+		claim := testwait.Receive(t, "the stale worker claim to end at its idle deadline", claimed)
+		if claim.err != nil || claim.answer.Run != nil {
+			t.Fatalf("stale approval released work to a worker: %+v, %v", claim.answer.Run, claim.err)
 		}
 		fresh := w.ReadPlan(t, path)
 		if fresh.Version == shown.Version || fresh.State != "waiting" || len(fresh.Rows) != 1 || fresh.Rows[0].State != "waiting" {
@@ -183,6 +214,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		}
 		res = w.Review(t, path, fresh, apitest.CommandTick{Row: 0, Tick: true})
 		apitest.RequireCommandStatus(t, "approve the refreshed version", res, http.StatusOK)
+		claimClock.MoveAtEachArm(t)
 		apitest.ApplyCommandRows(t, client, fresh.Run, []int{0})
 		apitest.E4IssueTitle(t, w.Alice, issue, "", "Published tide chart")
 	})
@@ -272,7 +304,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		w.Unchanged(t, before)
 		read := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 		apitest.RequireCommandStatus(t, "read the run", read, http.StatusOK)
-		told := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, read).Plan
+		told := apitest.DecodeBody[going.GoingRunWithPlanForTest](t, read).Plan
 		if told == nil || told.Titles[child] != "Put the fare chart at the gangway" || told.Titles[destination] != "Passenger communications" ||
 			!strings.HasPrefix(told.Rows[0].Reason, "possible duplicate of ") || told.Rows[1].Reason != "Change 1 was not made, and this one needs it." {
 			t.Fatalf("the person is not told why the rows failed: %s", read.Body)
@@ -488,13 +520,50 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 	}
 }
 
+func TestARowThatOutwaitedItsLimitIsCarriedOutOnTheIssueThatItFindsThen(t *testing.T) {
+	t.Parallel()
+	w := newHeaderCommandWitness(t)
+	registry := metrics.New()
+	w.Db.Pool.RegisterTurnMetrics(registry)
+	*api.ServerGoingTurnLimitForTest(w.Server) = 200 * time.Millisecond
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry timetable")
+	const revised = "Approved ferry timetable"
+	path, client := w.Propose(t, "Rename the ferry timetable", apitest.E4Rename(t, issue, revised))
+	plan := w.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve the rename", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+	row := run.Rows[0]
+	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), issue)
+	ended := make(chan rowEnding, 1)
+	go func() {
+		answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+			Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+		ended <- rowEnding{answer, err}
+	}()
+	testwait.Until(t, "the busy issue to refuse a try of the row", func() (int, bool) {
+		select {
+		case early := <-ended:
+			t.Fatalf("the row ended while its issue was busy: HTTP %d %s, %v", early.answer.Status, early.answer.Body, early.err)
+		default:
+		}
+		refused := refusedTurns(t, registry, "expired")
+		return refused, refused >= 1
+	})
+	apitest.SeedExec(t, w.Db, "change a field that the row does not show", `update issues set assignee = 'bob', last_seq = last_seq + 1 where key = $1`, issue)
+	hold.Release()
+	if got := testwait.Receive(t, "the row to end", ended); got.err != nil || got.answer.Status != http.StatusOK {
+		t.Fatalf("the row on the changed issue answered HTTP %d %s, %v; want it carried out", got.answer.Status, got.answer.Body, got.err)
+	}
+	apitest.E4IssueTitle(t, w.Alice, issue, "", revised)
+}
+
 // A process carries out at most GoingCallSlots rows at once. Behind one busy issue each holds one
 // connection while its write waits, one more stands in line for the lock, and none is held once
 // every row waits for its next try.
 func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	t.Parallel()
-	const rows, runsPerPerson = apiMoveGoing.GoingCallSlotsForTest + 4, 3
-	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.MaxConns = 3 * apiMoveGoing.GoingCallSlotsForTest })
+	const rows, runsPerPerson = going.GoingCallSlotsForTest + 4, 3
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.MaxConns = 3 * going.GoingCallSlotsForTest })
 	w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Store: database})
 	registry := metrics.New()
 	w.Db.Pool.RegisterTurnMetrics(registry)
@@ -533,13 +602,13 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	}
 	testwait.Until(t, "each row that runs to wait with the one connection that guards its run, and one of them in Postgres with a second", func() (waitingRows, bool) {
 		now := waitingRows{w.Db.Pool.WritersInMemoryForTest(), w.Db.Pool.Stat().AcquiredConns()}
-		return now, now == waitingRows{apiMoveGoing.GoingCallSlotsForTest - 1, apiMoveGoing.GoingCallSlotsForTest + 1}
+		return now, now == waitingRows{going.GoingCallSlotsForTest - 1, going.GoingCallSlotsForTest + 1}
 	})
 	limits.Wait = 50 * time.Millisecond
 	w.Db.Pool.SetTurnLimitsForTest(limits)
 	testwait.Until(t, "the busy issue to refuse each row that runs", func() (int, bool) {
 		refused := refusedTurns(t, registry, "expired")
-		return refused, refused >= apiMoveGoing.GoingCallSlotsForTest
+		return refused, refused >= going.GoingCallSlotsForTest
 	})
 	awaitConnections(t, w.Db, "no row to hold a connection between two tries", 0)
 	hold.Release()
@@ -603,9 +672,66 @@ func TestTheNextRowWaitsForARowThatABusyIssueRefuses(t *testing.T) {
 	}
 }
 
+type undoCall struct{}
+
+type undoClock struct {
+	*clocktest.Fake
+	mu     sync.Mutex
+	pause  time.Time
+	limits atomic.Int32
+}
+
+func (c *undoClock) Sleep(ctx context.Context, d time.Duration) error {
+	if ctx.Value(undoCall{}) != nil {
+		ends := c.Now().Add(d)
+		c.mu.Lock()
+		c.pause = ends
+		c.mu.Unlock()
+	}
+	return c.Fake.Sleep(ctx, d)
+}
+
+func (c *undoClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	limited, cancel := c.Fake.WithTimeout(ctx, d)
+	return limited, c.counted(ctx, cancel)
+}
+
+func (c *undoClock) WithTimeoutCause(ctx context.Context, d time.Duration, cause error) (context.Context, context.CancelFunc) {
+	limited, cancel := c.Fake.WithTimeoutCause(ctx, d, cause)
+	return limited, c.counted(ctx, cancel)
+}
+
+func (c *undoClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	limited, cancel := c.Fake.WithDeadline(ctx, at)
+	return limited, c.counted(ctx, cancel)
+}
+
+func (c *undoClock) WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc) {
+	limited, cancel := c.Fake.WithDeadlineCause(ctx, at, cause)
+	return limited, c.counted(ctx, cancel)
+}
+
+func (c *undoClock) counted(ctx context.Context, cancel context.CancelFunc) context.CancelFunc {
+	if ctx.Value(undoCall{}) == nil {
+		return cancel
+	}
+	c.limits.Add(1)
+	ended := sync.OnceFunc(func() { c.limits.Add(-1) })
+	return func() {
+		cancel()
+		ended()
+	}
+}
+
+func (c *undoClock) pausesIn(armed []time.Time) (time.Time, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pause, slices.ContainsFunc(armed, c.pause.Equal)
+}
+
 type busyUndo struct {
 	testserver.CommandDocumentFixture
-	pauses   *clocktest.Fake
+	pauses   *undoClock
 	registry *metrics.Registry
 	hold     *lockstep.Hold
 	run      string
@@ -613,7 +739,7 @@ type busyUndo struct {
 
 func undoBehindABusyIssue(t *testing.T) busyUndo {
 	t.Helper()
-	pauses := clocktest.New(time.Now())
+	pauses := &undoClock{Fake: clocktest.New(time.Now())}
 	f := testserver.SeedCommandDocument(t, testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Clock: pauses}))
 	registry := metrics.New()
 	f.Db.Pool.RegisterTurnMetrics(registry)
@@ -626,9 +752,11 @@ func undoBehindABusyIssue(t *testing.T) busyUndo {
 	}
 }
 
-func (f busyUndo) pausing() []time.Time {
-	now := f.pauses.Now()
-	return slices.DeleteFunc(f.pauses.Armed(), func(at time.Time) bool { return !at.After(now) || at.After(now.Add(3*time.Second)) })
+func (f busyUndo) reverse(ctx context.Context) *httptest.ResponseRecorder {
+	answer := httptest.NewRecorder()
+	f.Alice.ServeHTTP(answer, httptest.NewRequest(http.MethodPut, f.run+"/reversal", nil).
+		WithContext(context.WithValue(ctx, undoCall{}, true)))
+	return answer
 }
 
 func TestAnUndoWhoseCallerLeavesWhileItWaitsIsNotCarriedOut(t *testing.T) {
@@ -639,7 +767,7 @@ func TestAnUndoWhoseCallerLeavesWhileItWaitsIsNotCarriedOut(t *testing.T) {
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		f.Alice.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, f.run+"/reversal", nil).WithContext(caller))
+		f.reverse(caller)
 	}()
 	testwait.Until(t, "the undo to pause after the busy issue refused a try (the tries refused, and the clock's timers)", func() (string, bool) {
 		select {
@@ -648,16 +776,18 @@ func TestAnUndoWhoseCallerLeavesWhileItWaitsIsNotCarriedOut(t *testing.T) {
 		default:
 		}
 		refused := refusedTurns(t, f.registry, "expired")
-		return fmt.Sprintf("%d refused, timers %v", refused, f.pauses.Armed()), refused >= 1 && len(f.pausing()) > 0
+		armed := f.pauses.Armed()
+		_, pauses := f.pauses.pausesIn(armed)
+		return fmt.Sprintf("%d refused, timers %v", refused, armed), refused >= 1 && pauses
 	})
 	leave()
 	testwait.Receive(t, "the undo to end once its caller left", ended)
 	awaitConnections(t, f.Db, "the undo whose caller left to hold no connection", 0)
-	if left := f.pausing(); len(left) > 0 {
-		t.Errorf("the undo whose caller left tries again at %v", left)
+	if again, pauses := f.pauses.pausesIn(f.pauses.Armed()); pauses {
+		t.Errorf("the undo whose caller left tries again at %v", again)
 	}
 	f.hold.Release()
-	f.pauses.Advance(core.GoingCallTimeForTest)
+	f.pauses.Advance(going.GoingCallTimeForTest)
 	f.RequireSuggestions(t, 1, 1)
 	apitest.RequireCommandStatus(t, "undo the run for a caller who stays", apitest.ReverseCommand(f.Alice, f.run), http.StatusOK)
 	f.RequireSuggestions(t, 1, 0)
@@ -670,7 +800,7 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 	f := undoBehindABusyIssue(t)
 	pauses, registry := f.pauses, f.registry
 	undone := make(chan *httptest.ResponseRecorder, 1)
-	go func() { undone <- apitest.ReverseCommand(f.Alice, f.run) }()
+	go func() { undone <- f.reverse(t.Context()) }()
 	still := func() {
 		select {
 		case early := <-undone:
@@ -686,14 +816,48 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 		})
 		testwait.Until(t, "the undo to pause before its next try (the clock's timers)", func() ([]time.Time, bool) {
 			still()
-			return f.pauses.Armed(), len(f.pausing()) > 0
+			armed := pauses.Armed()
+			_, waits := pauses.pausesIn(armed)
+			return armed, waits
 		})
 		awaitConnections(t, f.Db, "the undo to hold no connection between two tries", 0)
+		if limits := pauses.limits.Load(); limits != 0 {
+			t.Errorf("while the undo pauses, %d limits of its call run on the server's clock, want none", limits)
+		}
 		if try == 3 {
+			*api.ServerGoingTurnLimitForTest(f.Server) = 0
 			f.hold.Release()
 		}
-		pauses.Advance(core.GoingCallTimeForTest)
+		pauses.AdvanceWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) { return pauses.pausesIn(armed) })
 	}
 	apitest.RequireCommandStatus(t, "undo the run once its issue is free", testwait.Receive(t, "the undo to end", undone), http.StatusOK)
 	f.RequireSuggestions(t, 1, 0)
+}
+
+// The undo of a row that a later writer changed restores nothing and only keeps its receipt. A busy
+// issue refuses that write, and the undo answers the refusal.
+func TestTheUndoOfAChangedRowNamesTheRefusalOfABusyIssueInItsDocument(t *testing.T) {
+	t.Parallel()
+	w := newHeaderCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original tide chart")
+	path, client := w.Propose(t, "Rename the tide chart", apitest.E4Rename(t, issue, "Published tide chart"))
+	plan := w.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve the rename", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+	apitest.RequireCommandStatus(t, "Bob renames it after the run", apitest.DispatchRequest(t, w.Bob, http.MethodPatch, "/api/v2/issues/"+issue,
+		map[string]string{"title": "Bob's tide chart"}, ""), http.StatusOK)
+
+	limits := w.Db.Pool.TurnLimits()
+	waits := limits
+	waits.Wait = 100 * time.Millisecond
+	w.Db.Pool.SetTurnLimitsForTest(waits)
+	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), issue)
+	refused := apitest.ReverseCommand(w.Alice, path)
+	if code := apitest.RefusalCode(refused.Body.Bytes()); refused.Code != http.StatusTooManyRequests || code != apicode.EditQueueFull.Name() {
+		t.Errorf("the undo behind a busy issue answered HTTP %d %s, want 429 EDIT_QUEUE_FULL", refused.Code, refused.Body)
+	}
+	hold.Release()
+	w.Db.Pool.SetTurnLimitsForTest(limits)
+	apitest.RequireCommandStatus(t, "the same undo once its issue is free", apitest.ReverseCommand(w.Alice, path), http.StatusOK)
+	apitest.E4IssueTitle(t, w.Alice, issue, "", "Bob's tide chart")
 }

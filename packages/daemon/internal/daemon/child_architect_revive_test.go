@@ -416,7 +416,6 @@ func TestAStopThroughTheParentHoldsAFailedChildArchitectUntilTheChildsOwnTodo(t 
 			wantNoChildArchitectLaunch(rig, before.Token, calls)
 
 			resumeTheChild(rig)
-			registerTheRootsGateAgain(rig)
 			wantAdmittedChild(rig)
 			wantSlot(rig, doorChild, true)
 			drainChildArchitectRetry(rig, clock, due.Add(3*time.Minute))

@@ -9,7 +9,7 @@ diff --git a/packages/envoy/internal/fanout/route/gap.go b/packages/envoy/intern
  
  	"github.com/sjawhar/envoy/listenerwire/native"
  )
-@@ -49,7 +50,7 @@
+@@ -51,7 +52,7 @@
  		Kind:      KindProjectRemoved,
  		ListSeq:   firstSeq(removing),
  		Change:    judge.Change,

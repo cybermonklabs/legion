@@ -122,7 +122,7 @@ type Update struct {
 // Handler gets what the agent sends. Update, and Extension for a notification, are called one at a
 // time, in the order in which the agent sent them.
 //
-// A handler never calls Prompt, Load or Session.Close. Each of them waits until the
+// A handler never calls Prompt, Steer, Load or Session.Close. Each of them waits until the
 // handler has had what came before its answer, so it would wait for itself.
 type Handler interface {
 	// Update gets each session/update.
@@ -227,6 +227,9 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 // Agent is the agent's name, version and capabilities, as the agent stated them.
 func (c *Conn) Agent() acp.InitializeResponse { return c.agent }
 
+// Steers reports whether the agent offers steering, without which Steer fails with ErrNoSteering.
+func (c *Conn) Steers() bool { return c.steering }
+
 // Done closes when the connection ends. What the agent wrote before still comes, until its output ends
 // or the caller calls Close.
 func (c *Conn) Done() <-chan struct{} { return c.ended }
@@ -247,6 +250,18 @@ func (c *Conn) Err() error {
 func (c *Conn) Close() error {
 	c.end(errClosedByCaller)
 	return c.rw.Close()
+}
+
+// CancelTurn stops one turn of a session that Attach joined. The agent does nothing where another turn
+// runs, and gives no answer: the end of the turn shows the stop.
+func (c *Conn) CancelTurn(ctx context.Context, sessionID, turn string) error {
+	meta, err := metaOf(map[string]any{legionacp.KeyTurn: turn})
+	if err != nil {
+		return err
+	}
+	return c.tell(ctx, func(ctx context.Context) error {
+		return c.csc.Cancel(ctx, acp.CancelNotification{SessionId: acp.SessionId(sessionID), Meta: meta})
+	})
 }
 
 // Authenticate is called after Connect and before a session is used, where the agent asks for it.

@@ -1,5 +1,6 @@
 /** @stack real the sidebar's badges are counts the server computes over the issues and asks the row
- *  seeds, and the row asserts the exact set of requests the page makes of that server */
+ *  seeds, and the row asserts the exact set of requests the page makes of that server; another row
+ *  creates an issue on the server while a page is open */
 import { createAsk, createIssue, createProject } from "./api";
 import { apiPath } from "./api-path";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
@@ -52,7 +53,7 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
     }
     const navigation = page.getByRole("navigation", { name: "Navigation" });
     await expect(navigation.getByRole("link", { name: "Inbox" })).toContainText("3");
-    await expect(navigation.getByRole("heading", { name: "Pinned" })).toHaveCount(0);
+    await expect(navigation.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
     await expect(navigation.locator('a[href="/projects/CORE"]')).toContainText("2");
     await expect(navigation.locator('a[href="/projects/OPS"]')).toContainText("1");
     await expect(navigation.getByRole("link", { name: "Settings" })).toBeVisible();
@@ -112,4 +113,35 @@ test("the sidebar navigation box makes no unnamed Tab stop @firefox", async ({ b
   } finally {
     await context.close();
   }
+});
+
+test("an issue created after its page said that it was not found is there when the reader goes back", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await createIssue({ project: "CORE", title: "The first issue" });
+  const absent = page.getByRole("heading", { name: "Issue not found" });
+  let withheld = 0;
+  await page.routeWebSocket(
+    (url) => url.pathname === "/ws/live",
+    (socket) => {
+      const server = socket.connectToServer();
+      server.onMessage((message) => {
+        if (String(message).includes('"issue.created"')) withheld += 1;
+        else socket.send(message);
+      });
+    }
+  );
+  await page.goto("/issues/CORE-2");
+  await expect(absent).toBeVisible();
+  await page.getByRole("link", { name: "Back to inbox" }).click();
+  await expect(absent).toHaveCount(0);
+
+  const created = await createIssue({ project: "CORE", title: "The second issue" });
+  expect(created.key).toBe("CORE-2");
+  await expect.poll(() => withheld, "the live feed tells of the new issue").toBeGreaterThan(0);
+  await page.goBack();
+  await expect(page).toHaveTitle("CORE-2 · The second issue · Dispatch");
+  await expect(page.getByRole("tablist", { name: "Issue detail" })).toBeVisible();
+  await expect(absent).toHaveCount(0);
 });

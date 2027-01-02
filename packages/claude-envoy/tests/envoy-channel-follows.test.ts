@@ -4,7 +4,7 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { FOLLOW_NOT_SAVED } from "@legion/envoy-client/delivery-ledger"
 import type { DispatchClient, UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
-import { type HostRecord, hostRecord } from "@legion/envoy-client/host/records"
+import { type HostRecord, hostRecord, type Unavailable } from "@legion/envoy-client/host/records"
 import { createEnvoyClient, EnvoyApiError, type EnvoyClient } from "@legion/envoy-client/transport"
 import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -44,6 +44,7 @@ isolatePaneEnvironment()
 
 const scratchState = useScratchState()
 const SESSION = "ses_follows"
+const DIRECT = legacyAgentSubject(SESSION)
 const NEXT = "ses_next"
 const TEAM = "notifications.team.deploys"
 const OTHER_TEAM = "notifications.team.reviews"
@@ -95,6 +96,7 @@ function listener(rows: Readonly<Record<string, readonly string[]>> = {}) {
     releasable: (next: boolean) => {
       releasable = next
     },
+    lateSubscribe: (sessionID: string, topic: string) => row(sessionID).add(topic),
     holds: (sessionID: string) => [...row(sessionID)],
     of: (sessionID: string) => registrations.filter((each) => each.sessionID === sessionID),
   }
@@ -186,26 +188,34 @@ const REQUEST: UnsubscribeRequest = {
   requested_at: "2026-12-30T12:00:00Z",
 }
 const ALICE = { kind: "user", id: "alice" }
-const REMOVAL = {
-  subject: legacyAgentSubject(SESSION),
-  seq: 1,
+const removalMail = (
+  eventId: string,
+  seq: number,
+  topics: readonly string[],
+  askedAt = Date.now(),
+) => ({
+  subject: DIRECT,
+  seq,
   raw: JSON.stringify({
-    event_id: REQUEST.event_id,
+    event_id: eventId,
     source: "dispatch",
-    source_event_id: "7",
-    topic: legacyAgentSubject(SESSION),
-    dedupe_key: REQUEST.event_id,
+    source_event_id: String(seq),
+    topic: DIRECT,
+    dedupe_key: eventId,
     issued_at: Date.now(),
     payload_summary: "CORE-2 subscription removed",
     payload: JSON.stringify({
       issue_key: "CORE-2",
       type: "subscription.removed",
+      created_at: new Date(askedAt).toISOString(),
       actor: ALICE,
-      payload: { session_id: SESSION, by: ALICE, topics: REQUEST.topics },
+      payload: { session_id: SESSION, by: ALICE, topics },
     }),
   }),
-  reply: "_INBOX.removal",
-}
+  reply: `_INBOX.${eventId}`,
+})
+const removalAt = (askedAt: number) => removalMail(REQUEST.event_id, 1, REQUEST.topics, askedAt)
+const REMOVAL_REPLY = `_INBOX.${REQUEST.event_id}`
 
 const issueTopics = (topics: readonly string[] = []): readonly string[] =>
   ISSUE_TOPICS.filter((topic) => topics.includes(topic))
@@ -253,15 +263,16 @@ function unsubscribing(
 }
 
 function heldFollowSaves(configDir: string) {
-  const held: PromiseWithResolvers<void>[] = []
+  const refused: Unavailable = { kind: "unavailable", reason: "the store refuses the held save" }
+  const held: PromiseWithResolvers<Unavailable | undefined>[] = []
   let isHolding = false
   let isOpen = false
-  const turnOf = async (batch: readonly HostRecord[]): Promise<void> => {
+  const turnOf = async (batch: readonly HostRecord[]): Promise<Unavailable | undefined> => {
     isHolding ||= batch.some(({ kind }) => kind === "removal")
     if (!isHolding || isOpen || !batch.some(({ kind }) => kind === "follow-change")) return
-    const turn = Promise.withResolvers<void>()
+    const turn = Promise.withResolvers<Unavailable | undefined>()
     held.push(turn)
-    await turn.promise
+    return await turn.promise
   }
   const open: OpenHostRecords = async ({ binding, listenerTopics, steps }) => {
     const records = createClaudeHostRecords({ binding, configDir, steps })
@@ -275,12 +286,10 @@ function heldFollowSaves(configDir: string) {
     const heldRecords: typeof records = {
       ...records,
       async append(address, batch) {
-        await turnOf(batch)
-        return await records.append(address, batch)
+        return (await turnOf(batch)) ?? (await records.append(address, batch))
       },
       async appendIf(address, batch, may) {
-        await turnOf(batch)
-        return await records.appendIf(address, batch, may)
+        return (await turnOf(batch)) ?? (await records.appendIf(address, batch, may))
       },
     }
     return { kind: "found", value: { records: heldRecords, view: view.value } }
@@ -294,20 +303,28 @@ function heldFollowSaves(configDir: string) {
       isHolding = true
     },
     reached: (save: string) => waitFor(async () => held.length > 0, save),
-    letThrough: () => held.shift()?.resolve(),
+    letThrough: () => held.shift()?.resolve(undefined),
+    refuse: () => {
+      for (const turn of held.splice(0)) turn.resolve(refused)
+    },
     open: () => {
       isOpen = true
-      for (const turn of held.splice(0)) turn.resolve()
+      for (const turn of held.splice(0)) turn.resolve(undefined)
     },
   }
 }
 
-async function listBehindTheClaim() {
+const UNTIL_SAVED = { savesAtStopMs: 600_000 } as const
+
+async function listBehindTheClaim(extra: Parameters<typeof sessionOptions>[2] = {}) {
   const { directory, registry, options, open } = unsubscribing(async () => [])
   registry.releasable(false)
   const saves = heldFollowSaves(directory)
   const nats = new FakeNats()
-  const session = await startChannelSession({ ...options(nats), hostRecords: saves.hostRecords })
+  const session = await startChannelSession({
+    ...options(nats, extra),
+    hostRecords: saves.hostRecords,
+  })
   const end = async () => {
     saves.open()
     await session.shutdown()
@@ -322,7 +339,7 @@ async function listBehindTheClaim() {
     }
   }
   try {
-    nats.emitRelay(SESSION, REMOVAL)
+    nats.emitRelay(SESSION, removalAt(Date.now()))
     await saves.reached("the save of the claim")
     const other = session.follow([TEAM])
     await settled()
@@ -349,7 +366,10 @@ async function listMadeBeforeTheClaim() {
 
 const CHANGES = ["follow", "unfollow"] as const
 
-async function changeBehindASave(change: (typeof CHANGES)[number]) {
+async function changeBehindASave(
+  change: (typeof CHANGES)[number],
+  ending: Parameters<typeof sessionOptions>[2] = {},
+) {
   const directory = scratchState()
   const handoff = sessionHandoffFile(directory, 7704)
   await writeSessionHandoff(handoff, SESSION)
@@ -368,11 +388,13 @@ async function changeBehindASave(change: (typeof CHANGES)[number]) {
         ...extra,
       }),
     )
-  const session = await start(listener(), {
+  const first = listener()
+  const session = await start(first, {
     connection: nats,
     handoffPid: 7704,
     heartbeatMs: 25,
     startSignal: stopping.signal,
+    ...ending,
   })
   const stop = async (): Promise<void> => {
     stopping.abort()
@@ -389,7 +411,14 @@ async function changeBehindASave(change: (typeof CHANGES)[number]) {
       stop,
       waiting,
       async clear() {
+        if (change === "unfollow") {
+          await waitFor(
+            async () => first.releases.some((topics) => topics.includes(TEAM)),
+            "the release of the unfollow at the listener",
+          )
+        }
         await writeSessionHandoff(handoff, NEXT)
+        if (change === "unfollow") saves.refuse()
         await waitFor(
           async () => nats.subscriptions.has(deliverSubject(NEXT)),
           "the relay of the next session",
@@ -414,7 +443,10 @@ test.each(
 )(
   "$change that waits behind a running save as a $end comes holds at the next start",
   async ({ change, end }) => {
-    const { saves, clear, stop, topicsAtTheNextStart } = await changeBehindASave(change)
+    const { saves, clear, stop, topicsAtTheNextStart } = await changeBehindASave(
+      change,
+      UNTIL_SAVED,
+    )
     try {
       if (end === "/clear") await clear()
     } finally {
@@ -458,8 +490,8 @@ test.each(["as a message", "in Dispatch's list at the start"] as const)(
     try {
       if (!isListed) {
         expect(issueTopics(registry.registrations.at(-1)?.topics)).toEqual(ISSUE_TOPICS)
-        nats.emitRelay(SESSION, REMOVAL)
-        expect(await nats.settled(REMOVAL.reply)).toBe("done")
+        nats.emitRelay(SESSION, removalAt(Date.now()))
+        expect(await nats.settled(REMOVAL_REPLY)).toBe("done")
       }
       await reported()
       expect(issueTopics(registry.holds(SESSION))).toEqual([])
@@ -488,7 +520,7 @@ test("an unsubscribe ends a follow in the other spelling of its topic, also afte
   try {
     await session.follow([`${other}.>`])
     expect(session.topics()).toEqual(expect.arrayContaining([other, `${other}.>`]))
-    nats.emitRelay(SESSION, REMOVAL)
+    nats.emitRelay(SESSION, removalAt(Date.now()))
     await reported()
     expect(session.topics()).toEqual([legacyAgentSubject(SESSION)])
   } finally {
@@ -499,6 +531,53 @@ test("an unsubscribe ends a follow in the other spelling of its topic, also afte
   try {
     expect(next.topics()).toEqual([legacyAgentSubject(SESSION)])
     expect(registry.holds(SESSION)).toEqual([legacyAgentSubject(SESSION)])
+  } finally {
+    await next.shutdown()
+  }
+})
+
+test("an unfollow stays owed when an older one of the same topic is answered after it was asked", async () => {
+  const directory = scratchState()
+  const registry = listener()
+  const olderAnswer = Promise.withResolvers<void>()
+  let calls = 0
+  const client: FakeClient = {
+    ...registry.client,
+    unsubscribe: async (input) => {
+      calls += 1
+      if (calls > 1) throw new Error("listener unavailable")
+      await registry.client.unsubscribe(input)
+      await olderAnswer.promise
+    },
+  }
+  const start = (at: FakeClient) =>
+    startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+        connection: new FakeNats(),
+        notifier: new FakeNotifier(),
+        client: at,
+      }),
+    )
+  const session = await start(client)
+  try {
+    await session.follow([TEAM])
+    const older = session.unfollow([TEAM])
+    await waitFor(async () => calls === 1, "the older unfollow at the listener")
+    const again = session.follow([TEAM])
+    const newer = session.unfollow([TEAM])
+    registry.lateSubscribe(SESSION, TEAM)
+    olderAnswer.resolve()
+    await Promise.all([older, again])
+    expect((await newer).registration_error).toBe("listener unavailable")
+  } finally {
+    await session.shutdown()
+  }
+  expect(registry.holds(SESSION)).toContain(TEAM)
+
+  const next = await start(registry.client)
+  try {
+    await waitFor(async () => !registry.holds(SESSION).includes(TEAM), "the owed release")
+    expect(next.topics()).toEqual([legacyAgentSubject(SESSION)])
   } finally {
     await next.shutdown()
   }
@@ -527,7 +606,7 @@ test("a refused unsubscribe whose notice could not be shown is told at the next 
   const nats = new FakeNats()
   const session = await start(nats, false)
   try {
-    nats.emitRelay(SESSION, REMOVAL)
+    nats.emitRelay(SESSION, removalAt(Date.now()))
     await waitFor(async () => told.length > 0, "the notice of the refusal")
   } finally {
     await session.shutdown()
@@ -548,7 +627,7 @@ test("an unsubscribe that a stop cuts off before the listener's answer brings th
   const nats = new FakeNats()
   const session = await open(nats)
   try {
-    nats.emitRelay(SESSION, REMOVAL)
+    nats.emitRelay(SESSION, removalAt(Date.now()))
     await waitFor(async () => registry.releases.length > 0, "the unsubscribe at the listener")
   } finally {
     await session.shutdown()
@@ -577,7 +656,7 @@ test("an unsubscribe that a stop cuts off leaves a follow made since, also at th
   const nats = new FakeNats()
   const session = await open(nats)
   try {
-    nats.emitRelay(SESSION, REMOVAL)
+    nats.emitRelay(SESSION, removalAt(Date.now()))
     await waitFor(async () => registry.releases.length > 0, "the unsubscribe at the listener")
     await session.follow(REQUEST.topics)
   } finally {
@@ -614,7 +693,7 @@ test("a list of follows that waited behind the save of an unsubscribe brings the
 })
 
 test("a list of follows that a stop saves behind the save of an unsubscribe brings the topic back at no later start", async () => {
-  const { topicsAtTheNextStart, end } = await listBehindTheClaim()
+  const { topicsAtTheNextStart, end } = await listBehindTheClaim(UNTIL_SAVED)
   await end()
   const topics = await topicsAtTheNextStart()
   expect(topics).toContain(TEAM)
@@ -636,6 +715,34 @@ test("a follow made again while such a list is in its save is there at the next 
   }
 })
 
+test("a topic whose own name waits behind another save stays when a person removes its wide form", async () => {
+  const { directory, registry, options } = unsubscribing(async () => [])
+  const saves = heldFollowSaves(directory)
+  const nats = new FakeNats()
+  const session = await startChannelSession({ ...options(nats), hostRecords: saves.hostRecords })
+  try {
+    expect(issueTopics(session.topics())).toEqual(ISSUE_TOPICS)
+    saves.hold()
+    const other = session.follow([TEAM])
+    await saves.reached("the save of the other follow")
+    const named = session.follow([ISSUE])
+    nats.emitRelay(SESSION, removalAt(Date.now()))
+    await settled()
+    saves.open()
+    await Promise.all([other, named])
+    expect(await nats.settled(REMOVAL_REPLY)).toBe("done")
+    expect(issueTopics(session.topics())).toEqual([ISSUE])
+    await waitFor(
+      async () => !registry.holds(SESSION).includes(ISSUE_WIDE),
+      "the removal to reach the listener's record",
+    )
+    expect(issueTopics(registry.holds(SESSION))).toEqual([ISSUE])
+  } finally {
+    saves.open()
+    await session.shutdown()
+  }
+})
+
 test("a terminal that hears late of an unsubscribe keeps the narrower follow that another one made since", async () => {
   const { registry, open, reported } = unsubscribing(async () => [])
   const nats = new FakeNats()
@@ -644,13 +751,13 @@ test("a terminal that hears late of an unsubscribe keeps the narrower follow tha
   const session = await open(nats)
   const late = await open(lateNats, { notifier })
   try {
-    nats.emitRelay(SESSION, REMOVAL)
-    expect(await nats.settled(REMOVAL.reply)).toBe("done")
+    nats.emitRelay(SESSION, removalAt(Date.now()))
+    expect(await nats.settled(REMOVAL_REPLY)).toBe("done")
     await reported()
     await session.follow([ISSUE])
 
-    lateNats.emitRelay(SESSION, REMOVAL)
-    expect(await lateNats.settled(REMOVAL.reply)).toBe("done")
+    lateNats.emitRelay(SESSION, removalAt(Date.now()))
+    expect(await lateNats.settled(REMOVAL_REPLY)).toBe("done")
     await late.follow([TEAM])
     const topics = registry.registrations.at(-1)?.topics
     expect(topics).toContain(TEAM)
@@ -684,8 +791,8 @@ test("an unsubscribe that waits behind a registration ends no follow made in the
     isHeld = true
     const other = session.follow([TEAM])
     await reached.promise
-    nats.emitRelay(SESSION, REMOVAL)
-    expect(await nats.settled(REMOVAL.reply)).toBe("done")
+    nats.emitRelay(SESSION, removalAt(Date.now()))
+    expect(await nats.settled(REMOVAL_REPLY)).toBe("done")
     const again = session.follow(REQUEST.topics)
     await settled()
     registered.resolve()
@@ -795,6 +902,75 @@ test("a post owed on a topic that only the listener's row holds is shown after a
     await session.shutdown()
   }
 })
+
+testOnBothPaths(
+  "a start takes out a topic that a late call put back on the listener's row after the session left it",
+  async (optionsOn) => {
+    const directory = scratchState()
+    const registry = listener()
+    const start = () =>
+      startChannelSession(
+        optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+          connection: new FakeNats(),
+          notifier: new FakeNotifier(),
+          client: registry.client,
+        }),
+      )
+    const first = await start()
+    await first.follow([TEAM, OTHER_TEAM])
+    await first.unfollow([TEAM])
+    await first.shutdown()
+    registry.lateSubscribe(SESSION, TEAM)
+
+    const before = registry.registrations.length
+    const second = await start()
+    try {
+      const registered = registry.registrations.slice(before).flatMap(({ topics }) => topics)
+      expect(registered).toContain(OTHER_TEAM)
+      expect(registered).not.toContain(TEAM)
+      expect(second.topics()).not.toContain(TEAM)
+      expect(registry.holds(SESSION)).not.toContain(TEAM)
+    } finally {
+      await second.shutdown()
+    }
+  },
+)
+
+testOnBothPaths(
+  "the first start after an older plugin keeps a follow that only the listener's row holds, and the next start takes out what came there since",
+  async (optionsOn) => {
+    const directory = scratchState()
+    await writeReplayState(replayStateFile(directory, SESSION), {
+      ledger: [],
+      state: { topics: [TEAM] },
+    })
+    const putBack = "notifications.team.put-back"
+    const registry = listener({ [SESSION]: [legacyAgentSubject(SESSION), TEAM, OTHER_TEAM] })
+    const start = () =>
+      startChannelSession(
+        optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+          connection: new FakeNats(),
+          notifier: new FakeNotifier(),
+          client: registry.client,
+        }),
+      )
+    const first = await start()
+    expect(first.topics()).toEqual(expect.arrayContaining([TEAM, OTHER_TEAM]))
+    expect(registry.releases).toEqual([])
+    await first.shutdown()
+    registry.lateSubscribe(SESSION, putBack)
+
+    const second = await start()
+    try {
+      expect(second.topics()).toEqual(expect.arrayContaining([TEAM, OTHER_TEAM]))
+      expect(second.topics()).not.toContain(putBack)
+      expect(registry.releases).toEqual([[putBack]])
+      expect(registry.holds(SESSION)).toEqual(expect.arrayContaining([TEAM, OTHER_TEAM]))
+    } finally {
+      await second.shutdown()
+    }
+  },
+)
 
 testOnBothPaths(
   "a remembered topic shows the posts it is owed: from its saved time, or from any time where none was saved",
@@ -1111,7 +1287,6 @@ testOnBothPaths(
   },
 )
 
-const DIRECT = legacyAgentSubject(SESSION)
 const WIDE = `${TEAM}.>`
 
 function followingSession(optionsOn: OptionsOn, posted = TEAM) {
@@ -1157,28 +1332,9 @@ function followingSession(optionsOn: OptionsOn, posted = TEAM) {
         post: (seq) =>
           delivered(nats, notifier, { session: SESSION, topic: posted, seq, at: Date.now() }),
         personRemoves: async (seq, topics) => {
-          const reply = `_INBOX.removal.${seq}`
-          const by = { kind: "user", id: "alice" }
-          nats.emitRelay(SESSION, {
-            subject: DIRECT,
-            seq,
-            raw: JSON.stringify({
-              event_id: `evt-removal-${seq}`,
-              source: "dispatch",
-              topic: DIRECT,
-              issued_at: Date.now(),
-              payload_summary: "subscription removed",
-              payload: JSON.stringify({
-                issue_key: "DSP-1",
-                type: "subscription.removed",
-                actor: by,
-                payload: { session_id: SESSION, by, topics },
-              }),
-            }),
-            reply,
-            storedAt: new Date().toISOString(),
-          })
-          expect(await nats.settled(reply)).toBe("done")
+          const mail = removalMail(`dispatch-${seq}`, seq, topics)
+          nats.emitRelay(SESSION, mail)
+          expect(await nats.settled(mail.reply)).toBe("done")
           await waitFor(
             async () => !topics.some((topic) => holds(SESSION).includes(topic)),
             "the removal to reach the listener's record",
@@ -1264,6 +1420,36 @@ testOnBothPaths(
   },
 )
 
+testOnBothPaths(
+  "a topic that the agent ended stays off the listener's row while its wide form is followed, and after that ends",
+  async (optionsOn) => {
+    const { listed, run } = followingSession(optionsOn)
+    await run(async ({ session }) => {
+      await session.follow([WIDE])
+      expect(await session.unfollow([TEAM])).toEqual({ removed: [TEAM], kept: [] })
+      await session.follow([OTHER_TEAM])
+      expect(listed()).not.toContain(TEAM)
+      expect(await session.unfollow([WIDE])).toEqual({ removed: [WIDE], kept: [] })
+      expect(listed()).toEqual([DIRECT, OTHER_TEAM])
+    })
+  },
+)
+
+testOnBothPaths(
+  "a topic followed in two spellings ends in both, here and at the listener, when the agent ends one",
+  async (optionsOn) => {
+    const full = "notifications.dispatch.issue.CORE.CORE-2"
+    const { released, run } = followingSession(optionsOn)
+    await run(async ({ session }) => {
+      await session.follow([ISSUE, full])
+      expect(await session.unfollow([ISSUE])).toEqual({ removed: [ISSUE, full], kept: [] })
+      expect(released).toEqual([[ISSUE, full]])
+      expect(await session.unfollow([full])).toEqual({ removed: [], kept: [] })
+      expect(released).toEqual([[ISSUE, full]])
+    })
+  },
+)
+
 test("without records, a topic's own name holds while the process runs, and no file keeps it", async () => {
   const { directory, listed, released, run } = followingSession(optionsWithoutRecords)
   await run(async ({ session, personRemoves, post }) => {
@@ -1339,3 +1525,58 @@ test("a topic that a build without names removed and followed again goes with it
     expect(await session.unfollow([WIDE])).toEqual({ removed: [TEAM, WIDE], kept: [] })
   })
 })
+
+test.each([
+  ["while the first save still runs", true],
+  ["after the first save", false],
+] as const)(
+  "a follow made again %s keeps its own time, so a removal from before it does not end it after a restart",
+  async (_, isHeld) => {
+    const { directory, registry, options } = unsubscribing(async () => [])
+    const saves = heldFollowSaves(directory)
+    const real = Date.now
+    let ahead = 0
+    const clock = spyOn(Date, "now").mockImplementation(() => real() + ahead)
+    try {
+      const session = await startChannelSession({
+        ...options(new FakeNats()),
+        hostRecords: saves.hostRecords,
+      })
+      let removedAt = 0
+      try {
+        await session.unfollow([ISSUE, ISSUE_WIDE])
+        if (isHeld) saves.hold()
+        const first = session.follow([ISSUE_WIDE])
+        if (isHeld) await saves.reached("the save of the first follow")
+        else await first
+        const ended = session.unfollow([ISSUE, ISSUE_WIDE])
+        if (!isHeld) await ended
+        ahead = 60_000
+        removedAt = Date.now()
+        ahead = 120_000
+        const again = session.follow([ISSUE_WIDE])
+        await settled()
+        saves.open()
+        await Promise.all([first, ended, again])
+        expect(issueTopics(session.topics())).toEqual(ISSUE_TOPICS)
+      } finally {
+        saves.open()
+        await session.shutdown()
+      }
+      const nats = new FakeNats()
+      const next = await startChannelSession(options(nats))
+      try {
+        expect(issueTopics(next.topics())).toEqual(ISSUE_TOPICS)
+        nats.emitRelay(SESSION, removalAt(removedAt))
+        expect(await nats.settled(REMOVAL_REPLY)).toBe("done")
+        await settled()
+        expect(issueTopics(next.topics())).toEqual(ISSUE_TOPICS)
+        expect(issueTopics(registry.holds(SESSION))).toEqual(ISSUE_TOPICS)
+      } finally {
+        await next.shutdown()
+      }
+    } finally {
+      clock.mockRestore()
+    }
+  },
+)

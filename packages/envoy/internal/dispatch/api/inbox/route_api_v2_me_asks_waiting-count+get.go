@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/asks/waiting-count", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/me/asks/waiting-count", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Read:  core.ReadNoHistory,
 		Description: "The number of open asks waiting on the caller (the person scope), by the rule the web app " +
 			"applies to the rows of GET /api/v1/inbox (waitingOnYou): an ask the Inbox lists - open, on an open issue " +
@@ -20,8 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The Inbox number adds the caller's credential requests that await a decision and their unread threads " +
 			"(GET /api/v1/me/replies). A snooze that ends moves the count at the next read.",
 		Handler:  (&Server{Server: s}).getAsksWaitingCount,
-		Resource: "waiting-count", Kind: core.KindReportForAPI,
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.AsksWaitingCount{}},
+		Resource: "waiting-count", Kind: routing.KindReport,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: AsksWaitingCount{}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

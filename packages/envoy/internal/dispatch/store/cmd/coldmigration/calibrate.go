@@ -7,7 +7,9 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -19,20 +21,24 @@ import (
 const tailFiles = 300
 
 func calibrate(ctx context.Context, serverURL, file, commit, job, runner string, stdout, stderr io.Writer) int {
+	before := lastMinuteOf(readProc("loadavg"))
 	record, tail, err := measure(ctx, serverURL)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "calibration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
-	record.Commit, record.Job, record.Runner, record.Race = commit, job, runner, raceDetector
+	record.Commit, record.Job, record.Runner, record.Processor, record.Load, record.Race = commit, job, runner, processorOf(readProc("cpuinfo")), before, raceDetector
 	for _, line := range []string{
 		fmt.Sprintf("the newest baseline of %s is %s", commit, record.Baseline),
 		fmt.Sprintf("the runner class is %s; the race detector is on: %t", record.Runner, record.Race),
+		fmt.Sprintf("the processor is %s, and the process can use %d of its CPUs", record.Processor, runtime.NumCPU()),
+		fmt.Sprintf("the load average before the measurement was %s", record.Load),
 		fmt.Sprintf("the set as built: %d migrations in %s s, %d blocks", record.Set.Files, seconds(record.Set.Time), record.Set.Blocks),
 		fmt.Sprintf("the whole set without its baselines: %d files in %s s, %d blocks", record.Replay.Files, seconds(record.Replay.Time), record.Replay.Blocks),
 		fmt.Sprintf("its newest %d files, %d to %d: %s s, %d blocks", record.Newest.Files, tail[0].Version, tail[len(tail)-1].Version, seconds(record.Newest.Time), record.Newest.Blocks),
 		fmt.Sprintf("c = %s s a block", strconv.FormatFloat(record.Cost(), 'g', -1, 64)),
-		fmt.Sprintf("the 12 s figure is %d blocks; the 20 s figure is %d blocks", record.Figure(12), record.Figure(20)),
+		fmt.Sprintf("the figures count each time %.3f times, for a machine as slow as those of ci", record.LoadFactor()),
+		fmt.Sprintf("the %d s figure is %d blocks; the %d s figure is %d blocks", calibration.Mark, record.Figure(calibration.Mark), calibration.Limit, record.Figure(calibration.Limit)),
 	} {
 		_, _ = fmt.Fprintf(stdout, "calibration: %s\n", line)
 	}
@@ -113,6 +119,31 @@ func onScratch(ctx context.Context, serverURL string, use func(testdb.Scratch) e
 	}
 	defer func() { err = errors.Join(err, scratch.Drop(ctx, serverURL)) }()
 	return use(scratch)
+}
+
+func processorOf(cpuinfo string) string {
+	for line := range strings.Lines(cpuinfo) {
+		if name, model, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(name) == "model name" {
+			return strings.TrimSpace(model)
+		}
+	}
+	return "unknown"
+}
+
+func lastMinuteOf(loadavg string) string {
+	lastMinute, _, ok := strings.Cut(loadavg, " ")
+	if !ok {
+		return "unknown"
+	}
+	return lastMinute
+}
+
+func readProc(name string) string {
+	text, err := os.ReadFile("/proc/" + name)
+	if err != nil {
+		return ""
+	}
+	return string(text)
 }
 
 func seconds(d time.Duration) string {

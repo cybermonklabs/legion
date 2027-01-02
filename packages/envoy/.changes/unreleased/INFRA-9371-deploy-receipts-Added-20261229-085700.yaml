@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A deploy post can carry the Apply receipt its verifier proved: the origin repository, run, attempt and record key of that Apply, and the digest of the archive read. That key holds one deploys row for ever, so a retry, a reapply of the same commit and a late arrival each resolve to their own row instead of collapsing. Each program's current build is a stored pointer that a later Apply completion moves and nothing moves back: an earlier or tied Apply is kept as history with its order outcome, owes no fan-out and changes no live check. The deploy reads answer the row one durable key names, with that key and the outcome. The receipt writes and the pointer reads turn on together, for every server, when an operator runs `envoy-dispatch deploy-pointer switch --reconcile`; before that the build records and reads deploys as the release before it does.
+time: 2026-12-29T08:57:00Z
+custom:
+  Issue: INFRA-9371

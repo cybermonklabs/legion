@@ -53,17 +53,14 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		}
 		if check != nil {
 			lost := fmt.Sprintf("production check look %d lost its %s", check.Looks, check.Role)
-			if check.LookOpen {
-				err = e.endFailedLook(ctx, tx, check)
-			} else {
+			if !check.LookOpen {
 				lost = fmt.Sprintf("production check of %s lost its %s after look %d ended", issue.Key, check.Role, check.Looks)
-				err = e.failedBetweenLooks(ctx, tx, check)
 			}
-			if err != nil {
+			if err := e.closeCheck(ctx, tx, check, record.CheckNotRun); err != nil {
 				return intake.Result{}, err
 			}
 			return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{
-				Kind: "worker-died", Role: fact.Role, Reason: lost + ": " + checkRoleFailedReason(fact, *check, record.VerificationParked(*issue)),
+				Kind: "worker-died", Role: fact.Role, Reason: lost + ": " + checkRoleFailedReason(fact, *check),
 			})
 		}
 	}
@@ -121,14 +118,27 @@ func (e *Engine) childArchitectFailed(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil || !wanted {
 		return err
 	}
+	s, err := e.standingScope(ctx, tx, issue)
+	if err != nil || stoppedAtAcceptance(s) {
+		return err
+	}
 	if err := e.forgetOwnerTold(ctx, tx, issue); err != nil {
 		return err
 	}
-	failed := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: issue.Phase, Failure: noticeFailure(fact),
-		Reason:                ChildArchitectFailureReason(issue.Key),
-		ChildArchitectFailure: &record.ChildArchitectFailure{Generation: issue.Generation, Launch: fact.Launch}}
-	if err := e.notice(ctx, tx, issue.Key, failed); err != nil {
-		return err
+	told := false
+	if _, accepting := ownersAcceptance(s); !accepting {
+		told, err = e.tellTaskWorkersTheOwner(ctx, tx, issue, "failed", failedClaimFields(issue, fact))
+		if err != nil {
+			return err
+		}
+	}
+	if !told {
+		failed := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: issue.Phase, Failure: noticeFailure(fact),
+			Reason:                ChildArchitectFailureReason(issue.Key),
+			ChildArchitectFailure: &record.ChildArchitectFailure{Generation: issue.Generation, Launch: fact.Launch}}
+		if err := e.notice(ctx, tx, issue.Key, failed); err != nil {
+			return err
+		}
 	}
 	_, err = e.queueFailedChildArchitect(ctx, tx, issue, run)
 	return err

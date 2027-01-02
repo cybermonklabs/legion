@@ -281,7 +281,7 @@ func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &epochStore{epoch: 1}
+			store := &lifecycleStore{}
 			c := queuedClaim()
 			c.SessionAgent = stepAgentA
 			h := lifecycleHarness(t, store, c)

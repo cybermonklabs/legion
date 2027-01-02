@@ -26,7 +26,6 @@
 ["TestAReaderJoiningWhileManySocketsFillTheirBoundsIsSeenOnTheOtherProcess"]	300
 ["TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds"]	300
 ["TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder"]	300
-["TestASecondReleaseReadsTheProjectWholeAndRecordsItsOwnCommit"]	300
 ["TestASendDuringAListenerTakeOverReachesItsSession"]	300
 ["TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient"]	300
 ["TestASessionMintedOnOneProcessAuthenticatesOnTheOtherUnderOneSigningKey"]	300

@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cipheraddr"
@@ -68,15 +70,46 @@ func maySend(conn *nats.Conn, subject string) (bool, error) {
 	return last == nil || !strings.Contains(last.Error(), subject), nil
 }
 
-func (s *pathStand) refusedAsLimited(t *testing.T) float64 {
+type wordProgram struct {
+	pathSession
+	front         *brokerFront
+	client        *cipherclient.Client
+	conn          *nats.Conn
+	member, sends string
+}
+
+func requireBackAsBefore(t *testing.T, when string, programs ...wordProgram) {
 	t.Helper()
-	count := 0.0
-	for labels, refused := range scrapeMetric(t, s.brokers[0].MetricsAddr(t), "broker_nats_callout_decisions_total") {
-		if strings.Contains(labels, `reason="member_limited"`) {
-			count += refused
-		}
+	signedIn := make([]uint64, len(programs))
+	for i, program := range programs {
+		signedIn[i] = program.conn.Stats().Reconnects
 	}
-	return count
+	for i, program := range programs {
+		testwait.Until(t, program.name+" to sign in again "+when, func() (string, bool) {
+			if member, sends := program.rights(t, program.client); member != program.member || sends != program.sends {
+				t.Fatalf("%s %s has rights with the word %q and the send %s, want the word %q and %s as before", program.name, when, member, sends, program.member, program.sends)
+			}
+			if program.conn.Stats().Reconnects == signedIn[i] {
+				return "its connection is still the one from before", false
+			}
+			in, err := maySend(program.conn, program.sends)
+			if err != nil {
+				return err.Error(), false
+			}
+			return "it is in", in
+		})
+	}
+}
+
+func (s *pathStand) tellLimited(t *testing.T, person string) {
+	t.Helper()
+	broker := newPlainBroker(s.brokers[0].Addr)
+	status, answer := broker.send(t, broker.plain, jsonCall(t, "/v1/access-losses", map[string]any{"losses": []map[string]any{
+		{"id": uuid.NewString(), "person": person, "limited": true, "recorded_at": time.Now().UTC().Format(time.RFC3339Nano)},
+	}}, accountToken(t, s.cluster, s.key, apiAccount)))
+	if status != http.StatusNoContent {
+		t.Fatalf("the note that %s is limited = %d %s, want 204", person, status, answer)
+	}
 }
 
 func TestAPersonWhoBecomesLimitedComesBackLimited(t *testing.T) {
@@ -92,7 +125,7 @@ func TestAPersonWhoBecomesLimitedComesBackLimited(t *testing.T) {
 			t.Parallel()
 			s := newPathStand(t)
 			dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "public", Listed: []string{person}}}, row.kinds)
-			settings := []string{offersNative, "BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
+			settings := []string{offersNative, "BROKER_PROJECT_ACCESS_URL=" + dispatch.URL, "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=1ms",
 				"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + writeTempFile(t, "dispatch-access-token", []byte(dispatch.Token+"\n"))}
 			s.start(t, settings)
 			p, silent := s.session(t, "ses_that_asks"), s.session(t, "ses_that_does_not_ask")
@@ -120,16 +153,25 @@ func TestAPersonWhoBecomesLimitedComesBackLimited(t *testing.T) {
 				t.Errorf("two token requests and two sign-ins asked Dispatch about their person %d times, want %d at most: they share one answer", asked, most)
 			}
 
+			programs := []wordProgram{{p, front, client, conn, native.TokenMemberFull, sendsAsFull}, {silent, silentFront, silentClient, silentConn, "", silentSends}}
+			comeBackByAnotherCopy := func(when string) {
+				t.Helper()
+				old := s.brokers[0]
+				s.brokers[0] = startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, settings)})
+				s.brokers[0].AwaitRecord(t, "broker: the NATS auth service is answering", nil)
+				for _, program := range programs {
+					program.front.broker.Store(s.brokers[0])
+				}
+				stopBroker(t, old)
+				requireBackAsBefore(t, when, programs...)
+			}
 			dispatch.SetMemberKind(person, projectaccess.MemberRestricted)
-			remembers := s.brokers[0]
-			asksAnew := startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, settings)})
-			asksAnew.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
-			front.broker.Store(asksAnew)
-			silentFront.broker.Store(asksAnew)
-			stopBroker(t, remembers)
-			s.brokers = []*brokerProcess{asksAnew}
-			signedIn := silentConn.Stats().Reconnects
+			comeBackByAnotherCopy("after Dispatch calls its person limited")
+			dispatch.SetDown(true)
+			comeBackByAnotherCopy("while Dispatch is away")
+			dispatch.SetDown(false)
 
+			s.tellLimited(t, person)
 			sendsAsLimited := testwait.Until(t, "the program to come back by itself with rights that say limited", func() (string, bool) {
 				member, sends := p.rights(t, client)
 				if member != native.TokenMemberLimited {
@@ -141,25 +183,10 @@ func TestAPersonWhoBecomesLimitedComesBackLimited(t *testing.T) {
 				}
 				return sends, in
 			})
-			if refused := s.refusedAsLimited(t); refused < 1 {
-				t.Errorf("the auth service refused %v sign-ins as member_limited, want the one with the token that says full", refused)
-			}
 			if in, err := maySend(conn, sendsAsFull); in || err != nil {
 				t.Errorf("after its person became limited the session may send %s, as before (%t, %v), and as limited %s", sendsAsFull, in, err, sendsAsLimited)
 			}
-			testwait.Until(t, "the client that does not ask to sign in again with the token that it has", func() (string, bool) {
-				if silentConn.Stats().Reconnects == signedIn {
-					return "its connection is still the one from before", false
-				}
-				in, err := maySend(silentConn, silentSends)
-				if err != nil {
-					return err.Error(), false
-				}
-				return "it is in", in
-			})
-			if member, sends := silent.rights(t, silentClient); member != "" || sends != silentSends {
-				t.Errorf("the client that does not ask has rights with the word %q and the send %s, want no word and %s", member, sends, silentSends)
-			}
+			requireBackAsBefore(t, "after the note that its person is limited", programs[1])
 		})
 	}
 }

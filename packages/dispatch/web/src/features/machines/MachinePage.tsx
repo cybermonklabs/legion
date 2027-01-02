@@ -1,9 +1,8 @@
+import type { Agent, UserAgentStates } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 import { Link, useLocation } from "react-router-dom";
-
 import { userAgentStateQuery } from "../../api/queries";
-import type { Agent, UserAgentStates } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { PageHeader } from "../../components/PageHeader";
@@ -109,7 +108,7 @@ function MachineView({ machine }: { machine: string }): ReactNode {
 
   return (
     <section aria-label={`Machine ${machine}`} data-machine={machine} data-testid="machine-page">
-      <PageHeader back={{ to: "/machines", words: "Machines" }} title={machine}>
+      <PageHeader back={{ to: "/agents?by=machine", words: "Agents by machine" }} title={machine}>
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
           <span>{sessionCountSentence(model.summary)}</span>
           {agentsLink === null ? null : (
@@ -139,7 +138,7 @@ function MachineView({ machine }: { machine: string }): ReactNode {
           {NO_SESSION_REPORTS_IT}
         </p>
       ) : (
-        <div className="space-y-5">
+        <div className="space-y-4">
           {model.servers.map((server) => (
             <ServerPart
               counts={counts}

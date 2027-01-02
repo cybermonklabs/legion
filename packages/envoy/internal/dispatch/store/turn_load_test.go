@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -24,12 +26,11 @@ type parkedLoad struct {
 	finish  func()
 }
 
-func newParkedLoad(owner Owner, needed bool) *parkedLoad {
+func newParkedLoad(owner Owner) *parkedLoad {
 	load := &parkedLoad{reached: make(chan struct{}, 8), let: make(chan struct{})}
 	load.finish = sync.OnceFunc(func() { close(load.let) })
 	load.TurnLoad = TurnLoad{
 		Owner: owner, Key: "one-document",
-		Needed: func() bool { return needed },
 		Load: func(ctx context.Context) error {
 			load.loads.Add(1)
 			load.reached <- struct{}{}
@@ -60,36 +61,11 @@ func (p *turnProcess) startLoading(ctx context.Context, what string, load TurnLo
 	return result
 }
 
-func TestWritersThatHaveNothingToLoadGoInTheOrderInWhichTheyCame(t *testing.T) {
-	t.Parallel()
-	database, issues := openTestStore(t), turnIssues(1)
-	process := newTurnProcess(t, database, "turn-load-open", defaultTurnLimits)
-	holder := process.begin(turnRequestContext(t), "the holder", issues[0])
-	load := newParkedLoad(issues[0], false)
-	var writers []<-chan turnWriteResult
-	for index, what := range []string{"the first edit", "the second edit", "the comment"} {
-		if index < 2 {
-			writers = append(writers, process.startLoading(turnRequestContext(t), what, load.TurnLoad, lockEach(issues[0])))
-		} else {
-			writers = append(writers, process.start(turnRequestContext(t), what, lockEach(issues[0])))
-		}
-		process.awaitCounts(what+" in memory from its arrival", turnCounts{inMemory: index + 1, working: 1})
-	}
-	requireTurnCommit(t, holder)
-	for index, what := range []string{"the first edit", "the second edit", "the comment"} {
-		next := process.granted(writers[index], what)
-		process.awaitCounts("those that came after "+what, turnCounts{inMemory: 2 - index, working: 1})
-		requireTurnCommit(t, next)
-	}
-	load.requireLoads(t, "an edit of an open document", 0)
-	process.requireNobodyLeft()
-}
-
 func TestAWriterPassesAnEditOnlyWhileADocumentLoads(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(1)
 	process := newTurnProcess(t, database, "turn-load-closed", defaultTurnLimits)
-	first, second := newParkedLoad(issues[0], true), newParkedLoad(issues[0], true)
+	first, second := newParkedLoad(issues[0]), newParkedLoad(issues[0])
 	t.Cleanup(func() { first.finish(); second.finish() })
 	holder := process.begin(turnRequestContext(t), "the holder", issues[0])
 	edit := process.startLoading(turnRequestContext(t), "the first edit", first.TurnLoad, lockEach(issues[0]))
@@ -145,7 +121,7 @@ func TestAnEditCountsAmongTheRequestsThatWaitFromItsArrival(t *testing.T) {
 		t.Run(behind.name, func(t *testing.T) {
 			t.Parallel()
 			process := newTurnProcess(t, database, "turn-load-full", limits)
-			load := newParkedLoad(behind.issue, true)
+			load := newParkedLoad(behind.issue)
 			t.Cleanup(load.finish)
 			edit := func(what string) <-chan turnWriteResult {
 				return process.startLoading(turnRequestContext(t), what, load.TurnLoad, lockEach(behind.issue))
@@ -182,7 +158,7 @@ func TestAnEditWhoseOpeningRunsAgainLoadsOnce(t *testing.T) {
 	database, issues := openTestStore(t), turnIssues(2)
 	process := newTurnProcess(t, database, "turn-load-again", defaultTurnLimits)
 	release := holdOutside(t, database, issues[1])
-	load := newParkedLoad(issues[0], true)
+	load := newParkedLoad(issues[0])
 	load.finish()
 	var openings atomic.Int32
 	edit := process.startLoading(turnRequestContext(t), "the edit", load.TurnLoad, func(ctx context.Context, tx pgx.Tx) error {
@@ -231,7 +207,7 @@ func TestTheNextEditGoesHoweverALoadEnds(t *testing.T) {
 		t.Run(end.name, func(t *testing.T) {
 			t.Parallel()
 			process := newTurnProcess(t, database, "turn-load-ends", defaultTurnLimits)
-			load := newParkedLoad(end.issue, true)
+			load := newParkedLoad(end.issue)
 			caller, leave := context.WithCancel(turnRequestContext(t))
 			defer leave()
 			ending, let := load.TurnLoad, make(chan struct{})
@@ -273,7 +249,7 @@ func TestALoadCountsTowardNoLimitOfAWait(t *testing.T) {
 	process := newTurnProcess(t, database, "turn-load-long", limits)
 	registry := metrics.New()
 	process.pool.RegisterTurnMetrics(registry)
-	load := newParkedLoad(issues[0], true)
+	load := newParkedLoad(issues[0])
 	t.Cleanup(load.finish)
 	edit := process.startLoading(turnRequestContext(t), "the edit", load.TurnLoad, lockEach(issues[0]))
 	testwait.Receive(t, "the edit to load", load.reached)
@@ -291,12 +267,12 @@ func TestALoadCountsTowardNoLimitOfAWait(t *testing.T) {
 	}
 }
 
-func claimDocument(owner Owner, document string) func(context.Context, pgx.Tx) error {
+func claimDocuments(owner Owner, documents ...string) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if err := LockOwner(ctx, tx, owner); err != nil {
 			return err
 		}
-		return ClaimDocument(tx, owner, document)
+		return ClaimDocument(tx, owner, documents...)
 	}
 }
 
@@ -305,13 +281,14 @@ func TestAWriteThatChecksItsDocumentHoldsUpOnlyThatDocumentsWriters(t *testing.T
 	database, issues := openTestStore(t), turnIssues(1)
 	process := newTurnProcess(t, database, "turn-check", defaultTurnLimits)
 	const document = "one-document"
-	checking := process.granted(process.start(turnRequestContext(t), "the first write", claimDocument(issues[0], document)), "the first write")
+	checking := process.granted(process.start(turnRequestContext(t), "the first write", claimDocuments(issues[0], document)), "the first write")
 	release := HoldTurn(checking)
 	alsoHeld := HoldTurn(checking)
 	requireTurnCommit(t, checking)
-	accept := process.start(turnRequestContext(t), "the accept", claimDocument(issues[0], document))
+	accept := process.start(turnRequestContext(t), "the accept", claimDocuments(issues[0], document))
 	process.awaitCounts("the accept behind the first write", turnCounts{inMemory: 1, working: 1})
-	load := newParkedLoad(issues[0], false)
+	load := newParkedLoad(issues[0])
+	load.finish()
 	edit := process.startLoading(turnRequestContext(t), "the edit", load.TurnLoad, lockEach(issues[0]))
 	process.awaitCounts("the edit behind the first write", turnCounts{inMemory: 2, working: 1})
 	comment := process.start(turnRequestContext(t), "the comment", lockEach(issues[0]))
@@ -330,7 +307,7 @@ func TestAWriteThatChecksItsDocumentHoldsUpOnlyThatDocumentsWriters(t *testing.T
 	LeaveOwners(checking)
 	requireTurnCommit(t, process.granted(comment, "the comment, once the first write only checks its document"))
 	requireTurnCommit(t, process.granted(
-		process.start(turnRequestContext(t), "the edit of another document", claimDocument(issues[0], "another-document")), "the edit of another document"))
+		process.start(turnRequestContext(t), "the edit of another document", claimDocuments(issues[0], "another-document")), "the edit of another document"))
 	process.awaitCounts("the writes of the checked document", turnCounts{inMemory: 2, working: 1})
 	if got := process.connections(); got != 0 {
 		t.Errorf("%d connections are in use while two writes wait for a check, want none", got)
@@ -339,4 +316,48 @@ func TestAWriteThatChecksItsDocumentHoldsUpOnlyThatDocumentsWriters(t *testing.T
 	requireTurnCommit(t, process.granted(accept, "the accept, which came first"))
 	requireTurnCommit(t, process.granted(edit, "the edit"))
 	process.requireNobodyLeft()
+}
+
+func TestAWriteOfSeveralDocumentsHasItsPlaceAtEachFromItsFirstTry(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(4)
+	for _, row := range []struct {
+		name   string
+		owners []Owner
+	}{
+		{"one-issue", []Owner{issues[0], issues[0], issues[0]}},
+		{"three-issues", issues[1:4]},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			process := newTurnProcess(t, database, row.name, defaultTurnLimits)
+			documents := []string{"first", "second", "third"}
+			checks, claims := make([]func(), len(documents)), make([]OwnerDocuments, len(documents))
+			for index, document := range documents {
+				write := process.granted(process.start(turnRequestContext(t), "the write of the "+document, claimDocuments(row.owners[index], document)), "the write of the "+document)
+				checks[index], claims[index] = HoldTurn(write), OwnerDocuments{Owner: row.owners[index], Documents: []string{document}}
+				requireTurnCommit(t, write)
+				LeaveOwners(write)
+			}
+			all := process.start(turnRequestContext(t), "the write of all", func(ctx context.Context, tx pgx.Tx) error {
+				if err := LockOwners(ctx, tx, row.owners...); err != nil {
+					return err
+				}
+				return ClaimDocumentsOf(tx, claims...)
+			})
+			process.awaitCounts("the write of all behind three checks", turnCounts{inMemory: 1, working: 3})
+			edits := make([]<-chan turnWriteResult, len(documents))
+			for index, document := range slices.Backward(documents) {
+				edits[index] = process.start(turnRequestContext(t), "the later edit of the "+document, claimDocuments(row.owners[index], document))
+				process.awaitCounts("the later edit of the "+document, turnCounts{inMemory: 1 + len(documents) - index, working: 1 + index})
+				requireTurnCommit(t, process.granted(process.start(turnRequestContext(t), "a write of no document", claimDocuments(row.owners[index])), "a write of no document"))
+				checks[index]()
+			}
+			requireTurnCommit(t, process.granted(all, "the write of all, once no document is checked"))
+			for index, edit := range slices.Backward(edits) {
+				requireTurnCommit(t, process.granted(edit, "the later edit of the "+documents[index]))
+			}
+			process.requireNobodyLeft()
+		})
+	}
 }

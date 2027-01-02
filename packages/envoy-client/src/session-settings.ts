@@ -18,7 +18,13 @@ import {
   offWithError,
   readEnvoyConfig,
 } from "./envoy-config";
-import { type EnvoyEnvironment, type EnvoySettings, envoySettings } from "./envoy-settings";
+import {
+  type EnvoyEnvironment,
+  type EnvoySettings,
+  envoySettings,
+  type RelayAlone,
+  relayPath,
+} from "./envoy-settings";
 import { messageFor } from "./errors";
 
 export type SessionConfigFile =
@@ -90,6 +96,14 @@ function startNotice(
       `Envoy's inbound messages are off: ${envoy.inbound.off}; the Envoy tools still work`
     );
   }
+  if (envoy.enabled && nats && "natsUrls" in envoy.inbound) {
+    const { nativeServersLeftOut } = envoy.inbound;
+    if (nativeServersLeftOut !== undefined) {
+      parts.push(
+        `the servers of Envoy's native path are left out, and this session stays on the relay: ${nativeServersLeftOut}`
+      );
+    }
+  }
   if (envoy.enabled && nats && "relaySetting" in envoy.inbound) {
     parts.push(
       `Envoy's inbound messages come through the listener's relay socket (${envoy.inbound.relaySetting} is listener), which carries no live view: the Agents page shows nothing of this session's turns`
@@ -121,6 +135,7 @@ export async function sessionSettings(
     readonly cwd: string;
     readonly nats?: boolean | undefined;
     readonly codexPaneWait?: AbortSignal | undefined;
+    readonly relayAlone?: RelayAlone | undefined;
   } & SessionNameOption
 ): Promise<SessionSettings> {
   if (file.path === null) {
@@ -134,12 +149,17 @@ export async function sessionSettings(
   }
   env = { ...env, ...broker.env };
   const config = await readEnvoyConfig(file.path, env, options);
+  const { relayAlone } = options;
   const [resolvedDispatch, envoy] = await Promise.all([
-    dispatchSettings(env, config, { session: broker.thread ?? options.session }),
+    dispatchSettings(env, config, {
+      session: broker.thread ?? options.session,
+      path: relayAlone && relayPath(env, config),
+    }),
     envoySettings(env, config, {
       nats: options.nats,
       session: options.session,
       codexThread: broker.thread,
+      relayAlone,
     }),
   ]);
   const dispatch = bindCodexDispatch(resolvedDispatch, broker.thread);
@@ -169,6 +189,8 @@ export async function sessionDispatchSettings(
     readonly cwd: string;
     readonly commands?: CommandMode | (() => CommandMode) | undefined;
     readonly tokenFiles?: boolean | undefined;
+    readonly namesPath?: boolean | undefined;
+    readonly brokerFirst?: boolean | undefined;
   } & SessionNameOption
 ): Promise<SessionDispatch> {
   if (file.path === null)
@@ -182,6 +204,8 @@ export async function sessionDispatchSettings(
     commands: options.commands,
     session: broker.thread ?? options.session,
     tokenFiles: options.tokenFiles,
+    path: options.namesPath === true ? relayPath(env, config) : undefined,
+    brokerFirst: options.brokerFirst,
   });
   return {
     dispatch: bindCodexDispatch(dispatch, broker.thread),

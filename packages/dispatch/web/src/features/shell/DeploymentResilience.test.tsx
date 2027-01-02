@@ -15,18 +15,19 @@ import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visib
 import { runningPage } from "../../__tests__/running-page";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
+import { KeptPanel } from "../../components/KeptPanel";
 import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { draftStoresSignedIn, unsentDraftsOf } from "../conversation/unsent-drafts";
 import { UnsavedInput } from "../doc/UnsavedInput";
 import { setAnswerDraft } from "../inbox/answer-drafts";
-import { STORE_NAMES, type StoreName } from "../inbox/draft-store";
 import { InboxDrawer } from "../inbox/InboxDrawer";
 import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
 import { mockIssueReads } from "../inbox/inbox-page-fixture";
 import { setReplyDraft } from "../inbox/reply-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { STORE_NAMES, type StoreName } from "../writes/draft-store";
 import { entryNames } from "../writes/tab-storage";
 import { type KeptState, type KeptWrite, writeStorage } from "../writes/write-storage";
 import { AppDialog } from "./AppDialog";
@@ -36,7 +37,6 @@ import {
   installChunkFailureRecovery,
   spendChunkReload,
 } from "./DeploymentResilience";
-import { KeptPanel } from "./KeptPanel";
 import { KeymapProvider } from "./KeymapProvider";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { DOCUMENT_PLACE, holdKeysOfALostText } from "./typing-hold";
@@ -65,6 +65,15 @@ function navigateEvent(
     destination: { sameDocument, url },
     downloadRequest,
   });
+}
+
+function backgroundReadOf(build?: string): unknown {
+  return {
+    "Dispatch-Web-Browser": expect.any(String),
+    ...(build === undefined ? {} : { "Dispatch-Web-Build": build }),
+    "Dispatch-Web-Read": "background",
+    "Dispatch-Web-Tab": expect.any(String),
+  };
 }
 
 const recoveryUninstalls = new Set<() => void>();
@@ -300,7 +309,7 @@ test("a page shown after a download marks a later navigation to that URL as leav
   const navigation = new EventTarget();
   Object.defineProperty(window, "navigation", { configurable: true, value: navigation });
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
-  const url = "http://localhost/api/v1/artifacts/spec/versions/1";
+  const url = "http://localhost/api/v2/artifacts/spec/versions/1";
 
   try {
     installChunkFailureRecoveryForTest();
@@ -324,7 +333,7 @@ test("the second navigate Firefox fires for one Download click does not mark the
   const navigation = new EventTarget();
   Object.defineProperty(window, "navigation", { configurable: true, value: navigation });
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
-  const file = "http://localhost/api/v1/artifacts/spec/versions/1";
+  const file = "http://localhost/api/v2/artifacts/spec/versions/1";
   const navigate = (downloadRequest: string | null, url: string) =>
     navigation.dispatchEvent(navigateEvent(false, downloadRequest, url));
   const reloadsAfter = (...steps: (() => void)[]) => {
@@ -506,7 +515,7 @@ test("shows a reloadable update notice when one build other than the tab's is li
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
-      headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
+      headers: backgroundReadOf("/assets/index-current.js"),
       signal: expect.any(AbortSignal),
     });
 
@@ -748,7 +757,7 @@ const DIALOGS: readonly DialogUnderNotice[] = [
     reads: () => [
       spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
       spyOn(api, "getInbox").mockResolvedValue(DECLINABLE),
-      spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
       mockAskReads(DECLINABLE),
       mockIssueReads(),
     ],
@@ -1494,7 +1503,7 @@ for (const [when, builds] of noNotice) {
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
         cache: "no-store",
-        headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
+        headers: backgroundReadOf("/assets/index-current.js"),
         signal: expect.any(AbortSignal),
       });
     } finally {
@@ -1530,7 +1539,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
     ).not.toBeInTheDocument();
     expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
-      headers: { "Dispatch-Web-Build": "dev-build" },
+      headers: backgroundReadOf("dev-build"),
       signal: expect.any(AbortSignal),
     });
   } finally {
@@ -1542,7 +1551,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
   }
 });
 
-test("the check of a page with no build names no build and no capability", async () => {
+test("the check of a page with no build names its browser, its tab and its purpose, no build and no capability", async () => {
   jest.useFakeTimers();
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
@@ -1560,6 +1569,7 @@ test("the check of a page with no build names no build and no capability", async
 
     expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
+      headers: backgroundReadOf(),
       signal: expect.any(AbortSignal),
     });
   } finally {
@@ -1650,15 +1660,22 @@ async function refusedWrite(): Promise<void> {
   });
 }
 
-test("a write refused because its route ended brings the update notice with no focus of the tab", async () => {
-  const page = pageRefusedWith({ status: 410, body: endedRoute }, [["/assets/index-new.js"]]);
-  try {
-    await refusedWrite();
-    expect(await screen.findByRole("status", { name: "A new version is available" })).toBeVisible();
-  } finally {
-    page.close();
+test.each(["API_V1_ENDED", "API_ROUTE_ENDED"])(
+  "a write refused %s brings the update notice with no focus of the tab",
+  async (code) => {
+    const page = pageRefusedWith({ status: 410, body: { ...endedRoute, code } }, [
+      ["/assets/index-new.js"],
+    ]);
+    try {
+      await refusedWrite();
+      expect(
+        await screen.findByRole("status", { name: "A new version is available" })
+      ).toBeVisible();
+    } finally {
+      page.close();
+    }
   }
-});
+);
 
 test("ten refusals of ended routes in a row check for a new version once", async () => {
   jest.useFakeTimers();

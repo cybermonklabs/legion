@@ -268,18 +268,22 @@ func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testin
 // document open when its first linked picture arrives writes on, and the picture keeps its link
 // beside what the page types, until the page connects again. A page that knows the link writes
 // there, before and after. A page that does not know it stands beside those of the two builds,
-// since the previous release can know the link.
+// since the previous release can know the link. This build serves alone: the rule is its own, and
+// what the previous release's page sends stands in the files of that build. Where that page creates
+// more than this build, as after a rollback, it is read-only from its first connection for that
+// reason alone, and nobody types in it.
 func TestAPageThatWouldDropAPicturesLinkIsReadOnlyWhereTheDocumentHoldsOneAsItConnects(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuilds(t)
-	dispatchSlots.reserve(t, 2)
-	builds.startPrevious(t, nil)
-	current := builds.startCurrent(t, nil)
+	builds := &twoBuilds{dispatchPair: newPair(t), build: openPreviousBuild(t)}
+	dispatchSlots.reserve(t, 1)
+	builds.b = builds.startProcess(t, map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": quickFleetHeartbeat.String()})
+	current := builds.current()
+	current.waitHealthy(t)
 	project := uniqueProjectKey(t, "LPG")
 	current.createProject(t, project, "A linked picture and two pages")
 	const linked = "[![x](i.png \"t\")](https://u.com \"lt\")"
 	sides := builds.documentSides(t)
-	older := sides[1]
+	own, older := sides[1], sides[1]
 	older.name = "release before linked pictures"
 	for older.manifest.readsLinkedImages() {
 		older.manifest.Version--
@@ -293,6 +297,11 @@ func TestAPageThatWouldDropAPicturesLinkIsReadOnlyWhereTheDocumentHoldsOneAsItCo
 	var pages []openPage
 	for _, side := range append(sides, older) {
 		_, artifactID := createDocument(t, current, project, "A document that takes a linked picture under a page of the "+side.name, transitionRender)
+		if side.page.creatable > own.page.creatable {
+			if first := openDocumentSocket(t, current, artifactID, side.page); first.scope != readOnlyScope {
+				t.Errorf("this build admits a page of the %s (%s), which creates more than it, at its first connection as %q, want %q", side.name, side.page, first.scope, readOnlyScope)
+			}
+		}
 		pages = append(pages, openPage{side: side, artifactID: artifactID, editor: openPageEditor(t, current, artifactID, side.page, transitionRender)})
 		appendParagraph(t, current, artifactID, linked)
 	}
@@ -300,8 +309,9 @@ func TestAPageThatWouldDropAPicturesLinkIsReadOnlyWhereTheDocumentHoldsOneAsItCo
 	for _, page := range pages {
 		side := page.side
 		t.Run("a page of the "+side.name, func(t *testing.T) {
+			createsMore := side.page.creatable > own.page.creatable
 			want := readOnlyScope
-			if side.manifest.readsLinkedImages() {
+			if side.manifest.readsLinkedImages() && !createsMore {
 				want = writableScope
 			}
 			select {
@@ -309,9 +319,11 @@ func TestAPageThatWouldDropAPicturesLinkIsReadOnlyWhereTheDocumentHoldsOneAsItCo
 				t.Fatalf("this build closed the open page of the %s (%s) with code %d once a linked picture arrived, and whoever types loses the cursor", side.name, side.page, page.editor.CloseCode())
 			default:
 			}
-			const typed = "typed above the picture"
-			replaceText(t, page.editor, transitionSeed, typed)
-			requireEditLands(t, current, page.artifactID, withParagraph(typed+"\n", linked), "above a linked picture that arrived under the open page")
+			if !createsMore {
+				const typed = "typed above the picture"
+				replaceText(t, page.editor, transitionSeed, typed)
+				requireEditLands(t, current, page.artifactID, withParagraph(typed+"\n", linked), "above a linked picture that arrived under the open page")
+			}
 
 			if again := openDocumentSocket(t, current, page.artifactID, side.page); again.scope != want {
 				t.Errorf("this build admits a page of the %s (%s) that connects to a document with a linked picture as %q, want %q", side.name, side.page, again.scope, want)

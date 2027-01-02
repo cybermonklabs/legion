@@ -43,7 +43,8 @@ func TestARoomFaultsPutReplacesEveryFault(t *testing.T) {
 		for _, faults := range []map[string]any{
 			{
 				"drop_sent": []any{"relay", "owner"}, "drop_received": []any{"signal", "query"}, "hold": []any{"awareness"},
-				"drop_legacy": []any{"dispatch_doc_awareness"}, "reread_off": true, "owner_closed": true,
+				"drop_legacy": []any{"dispatch_doc_awareness"}, "reread_off": true, "reread_ticks_off": true,
+				"outage_renewal_off": true, "owner_closed": true,
 			},
 			{"hold": []any{"relay"}},
 			{},

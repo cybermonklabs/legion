@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Login level 8 denies the same subjects as level 7, and lets two logins through to consumers that
+  level 7 keeps from everybody. The topology step (`topology`) may make `catchup-old-mail`. The read
+  service's storage login (`catchup-store`) may reset it and pull from it, and may make, pull from
+  and delete `catchup-topic-1` to `catchup-topic-12`. The other two names that are kept for the read
+  service, `catchup-retirements` and `envoy-catchup`, stay denied to every login.
+
+  Before the topology step makes `catchup-old-mail` on a clustered hub, roll out this release's auth
+  service and raise the hub's `loginLevel` to 8. Below that level an auth service of an earlier
+  release can still answer a sign-in, and its answer refuses the consumer.
+time: 2026-12-31T16:00:00Z
+custom:
+    Issue: INFRA-8632

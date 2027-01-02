@@ -20,9 +20,12 @@ _BINARIES = {
 # keep
 _MERGE_TESTS = {
     "dispatch_api": "TestDispatchsAPIMakesNoStore",
+    "dispatch_api_start": "TestDispatchsAPIMakesNoStoreOnTheStartHub",
     "dispatch_listener": "TestTheListenerBesideDispatchMakesNoStore",
     "dispatch_worker": "TestDispatchsWorkerMakesNoStore",
+    "dispatch_worker_start": "TestDispatchsWorkerMakesNoStoreOnTheStartHub",
     "webhook_listener": "TestTheWebhookListenerMakesNoStore",
+    "webhook_listener_start": "TestTheWebhookListenerMakesNoStoreOnTheStartHub",
 }
 
 go_test(
@@ -63,6 +66,7 @@ go_test(
         }
         for command, builds in _BINARIES.items()
     ])},  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
@@ -72,12 +76,11 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testnats/processhub",
+        "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/listenerwire",
@@ -101,7 +104,7 @@ go_test(
             anchored([test]),
         ],
         deadline = 60,
-        services = ["postgres"] if name in ("dispatch_api", "dispatch_worker") else [],
+        services = ["postgres"] if name.startswith(("dispatch_api", "dispatch_worker")) else [],
         shared = True,
         tags = [
             "cpu:4",

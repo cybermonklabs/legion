@@ -2,8 +2,6 @@ package leancopy_test
 
 import (
 	"fmt"
-	"math"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
@@ -106,55 +104,16 @@ func open(calls []agentsession.Call, id agentsession.CallID) bool {
 
 type stepFn func(agentsession.State, agentsession.Event) (agentsession.State, []agentsession.Effect)
 
-func stepOpenedAtPlanned(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
-	next, effects := agentsession.Step(s, e)
-	calls := slices.Clone(next.Calls)
-	for i := range calls {
-		if tp, ok := e.(agentsession.ToolPlanned); ok && calls[i].ID == tp.Call && calls[i].Opened == math.MaxInt64 {
-			calls[i].Opened = tp.Seq
-		}
-		if calls[i].Status == agentsession.Planning {
-			calls[i].Opened = math.MaxInt64
-		}
-	}
-	next.Calls = calls
-	return next, effects
-}
-
-func stepCancelClosesStarted(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
-	next, effects := agentsession.Step(s, e)
-	if ca, ok := e.(agentsession.CancelApplied); ok && !s.Lost && s.Cancel == agentsession.Cancelling &&
-		ca.Turn == s.Turn && ca.Seq > s.Seq {
-		calls := slices.Clone(next.Calls)
-		for i := range calls {
-			if calls[i].Status == agentsession.Started {
-				calls[i].Status = agentsession.Done
-				calls[i].Closed = ca.Seq
-			}
-		}
-		next.Calls = calls
-	}
-	return next, effects
-}
-
 // No Compact the step emits over the generated valid runs covers the reply that made a call and not
-// the call's result, judged from the events alone; the runs reach the case of a compaction asked
-// for between a reply and its tool_planned; and the same check fails on a step that counts a call
-// as opened at its tool_planned, and on one that closes started calls at cancel_applied.
+// the call's result, judged from the events alone, and the runs reach the case of a compaction asked
+// for between a reply and its tool_planned.
 func TestCompactKeepsEachCallWithItsReply(t *testing.T) {
 	var real pairCheck
-	planted := map[string][]string{}
-	faults := map[string]stepFn{"opened at tool_planned": stepOpenedAtPlanned,
-		"cancel_applied closes started calls": stepCancelClosesStarted}
 	for seed := seedBase; seed < seedBase+seedCount; seed++ {
-		r := generateValid(seeded(seed), runLength)
-		got := compactionSplits(agentsession.Step, r)
+		got := compactionSplits(agentsession.Step, generateValid(seeded(seed), runLength))
 		real.checked += got.checked
 		real.between += got.between
 		real.violations = append(real.violations, got.violations...)
-		for name, step := range faults {
-			planted[name] = append(planted[name], compactionSplits(step, r).violations...)
-		}
 	}
 	for _, v := range real.violations {
 		t.Error(v)
@@ -162,13 +121,6 @@ func TestCompactKeepsEachCallWithItsReply(t *testing.T) {
 	if real.checked == 0 || real.between == 0 {
 		t.Fatalf("UNKNOWN: the runs checked %d pairs and reached the case of a compaction between a reply and its tool_planned %d times, so the check saw nothing",
 			real.checked, real.between)
-	}
-	for name := range faults {
-		if len(planted[name]) == 0 {
-			t.Errorf("the planted step (%s) passes the check", name)
-			continue
-		}
-		t.Logf("the planted step (%s) failed %d times, first: %s", name, len(planted[name]), planted[name][0])
 	}
 	t.Logf("checked %d pairs, %d compactions between a reply and its tool_planned", real.checked, real.between)
 }

@@ -121,6 +121,19 @@ func (r *ciRig) makeStream() {
 	}
 }
 
+func (r *ciRig) setMaxAge(age time.Duration) {
+	r.t.Helper()
+	info, err := r.js.StreamInfo(ciRigStream)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	config := info.Config
+	config.MaxAge, config.Duplicates = age, min(config.Duplicates, age)
+	if _, err := r.js.UpdateStream(&config); err != nil {
+		r.t.Fatalf("set the MaxAge of %s to %s: %v", ciRigStream, age, err)
+	}
+}
+
 func (r *ciRig) makeNotifications() {
 	r.t.Helper()
 	config := envoybustest.StreamConfig()

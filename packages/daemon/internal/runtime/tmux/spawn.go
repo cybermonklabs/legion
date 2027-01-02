@@ -21,12 +21,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -57,7 +59,7 @@ func windowKey(spec runtime.SpawnSpec) string {
 var runtimeOwned = map[string]bool{
 	"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true,
 	"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
-	"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
+	"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_NATIVE_NATS_URL": true, "ENVOY_URL": true,
 	"GIT_TERMINAL_PROMPT": true, "LEGION_BOOT_TOKEN_FILE": true,
 	"DISPATCH_URL": true, "DISPATCH_TOKEN_FILE": true,
 	"GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
@@ -190,7 +192,7 @@ func secretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
 
 type PaneInputs struct {
 	StateDir, Workspace, DaemonURL, EnvoyURL, DispatchURL, DispatchTokenFile string
-	NATSURLs                                                                 []string
+	NATSURLs, NativeNATSURLs                                                 []string
 	PaneStateDir                                                             string
 	GHOwnersDir, GHDefault, GH                                               string
 	SessionDSNFile                                                           string
@@ -200,8 +202,7 @@ type PaneInputs struct {
 	Variants                                                                 []runtime.Variant
 	LeakCheck, LeakCheckManifestSHA256                                       string
 	DispatchBroker                                                           []string
-
-	stagedWorkerSettings string
+	OMPSettingsFile                                                          string
 }
 
 func (r *Runtime) paneStateDir() string {
@@ -256,18 +257,10 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	add := func(name, value string) { pairs = append(pairs, "-e", name+"="+value) }
 	codex := runtime.Of(spec.Backend) == runtime.BackendCodex
 	controller := spec.Role == claim.RoleController
-	if controller {
-		add("LEGION_CONTROLLER", "1")
-	} else {
-		add("LEGION_TREE", spec.Tree)
-		add("LEGION_ISSUE", spec.Issue)
-		if spec.IssueTrailer != "" {
-			add("LEGION_ISSUE_TRAILER", spec.IssueTrailer)
-		}
+	kind, role := rolestart.AgentEnvironment(spec)
+	for _, pair := range slices.Concat(kind, role) {
+		pairs = append(pairs, "-e", pair)
 	}
-	add("LEGION_ROLE", string(spec.Role))
-	add("LEGION_GENERATION", strconv.FormatUint(spec.Generation, 10))
-	add("LEGION_PROJECT", spec.Project)
 	add("LEGION_DAEMON_URL", in.DaemonURL)
 	add("LEGION_STATE_DIR", cmp.Or(in.PaneStateDir, in.StateDir))
 	if !controller {
@@ -275,6 +268,9 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	}
 	if len(in.NATSURLs) > 0 {
 		add("ENVOY_NATS_URL", strings.Join(in.NATSURLs, ","))
+	}
+	if len(in.NativeNATSURLs) > 0 {
+		add("ENVOY_NATIVE_NATS_URL", strings.Join(in.NativeNATSURLs, ","))
 	}
 	add("ENVOY_URL", in.EnvoyURL)
 	if in.DispatchURL != "" {
@@ -299,10 +295,11 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		add(ompsessions.DSNFileVariable, in.SessionDSNFile)
 	}
 	add("PI_SHELL_PREFIX", shellprefix.For(workerbin.LauncherDir(in.StateDir)))
-	overlays := slices.Concat(in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants))
-	if in.stagedWorkerSettings != "" {
-		overlays = append(overlays, in.stagedWorkerSettings)
+	var overlays []string
+	if in.OMPSettingsFile != "" {
+		overlays = append(overlays, in.OMPSettingsFile)
 	}
+	overlays = slices.Concat(overlays, in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants))
 	add("PI_CONFIG_FILES", strings.Join(overlays, ":"))
 	add("GIT_TERMINAL_PROMPT", "0")
 	add(runtime.PersonTradeVariable, runtime.PersonTradeOff)
@@ -500,6 +497,9 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
 	} else if spec.ResumeSessionFile != "" || spec.AgentProgram == "" && spec.ResumeSession != "" {
+		if backend == runtime.BackendClaude {
+			spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
+		}
 		var found string
 		if r.sessionInDatabase(backend) {
 			found, err = r.resumedRow(ctx, spec)
@@ -519,14 +519,14 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		}
 		identity = &made
 	}
-	credential, err := r.mintGitHubCredential(ctx, spec)
-	if err != nil {
-		return runtime.Locator{}, err
-	}
+	credential, mintErr := r.mintGitHubCredential(ctx, spec)
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
 	if err := r.refuseLiveIncarnation(ctx, spec.Claim); err != nil {
 		return runtime.Locator{}, err
+	}
+	if mintErr != nil {
+		return runtime.Locator{}, runtime.NoProcessStarted(mintErr)
 	}
 	var broker []string
 	if backend == runtime.BackendCodex {
@@ -537,30 +537,26 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 	}
 	files := secretFiles(r.stateDir, spec)
 	if err := runtime.WriteSecretFiles(r.stateDir, files, r.pane.Modes()); err != nil {
-		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
 	}
-	var stagedWorkerSettings string
-	if spec.UsesOMPWorkerSettings() {
-		name := runtime.ClaimFile(spec.Claim, runtime.OMPWorkerSettingsFile)
-		stagedWorkerSettings, err = runtime.WriteSecretFile(r.stateDir, name, "Oh My Pi worker settings", runtime.OMPWorkerSettingsYAML, r.pane.Modes())
-		if err != nil {
-			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
-		}
+	settingsFile, err := runtime.WriteOMPWorkerSettings(r.stateDir, spec, r.pane.Modes())
+	if err != nil {
+		return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
 	}
 	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, r.pane.Modes())
 	if err != nil {
-		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
 	}
 	ghDefault, err := r.writeGitHubCredential(spec, credential)
 	if err != nil {
-		return runtime.Locator{}, err
+		return runtime.Locator{}, runtime.NoProcessStarted(err)
 	}
 	host := Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}
 	if identity != nil {
 		r.endPaneSession(spec.Claim, "")
 		keyDir, registrar, err := r.registerPane(ctx, spec.Claim, *identity)
 		if err != nil {
-			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+			return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
 		}
 		broker = r.paneBroker.pairs(registrar, keyDir)
 		if identity.fresh {
@@ -585,7 +581,8 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		name := runtime.ClaimFile(spec.Claim, runtime.SystemPromptFile+runtime.SystemPromptArmsSuffix)
 		path, err := runtime.WriteSecretFile(r.stateDir, name, "system prompt arm manifest", promptArms, r.pane.Modes())
 		if err != nil {
-			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+			r.releaseUnopened(spec.Claim, identity)
+			return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
 		}
 		backendPairs = append(backendPairs, "-e", runtime.SystemPromptArmsVariable+"="+path)
 	}
@@ -613,18 +610,18 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 			leakCheck = broken
 		}
 		if r.leakCheckManifestSHA256 != "" || !leakguard.NoneNamed(err) {
-			r.log.Warn("tmux runtime: the shared public leak check could not be resolved on this machine, so this pane's writes to a public GitHub repository will be refused; install it with the check's own installer (docs/deployment.md, \"What a pane's gh, git and jj are\")",
+			r.log.Warn("tmux runtime: the shared public leak check could not be resolved on this machine, so this pane's writes to a public GitHub repository will be refused; install it with the check's own installer",
 				"claim", spec.Claim, "why", err)
 		}
 	}
 	pairs := panePairs(spec, PaneInputs{
-		StateDir: r.stateDir, PaneStateDir: r.paneStateDir(), Workspace: issueDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
+		StateDir: r.stateDir, PaneStateDir: r.paneStateDir(), Workspace: issueDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs, NativeNATSURLs: r.nativeNatsURLs,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,
 		SessionDSNFile: r.sessionDSNFile,
 		OperatorEnv:    r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
-		DispatchBroker:       broker,
-		stagedWorkerSettings: stagedWorkerSettings,
+		DispatchBroker:  broker,
+		OMPSettingsFile: settingsFile,
 	}, files)
 	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command), own)
 	if err != nil {
@@ -966,7 +963,7 @@ func (r *Runtime) createPane(ctx context.Context, spec runtime.SpawnSpec, argv [
 	res, err := r.run(creating, r.conditionalPane(argv, permit))
 	if errors.Is(context.Cause(creating), runtime.ErrProcessStartStopped) ||
 		err == nil && res.exitCode == 0 && strings.TrimSpace(res.stdout) == "legion-start-refused" {
-		return paneReport{}, runtime.ErrProcessStartStopped
+		return paneReport{}, runtime.NoProcessStarted(runtime.ErrProcessStartStopped)
 	}
 	if err == nil {
 		var report paneReport

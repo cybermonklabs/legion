@@ -4,6 +4,7 @@ package routes
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -30,12 +32,15 @@ type Routes struct {
 
 // Kit is what the routes take from the web server.
 type Kit interface {
+	comparisonKit
+
 	// Decode reads the JSON body of a request into input.
 	Decode(r *http.Request, input any) error
 	Answer(w http.ResponseWriter, status int, body any)
 	Refuse(w http.ResponseWriter, r *http.Request, err error)
-	// LogUnread logs why what could not be read, which the refusal with code leaves unsaid.
-	LogUnread(r *http.Request, what string, code apicode.Code, err error)
+	// UnreadableBody is the refusal of a request body whose read failed with err. It logs why, which
+	// the refusal leaves unsaid.
+	UnreadableBody(r *http.Request, err error) error
 
 	// Caller is who the server admitted.
 	Caller(r *http.Request) (Caller, error)
@@ -55,10 +60,12 @@ type Kit interface {
 	// has let them name it.
 	ChargeActing(r *http.Request, session string) error
 	UnderReader(r *http.Request) (model.Actor, error)
-	// MayNameSession refuses a session that person names and that acts for somebody else.
+	// MayNameSession refuses a session that person names and that acts for somebody else or is a Legion daemon's.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
-	// Viewer is what the caller may see.
+	// Viewer is what the caller may see, read once for the whole request.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)
+	// ViewerOf is what the caller may see now, for an answer that goes on after Viewer was read.
+	ViewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error)
 
 	// RequireRead says whether the caller may read the ask that the path names. Where they may not, it
 	// has refused the request, as it refuses with missing an ask that is not there.
@@ -67,12 +74,11 @@ type Kit interface {
 	// MayBeAsked returns the canonical login of a person whom the caller may ask something in a
 	// project, and refuses any other. project is read only where the answer needs it.
 	MayBeAsked(ctx context.Context, login string, project func() (string, error)) (string, error)
+	MayNotBeAsked(ctx context.Context, named *string, person string) error
 	// SignedIn returns the canonical login of a person who has signed in, and refuses any other.
 	SignedIn(ctx context.Context, login string) (string, error)
 
-	// Wrote publishes the events of a committed write, and stores the display trees of the texts
-	// that it gave an ask.
-	Wrote(ctx context.Context, askID string, texts []string, events ...model.Event)
+	Wrote(ctx context.Context, askID string, texts []string, committed time.Time, events ...model.Event)
 	// Trees reads the display trees of an answer, or none where wanted is false.
 	Trees(ctx context.Context, wanted bool) *texttrees.Reader
 	// Offer starts the search for what is related to a question that the caller is about to ask. offered
@@ -83,9 +89,12 @@ type Kit interface {
 	// RewriteModel is the model that a request rewords an ask with, and false where the deployment
 	// has none.
 	RewriteModel(r *http.Request) (reviewer.Model, bool, error)
-	// RunRewrite records that a person asked for a rewording on a route, and starts the model where
-	// a run began.
-	RunRewrite(ctx context.Context, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model)
+	ReserveRewrite() (*duty.Reservation, error)
+
+	// RunRewrite records that a person asked for a rewording by a method on a route, and starts the
+	// model where a run began. refused is why none could begin, or nil: a request that the server runs
+	// again after refused is recorded by its next run.
+	RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, method, route string, requested asking.RunRequested, with reviewer.Model, refused error)
 
 	// Stream is the request and the source that answer r with a stream of what read finds. The time
 	// that r spent on who its caller is ends there, and the source fails once r's credential has ended.
@@ -254,4 +263,12 @@ func textOf(text *string) string {
 		return ""
 	}
 	return *text
+}
+
+func (h *Routes) unreadRefused(ctx context.Context, named *string, err error) error {
+	var unread asks.Unread
+	if errors.As(err, &unread) {
+		return h.Kit.MayNotBeAsked(ctx, named, unread.Person)
+	}
+	return err
 }

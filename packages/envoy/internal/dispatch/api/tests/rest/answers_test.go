@@ -485,14 +485,11 @@ func TestThePageAndCountOfMyAnswersReadTheIndexAloneForAReaderWhoMayNotReadEvery
 	t.Parallel()
 	f := seedAnswersOverATree(t)
 	hidden := apitest.CreateInteractionIssue(t, f.handler, "HIDE", "A hidden issue", "A spec").Key
-	apitest.SeedExec(t, f.database, "alice's reply in a project that is private afterwards", `
-		with asked as (
-			insert into asks (issue_key, author, question) values ($1, '{"kind":"session","id":"ses_agent"}', 'Hidden question')
-			returning issue_key, id
-		)
-		insert into comments (issue_key, ask_id, author, body, turn)
-		select issue_key, id, '{"kind":"user","id":"alice"}', 'Hidden reply', 'human' from asked`, hidden)
+	apitest.CreateThreadComment(t, f.handler, hidden, map[string]any{
+		"body": "Hidden reply", "ask_id": apitest.CreateAnswerListAsk(t, f.handler, hidden, "Hidden question").ID,
+	}, "alice")
 	apitest.SeedExec(t, f.database, "a private project", `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`)
+	apitest.VacuumUntilAllVisible(t, f.database, "person_answers")
 	for _, route := range []string{"/api/v1/me/answers", "/api/v2/me/answers"} {
 		listed := apitest.DispatchRequest(t, f.handler, http.MethodGet, route+"?limit=10", nil, "alice")
 		apitest.RequireTaken(t, "GET "+route, listed, http.StatusOK)
@@ -616,7 +613,7 @@ func TestMyAnswersV2TakesTheHistoryFilters(t *testing.T) {
 		"?through_token=yes", "?project=", "?project=TEST&project=%20", "?root=", "?root=%20", "?token_name=", "?token_name=%20",
 	} {
 		response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers"+query, nil, "alice")
-		if code := apitest.DecodeBody[apitest.ApiErrorBody](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
 			t.Errorf("%s: %d %s, want 400 INVALID_QUERY", query, response.Code, response.Body)
 		}
 	}

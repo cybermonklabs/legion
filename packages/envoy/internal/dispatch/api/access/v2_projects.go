@@ -1,6 +1,7 @@
 package access
 
 import (
+	"context"
 	"encoding/json"
 
 	"fmt"
@@ -11,17 +12,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var (
-	projectKeyHeldRefusal    = apicode.Refusal{Condition: apicode.ProjectKeyHeld, Code: apicode.ProjectExists}
-	keptProjectUnseenRefusal = apicode.Refusal{Condition: apicode.KeptProjectUnseen, Code: apicode.ProjectNotFound}
-)
+var projectKeyHeldRefusal = apicode.Refusal{Condition: apicode.ProjectKeyHeld, Code: apicode.ProjectExists}
 
 const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created without " +
 	"unassigned=true or an assignee, by nobody, under no parent or under a parent with nobody on it, goes to, " +
@@ -114,7 +116,7 @@ func (s *Server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(projects, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(projects, total, query.PageQuery))
 }
 
 func (s *Server) createProjectV2(w http.ResponseWriter, r *http.Request) {
@@ -122,7 +124,7 @@ func (s *Server) createProjectV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, projectV2{
+	routing.WriteJSON(w, http.StatusCreated, projectV2{
 		Key: created.Key, Name: created.Name, OpenAsks: created.OpenAsks, GatedSteps: created.GatedSteps,
 		DefaultRepository: created.DefaultRepo, ProvenSessions: created.ProvenSessions, CreatedAt: created.CreatedAt,
 		DefaultAssignee: &created.DefaultAssignee,
@@ -130,9 +132,8 @@ func (s *Server) createProjectV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type PatchProjectV2Input struct {
-	DefaultAssignee *string `json:"default_assignee"`
-	// kept for one release: steps-write-admits
-	GatedSteps        *[]string       `json:"gated_steps" enum:"decisions,criteria,spec"`
+	projects.Patch
+	DefaultAssignee   *string         `json:"default_assignee"`
 	DefaultRepository json.RawMessage `json:"default_repository"`
 	ProvenSessions    *bool           `json:"proven_sessions"`
 	Actor             *model.Actor    `json:"actor"`
@@ -189,18 +190,19 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	tx, err := s.Begin(r.Context())
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		if body.ProvenSessions != nil {
+			if err := lockProvenSessions(ctx, tx, key); err != nil {
+				return err
+			}
+		}
+		return store.LockOwner(ctx, tx, store.ProjectOwner(key))
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if body.ProvenSessions != nil {
-		if err := lockProvenSessions(r.Context(), tx, key); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	var events []model.Event
 	if body.DefaultAssignee != nil {
 		event, err := s.writeProjectDefaultAssignee(r.Context(), tx, actor, key, assignee)
@@ -257,5 +259,5 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.ProjectNotFound, "project not found"))
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, patched[0])
+	routing.WriteJSON(w, http.StatusOK, patched[0])
 }

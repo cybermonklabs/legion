@@ -74,6 +74,7 @@ func TestClusteredHubBucketProvisioningChecksOperatorModes(t *testing.T) {
 		}, []string{"streamsOperatorMade", "authCallout"}},
 		{"accounts at first-hold", accountsWithAListener(natslayout.StepFirstHold), []string{"accountLayout"}},
 		{"accounts at containment", accountsWithAListener(natslayout.StepContainment), []string{"accountLayout"}},
+		{"accounts at native", accountsWithAListener(natslayout.StepNative), []string{"accountLayout"}},
 		{"operator-made streams without a callout", func() *gcp.ClusteredNatsHubArgs {
 			args := clusteredArgs()
 			args.StreamsOperatorMade = pulumi.BoolRef(true)
@@ -88,13 +89,15 @@ func TestClusteredHubBucketProvisioningChecksOperatorModes(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := row.args()
-			_, err := gcp.ResolveClusteredNatsHub(args)
-			require.NoError(t, err, "the operating mode is valid by itself")
+			if args.AccountLayout == "" {
+				_, err := gcp.ResolveClusteredNatsHub(args)
+				require.NoError(t, err, "the operating mode is valid by itself")
+			}
 			args.BucketProvisioning = &gcp.BucketProvisioningArgs{
 				SeedSecretName: pulumi.String("bucket-operator"),
 				SeedSecretKey:  "nats-seed",
 			}
-			_, err = gcp.ResolveClusteredNatsHub(args)
+			_, err := gcp.ResolveClusteredNatsHub(args)
 			if len(row.refusal) == 0 {
 				require.NoError(t, err)
 				return

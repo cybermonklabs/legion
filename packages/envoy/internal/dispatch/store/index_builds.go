@@ -44,18 +44,22 @@ const indexBuildBudgetFloor = 100 * time.Millisecond
 
 // IndexBuildApplication is the application_name of each session on which a background task of this
 // server builds or drops an index: the owed index job, the search build, the retirement, and the
-// meaning vector task with each of its graph builds. A task sets it on that session alone and closes
-// the session at its end, so no pooled one carries it. A migration run cancels such a session where
-// it also holds the key of its task (pgmigrate.Locking.GiveWayKeys) and one of the run's statements
-// waits for a relation lock it holds, and tries again a marked build or drop that deadlocks with it
+// meaning vector task with each of its graph builds. The HNSW freeze pass's session has it during each
+// VACUUM (hnswfreeze). A task sets it on that session alone and closes the session at its end, so no
+// pooled one carries it. A migration run cancels such a session where it also holds the key of its
+// task (pgmigrate.Locking.GiveWayKeys) and one of the run's statements waits for a relation lock it
+// holds, and tries again a marked build or drop that deadlocks with it
 // (pgmigrate.Locking.GiveWayTo), so no release waits for the tasks. The other build of a roll reads
 // the same name, so it never changes, as migrationLockKey's doc says of its key.
 const IndexBuildApplication = "dispatch-index-build"
 
+const indexBuildSession = `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false)`
+
 // WithIndexBuildBudget gives each migration run of the store budget for its marked builds of tables
 // at or below the store's bound. An open that migrates a deployed database passes
 // SmallIndexBuildBudget; every other open, and a Store literal, builds each such build in the step
-// with no budget. A budget that is not positive is refused.
+// with no budget, so under CI's load a test never finds a small index owed after such an open, and
+// an open that a test adds needs no option. A budget that is not positive is refused.
 func WithIndexBuildBudget(budget time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.indexBuildBudget = budget
@@ -156,10 +160,8 @@ func (s *Store) owableIndexOf(migration pgmigrate.Migration) (OwableIndex, bool)
 	return index, ok && !s.retires(index.Name())
 }
 
-var neededByTheirRelease = []int{20261229000827}
-
 func indexBuildOf(migration pgmigrate.Migration) (OwableIndex, bool) {
-	if !migration.NonTransactional || slices.Contains(neededByTheirRelease, migration.Version) {
+	if !migration.NonTransactional {
 		return OwableIndex{}, false
 	}
 	build, ok := pgmigrate.ReadConcurrentIndexBuild(migration.SQL)
@@ -196,32 +198,6 @@ const indexBuildDeclarations = `create table if not exists public.index_build_de
 const declareIndexBuild = `insert into public.index_build_declarations (version, schema, table_name, index_name, unique_build, owed_since)
 	values ($1::bigint, $2, $3, $4, $5, now()) on conflict do nothing`
 
-var (
-	windowIndexBuilds = []int{20261118011208, 20261118011258}
-	windowIndexDrops  = []int{20261124011837, 20261124011838}
-)
-
-func windowIndexException(ctx context.Context, conn *pgx.Conn, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (bool, error) {
-	if !slices.Contains(windowIndexBuilds, migration.Version) {
-		return false, nil
-	}
-	var drops []int64
-	for _, m := range migrations {
-		if slices.Contains(windowIndexDrops, m.Version) {
-			drops = append(drops, int64(m.Version))
-		}
-	}
-	if len(drops) == 0 {
-		return false, nil
-	}
-	var recorded int
-	if err := conn.QueryRow(ctx, "select count(*) from "+pgx.Identifier{migrationSchema, versionTable}.Sanitize()+" where version = any($1::bigint[])",
-		pgx.QueryExecModeExec, drops).Scan(&recorded); err != nil {
-		return false, fmt.Errorf("migration %s: read whether the drops of its index are pending: %w", migration.Name, err)
-	}
-	return recorded < len(drops), nil
-}
-
 type indexBuildStep struct {
 	budget time.Duration
 	spent  time.Duration
@@ -242,13 +218,6 @@ func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking,
 	}
 	if elsewhere != "" {
 		return false, fmt.Errorf("migration %s refused, with nothing built or recorded: %w", migration.Name, index.elsewhereRefusal(elsewhere))
-	}
-	exception, err := windowIndexException(ctx, conn, build.migrations, migration)
-	if err != nil {
-		return false, err
-	}
-	if exception {
-		return s.buildInStep(ctx, locking, conn, build)
 	}
 	bytes, kind, err := tableSize(ctx, conn, index.statementTable)
 	if err != nil {

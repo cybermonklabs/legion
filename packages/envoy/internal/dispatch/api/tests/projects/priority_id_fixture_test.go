@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -80,7 +80,7 @@ func TestPriorityIDFromTitleThroughTheRoute(t *testing.T) {
 	var accepted []string
 	for _, priorityCase := range readPriorityIDCases(t) {
 		title := priorityCase.Title
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 			map[string]any{"title": title}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Errorf("the title %q: status=%d body=%.300s, want 201 under the id %q",
@@ -98,15 +98,15 @@ func TestPriorityIDFromTitleThroughTheRoute(t *testing.T) {
 	}
 
 	named := strings.Repeat("n", issues.PriorityIDMaxForTest+1)
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": named, "title": "A named id one past the bound"}, "alice")
 	code, text := testserver.RefusalOf(t, response)
 	if response.Code != http.StatusBadRequest || code != apicode.PriorityInput.V1Name() {
 		t.Errorf("a create naming an id of %d characters: status=%d code=%s error=%.300q, want 400 %s",
 			len(named), response.Code, code, text, apicode.PriorityInput.V1Name())
 	}
-	for _, keyword := range []string{core.NoAdvancesFilterForTest, core.AnyAdvancesFilterForTest} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
+	for _, keyword := range []string{issues.NoAdvancesFilterForTest, issues.AnyAdvancesFilterForTest} {
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 			map[string]any{"id": keyword, "title": "A named keyword"}, "alice")
 		if code, text := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != apicode.PriorityInput.V1Name() {
 			t.Errorf("a create naming the id %q: status=%d code=%s error=%.300q, want 400 %s",

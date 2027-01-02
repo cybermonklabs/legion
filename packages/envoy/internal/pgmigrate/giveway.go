@@ -3,16 +3,11 @@ package pgmigrate
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const giveWayMessage = "pgmigrate: cancelled a background index build that blocked the migration, which gives way to it"
+const giveWayMessage = "pgmigrate: cancelled a background index build or vacuum that blocked the migration, which gives way to it"
 
 const giveWayIndexName = `coalesce(
 					(select p.index_relid::regclass::text from pg_stat_progress_create_index p
@@ -27,7 +22,13 @@ const giveWayIndexName = `coalesce(
 // neither the key's mode nor its lifetime. Postgres stores the key as two unsigned 32-bit oids,
 // so both halves are masked: a negative key's arithmetic shift is no oid.
 func AdvisoryKeyHeld(alias, key string) string {
-	return alias + `.locktype = 'advisory' and ` + alias + `.granted and ` + alias + `.objsubid = 1
+	return advisoryKeyHeld(alias, key, "= 1")
+}
+
+// advisoryKeyHeld is AdvisoryKeyHeld for the forms of key that objsubid names: 1 is its bigint form,
+// and 2 the form of two ints, its upper and its lower half.
+func advisoryKeyHeld(alias, key, objsubid string) string {
+	return alias + `.locktype = 'advisory' and ` + alias + `.granted and ` + alias + `.objsubid ` + objsubid + `
 		and ` + alias + `.classid = ((` + key + `::bigint >> 32) & 4294967295)::oid and ` + alias + `.objid = (` + key + `::bigint & 4294967295)::oid`
 }
 
@@ -36,7 +37,7 @@ func giveWayJobSession(runner, application, keys string) string {
 				and a.application_name = ` + application + `::text
 				and a.pid <> ` + runner + `
 				and exists (select 1 from pg_locks k, unnest(` + keys + `::bigint[]) gk (key)
-					where k.pid = a.pid and k.database = a.datid and ` + AdvisoryKeyHeld("k", "gk.key") + `)`
+					where k.pid = a.pid and k.database = a.datid and ` + advisoryKeyHeld("k", "gk.key", "in (1, 2)") + `)`
 }
 
 func giveWayCancel(runner, application, keys, blockers string) string {
@@ -93,34 +94,16 @@ func (g *giveWay) log(wait LockWait, signalled []gaveWay) {
 	}
 }
 
-// A LockMode is a table lock mode as pg_locks names it. LockTableGivingWay writes it as LOCK TABLE
-// does, AccessExclusiveLock as "access exclusive".
+// A LockMode is a table lock mode as pg_locks names it.
 type LockMode string
 
-const (
-	AccessExclusiveLock      LockMode = "AccessExclusiveLock"
-	ShareUpdateExclusiveLock LockMode = "ShareUpdateExclusiveLock"
-)
-
-func (m LockMode) statement() string {
-	name := strings.TrimSuffix(string(m), "Lock")
-	var words []string
-	start := 0
-	for i := 1; i <= len(name); i++ {
-		if i == len(name) || 'A' <= name[i] && name[i] <= 'Z' {
-			words = append(words, strings.ToLower(name[start:i]))
-			start = i
-		}
-	}
-	return strings.Join(words, " ")
-}
+const ShareUpdateExclusiveLock LockMode = "ShareUpdateExclusiveLock"
 
 // GiveWayOn gives way, under GiveWayTo, to the sessions of that application that hold a key of
 // GiveWayKeys and hold or wait for a lock on table in the current database. It cancels each through
 // q and logs it once at WARN as the lock watch logs a session it cancels, with mode the lock the migration
 // asked for. Where a lock the lock watch does not read finds table taken (SQLSTATE 55P03), a
-// migration's NOWAIT lock (LockTableGivingWay) or a lock_timeout that refuses a statement's own
-// lock, the caller gives way here and tries again within its budget. With no GiveWayTo it cancels
+// lock_timeout that refuses a statement's own lock, the caller gives way here and tries again within its budget. With no GiveWayTo it cancels
 // nobody.
 func (l Locking) GiveWayOn(ctx context.Context, q Querier, migration, table string, mode LockMode) error {
 	if l.GiveWayTo == "" {
@@ -136,24 +119,4 @@ func (l Locking) GiveWayOn(ctx context.Context, q Querier, migration, table stri
 	}
 	(&giveWay{migration: migration, application: l.GiveWayTo, logged: map[uint32]bool{}}).log(LockWait{Mode: string(mode), Object: table}, signalled)
 	return nil
-}
-
-// LockTableGivingWay takes mode on table in tx with NOWAIT, for a migration that locks a table
-// before its statements, outside the statements the lock watch reads. Where the lock is refused
-// (SQLSTATE 55P03), it rolls back to the savepoint it set before the lock, so tx stays usable, gives
-// way on table (GiveWayOn) and returns the refusal, which RetryTableLockTimeouts tries again within
-// the run's budget.
-func (l Locking) LockTableGivingWay(ctx context.Context, tx pgx.Tx, migration, table string, mode LockMode) error {
-	if _, err := tx.Exec(ctx, "savepoint nowait_lock"); err != nil {
-		return fmt.Errorf("set the savepoint before the lock of %s: %w", table, err)
-	}
-	_, err := tx.Exec(ctx, "lock table "+pgx.Identifier{table}.Sanitize()+" in "+mode.statement()+" mode nowait")
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != lockNotAvailable {
-		return err
-	}
-	if _, rollbackErr := tx.Exec(ctx, "rollback to savepoint nowait_lock"); rollbackErr != nil {
-		return errors.Join(err, rollbackErr)
-	}
-	return errors.Join(err, l.GiveWayOn(ctx, tx, migration, table, mode))
 }

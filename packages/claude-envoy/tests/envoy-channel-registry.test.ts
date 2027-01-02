@@ -58,6 +58,7 @@ function relayRemoval(nats: FakeNats, event: string, topics: readonly string[], 
       payload: JSON.stringify({
         issue_key: "DSP-3",
         type: "subscription.removed",
+        created_at: new Date().toISOString(),
         actor: { kind: "user", id: "alice" },
         payload: { session_id: "ses_claude", by: { kind: "user", id: "alice" }, topics },
       }),
@@ -636,29 +637,11 @@ test("a session told that a registration reached no listener is told it register
   expect(stderr.filter((line) => line.includes("every heartbeat"))).toEqual([])
 })
 
-test("a registration that reached no listener, and the end of that outage, are told as status lines, which start no turn", async () => {
+test("a registration that reached no listener, and the end of that outage, tell nothing through the notifier", async () => {
   const { told } = await registrationsThroughOutage(0)
-  expect(
-    told.map(({ content, status }) => ({
-      notice: /notice: (.*)/.exec(content)?.[1],
-      status,
-    })),
-  ).toEqual([
-    { notice: "Envoy inbound unavailable", status: true },
-    { notice: "Envoy inbound restored", status: true },
-  ])
+  expect(told.filter(({ eventId }) => eventId === undefined)).toEqual([])
 })
 
-test("both status lines of an outage of the listener name the session and the same outage", async () => {
-  const { told } = await registrationsThroughOutage(0)
-  const [began, ended] = told.map(({ line }) => line)
-  const about = { of: "listener", session: "ses_claude", outage: expect.any(Number) } as const
-  expect({ began, ended }).toEqual({
-    began: { ...about, isOver: false },
-    ended: { ...about, isOver: true },
-  })
-  expect(ended?.outage).toBe(began?.outage)
-})
 
 test("a session whose first registration at start reaches no listener registers within 15 s of the name resolving again", async () => {
   const { sent } = await registrationsThroughOutage(SESSION_HEARTBEAT_MS)
@@ -1602,16 +1585,14 @@ test("an unsubscribe of an explicit empty topic list removes nothing, and one wi
   }
 })
 
-test("a followed topic the record keeps in its old form is never unsubscribed, where a rewritten one would be", async () => {
+test("a followed topic is never unsubscribed, in whichever form the record keeps it", async () => {
   const followed = legacyDispatchIssueSubject("INFRA-12", ">")
-  const rewritten = canonicalTopic(followed).canonical
-  expect(rewritten).toBe("notifications.dispatch.issue.INFRA.INFRA-12.>")
-  for (const { name, store, unsubscribed } of [
-    { name: "as the caller wrote it", store: (topic: string) => topic, unsubscribed: false },
+  expect(canonicalTopic(followed).canonical).toBe("notifications.dispatch.issue.INFRA.INFRA-12.>")
+  for (const { name, store } of [
+    { name: "as the caller wrote it", store: (topic: string) => topic },
     {
       name: "rewritten to the new form",
       store: (topic: string) => canonicalTopic(topic).canonical,
-      unsubscribed: true,
     },
   ]) {
     const stateDirectory = scratchState()
@@ -1643,8 +1624,7 @@ test("a followed topic the record keeps in its old form is never unsubscribed, w
       await session.follow([followed])
       const followedAt = reads
       await waitFor(async () => reads >= followedAt + 3, `three heartbeats with the record ${name}`)
-      expect(unsubscribes.includes(rewritten), name).toBe(unsubscribed)
-      if (!unsubscribed) expect(unsubscribes, name).toEqual([])
+      expect(unsubscribes, name).toEqual([])
       expect(session.topics(), name).toContain(followed)
     } finally {
       await session.shutdown()

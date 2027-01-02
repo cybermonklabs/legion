@@ -1,12 +1,12 @@
-import type { LegionRole } from "@legion/contracts";
+import type { IssueCollaboratorPerson, LegionRole } from "@legion/contracts";
 import { isLegionRole } from "@legion/contracts/legion-roles";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
-import type { IssueCollaboratorPerson } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { ListMoreControl } from "../../components/ShowMore";
+import { useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { pagePaperBg } from "../../theme/classes";
 import {
   pageInkText,
@@ -17,7 +17,7 @@ import {
 import { collaboratorSections } from "../issue/CollaboratorsTab";
 import { AgentName } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, retryRead } from "./details-error";
 import { groupsDrawn, useListPages } from "./details-leaves";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";

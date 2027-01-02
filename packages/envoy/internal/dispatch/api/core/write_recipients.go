@@ -1,7 +1,6 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,106 +9,20 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
-	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-const RecipientPreference = `return=representation; include="dispatch-recipients"`
-const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
-
-const StoredWriteRecipients = StoredSuccessorValue + "write recipients"
-
-const WriteRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
-	"It is a write-time routing snapshot, not a delivery receipt. It leaves out each session, and each role of a project, that the caller does not see. " +
-	"One that the caller's own comment or message is addressed to stays, with the state of its delivery. " +
-	"No session_id names a session that the caller does not see, and a role on the route that such a session holds reads as one that nobody holds. " +
-	"For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
-	"An event-bearing write by a limited member never claims the audience is complete. " +
-	"A recipient that is left out does not change known, so a known empty audience does not say that nobody receives the event. " +
-	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
-	"For an array or bodiless success, Prefer: " + RecipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
-	"A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. " +
-	"Preference changes neither the write's idempotency identity nor its canonical recovery answer."
-
-type writeRecipientFields struct {
-	Recipients *model.WriteRecipients `json:"write_recipients,omitempty"`
-}
-
-type writeEmptyResponse struct {
-	Value *struct{} `json:"value"`
-	writeRecipientFields
-}
-
-type writeValueResponse struct {
-	Value any `json:"value"`
-	writeRecipientFields
-}
-
-type writeEventCapture struct {
-	mu       sync.Mutex
-	ids      []int64
-	closed   bool
-	complete bool
-}
-
-func (capture *writeEventCapture) observe(id int64) {
-	capture.mu.Lock()
-	defer capture.mu.Unlock()
-	if capture.closed {
-		return
-	}
-	if !slices.Contains(capture.ids, id) {
-		capture.ids = append(capture.ids, id)
-	}
-}
-
-func (capture *writeEventCapture) finish() []int64 {
-	capture.mu.Lock()
-	defer capture.mu.Unlock()
-	capture.closed = true
-	return capture.ids
-}
-
-type writeCaptureKey struct{}
-
-func PartialWriteRecipients(ctx context.Context) {
-	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
-		capture.markPartial()
-	}
-}
-
-func (capture *writeEventCapture) markPartial() {
-	capture.mu.Lock()
-	defer capture.mu.Unlock()
-	capture.complete = false
-}
-
-func WithholdWriteRecipients(ctx context.Context) {
-	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
-		capture.withhold()
-	}
-}
-
-func (capture *writeEventCapture) withhold() {
-	capture.mu.Lock()
-	defer capture.mu.Unlock()
-	capture.ids, capture.closed, capture.complete = nil, true, false
-}
 
 func ReportsWriteRecipients(route ApiRoute) bool {
 	return route.Method != http.MethodGet && !route.StoresNothing && !route.NoWriteRecipients && !strings.Contains(route.Pattern, "/_test")
@@ -117,12 +30,12 @@ func ReportsWriteRecipients(route ApiRoute) bool {
 
 func (s *Server) NameWriteRecipients(next http.HandlerFunc, previous ...*model.WriteRecipients) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		capture := &writeEventCapture{complete: w.Header().Get(contracts.IdempotencyReplayedHeader) != "?1"}
+		capture := &WriteEventCapture{Complete: w.Header().Get(contracts.IdempotencyReplayedHeader) != "?1"}
 		if len(previous) > 0 && previous[0] != nil {
-			capture.ids, capture.complete = previous[0].EventIDs, previous[0].Known
+			capture.Ids, capture.Complete = previous[0].EventIDs, previous[0].Known
 		}
-		r = r.WithContext(context.WithValue(events.WithCommittedObserver(r.Context(), capture.observe), writeCaptureKey{}, capture))
-		defer capture.finish()
+		r = r.WithContext(context.WithValue(events.WithCommittedObserver(r.Context(), capture.Observe), WriteCaptureKey{}, capture))
+		defer capture.Finish()
 		next(&WriteRecipientWriter{ResponseWriter: w, server: s, request: r, capture: capture}, r)
 	}
 }
@@ -131,7 +44,7 @@ type WriteRecipientWriter struct {
 	http.ResponseWriter
 	server  *Server
 	request *http.Request
-	capture *writeEventCapture
+	capture *WriteEventCapture
 }
 
 func (w *WriteRecipientWriter) WriteHeader(status int) {
@@ -147,20 +60,9 @@ func (w *WriteRecipientWriter) WriteHeader(status int) {
 // closed is logged as one.
 func (w *WriteRecipientWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-func wantsWriteRecipients(r *http.Request) bool {
-	for _, value := range r.Header.Values("Prefer") {
-		for _, preference := range strings.Split(value, ",") {
-			if strings.TrimSpace(preference) == RecipientPreference {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 	if status < 200 || status >= 300 {
-		WriteJSON(w.ResponseWriter, status, body)
+		routing.WriteJSON(w.ResponseWriter, status, body)
 		return
 	}
 	encoded, err := json.Marshal(body)
@@ -168,34 +70,35 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 		w.server.WriteHandlerError(w.ResponseWriter, w.request, err)
 		return
 	}
-	ids := w.capture.finish()
+	ids := w.capture.Finish()
 	if w.Header().Get(contracts.IdempotencyReplayedHeader) == "?1" {
 		var hydrated struct {
 			Recipients *model.WriteRecipients `json:"write_recipients"`
 		}
 		if json.Unmarshal(encoded, &hydrated) == nil && hydrated.Recipients != nil {
-			WriteJSON(w.ResponseWriter, status, body)
+			routing.WriteJSON(w.ResponseWriter, status, body)
 			return
 		}
 	}
 	object := len(encoded) > 0 && encoded[0] == '{'
 	keyed, keepsAnswer := w.ResponseWriter.(*KeyedAnswer)
+	keepsAnswer = keepsAnswer && !keyed.Unkeyed
 	preferred := wantsWriteRecipients(w.request)
 	if !object && !keepsAnswer && !preferred {
 		mergeWriteVary(w.Header(), []string{"Prefer"})
 		if status == http.StatusNoContent {
 			w.ResponseWriter.WriteHeader(status)
 		} else {
-			WriteJSON(w.ResponseWriter, status, body)
+			routing.WriteJSON(w.ResponseWriter, status, body)
 		}
 		return
 	}
 	recipients := w.server.WriteRecipients(w.request.Context(), ids)
-	if !w.capture.complete {
+	if !w.capture.Complete {
 		recipients.Known = false
 	}
 	if object {
-		WriteJSON(w.ResponseWriter, status, RecipientJSON{Body: encoded, Recipients: recipients})
+		routing.WriteJSON(w.ResponseWriter, status, RecipientJSON{Body: encoded, Recipients: recipients})
 		return
 	}
 	mergeWriteVary(w.Header(), []string{"Prefer"})
@@ -213,44 +116,12 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 		return
 	}
 	if preferred {
-		w.Header().Set("Preference-Applied", RecipientPreference)
+		w.Header().Set("Preference-Applied", routing.RecipientPreference)
 	}
 	if status == http.StatusNoContent {
 		status = http.StatusOK
 	}
-	WriteJSON(w.ResponseWriter, status, writeValueResponse{Value: body, writeRecipientFields: writeRecipientFields{Recipients: recipients}})
-}
-
-type RecipientJSON struct {
-	Body       json.RawMessage        `json:"-" dispatch:"private"`
-	Recipients *model.WriteRecipients `json:"-" dispatch:"private"`
-}
-
-func (answer RecipientJSON) MarshalJSON() ([]byte, error) {
-	encoded, err := json.Marshal(answer.Recipients)
-	if err != nil {
-		return nil, err
-	}
-	key := `"write_recipients":`
-	if len(answer.Body) > 2 {
-		key = "," + key
-	}
-	return slices.Concat(answer.Body[:len(answer.Body)-1], []byte(key), encoded, []byte("}")), nil
-}
-
-const (
-	writeRecipientsWait = time.Second
-	writeSubjectsAtOnce = 8
-)
-
-func startedOnce(ctx context.Context, limit time.Duration) (start func() context.Context, end func()) {
-	cancel := context.CancelFunc(func() {})
-	start = sync.OnceValue(func() context.Context {
-		var limited context.Context
-		limited, cancel = context.WithTimeout(ctx, limit)
-		return limited
-	})
-	return start, func() { cancel() }
+	routing.WriteJSON(w.ResponseWriter, status, writeValueResponse{Value: body, WriteRecipientFields: writeRecipientFields{Recipients: recipients}})
 }
 
 func (s *Server) subjectInterests(envoy func() context.Context, selected []model.WriteEventDestinations) map[string][]listenerwire.InterestRow {
@@ -268,8 +139,7 @@ func (s *Server) subjectInterests(envoy func() context.Context, selected []model
 	limited := envoy()
 	var mu sync.Mutex
 	answered := make(map[string][]listenerwire.InterestRow, len(subjects))
-	var group errgroup.Group
-	group.SetLimit(writeSubjectsAtOnce)
+	group, _ := duty.NewGroup(limited, writeSubjectsAtOnce)
 	for _, subject := range subjects {
 		group.Go(func() error {
 			interests, err := s.Deps.Envoy.ListInterests(limited, subject)
@@ -285,14 +155,55 @@ func (s *Server) subjectInterests(envoy func() context.Context, selected []model
 	return answered
 }
 
-func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: ids}
-	if answer.EventIDs == nil {
-		answer.EventIDs = []int64{}
+func subscriberCopy(subscriber listenerwire.InterestRow, event model.WriteEventDestinations) access.SessionCopy {
+	return access.SessionCopy{Session: subscriber.SessionID, Project: event.MissedProject, Login: event.Login}
+}
+
+func (s *Server) subscribersOutOfSight(ctx context.Context, interests []listenerwire.InterestRow, event model.WriteEventDestinations) (map[access.SessionCopy]bool, error) {
+	if event.Login == "" && event.MissedProject == "" {
+		return nil, nil
 	}
-	if len(ids) == 0 {
+	copies := make([]access.SessionCopy, len(interests))
+	for index, interest := range interests {
+		copies[index] = subscriberCopy(interest, event)
+	}
+	return access.CopiesOutOfSight(ctx, s.Deps.Store.Pool, copies)
+}
+
+const writeEventProjects = `select e.id, coalesce(e.project_key, i.project_key, ar.project_key, '')` + eventFrom + ` where e.id = any($1)`
+
+func (s *Server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, error) {
+	if len(ids) == 0 || !ViewerHidesRows(ctx) {
+		return ids, nil
+	}
+	defer AuthTimeOf(ctx).Span()()
+	rows, err := s.Deps.Store.Pool.Query(ctx, writeEventProjects, ids)
+	if err != nil {
+		return nil, err
+	}
+	var id int64
+	var project string
+	sees, seen := ProjectSeen(ctx), make(map[int64]bool, len(ids))
+	if _, err := pgx.ForEachRow(rows, []any{&id, &project}, func() error {
+		seen[id] = sees(project)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(id int64) bool { return !seen[id] }), nil
+}
+
+func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
+	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
+	visible, err := s.seenWriteEvents(ctx, ids)
+	if err != nil {
+		slog.Warn("dispatch: read which of a write's events its caller sees", "events", ids, "error", err)
+		answer.Known = false
+	}
+	if len(visible) == 0 {
 		return answer
 	}
+	ids, answer.EventIDs = visible, visible
 	if s.Deps.ResolveWriteDestinations == nil {
 		answer.Known = false
 		return answer
@@ -304,7 +215,8 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 		slog.Warn("dispatch: read whom a write's events reach", "events", ids, "error", err)
 	}
 	subscribed := s.subjectInterests(envoy, selected)
-	viewer, limited := RestrictedPersonViewer(ctx)
+	viewer, unread := s.RequestViewer(ctx)
+	limited := unread != nil || !viewer.Open
 	answer.Known = err == nil && !limited
 	var gathered []gatheredRecipient
 	filter := namedPeopleFilter{ctx: ctx, q: s.Deps.Store.Pool, viewer: viewer}
@@ -312,7 +224,7 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 	for _, event := range selected {
 		byCaller := event.Event.Actor.Kind != "system"
 		gather := func(item model.WriteRecipient) {
-			gathered = append(gathered, gatheredRecipient{WriteRecipient: item, addressed: byCaller && len(item.Attempts) != 0})
+			gathered = append(gathered, gatheredRecipient{WriteRecipient: item, Addressed: byCaller && len(item.Attempts) != 0})
 		}
 		addRecipient := gather
 		if limited {
@@ -333,11 +245,17 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 				answer.Known = false
 				continue
 			}
+			unreached, err := s.subscribersOutOfSight(ctx, interests, event)
+			if err != nil {
+				slog.Warn("dispatch: read which subscribers an event goes to", "event", event.Event.ID, "type", event.Event.Type, "error", err)
+				answer.Known = false
+				continue
+			}
 			for _, interest := range interests {
 				if event.Event.Actor.Kind == "session" && interest.SessionID == event.Event.Actor.ID {
 					continue
 				}
-				if len(interest.Topics) > 0 {
+				if len(interest.Topics) > 0 && !unreached[subscriberCopy(interest, event)] {
 					gather(model.WriteRecipient{Kind: "session", ID: interest.SessionID, State: "subscribed"})
 				}
 			}
@@ -414,11 +332,6 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 	return answer
 }
 
-type gatheredRecipient struct {
-	model.WriteRecipient
-	addressed bool
-}
-
 func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipient) ([]gatheredRecipient, error) {
 	if len(gathered) == 0 {
 		return nil, nil
@@ -448,15 +361,30 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 		}
 	}
 	hides, err := s.HiddenAgents(ctx, viewer, agents)
-	unread := func(project string) bool { return !viewer.Reads(project) }
+	untoldSubscriber := func(gatheredRecipient) bool { return false }
+	if !viewer.Open {
+		var subscribers []string
+		for _, item := range gathered {
+			if item.Kind == "session" && item.State == "subscribed" {
+				subscribers = append(subscribers, item.ID)
+			}
+		}
+		told, _, unread := s.ListenerVisibleSessions(ctx, s.Database(), subscribers, viewer)
+		untoldSubscriber = func(item gatheredRecipient) bool { return item.State == "subscribed" && !told[item.ID] }
+		err = errors.Join(err, unread)
+	}
 	shown := make([]gatheredRecipient, 0, len(gathered))
 	for _, item := range gathered {
-		hidden := item.Kind == "session" && hides(agent(item.ID)) ||
-			item.Kind == "role" && slices.ContainsFunc(legionclaim.RoleProjects(item.ID), unread)
-		if hidden && !item.addressed {
+		untold := func(session *string) bool {
+			return !access.ReadsDelivery(viewer, item.Kind+":"+item.ID, Deref(session))
+		}
+		hidden := item.Kind == "session" && (hides(agent(item.ID)) || untoldSubscriber(item))
+		if (hidden || untold(nil)) && !item.Addressed {
 			continue
 		}
-		unnamed := func(session *string) bool { return session != nil && (hidden || hides(agent(*session))) }
+		unnamed := func(session *string) bool {
+			return session != nil && (hidden || untold(session) || hides(agent(*session)))
+		}
 		if unnamed(item.SessionID) {
 			item.SessionID = nil
 			if len(item.Attempts) == 0 {
@@ -464,7 +392,11 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 			}
 		}
 		for index := range item.Attempts {
-			if attempt := &item.Attempts[index]; unnamed(attempt.SessionID) {
+			attempt := &item.Attempts[index]
+			if untold(attempt.SessionID) {
+				attempt.State, attempt.Kept = model.DeliveryStateQueued, true
+			}
+			if unnamed(attempt.SessionID) {
 				attempt.SessionID = nil
 			}
 		}
@@ -472,13 +404,6 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 	}
 	return shown, err
 }
-
-var inboxRecipientPersonQuery = `select a.person from ` + askrows.Judged(askrows.ID, askrows.Person, askrows.Open, askrows.IssueOpen) + ` a
-	where a.id = $1 and a.open and a.issue_open`
-
-var inboxRecipientVisibleQuery = `select exists (select 1 from ` +
-	askrows.Seen("$3", askrows.ID, askrows.ProjectKey, askrows.Person, askrows.Open, askrows.IssueOpen) + ` a
-	where a.id = $2 and a.open and a.issue_open and ($1 = '' or a.project_key = $1) and a.person = $4)`
 
 func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
 	post, err := model.EventPostOf(event)
@@ -592,67 +517,8 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 	return nil
 }
 
-func mergeWriteVary(header http.Header, lines []string) {
-	var members []string
-	for _, group := range [2][]string{header.Values("Vary"), lines} {
-		for _, line := range group {
-			for member := range strings.SplitSeq(line, ",") {
-				member = strings.TrimSpace(member)
-				if member != "" && !slices.ContainsFunc(members, func(existing string) bool {
-					return strings.EqualFold(existing, member)
-				}) {
-					members = append(members, member)
-				}
-			}
-		}
-	}
-	if len(members) > 0 {
-		header.Set("Vary", strings.Join(members, ", "))
-	}
-}
-
-func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, headers http.Header, body []byte, recipients *model.WriteRecipients) error {
-	for key, values := range headers {
-		switch {
-		case strings.EqualFold(key, canonicalWriteValueHeader), key == StoredWriteRecipients:
-		case strings.EqualFold(key, "Vary"):
-			mergeWriteVary(w.Header(), values)
-		default:
-			w.Header()[key] = values
-		}
-	}
-	w.Header().Del(canonicalWriteValueHeader)
-	nonObject := status >= 200 && status < 300 &&
-		(status == http.StatusNoContent || recipients != nil || bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")))
-	if nonObject {
-		mergeWriteVary(w.Header(), []string{"Prefer"})
-		w.Header().Del("Preference-Applied")
-		if wantsWriteRecipients(r) {
-			if recipients == nil {
-				recipients = &model.WriteRecipients{Items: []model.WriteRecipient{}, EventIDs: []int64{}}
-			}
-			value := json.RawMessage(body)
-			if status == http.StatusNoContent {
-				status, value = http.StatusOK, json.RawMessage("null")
-			}
-			encoded, err := json.Marshal(writeValueResponse{Value: value, writeRecipientFields: writeRecipientFields{Recipients: recipients}})
-			if err != nil {
-				return err
-			}
-			body = append(encoded, '\n')
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Del("Content-Length")
-			w.Header().Set("Preference-Applied", RecipientPreference)
-		}
-	}
-	w.WriteHeader(status)
-	if status == http.StatusNoContent {
-		return nil
-	}
-	_, err := w.Write(body)
-	return err
-}
-
+// RefreshWriteRecipients is a kept answer whose top-level write_recipients holds whom its events reach now, in place of
+// whom they reached when it was kept; an answer without that member is answered as it is.
 func (s *Server) RefreshWriteRecipients(ctx context.Context, body []byte) []byte {
 	start, end, found := TopLevelMember(body, "write_recipients")
 	if !found {
@@ -677,29 +543,10 @@ func (s *Server) replayedWriteRecipients(ctx context.Context, stored *model.Writ
 	return recipients
 }
 
-func TopLevelMember(body []byte, name string) (start, end int, found bool) {
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
-		return 0, 0, false
-	}
-	var value json.RawMessage
-	for decoder.More() {
-		key, err := decoder.Token()
-		if err != nil || decoder.Decode(&value) != nil {
-			return 0, 0, false
-		}
-		if key == name {
-			offset := int(decoder.InputOffset())
-			return offset - len(value), offset, true
-		}
-	}
-	return 0, 0, false
-}
-
 func (s *Server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
 	kind := ""
 	switch fresh.(type) {
-	case displaymodel.ShapedComment, model.Comment, replayedComment:
+	case displaymodel.ShapedComment, model.Comment, ReplayedComment:
 		kind = "comment.created"
 	case ShapedMessage, model.Message:
 		kind = "message.created"
@@ -803,20 +650,6 @@ func (s *Server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		}
 	}
 	return nil
-}
-
-func mergeWriteRecipientAttempts(existing, incoming []model.WriteRecipientAttempt) []model.WriteRecipientAttempt {
-	for _, next := range incoming {
-		index := slices.IndexFunc(existing, func(prior model.WriteRecipientAttempt) bool {
-			return prior.ItemID == next.ItemID && prior.Target == next.Target && prior.Attempt == next.Attempt
-		})
-		if index >= 0 {
-			existing[index] = next
-		} else {
-			existing = append(existing, next)
-		}
-	}
-	return existing
 }
 
 var _ routing.JSONWriter = (*WriteRecipientWriter)(nil)

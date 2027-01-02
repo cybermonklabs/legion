@@ -187,6 +187,7 @@ interface Went {
   readonly isOfNewEpoch: boolean;
   readonly isPending: boolean;
   readonly isLastOpen: boolean;
+  readonly isAsked: boolean;
 }
 
 interface Played {
@@ -309,6 +310,7 @@ export function playSteady(library: OrderLibrary, steady: Steady): Played {
   let epoch = FIRST_EPOCH;
   let isSteady = false;
   let isPending = false;
+  let isUnnamed = false;
   let asks = 0;
   const of = (verb: Verb): Went[] => {
     const known = went.get(verb) ?? [];
@@ -358,7 +360,11 @@ export function playSteady(library: OrderLibrary, steady: Steady): Played {
       faults.add(`a ${verb} goes in a pause that is named for it`);
     const { length } = before;
     const isLastOpen = openTry.has(verb);
-    before.push({ at: now, epoch: epochOfCall, isRepeat, isOfNewEpoch, isPending, isLastOpen });
+    const isSoft = "mode" in request && request.mode === "soft";
+    const isAsked = verb === "claim" && isUnnamed && !isSoft && !("if_epoch" in request);
+    if (verb === "claim") isUnnamed = false;
+    const facts = { isRepeat, isOfNewEpoch, isPending, isLastOpen, isAsked };
+    before.push({ at: now, epoch: epochOfCall, ...facts });
     openTry.add(verb);
     isMissing.add(verb);
     const look = { at: now, isAnswered: false };
@@ -383,6 +389,7 @@ export function playSteady(library: OrderLibrary, steady: Steady): Played {
       const isOurs = given.result === "lease" && given.holder === HOLDS_IT;
       if (isOurs && !named.has(given.holder_epoch)) foundAt.push(now);
       if ("holder_epoch" in given) named.add(given.holder_epoch);
+      if (isSoft) isUnnamed = given.result === "refused" && !("holder" in given);
       if (given.result === "unavailable") pausedUntil.set(verb, now + given.retry_after_ms);
       else look.isAnswered = true;
       answer(given);
@@ -509,7 +516,7 @@ export function playSteady(library: OrderLibrary, steady: Steady): Played {
     return foundAt.some((found) => found >= last && found <= at);
   };
   const isFree = (claim: Went) =>
-    claim.at <= from || claim === ofWord || isOfBeat(claim) || isOfNewHold(claim);
+    claim.at <= from || claim.isAsked || claim === ofWord || isOfBeat(claim) || isOfNewHold(claim);
   if (!havePauses(claims, isFree)) faults.add("claims go on without a pause that grows");
   const isUnpaused = ({ at, isRepeat, isOfNewEpoch }: Went, before?: Went) => {
     const isSoon = before !== undefined && at - before.at < LONGEST_REPEAT_MS;

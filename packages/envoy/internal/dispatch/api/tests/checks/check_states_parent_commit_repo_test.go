@@ -7,7 +7,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -54,7 +55,7 @@ func TestAParentReadThroughTheIssuesOwnRepositoryNamesItsOwnCommits(t *testing.T
 		{"a parent's pull request read through another repository", []delivery.AttributedHead{{Repo: "other/widgets", PullRepo: parent, Number: 3}}, parent, false},
 		{"a linked pull request of the parent beside it", []delivery.AttributedHead{held, {Repo: parent, LinkedRepo: parent, Number: 4}}, parent, false},
 	} {
-		if got := core.ParentReadThroughOwnForTest(tc.heads, "ACME/widgets", tc.repo); got != tc.want {
+		if got := checkkit.ParentReadThroughOwnForTest(tc.heads, "ACME/widgets", tc.repo); got != tc.want {
 			t.Errorf("%s: parentReadThroughOwn = %v, want %v", tc.name, got, tc.want)
 		}
 	}
