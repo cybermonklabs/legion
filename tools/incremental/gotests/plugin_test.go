@@ -269,6 +269,57 @@ func TestOdd(t *testing.T) { t.Log(os.ReadFile("testdata/a\xffb")) }
 	h.expect("the file with a line's end in its name", "m TestLineEnd", "m TestOdd")
 }
 
+// lookingAt is a module whose test looks at so many names below testdata, each so many times.
+func lookingAt(test, names, times string) map[string]string {
+	program := strings.NewReplacer("TEST", test, "NAMES", names, "TIMES", times, "DIR", "testdata/"+strings.Repeat("a", 200))
+	return map[string]string{
+		"go.mod":       "module example.com/m\n\ngo 1.26\n",
+		"testdata/one": "one",
+		"m_test.go": program.Replace(`package m
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+)
+
+func TEST(t *testing.T) {
+	dir, err := filepath.Abs("DIR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range TIMES {
+		for i := range NAMES {
+			os.Stat(filepath.Join(dir, strconv.Itoa(i)))
+		}
+	}
+}
+`),
+	}
+}
+
+// TestANameThatAProcessLooksAtAgainIsWrittenOnce has a test that looks at 20,000 names, 32 times each. The file that holds what a process
+// asked for has room for each name once, not for each look, so the test holds until one of those names is there.
+func TestANameThatAProcessLooksAtAgainIsWrittenOnce(t *testing.T) {
+	h := newHost(t, lookingAt("TestMany", "20000", "32"))
+	h.expect("nothing was there", "program m", "m TestMany")
+	h.expect("no edit")
+	h.write("testdata/"+strings.Repeat("a", 200)+"/17", "one")
+	h.expect("one of the names is there", "m TestMany")
+}
+
+// TestAProcessThatAsksForMoreThanTheFileHoldsRunsAgain has a test that looks at 300,000 names, each once. The file that holds what a process
+// asked for has no room for all of them, so the test runs in each run.
+func TestAProcessThatAsksForMoreThanTheFileHoldsRunsAgain(t *testing.T) {
+	h := newHost(t, lookingAt("TestTooMany", "300000", "1"))
+	h.expect("nothing was there", "program m", "m TestTooMany")
+	h.expect("no edit", "m TestTooMany")
+	if !strings.Contains(h.said, "more than the file for that holds") {
+		t.Errorf("the engine gives another reason:\n%s", h.said)
+	}
+}
+
 func TestAProgramThatEndsBeforeItsFirstTest(t *testing.T) {
 	h := newHost(t, project)
 	h.run()
