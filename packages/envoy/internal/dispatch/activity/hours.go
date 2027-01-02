@@ -97,8 +97,9 @@ type HoursRow struct {
 }
 
 // HoursNow counts the sessions running now: those with work or time of unknown state in an hour
-// that touches the last HoursNowSpan before the cut. Agents is their number, and Roles splits them by the role of their issue worker, a root
-// session in Agents and a subagent in Subagents, the largest first.
+// that touches the last HoursNowSpan before the cut. Agents is their number, and Roles splits them
+// by the role of their issue worker, a root session in Agents and a subagent in Subagents, the
+// largest first.
 type HoursNow struct {
 	Agents int       `json:"agents"`
 	Roles  []RoleNow `json:"roles" nullable:"false"`

@@ -1,6 +1,6 @@
-// Package activityhours answers GET /api/v2/activity with by=issue and view=hours: for each issue of
-// the scope, the agents at once in each whole UTC hour of the window, their peak, the agent hours,
-// the agents at work now by role, and the events the chart's strip draws; and the same agent
+// Package activityhours answers GET /api/v2/activity with by=issue and view=hours: for each issue
+// of the scope, the agents at once in each whole UTC hour of the window, their peak, the agent
+// hours, the agents running now by role, and the events the chart's strip draws; and the same agent
 // figures for the whole scope, each session counted once.
 //
 // The agent figures come from the store's hour rows of span sessions (activity.HoursStore), read
@@ -16,10 +16,10 @@
 // issue and once in the scope. The agents at work at once in an hour are the work time of the hour
 // (activity.GroupWork) divided by the hour; the waiting and unknown parts (activity.GroupWaiting,
 // activity.GroupUnknown) are divided the same way and never count as work, and a session with time
-// of unknown state in the last hours still counts as running now. The hour that holds the
-// request's clock is divided by its part before that clock. An issue with no hour row has each agent figure null beside the
-// reason no_agent_data, never 0, or hours_missing while hours are missing. The issues, their
-// states and the marks come from Dispatch's own PostgreSQL.
+// of unknown state in the last hours still counts as running now. The hour that holds the request's
+// clock is divided by its part before that clock. An issue with no hour row has each agent figure
+// null beside the reason no_agent_data, never 0, or hours_missing while hours are missing. The
+// issues, their states and the marks come from Dispatch's own PostgreSQL.
 package activityhours
 
 import (

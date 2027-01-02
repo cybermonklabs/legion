@@ -231,6 +231,39 @@ func TestTheChartPagesItsRowsAndKeepsTheScopeFigures(t *testing.T) {
 	}
 }
 
+func TestTheChartCountsASessionOfUnknownTimeAsRunningAndNotAsWork(t *testing.T) {
+	t.Parallel()
+	_, read := seedExample(t)
+	rows := append(exampleRows(), hourRow("HRS-3", "s5", "reviewer", "", 9, map[string]int64{"unknown_tool_kind": 900_000}))
+	page, err := Reader(&fakeStore{rows: rows})(context.Background(), read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hours *activity.HoursRow
+	for _, item := range page.Items {
+		if item.Key == "HRS-3" {
+			hours = item.Hours
+		}
+	}
+	if hours == nil {
+		t.Fatalf("no row for HRS-3 in %s", show(page.Items))
+	}
+	wantNow := activity.HoursNow{Agents: 2, Roles: []activity.RoleNow{{Role: "implementer", Agents: 1}, {Role: "reviewer", Agents: 1}}}
+	if hours.Now == nil || !reflect.DeepEqual(*hours.Now, wantNow) {
+		t.Errorf("HRS-3 has %s running now, want %s: s5's only time in the hour at 09:00 is unknown, and it still runs",
+			show(hours.Now), show(wantNow))
+	}
+	if hours.LastWorkAt == nil || !hours.LastWorkAt.Equal(chartAt(9, 0)) {
+		t.Errorf("HRS-3's last work ends at %s, want %s: an hour of unknown time alone is not work", show(hours.LastWorkAt),
+			show(chartAt(9, 0)))
+	}
+	if hours.Agents[7] == nil || *hours.Agents[7] != 0 || hours.UnknownAgents[7] == nil || *hours.UnknownAgents[7] != 0.25 ||
+		*hours.AgentHours != 1 || *hours.UnknownHours != 0.25 {
+		t.Errorf("HRS-3's hours %s, want 0 agents at work and 0.25 of unknown time at 09:00, 1 agent hour of work and 0.25 "+
+			"of unknown", show(hours))
+	}
+}
+
 func TestTheChartStatesWhyNoAgentFigureIsKnown(t *testing.T) {
 	_, read := seedExample(t)
 	for _, c := range []struct {

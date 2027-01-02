@@ -36,9 +36,6 @@ func StateGroup(state string) string {
 	return GroupUnknown
 }
 
-// WorkStates are the states of GroupWork.
-var WorkStates = []string{"model", "tool_work"}
-
 // StateParts is a session's time in each group, in milliseconds.
 type StateParts struct {
 	Work              int64
