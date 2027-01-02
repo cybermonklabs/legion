@@ -219,7 +219,7 @@ func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meani
 	case meaningCandidatesItem:
 		arguments = append(arguments, item.own...)
 	case meaningPassItem:
-		arguments = append(arguments, item.pass.projects(), item.pass.budget.PassRows,
+		arguments = append(arguments, append(slices.Clone(item.pass.projects()), "FADDED"), item.pass.budget.PassRows,
 			max(item.pass.budget.ExactWindows, int64(q.walkDepth(item.arm))))
 	case meaningCodeItem:
 		arguments = append(arguments, item.project, meaningWalkVector(item.arm.graph, vector),
